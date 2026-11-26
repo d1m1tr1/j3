@@ -182,6 +182,7 @@ class ThreadSessionModesTest {
       val open = f.awaitOpenPermission()
       assertFalse(open.automatic)
       assertEquals("other", open.kind)
+      assertTrue(open.kindMismatch)
       f.session.answer(open.key, "reject")
       turn.join()
     }

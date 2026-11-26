@@ -411,7 +411,9 @@ class ThreadSession(
       else -> claimed ?: announced ?: "other"
     }
     val request = PermissionRequest(kind, (tool?.paths.orEmpty() + event.paths).distinct(), item.choices)
-    @Suppress("NAME_SHADOWING") val item = item.copy(kind = request.toolKind, paths = request.paths)
+    @Suppress("NAME_SHADOWING") val item = item.copy(
+      kind = request.toolKind, paths = request.paths, kindMismatch = announced != null && claimed != null && announced != claimed,
+    )
     when (val decision = decide(thread.permissionMode, request, thread.workDir)) {
       is PermissionDecision.Answer -> {
         store.append(threadId, item.copy(chosenId = decision.choiceId, resolved = true, automatic = true, mode = thread.permissionMode))

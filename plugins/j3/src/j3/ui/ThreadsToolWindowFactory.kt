@@ -100,15 +100,20 @@ internal class ThreadsController(private val project: Project, private val scope
   /** Shows [bar] and takes it away again after a while, unless a newer one has replaced it by then. */
   private fun showBar(bar: SettleBar) {
     // The earlier bar's timer is stopped: two bars can be equal, and an old timer would take the new one away early.
-    barTimer?.cancel()
-    _bar.value = bar
-    barTimer = scope.launch {
+    // Each showing has its own number, and a timer only takes away the bar it was started for: two bars can be
+    // equal, and an earlier timer that has already woken up must not remove a later one.
+    val mine = synchronized(barLock) {
+      _bar.value = bar
+      ++barShown
+    }
+    scope.launch {
       delay(BAR_MS)
-      _bar.value = null
+      synchronized(barLock) { if (barShown == mine) _bar.value = null }
     }
   }
 
-  @Volatile private var barTimer: kotlinx.coroutines.Job? = null
+  private val barLock = Any()
+  private var barShown = 0L
 
   private fun newThread() {
     val kind = Messages.showDialog(

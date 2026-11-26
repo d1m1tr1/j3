@@ -19,7 +19,7 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
   // What j3 judged the request to be, when the transcript says; older ones only have the announced tool call.
   val kind = item.kind ?: tool?.kind
   val paths = item.paths.ifEmpty { tool?.paths.orEmpty() }
-  val mismatch = item.kind != null && tool != null && item.kind != tool.kind
+  val mismatch = tool != null && (item.kindMismatch || (item.kind != null && item.kind != tool.kind))
   val heading = when (kind) {
     "execute" -> "Run a command?"
     "edit" -> "Edit a file?"
@@ -32,8 +32,9 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
     // Said in so many words: the heading the agent announced is not what it is asking for.
     mismatch -> (listOf("The request does not match what the agent announced (${tool!!.kind}).") + paths.ifEmpty { listOf(tool.title) }).joinToString("\n")
     tool == null -> (lines.drop(1) + paths).joinToString("\n").ifBlank { null }
-    paths.isNotEmpty() && (kind in FILE_KINDS || paths != tool.paths) -> paths.joinToString("\n")
-    else -> tool.title
+    kind in FILE_KINDS && paths.isNotEmpty() -> paths.joinToString("\n")
+    // A command, or anything else: what the agent called it, and under it every file the request names.
+    else -> (listOf(tool.title) + paths).joinToString("\n")
   }
   // Allow once, then the choice that keeps applying, then the refusals; the labels stay the agent's own, because what
   // "always" covers is the agent's rule and not j3's.

@@ -113,6 +113,8 @@ sealed interface TranscriptItem {
      */
     val kind: String? = null,
     val paths: List<String> = emptyList(),
+    /** The request claimed a different kind from the one the agent had announced for the tool call. */
+    val kindMismatch: Boolean = false,
     /** The mode an automatic answer was given in. */
     val mode: PermissionMode? = null,
   ) : TranscriptItem

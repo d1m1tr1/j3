@@ -94,7 +94,7 @@ class ApprovalCardTest {
   @Test
   fun `a request whose kind does not match what was announced is not given the announced heading`() {
     // Announced as a read, asked for as something else: j3 treats the kind as "other" and the card must not say "Read a file?".
-    val request = ask(allow, reject, title = "Read notes.txt").copy(kind = "other", paths = listOf("/repo/notes.txt"))
+    val request = ask(allow, reject, title = "Read notes.txt").copy(kind = "other", paths = listOf("/repo/notes.txt"), kindMismatch = true)
     val card = approvalCard(request, tool("read", "Read notes.txt", "/repo/notes.txt"), PermissionMode.SUPERVISED)
     assertEquals("Read notes.txt", card.heading)
     assertEquals("The request does not match what the agent announced (read).\n/repo/notes.txt", card.detail)
@@ -107,5 +107,21 @@ class ApprovalCardTest {
     // An old transcript does not say which mode it was: then no mode is named, rather than today's.
     val old = ask(allow, reject, chosen = "allow", resolved = true, automatic = true)
     assertEquals("Allowed automatically", approvalCard(old, tool("edit", "Edit x", "/r/x"), PermissionMode.SUPERVISED).outcome)
+  }
+
+  @Test
+  fun `a command whose request also names files shows the command and the files`() {
+    val request = ask(allow, reject).copy(kind = "execute", paths = listOf("/etc/hosts"))
+    val card = approvalCard(request, tool("execute", "Run ./deploy.sh"), PermissionMode.SUPERVISED)
+    assertEquals("Run a command?", card.heading)
+    assertEquals("Run ./deploy.sh\n/etc/hosts", card.detail)
+  }
+
+  @Test
+  fun `a mismatch is shown even when the announced kind was already unspecific`() {
+    val request = ask(allow, reject, title = "Do the thing").copy(kind = "other", kindMismatch = true)
+    val card = approvalCard(request, tool("other", "Thing"), PermissionMode.SUPERVISED)
+    assertEquals("Do the thing", card.heading)
+    assertEquals("The request does not match what the agent announced (other).\nThing", card.detail)
   }
 }
