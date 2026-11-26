@@ -50,6 +50,8 @@ class ChatViewModel(
   private val scope: CoroutineScope,
   private val comments: ReviewComments = ReviewComments(),
 ) {
+  /** Comments that belong to a message already given to the session. */
+  private val reserved: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
   private val _state = MutableStateFlow(read())
   val state: StateFlow<ChatState> = _state
 
@@ -67,14 +69,25 @@ class ChatViewModel(
    * is running the message waits behind it.
    */
   fun send(text: String) {
-    val pending = comments.list(threadId)
+    // Comments already promised to a message that is on its way are not offered to this one.
+    val pending = comments.list(threadId).filter { it.id !in reserved }
     if (text.isBlank() && pending.isEmpty()) return
     val ids = pending.map { it.id }
+    reserved += ids
     // The session says whether the message is waiting or going out; this view's own idea of "running" can be a moment
-    // old. Comments are let go of when the agent gets them, or at once when they are part of a waiting message: either
-    // way they go out exactly once.
-    val submitted = session.submit(formatReview(pending, text)) { comments.clear(threadId, ids) } ?: return
+    // old. Comments are deleted when the agent gets them, or at once when they are part of a waiting message, and
+    // handed back if the turn ends before the agent got anything.
+    val submitted = session.submit(
+      formatReview(pending, text),
+      onAccepted = { comments.clear(threadId, ids); reserved -= ids.toSet() },
+      onDropped = { reserved -= ids.toSet(); _state.value = read() },
+    )
+    if (submitted == null) {
+      reserved -= ids.toSet()
+      return
+    }
     if (submitted.waiting) comments.clear(threadId, ids)
+    _state.value = read()
   }
 
   fun sendNow(id: String) {
@@ -126,7 +139,7 @@ class ChatViewModel(
       permissionModes = modes,
       efforts = session.efforts.value,
       effortId = thread?.effortId,
-      comments = if (thread == null) emptyList() else comments.list(threadId),
+      comments = if (thread == null) emptyList() else comments.list(threadId).filter { it.id !in reserved },
       queued = session.queued.value,
     )
   }

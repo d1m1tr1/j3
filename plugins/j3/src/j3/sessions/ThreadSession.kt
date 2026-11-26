@@ -86,7 +86,7 @@ class ThreadSession(
   @Volatile private var pendingSetup: Pair<String, CompletableDeferred<String?>>? = null
 
   /** A message waiting for its turn, with what to do at the moment it is handed to the agent. */
-  private class Pending(val message: QueuedMessage, val onAccepted: () -> Unit)
+  private class Pending(val message: QueuedMessage, val onAccepted: () -> Unit, val onDropped: () -> Unit = {})
 
   /** What [submit] did with a message: [waiting] is true when a turn was running and the message was put behind it. */
   class Submitted(val message: QueuedMessage, val waiting: Boolean)
@@ -100,29 +100,57 @@ class ThreadSession(
   private var preempt = false
   /** Counts turns, so a stop meant for one turn is not applied to the next. */
   private var turnNumber = 0L
+  /** Names the worker that holds [workerActive], so a late release cannot take the claim away from a newer worker. */
+  private var workerToken = 0L
+
+  /**
+   * Held while the next turn is picked and while a turn is being cancelled. A cancel decided for turn N therefore
+   * either reaches the agent before turn N+1 is picked, or finds the number changed and does nothing; it can never
+   * land on N+1.
+   */
+  private val transition = Mutex()
+
+  /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
+  internal var betweenTurns: (suspend () -> Unit)? = null
+
+  /** Claims the session for a new worker. Call under [gate]. */
+  private fun claim(): Long {
+    workerActive = true
+    stopRequested = false
+    return ++workerToken
+  }
+
+  private fun release(token: Long) {
+    synchronized(gate) {
+      if (workerActive && workerToken == token) {
+        workerActive = false
+        preempt = false
+      }
+    }
+  }
+
+  /** Runs a worker in the session's scope. If the scope is already over the worker never runs, and the claim is given back. */
+  private fun launchWorker(token: Long): Job {
+    val job = scope.launch { work(token) }
+    job.invokeOnCompletion { release(token) }
+    return job
+  }
 
   /**
    * Gives the session a message to send. With nothing running it starts at once, ahead of anything left waiting from
    * before; otherwise it waits behind the running turn. Never loses a message. Null for blank text.
    */
-  fun submit(text: String, onAccepted: () -> Unit = {}): Submitted? {
+  fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? {
     if (text.isBlank()) return null
     val message = QueuedMessage(UUID.randomUUID().toString(), text)
-    val startWorker = synchronized(gate) {
-      val idle = !workerActive
-      if (idle) {
-        workerActive = true
-        stopRequested = false
-        pending.addFirst(Pending(message, onAccepted))
-      }
-      else {
-        pending.addLast(Pending(message, onAccepted))
-      }
+    val token = synchronized(gate) {
+      val token = if (workerActive) null else claim()
+      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped)) else pending.addLast(Pending(message, onAccepted, onDropped))
       publishQueued()
-      idle
+      token
     }
-    if (startWorker) scope.launch { work() }
-    return Submitted(message, waiting = !startWorker)
+    if (token != null) launchWorker(token)
+    return Submitted(message, waiting = token == null)
   }
 
   /**
@@ -141,14 +169,13 @@ class ThreadSession(
    */
   suspend fun send(text: String, onAccepted: () -> Unit = {}) {
     if (text.isBlank()) return
-    synchronized(gate) {
+    val token = synchronized(gate) {
       check(!workerActive) { "A turn is already running." }
-      workerActive = true
-      stopRequested = false
       pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted))
       publishQueued()
+      claim()
     }
-    work()
+    work(token)
   }
 
   /** Adds a follow-up to send when the running turn is over. With nothing running it is sent straight away. */
@@ -167,7 +194,7 @@ class ThreadSession(
    * longer waiting, so pressing it twice sends once.
    */
   fun sendNow(id: String): Job = scope.launch {
-    var startWorker = false
+    var token: Long? = null
     var stopTurn = -1L
     synchronized(gate) {
       val index = pending.indexOfFirst { it.message.id == id }
@@ -180,23 +207,24 @@ class ThreadSession(
         stopTurn = turnNumber
       }
       else {
-        workerActive = true
-        stopRequested = false
-        startWorker = true
+        token = claim()
       }
     }
-    if (startWorker) work() else cancelTurn(stopTurn)
+    token?.let { work(it) } ?: cancelTurn(stopTurn)
   }
 
   /**
    * The one loop that runs turns. Messages go out one per turn while turns end the ordinary way. After a stop or a
    * failure the rest wait: the user has to look first. A stop that arrives between two turns counts as well.
    */
-  private suspend fun work() {
+  private suspend fun work(token: Long) {
     var lastEndedNormally = true
+    var first = true
     try {
       while (true) {
-        val next = synchronized(gate) {
+        if (!first) betweenTurns?.invoke()
+        first = false
+        val next = transition.withLock { synchronized(gate) {
           val goOn = if (preempt) true else lastEndedNormally && !stopRequested
           val picked = if (goOn) pending.removeFirstOrNull() else null
           if (picked == null) {
@@ -211,13 +239,19 @@ class ThreadSession(
             publishQueued()
           }
           picked
-        } ?: return
-        lastEndedNormally = runTurn(next.message.text, next.onAccepted)
+        } } ?: return
+        var accepted = false
+        try {
+          lastEndedNormally = runTurn(next.message.text) { accepted = true; next.onAccepted() }
+        }
+        finally {
+          // The turn ended before the agent got the message: whoever sent it gets back what it was holding for it.
+          if (!accepted) next.onDropped()
+        }
       }
     }
-    catch (e: Throwable) {
-      synchronized(gate) { workerActive = false }
-      throw e
+    finally {
+      release(token)
     }
   }
 
@@ -383,6 +417,8 @@ class ThreadSession(
       if (!workerActive) return
       // Also when no turn is running at this instant: between two queued turns this is what keeps the next from starting.
       stopRequested = true
+      // An explicit Stop is the last word: a send-now that has not started yet waits like any other queued message.
+      preempt = false
       turnNumber
     }
     cancelTurn(turn)
@@ -390,12 +426,14 @@ class ThreadSession(
 
   /** Stops what the agent is doing in turn [turn]. A no-op if that turn is already over. */
   private suspend fun cancelTurn(turn: Long) {
-    if (synchronized(gate) { turnNumber } != turn) return
-    pendingSetup?.let { (key, answer) ->
-      markResolved(key, null, automatic = false)
-      answer.complete(null)
+    transition.withLock {
+      if (synchronized(gate) { turnNumber } != turn) return
+      pendingSetup?.let { (key, answer) ->
+        markResolved(key, null, automatic = false)
+        answer.complete(null)
+      }
+      if (running.get()) connection?.cancel()
     }
-    if (running.get()) connection?.cancel()
   }
 
   fun close() {
@@ -441,6 +479,7 @@ class ThreadSession(
     store.update(threadId) { it.copy(worktreePath = worktree.path, branch = worktree.branch, baseCommit = worktree.baseCommit) }
     store.append(threadId, reducer.notice("Working in a new worktree on branch ${worktree.branch}.", isError = false))
 
+    if (stopRequested) return true
     val commands = setupScripts(thread.projectPath)
     if (commands.isEmpty() || !mayRunSetup(thread.projectPath, commands, turn, reducer)) return true
     // Each script is run even if an earlier one failed, so the user sees the state of all of them at once.
@@ -470,6 +509,12 @@ class ThreadSession(
     store.append(threadId, TranscriptItem.Permission(key, "", title, listOf(PermissionChoice("run", "Run", true), PermissionChoice("skip", "Skip", false))))
     store.flush(threadId)
     setState(ThreadState.WAITING)
+    // A Stop that came before the question existed found nothing to dismiss. The question is registered first and
+    // the flag read second, and Stop sets the flag first and looks for the question second: one of the two sees the other.
+    if (stopRequested && !answer.isCompleted) {
+      markResolved(key, null, automatic = false)
+      answer.complete(null)
+    }
     val choice = try {
       answer.await()
     }

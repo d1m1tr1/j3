@@ -153,7 +153,8 @@ class ChatViewModelTest {
       val sent = f.model.await { s -> s.items.any { it is TranscriptItem.UserMessage } }
       assertEquals(expected, (sent.items.first() as TranscriptItem.UserMessage).text)
       f.model.await { it.comments.isEmpty() }
-      assertTrue(f.comments.list(f.id).isEmpty())
+      // Hidden from the composer at once, deleted for good when the agent has the message.
+      kotlinx.coroutines.withTimeout(10_000) { while (f.comments.list(f.id).isNotEmpty()) kotlinx.coroutines.delay(10) }
       f.model.stop()
       f.model.await { !it.running }
     }
@@ -198,6 +199,23 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `comments sent with one message are not picked up again by a message sent right behind it`() = withTempHome {
+    agentTest { background ->
+      val f = reviewFixture(background, ReplayAgent.SLOW)
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "only once")
+      f.model.await { it.comments.isNotEmpty() }
+      f.model.send("long")
+      // Sent before the first message can possibly have reached the agent.
+      f.model.send("second")
+      val queued = f.model.await { it.queued.isNotEmpty() }.queued
+      assertEquals(listOf("second"), queued.map { it.text })
+      assertTrue(f.model.state.value.comments.isEmpty())
+      f.model.stop()
+      f.model.await { !it.running }
+    }
+  }
+
+  @Test
   fun `send now and remove are passed through`() = withTempHome {
     agentTest { background ->
       val f = reviewFixture(background, ReplayAgent.SLOW)
@@ -209,7 +227,12 @@ class ChatViewModelTest {
       f.model.removeQueued(queued[0].id)
       f.model.await { it.queued.size == 1 }
       f.model.sendNow(queued[1].id)
-      val done = f.model.await { s -> !s.running && s.queued.isEmpty() && s.items.count { it is TranscriptItem.UserMessage } == 2 }
+      // The second turn is over only when its answer is the last thing written: between a user message and the
+      // thread being marked as working there is a moment that looks idle.
+      val done = f.model.await { s ->
+        !s.running && s.queued.isEmpty() && s.items.count { it is TranscriptItem.UserMessage } == 2 &&
+        s.items.indexOfLast { it is TranscriptItem.AgentMessage } > s.items.indexOfLast { it is TranscriptItem.UserMessage }
+      }
       assertEquals(listOf("long", "count"), done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
     }
   }

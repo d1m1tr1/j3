@@ -196,7 +196,7 @@ class ThreadSessionQueueTest {
       val now = f.session.queue("next")
       f.session.sendNow(now.id).join()
       f.awaitIdle()
-      assertTrue(answers.none { it.second != null }, "an answer was given to the agent: $answers")
+      assertTrue(answers.isEmpty(), "the session answered the agent's request itself: $answers")
       assertEquals(listOf("ask", "next"), f.userMessages())
       assertEquals("answer to next", f.answers().last())
     }
@@ -251,36 +251,94 @@ class ThreadSessionQueueTest {
   }
 
   @Test
-  fun `stop pressed just as a turn ends keeps the next message waiting`() = withTempHome {
+  fun `stop pressed in the gap between two queued turns keeps the next message waiting`() = withTempHome {
     agentTest { background ->
-      // The agent's last word of the turn is the cue to press Stop: by then nothing is left to cancel, but the user
-      // has said stop, and the queued message must not start by itself.
-      var session: ThreadSession? = null
-      val agent = AgentDefinition("ends", "Ends") {
+      val f = fixture(background, slow = false)
+      // The hook runs after a turn is fully over and before the next message is picked: exactly the gap.
+      var pressed = false
+      f.session.betweenTurns = suspend { if (!pressed) { pressed = true; f.session.stop() } }
+      // Both are handed over before any turn can run: the first claims the session, the second waits behind it.
+      f.session.submit("count")
+      f.session.queue("mode")
+      withTimeout(10_000) { while (!pressed || f.state() != ThreadState.IDLE) delay(10) }
+      delay(200)
+      assertTrue(pressed)
+      assertEquals(listOf("count"), f.userMessages())
+      assertEquals(listOf("mode"), f.session.queued.value.map { it.text })
+    }
+  }
+
+  @Test
+  fun `stop wins over a send now that has not started yet`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      launch { f.session.send("long") }
+      f.awaitRunning()
+      val now = f.session.queue("count")
+      // Send now stops the long turn; in the gap before "count" is picked, the user presses Stop.
+      var pressed = false
+      f.session.betweenTurns = suspend { if (!pressed) { pressed = true; f.session.stop() } }
+      f.session.sendNow(now.id).join()
+      withTimeout(10_000) { while (!pressed || f.state() != ThreadState.IDLE) delay(10) }
+      delay(200)
+      assertEquals(listOf("long"), f.userMessages())
+      assertEquals(listOf("count"), f.session.queued.value.map { it.text })
+    }
+  }
+
+  @Test
+  fun `a stop meant for one turn does not cancel the next`() = withTempHome {
+    agentTest { background ->
+      // Counts cancels per prompt: the second prompt must never be cancelled by the send-now that stopped the first.
+      val cancelledDuring = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val agent = AgentDefinition("slow", "Slow") {
         object : AgentConnection {
+          @Volatile var current = ""
+          val cancel = java.util.concurrent.atomic.AtomicReference(kotlinx.coroutines.CompletableDeferred<Unit>())
           override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
           override fun prompt(text: String): Flow<AgentEvent> = flow {
-            emit(AgentEvent.MessageChunk("done with $text"))
-            emit(AgentEvent.TurnEnded("end_turn"))
-            if (text == "first") session!!.stop()
+            current = text
+            val mine = kotlinx.coroutines.CompletableDeferred<Unit>().also { cancel.set(it) }
+            emit(AgentEvent.MessageChunk("working on $text"))
+            if (text == "first") { mine.await(); emit(AgentEvent.TurnEnded("cancelled")) }
+            else { delay(150); emit(AgentEvent.TurnEnded(if (mine.isCompleted) "cancelled" else "end_turn")) }
+            current = ""
           }
           override suspend fun answerPermission(requestId: String, choiceId: String?) {}
           override suspend fun selectModel(modelId: String) {}
           override suspend fun selectEffort(effortId: String) {}
           override suspend fun selectMode(modeId: String) = true
-          override suspend fun cancel() {}
+          override suspend fun cancel() { cancelledDuring += current; cancel.get().complete(Unit) }
           override fun close() {}
         }
       }
-      val f = fixture(background, agent, slow = false)
-      session = f.session
-      // Queued before the turn starts running, so it is waiting when the first turn ends.
-      val turn = launch { f.session.send("first") }
-      while (f.state() != ThreadState.WORKING) delay(5)
-      f.session.queue("second")
-      turn.join()
-      assertEquals(listOf("first"), f.userMessages())
-      assertEquals(listOf("second"), f.session.queued.value.map { it.text })
+      repeat(10) { round ->
+        cancelledDuring.clear()
+        val f = fixture(background, agent, slow = false)
+        launch { f.session.send("first") }
+        f.awaitRunning()
+        val now = f.session.queue("second")
+        f.session.sendNow(now.id).join()
+        f.awaitIdle()
+        assertEquals(listOf("first", "second"), f.userMessages(), "round $round")
+        assertTrue("second" !in cancelledDuring, "round $round: the second turn was cancelled: $cancelledDuring")
+        assertTrue(f.notices().count { it == "Stopped." } == 1, "round $round: ${f.notices()}")
+      }
+    }
+  }
+
+  @Test
+  fun `a session whose scope has ended does not get stuck as busy`() = withTempHome {
+    agentTest { _ ->
+      val dead = CoroutineScope(kotlinx.coroutines.Job().apply { cancel() })
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, dead)
+      session.submit("count")
+      delay(100)
+      // Before the fix the first submit claimed the session for a worker that never ran, and every later send was refused.
+      val error = runCatching { session.send("count") }.exceptionOrNull()
+      assertTrue(error?.message != "A turn is already running.", "the session stayed claimed: $error")
     }
   }
 

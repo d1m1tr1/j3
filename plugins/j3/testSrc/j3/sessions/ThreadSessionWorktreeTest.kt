@@ -258,6 +258,22 @@ class ThreadSessionWorktreeTest {
   }
 
   @Test
+  fun `stop pressed before the setup question appears does not leave the thread waiting on it`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true, setup = listOf("touch setup-ran"))
+      val turn = launch { f.session.send("pwd") }
+      // As early as possible: the worktree is still being created and the question does not exist yet.
+      while (f.thread().state != j3.threads.ThreadState.WORKING) delay(1)
+      f.session.stop()
+      kotlinx.coroutines.withTimeout(15_000) { turn.join() }
+      assertEquals(j3.threads.ThreadState.IDLE, f.thread().state)
+      assertTrue(f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage })
+      assertTrue(f.store.transcript(f.id).filterIsInstance<TranscriptItem.Permission>().all { it.resolved })
+      f.thread().worktreePath?.let { assertFalse(Path.of(it, "setup-ran").exists()) }
+    }
+  }
+
+  @Test
   fun `a worktree that cannot be made ends the turn instead of working in the main checkout`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS)
