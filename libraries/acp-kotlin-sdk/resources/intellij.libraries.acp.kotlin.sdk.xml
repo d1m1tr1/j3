@@ -1,0 +1,13 @@
+<!--
+  Agent Client Protocol Kotlin SDK. Not part of the core plugin: the j3 plugin registers this module as its own content module.
+-->
+<idea-plugin visibility="private">
+  <dependencies>
+    <module name="intellij.libraries.kotlinx.io"/>
+    <module name="intellij.libraries.kotlinx.collections.immutable"/>
+    <module name="intellij.libraries.kotlinx.serialization.core"/>
+    <module name="intellij.libraries.kotlinx.serialization.json"/>
+    <module name="intellij.libraries.kotlinx.coroutines.core"/>
+    <module name="intellij.libraries.kotlin.logging"/>
+  </dependencies>
+</idea-plugin>

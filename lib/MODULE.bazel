@@ -3998,6 +3998,34 @@ http_file(
 )
 
 http_file(
+    name = "com_agentclientprotocol-acp-jvm-0_34_0_http",
+    downloaded_file_path = "acp-jvm-0.34.0.jar",
+    sha256 = "773d115c95ac52dd3ec807e14987ca1b417a5db4a58ba76d375cc06200333e3a",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/com/agentclientprotocol/acp-jvm/0.34.0/acp-jvm-0.34.0.jar",
+)
+
+http_file(
+    name = "com_agentclientprotocol-acp-model-jvm-0_34_0_http",
+    downloaded_file_path = "acp-model-jvm-0.34.0.jar",
+    sha256 = "1992cf6613687a9ec03a588b9b34ba423ba87acfeac26a2c2559a5383f4bf224",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/com/agentclientprotocol/acp-model-jvm/0.34.0/acp-model-jvm-0.34.0.jar",
+)
+
+http_file(
+    name = "com_agentclientprotocol-acp-jvm-0_34_0-sources_http",
+    downloaded_file_path = "acp-jvm-0.34.0-sources.jar",
+    sha256 = "fbe96f6dd5a9a323cf5cbffc11830cc455192c2780becf05c34b007840051b3b",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/com/agentclientprotocol/acp-jvm/0.34.0/acp-jvm-0.34.0-sources.jar",
+)
+
+http_file(
+    name = "com_agentclientprotocol-acp-model-jvm-0_34_0-sources_http",
+    downloaded_file_path = "acp-model-jvm-0.34.0-sources.jar",
+    sha256 = "607f22796b27e4fd5f1afba84ee00856dc737df8c0ee21cabafcd5b7a6942000",
+    url = "https://cache-redirector.jetbrains.com/repo1.maven.org/maven2/com/agentclientprotocol/acp-model-jvm/0.34.0/acp-model-jvm-0.34.0-sources.jar",
+)
+
+http_file(
     name = "ai_grazie-grazie-rule-engine-0_4_31_http",
     downloaded_file_path = "grazie-rule-engine-0.4.31.jar",
     sha256 = "8f3ff88e57befc867ba9bfd130148a73fad7563dd85f5bf074af044c961dd6b4",

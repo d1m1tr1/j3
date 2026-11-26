@@ -1,0 +1,53 @@
+package j3.agents
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
+import java.nio.file.Path
+
+/**
+ * What an agent tells j3 during a turn, in j3's own terms. The rest of j3 depends on these types and on
+ * [AgentConnection] only, so the protocol library behind them can change without touching threads or UI.
+ */
+sealed interface AgentEvent {
+  data class MessageChunk(val text: String) : AgentEvent
+  data class ThoughtChunk(val text: String) : AgentEvent
+  data class PlanUpdated(val entries: List<PlanEntry>) : AgentEvent
+  data class ToolCallStarted(val id: String, val title: String, val kind: String) : AgentEvent
+
+  /** A null [status] or [title] means "unchanged". */
+  data class ToolCallUpdated(val id: String, val status: ToolStatus?, val title: String?, val output: String?, val diff: FileDiff?) : AgentEvent
+  data class PermissionAsked(val requestId: String, val toolCallId: String, val title: String, val choices: List<PermissionChoice>) : AgentEvent
+
+  /** [reason] is the protocol's stop reason in lower case: `end_turn`, `cancelled`, `max_tokens`, `refusal`. */
+  data class TurnEnded(val reason: String) : AgentEvent
+  data class Failed(val message: String) : AgentEvent
+}
+
+@Serializable
+data class PlanEntry(val text: String, val done: Boolean)
+
+enum class ToolStatus { PENDING, RUNNING, DONE, FAILED }
+
+@Serializable
+data class FileDiff(val path: String, val before: String?, val after: String)
+
+@Serializable
+data class PermissionChoice(val id: String, val label: String, val allows: Boolean)
+
+data class ModelChoice(val id: String, val label: String)
+
+data class SessionInfo(val sessionId: String, val models: List<ModelChoice>, val currentModelId: String?)
+
+/** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
+interface AgentConnection {
+  suspend fun start(cwd: Path): SessionInfo
+
+  /** The flow completes after [AgentEvent.TurnEnded] or [AgentEvent.Failed]. It never throws for agent or transport errors. */
+  fun prompt(text: String): Flow<AgentEvent>
+
+  /** Answers a [AgentEvent.PermissionAsked]. A null [choiceId] means the user dismissed it. */
+  suspend fun answerPermission(requestId: String, choiceId: String?)
+  suspend fun selectModel(modelId: String)
+  suspend fun cancel()
+  fun close()
+}

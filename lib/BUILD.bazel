@@ -4932,6 +4932,44 @@ jvm_import(
 )
 
 copy_file(
+    name = "com.agentclientprotocol/acp-jvm-0.34.0.jar_copy",
+    src = "@com_agentclientprotocol-acp-jvm-0_34_0_http//file",
+    out = "com.agentclientprotocol/acp-jvm-0.34.0.jar",
+    allow_symlink = True,
+    visibility = ["//visibility:public"],
+)
+
+copy_file(
+    name = "com.agentclientprotocol/acp-model-jvm-0.34.0.jar_copy",
+    src = "@com_agentclientprotocol-acp-model-jvm-0_34_0_http//file",
+    out = "com.agentclientprotocol/acp-model-jvm-0.34.0.jar",
+    allow_symlink = True,
+    visibility = ["//visibility:public"],
+)
+
+java_library(
+    name = "libraries-acp-kotlin-sdk-com-agentclientprotocol-acp",
+    visibility = ["//visibility:public"],
+    exports = [
+        # do not sort,
+        ":com_agentclientprotocol-acp-jvm-0_34_0_http_import",
+        ":com_agentclientprotocol-acp-model-jvm-0_34_0_http_import",
+    ],
+)
+
+jvm_import(
+    name = "com_agentclientprotocol-acp-jvm-0_34_0_http_import",
+    jar = "@com_agentclientprotocol-acp-jvm-0_34_0_http//file",
+    source_jar = "@com_agentclientprotocol-acp-jvm-0_34_0-sources_http//file",
+)
+
+jvm_import(
+    name = "com_agentclientprotocol-acp-model-jvm-0_34_0_http_import",
+    jar = "@com_agentclientprotocol-acp-model-jvm-0_34_0_http//file",
+    source_jar = "@com_agentclientprotocol-acp-model-jvm-0_34_0-sources_http//file",
+)
+
+copy_file(
     name = "ai.grazie/grazie-rule-engine-0.4.31.jar_copy",
     src = "@ai_grazie-grazie-rule-engine-0_4_31_http//file",
     out = "ai.grazie/grazie-rule-engine-0.4.31.jar",

@@ -7,6 +7,8 @@
   <dependencies>
     <plugin id="Git4Idea"/>
     <plugin id="com.intellij.modules.compose"/>
+    <module name="intellij.libraries.kotlinx.io"/>
+    <module name="intellij.libraries.kotlinx.collections.immutable"/>
     <module name="intellij.platform.compose"/>
     <module name="intellij.platform.jewel.foundation"/>
     <module name="intellij.platform.jewel.ui"/>
@@ -15,6 +17,10 @@
     <module name="intellij.libraries.compose.foundation.desktop"/>
     <module name="intellij.libraries.compose.runtime.desktop"/>
   </dependencies>
+
+  <content>
+    <module name="intellij.libraries.acp.kotlin.sdk" loading="embedded"/>
+  </content>
 
   <extensions defaultExtensionNs="com.intellij">
     <postStartupActivity implementation="j3.J3Startup"/>

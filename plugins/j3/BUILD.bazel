@@ -5,8 +5,13 @@ load("//build:compiler-options.bzl", "create_kotlinc_options")
 
 ### auto-generated section `dev intellij.j3` start
 dev_dist_plugin(
+    content_modules = ["intellij.libraries.acp.kotlin.sdk"],
     descriptor = "resources/META-INF/plugin.xml",
     jars = {
+        "lib/intellij.libraries.acp.kotlin.sdk.jar": [
+            "intellij.libraries.acp.kotlin.sdk",
+            "@lib//:libraries-acp-kotlin-sdk-com-agentclientprotocol-acp",
+        ],
         "lib/j3.jar": ["intellij.j3"],
     },
     main_module = "intellij.j3",
@@ -60,6 +65,9 @@ jvm_library(
         "//platform/vcs-api:vcs",
         "//platform/vcs-impl",
         "//plugins/git4idea:vcs-git",
+        "//libraries/acp-kotlin-sdk",
+        "//libraries/io",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
     ],
 )
 
@@ -93,6 +101,9 @@ jvm_library(
         "//platform/vcs-api:vcs_test_lib",
         "//platform/vcs-impl:vcs-impl_test_lib",
         "//plugins/git4idea:vcs-git_test_lib",
+        "//libraries/acp-kotlin-sdk:acp-kotlin-sdk_test_lib",
+        "//libraries/io:io_test_lib",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3` end
@@ -140,6 +151,18 @@ jvm_library(
         "@lib//:kotlin-stdlib",
         "//libraries/junit6",
         "//libraries/junit6:junit6_test_lib",
+        "//libraries/acp-kotlin-sdk",
+        "//libraries/acp-kotlin-sdk:acp-kotlin-sdk_test_lib",
+        "//libraries/kotlinx/coroutines/core",
+        "//libraries/kotlinx/coroutines/core:core_test_lib",
+        "//libraries/kotlinx/coroutines/test",
+        "//libraries/kotlinx/coroutines/test:test_test_lib",
+        "//libraries/kotlinx/serialization/core",
+        "//libraries/kotlinx/serialization/core:core_test_lib",
+        "//libraries/kotlinx/serialization/json",
+        "//libraries/kotlinx/serialization/json:json_test_lib",
+        "//libraries/io",
+        "//libraries/io:io_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3.tests` end

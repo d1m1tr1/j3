@@ -1,0 +1,185 @@
+package j3.agents.acp
+
+import com.agentclientprotocol.client.Client
+import com.agentclientprotocol.client.ClientInfo
+import com.agentclientprotocol.client.ClientSession
+import com.agentclientprotocol.common.ClientSessionOperations
+import com.agentclientprotocol.common.Event
+import com.agentclientprotocol.common.SessionCreationParameters
+import com.agentclientprotocol.model.ContentBlock
+import com.agentclientprotocol.model.ModelId
+import com.agentclientprotocol.model.PermissionOption
+import com.agentclientprotocol.model.PermissionOptionId
+import com.agentclientprotocol.model.PermissionOptionKind
+import com.agentclientprotocol.model.PlanEntryStatus
+import com.agentclientprotocol.model.RequestPermissionOutcome
+import com.agentclientprotocol.model.RequestPermissionResponse
+import com.agentclientprotocol.model.SessionUpdate
+import com.agentclientprotocol.model.ToolCallContent
+import com.agentclientprotocol.model.ToolCallStatus
+import com.agentclientprotocol.protocol.Protocol
+import com.agentclientprotocol.transport.Transport
+import j3.agents.AgentConnection
+import j3.agents.AgentEvent
+import j3.agents.FileDiff
+import j3.agents.ModelChoice
+import j3.agents.PermissionChoice
+import j3.agents.PlanEntry
+import j3.agents.SessionInfo
+import j3.agents.ToolStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.job
+import kotlinx.serialization.json.JsonElement
+import java.nio.file.Path
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * [AgentConnection] over the Agent Client Protocol. The only place in j3 that knows the protocol library's types.
+ * [transport] is called once, on [start], with the scope the connection lives in.
+ */
+class AcpAgentConnection(
+  parentScope: CoroutineScope,
+  private val transport: (CoroutineScope) -> Transport,
+) : AgentConnection {
+  private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job))
+  private var protocol: Protocol? = null
+  private var session: ClientSession? = null
+
+  /** Where permission requests go while a turn is running; null between turns. */
+  @Volatile
+  private var turn: SendChannel<AgentEvent>? = null
+  private val pendingPermissions = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+
+  override suspend fun start(cwd: Path): SessionInfo {
+    val protocol = Protocol(scope, transport(scope))
+    this.protocol = protocol
+    val client = Client(protocol)
+    protocol.start()
+    client.initialize(ClientInfo())
+    val session = client.newSession(SessionCreationParameters(cwd.toString(), emptyList())) { _, _ -> Operations() }
+    this.session = session
+    val models = if (session.modelsSupported) session.availableModels.map { ModelChoice(it.modelId.value, it.name) } else emptyList()
+    val current = if (session.modelsSupported) session.currentModel.value.value else null
+    return SessionInfo(session.sessionId.value, models, current)
+  }
+
+  override fun prompt(text: String): Flow<AgentEvent> = channelFlow {
+    val session = session
+    if (session == null) {
+      send(AgentEvent.Failed("The agent is not connected."))
+      return@channelFlow
+    }
+    turn = this
+    try {
+      session.prompt(listOf(ContentBlock.Text(text))).collect { event ->
+        when (event) {
+          is Event.SessionUpdateEvent -> for (mapped in map(event.update)) send(mapped)
+          is Event.PromptResponseEvent -> send(AgentEvent.TurnEnded(event.response.stopReason.name.lowercase()))
+        }
+      }
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Throwable) {
+      send(AgentEvent.Failed(e.message ?: e.javaClass.simpleName))
+    }
+    finally {
+      turn = null
+      dismissPendingPermissions()
+    }
+  }
+
+  override suspend fun answerPermission(requestId: String, choiceId: String?) {
+    pendingPermissions.remove(requestId)?.complete(choiceId)
+  }
+
+  override suspend fun selectModel(modelId: String) {
+    session?.setModel(ModelId(modelId))
+  }
+
+  override suspend fun cancel() {
+    dismissPendingPermissions()
+    session?.cancel()
+  }
+
+  override fun close() {
+    dismissPendingPermissions()
+    protocol?.close()
+    scope.cancel()
+  }
+
+  private fun dismissPendingPermissions() {
+    val ids = pendingPermissions.keys.toList()
+    for (id in ids) pendingPermissions.remove(id)?.complete(null)
+  }
+
+  private fun map(update: SessionUpdate): List<AgentEvent> = when (update) {
+    is SessionUpdate.AgentMessageChunk -> text(update.content)?.let { listOf(AgentEvent.MessageChunk(it)) } ?: emptyList()
+    is SessionUpdate.AgentThoughtChunk -> text(update.content)?.let { listOf(AgentEvent.ThoughtChunk(it)) } ?: emptyList()
+    is SessionUpdate.PlanUpdate -> listOf(AgentEvent.PlanUpdated(update.entries.map { PlanEntry(it.content, it.status == PlanEntryStatus.COMPLETED) }))
+    is SessionUpdate.ToolCall -> {
+      val id = update.toolCallId.value
+      val started = AgentEvent.ToolCallStarted(id, update.title, update.kind?.name?.lowercase() ?: "other")
+      val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING)
+      if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content)))
+      else listOf(started)
+    }
+    is SessionUpdate.ToolCallUpdate -> listOf(
+      AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content))
+    )
+    else -> emptyList()
+  }
+
+  private fun text(block: ContentBlock): String? = (block as? ContentBlock.Text)?.text
+
+  private fun status(status: ToolCallStatus?): ToolStatus? = when (status) {
+    null -> null
+    ToolCallStatus.PENDING -> ToolStatus.PENDING
+    ToolCallStatus.IN_PROGRESS -> ToolStatus.RUNNING
+    ToolCallStatus.COMPLETED -> ToolStatus.DONE
+    ToolCallStatus.FAILED -> ToolStatus.FAILED
+  }
+
+  private fun output(content: List<ToolCallContent>?): String? {
+    val texts = content.orEmpty().filterIsInstance<ToolCallContent.Content>().mapNotNull { text(it.content) }
+    return if (texts.isEmpty()) null else texts.joinToString("\n")
+  }
+
+  private fun diff(content: List<ToolCallContent>?): FileDiff? =
+    content.orEmpty().filterIsInstance<ToolCallContent.Diff>().firstOrNull()?.let { FileDiff(it.path, it.oldText, it.newText) }
+
+  /** What the agent may ask of j3. Only permission requests are supported so far; j3 advertises no other capability. */
+  private inner class Operations : ClientSessionOperations {
+    override suspend fun requestPermissions(
+      toolCall: SessionUpdate.ToolCallUpdate,
+      permissions: List<PermissionOption>,
+      _meta: JsonElement?,
+    ): RequestPermissionResponse {
+      val sink = turn ?: return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
+      val requestId = UUID.randomUUID().toString()
+      val answer = CompletableDeferred<String?>()
+      pendingPermissions[requestId] = answer
+      val choices = permissions.map {
+        PermissionChoice(it.optionId.value, it.name, it.kind == PermissionOptionKind.ALLOW_ONCE || it.kind == PermissionOptionKind.ALLOW_ALWAYS)
+      }
+      sink.send(AgentEvent.PermissionAsked(requestId, toolCall.toolCallId.value, toolCall.title ?: "Permission needed", choices))
+      val chosen = answer.await()
+      return RequestPermissionResponse(
+        if (chosen == null) RequestPermissionOutcome.Cancelled else RequestPermissionOutcome.Selected(PermissionOptionId(chosen))
+      )
+    }
+
+    override suspend fun notify(notification: SessionUpdate, _meta: JsonElement?) {
+      // Updates that belong to a turn arrive through the prompt flow. Anything outside a turn is not shown yet.
+    }
+  }
+}
