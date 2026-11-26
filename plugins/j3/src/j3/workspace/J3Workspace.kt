@@ -10,6 +10,8 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.vcs.log.impl.CommonUiProperties
+import com.intellij.vcs.log.impl.VcsLogApplicationSettings
 import j3.J3Paths
 import j3.projects.RootAttacher
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +40,9 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
     // j3 has one window on its own workspace. Without this the platform also brings back whatever folders were open
     // last time, and the user can end up looking at one of those instead, with no thread list in it.
     GeneralSettings.getInstance().isReopenLastProject = false
+    // Rebased shows the git log as a tab in the editor area and opens it whenever a repository is attached. In j3 the
+    // editor area belongs to threads and diffs, so the log goes back to its tool window, one click away from the panel.
+    service<VcsLogApplicationSettings>().set(CommonUiProperties.SHOW_IN_EDITOR, false)
     service<J3WorkspaceOpener>().open()
   }
 }

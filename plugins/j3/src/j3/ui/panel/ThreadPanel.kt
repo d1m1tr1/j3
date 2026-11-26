@@ -1,6 +1,9 @@
 package j3.ui.panel
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -8,10 +11,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import j3.actions.ProjectScript
+import j3.changes.ChangeKind
+import j3.changes.FileChange
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
@@ -19,6 +26,9 @@ import org.jetbrains.jewel.ui.component.Text
 class ThreadPanelActions(
   val openTerminal: () -> Unit = {},
   val runScript: (ProjectScript) -> Unit = {},
+  val openChange: (FileChange) -> Unit = {},
+  val commit: () -> Unit = {},
+  val gitLog: () -> Unit = {},
 )
 
 /** The right-hand panel for the selected thread: where it works, its branch, and the project's scripts. */
@@ -37,6 +47,30 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
       SelectionContainer { Text(state.folder) }
       state.branch?.let { Text("Branch $it", color = colors.text.info) }
       state.worktreeNote?.let { Text(it, color = colors.text.info) }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text("Changes since start", color = colors.text.info)
+      if (state.changesSummary.isNotEmpty()) {
+        Text(state.changesSummary, color = if (state.changesProblem) colors.text.error else colors.text.normal)
+      }
+      for (change in state.changes) {
+        Row(Modifier.fillMaxWidth().clickable { actions.openChange(change) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+          // A dot marks a file that still has something uncommitted.
+          Text(if (change.committed) "  " else "● ", color = colors.text.info)
+          Text(change.path, maxLines = 1, overflow = TextOverflow.StartEllipsis, modifier = Modifier.weight(1f))
+          val tag = when {
+            change.binary -> "binary"
+            change.kind == ChangeKind.ADDED -> "new +${change.added}"
+            change.kind == ChangeKind.DELETED -> "deleted"
+            else -> "+${change.added} −${change.removed}"
+          }
+          Text("  $tag", color = colors.text.info)
+        }
+      }
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(onClick = actions.commit) { Text("Commit…") }
+        OutlinedButton(onClick = actions.gitLog) { Text("Git log") }
+      }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
       Text("Run", color = colors.text.info)

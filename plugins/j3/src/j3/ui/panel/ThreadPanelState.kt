@@ -2,6 +2,8 @@ package j3.ui.panel
 
 import j3.actions.ProjectActions
 import j3.actions.ProjectScript
+import j3.changes.FileChange
+import j3.changes.ThreadChanges
 import j3.threads.J3Thread
 import j3.worktrees.WorktreeStatus
 
@@ -17,9 +19,15 @@ data class ThreadPanelState(
   val problem: String?,
   /** A line about the thread's worktree; null when there is nothing to say. */
   val worktreeNote: String?,
+  /** What the thread changed since it started, committed or not. */
+  val changes: List<FileChange> = emptyList(),
+  /** A line above the list: totals, "No changes yet", or why the changes cannot be listed. Empty while not read yet. */
+  val changesSummary: String = "",
+  val changesProblem: Boolean = false,
+  val baseCommit: String? = null,
 )
 
-fun threadPanelState(thread: J3Thread?, actions: ProjectActions?, status: WorktreeStatus?): ThreadPanelState? {
+fun threadPanelState(thread: J3Thread?, actions: ProjectActions?, status: WorktreeStatus?, changes: ThreadChanges? = null): ThreadPanelState? {
   if (thread == null) return null
   val note = when {
     thread.worktreePath == null -> if (thread.wantsWorktree) "A worktree will be created with the first message." else null
@@ -40,5 +48,14 @@ fun threadPanelState(thread: J3Thread?, actions: ProjectActions?, status: Worktr
     scripts = actions?.scripts.orEmpty(),
     problem = actions?.problem,
     worktreeNote = note,
+    changes = changes?.files.orEmpty(),
+    changesSummary = when {
+      changes == null -> ""
+      changes.problem != null -> changes.problem
+      changes.files.isEmpty() -> "No changes yet"
+      else -> "+${changes.added} −${changes.removed} · ${changes.files.size} ${if (changes.files.size == 1) "file" else "files"}"
+    },
+    changesProblem = changes?.problem != null,
+    baseCommit = thread.baseCommit,
   )
 }

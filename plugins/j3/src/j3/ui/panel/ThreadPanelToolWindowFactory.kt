@@ -11,7 +11,10 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.openapi.wm.ToolWindowManager
 import j3.actions.ProjectActions
+import j3.changes.ChangesReader
+import j3.ui.chat.openChange
 import j3.sessions.ThreadSessions
 import j3.ui.chat.ThreadVirtualFile
 import j3.workspace.J3Workspace
@@ -66,7 +69,19 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
   val actions = ThreadPanelActions(
     openTerminal = { current()?.let { ThreadTerminals.open(project, it) } },
     runScript = { script -> current()?.let { ThreadTerminals.open(project, it, script.command, "${script.name} · ${it.title}") } },
+    openChange = { change -> current()?.let { thread -> thread.baseCommit?.let { base -> openChange(project, thread.workDir, base, change) } } },
+    // Committing is the user's act, done in the platform's own commit window; j3 only brings it up.
+    commit = { showToolWindow("Commit") },
+    gitLog = { showToolWindow("Version Control") },
   )
+
+  /** The thread whose tab is selected, for actions elsewhere in the window that act "on the current thread". */
+  fun selectedThreadId(): String? = selected.value
+
+  private fun showToolWindow(id: String) {
+    val manager = ToolWindowManager.getInstance(project)
+    manager.invokeLater { manager.getToolWindow(id)?.show() }
+  }
 
   private fun current() = selected.value?.let { sessions.store.get(it) }
 
@@ -75,7 +90,9 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
     return withContext(Dispatchers.IO) {
       val actions = ProjectActions.load(thread.projectPath)
       val status = thread.worktreePath?.let { path -> runCatching { WorktreeManager().status(path) }.getOrNull() }
-      threadPanelState(thread, actions, status)
+      // A thread that has not had its first message yet has no starting point, and nothing to list.
+      val changes = if (thread.baseCommit == null && thread.sessionId == null) null else runCatching { ChangesReader().read(thread.workDir, thread.baseCommit) }.getOrNull()
+      threadPanelState(thread, actions, status, changes)
     }
   }
 

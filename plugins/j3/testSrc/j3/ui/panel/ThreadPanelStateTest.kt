@@ -65,6 +65,37 @@ class ThreadPanelStateTest {
     assertNull(threadPanelState(thread("/w/a", branch = "j3/a"), null, null)!!.worktreeNote)
   }
 
+  private fun change(path: String, added: Int, removed: Int) = j3.changes.FileChange(path, j3.changes.ChangeKind.MODIFIED, added, removed, false, true)
+
+  @Test
+  fun `changes are summarised with totals and file count`() {
+    val three = j3.changes.ThreadChanges(listOf(change("a", 38, 4), change("b", 11, 0), change("c", 12, 0)), null)
+    val state = threadPanelState(thread(), null, null, three)!!
+    assertEquals("+61 −4 · 3 files", state.changesSummary)
+    assertEquals(3, state.changes.size)
+    assertEquals(false, state.changesProblem)
+    assertEquals("+1 −0 · 1 file", threadPanelState(thread(), null, null, j3.changes.ThreadChanges(listOf(change("a", 1, 0)), null))!!.changesSummary)
+  }
+
+  @Test
+  fun `no changes says so`() {
+    assertEquals("No changes yet", threadPanelState(thread(), null, null, j3.changes.ThreadChanges(emptyList(), null))!!.changesSummary)
+  }
+
+  @Test
+  fun `a problem with the changes is shown in place of the summary`() {
+    val state = threadPanelState(thread(), null, null, j3.changes.ThreadChanges(emptyList(), "The commit this thread started from (01234567) is no longer in the repository."))!!
+    assertEquals("The commit this thread started from (01234567) is no longer in the repository.", state.changesSummary)
+    assertEquals(true, state.changesProblem)
+  }
+
+  @Test
+  fun `changes not read yet show nothing`() {
+    val state = threadPanelState(thread(), null, null)!!
+    assertEquals("", state.changesSummary)
+    assertEquals(emptyList<j3.changes.FileChange>(), state.changes)
+  }
+
   @Test
   fun `scripts and problem come from the actions`() {
     val scripts = listOf(ProjectScript("Setup", "npm i", true), ProjectScript("Test", "npm test"))

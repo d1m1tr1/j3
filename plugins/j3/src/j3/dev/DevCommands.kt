@@ -15,7 +15,11 @@ import javax.imageio.ImageIO
 import j3.J3Paths
 import j3.actions.ProjectActions
 import j3.agents.AgentDefinitions
+import j3.changes.ChangesReader
+import j3.ui.chat.openChange
 import j3.ui.panel.ThreadTerminals
+import j3.ui.panel.threadPanelState
+import j3.worktrees.WorktreeManager
 import j3.permissions.PermissionMode
 import j3.projects.J3Projects
 import j3.threads.ThreadState
@@ -65,6 +69,8 @@ internal class DevCommands : ProjectActivity {
           "worktree" -> worktree(project)
           "settle-last" -> settleLast()
           "panel" -> panel(project)
+          "changes" -> changes(project)
+          "dev-clean" -> devClean(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
@@ -195,6 +201,49 @@ internal class DevCommands : ProjectActivity {
     delay(3000)
     val setupRan = after.worktreePath?.let { Files.exists(java.nio.file.Path.of(it, "setup-ran")) }
     LOG.info("j3 dev panel: setupRan=$setupRan scripts=${ProjectActions.load(repository).scripts.map { it.name }} worktree=${after.worktreePath}")
+  }
+
+  /** A thread on the dev repository with one edited and one new file: lists them and opens the edit as a diff. */
+  private suspend fun changes(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    sessions.get(thread.id).send("pwd")
+    Files.createDirectories(java.nio.file.Path.of(repository, "notes"))
+    Files.writeString(java.nio.file.Path.of(repository, "notes", "new file.txt"), "one\ntwo\n")
+    Files.writeString(java.nio.file.Path.of(repository, "README.md"), "j3 dev repository\nchanged by the dev command\n")
+    val after = sessions.store.get(thread.id) ?: return
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val read = withContext(Dispatchers.IO) { ChangesReader().read(after.workDir, after.baseCommit) }
+    val summary = threadPanelState(after, null, null, read)?.changesSummary
+    read.files.firstOrNull { it.path == "README.md" }?.let { openChange(project, after.workDir, after.baseCommit!!, it) }
+    delay(2500)
+    LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem}")
+  }
+
+  /**
+   * Removes what the dev commands made and nothing else: threads on the dev repository or on the workspace folder,
+   * their worktrees, and the dev repository. The user's own threads and projects are not touched.
+   */
+  private suspend fun devClean(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = J3Paths.home().resolve("dev-repo").toString()
+    val mine = sessions.store.list().filter { it.projectPath == repository || it.projectPath == J3Paths.workspace().toString() }
+    for (thread in mine) {
+      withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
+      sessions.close(thread.id)
+      thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(repository, path, evenWithWork = true) } } }
+      sessions.store.delete(thread.id)
+    }
+    J3Projects().remove(repository)
+    withContext(Dispatchers.IO) {
+      java.nio.file.Path.of(repository).toFile().deleteRecursively()
+      J3Paths.worktrees().resolve("dev-repo").toFile().deleteRecursively()
+    }
+    LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads; ${sessions.store.list().size} threads left")
   }
 
   private fun settleLast() {
