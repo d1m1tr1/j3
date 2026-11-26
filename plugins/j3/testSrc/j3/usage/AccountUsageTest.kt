@@ -125,4 +125,38 @@ class AccountUsageTest {
     assertEquals(fresh, afterCodexRead(fresh, null, now))
     assertEquals(AgentLimits("Codex", limits, now), afterCodexRead(stale, limits, now))
   }
+
+  @Test
+  fun `waiting for processes to end covers every one of them, within one time limit`() {
+    val quick = ProcessBuilder("/bin/sleep", "30").start()
+    val slow = ProcessBuilder("/bin/sleep", "30").start()
+    try {
+      quick.destroy()
+      val started = System.nanoTime()
+      // One is still running: the wait says so, after the limit and not after one limit per process.
+      assertEquals(false, awaitGone(listOf(quick.toHandle(), slow.toHandle()), 300))
+      val waited = (System.nanoTime() - started) / 1_000_000
+      assertEquals(true, waited in 250..2_000, "waited $waited ms")
+      slow.destroyForcibly()
+      assertEquals(true, awaitGone(listOf(quick.toHandle(), slow.toHandle()), 5_000))
+    }
+    finally {
+      quick.destroyForcibly()
+      slow.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `an interrupt does not cut the wait short with an exception, and is still there afterwards`() {
+    val process = ProcessBuilder("/bin/sleep", "30").start()
+    try {
+      Thread.currentThread().interrupt()
+      assertEquals(false, awaitGone(listOf(process.toHandle()), 200))
+      assertEquals(true, Thread.interrupted())
+    }
+    finally {
+      Thread.interrupted()
+      process.destroyForcibly()
+    }
+  }
 }

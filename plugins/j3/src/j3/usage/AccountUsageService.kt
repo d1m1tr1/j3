@@ -23,6 +23,32 @@ import java.util.concurrent.TimeUnit
 private val LOG = logger<AccountUsageService>()
 
 /**
+ * Waits until every one of [handles] has ended, for at most [timeoutMs] in all. True when all of them have.
+ * An interrupt does not end the wait with an exception: whoever calls this is cleaning up and has more to do. The
+ * interrupt is put back before returning.
+ */
+fun awaitGone(handles: List<ProcessHandle>, timeoutMs: Long): Boolean {
+  val deadline = System.nanoTime() + timeoutMs * 1_000_000
+  var interrupted = Thread.interrupted()
+  try {
+    while (handles.any { it.isAlive }) {
+      val left = deadline - System.nanoTime()
+      if (left <= 0) return false
+      try {
+        Thread.sleep(minOf(20L, left / 1_000_000 + 1))
+      }
+      catch (_: InterruptedException) {
+        interrupted = true
+      }
+    }
+    return true
+  }
+  finally {
+    if (interrupted) Thread.currentThread().interrupt()
+  }
+}
+
+/**
  * Asks Codex for the account's limits the way its own programs do: `codex app-server`, one question, and the process
  * is stopped. It uses the sign-in Codex already has, and no prompt is sent. Null when Codex is not there, not signed
  * in, or does not answer in time.
@@ -71,14 +97,15 @@ fun readCodexLimits(env: Map<String, String>, timeoutMs: Long = 15_000): List<Us
     return null
   }
   finally {
-    remember()
-    children.forEach { it.destroy() }
-    process.destroy()
-    process.waitFor(2, TimeUnit.SECONDS)
-    // Anything that ignored the polite request is killed, parent and children alike.
-    if (process.isAlive) process.destroyForcibly()
-    children.filter { it.isAlive }.forEach { it.destroyForcibly() }
-    process.waitFor(2, TimeUnit.SECONDS)
+    // Each step on its own: none of them may keep the next from running.
+    runCatching { remember() }
+    val all = children + process.toHandle()
+    all.forEach { runCatching { it.destroy() } }
+    // Anything that ignored the polite request is killed, parent and children alike, and waited for alike.
+    if (!awaitGone(all.toList(), 2_000)) {
+      all.filter { it.isAlive }.forEach { runCatching { it.destroyForcibly() } }
+      awaitGone(all.toList(), 2_000)
+    }
     // Only now the pipes, and the raw ones: closing the BufferedReader can wait for ever on the thread that sits in
     // readLine() on it. With every process dead that thread sees the end of the stream by itself.
     runCatching { process.inputStream.close() }
