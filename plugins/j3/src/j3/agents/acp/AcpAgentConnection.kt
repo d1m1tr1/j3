@@ -42,6 +42,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -95,10 +96,12 @@ class AcpAgentConnection(
       // been accepted and ignored, which for an ask-first mode must not go unnoticed.
       // Claude's adapter reports it as a change of its "mode" config option rather than as a mode update, so both count.
       val confirmed = withTimeoutOrNull(MODE_CONFIRM_MS) {
-        merge(
-          session.currentMode.map { it.value == initialModeId },
-          session.configOptions.map { options -> options.filterIsInstance<SessionConfigOption.Select>().any { isModeOption(it) && it.currentValue.value == initialModeId } },
-        ).first { it }
+        val byMode = session.currentMode.map { it.value == initialModeId }
+        // Asking an agent without config options for them is an error, not an empty list.
+        val byOption = if (!session.configOptionsSupported) emptyFlow() else session.configOptions.map { options ->
+          options.filterIsInstance<SessionConfigOption.Select>().any { isModeOption(it) && it.currentValue.value == initialModeId }
+        }
+        merge(byMode, byOption).first { it }
       } != null
       LOG.info("j3 agent mode: $before -> $initialModeId, confirmed by the agent: $confirmed, modes offered: ${session.availableModes.map { it.id.value }}")
     }
