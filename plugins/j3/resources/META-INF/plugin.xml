@@ -43,6 +43,16 @@
     <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
   </extensions>
 
+  <actions>
+    <action id="j3.CommentForAgent" class="j3.review.CommentForAgentAction" text="Comment for Agent…"
+            description="Leave a note on these lines for the agent of the selected thread">
+      <add-to-group group-id="EditorPopupMenu" anchor="first"/>
+      <add-to-group group-id="Diff.EditorPopupMenu" anchor="first"/>
+      <keyboard-shortcut keymap="$default" first-keystroke="control alt C"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta alt C" replace-all="true"/>
+    </action>
+  </actions>
+
   <applicationListeners>
     <listener class="j3.workspace.J3WorkspaceStarter" topic="com.intellij.ide.AppLifecycleListener"/>
   </applicationListeners>

@@ -27,8 +27,8 @@ fun openDiff(project: Project, diff: FileDiff) {
     val contents = DiffContentFactory.getInstance()
     val request = SimpleDiffRequest(
       name,
-      contents.create(diff.before ?: "", type),
-      contents.create(diff.after, type),
+      contents.create(diff.before ?: "", type).also { it.document.putUserData(J3_DIFF_PATH, diff.path) },
+      contents.create(diff.after, type).also { it.document.putUserData(J3_DIFF_PATH, diff.path) },
       if (diff.before == null) "New file" else "Before",
       "After",
     )

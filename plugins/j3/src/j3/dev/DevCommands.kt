@@ -71,6 +71,7 @@ internal class DevCommands : ProjectActivity {
           "panel" -> panel(project)
           "changes" -> changes(project)
           "dev-clean" -> devClean(project)
+          "comment" -> comment(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
@@ -244,6 +245,24 @@ internal class DevCommands : ProjectActivity {
       J3Paths.worktrees().resolve("dev-repo").toFile().deleteRecursively()
     }
     LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads; ${sessions.store.list().size} threads left")
+  }
+
+  /** Adds a review comment to the newest dev thread, the way the "Comment for Agent…" action would, and selects its tab. */
+  private suspend fun comment(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = J3Paths.home().resolve("dev-repo").toString()
+    val thread = sessions.store.list().firstOrNull { it.projectPath == repository }
+    if (thread == null) {
+      LOG.info("j3 dev comment: no dev thread; run 'changes' first")
+      return
+    }
+    sessions.comments.add(thread.id, "README.md", 2, 2, "changed by the dev command", "Say who changed it and why.")
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    delay(1500)
+    val registered = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.CommentForAgent") != null
+    LOG.info("j3 dev comment: comments=${sessions.comments.list(thread.id).size} actionRegistered=$registered")
   }
 
   private fun settleLast() {
