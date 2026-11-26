@@ -75,6 +75,7 @@ internal class DevCommands : ProjectActivity {
           "dev-clean" -> devClean(project)
           "comment" -> comment(project)
           "queue" -> queue(project)
+          "ask" -> ask(project)
           "scratch" -> scratch(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
@@ -348,6 +349,20 @@ internal class DevCommands : ProjectActivity {
     val answer = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.AgentMessage>().lastOrNull()?.text
     delay(1500)
     LOG.info("j3 dev scratch: answer=$answer exists=${Files.isDirectory(folder)} baseCommit=${sessions.store.get(thread.id)?.baseCommit}")
+  }
+
+  /** A Replay thread left waiting on its approval, so the open card can be looked at. `dev-clean` stops and removes it. */
+  private suspend fun ask(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).start("showcase")
+    while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+    delay(1500)
+    LOG.info("j3 dev ask: waiting=${sessions.store.transcript(thread.id).count { it is TranscriptItem.Permission && !it.resolved }}")
   }
 
   private fun settleLast() {

@@ -1,0 +1,85 @@
+package j3.ui.chat
+
+import j3.agents.PermissionChoice
+import j3.agents.ToolStatus
+import j3.permissions.PermissionMode
+import j3.threads.TranscriptItem
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class ApprovalCardTest {
+  private val allow = PermissionChoice("allow", "Allow", allows = true, once = true)
+  private val always = PermissionChoice("always", "Always allow this command", allows = true, once = false)
+  private val reject = PermissionChoice("reject", "Reject", allows = false, once = true)
+  private fun ask(vararg choices: PermissionChoice, title: String = "Run it?", chosen: String? = null, resolved: Boolean = false, automatic: Boolean = false) =
+    TranscriptItem.Permission("p1", "t1-tool-1", title, choices.toList(), chosen, resolved, automatic)
+  private fun tool(kind: String, title: String, vararg paths: String) = TranscriptItem.ToolCall("t1-tool-1", title, kind, ToolStatus.PENDING, paths = paths.toList())
+
+  @Test
+  fun `a command asks whether to run it and shows the command`() {
+    val card = approvalCard(ask(allow, always, reject), tool("execute", "Run ./gradlew flywayMigrate"), PermissionMode.SUPERVISED)
+    assertEquals("Run a command?", card.heading)
+    assertEquals("Run ./gradlew flywayMigrate", card.detail)
+    assertEquals("Supervised · asks for everything", card.modeNote)
+  }
+
+  @Test
+  fun `a file request names the files`() {
+    assertEquals("Edit a file?", approvalCard(ask(allow, reject), tool("edit", "Edit ShareLink.kt", "/r/src/ShareLink.kt"), PermissionMode.SUPERVISED).heading)
+    assertEquals("/r/a.kt\n/r/b.kt", approvalCard(ask(allow, reject), tool("edit", "Edit 2 files", "/r/a.kt", "/r/b.kt"), PermissionMode.SUPERVISED).detail)
+    assertEquals("Delete a file?", approvalCard(ask(allow, reject), tool("delete", "Delete x", "/r/x"), PermissionMode.SUPERVISED).heading)
+    assertEquals("Read a file?", approvalCard(ask(allow, reject), tool("read", "Read x", "/r/x"), PermissionMode.SUPERVISED).heading)
+    // No path given: what the agent called the step is all there is to show.
+    assertEquals("Edit something", approvalCard(ask(allow, reject), tool("edit", "Edit something"), PermissionMode.SUPERVISED).detail)
+  }
+
+  @Test
+  fun `anything else is asked in the request's own words`() {
+    val card = approvalCard(ask(allow, reject, title = "Use the browser?"), tool("other", "Browser"), PermissionMode.SUPERVISED)
+    assertEquals("Use the browser?", card.heading)
+    assertEquals("Browser", card.detail)
+    // j3's own question has no tool call: its first line is the question, the rest is what it is about.
+    val setup = approvalCard(ask(allow, reject, title = "Run this repository's setup scripts in the new worktree?\n`npm ci`\n`npm test`"), null, PermissionMode.SUPERVISED)
+    assertEquals("Run this repository's setup scripts in the new worktree?", setup.heading)
+    assertEquals("`npm ci`\n`npm test`", setup.detail)
+    assertNull(approvalCard(ask(allow, reject, title = "Continue?"), null, PermissionMode.SUPERVISED).detail)
+  }
+
+  @Test
+  fun `the note says why this request is being asked in this mode`() {
+    fun note(mode: PermissionMode) = approvalCard(ask(allow, reject), tool("execute", "Run x"), mode).modeNote
+    assertEquals("Auto-accept edits · asks for commands, and for edits outside this thread's folder", note(PermissionMode.AUTO_ACCEPT_EDITS))
+    assertEquals("Auto · the agent decided to ask about this", note(PermissionMode.AUTO))
+    assertEquals("Full access", note(PermissionMode.FULL_ACCESS))
+  }
+
+  @Test
+  fun `buttons are the agent's own choices, allow once first, the lasting one second, refusals last`() {
+    val card = approvalCard(ask(reject, always, allow), tool("execute", "Run x"), PermissionMode.SUPERVISED)
+    assertEquals(listOf("Allow", "Always allow this command", "Reject"), card.buttons.map { it.label })
+    assertEquals(listOf("allow", "always", "reject"), card.buttons.map { it.id })
+    assertEquals(listOf(true, false, false), card.buttons.map { it.primary })
+  }
+
+  @Test
+  fun `with only a lasting allow on offer, that is not dressed up as the default`() {
+    // The one-click default must never be the choice that keeps applying.
+    val card = approvalCard(ask(always, reject), tool("execute", "Run x"), PermissionMode.SUPERVISED)
+    assertEquals(listOf(false, false), card.buttons.map { it.primary })
+  }
+
+  @Test
+  fun `an answered request is one line saying what happened`() {
+    val t = tool("execute", "Run x")
+    assertNull(approvalCard(ask(allow, reject), t, PermissionMode.SUPERVISED).outcome)
+    assertEquals("Allowed", approvalCard(ask(allow, reject, chosen = "allow", resolved = true), t, PermissionMode.SUPERVISED).outcome)
+    assertEquals("Allowed · Always allow this command", approvalCard(ask(allow, always, reject, chosen = "always", resolved = true), t, PermissionMode.SUPERVISED).outcome)
+    assertEquals("Rejected", approvalCard(ask(allow, reject, chosen = "reject", resolved = true), t, PermissionMode.SUPERVISED).outcome)
+    assertEquals("Dismissed", approvalCard(ask(allow, reject, resolved = true), t, PermissionMode.SUPERVISED).outcome)
+    assertEquals("Allowed automatically · Auto-accept edits",
+                 approvalCard(ask(allow, reject, chosen = "allow", resolved = true, automatic = true), t, PermissionMode.AUTO_ACCEPT_EDITS).outcome)
+    // An answer that is not among the choices is not reported as an approval.
+    assertEquals("Answered", approvalCard(ask(allow, reject, chosen = "gone", resolved = true), t, PermissionMode.SUPERVISED).outcome)
+  }
+}

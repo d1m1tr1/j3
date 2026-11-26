@@ -156,23 +156,27 @@ private fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) -
 private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel) {
   val state by model.state.collectAsState()
   val colors = JewelTheme.globalColors
-  Column(Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Text(styled(item.title))
-    if (item.resolved) {
-      val chosen = item.choices.firstOrNull { it.id == item.chosenId }?.label
-      val outcome = when {
-        chosen == null -> "Dismissed"
-        item.automatic -> "Allowed automatically (${state.permissionMode.label})"
-        else -> "→ $chosen"
-      }
-      Text(outcome, color = colors.text.info)
+  val tool = state.items.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
+  val card = approvalCard(item, tool, state.permissionMode)
+  if (card.outcome != null) {
+    // Answered: one quiet line, so a long thread is not a wall of old cards.
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text(card.heading, color = colors.text.info)
+      Text(card.outcome, color = colors.text.info)
     }
-    else {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (choice in item.choices) {
-          if (choice.allows) DefaultButton(onClick = { model.answer(item.key, choice.id) }) { Text(choice.label) }
-          else OutlinedButton(onClick = { model.answer(item.key, choice.id) }) { Text(choice.label) }
-        }
+    return
+  }
+  Column(Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text(styled(card.heading), fontWeight = FontWeight.Bold)
+    Text(card.modeNote, color = colors.text.info)
+    card.detail?.let {
+      Text(it, fontFamily = FontFamily.Monospace,
+           modifier = Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(4.dp)).padding(8.dp))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      for (button in card.buttons) {
+        if (button.primary) DefaultButton(onClick = { model.answer(item.key, button.id) }) { Text(button.label) }
+        else OutlinedButton(onClick = { model.answer(item.key, button.id) }) { Text(button.label) }
       }
     }
   }
