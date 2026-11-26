@@ -357,6 +357,27 @@ class ThreadSessionQueueTest {
   }
 
   @Test
+  fun `a message stopped before it could start is shown as waiting, not lost from view`() = withTempHome {
+    agentTest { background ->
+      repeat(40) { round ->
+        val f = fixture(background, slow = false)
+        f.session.submit("count")
+        f.session.stop()
+        // Either its turn began before the stop (then it is in the transcript, answered or stopped), or it is
+        // waiting where the user can see it. Never neither.
+        val found = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+          while (f.session.queued.value.isEmpty() && f.userMessages().isEmpty()) delay(5)
+          true
+        }
+        assertTrue(found == true, "round $round: the message is neither sent nor shown as waiting")
+        // A message left waiting is the expected outcome here, so only the turn itself is waited for.
+        withTimeout(10_000) { while (f.state() != ThreadState.IDLE) delay(10) }
+        delay(30)
+      }
+    }
+  }
+
+  @Test
   fun `a removed message tells whoever sent it`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

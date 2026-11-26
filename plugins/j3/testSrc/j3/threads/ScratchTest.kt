@@ -71,7 +71,8 @@ class ScratchTest {
   @Test
   fun `only folders under the scratch folder are scratch`() = withTempHome { home ->
     assertTrue(Scratch.isScratch(home.resolve("scratch/2026-11-26-abc").toString()))
-    assertTrue(Scratch.isScratch(home.resolve("scratch/x/../2026-11-26-abc").toString()))
+    // Where ".." leads depends on links; such a spelling is not taken for a scratch folder.
+    assertFalse(Scratch.isScratch(home.resolve("scratch/x/../2026-11-26-abc").toString()))
     assertFalse(Scratch.isScratch(home.resolve("scratch").toString()))
     assertFalse(Scratch.isScratch(home.resolve("scratch-other/x").toString()))
     assertFalse(Scratch.isScratch(home.resolve("worktrees/repo/x").toString()))

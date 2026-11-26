@@ -41,7 +41,9 @@ class ReviewComments(private val root: Path = J3Paths.threads()) {
     // The promises are looked at first and the file second. A comment is deleted before its promise is dropped, so
     // one that is no longer promised here is also no longer in the file read afterwards; the other way round, a
     // comment sent a moment ago could be read from the file and then found unpromised, and go out twice.
-    val promised = reserved.toSet()
+    // Copied by walking it: Kotlin's toSet() asks for the size first and then for the elements, which fails when
+    // another thread empties the set in between.
+    val promised = HashSet<String>().also { copy -> for (id in reserved) copy += id }
     return list(threadId).filter { it.id !in promised }
   }
 

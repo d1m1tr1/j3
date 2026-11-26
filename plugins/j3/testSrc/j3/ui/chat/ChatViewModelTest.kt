@@ -210,6 +210,9 @@ class ChatViewModelTest {
       val queued = f.model.await { it.queued.isNotEmpty() }.queued
       assertEquals(listOf("second"), queued.map { it.text })
       assertTrue(f.model.state.value.comments.isEmpty())
+      // The first turn has to be really under way before it is stopped; otherwise the test can end, and its folder
+      // be deleted, while the turn is only just starting to write.
+      f.model.await { s -> s.running && s.items.size > 1 }
       f.model.stop()
       f.model.await { !it.running }
     }

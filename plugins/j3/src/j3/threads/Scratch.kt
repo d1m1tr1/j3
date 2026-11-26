@@ -40,7 +40,8 @@ object Scratch {
    */
   fun isScratch(projectPath: String): Boolean {
     val path = runCatching { Path.of(projectPath) }.getOrNull() ?: return false
-    if (!path.isAbsolute) return false
+    // Where ".." leads depends on the links before it; such a spelling is not taken for a scratch folder.
+    if (!path.isAbsolute || path.any { it.toString() == ".." }) return false
     return try {
       val root = real(J3Paths.scratch().toAbsolutePath().normalize())
       val target = real(path.normalize())

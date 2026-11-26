@@ -3,6 +3,7 @@ package j3.permissions
 import j3.agents.PermissionChoice
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 
@@ -77,7 +78,10 @@ private fun isInside(path: String, folder: String): Boolean {
 /** [path] with links resolved for as much of it as exists; the rest appended as written. */
 private fun real(path: Path): Path {
   var existing: Path? = path
-  while (existing != null && !Files.exists(existing)) existing = existing.parent
+  // A link counts as existing even when what it points to does not: otherwise a link to a file that is not there
+  // yet would be skipped over, and writing "to the link" creates that file wherever the link points. Resolving such
+  // a link fails below, and a path that cannot be resolved is not inside anything.
+  while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) existing = existing.parent
   if (existing == null) return path
   val resolved = existing.toRealPath()
   return if (existing == path) resolved else resolved.resolve(existing.relativize(path)).normalize()

@@ -19,7 +19,7 @@ data class ThreadUsage(
   val size: Long,
   val cost: Double? = null,
   val currency: String? = null,
-  val limit: UsageLimit? = null,
+  val limits: List<UsageLimit> = emptyList(),
 )
 
 /** One account limit as an agent reports it. [resetsAt] is in seconds since 1970. */
@@ -38,17 +38,22 @@ fun usageLines(usage: ThreadUsage?, nowSeconds: Long): List<String> {
     val amount = String.format(Locale.US, "%.2f", usage.cost)
     lines += "Cost of this session: " + if (usage.currency == null || usage.currency == "USD") "$$amount" else "$amount ${usage.currency}"
   }
-  usage.limit?.let { limitLine(it, nowSeconds) }?.let { lines += it }
+  for (limit in usage.limits) limitLine(limit, nowSeconds)?.let { lines += it }
   return lines
 }
 
 private fun limitLine(limit: UsageLimit, now: Long): String? {
   val label = when {
     limit.kind == "five_hour" -> "5-hour limit"
-    limit.kind?.startsWith("seven_day") == true -> "Weekly limit"
+    limit.kind == "seven_day" -> "Weekly limit"
+    limit.kind == "seven_day_opus" -> "Weekly Opus limit"
+    limit.kind == "seven_day_sonnet" -> "Weekly Sonnet limit"
+    limit.kind == "seven_day_overage_included" -> "Weekly limit with extra usage"
     else -> "Limit"
   }
-  val reset = limit.resetsAt?.takeIf { it > now }?.let { "resets in ${duration(it - now)}" }
+  // Once the window has reset, what was reported about it is about the past: nothing is shown until the agent says more.
+  if (limit.resetsAt != null && limit.resetsAt <= now) return null
+  val reset = limit.resetsAt?.let { "resets in ${duration(it - now)}" }
   if (limit.status == "rejected") return listOfNotNull("$label reached", reset).joinToString(" · ")
   val used = limit.usedPercent?.let { "${it.roundToInt()}% used" }
   if (used == null && reset == null) return null
@@ -72,23 +77,50 @@ private fun tokens(count: Long): String = when {
 }
 
 /**
- * Claude's adapter attaches the account limit it was last told about to a usage update, under `_claude/rateLimit`.
- * The shape is the agent's own and not part of the protocol, so every field is optional here and anything
- * unexpected gives null instead of an error.
+ * This update on top of what was known [before]. An update that carries no cost or no limits does not mean there are
+ * none: the agent sends those only now and then. A limit replaces the earlier one of its own kind.
  */
-fun limitFromMeta(meta: String?): UsageLimit? {
-  if (meta == null) return null
-  val root = runCatching { Json.parseToJsonElement(meta) }.getOrNull() as? JsonObject ?: return null
-  val info = root["_claude/rateLimit"] as? JsonObject ?: return null
-  fun text(name: String) = (info[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
-  val utilization = (info["utilization"] as? JsonPrimitive)?.doubleOrNull
-  val resets = (info["resetsAt"] as? JsonPrimitive)?.let { it.longOrNull ?: it.doubleOrNull?.toLong() }
-  return UsageLimit(
-    kind = text("rateLimitType"),
-    status = text("status"),
-    // Reported either as a share of 1 or as a percentage.
-    usedPercent = utilization?.let { if (it <= 1.0) it * 100 else it },
-    // Seconds, or milliseconds when the number is too large to be seconds.
-    resetsAt = resets?.let { if (it > 100_000_000_000L) it / 1000 else it },
+fun ThreadUsage.after(before: ThreadUsage?): ThreadUsage {
+  if (before == null) return this
+  val kinds = limits.map { it.kind }.toSet()
+  return copy(
+    cost = cost ?: before.cost,
+    currency = currency ?: before.currency,
+    limits = before.limits.filter { it.kind !in kinds }.plus(limits).sortedBy { ORDER.indexOf(it.kind).let { i -> if (i < 0) ORDER.size else i } },
   )
 }
+
+private val ORDER = listOf("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "seven_day_overage_included")
+
+/**
+ * Claude's adapter attaches the account limits it was last told about to a usage update, under `_claude/rateLimit`.
+ * The shape is Claude Code's own (read from its schema on 2026-11-26): `status`, `rateLimitType`, `resetsAt` in
+ * seconds, `utilization` as a share of one, and `unifiedWindows` with the same per window. It is not part of the
+ * protocol, so every field is optional here and anything unexpected gives fewer limits instead of an error.
+ */
+fun limitsFromMeta(meta: String?): List<UsageLimit> {
+  if (meta == null) return emptyList()
+  val root = runCatching { Json.parseToJsonElement(meta) }.getOrNull() as? JsonObject ?: return emptyList()
+  val info = root["_claude/rateLimit"] as? JsonObject ?: return emptyList()
+  val type = text(info, "rateLimitType")
+  val status = text(info, "status")
+  val windows = (info["unifiedWindows"] as? JsonObject).orEmpty().mapNotNull { (kind, value) ->
+    val window = value as? JsonObject ?: return@mapNotNull null
+    // The note's own status is about the window it names.
+    UsageLimit(kind, text(window, "status") ?: status.takeIf { kind == type }, percent(window), seconds(window))
+  }
+  if (windows.isNotEmpty()) return windows
+  if (type == null && status == null && percent(info) == null && seconds(info) == null) return emptyList()
+  return listOf(UsageLimit(type, status, percent(info), seconds(info)))
+}
+
+private fun text(o: JsonObject, name: String) = (o[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/** `utilization` is a share of one. Anything that is not a real, non-negative number is no percentage at all. */
+private fun percent(o: JsonObject): Double? {
+  val value = (o["utilization"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
+  if (!value.isFinite() || value < 0) return null
+  return (value * 100).coerceAtMost(100.0)
+}
+
+private fun seconds(o: JsonObject): Long? = (o["resetsAt"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIf { it > 0 }

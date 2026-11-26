@@ -11,6 +11,7 @@ import j3.permissions.decide
 import j3.permissions.label
 import j3.threads.ThreadState
 import j3.threads.Scratch
+import j3.usage.after
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.threads.TranscriptReducer
@@ -91,7 +92,7 @@ class ThreadSession(
   private class Pending(
     val message: QueuedMessage, val onAccepted: () -> Unit, val onDropped: () -> Unit = {},
     /** Handed in while nothing was running: it starts at once and is never shown as waiting. */
-    val immediate: Boolean = false,
+    var immediate: Boolean = false,
   )
 
   /** What [submit] did with a message: [waiting] is true when a turn was running and the message was put behind it. */
@@ -244,6 +245,12 @@ class ThreadSession(
             // Decided and released in one step, so a message arriving now either sees this worker or starts its own.
             workerActive = false
             preempt = false
+            // A message that was to start at once and was stopped first is waiting like any other from here on, and
+            // has to be shown as such: unseen, it would go out by surprise behind the next thing the user sends.
+            if (pending.any { it.immediate }) {
+              pending.forEach { it.immediate = false }
+              publishQueued()
+            }
           }
           else {
             preempt = false
@@ -281,10 +288,12 @@ class ThreadSession(
     val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage } + 1
     val reducer = TranscriptReducer(turn)
     try {
-      store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text))
+      // Marked as working before the message is written: the other way round there is a moment in which the
+      // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
       store.update(threadId) {
         it.copy(state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title)
       }
+      store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text))
       if (!prepareWorkspace(text, turn, reducer)) return false
       if (stopRequested) {
         // Stopped while the worktree was being set up: the agent is not even started.
@@ -313,11 +322,10 @@ class ThreadSession(
         item?.let { store.append(threadId, it) }
         when (event) {
           // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
-          is AgentEvent.Usage -> store.update(threadId) { thread ->
-            val before = thread.usage
-            thread.copy(usage = event.usage.copy(
-              cost = event.usage.cost ?: before?.cost, currency = event.usage.currency ?: before?.currency, limit = event.usage.limit ?: before?.limit,
-            ))
+          is AgentEvent.Usage -> {
+            val merged = event.usage.after(store.get(threadId)?.usage)
+            // Agents repeat themselves; an update that changes nothing is not written to disk again.
+            if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
           }
           is AgentEvent.Failed -> dropConnection()
           is AgentEvent.TurnEnded -> {
@@ -582,6 +590,8 @@ class ThreadSession(
         store.append(threadId, reducer.notice(status, isError = false))
       }
       resumed = info.resumed
+      // What a session cost and how full its context was belongs to that session. Account limits do not.
+      if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) }) }
       _models.value = info.models
       val wanted = thread.modelId
       if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)

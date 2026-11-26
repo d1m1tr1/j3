@@ -80,6 +80,17 @@ class PermissionPolicyTest {
   }
 
   @Test
+  fun `a link inside the folder that points at a file not yet there is not inside`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val repo = java.nio.file.Files.createDirectories(dir.resolve("repo"))
+    java.nio.file.Files.createDirectories(dir.resolve("outside"))
+    // Writing "through" this link creates outside/new-file.
+    java.nio.file.Files.createSymbolicLink(repo.resolve("link"), dir.resolve("outside/new-file"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/link"), repo.toString()))
+    java.nio.file.Files.createSymbolicLink(repo.resolve("dirlink"), dir.resolve("outside/new-dir"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/dirlink/a.txt"), repo.toString()))
+  }
+
+  @Test
   fun `a path that is not absolute is not trusted`() {
     assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("src/a.txt"), "/repo"))
     assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("~/.ssh/authorized_keys"), "/repo"))

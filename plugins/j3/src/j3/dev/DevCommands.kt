@@ -282,7 +282,9 @@ internal class DevCommands : ProjectActivity {
       thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } } }
       sessions.store.delete(thread.id)
       // A dev thread's scratch folder was made for it and holds nothing else.
-      if (Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { Scratch.delete(thread.projectPath) }
+      // Not if any thread that stays works in it too.
+      val shared = sessions.store.list().any { it.projectPath == thread.projectPath || it.workDir.startsWith(thread.projectPath + "/") }
+      if (!shared && Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { Scratch.delete(thread.projectPath) }
     }
     var removedRepository = false
     if (Files.exists(devRepositoryMarker())) {
