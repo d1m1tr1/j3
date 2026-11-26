@@ -31,7 +31,8 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val controller = project.service<ThreadsController>()
-    toolWindow.addComposeTab("Threads") {
+    // The tool window is already titled "Threads"; an untitled single tab avoids showing the word twice.
+    toolWindow.addComposeTab("") {
       val state by controller.state.collectAsState()
       ThreadsPanel(state, controller.actions)
     }

@@ -1,6 +1,7 @@
 package j3.workspace
 
 import com.intellij.ide.AppLifecycleListener
+import com.intellij.ide.GeneralSettings
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.impl.TrustedPathsSettings
 import com.intellij.openapi.components.Service
@@ -34,6 +35,9 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
   override fun appFrameCreated(commandLineArgs: List<String>) {
     // A folder on the command line means "open that instead", which dev runs rely on.
     if (commandLineArgs.any { !it.startsWith("-") }) return
+    // j3 has one window on its own workspace. Without this the platform also brings back whatever folders were open
+    // last time, and the user can end up looking at one of those instead, with no thread list in it.
+    GeneralSettings.getInstance().isReopenLastProject = false
     service<J3WorkspaceOpener>().open()
   }
 }

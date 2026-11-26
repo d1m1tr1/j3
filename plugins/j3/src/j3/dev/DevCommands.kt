@@ -6,6 +6,7 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.WindowManager
@@ -87,7 +88,7 @@ internal class DevCommands : ProjectActivity {
     val component = toolWindow?.component
     LOG.info("j3 dev frame: threads toolWindow=${toolWindow != null} available=${toolWindow?.isAvailable} visible=${toolWindow?.isVisible} " +
              "anchor=${toolWindow?.anchor} type=${toolWindow?.type} size=${component?.width}x${component?.height} showing=${component?.isShowing} " +
-             "ids=${ToolWindowManager.getInstance(project).toolWindowIds.sorted()}")
+             "openProjects=${ProjectManager.getInstance().openProjects.map { it.basePath }}")
     val frame = WindowManager.getInstance().getFrame(project)
     if (frame == null) {
       LOG.info("j3 dev frame: no frame")
