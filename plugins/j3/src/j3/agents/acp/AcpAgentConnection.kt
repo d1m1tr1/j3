@@ -34,8 +34,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import java.nio.file.Path
 import java.util.UUID
@@ -58,6 +62,9 @@ class AcpAgentConnection(
   private var turn: SendChannel<AgentEvent>? = null
   private val pendingPermissions = ConcurrentHashMap<String, CompletableDeferred<String?>>()
 
+  /** Ids of the tool calls announced so far in the running turn. */
+  private val announcedToolCalls = MutableStateFlow<Set<String>>(emptySet())
+
   override suspend fun start(cwd: Path): SessionInfo {
     val protocol = Protocol(scope, transport(scope))
     this.protocol = protocol
@@ -77,11 +84,16 @@ class AcpAgentConnection(
       send(AgentEvent.Failed("The agent is not connected."))
       return@channelFlow
     }
+    announcedToolCalls.value = emptySet()
     turn = this
     try {
       session.prompt(listOf(ContentBlock.Text(text))).collect { event ->
         when (event) {
-          is Event.SessionUpdateEvent -> for (mapped in map(event.update)) send(mapped)
+          is Event.SessionUpdateEvent -> for (mapped in map(event.update)) {
+            send(mapped)
+            if (mapped is AgentEvent.ToolCallStarted) announcedToolCalls.update { it + mapped.id }
+            if (mapped is AgentEvent.ToolCallUpdated) announcedToolCalls.update { it + mapped.id }
+          }
           is Event.PromptResponseEvent -> send(AgentEvent.TurnEnded(event.response.stopReason.name.lowercase()))
         }
       }
@@ -139,6 +151,10 @@ class AcpAgentConnection(
     else -> emptyList()
   }
 
+  private companion object {
+    const val ANNOUNCE_WAIT_MS = 2_000L
+  }
+
   private fun text(block: ContentBlock): String? = (block as? ContentBlock.Text)?.text
 
   private fun status(status: ToolCallStatus?): ToolStatus? = when (status) {
@@ -165,6 +181,11 @@ class AcpAgentConnection(
       _meta: JsonElement?,
     ): RequestPermissionResponse {
       val sink = turn ?: return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
+      // A permission request is a separate message from the updates of the turn, and can overtake the tool call it is
+      // about. Hold it until that tool call has been shown, so the chat never asks about something not yet on screen.
+      // The wait is bounded: an agent may ask about a tool call it never announced.
+      val toolCallId = toolCall.toolCallId.value
+      withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
       val requestId = UUID.randomUUID().toString()
       val answer = CompletableDeferred<String?>()
       pendingPermissions[requestId] = answer

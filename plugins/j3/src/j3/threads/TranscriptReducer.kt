@@ -1,0 +1,68 @@
+package j3.threads
+
+import j3.agents.AgentEvent
+import j3.agents.ToolStatus
+
+/**
+ * Folds one turn's agent events into transcript items. Streamed text arrives in many small chunks; each run of
+ * chunks grows a single item, so a long answer is one row however many pieces it came in.
+ *
+ * Keys carry the turn number, so a second turn never overwrites rows of the first even when the agent reuses ids.
+ */
+class TranscriptReducer(private val turn: Int) {
+  private enum class Run { NONE, MESSAGE, THOUGHT }
+
+  private var run = Run.NONE
+  private var messages = 0
+  private var thoughts = 0
+  private var notices = 0
+  private val text = StringBuilder()
+  private val toolCalls = HashMap<String, TranscriptItem.ToolCall>()
+
+  /** The new or replaced item, or null when the event leaves nothing to store. */
+  fun apply(event: AgentEvent): TranscriptItem? = when (event) {
+    is AgentEvent.MessageChunk -> {
+      if (run != Run.MESSAGE) { run = Run.MESSAGE; messages++; text.setLength(0) }
+      text.append(event.text)
+      TranscriptItem.AgentMessage("t$turn-m$messages", text.toString())
+    }
+    is AgentEvent.ThoughtChunk -> {
+      if (run != Run.THOUGHT) { run = Run.THOUGHT; thoughts++; text.setLength(0) }
+      text.append(event.text)
+      TranscriptItem.Thought("t$turn-th$thoughts", text.toString())
+    }
+    is AgentEvent.PlanUpdated -> {
+      run = Run.NONE
+      TranscriptItem.Plan("t$turn-plan", event.entries)
+    }
+    is AgentEvent.ToolCallStarted -> {
+      run = Run.NONE
+      TranscriptItem.ToolCall(toolKey(event.id), event.title, event.kind, ToolStatus.PENDING).also { toolCalls[event.id] = it }
+    }
+    is AgentEvent.ToolCallUpdated -> {
+      run = Run.NONE
+      val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: "Tool", "other", ToolStatus.PENDING)
+      before.copy(
+        title = event.title ?: before.title,
+        status = event.status ?: before.status,
+        output = event.output ?: before.output,
+        diff = event.diff ?: before.diff,
+      ).also { toolCalls[event.id] = it }
+    }
+    is AgentEvent.PermissionAsked -> {
+      run = Run.NONE
+      TranscriptItem.Permission("perm-${event.requestId}", toolKey(event.toolCallId), event.title, event.choices)
+    }
+    is AgentEvent.Failed -> notice(event.message, isError = true)
+    is AgentEvent.TurnEnded -> null
+  }
+
+  /** A line from j3 itself, such as "Stopped." */
+  fun notice(message: String, isError: Boolean): TranscriptItem.Notice {
+    run = Run.NONE
+    notices++
+    return TranscriptItem.Notice("t$turn-n$notices", message, isError)
+  }
+
+  private fun toolKey(id: String) = "t$turn-tool-$id"
+}

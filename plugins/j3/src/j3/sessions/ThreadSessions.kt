@@ -1,0 +1,36 @@
+package j3.sessions
+
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import j3.agents.AgentDefinitions
+import j3.threads.ThreadStore
+import kotlinx.coroutines.CoroutineScope
+import java.util.concurrent.ConcurrentHashMap
+
+/** The app's one [ThreadStore] and the live session of each thread that has been used since the app started. */
+@Service(Service.Level.APP)
+class ThreadSessions(private val scope: CoroutineScope) {
+  /** There must be exactly one store per app: a second one would treat running threads as interrupted. */
+  val store: ThreadStore = ThreadStore()
+
+  private val sessions = ConcurrentHashMap<String, ThreadSession>()
+
+  fun get(threadId: String): ThreadSession = sessions.computeIfAbsent(threadId) { id ->
+    val thread = store.get(id) ?: error("Thread $id does not exist.")
+    val agent = AgentDefinitions.byId(thread.agentId) ?: AgentDefinitions.replay
+    ThreadSession(id, store, agent, scope)
+  }
+
+  fun closeAll() {
+    for (session in sessions.values) session.close()
+    sessions.clear()
+  }
+
+  fun close(threadId: String) {
+    sessions.remove(threadId)?.close()
+  }
+
+  companion object {
+    fun getInstance(): ThreadSessions = service()
+  }
+}

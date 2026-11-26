@@ -28,6 +28,10 @@ class ReplayAgentTest {
     assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
     assertTrue(events.filterIsInstance<AgentEvent.ToolCallUpdated>().any { it.diff?.path == "src/hello.txt" })
     assertEquals("Run `echo hello`?", events.filterIsInstance<AgentEvent.PermissionAsked>().single().title)
+    // The request travels separately from the tool call it is about; it must still arrive after it.
+    val asked = events.indexOfFirst { it is AgentEvent.PermissionAsked }
+    val announced = events.indexOfFirst { it is AgentEvent.ToolCallStarted && it.id == "run-1" }
+    assertTrue(announced in 0 until asked, "tool call at $announced, permission at $asked")
     assertEquals(
       "Done. **hello.txt** now says hello.",
       events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text },
