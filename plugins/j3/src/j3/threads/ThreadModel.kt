@@ -4,6 +4,7 @@ import j3.agents.FileDiff
 import j3.agents.PermissionChoice
 import j3.agents.PlanEntry
 import j3.agents.ToolStatus
+import j3.permissions.PermissionMode
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -34,6 +35,7 @@ data class J3Thread(
   val sessionId: String?,
   val createdAt: Long,
   val updatedAt: Long,
+  val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
 )
 
 /**
@@ -64,6 +66,7 @@ sealed interface TranscriptItem {
     val status: ToolStatus,
     val output: String? = null,
     val diff: FileDiff? = null,
+    val paths: List<String> = emptyList(),
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")
@@ -74,6 +77,8 @@ sealed interface TranscriptItem {
     val choices: List<PermissionChoice>,
     val chosenId: String? = null,
     val resolved: Boolean = false,
+    /** True when j3 answered for the user because the thread's permission mode covers the request. */
+    val automatic: Boolean = false,
   ) : TranscriptItem
 
   @Serializable @SerialName("Notice")

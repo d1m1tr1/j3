@@ -7,6 +7,7 @@ import com.agentclientprotocol.model.PlanEntryStatus
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallId
+import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
 
@@ -22,6 +23,8 @@ internal sealed interface ReplayStep {
 internal object ReplayScenarios {
   fun byPrompt(prompt: String): List<ReplayStep> = when (prompt.trim().lowercase()) {
     "long" -> long
+    "edit-outside" -> editOutside
+    "two-asks" -> twoAsks
     else -> showcase
   }
 
@@ -42,7 +45,9 @@ internal object ReplayScenarios {
       ToolCallId("read-1"), status = ToolCallStatus.COMPLETED,
       content = listOf(ToolCallContent.Content(ContentBlock.Text("hi"))),
     )),
-    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("edit-1"), "Edit src/hello.txt", ToolKind.EDIT, ToolCallStatus.PENDING)),
+    ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId("edit-1"), "Edit src/hello.txt", ToolKind.EDIT, ToolCallStatus.PENDING, locations = listOf(ToolCallLocation("src/hello.txt")),
+    )),
     ReplayStep.Send(SessionUpdate.ToolCallUpdate(
       ToolCallId("edit-1"), status = ToolCallStatus.COMPLETED,
       content = listOf(ToolCallContent.Diff("src/hello.txt", newText = "hello", oldText = "hi")),
@@ -60,6 +65,39 @@ internal object ReplayScenarios {
       refused = listOf(
         ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("run-1"), status = ToolCallStatus.FAILED)),
       ) + message("Skipped the command.", 2),
+    ),
+  )
+
+  private fun done(id: String) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.COMPLETED))
+
+  private fun failed(id: String) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.FAILED))
+
+  /** Wants to change a file that is not in the project. */
+  val editOutside: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId("edit-out"), "Edit /tmp/j3-outside.txt", ToolKind.EDIT, ToolCallStatus.PENDING, locations = listOf(ToolCallLocation("/tmp/j3-outside.txt")),
+    )),
+    ReplayStep.Ask("edit-out", "Edit `/tmp/j3-outside.txt`?", allowed = listOf(done("edit-out")) + message("Edited.", 1),
+                   refused = listOf(failed("edit-out")) + message("Left it alone.", 1)),
+  )
+
+  /** Asks twice: first to edit a file in the project, then to run a command. */
+  val twoAsks: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId("edit-in"), "Edit src/notes.txt", ToolKind.EDIT, ToolCallStatus.PENDING, locations = listOf(ToolCallLocation("src/notes.txt")),
+    )),
+    ReplayStep.Ask(
+      "edit-in", "Edit `src/notes.txt`?",
+      allowed = listOf(
+        ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+          ToolCallId("edit-in"), status = ToolCallStatus.COMPLETED,
+          content = listOf(ToolCallContent.Diff("src/notes.txt", newText = "note two", oldText = "note one")),
+        )),
+        ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("run-2"), "Run make test", ToolKind.EXECUTE, ToolCallStatus.PENDING)),
+        ReplayStep.Ask("run-2", "Run `make test`?", allowed = listOf(done("run-2")) + message("Both done.", 1),
+                       refused = listOf(failed("run-2")) + message("Edited, tests not run.", 1)),
+      ),
+      refused = listOf(failed("edit-in")) + message("Nothing changed.", 1),
     ),
   )
 

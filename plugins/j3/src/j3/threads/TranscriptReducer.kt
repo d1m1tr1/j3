@@ -37,7 +37,7 @@ class TranscriptReducer(private val turn: Int) {
     }
     is AgentEvent.ToolCallStarted -> {
       run = Run.NONE
-      TranscriptItem.ToolCall(toolKey(event.id), event.title, event.kind, ToolStatus.PENDING).also { toolCalls[event.id] = it }
+      TranscriptItem.ToolCall(toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths).also { toolCalls[event.id] = it }
     }
     is AgentEvent.ToolCallUpdated -> {
       run = Run.NONE
@@ -47,6 +47,7 @@ class TranscriptReducer(private val turn: Int) {
         status = event.status ?: before.status,
         output = event.output ?: before.output,
         diff = event.diff ?: before.diff,
+        paths = (before.paths + event.paths).distinct(),
       ).also { toolCalls[event.id] = it }
     }
     is AgentEvent.PermissionAsked -> {

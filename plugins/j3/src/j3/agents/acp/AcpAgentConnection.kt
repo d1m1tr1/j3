@@ -23,6 +23,7 @@ import com.agentclientprotocol.model.SessionConfigValueId
 import com.agentclientprotocol.model.SessionModeId
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallContent
+import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.protocol.Protocol
 import com.agentclientprotocol.transport.Transport
@@ -194,13 +195,14 @@ class AcpAgentConnection(
     is SessionUpdate.PlanUpdate -> listOf(AgentEvent.PlanUpdated(update.entries.map { PlanEntry(it.content, it.status == PlanEntryStatus.COMPLETED) }))
     is SessionUpdate.ToolCall -> {
       val id = update.toolCallId.value
-      val started = AgentEvent.ToolCallStarted(id, update.title, update.kind?.name?.lowercase() ?: "other")
+      val started = AgentEvent.ToolCallStarted(id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content))
       val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING)
       if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content)))
       else listOf(started)
     }
     is SessionUpdate.ToolCallUpdate -> listOf(
-      AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content))
+      AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content),
+                                 paths(update.locations, update.content))
     )
     else -> emptyList()
   }
@@ -226,6 +228,10 @@ class AcpAgentConnection(
     return if (texts.isEmpty()) null else texts.joinToString("\n")
   }
 
+  /** Every file a tool call names: its declared locations and the files of its diffs. */
+  private fun paths(locations: List<ToolCallLocation>?, content: List<ToolCallContent>?): List<String> =
+    (locations.orEmpty().map { it.path } + content.orEmpty().filterIsInstance<ToolCallContent.Diff>().map { it.path }).distinct()
+
   private fun diff(content: List<ToolCallContent>?): FileDiff? =
     content.orEmpty().filterIsInstance<ToolCallContent.Diff>().firstOrNull()?.let { FileDiff(it.path, it.oldText, it.newText) }
 
@@ -246,7 +252,12 @@ class AcpAgentConnection(
       val answer = CompletableDeferred<String?>()
       pendingPermissions[requestId] = answer
       val choices = permissions.map {
-        PermissionChoice(it.optionId.value, it.name, it.kind == PermissionOptionKind.ALLOW_ONCE || it.kind == PermissionOptionKind.ALLOW_ALWAYS)
+        PermissionChoice(
+          id = it.optionId.value,
+          label = it.name,
+          allows = it.kind == PermissionOptionKind.ALLOW_ONCE || it.kind == PermissionOptionKind.ALLOW_ALWAYS,
+          once = it.kind == PermissionOptionKind.ALLOW_ONCE || it.kind == PermissionOptionKind.REJECT_ONCE,
+        )
       }
       sink.send(AgentEvent.PermissionAsked(requestId, toolCall.toolCallId.value, toolCall.title ?: "Permission needed", choices))
       val chosen = answer.await()

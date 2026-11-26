@@ -12,10 +12,15 @@ sealed interface AgentEvent {
   data class MessageChunk(val text: String) : AgentEvent
   data class ThoughtChunk(val text: String) : AgentEvent
   data class PlanUpdated(val entries: List<PlanEntry>) : AgentEvent
-  data class ToolCallStarted(val id: String, val title: String, val kind: String) : AgentEvent
+  /** [paths] are the files the tool call names; empty when it names none. */
+  data class ToolCallStarted(val id: String, val title: String, val kind: String, val paths: List<String> = emptyList()) : AgentEvent
 
   /** A null [status] or [title] means "unchanged". */
-  data class ToolCallUpdated(val id: String, val status: ToolStatus?, val title: String?, val output: String?, val diff: FileDiff?) : AgentEvent
+  data class ToolCallUpdated(
+    val id: String, val status: ToolStatus?, val title: String?, val output: String?, val diff: FileDiff?,
+    /** Files named by this update, added to the ones already known. */
+    val paths: List<String> = emptyList(),
+  ) : AgentEvent
   data class PermissionAsked(val requestId: String, val toolCallId: String, val title: String, val choices: List<PermissionChoice>) : AgentEvent
 
   /** [reason] is the protocol's stop reason in lower case: `end_turn`, `cancelled`, `max_tokens`, `refusal`. */
@@ -31,8 +36,9 @@ enum class ToolStatus { PENDING, RUNNING, DONE, FAILED }
 @Serializable
 data class FileDiff(val path: String, val before: String?, val after: String)
 
+/** [once] is false for an answer that also changes what the agent does from now on ("always allow"). */
 @Serializable
-data class PermissionChoice(val id: String, val label: String, val allows: Boolean)
+data class PermissionChoice(val id: String, val label: String, val allows: Boolean, val once: Boolean = true)
 
 data class ModelChoice(val id: String, val label: String)
 

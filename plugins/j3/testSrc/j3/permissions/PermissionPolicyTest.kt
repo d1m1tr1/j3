@@ -1,0 +1,106 @@
+package j3.permissions
+
+import j3.agents.PermissionChoice
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+class PermissionPolicyTest {
+  private val allow = PermissionChoice("allow", "Allow", allows = true, once = true)
+  private val always = PermissionChoice("always", "Always allow", allows = true, once = false)
+  private val reject = PermissionChoice("reject", "Reject", allows = false, once = true)
+  private fun edit(vararg paths: String) = PermissionRequest("edit", paths.toList(), listOf(always, allow, reject))
+  private val command = PermissionRequest("execute", emptyList(), listOf(always, allow, reject))
+  private val ask = PermissionDecision.Ask
+  private val approve = PermissionDecision.Answer("allow")
+
+  @Test
+  fun `supervised asks for everything`() {
+    assertEquals(ask, decide(PermissionMode.SUPERVISED, edit("/repo/a.txt"), "/repo"))
+    assertEquals(ask, decide(PermissionMode.SUPERVISED, command, "/repo"))
+  }
+
+  @Test
+  fun `auto accept edits approves an edit inside the folder with the one-time choice`() {
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/a.txt"), "/repo"))
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/sub/deep/a.txt"), "/repo/"))
+  }
+
+  @Test
+  fun `deleting and moving files count as edits`() {
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, PermissionRequest("delete", listOf("/repo/a.txt"), listOf(allow, reject)), "/repo"))
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, PermissionRequest("move", listOf("/repo/a.txt", "/repo/b.txt"), listOf(allow, reject)), "/repo"))
+  }
+
+  @Test
+  fun `auto accept edits asks for commands and other kinds`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, command, "/repo"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, PermissionRequest("fetch", emptyList(), listOf(allow, reject)), "/repo"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, PermissionRequest("other", listOf("/repo/a.txt"), listOf(allow, reject)), "/repo"))
+  }
+
+  @Test
+  fun `auto accept edits asks for an edit outside the folder`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/elsewhere/a.txt"), "/repo"))
+  }
+
+  @Test
+  fun `auto accept edits asks when one of several paths is outside`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/a.txt", "/tmp/b.txt"), "/repo"))
+  }
+
+  @Test
+  fun `an edit that names no file is treated as outside`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(), "/repo"))
+  }
+
+  @Test
+  fun `a sibling folder with the same prefix is outside`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo-other/x"), "/repo"))
+  }
+
+  @Test
+  fun `the folder itself is not a file inside it`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo"), "/repo"))
+  }
+
+  @Test
+  fun `dot dot segments are resolved before the check`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/sub/../../etc/x"), "/repo"))
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/sub/../a.txt"), "/repo"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("../outside.txt"), "/repo"))
+  }
+
+  @Test
+  fun `a relative path is taken as inside the folder`() {
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("src/a.txt"), "/repo"))
+  }
+
+  @Test
+  fun `full access approves edits anywhere and commands`() {
+    assertEquals(approve, decide(PermissionMode.FULL_ACCESS, edit("/elsewhere/a.txt"), "/repo"))
+    assertEquals(approve, decide(PermissionMode.FULL_ACCESS, command, "/repo"))
+    assertEquals(approve, decide(PermissionMode.FULL_ACCESS, edit(), "/repo"))
+  }
+
+  @Test
+  fun `full access asks when there is no allowing choice`() {
+    assertEquals(ask, decide(PermissionMode.FULL_ACCESS, PermissionRequest("execute", emptyList(), listOf(reject)), "/repo"))
+  }
+
+  @Test
+  fun `only an always-allow choice is not used to approve`() {
+    assertEquals(ask, decide(PermissionMode.FULL_ACCESS, PermissionRequest("execute", emptyList(), listOf(always, reject)), "/repo"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, PermissionRequest("edit", listOf("/repo/a.txt"), listOf(always, reject)), "/repo"))
+  }
+
+  @Test
+  fun `auto leaves the decision to the user when the agent asks anyway`() {
+    assertEquals(ask, decide(PermissionMode.AUTO, edit("/repo/a.txt"), "/repo"))
+    assertEquals(ask, decide(PermissionMode.AUTO, command, "/repo"))
+  }
+
+  @Test
+  fun `modes have the labels the user sees`() {
+    assertEquals(listOf("Supervised", "Auto-accept edits", "Auto", "Full access"), PermissionMode.entries.map { it.label })
+  }
+}

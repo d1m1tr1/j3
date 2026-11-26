@@ -181,6 +181,24 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `threads and transcripts saved before permission modes still load`() = withTempHome { home ->
+    val dir = home.resolve("threads").resolve("old")
+    Files.createDirectories(dir)
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":"old","title":"Old","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2}""")
+    Files.writeString(dir.resolve("transcript.jsonl"),
+      """{"type":"ToolCall","key":"t1-tool-1","title":"Edit a","kind":"edit","status":"DONE"}""" + "\n" +
+      """{"type":"Permission","key":"perm-1","toolCallKey":"t1-tool-1","title":"Edit?","choices":[{"id":"allow","label":"Allow","allows":true}],"chosenId":"allow","resolved":true}""" + "\n")
+    val store = ThreadStore()
+    assertEquals(j3.permissions.PermissionMode.SUPERVISED, store.get("old")!!.permissionMode)
+    val items = store.transcript("old")
+    assertEquals(emptyList<String>(), (items[0] as TranscriptItem.ToolCall).paths)
+    val permission = items[1] as TranscriptItem.Permission
+    assertEquals(true, permission.choices.single().once)
+    assertEquals(false, permission.automatic)
+  }
+
+  @Test
   fun `a thread folder with an unreadable thread json is skipped by list`() = withTempHome { home ->
     ThreadStore().create("/repo", "replay", null, "Good")
     val bad = home.resolve("threads").resolve("bad")

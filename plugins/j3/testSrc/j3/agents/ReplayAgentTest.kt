@@ -83,6 +83,40 @@ class ReplayAgentTest {
   }
 
   @Test
+  fun `tool calls carry the files they name and choices say whether they are one-time`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = c.prompt("showcase").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, "allow") }.toList()
+    val edit = events.filterIsInstance<AgentEvent.ToolCallStarted>().single { it.kind == "edit" }
+    assertEquals(listOf("src/hello.txt"), edit.paths)
+    assertEquals(listOf(true, true), events.filterIsInstance<AgentEvent.PermissionAsked>().single().choices.map { it.once })
+    c.close()
+  }
+
+  @Test
+  fun `edit outside asks about a file outside the project`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = c.prompt("edit-outside").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, "allow") }.toList()
+    assertEquals(listOf("/tmp/j3-outside.txt"), events.filterIsInstance<AgentEvent.ToolCallStarted>().single().paths)
+    assertEquals(1, events.count { it is AgentEvent.PermissionAsked })
+    assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
+    c.close()
+  }
+
+  @Test
+  fun `two asks requests an edit inside and then a command`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = c.prompt("two-asks").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, "allow") }.toList()
+    val started = events.filterIsInstance<AgentEvent.ToolCallStarted>()
+    assertEquals(listOf("edit", "execute"), started.map { it.kind })
+    assertEquals(listOf("src/notes.txt"), started.first().paths)
+    assertEquals(started.map { it.id }, events.filterIsInstance<AgentEvent.PermissionAsked>().map { it.toolCallId })
+    c.close()
+  }
+
+  @Test
   fun `cancel ends a slow turn early`() = agentTest { background ->
     val c = ReplayAgent.connect(background)
     c.start(Path.of("/tmp"))
