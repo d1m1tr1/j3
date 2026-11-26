@@ -2,6 +2,9 @@ package j3.ui.chat
 
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
+import j3.review.ReviewComment
+import j3.review.ReviewComments
+import j3.review.formatReview
 import j3.sessions.ThreadSession
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
@@ -26,6 +29,8 @@ data class ChatState(
   val permissionModes: List<PermissionMode>,
   val efforts: List<ModelChoice>,
   val effortId: String?,
+  /** Review comments waiting to go out with the next message. */
+  val comments: List<ReviewComment> = emptyList(),
 )
 
 /**
@@ -40,6 +45,7 @@ class ChatViewModel(
   /** The permission modes this thread's agent supports. */
   private val modes: List<PermissionMode>,
   private val scope: CoroutineScope,
+  private val comments: ReviewComments = ReviewComments(),
 ) {
   private val _state = MutableStateFlow(read())
   val state: StateFlow<ChatState> = _state
@@ -49,11 +55,21 @@ class ChatViewModel(
     scope.launch { store.revision.collect { _state.value = read() } }
     scope.launch { session.models.collect { _state.value = read() } }
     scope.launch { session.efforts.collect { _state.value = read() } }
+    scope.launch { comments.revision.collect { _state.value = read() } }
   }
 
+  /** Sends [text] together with the review comments collected so far. Comments alone are enough to send. */
   fun send(text: String) {
-    if (text.isBlank() || !_state.value.canSend) return
-    session.start(text)
+    if (!_state.value.canSend) return
+    val pending = comments.list(threadId)
+    if (text.isBlank() && pending.isEmpty()) return
+    // Cleared only once the message is in the transcript, and only the ones that went out with it: a comment added
+    // while this is in flight belongs to the next message, and a refused send loses nothing.
+    session.start(formatReview(pending, text)) { comments.clear(threadId, pending.map { it.id }) }
+  }
+
+  fun removeComment(id: String) {
+    comments.remove(threadId, id)
   }
 
   fun stop() {
@@ -93,6 +109,7 @@ class ChatViewModel(
       permissionModes = modes,
       efforts = session.efforts.value,
       effortId = thread?.effortId,
+      comments = if (thread == null) emptyList() else comments.list(threadId),
     )
   }
 }

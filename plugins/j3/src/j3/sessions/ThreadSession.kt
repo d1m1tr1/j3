@@ -78,17 +78,20 @@ class ThreadSession(
    * Starts a turn that belongs to this session, not to whoever asked for it. The chat tab uses this: closing the tab
    * must not cut a running turn short or leave the agent working unrecorded.
    */
-  fun start(text: String): Job = scope.launch {
+  fun start(text: String, onAccepted: () -> Unit = {}): Job = scope.launch {
     try {
-      send(text)
+      send(text, onAccepted)
     }
     catch (_: IllegalStateException) {
       // A turn was already running; the composer shows that.
     }
   }
 
-  /** Sends [text] as the next user message and suspends until the agent's turn is over. */
-  suspend fun send(text: String) {
+  /**
+   * Sends [text] as the next user message and suspends until the agent's turn is over. [onAccepted] is called once the
+   * message is stored in the transcript, and not at all if the send is refused.
+   */
+  suspend fun send(text: String, onAccepted: () -> Unit = {}) {
     if (text.isBlank()) return
     check(running.compareAndSet(false, true)) { "A turn is already running." }
     stopRequested = false
@@ -96,6 +99,8 @@ class ThreadSession(
     val reducer = TranscriptReducer(turn)
     try {
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text))
+      // The message is in the transcript now: whoever sent it may let go of what it was built from.
+      onAccepted()
       store.update(threadId) {
         it.copy(state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title)
       }

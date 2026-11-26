@@ -1,6 +1,12 @@
 package j3.ui.chat
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,16 +34,33 @@ import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextArea
 
 /** Where the user types. Enter sends, Shift+Enter starts a new line. While a turn runs, Send becomes Stop. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Composer(state: ChatState, model: ChatViewModel) {
   val input = rememberTextFieldState()
   fun send() {
     val text = input.text.toString()
-    if (text.isBlank() || !state.canSend) return
+    if ((text.isBlank() && state.comments.isEmpty()) || !state.canSend) return
     model.send(text)
     input.clearText()
   }
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (state.comments.isNotEmpty()) {
+      // Review comments made in diffs and editors; they go out with the next message.
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (comment in state.comments) {
+          val lines = if (comment.startLine == comment.endLine) "${comment.startLine}" else "${comment.startLine}–${comment.endLine}"
+          val note = comment.text.lineSequence().first().let { if (it.length > 32) it.take(32) + "…" else it }
+          Row(
+            Modifier.border(1.dp, JewelTheme.globalColors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("${comment.path.substringAfterLast('/')}:$lines · $note")
+            Text("  ✕", color = JewelTheme.globalColors.text.info, modifier = Modifier.clickable { model.removeComment(comment.id) })
+          }
+        }
+      }
+    }
     TextArea(
       state = input,
       modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp, max = 220.dp).onPreviewKeyEvent { event ->

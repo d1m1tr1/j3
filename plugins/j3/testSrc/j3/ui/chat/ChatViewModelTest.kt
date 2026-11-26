@@ -119,6 +119,79 @@ class ChatViewModelTest {
     }
   }
 
+  private class ReviewFixture(val store: ThreadStore, val id: String, val model: ChatViewModel, val comments: j3.review.ReviewComments)
+
+  private fun reviewFixture(background: CoroutineScope, model: String? = null): ReviewFixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", "replay", model, "New thread").id
+    val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+    val comments = j3.review.ReviewComments()
+    return ReviewFixture(store, id, ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background, comments), comments)
+  }
+
+  @Test
+  fun `comments show in the state`() = withTempHome {
+    agentTest { background ->
+      val f = reviewFixture(background)
+      assertTrue(f.model.state.value.comments.isEmpty())
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "fix this")
+      assertEquals(listOf("fix this"), f.model.await { it.comments.isNotEmpty() }.comments.map { it.text })
+      f.model.removeComment(f.model.state.value.comments.single().id)
+      f.model.await { it.comments.isEmpty() }
+    }
+  }
+
+  @Test
+  fun `sending puts the formatted comments in the user message and clears them`() = withTempHome {
+    agentTest { background ->
+      val f = reviewFixture(background)
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "fix this")
+      val expected = j3.review.formatReview(f.comments.list(f.id), "pwd")
+      f.model.await { it.comments.isNotEmpty() }
+      f.model.send("pwd")
+      // The message with the comments in it starts an ordinary turn; what matters here is what was sent.
+      val sent = f.model.await { s -> s.items.any { it is TranscriptItem.UserMessage } }
+      assertEquals(expected, (sent.items.first() as TranscriptItem.UserMessage).text)
+      f.model.await { it.comments.isEmpty() }
+      assertTrue(f.comments.list(f.id).isEmpty())
+      f.model.stop()
+      f.model.await { !it.running }
+    }
+  }
+
+  @Test
+  fun `comments alone can be sent without typing anything`() = withTempHome {
+    agentTest { background ->
+      val f = reviewFixture(background)
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "fix this")
+      f.model.await { it.comments.isNotEmpty() }
+      f.model.send("   ")
+      val sent = f.model.await { s -> s.items.any { it is TranscriptItem.UserMessage } }
+      assertTrue((sent.items.first() as TranscriptItem.UserMessage).text.startsWith("Review comments on your changes:"))
+      f.model.stop()
+      f.model.await { !it.running }
+    }
+  }
+
+  @Test
+  fun `comments added while a turn runs stay for the next message, and a refused send keeps them`() = withTempHome {
+    agentTest { background ->
+      val f = reviewFixture(background, ReplayAgent.SLOW)
+      f.model.send("long")
+      f.model.await { s -> s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "added during the turn")
+      f.model.await { it.comments.isNotEmpty() }
+      // The composer refuses a send while a turn runs; nothing may be lost by trying.
+      f.model.send("too early")
+      delay(200)
+      assertEquals(1, f.comments.list(f.id).size)
+      assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+      f.model.stop()
+      f.model.await { !it.running }
+      assertEquals(listOf("added during the turn"), f.comments.list(f.id).map { it.text })
+    }
+  }
+
   @Test
   fun `a blank message is not sent`() = withTempHome {
     agentTest { background ->

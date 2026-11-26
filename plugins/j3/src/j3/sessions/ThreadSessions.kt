@@ -6,6 +6,7 @@ import com.intellij.openapi.components.service
 import j3.actions.ProjectActions
 import com.intellij.util.EnvironmentUtil
 import j3.agents.AgentDefinitions
+import j3.review.ReviewComments
 import j3.worktrees.SetupRunner
 import j3.threads.ThreadStore
 import kotlinx.coroutines.CoroutineScope
@@ -16,6 +17,9 @@ import java.util.concurrent.ConcurrentHashMap
 class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** There must be exactly one store per app: a second one would treat running threads as interrupted. */
   val store: ThreadStore = ThreadStore()
+
+  /** The review comments waiting to be sent, for all threads. */
+  val comments: ReviewComments = ReviewComments()
 
   private val sessions = ConcurrentHashMap<String, ThreadSession>()
 
