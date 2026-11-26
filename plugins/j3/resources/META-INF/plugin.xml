@@ -1,0 +1,14 @@
+<idea-plugin>
+  <name>j3</name>
+  <id>j3</id>
+  <vendor>j3</vendor>
+  <description><![CDATA[Coding agent threads for the j3 app.]]></description>
+
+  <dependencies>
+    <plugin id="Git4Idea"/>
+  </dependencies>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <postStartupActivity implementation="j3.J3Startup"/>
+  </extensions>
+</idea-plugin>

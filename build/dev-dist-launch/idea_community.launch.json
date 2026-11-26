@@ -1,9 +1,9 @@
 {
   "productCode": "IC",
-  "envVarBaseName": "REBASED",
-  "dataDirectoryName": "IdeaIC263.SNAPSHOT",
+  "envVarBaseName": "J3",
+  "dataDirectoryName": "J3263.7307",
   "minRequiredJavaVersion": 25,
-  "baseFileName": "rebased",
+  "baseFileName": "j3",
   "launch": {
     "mainClass": "com.intellij.idea.Main",
     "bootClassPathJarNames": [
@@ -12,8 +12,8 @@
     "jvmArguments": {
       "multiRoutingFileSystem": true,
       "classLoader": "com.intellij.util.lang.PathClassLoader",
-      "vendorName": "detachhead",
-      "pathsSelector": "IdeaIC263.SNAPSHOT",
+      "vendorName": "j3",
+      "pathsSelector": "J3263.7307",
       "jnaNativeDir": "plugins/jna-plugin/lib/jna",
       "pty4jNativeDir": "plugins/pty4j-plugin/lib/pty4j",
       "platformPrefix": "Rebased",
@@ -32,8 +32,8 @@
       "jvmArguments": {
         "multiRoutingFileSystem": true,
         "classLoader": "com.intellij.util.lang.PathClassLoader",
-        "vendorName": "detachhead",
-        "pathsSelector": "IdeaIC263.SNAPSHOT",
+        "vendorName": "j3",
+        "pathsSelector": "J3263.7307",
         "jnaNativeDir": "plugins/jna-plugin/lib/jna",
         "pty4jNativeDir": "plugins/pty4j-plugin/lib/pty4j",
         "platformPrefix": "Rebased",
@@ -61,7 +61,7 @@
         "-Dmaven.default.headless.import=true",
         "-Dide.do.not.check.ls.on.startup=true",
         "-Dqodana.product.name=Qodana Community for JVM",
-        "-Dqodana.build.number=QDJVMC-263.SNAPSHOT",
+        "-Dqodana.build.number=QDJVMC-263.7307.SNAPSHOT",
         "-Dqodana.eap=true"
       ]
     },
@@ -173,7 +173,7 @@
     ]
   },
   "ideaProperties": {
-    "settingsDir": "IdeaIC.SNAPSHOT",
+    "settingsDir": "J",
     "fatalErrorNotification": true
   }
 }

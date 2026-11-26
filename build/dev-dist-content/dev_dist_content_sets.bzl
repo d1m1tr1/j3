@@ -15,7 +15,6 @@
 DEV_DIST_PLUGIN_COMPONENTS = {
     "Idea": {
         "bundled": {
-            "intellij.grid.plugin": "//build/dev-dist-descriptors/intellij.grid.plugin:intellij.grid.plugin_dev_plugin",
             "intellij.jna.plugin": {
                 "darwin_aarch64": "//plugins/jna/plugin:intellij.jna.plugin_darwin_aarch64_component",
                 "darwin_x64": "//plugins/jna/plugin:intellij.jna.plugin_darwin_x64_component",
@@ -60,6 +59,7 @@ DEV_DIST_PLUGIN_COMPONENTS = {
                 "windows_x64": "//plugins/terminal:intellij.terminal_windows_x64_component",
             },
             "intellij.textmate.plugin": "//build/dev-dist-descriptors/intellij.textmate.plugin:intellij.textmate.plugin_dev_plugin",
+            "intellij.j3": "//plugins/j3:intellij.j3_dev_plugin",
             "intellij.idea.customization.plugin": "//build/dev-dist-descriptors/intellij.idea.customization.plugin:intellij.idea.customization.plugin_dev_plugin",
         },
         "additional": {

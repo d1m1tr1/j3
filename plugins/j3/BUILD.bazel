@@ -1,0 +1,129 @@
+load("@community//build:tests-options.bzl", "jps_test")
+load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
+load("@rules_jvm//:jvm.bzl", "jvm_library")
+
+### auto-generated section `dev intellij.j3` start
+dev_dist_plugin(
+    descriptor = "resources/META-INF/plugin.xml",
+    jars = {
+        "lib/j3.jar": ["intellij.j3"],
+    },
+    main_module = "intellij.j3",
+)
+### auto-generated section `dev intellij.j3` end
+
+### auto-generated section `build intellij.j3` start
+jvm_library(
+    name = "j3",
+    srcs = glob(
+        [
+            "src/**/*.kt",
+            "src/**/*.java",
+            "src/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    module_name = "intellij.j3",
+    resource_strip_prefix = "resources",
+    resources = glob(
+        ["resources/**/*"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//platform/core-api:core",
+        "//platform/util",
+        "//platform/ide-core",
+        "//platform/projectModel-api:projectModel",
+        "//platform/vcs-api:vcs",
+        "//platform/vcs-impl",
+        "//plugins/git4idea:vcs-git",
+    ],
+)
+
+jvm_library(
+    name = "j3_test_lib",
+    testonly = True,
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.j3",
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        # do not sort,
+        ":j3",
+        "//platform/core-api:core_test_lib",
+        "//platform/util:util_test_lib",
+        "//platform/ide-core:ide-core_test_lib",
+        "//platform/projectModel-api:projectModel_test_lib",
+        "//platform/vcs-api:vcs_test_lib",
+        "//platform/vcs-impl:vcs-impl_test_lib",
+        "//plugins/git4idea:vcs-git_test_lib",
+    ],
+)
+### auto-generated section `build intellij.j3` end
+
+### auto-generated section `iml intellij.j3` start
+exports_files(
+    [
+        "intellij.j3.iml",
+        "resources/META-INF/plugin.xml",
+    ],
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `iml intellij.j3` end
+
+### auto-generated section `build intellij.j3.tests` start
+jvm_library(
+    name = "j3-tests",
+    srcs = glob(
+        [],
+        allow_empty = True,
+    ),
+    module_name = "intellij.j3.tests",
+    visibility = ["//visibility:public"],
+)
+
+jvm_library(
+    name = "j3-tests_test_lib",
+    testonly = True,
+    srcs = glob(
+        [
+            "testSrc/**/*.kt",
+            "testSrc/**/*.java",
+            "testSrc/**/*.form",
+        ],
+        allow_empty = True,
+    ),
+    associates = [
+        "//plugins/j3",
+        "//plugins/j3:j3_test_lib",
+    ],
+    visibility = ["//visibility:public"],
+    runtime_deps = [":j3-tests"],
+    deps = [
+        # do not sort,
+        "@lib//:kotlin-stdlib",
+        "//libraries/junit6",
+        "//libraries/junit6:junit6_test_lib",
+    ],
+)
+### auto-generated section `build intellij.j3.tests` end
+
+### auto-generated section `iml intellij.j3.tests` start
+exports_files(
+    [
+        "intellij.j3.tests.iml",
+    ],
+    visibility = ["//visibility:public"],
+)
+### auto-generated section `iml intellij.j3.tests` end
+
+### auto-generated section `test intellij.j3.tests` start
+jps_test(
+    name = "j3-tests_test",
+    runtime_deps = [":j3-tests_test_lib"],
+)
+### auto-generated section `test intellij.j3.tests` end

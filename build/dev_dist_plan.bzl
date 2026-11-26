@@ -67,9 +67,9 @@ DEV_DIST_PLANS = {
         launch = struct(
             idea_properties = "//bin:idea.properties",
             vmoptions = {
-                "darwin": "rebased.vmoptions",
-                "linux": "rebased64.vmoptions",
-                "windows": "rebased64.exe.vmoptions",
+                "darwin": "j3.vmoptions",
+                "linux": "j364.vmoptions",
+                "windows": "j364.exe.vmoptions",
             },
             main_class = "com.intellij.idea.Main",
         ),
