@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -92,9 +93,14 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, onOpen: (
     closedAt = System.currentTimeMillis()
     onOpen(false)
   }
-  Box {
+  // No wider than the model box it replaces: a long model name is cut short here, so the mode and Send keep their room.
+  Box(Modifier.widthIn(max = 320.dp)) {
     OutlinedButton(onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }) {
-      Text(pickerLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)) + "  ▾", maxLines = 1)
+      Row {
+        Text(pickerLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
+             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text("  ▾", maxLines = 1)
+      }
     }
     if (!open) return@Box
     Popup(
