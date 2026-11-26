@@ -112,4 +112,29 @@ class ComposerTriggersTest {
     assertEquals(0, menuMove(5, 3, up = false))
     assertEquals(0, menuMove(0, 0, up = false))
   }
+
+  @Test
+  fun `a dismissal lasts only as long as the trigger it was made for`() {
+    val c = Trigger(TriggerKind.COMMAND, "c", 0, 2)
+    val co = Trigger(TriggerKind.COMMAND, "co", 0, 3)
+    assertEquals(c, keptDismissal(c, c))
+    // Typed on: forgotten, so coming back to `/c` opens the menu again.
+    assertNull(keptDismissal(co, c))
+    assertNull(keptDismissal(null, c))
+    assertNull(keptDismissal(c, null))
+  }
+
+  @Test
+  fun `a key that a menu took is swallowed until it is let go, however long it is held`() {
+    val held = HeldKey<String>()
+    assertFalse(held.swallows("Enter", released = false))
+    held.take("Enter")
+    // The key repeats while it is held: none of the repeats may reach the box, where Enter sends.
+    assertTrue(held.swallows("Enter", released = false))
+    assertTrue(held.swallows("Enter", released = false))
+    assertFalse(held.swallows("a", released = false))
+    assertTrue(held.swallows("Enter", released = true))
+    // Let go and pressed again: an ordinary key.
+    assertFalse(held.swallows("Enter", released = false))
+  }
 }

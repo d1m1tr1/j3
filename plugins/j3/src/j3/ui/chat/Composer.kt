@@ -115,7 +115,11 @@ fun Composer(state: ChatState, model: ChatViewModel) {
   /** The trigger as it was when Esc closed its menu; the menu stays closed until the trigger changes. */
   var dismissed by remember { mutableStateOf<Trigger?>(null) }
   var selectedRow by remember { mutableStateOf(0) }
-  LaunchedEffect(trigger) { selectedRow = 0 }
+  LaunchedEffect(trigger) {
+    selectedRow = 0
+    dismissed = keptDismissal(trigger, dismissed)
+  }
+  val heldKey = remember { HeldKey<Key>() }
   val menu = menuOpen(trigger, rows.size, dismissed)
   val selected = selectedRow.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
   fun pick(index: Int) {
@@ -134,8 +138,8 @@ fun Composer(state: ChatState, model: ChatViewModel) {
     when (event.key) {
       Key.DirectionUp -> if (down) selectedRow = menuMove(selected, rows.size, up = true)
       Key.DirectionDown -> if (down) selectedRow = menuMove(selected, rows.size, up = false)
-      Key.Tab -> if (down) pick(selected)
-      Key.Enter -> if (event.isShiftPressed) return false else if (down) pick(selected)
+      Key.Tab -> if (down) { heldKey.take(event.key); pick(selected) }
+      Key.Enter -> if (event.isShiftPressed) return false else if (down) { heldKey.take(event.key); pick(selected) }
       Key.Escape -> if (down) dismissed = trigger
       else -> return false
     }
@@ -185,6 +189,8 @@ fun Composer(state: ChatState, model: ChatViewModel) {
       placeholder = { Text("Ask for a change", color = colors.text.info) },
       undecorated = true,
       modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).onPreviewKeyEvent { event ->
+        // A key held down after it picked from a menu repeats; the repeats are not for the box.
+        if (heldKey.swallows(event.key, released = event.type == KeyEventType.KeyUp)) return@onPreviewKeyEvent true
         if (menuKey(event)) return@onPreviewKeyEvent true
         val plain = !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
         when {

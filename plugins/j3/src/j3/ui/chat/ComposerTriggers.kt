@@ -60,3 +60,25 @@ fun menuMove(selected: Int, count: Int, up: Boolean): Int {
   val from = selected.coerceIn(0, count - 1)
   return if (up) (from - 1 + count) % count else (from + 1) % count
 }
+
+/** What is left of an Esc once the trigger is [trigger]: the dismissal holds for the trigger it was made for and no other. */
+fun keptDismissal(trigger: Trigger?, dismissed: Trigger?): Trigger? = dismissed?.takeIf { it == trigger }
+
+/**
+ * A key that a menu took when it was pressed. The menu is gone by the time the key repeats or is let go, and what
+ * the box does with the same key (Enter sends) must not happen for that one press. Used from the UI thread only.
+ */
+class HeldKey<K> {
+  private var held: K? = null
+
+  fun take(key: K) {
+    held = key
+  }
+
+  /** True when this event belongs to the press that was taken; letting the key go ends it. */
+  fun swallows(key: K, released: Boolean): Boolean {
+    if (held == null || held != key) return false
+    if (released) held = null
+    return true
+  }
+}

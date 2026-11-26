@@ -55,6 +55,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import java.nio.file.Path
@@ -90,6 +92,7 @@ class AcpAgentConnection(
    * right after the session is made, before any prompt; the list is handed to the next turn that can take it.
    */
   private val commandsOutsideTurn = AtomicReference<AgentEvent.CommandsAvailable?>(null)
+  private val commandsOrder = Mutex()
 
   /** Ids of the tool calls announced so far in the running turn. */
   private val announcedToolCalls = MutableStateFlow<Set<String>>(emptySet())
@@ -155,7 +158,7 @@ class AcpAgentConnection(
     announcedToolCalls.value = emptySet()
     turn = this
     try {
-      commandsOutsideTurn.getAndSet(null)?.let { send(it) }
+      commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
       session.prompt(listOf(ContentBlock.Text(text))).collect { event ->
         when (event) {
           is Event.SessionUpdateEvent -> for (mapped in map(event.update)) {
@@ -351,11 +354,13 @@ class AcpAgentConnection(
     override suspend fun notify(notification: SessionUpdate, _meta: JsonElement?) {
       // Updates that belong to a turn arrive through the prompt flow. Outside a turn only the command list is kept.
       if (notification !is SessionUpdate.AvailableCommandsUpdate) return
-      commandsOutsideTurn.set(commands(notification))
-      // A turn that is just starting may already have looked: whichever of the two takes the list passes it on, once.
-      val sink = turn ?: return
-      val waiting = commandsOutsideTurn.getAndSet(null) ?: return
-      if (!sink.trySend(waiting).isSuccess) commandsOutsideTurn.compareAndSet(null, waiting)
+      // One at a time with the start of a turn, so a list is passed on once and never after a newer one.
+      commandsOrder.withLock {
+        commandsOutsideTurn.set(commands(notification))
+        val sink = turn ?: return
+        val waiting = commandsOutsideTurn.getAndSet(null) ?: return
+        if (!sink.trySend(waiting).isSuccess) commandsOutsideTurn.compareAndSet(null, waiting)
+      }
     }
   }
 }
