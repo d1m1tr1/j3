@@ -64,6 +64,7 @@ internal class DevCommands : ProjectActivity {
         when (command) {
           "smoke" -> smoke(project)
           "claude-handshake" -> claudeHandshake()
+          "codex-handshake" -> codexHandshake()
           "frame" -> frame(project)
           "modes" -> modes(project)
           "diff" -> diff(project)
@@ -95,6 +96,27 @@ internal class DevCommands : ProjectActivity {
     }
     catch (e: Exception) {
       LOG.info("j3 dev claude handshake failed: ${e.message}")
+    }
+    finally {
+      connection.close()
+      scope.cancel()
+      Files.deleteIfExists(folder)
+    }
+  }
+
+  /** Starts the Codex adapter and opens a session in an empty folder, then closes it. Sends no prompt. */
+  private suspend fun codexHandshake() = coroutineScope {
+    val folder = Files.createTempDirectory("j3-handshake")
+    val scope = CoroutineScope(coroutineContext + SupervisorJob())
+    val connection = AgentDefinitions.codex.connect(scope)
+    try {
+      val info = withTimeout(300_000) { connection.start(folder) }
+      val supervised = connection.selectMode("read-only")
+      LOG.info("j3 dev codex handshake ok: models=${info.models.map { it.id }} current=${info.currentModelId} " +
+               "efforts=${info.efforts.map { it.id }} effort=${info.currentEffortId} supervisedConfirmed=$supervised")
+    }
+    catch (e: Exception) {
+      LOG.info("j3 dev codex handshake failed: ${e.message}")
     }
     finally {
       connection.close()

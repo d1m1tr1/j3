@@ -7,6 +7,9 @@ import j3.permissions.PermissionMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
 
 /** An agent j3 can start a thread with. [connect] makes a new, not yet started connection living in the given scope. */
 class AgentDefinition(
@@ -19,6 +22,26 @@ class AgentDefinition(
   /** The permission modes a thread with this agent can use. "Auto" needs an automatic review of the agent's own. */
   val modes: List<PermissionMode>
     get() = PermissionMode.entries.filter { it != PermissionMode.AUTO || PermissionMode.AUTO in modeIds }
+}
+
+/** The first executable file called [name] in the folders of a `PATH` string, or null. */
+fun resolveCommand(name: String, path: String?): String? {
+  if (path.isNullOrEmpty()) return null
+  for (folder in path.split(File.pathSeparator)) {
+    if (folder.isEmpty()) continue
+    val candidate = runCatching { Path.of(folder, name) }.getOrNull() ?: continue
+    if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toString()
+  }
+  return null
+}
+
+const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.12.1"
+
+/** How the Codex adapter is started in the environment [env]. Fails with what to do when Node.js is not there. */
+fun codexCommand(env: Map<String, String>): List<String> {
+  val npx = resolveCommand("npx", env["PATH"])
+            ?: throw IllegalStateException("Codex needs Node.js: npx was not found on your PATH. Install Node.js, then try again.")
+  return listOf(npx, "-y", CODEX_ADAPTER)
 }
 
 object AgentDefinitions {
@@ -65,7 +88,29 @@ object AgentDefinitions {
     }
   }
 
-  fun all(): List<AgentDefinition> = listOf(claude, replay)
+  /**
+   * Codex, through its ACP adapter (registry entry `codex-acp`, read 2026-11-26), run with npx so nothing is installed
+   * by j3. It uses the Codex sign-in the user already has. The modes are the ones the adapter reported on 2026-11-26.
+   */
+  val codex = AgentDefinition(
+    "codex", "Codex",
+    // The adapter starts a session in "agent", its own automatic review; a thread's mode is applied once the session exists.
+    modeIds = mapOf(
+      PermissionMode.SUPERVISED to "read-only",
+      PermissionMode.AUTO_ACCEPT_EDITS to "workspace-write",
+      PermissionMode.AUTO to "agent",
+      PermissionMode.FULL_ACCESS to "agent-full-access",
+    ),
+  ) { scope ->
+    val env = EnvironmentUtil.getEnvironmentMap()
+    ProcessAgentConnection(scope, env) { _, onStatus ->
+      val command = codexCommand(env)
+      onStatus("Starting Codex. The first start downloads its adapter with npx.")
+      command
+    }
+  }
+
+  fun all(): List<AgentDefinition> = listOf(claude, codex, replay)
 
   fun byId(id: String): AgentDefinition? = all().firstOrNull { it.id == id }
 }

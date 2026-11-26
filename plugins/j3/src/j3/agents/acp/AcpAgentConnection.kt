@@ -114,12 +114,15 @@ class AcpAgentConnection(
     val effort = selectOption(session, SessionConfigOptionCategory.THOUGHT_LEVEL, "effort")
     effortConfigId = effort?.id
     val efforts = choices(effort)
-    if (session.modelsSupported && session.availableModels.isNotEmpty()) {
+    // An agent may offer both a model list and a "model" option (Codex does, and its list repeats every model once
+    // per effort level). The option is the shorter, truer list, and effort has its own option beside it.
+    val modelOption = selectOption(session, SessionConfigOptionCategory.MODEL, "model")
+    if (modelOption == null && session.modelsSupported && session.availableModels.isNotEmpty()) {
       val models = session.availableModels.map { ModelChoice(it.modelId.value, it.name) }
       return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed)
     }
     // Some agents (Claude's adapter among them) offer their models as a "model" config option instead of a model list.
-    val model = selectOption(session, SessionConfigOptionCategory.MODEL, "model")
+    val model = modelOption
     modelConfigId = model?.id
     return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed)
   }
