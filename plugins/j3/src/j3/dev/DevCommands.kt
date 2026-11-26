@@ -13,7 +13,9 @@ import com.intellij.openapi.wm.WindowManager
 import java.awt.image.BufferedImage
 import javax.imageio.ImageIO
 import j3.J3Paths
+import j3.actions.ProjectActions
 import j3.agents.AgentDefinitions
+import j3.ui.panel.ThreadTerminals
 import j3.permissions.PermissionMode
 import j3.projects.J3Projects
 import j3.threads.ThreadState
@@ -62,6 +64,7 @@ internal class DevCommands : ProjectActivity {
           "diff" -> diff(project)
           "worktree" -> worktree(project)
           "settle-last" -> settleLast()
+          "panel" -> panel(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
@@ -171,6 +174,25 @@ internal class DevCommands : ProjectActivity {
     val after = sessions.store.get(thread.id)
     val answer = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.AgentMessage>().lastOrNull()?.text
     LOG.info("j3 dev worktree: path=${after?.worktreePath} branch=${after?.branch} answer=$answer")
+  }
+
+  /** A worktree thread on a repository with a `j3.json`: the setup script must have run, and a terminal opens in the worktree. */
+  private suspend fun panel(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    Files.writeString(java.nio.file.Path.of(repository, "j3.json"),
+      """{"scripts":[{"name":"Setup","command":"touch setup-ran","runOnWorktreeCreate":true},{"name":"Test","command":"echo tests"}]}""")
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    sessions.get(thread.id).send("pwd")
+    val after = sessions.store.get(thread.id) ?: return
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    ThreadTerminals.open(project, after, "echo j3-terminal-ok")
+    delay(3000)
+    val setupRan = after.worktreePath?.let { Files.exists(java.nio.file.Path.of(it, "setup-ran")) }
+    LOG.info("j3 dev panel: setupRan=$setupRan scripts=${ProjectActions.load(repository).scripts.map { it.name }} worktree=${after.worktreePath}")
   }
 
   private fun settleLast() {

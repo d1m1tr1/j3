@@ -62,6 +62,9 @@ internal class J3WorkspaceOpenedMarker : ProjectActivity {
     project.service<RootAttacher>().start()
     // The thread list is the way into everything else, so it is always showing when the window appears.
     val toolWindows = ToolWindowManager.getInstance(project)
-    toolWindows.invokeLater { toolWindows.getToolWindow("Threads")?.show() }
+    toolWindows.invokeLater {
+      toolWindows.getToolWindow("Threads")?.show()
+      toolWindows.getToolWindow("Thread")?.show()
+    }
   }
 }

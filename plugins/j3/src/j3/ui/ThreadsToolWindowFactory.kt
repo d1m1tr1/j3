@@ -16,7 +16,13 @@ import j3.agents.AgentDefinitions
 import j3.projects.J3Projects
 import j3.projects.RootAttacher
 import j3.sessions.ThreadSessions
+import com.intellij.openapi.application.EDT
 import j3.threads.ThreadState
+import j3.threads.TranscriptItem
+import j3.worktrees.WorktreeException
+import j3.worktrees.WorktreeManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import j3.ui.chat.ThreadFiles
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
@@ -58,7 +64,7 @@ internal class ThreadsController(private val project: Project, private val scope
   val actions = ThreadsPanelActions(
     newThread = ::newThread,
     open = ::open,
-    settle = { id, settled -> sessions.store.update(id) { it.copy(state = if (settled) ThreadState.SETTLED else ThreadState.IDLE) } },
+    settle = ::settle,
     delete = ::delete,
   )
 
@@ -69,10 +75,54 @@ internal class ThreadsController(private val project: Project, private val scope
     val names = agents.map { it.name }.toTypedArray()
     val picked = Messages.showDialog(project, "Which agent should work in ${folder.name}?", "New Thread", names + "Cancel", 0, null)
     if (picked !in agents.indices) return
+    // A worktree is only on offer when the folder is the top of a git checkout.
+    var inWorktree = false
+    if (WorktreeManager().isRepository(folder.path)) {
+      val where = Messages.showDialog(
+        project,
+        "Work directly in ${folder.name}, or in a separate worktree on a new branch? A worktree keeps this thread's changes apart from your checkout and from other threads.",
+        "New Thread", arrayOf("Project Folder", "New Worktree", "Cancel"), 0, null,
+      )
+      if (where != 0 && where != 1) return
+      inWorktree = where == 1
+    }
     J3Projects().add(folder.path)
     project.service<RootAttacher>().sync()
-    val thread = sessions.store.create(folder.path, agents[picked].id, null, "New thread")
+    val thread = sessions.store.create(folder.path, agents[picked].id, null, "New thread", wantsWorktree = inWorktree)
     open(thread.id)
+  }
+
+  /**
+   * Settling takes the thread's worktree out of the window and leaves it on disk. If nothing in it would be lost, the
+   * user is asked whether to remove the folder as well; a worktree that holds unsaved work is never offered for removal.
+   */
+  private fun settle(threadId: String, settled: Boolean) {
+    val thread = sessions.store.update(threadId) { it.copy(state = if (settled) ThreadState.SETTLED else ThreadState.IDLE) }
+    val worktree = thread.worktreePath ?: return
+    if (!settled) return
+    scope.launch(Dispatchers.IO) {
+      val manager = WorktreeManager()
+      val status = runCatching { manager.status(worktree) }.getOrNull() ?: return@launch
+      if (!status.exists || !status.safeToRemove) return@launch
+      val remove = withContext(Dispatchers.EDT) {
+        Messages.showYesNoDialog(
+          project,
+          "The worktree of \"${thread.title}\" has nothing uncommitted and no commits that exist only there. Remove its folder? The branch ${thread.branch} is kept.",
+          "Settle Thread", "Remove Folder", "Keep", null,
+        ) == Messages.YES
+      }
+      if (!remove) return@launch
+      try {
+        manager.remove(thread.projectPath, worktree)
+        sessions.close(threadId)
+        sessions.store.update(threadId) { it.copy(worktreePath = null, wantsWorktree = false) }
+        sessions.store.append(threadId, TranscriptItem.Notice("worktree-removed-${System.nanoTime()}", "The worktree folder was removed. Branch ${thread.branch} is kept.", false))
+        sessions.store.flush(threadId)
+      }
+      catch (e: WorktreeException) {
+        withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, e.message ?: "The worktree could not be removed.", "Settle Thread") }
+      }
+    }
   }
 
   private fun open(threadId: String) {

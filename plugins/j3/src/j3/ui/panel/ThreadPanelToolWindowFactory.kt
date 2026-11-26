@@ -1,0 +1,85 @@
+package j3.ui.panel
+
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorManagerEvent
+import com.intellij.openapi.fileEditor.FileEditorManagerListener
+import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowFactory
+import j3.actions.ProjectActions
+import j3.sessions.ThreadSessions
+import j3.ui.chat.ThreadVirtualFile
+import j3.workspace.J3Workspace
+import j3.worktrees.WorktreeManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.jetbrains.jewel.bridge.addComposeTab
+
+/** The panel for the selected thread, docked on the right of the j3 window. */
+internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
+  override suspend fun isApplicableAsync(project: Project): Boolean = J3Workspace.isWorkspace(project)
+
+  override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+    val controller = project.service<ThreadPanelController>()
+    toolWindow.addComposeTab("") {
+      val state by controller.state.collectAsState()
+      ThreadPanel(state, controller.actions)
+    }
+  }
+}
+
+/** Follows the selected thread tab and keeps the panel's facts about it (scripts, what is unsaved) up to date. */
+@OptIn(FlowPreview::class)
+@Service(Service.Level.PROJECT)
+internal class ThreadPanelController(private val project: Project, scope: CoroutineScope) {
+  private val sessions get() = ThreadSessions.getInstance()
+  private val selected = MutableStateFlow<String?>(null)
+  private val _state = MutableStateFlow<ThreadPanelState?>(null)
+  val state: StateFlow<ThreadPanelState?> = _state
+
+  init {
+    selected.value = (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId
+    project.messageBus.connect(scope).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+      override fun selectionChanged(event: FileEditorManagerEvent) {
+        // A diff or a file opened from a thread keeps that thread's panel; only another thread replaces it.
+        (event.newFile as? ThreadVirtualFile)?.let { selected.value = it.threadId }
+      }
+    })
+    scope.launch {
+      // Reading the scripts and asking git what is unsaved costs a few process starts, so not on every streamed chunk.
+      combine(selected, sessions.store.revision) { id, _ -> id }.debounce(REFRESH_AFTER_MS).collect { id -> _state.value = read(id) }
+    }
+  }
+
+  val actions = ThreadPanelActions(
+    openTerminal = { current()?.let { ThreadTerminals.open(project, it) } },
+    runScript = { script -> current()?.let { ThreadTerminals.open(project, it, script.command, "${script.name} · ${it.title}") } },
+  )
+
+  private fun current() = selected.value?.let { sessions.store.get(it) }
+
+  private suspend fun read(threadId: String?): ThreadPanelState? {
+    val thread = threadId?.let { sessions.store.get(it) } ?: return null
+    return withContext(Dispatchers.IO) {
+      val actions = ProjectActions.load(thread.projectPath)
+      val status = thread.worktreePath?.let { path -> runCatching { WorktreeManager().status(path) }.getOrNull() }
+      threadPanelState(thread, actions, status)
+    }
+  }
+
+  private companion object {
+    const val REFRESH_AFTER_MS = 400L
+  }
+}

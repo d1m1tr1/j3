@@ -6,6 +6,7 @@
 
   <dependencies>
     <plugin id="Git4Idea"/>
+    <plugin id="org.jetbrains.plugins.terminal"/>
     <plugin id="com.intellij.modules.compose"/>
     <module name="intellij.platform.vcs"/>
     <module name="intellij.platform.vcs.impl"/>
@@ -36,6 +37,7 @@
     <postStartupActivity implementation="j3.dev.DevCommands"/>
     <fileEditorProvider implementation="j3.ui.chat.ThreadEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
+    <toolWindow id="Thread" anchor="right" secondary="false" factoryClass="j3.ui.panel.ThreadPanelToolWindowFactory"/>
     <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
   </extensions>
 
