@@ -343,6 +343,72 @@ class ThreadSessionQueueTest {
   }
 
   @Test
+  fun `a message sent while idle is never shown as waiting`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val sent = f.session.submit("long")!!
+      // Straight after handing it over, before the worker can have picked it up.
+      assertTrue(f.session.queued.value.isEmpty(), "shown as waiting: ${f.session.queued.value}")
+      assertTrue(!sent.waiting)
+      f.awaitRunning()
+      f.session.stop()
+      f.awaitIdle()
+    }
+  }
+
+  @Test
+  fun `a removed message tells whoever sent it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      launch { f.session.send("long") }
+      f.awaitRunning()
+      var dropped = 0
+      val waiting = f.session.submit("count", onDropped = { dropped++ })!!
+      f.session.removeQueued(waiting.message.id)
+      assertEquals(1, dropped)
+      f.session.stop()
+      f.awaitIdle()
+    }
+  }
+
+  @Test
+  fun `a cancel the agent never answers does not hold up later messages`() = withTempHome {
+    agentTest { background ->
+      val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val prompted = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val agent = AgentDefinition("deaf", "Deaf") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow {
+            if (text == "first") { prompted.complete(Unit); release.await() }
+            emit(AgentEvent.MessageChunk("answer to $text"))
+            emit(AgentEvent.TurnEnded("end_turn"))
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() { kotlinx.coroutines.awaitCancellation() }
+          override fun close() {}
+        }
+      }
+      val f = fixture(background, agent, slow = false)
+      f.session.cancelTimeoutMs = 200
+      f.session.submit("first")
+      // Only once the agent has the prompt is there anything to cancel.
+      withTimeout(10_000) { prompted.await() }
+      val stopping = launch { f.session.stop() }
+      delay(50)
+      release.complete(Unit)
+      withTimeout(10_000) { stopping.join() }
+      withTimeout(10_000) { while (f.state() != ThreadState.IDLE) delay(5) }
+      delay(100)
+      withTimeout(10_000) { f.session.send("second") }
+      assertEquals("answer to second", f.answers().last())
+    }
+  }
+
+  @Test
   fun `queueing when nothing runs sends at once`() = withTempHome {
     agentTest { background ->
       val f = fixture(background, slow = false)

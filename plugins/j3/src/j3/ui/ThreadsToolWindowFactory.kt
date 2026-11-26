@@ -99,6 +99,12 @@ internal class ThreadsController(private val project: Project, private val scope
     }
     // A worktree is only on offer when the folder is the top of a git checkout.
     var inWorktree = false
+    // Someone can pick one of j3's own scratch folders here; that stays a thread without a project.
+    val pickedScratch = Scratch.isScratch(folderPath)
+    if (pickedScratch) {
+      open(sessions.store.create(folderPath, agents[picked].id, null, "New thread").id)
+      return
+    }
     if (WorktreeManager().isRepository(folderPath)) {
       val where = Messages.showDialog(
         project,

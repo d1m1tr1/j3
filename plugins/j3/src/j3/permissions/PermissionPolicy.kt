@@ -58,6 +58,9 @@ private fun isInside(path: String, folder: String): Boolean {
     val root = Path.of(folder)
     val target = Path.of(path)
     if (!root.isAbsolute || !target.isAbsolute) return false
+    // Where ".." leads depends on the links before it, which collapsing the text gets wrong: "folder/link/../x" reads
+    // as "folder/x" and is in fact next to wherever the link points. Such a path is never approved without the user.
+    if (target.any { it.toString() == ".." }) return false
     val realRoot = real(root.normalize())
     if (realRoot.parent == null) return false
     val realTarget = real(target.normalize())

@@ -116,8 +116,12 @@ class AcpAgentConnection(
     val efforts = choices(effort)
     // An agent may offer both a model list and a "model" option (Codex does, and its list repeats every model once
     // per effort level). The option is the shorter, truer list, and effort has its own option beside it.
-    val modelOption = selectOption(session, SessionConfigOptionCategory.MODEL, "model")
-    if (modelOption == null && session.modelsSupported && session.availableModels.isNotEmpty()) {
+    // Only an option the agent itself marks as the model one replaces a model list; one merely called "model" is
+    // trusted only when there is no list to go by.
+    val hasModelList = session.modelsSupported && session.availableModels.isNotEmpty()
+    val modelOption = if (hasModelList) selects(session).firstOrNull { it.category == SessionConfigOptionCategory.MODEL }
+                      else selectOption(session, SessionConfigOptionCategory.MODEL, "model")
+    if (modelOption == null && hasModelList) {
       val models = session.availableModels.map { ModelChoice(it.modelId.value, it.name) }
       return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed)
     }
@@ -212,10 +216,12 @@ class AcpAgentConnection(
 
   /** The agent's select option of this [category], or failing that the one with this [id]. */
   private fun selectOption(session: ClientSession, category: SessionConfigOptionCategory, id: String): SessionConfigOption.Select? {
-    if (!session.configOptionsSupported) return null
-    val selects = session.configOptions.value.filterIsInstance<SessionConfigOption.Select>()
+    val selects = selects(session)
     return selects.firstOrNull { it.category == category } ?: selects.firstOrNull { it.id.value == id }
   }
+
+  private fun selects(session: ClientSession): List<SessionConfigOption.Select> =
+    if (!session.configOptionsSupported) emptyList() else session.configOptions.value.filterIsInstance<SessionConfigOption.Select>()
 
   override suspend fun selectEffort(effortId: String) {
     val session = session ?: return

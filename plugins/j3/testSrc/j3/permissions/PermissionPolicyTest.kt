@@ -64,9 +64,19 @@ class PermissionPolicyTest {
   }
 
   @Test
-  fun `dot dot segments are resolved before the check`() {
+  fun `a path with dot dot segments is never approved by itself`() {
     assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/sub/../../etc/x"), "/repo"))
-    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/sub/../a.txt"), "/repo"))
+    // Even one that seems to stay inside: where ".." leads depends on links only the file system knows about.
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/sub/../a.txt"), "/repo"))
+  }
+
+  @Test
+  fun `dot dot after a link out of the folder does not pass as inside`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val repo = java.nio.file.Files.createDirectories(dir.resolve("repo"))
+    val outside = java.nio.file.Files.createDirectories(dir.resolve("outside/deep"))
+    java.nio.file.Files.createSymbolicLink(repo.resolve("link"), outside)
+    // Written out it looks like repo/payload; on disk it is outside/payload.
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/link/../payload"), repo.toString()))
   }
 
   @Test

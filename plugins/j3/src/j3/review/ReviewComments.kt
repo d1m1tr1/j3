@@ -36,6 +36,27 @@ class ReviewComments(private val root: Path = J3Paths.threads()) {
     }
   }
 
+  /** The comments that would go out with the next message: all of them except those already promised to one. */
+  fun pending(threadId: String): List<ReviewComment> {
+    // The promises are looked at first and the file second. A comment is deleted before its promise is dropped, so
+    // one that is no longer promised here is also no longer in the file read afterwards; the other way round, a
+    // comment sent a moment ago could be read from the file and then found unpromised, and go out twice.
+    val promised = reserved.toSet()
+    return list(threadId).filter { it.id !in promised }
+  }
+
+  /**
+   * Marks comments as belonging to a message that is on its way to the agent. Shared by everything in the app, so a
+   * second chat tab on the same thread does not send them again.
+   */
+  fun reserve(ids: Collection<String>) {
+    if (reserved.addAll(ids)) _revision.value++
+  }
+
+  fun release(ids: Collection<String>) {
+    if (reserved.removeAll(ids.toSet())) _revision.value++
+  }
+
   @Synchronized
   fun add(threadId: String, path: String, startLine: Int, endLine: Int, quote: String, text: String): ReviewComment {
     val comment = ReviewComment(UUID.randomUUID().toString(), path, startLine, endLine, quote.take(MAX_QUOTE), text)
@@ -68,5 +89,8 @@ class ReviewComments(private val root: Path = J3Paths.threads()) {
 
   private companion object {
     const val MAX_QUOTE = 400
+
+    /** Ids of comments promised to a message, for every thread: ids are unique, so one set serves all. */
+    val reserved: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
   }
 }

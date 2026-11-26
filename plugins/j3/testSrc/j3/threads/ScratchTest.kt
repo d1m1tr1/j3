@@ -23,6 +23,52 @@ class ScratchTest {
   }
 
   @Test
+  fun `a link under the scratch folder to somewhere else is not scratch`() = withTempHome { home ->
+    val project = Files.createDirectories(home.resolve("elsewhere/project"))
+    Files.createDirectories(home.resolve("scratch"))
+    val link = Files.createSymbolicLink(home.resolve("scratch/looks-scratch"), project)
+    assertFalse(Scratch.isScratch(link.toString()))
+  }
+
+  @Test
+  fun `a scratch folder named through another spelling of the home is still scratch`() = withTempHome { home ->
+    val folder = Scratch.newFolder(LocalDate.of(2026, 11, 26), "abcdefgh")
+    val alias = Files.createSymbolicLink(home.resolveSibling(home.fileName.toString() + "-alias"), home)
+    try {
+      assertTrue(Scratch.isScratch(alias.resolve("scratch").resolve(folder.fileName).toString()))
+    }
+    finally {
+      Files.delete(alias)
+    }
+  }
+
+  @Test
+  fun `deleting a scratch folder does not follow links out of it`() = withTempHome { home ->
+    val outside = Files.createDirectories(home.resolve("elsewhere"))
+    Files.writeString(outside.resolve("keep.txt"), "keep")
+    val folder = Scratch.newFolder(LocalDate.of(2026, 11, 26), "abcdefgh")
+    Files.writeString(folder.resolve("a.txt"), "x")
+    Files.createDirectories(folder.resolve("sub"))
+    Files.createSymbolicLink(folder.resolve("sub/link"), outside)
+    assertTrue(Scratch.delete(folder.toString()))
+    assertFalse(Files.exists(folder))
+    assertEquals("keep", Files.readString(outside.resolve("keep.txt")))
+  }
+
+  @Test
+  fun `only a scratch folder itself can be deleted this way`() = withTempHome { home ->
+    val outside = Files.createDirectories(home.resolve("elsewhere"))
+    Files.createDirectories(home.resolve("scratch"))
+    val link = Files.createSymbolicLink(home.resolve("scratch/link"), outside)
+    val nested = Files.createDirectories(Scratch.newFolder(LocalDate.of(2026, 11, 26), "abcdefgh").resolve("deep"))
+    assertFalse(Scratch.delete(outside.toString()))
+    assertFalse(Scratch.delete(link.toString()))
+    assertFalse(Scratch.delete(home.resolve("scratch").toString()))
+    assertFalse(Scratch.delete(nested.toString()))
+    assertTrue(Files.isDirectory(outside) && Files.isDirectory(nested))
+  }
+
+  @Test
   fun `only folders under the scratch folder are scratch`() = withTempHome { home ->
     assertTrue(Scratch.isScratch(home.resolve("scratch/2026-11-26-abc").toString()))
     assertTrue(Scratch.isScratch(home.resolve("scratch/x/../2026-11-26-abc").toString()))

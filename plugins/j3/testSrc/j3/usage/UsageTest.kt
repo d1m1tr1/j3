@@ -88,4 +88,16 @@ class UsageTest {
       assertEquals(24_300, ThreadStore().get(id)!!.usage!!.used)
     }
   }
+
+  @Test
+  fun `a scratch thread asks git nothing, even when its folder is a repository`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = j3.threads.Scratch.newFolder(id = "abcdefgh")
+      j3.worktrees.gitRepo(folder)
+      val store = ThreadStore()
+      val id = store.create(folder.toString(), "replay", null, "New thread").id
+      ThreadSession(id, store, AgentDefinitions.replay, background).send("pwd")
+      assertNull(store.get(id)!!.baseCommit)
+    }
+  }
 }

@@ -118,4 +118,18 @@ class ReviewCommentsTest {
     Files.writeString(home.resolve("threads/t1/comments.json"), "not json")
     assertTrue(ReviewComments().list("t1").isEmpty())
   }
+
+  @Test
+  fun `a reserved comment is not pending for anyone until it is released`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val first = ReviewComments(dir)
+    val second = ReviewComments(dir)
+    val comment = first.add("t", "a.txt", 1, 1, "x", "fix")
+    assertEquals(listOf(comment), second.pending("t"))
+    first.reserve(listOf(comment.id))
+    // Another chat tab on the same thread has its own object but must see the same promise.
+    assertEquals(emptyList<ReviewComment>(), second.pending("t"))
+    assertEquals(listOf(comment), second.list("t"))
+    second.release(listOf(comment.id))
+    assertEquals(listOf(comment), first.pending("t"))
+  }
 }

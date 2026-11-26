@@ -201,7 +201,7 @@ class ThreadSessionModesTest {
   // --- the agent's own mode must end up matching the thread's ---------------------------------------------------------
 
   /** An agent whose start and mode switches take time, and which remembers the mode it was last put in. */
-  private class SlowModes(private val startMs: Long, private val switchMs: Long, private val accepts: Boolean = true) : AgentConnection {
+  private class SlowModes(private val startMs: Long, private val switchMs: Long, @Volatile var accepts: Boolean = true) : AgentConnection {
     @Volatile var mode: String = "auto"
     override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
       delay(startMs)
@@ -262,13 +262,28 @@ class ThreadSessionModesTest {
   }
 
   @Test
-  fun `an agent that does not take the mode is reported in the thread`() = withTempHome {
+  fun `an agent that does not take the thread's mode at the start is sent nothing`() = withTempHome {
     agentTest { background ->
       val f = slowFixture(background, SlowModes(startMs = 0, switchMs = 0, accepts = false), PermissionMode.SUPERVISED)
       f.session.send("go")
       val notices = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>()
-      assertEquals(listOf("The agent could not be switched to its Supervised mode, so it may act without asking. j3 still applies Supervised to every request the agent sends."), notices.map { it.text })
+      assertEquals(listOf("The agent could not be switched to its Supervised mode, so nothing was sent to it. Send the message again to retry, or pick another mode."), notices.map { it.text })
       assertTrue(notices.single().isError)
+      // The agent is still in whatever mode it started in; a prompt there could act without asking.
+      assertTrue(f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage })
+    }
+  }
+
+  @Test
+  fun `an agent that refuses a mode change in the middle of a thread is reported`() = withTempHome {
+    agentTest { background ->
+      val connection = SlowModes(startMs = 0, switchMs = 0, accepts = true)
+      val f = slowFixture(background, connection, PermissionMode.SUPERVISED)
+      f.session.send("go")
+      connection.accepts = false
+      f.session.selectPermissionMode(PermissionMode.AUTO_ACCEPT_EDITS)
+      val notices = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>()
+      assertEquals(listOf("The agent could not be switched to its Auto-accept edits mode, so it may act without asking. j3 still applies Auto-accept edits to every request the agent sends."), notices.map { it.text })
     }
   }
 

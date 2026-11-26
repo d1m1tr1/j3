@@ -50,18 +50,21 @@ class ChatViewModel(
   private val scope: CoroutineScope,
   private val comments: ReviewComments = ReviewComments(),
 ) {
-  /** Comments that belong to a message already given to the session. */
-  private val reserved: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+  // Several things can ask for a refresh at the same moment, on different threads. Reading and publishing is one
+  // step, so an older reading can never be published over a newer one and leave the view behind for good.
+  // Declared before the listeners below are started: they use it straight away.
+  private val refreshLock = Any()
   private val _state = MutableStateFlow(read())
+  private fun refresh() = synchronized(refreshLock) { _state.value = read() }
   val state: StateFlow<ChatState> = _state
 
   init {
     // The revision cannot skip the last change, so the view never ends up showing a finished turn as running.
-    scope.launch { store.revision.collect { _state.value = read() } }
-    scope.launch { session.models.collect { _state.value = read() } }
-    scope.launch { session.efforts.collect { _state.value = read() } }
-    scope.launch { comments.revision.collect { _state.value = read() } }
-    scope.launch { session.queued.collect { _state.value = read() } }
+    scope.launch { store.revision.collect { refresh() } }
+    scope.launch { session.models.collect { refresh() } }
+    scope.launch { session.efforts.collect { refresh() } }
+    scope.launch { comments.revision.collect { refresh() } }
+    scope.launch { session.queued.collect { refresh() } }
   }
 
   /**
@@ -70,24 +73,28 @@ class ChatViewModel(
    */
   fun send(text: String) {
     // Comments already promised to a message that is on its way are not offered to this one.
-    val pending = comments.list(threadId).filter { it.id !in reserved }
+    val pending = comments.pending(threadId)
     if (text.isBlank() && pending.isEmpty()) return
     val ids = pending.map { it.id }
-    reserved += ids
+    comments.reserve(ids)
     // The session says whether the message is waiting or going out; this view's own idea of "running" can be a moment
     // old. Comments are deleted when the agent gets them, or at once when they are part of a waiting message, and
     // handed back if the turn ends before the agent got anything.
     val submitted = session.submit(
       formatReview(pending, text),
-      onAccepted = { comments.clear(threadId, ids); reserved -= ids.toSet() },
-      onDropped = { reserved -= ids.toSet(); _state.value = read() },
+      // Whatever happens to the file, the promise ends here: a comment that could not be deleted shows up again
+      // instead of staying hidden for good.
+      onAccepted = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } },
+      onDropped = { comments.release(ids) },
     )
     if (submitted == null) {
-      reserved -= ids.toSet()
+      comments.release(ids)
       return
     }
-    if (submitted.waiting) comments.clear(threadId, ids)
-    _state.value = read()
+    if (submitted.waiting) {
+      // Part of a waiting message from here on. If that message is removed, the comments went with it.
+      try { comments.clear(threadId, ids) } finally { comments.release(ids) }
+    }
   }
 
   fun sendNow(id: String) {
@@ -139,7 +146,7 @@ class ChatViewModel(
       permissionModes = modes,
       efforts = session.efforts.value,
       effortId = thread?.effortId,
-      comments = if (thread == null) emptyList() else comments.list(threadId).filter { it.id !in reserved },
+      comments = if (thread == null) emptyList() else comments.pending(threadId),
       queued = session.queued.value,
     )
   }

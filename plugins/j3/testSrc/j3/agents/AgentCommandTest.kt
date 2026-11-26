@@ -53,6 +53,16 @@ class AgentCommandTest {
   }
 
   @Test
+  fun `a relative path entry is skipped`(@TempDir dir: Path) {
+    // Relative to wherever j3 happens to run, and the agent is started in the thread's folder: not the same place.
+    val cwd = Path.of("").toAbsolutePath()
+    val relative = runCatching { cwd.relativize(dir) }.getOrNull() ?: return
+    program(dir, "npx")
+    assertNull(resolveCommand("npx", relative.toString()))
+    assertNull(resolveCommand("npx", "."))
+  }
+
+  @Test
   fun `the codex command runs the pinned adapter through npx`(@TempDir dir: Path) {
     val npx = program(dir, "npx")
     assertEquals(listOf(npx.toString(), "-y", "@agentclientprotocol/codex-acp@2.12.1"), codexCommand(mapOf("PATH" to dir.toString())))
@@ -67,6 +77,13 @@ class AgentCommandTest {
   @Test
   fun `codex has all four permission modes and is offered for new threads`() {
     assertEquals(j3.permissions.PermissionMode.entries.toList(), AgentDefinitions.codex.modes)
+    assertEquals(
+      mapOf(
+        j3.permissions.PermissionMode.SUPERVISED to "read-only", j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS to "workspace-write",
+        j3.permissions.PermissionMode.AUTO to "agent", j3.permissions.PermissionMode.FULL_ACCESS to "agent-full-access",
+      ),
+      AgentDefinitions.codex.modeIds,
+    )
     assertEquals(listOf("claude", "codex", "replay"), AgentDefinitions.all().map { it.id })
     assertEquals("Codex", AgentDefinitions.byId("codex")?.name)
   }

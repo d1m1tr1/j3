@@ -1,8 +1,14 @@
 package j3.threads
 
 import j3.J3Paths
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.time.LocalDate
 
 /**
@@ -12,18 +18,74 @@ import java.time.LocalDate
 object Scratch {
   /** Makes a new folder named for [now] and the start of [id]; a name already taken gets a number. */
   fun newFolder(now: LocalDate = LocalDate.now(), id: String): Path {
+    val root = Files.createDirectories(J3Paths.scratch())
     val name = "$now-${id.take(8)}"
-    var folder = J3Paths.scratch().resolve(name)
     var attempt = 1
-    while (Files.exists(folder)) folder = J3Paths.scratch().resolve("$name-${++attempt}")
-    return Files.createDirectories(folder)
+    while (true) {
+      val folder = root.resolve(if (attempt == 1) name else "$name-$attempt")
+      try {
+        // Created, not "checked and then created": two threads started in the same instant never share a folder.
+        return Files.createDirectory(folder)
+      }
+      catch (_: FileAlreadyExistsException) {
+        attempt++
+      }
+    }
   }
 
+  /**
+   * Whether [projectPath] is a folder inside the scratch folder. Decided by where the path really is, not by how it
+   * is spelled: a link placed under the scratch folder that points at a real project is that project, and the
+   * scratch folder reached through another name for the j3 home is still scratch.
+   */
   fun isScratch(projectPath: String): Boolean {
-    val path = Path.of(projectPath)
+    val path = runCatching { Path.of(projectPath) }.getOrNull() ?: return false
     if (!path.isAbsolute) return false
-    val root = J3Paths.scratch().toAbsolutePath().normalize()
-    val normal = path.normalize()
-    return normal != root && normal.startsWith(root)
+    return try {
+      val root = real(J3Paths.scratch().toAbsolutePath().normalize())
+      val target = real(path.normalize())
+      target != root && target.startsWith(root)
+    }
+    catch (_: IOException) {
+      false
+    }
+  }
+
+  /**
+   * Deletes a scratch folder with what is in it. Only a folder directly inside the scratch folder, and never through
+   * a link: links found inside are removed as links, whatever they point to is left alone. False if nothing was deleted.
+   */
+  fun delete(folder: String): Boolean {
+    val path = runCatching { Path.of(folder) }.getOrNull() ?: return false
+    if (!path.isAbsolute || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) return false
+    try {
+      val root = J3Paths.scratch().toRealPath()
+      if (path.toRealPath().parent != root) return false
+      // walkFileTree does not follow links unless asked to.
+      Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
+        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+          Files.delete(file)
+          return FileVisitResult.CONTINUE
+        }
+
+        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+          Files.delete(dir)
+          return FileVisitResult.CONTINUE
+        }
+      })
+      return true
+    }
+    catch (_: IOException) {
+      return false
+    }
+  }
+
+  /** [path] with links resolved for as much of it as exists; the rest appended as written. */
+  private fun real(path: Path): Path {
+    var existing: Path? = path
+    while (existing != null && !Files.exists(existing)) existing = existing.parent
+    if (existing == null) return path
+    val resolved = existing.toRealPath()
+    return if (existing == path) resolved else resolved.resolve(existing.relativize(path)).normalize()
   }
 }

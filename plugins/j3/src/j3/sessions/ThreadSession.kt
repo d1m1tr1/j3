@@ -10,6 +10,7 @@ import j3.permissions.PermissionRequest
 import j3.permissions.decide
 import j3.permissions.label
 import j3.threads.ThreadState
+import j3.threads.Scratch
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.threads.TranscriptReducer
@@ -24,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -86,7 +88,11 @@ class ThreadSession(
   @Volatile private var pendingSetup: Pair<String, CompletableDeferred<String?>>? = null
 
   /** A message waiting for its turn, with what to do at the moment it is handed to the agent. */
-  private class Pending(val message: QueuedMessage, val onAccepted: () -> Unit, val onDropped: () -> Unit = {})
+  private class Pending(
+    val message: QueuedMessage, val onAccepted: () -> Unit, val onDropped: () -> Unit = {},
+    /** Handed in while nothing was running: it starts at once and is never shown as waiting. */
+    val immediate: Boolean = false,
+  )
 
   /** What [submit] did with a message: [waiting] is true when a turn was running and the message was put behind it. */
   class Submitted(val message: QueuedMessage, val waiting: Boolean)
@@ -109,6 +115,9 @@ class ThreadSession(
    * land on N+1.
    */
   private val transition = Mutex()
+
+  /** How long a cancel may take before the agent is given up on. */
+  internal var cancelTimeoutMs = 5_000L
 
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
@@ -145,7 +154,7 @@ class ThreadSession(
     val message = QueuedMessage(UUID.randomUUID().toString(), text)
     val token = synchronized(gate) {
       val token = if (workerActive) null else claim()
-      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped)) else pending.addLast(Pending(message, onAccepted, onDropped))
+      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true)) else pending.addLast(Pending(message, onAccepted, onDropped))
       publishQueued()
       token
     }
@@ -171,7 +180,7 @@ class ThreadSession(
     if (text.isBlank()) return
     val token = synchronized(gate) {
       check(!workerActive) { "A turn is already running." }
-      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted))
+      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted, immediate = true))
       publishQueued()
       claim()
     }
@@ -182,10 +191,14 @@ class ThreadSession(
   fun queue(text: String): QueuedMessage = submit(text)?.message ?: QueuedMessage("", text)
 
   fun removeQueued(id: String) {
-    synchronized(gate) {
-      pending.removeAll { it.message.id == id }
+    val removed = synchronized(gate) {
+      val removed = pending.filter { it.message.id == id }
+      pending.removeAll(removed)
       publishQueued()
+      removed
     }
+    // It will never reach the agent: whoever sent it gets back what it was holding for it.
+    for (message in removed) message.onDropped()
   }
 
   /**
@@ -256,7 +269,7 @@ class ThreadSession(
   }
 
   private fun publishQueued() {
-    _queued.value = pending.map { it.message }
+    _queued.value = pending.filter { !it.immediate }.map { it.message }
   }
 
   /** One turn. True when it ended the ordinary way: the agent finished, nothing failed and nobody stopped it. */
@@ -370,7 +383,7 @@ class ThreadSession(
    */
   suspend fun selectPermissionMode(mode: PermissionMode) {
     store.update(threadId) { it.copy(permissionMode = mode) }
-    connection?.let { applyMode(it) }
+    connection?.let { applyMode(it, atStart = false) }
   }
 
   /**
@@ -378,8 +391,8 @@ class ThreadSession(
    * the stored mode as it is when its turn comes: however mode changes and the agent's start overlap, the last one to
    * run sees the mode the user ended on, so the agent cannot be left in a looser mode than the thread shows.
    */
-  private suspend fun applyMode(connection: AgentConnection) = modeLock.withLock {
-    val thread = store.get(threadId) ?: return@withLock
+  private suspend fun applyMode(connection: AgentConnection, atStart: Boolean): Boolean = modeLock.withLock {
+    val thread = store.get(threadId) ?: return@withLock false
     val mode = thread.permissionMode
     val agentMode = agent.modeIds[mode]
     if (agentMode != null) {
@@ -393,9 +406,12 @@ class ThreadSession(
         false
       }
       if (!switched) {
-        val text = "The agent could not be switched to its ${mode.label} mode, so it may act without asking. " +
-                   "j3 still applies ${mode.label} to every request the agent sends."
+        val text = if (atStart) "The agent could not be switched to its ${mode.label} mode, so nothing was sent to it. " +
+                                "Send the message again to retry, or pick another mode."
+                   else "The agent could not be switched to its ${mode.label} mode, so it may act without asking. " +
+                        "j3 still applies ${mode.label} to every request the agent sends."
         store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", text, isError = true))
+        if (atStart) return@withLock false
       }
     }
     for ((key, open) in openPermissions.entries.toList()) {
@@ -405,6 +421,7 @@ class ThreadSession(
       connection.answerPermission(open.requestId, decision.choiceId)
     }
     if (openPermissions.isEmpty() && running.get() && store.get(threadId)?.state == ThreadState.WAITING) setState(ThreadState.WORKING)
+    true
   }
 
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */
@@ -439,7 +456,13 @@ class ThreadSession(
         markResolved(key, null, automatic = false)
         answer.complete(null)
       }
-      if (running.get()) connection?.cancel()
+      if (running.get()) {
+        val connection = connection ?: return
+        // An agent that never answers the cancel must not hold the lock the next turn needs: after a while it is
+        // given up on and its connection closed, which ends the turn it was in.
+        val answered = withTimeoutOrNull(cancelTimeoutMs) { connection.cancel() }
+        if (answered == null) dropConnection()
+      }
     }
   }
 
@@ -459,7 +482,8 @@ class ThreadSession(
   private suspend fun prepareWorkspace(text: String, turn: Int, reducer: TranscriptReducer): Boolean {
     val thread = store.get(threadId) ?: return false
     if (!thread.wantsWorktree || thread.worktreePath != null) {
-      if (turn == 1 && thread.baseCommit == null) {
+      // A thread without a project has no repository to measure changes against, whatever is in its folder.
+      if (turn == 1 && thread.baseCommit == null && !Scratch.isScratch(thread.projectPath)) {
         val head = withContext(Dispatchers.IO) { runCatching { worktrees.headCommit(thread.projectPath) }.getOrNull() }
         if (head != null) store.update(threadId) { it.copy(baseCommit = head) }
       }
@@ -568,7 +592,12 @@ class ThreadSession(
       store.update(threadId) { it.copy(sessionId = info.sessionId, modelId = model, effortId = wantedEffort ?: info.currentEffortId) }
       // Published before the mode is applied, so a mode picked from now on reaches this connection too.
       connection = fresh
-      applyMode(fresh)
+      if (!applyMode(fresh, atStart = true)) {
+        // Nothing has been sent yet, so this can still be refused cleanly: an agent left in the mode it started in
+        // could act without asking while the thread shows a stricter one.
+        dropConnection()
+        return null
+      }
       return fresh
     }
     catch (e: CancellationException) {

@@ -31,7 +31,11 @@ fun resolveCommand(name: String, path: String?): String? {
   if (path.isNullOrEmpty()) return null
   for (folder in path.split(File.pathSeparator)) {
     if (folder.isEmpty()) continue
-    val candidate = runCatching { Path.of(folder, name) }.getOrNull() ?: continue
+    val entry = runCatching { Path.of(folder) }.getOrNull() ?: continue
+    // A relative entry means "relative to the current folder", and the agent is started in the thread's folder, not
+    // in j3's: the same entry would name a different program there, possibly one the repository brought along.
+    if (!entry.isAbsolute) continue
+    val candidate = entry.resolve(name)
     if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toString()
   }
   return null
