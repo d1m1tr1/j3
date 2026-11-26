@@ -411,9 +411,10 @@ class ThreadSession(
       else -> claimed ?: announced ?: "other"
     }
     val request = PermissionRequest(kind, (tool?.paths.orEmpty() + event.paths).distinct(), item.choices)
+    @Suppress("NAME_SHADOWING") val item = item.copy(kind = request.toolKind, paths = request.paths)
     when (val decision = decide(thread.permissionMode, request, thread.workDir)) {
       is PermissionDecision.Answer -> {
-        store.append(threadId, item.copy(chosenId = decision.choiceId, resolved = true, automatic = true))
+        store.append(threadId, item.copy(chosenId = decision.choiceId, resolved = true, automatic = true, mode = thread.permissionMode))
         connection.answerPermission(event.requestId, decision.choiceId)
       }
       PermissionDecision.Ask -> {
@@ -478,7 +479,7 @@ class ThreadSession(
     for ((key, open) in openPermissions.entries.toList()) {
       val decision = decide(mode, open.request, thread.workDir) as? PermissionDecision.Answer ?: continue
       if (openPermissions.remove(key) == null) continue
-      markResolved(key, decision.choiceId, automatic = true)
+      markResolved(key, decision.choiceId, automatic = true, mode = mode)
       connection.answerPermission(open.requestId, decision.choiceId)
     }
     if (openPermissions.isEmpty() && running.get() && store.get(threadId)?.state == ThreadState.WAITING) setState(ThreadState.WORKING)
@@ -688,9 +689,9 @@ class ThreadSession(
     for (key in keys) markResolved(key, null, automatic = false)
   }
 
-  private fun markResolved(permissionKey: String, choiceId: String?, automatic: Boolean) {
+  private fun markResolved(permissionKey: String, choiceId: String?, automatic: Boolean, mode: PermissionMode? = null) {
     val item = store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission ?: return
-    store.append(threadId, item.copy(chosenId = choiceId, resolved = true, automatic = automatic))
+    store.append(threadId, item.copy(chosenId = choiceId, resolved = true, automatic = automatic, mode = mode))
   }
 
   private fun setState(state: ThreadState) {

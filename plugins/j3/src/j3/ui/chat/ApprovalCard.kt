@@ -16,7 +16,11 @@ data class ApprovalCard(val heading: String, val modeNote: String, val detail: S
 fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?, mode: PermissionMode): ApprovalCard {
   val lines = item.title.lines()
   val question = lines.first()
-  val heading = when (tool?.kind) {
+  // What j3 judged the request to be, when the transcript says; older ones only have the announced tool call.
+  val kind = item.kind ?: tool?.kind
+  val paths = item.paths.ifEmpty { tool?.paths.orEmpty() }
+  val mismatch = item.kind != null && tool != null && item.kind != tool.kind
+  val heading = when (kind) {
     "execute" -> "Run a command?"
     "edit" -> "Edit a file?"
     "delete" -> "Delete a file?"
@@ -25,8 +29,10 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
     else -> question
   }
   val detail = when {
-    tool == null -> lines.drop(1).joinToString("\n").ifBlank { null }
-    tool.kind in FILE_KINDS && tool.paths.isNotEmpty() -> tool.paths.joinToString("\n")
+    // Said in so many words: the heading the agent announced is not what it is asking for.
+    mismatch -> (listOf("The request does not match what the agent announced (${tool!!.kind}).") + paths.ifEmpty { listOf(tool.title) }).joinToString("\n")
+    tool == null -> (lines.drop(1) + paths).joinToString("\n").ifBlank { null }
+    paths.isNotEmpty() && (kind in FILE_KINDS || paths != tool.paths) -> paths.joinToString("\n")
     else -> tool.title
   }
   // Allow once, then the choice that keeps applying, then the refusals; the labels stay the agent's own, because what
@@ -39,7 +45,8 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
     item.chosenId == null -> "Dismissed"
     chosen == null -> "Answered"
     !chosen.allows -> "Rejected"
-    item.automatic -> "Allowed automatically · ${mode.label}"
+    // The mode it was answered in, not the one the thread happens to be in now.
+    item.automatic -> "Allowed automatically" + (item.mode?.let { " · ${it.label}" } ?: "")
     chosen.once -> "Allowed"
     else -> "Allowed · ${chosen.label}"
   }

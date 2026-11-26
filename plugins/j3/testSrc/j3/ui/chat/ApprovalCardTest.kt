@@ -77,9 +77,35 @@ class ApprovalCardTest {
     assertEquals("Allowed · Always allow this command", approvalCard(ask(allow, always, reject, chosen = "always", resolved = true), t, PermissionMode.SUPERVISED).outcome)
     assertEquals("Rejected", approvalCard(ask(allow, reject, chosen = "reject", resolved = true), t, PermissionMode.SUPERVISED).outcome)
     assertEquals("Dismissed", approvalCard(ask(allow, reject, resolved = true), t, PermissionMode.SUPERVISED).outcome)
-    assertEquals("Allowed automatically · Auto-accept edits",
-                 approvalCard(ask(allow, reject, chosen = "allow", resolved = true, automatic = true), t, PermissionMode.AUTO_ACCEPT_EDITS).outcome)
     // An answer that is not among the choices is not reported as an approval.
     assertEquals("Answered", approvalCard(ask(allow, reject, chosen = "gone", resolved = true), t, PermissionMode.SUPERVISED).outcome)
+  }
+
+  // --- what the request itself covers ---------------------------------------------------------------------------------
+
+  @Test
+  fun `the card shows every path the request covers, not only the ones the tool call announced`() {
+    val request = ask(allow, reject).copy(kind = "edit", paths = listOf("/repo/a.txt", "/etc/hosts"))
+    val card = approvalCard(request, tool("edit", "Edit a.txt", "/repo/a.txt"), PermissionMode.SUPERVISED)
+    assertEquals("/repo/a.txt\n/etc/hosts", card.detail)
+    assertEquals("Edit a file?", card.heading)
+  }
+
+  @Test
+  fun `a request whose kind does not match what was announced is not given the announced heading`() {
+    // Announced as a read, asked for as something else: j3 treats the kind as "other" and the card must not say "Read a file?".
+    val request = ask(allow, reject, title = "Read notes.txt").copy(kind = "other", paths = listOf("/repo/notes.txt"))
+    val card = approvalCard(request, tool("read", "Read notes.txt", "/repo/notes.txt"), PermissionMode.SUPERVISED)
+    assertEquals("Read notes.txt", card.heading)
+    assertEquals("The request does not match what the agent announced (read).\n/repo/notes.txt", card.detail)
+  }
+
+  @Test
+  fun `an automatic answer names the mode it was given in, whatever the thread is in now`() {
+    val request = ask(allow, reject, chosen = "allow", resolved = true, automatic = true).copy(mode = PermissionMode.AUTO_ACCEPT_EDITS)
+    assertEquals("Allowed automatically · Auto-accept edits", approvalCard(request, tool("edit", "Edit x", "/r/x"), PermissionMode.SUPERVISED).outcome)
+    // An old transcript does not say which mode it was: then no mode is named, rather than today's.
+    val old = ask(allow, reject, chosen = "allow", resolved = true, automatic = true)
+    assertEquals("Allowed automatically", approvalCard(old, tool("edit", "Edit x", "/r/x"), PermissionMode.SUPERVISED).outcome)
   }
 }

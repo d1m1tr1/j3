@@ -66,6 +66,14 @@ fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean): Settle
   return SettleBar(threadId, "Settled \u201c$shown\u201d" + if (worktreeRemoved) " · worktree removed" else "", canUndo = !worktreeRemoved)
 }
 
+/**
+ * Whether the worktree asked about when [asked] was settled may still be removed, given the thread as it is [now].
+ * The question stays open for as long as the user likes; in that time the thread may have been brought back.
+ */
+fun mayRemoveWorktree(asked: J3Thread, now: J3Thread?): Boolean =
+  now != null && now.state == ThreadState.SETTLED && now.turnStartedAt == null && now.finishedAt == asked.finishedAt &&
+  now.worktreePath == asked.worktreePath
+
 /** How long something has been going on: `24s`, `1m 12s`, `1h 5m`. */
 fun elapsed(seconds: Long): String {
   val s = seconds.coerceAtLeast(0)

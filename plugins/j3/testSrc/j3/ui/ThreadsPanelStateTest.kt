@@ -152,4 +152,16 @@ class ThreadsPanelStateTest {
     assertTrue(bar.text.length < 70, bar.text)
     assertTrue(bar.text.endsWith("…\u201d"), bar.text)
   }
+
+  @Test
+  fun `a worktree is only removed for a thread that is still settled and has not been worked in since`() {
+    val settled = thread("A", "/x", ThreadState.SETTLED).copy(finishedAt = 5)
+    assertTrue(mayRemoveWorktree(settled, settled))
+    // Brought back with Undo while the question was open.
+    assertEquals(false, mayRemoveWorktree(settled, settled.copy(state = ThreadState.IDLE)))
+    // Brought back, used, and settled again: a different settling from the one that was asked about.
+    assertEquals(false, mayRemoveWorktree(settled, settled.copy(finishedAt = 9)))
+    assertEquals(false, mayRemoveWorktree(settled, settled.copy(turnStartedAt = 7, state = ThreadState.WORKING)))
+    assertEquals(false, mayRemoveWorktree(settled, null))
+  }
 }

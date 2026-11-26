@@ -99,12 +99,16 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** Shows [bar] and takes it away again after a while, unless a newer one has replaced it by then. */
   private fun showBar(bar: SettleBar) {
+    // The earlier bar's timer is stopped: two bars can be equal, and an old timer would take the new one away early.
+    barTimer?.cancel()
     _bar.value = bar
-    scope.launch {
+    barTimer = scope.launch {
       delay(BAR_MS)
-      _bar.compareAndSet(bar, null)
+      _bar.value = null
     }
   }
+
+  @Volatile private var barTimer: kotlinx.coroutines.Job? = null
 
   private fun newThread() {
     val kind = Messages.showDialog(
@@ -183,6 +187,9 @@ internal class ThreadsController(private val project: Project, private val scope
         ) == Messages.YES
       }
       if (!remove) return@launch
+      // The dialog can stay open for any length of time. If the thread was brought back meanwhile, by Undo or
+      // Reopen, the answer was about a settling that no longer holds.
+      if (!mayRemoveWorktree(thread, sessions.store.get(threadId))) return@launch
       try {
         manager.remove(thread.projectPath, worktree)
         sessions.close(threadId)

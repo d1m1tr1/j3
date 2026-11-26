@@ -181,6 +181,7 @@ class ThreadSessionModesTest {
       val turn = launch { f.session.send("bait-kind") }
       val open = f.awaitOpenPermission()
       assertFalse(open.automatic)
+      assertEquals("other", open.kind)
       f.session.answer(open.key, "reject")
       turn.join()
     }
@@ -193,6 +194,10 @@ class ThreadSessionModesTest {
       val turn = launch { f.session.send("bait-path") }
       val open = f.awaitOpenPermission()
       assertFalse(open.automatic)
+      // What is asked is kept with the request, so the card can show all of it.
+      val announced = (f.store.transcript(f.id).first { it.key == open.toolCallKey } as TranscriptItem.ToolCall).paths
+      assertTrue(open.paths.size > announced.size && open.paths.containsAll(announced), "request paths ${open.paths}, announced $announced")
+      assertEquals("edit", open.kind)
       f.session.answer(open.key, "reject")
       turn.join()
     }

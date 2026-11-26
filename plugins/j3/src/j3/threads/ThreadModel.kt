@@ -107,6 +107,14 @@ sealed interface TranscriptItem {
     val resolved: Boolean = false,
     /** True when j3 answered for the user because the thread's permission mode covers the request. */
     val automatic: Boolean = false,
+    /**
+     * What the request covers as j3 judged it: the kind ("other" when the request and the announced tool call
+     * disagree) and every path named by either. Kept here so the card shows what is really being approved.
+     */
+    val kind: String? = null,
+    val paths: List<String> = emptyList(),
+    /** The mode an automatic answer was given in. */
+    val mode: PermissionMode? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("Notice")
