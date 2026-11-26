@@ -167,7 +167,7 @@ class ChatViewModelTest {
       f.model.await { it.comments.isNotEmpty() }
       f.model.send("   ")
       val sent = f.model.await { s -> s.items.any { it is TranscriptItem.UserMessage } }
-      assertTrue((sent.items.first() as TranscriptItem.UserMessage).text.startsWith("Review comments on your changes:"))
+      assertTrue((sent.items.first() as TranscriptItem.UserMessage).text.startsWith("Review comments on your changes."))
       f.model.stop()
       f.model.await { !it.running }
     }
@@ -189,6 +189,23 @@ class ChatViewModelTest {
       f.model.stop()
       f.model.await { !it.running }
       assertEquals(listOf("added during the turn"), f.comments.list(f.id).map { it.text })
+    }
+  }
+
+  @Test
+  fun `comments are kept when the agent cannot be started, because they never reached it`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val agent = AgentDefinition("broken", "Broken") { error("The agent is not installed.") }
+      val id = store.create("/tmp", agent.id, null, "New thread").id
+      val session = ThreadSession(id, store, agent, background)
+      val comments = j3.review.ReviewComments()
+      val model = ChatViewModel(id, store, session, "Broken", agent.modes, background, comments)
+      comments.add(id, "a.txt", 3, 3, "x", "fix this")
+      model.await { it.comments.isNotEmpty() }
+      model.send("go")
+      model.await { s -> !s.running && s.items.any { it is TranscriptItem.Notice } }
+      assertEquals(1, comments.list(id).size)
     }
   }
 

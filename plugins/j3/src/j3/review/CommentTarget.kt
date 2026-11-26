@@ -1,5 +1,7 @@
 package j3.review
 
+import j3.threads.J3Thread
+import j3.threads.ThreadState
 import java.nio.file.Path
 
 /** Where a review comment points: a file, a 1-based inclusive line range, and the text of those lines. */
@@ -27,4 +29,27 @@ fun commentTarget(
   val file = Path.of(absolute).normalize()
   val path = if (file.startsWith(root) && file != root) root.relativize(file).toString() else file.toString()
   return CommentTarget(path, first + 1, last + 1, lines.subList(first, last + 1).joinToString("\n"))
+}
+
+/**
+ * Which thread a comment is for. A diff that a thread opened carries that thread's id and that settles it. Otherwise the
+ * file decides: the one thread in use whose folder holds it. When several threads share that folder, the selected one
+ * is taken if it is among them; when a file is in no thread's folder, the selected thread is the only candidate.
+ * Null means there is no thread the comment clearly belongs to, and the user has to be told rather than guessed for.
+ */
+fun threadForComment(taggedThreadId: String?, filePath: String?, threads: List<J3Thread>, selectedThreadId: String?): String? {
+  val active = threads.filter { it.state != ThreadState.SETTLED }
+  if (taggedThreadId != null && active.any { it.id == taggedThreadId }) return taggedThreadId
+  val selected = selectedThreadId?.takeIf { id -> active.any { it.id == id } }
+  if (filePath == null) return selected
+  val file = Path.of(filePath).normalize()
+  val holders = active.filter { thread ->
+    val dir = Path.of(thread.workDir).normalize()
+    file.startsWith(dir) && file != dir
+  }
+  return when {
+    holders.isEmpty() -> selected
+    holders.size == 1 -> holders.single().id
+    else -> selected?.takeIf { id -> holders.any { it.id == id } }
+  }
 }

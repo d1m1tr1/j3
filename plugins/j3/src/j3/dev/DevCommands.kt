@@ -125,6 +125,7 @@ internal class DevCommands : ProjectActivity {
   private suspend fun modes(project: Project) {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
     sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
     withContext(Dispatchers.EDT) {
       FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
@@ -139,6 +140,7 @@ internal class DevCommands : ProjectActivity {
   private suspend fun diff(project: Project) {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
     sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
     withContext(Dispatchers.EDT) {
       FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
@@ -158,7 +160,10 @@ internal class DevCommands : ProjectActivity {
   private fun devRepository(): String {
     val dir = J3Paths.home().resolve("dev-repo")
     if (!Files.isDirectory(dir.resolve(".git"))) {
+      // Never take over a folder that is already there: it would later be deleted as "the dev repository".
+      check(!Files.exists(dir)) { "$dir exists and was not made by a dev command." }
       Files.createDirectories(dir)
+      Files.writeString(devRepositoryMarker(), "made by j3 dev commands\n")
       Files.writeString(dir.resolve("README.md"), "j3 dev repository\n")
       for (args in listOf(listOf("init", "-q", "-b", "main"), listOf("add", "-A"),
                           listOf("-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "commit", "-q", "-m", "initial"))) {
@@ -174,6 +179,7 @@ internal class DevCommands : ProjectActivity {
     val repository = devRepository()
     J3Projects().add(repository)
     val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
     withContext(Dispatchers.EDT) {
       FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
     }
@@ -191,6 +197,7 @@ internal class DevCommands : ProjectActivity {
       """{"scripts":[{"name":"Setup","command":"touch setup-ran","runOnWorktreeCreate":true},{"name":"Test","command":"echo tests"}]}""")
     J3Projects().add(repository)
     val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
     // Full access, so the setup script runs without the question a real thread would get first.
     sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
     sessions.get(thread.id).send("pwd")
@@ -210,6 +217,7 @@ internal class DevCommands : ProjectActivity {
     val repository = devRepository()
     J3Projects().add(repository)
     val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
     sessions.get(thread.id).send("pwd")
     Files.createDirectories(java.nio.file.Path.of(repository, "notes"))
     Files.writeString(java.nio.file.Path.of(repository, "notes", "new file.txt"), "one\ntwo\n")
@@ -220,38 +228,53 @@ internal class DevCommands : ProjectActivity {
     }
     val read = withContext(Dispatchers.IO) { ChangesReader().read(after.workDir, after.baseCommit) }
     val summary = threadPanelState(after, null, null, read)?.changesSummary
-    read.files.firstOrNull { it.path == "README.md" }?.let { openChange(project, after.workDir, after.baseCommit!!, it) }
+    read.files.firstOrNull { it.path == "README.md" }?.let { openChange(project, after.id, after.workDir, after.baseCommit!!, it) }
     delay(2500)
     LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem}")
   }
 
+  private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")
+  private fun devRepositoryMarker() = J3Paths.home().resolve("dev-repo.marker")
+
+  /** Notes a thread as made by a dev command, so that cleaning up can tell it from the user's own. */
+  private fun rememberDevThread(id: String) {
+    Files.createDirectories(J3Paths.home())
+    Files.writeString(devThreadsFile(), "$id\n", java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
+  }
+
   /**
-   * Removes what the dev commands made and nothing else: threads on the dev repository or on the workspace folder,
-   * their worktrees, and the dev repository. The user's own threads and projects are not touched.
+   * Removes what the dev commands made and nothing else: the threads they recorded, the worktrees recorded on those
+   * threads, and the dev repository if a dev command created it. It never goes by a folder's name or location alone,
+   * so a user's repository that happens to be called `dev-repo`, or a user's thread on the workspace folder, is safe.
    */
   private suspend fun devClean(project: Project) {
     val sessions = ThreadSessions.getInstance()
-    val repository = J3Paths.home().resolve("dev-repo").toString()
-    val mine = sessions.store.list().filter { it.projectPath == repository || it.projectPath == J3Paths.workspace().toString() }
+    val ids = if (Files.exists(devThreadsFile())) Files.readAllLines(devThreadsFile()).filter { it.isNotBlank() }.toSet() else emptySet()
+    val mine = sessions.store.list().filter { it.id in ids }
     for (thread in mine) {
       withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
       sessions.close(thread.id)
-      thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(repository, path, evenWithWork = true) } } }
+      thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } } }
       sessions.store.delete(thread.id)
     }
-    J3Projects().remove(repository)
-    withContext(Dispatchers.IO) {
-      java.nio.file.Path.of(repository).toFile().deleteRecursively()
-      J3Paths.worktrees().resolve("dev-repo").toFile().deleteRecursively()
+    var removedRepository = false
+    if (Files.exists(devRepositoryMarker())) {
+      val repository = J3Paths.home().resolve("dev-repo")
+      J3Projects().remove(repository.toString())
+      withContext(Dispatchers.IO) { repository.toFile().deleteRecursively() }
+      Files.deleteIfExists(devRepositoryMarker())
+      removedRepository = true
     }
-    LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads; ${sessions.store.list().size} threads left")
+    Files.deleteIfExists(devThreadsFile())
+    LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
   }
 
   /** Adds a review comment to the newest dev thread, the way the "Comment for Agent…" action would, and selects its tab. */
   private suspend fun comment(project: Project) {
     val sessions = ThreadSessions.getInstance()
     val repository = J3Paths.home().resolve("dev-repo").toString()
-    val thread = sessions.store.list().firstOrNull { it.projectPath == repository }
+    val devIds = if (Files.exists(devThreadsFile())) Files.readAllLines(devThreadsFile()).toSet() else emptySet()
+    val thread = sessions.store.list().firstOrNull { it.id in devIds && it.projectPath == repository }
     if (thread == null) {
       LOG.info("j3 dev comment: no dev thread; run 'changes' first")
       return
@@ -279,6 +302,7 @@ internal class DevCommands : ProjectActivity {
   private suspend fun smoke(project: Project) = coroutineScope {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
     withContext(Dispatchers.EDT) {
       FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
     }

@@ -49,7 +49,10 @@ class ReviewComments(private val root: Path = J3Paths.threads()) {
   @Synchronized
   fun clear(threadId: String, ids: Collection<String>) {
     val gone = ids.toSet()
-    write(threadId, list(threadId).filter { it.id !in gone })
+    val current = list(threadId)
+    val kept = current.filter { it.id !in gone }
+    // Most messages carry no comments; nothing to write then, and no folder to create for a thread that has none.
+    if (kept.size != current.size) write(threadId, kept)
   }
 
   private fun file(threadId: String): Path = root.resolve(threadId).resolve("comments.json")

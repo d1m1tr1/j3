@@ -15,8 +15,8 @@ enum class ChangeKind { ADDED, MODIFIED, DELETED }
  */
 data class FileChange(val path: String, val kind: ChangeKind, val added: Int, val removed: Int, val binary: Boolean, val committed: Boolean)
 
-/** Everything a thread changed, or the reason it cannot be told. */
-data class ThreadChanges(val files: List<FileChange>, val problem: String?) {
+/** Everything a thread changed, or the reason it cannot be told. [notListed] files were changed too but are left out of a very long list. */
+data class ThreadChanges(val files: List<FileChange>, val problem: String?, val notListed: Int = 0) {
   val added: Int get() = files.sumOf { it.added }
   val removed: Int get() = files.sumOf { it.removed }
   val uncommittedFiles: Int get() = files.count { !it.committed }
@@ -31,46 +31,70 @@ data class ThreadChanges(val files: List<FileChange>, val problem: String?) {
 class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) {
   fun read(workDir: String, baseCommit: String?): ThreadChanges {
     fun problem(text: String) = ThreadChanges(emptyList(), text)
-    if (baseCommit == null) return problem("This thread has no starting point recorded, so its changes cannot be listed.")
     try {
+      // First, because it explains the other two: a folder that is not a repository has no starting commit either.
       if (!worktrees.isRepository(workDir)) return problem("$workDir is not a git repository.")
+      if (baseCommit == null) return problem("This thread has no starting point recorded, so its changes cannot be listed.")
+      // A commit id and nothing else: this value goes onto git's command line.
+      if (!COMMIT_ID.matches(baseCommit)) return problem("This thread's starting point is not a commit id, so its changes cannot be listed.")
       if (!runGit(workDir, "cat-file", "-e", "$baseCommit^{commit}").ok) {
         return problem("The commit this thread started from (${baseCommit.take(8)}) is no longer in the repository.")
       }
+      // A git command that fails must not look like "nothing changed".
+      fun failed(run: j3.git.GitRun) = problem("git could not list this thread's changes: ${run.reason()}")
 
-      // Which files have anything uncommitted: staged, unstaged or untracked.
+      // What is uncommitted, and which files git does not track yet. Renames are reported as a delete and an add
+      // everywhere here, so every entry is exactly one path.
+      val status = runGit(workDir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+      if (!status.ok) return failed(status)
       val dirty = HashSet<String>()
-      val status = runGit(workDir, "status", "--porcelain", "-z", "--untracked-files=all").fields()
-      var i = 0
-      while (i < status.size) {
-        val entry = status[i]
-        if (entry.length > 3) dirty += entry.substring(3)
-        // A rename or copy is followed by the path it came from, which is not an entry of its own.
-        i += if (entry.startsWith("R") || entry.startsWith("C")) 2 else 1
+      val untracked = ArrayList<String>()
+      for (entry in status.fields()) {
+        if (entry.length <= 3) continue
+        val path = entry.substring(3)
+        dirty += path
+        if (entry.startsWith("??")) untracked += path
       }
 
+      // The trailing "--" tells git the id is a revision even if a file happens to have the same name.
+      val names = runGit(workDir, "diff", "--name-status", "-z", "--no-renames", baseCommit, "--")
+      if (!names.ok) return failed(names)
       val kinds = HashMap<String, ChangeKind>()
-      val names = runGit(workDir, "diff", "--name-status", "-z", "--no-renames", baseCommit).fields()
-      for (pair in names.chunked(2)) {
+      for (pair in names.fields().chunked(2)) {
         if (pair.size < 2) continue
         kinds[pair[1]] = when (pair[0].firstOrNull()) { 'A' -> ChangeKind.ADDED; 'D' -> ChangeKind.DELETED; else -> ChangeKind.MODIFIED }
       }
+      val counts = runGit(workDir, "diff", "--numstat", "-z", "--no-renames", baseCommit, "--")
+      if (!counts.ok) return failed(counts)
 
-      val files = ArrayList<FileChange>()
-      for (record in runGit(workDir, "diff", "--numstat", "-z", "--no-renames", baseCommit).fields()) {
+      val byPath = HashMap<String, FileChange>()
+      for (record in counts.fields()) {
         val parts = record.split('\t', limit = 3)
         if (parts.size < 3) continue
         val (added, removed, path) = parts
-        val binary = added == "-"
-        files += FileChange(path, kinds[path] ?: ChangeKind.MODIFIED, added.toIntOrNull() ?: 0, removed.toIntOrNull() ?: 0, binary, path !in dirty)
+        byPath[path] = FileChange(path, kinds[path] ?: ChangeKind.MODIFIED, added.toIntOrNull() ?: 0, removed.toIntOrNull() ?: 0, added == "-", path !in dirty)
       }
-
-      // Files git does not track yet are not in the diff at all; they are new files in full.
-      for (path in runGit(workDir, "ls-files", "--others", "--exclude-standard", "-z").fields()) {
+      // Untracked files are not in the diff at all. Only as many as will be shown are opened to count their lines:
+      // an unignored dependency folder can hold tens of thousands of files.
+      val paths = (byPath.keys + untracked).distinct().sorted()
+      val listed = paths.take(MAX_LISTED)
+      val files = ArrayList<FileChange>()
+      for (path in listed) {
+        val tracked = byPath[path]
+        if (path !in untracked) {
+          tracked?.let { files += it }
+          continue
+        }
         val lines = countLines(Path.of(workDir, path))
-        files += FileChange(path, ChangeKind.ADDED, lines ?: 0, 0, binary = lines == null, committed = false)
+        files += if (tracked != null) {
+          // Deleted in a commit and written again since: one changed file, not a deletion plus a new file.
+          FileChange(path, ChangeKind.MODIFIED, lines ?: 0, tracked.removed, binary = lines == null, committed = false)
+        }
+        else {
+          FileChange(path, ChangeKind.ADDED, lines ?: 0, 0, binary = lines == null, committed = false)
+        }
       }
-      return ThreadChanges(files.sortedBy { it.path }, null)
+      return ThreadChanges(files, null, notListed = paths.size - listed.size)
     }
     catch (_: GitUnavailable) {
       return problem("git was not found, so changes cannot be listed.")
@@ -114,5 +138,7 @@ class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) 
   private companion object {
     const val MAX_TEXT_BYTES = 1_000_000
     const val BINARY_SNIFF_BYTES = 8_000
+    const val MAX_LISTED = 200
+    val COMMIT_ID = Regex("[0-9a-fA-F]{7,64}")
   }
 }

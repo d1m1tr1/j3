@@ -25,7 +25,8 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.bridge.addComposeTab
@@ -62,14 +63,16 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
     })
     scope.launch {
       // Reading the scripts and asking git what is unsaved costs a few process starts, so not on every streamed chunk.
-      combine(selected, sessions.store.revision) { id, _ -> id }.debounce(REFRESH_AFTER_MS).collect { id -> _state.value = read(id) }
+      // A change of thread shows at once. Store changes are sampled, not debounced: while an agent streams, the store
+      // changes many times a second and a debounce would never fire, leaving the panel showing an old thread.
+      combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }.collect { id -> _state.value = read(id) }
     }
   }
 
   val actions = ThreadPanelActions(
-    openTerminal = { current()?.let { ThreadTerminals.open(project, it) } },
-    runScript = { script -> current()?.let { ThreadTerminals.open(project, it, script.command, "${script.name} · ${it.title}") } },
-    openChange = { change -> current()?.let { thread -> thread.baseCommit?.let { base -> openChange(project, thread.workDir, base, change) } } },
+    openTerminal = { shown()?.let { ThreadTerminals.open(project, it) } },
+    runScript = { script -> shown()?.let { ThreadTerminals.open(project, it, script.command, "${script.name} · ${it.title}") } },
+    openChange = { change -> shown()?.let { thread -> thread.baseCommit?.let { base -> openChange(project, thread.id, thread.workDir, base, change) } } },
     // Committing is the user's act, done in the platform's own commit window; j3 only brings it up.
     commit = { showToolWindow("Commit") },
     gitLog = { showToolWindow("Version Control") },
@@ -83,7 +86,8 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
     manager.invokeLater { manager.getToolWindow(id)?.show() }
   }
 
-  private fun current() = selected.value?.let { sessions.store.get(it) }
+  /** The thread the panel is showing right now. Buttons act on this one, never on a selection the panel has not caught up with. */
+  private fun shown() = _state.value?.threadId?.let { sessions.store.get(it) }
 
   private suspend fun read(threadId: String?): ThreadPanelState? {
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
@@ -97,6 +101,6 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
   }
 
   private companion object {
-    const val REFRESH_AFTER_MS = 400L
+    const val REFRESH_EVERY_MS = 500L
   }
 }

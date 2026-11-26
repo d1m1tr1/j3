@@ -88,8 +88,8 @@ class ThreadSession(
   }
 
   /**
-   * Sends [text] as the next user message and suspends until the agent's turn is over. [onAccepted] is called once the
-   * message is stored in the transcript, and not at all if the send is refused.
+   * Sends [text] as the next user message and suspends until the agent's turn is over. [onAccepted] is called once, at
+   * the moment the message is handed to the agent, and not at all if the turn ends before that.
    */
   suspend fun send(text: String, onAccepted: () -> Unit = {}) {
     if (text.isBlank()) return
@@ -99,8 +99,6 @@ class ThreadSession(
     val reducer = TranscriptReducer(turn)
     try {
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text))
-      // The message is in the transcript now: whoever sent it may let go of what it was built from.
-      onAccepted()
       store.update(threadId) {
         it.copy(state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title)
       }
@@ -120,6 +118,9 @@ class ThreadSession(
       if (!hadConnection && turn > 1 && !resumed) {
         store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
       }
+      // From here the message is on its way to the agent: whoever sent it may let go of what it was built from.
+      // Not earlier: a turn that ends before this point (no worktree, agent would not start, stopped) delivered nothing.
+      onAccepted()
       connection.prompt(text).collect { event ->
         val item = reducer.apply(event)
         if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
@@ -338,7 +339,17 @@ class ThreadSession(
   private suspend fun connect(reducer: TranscriptReducer): AgentConnection? {
     connection?.let { return it }
     val thread = store.get(threadId) ?: return null
-    val fresh = agent.connect(scope)
+    val fresh = try {
+      agent.connect(scope)
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      // An agent that cannot even be set up is reported like one that fails to start.
+      reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
+      return null
+    }
     try {
       // Ask for the thread's earlier session back, so the agent still knows what was said before a restart.
       val info = fresh.start(Path.of(thread.workDir), thread.sessionId) { status ->

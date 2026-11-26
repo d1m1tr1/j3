@@ -1,10 +1,11 @@
 package j3.worktrees
 
 import j3.J3Paths
+import j3.git.GitUnavailable
+import j3.git.runGit
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 
 /** A thread's own checkout: where it is, the branch made for it, and the commit it was cut from. */
 data class Worktree(val path: String, val branch: String, val baseCommit: String)
@@ -117,29 +118,16 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
   }
 
   private fun git(dir: String, vararg args: String): GitResult {
-    val errorFile = Files.createTempFile("j3-git", ".err")
-    val builder = ProcessBuilder(listOf("git") + args).directory(Path.of(dir).toFile()).redirectError(errorFile.toFile())
-    // Never stop to ask for a password or passphrase: there is nobody at this prompt.
-    builder.environment()["GIT_TERMINAL_PROMPT"] = "0"
-    val process = try {
-      builder.start()
+    val run = try {
+      runGit(dir, *args)
     }
-    catch (_: IOException) {
-      Files.deleteIfExists(errorFile)
+    catch (_: GitUnavailable) {
       throw WorktreeException("git was not found. Install git to use worktrees.")
     }
-    process.outputStream.close()
-    val output = process.inputStream.bufferedReader().readText().trim()
-    if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-      process.destroyForcibly()
-      throw WorktreeException("git ${args.first()} did not finish within $GIT_TIMEOUT_SECONDS seconds.")
-    }
-    val errors = try { Files.readString(errorFile).trim() } catch (_: IOException) { "" } finally { Files.deleteIfExists(errorFile) }
-    return GitResult(process.exitValue() == 0, output, errors)
+    return GitResult(run.ok, run.output, run.errors)
   }
 
   private companion object {
     const val MAX_ATTEMPTS = 50
-    const val GIT_TIMEOUT_SECONDS = 60L
   }
 }

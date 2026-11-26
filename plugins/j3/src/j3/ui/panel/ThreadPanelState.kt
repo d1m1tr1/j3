@@ -53,7 +53,8 @@ fun threadPanelState(thread: J3Thread?, actions: ProjectActions?, status: Worktr
       changes == null -> ""
       changes.problem != null -> changes.problem
       changes.files.isEmpty() -> "No changes yet"
-      else -> "+${changes.added} −${changes.removed} · ${changes.files.size} ${if (changes.files.size == 1) "file" else "files"}"
+      else -> "+${changes.added} −${changes.removed} · ${changes.files.size} ${if (changes.files.size == 1) "file" else "files"}" +
+              (if (changes.notListed > 0) " · ${changes.notListed} more not shown" else "")
     },
     changesProblem = changes?.problem != null,
     baseCommit = thread.baseCommit,

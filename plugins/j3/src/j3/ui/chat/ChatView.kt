@@ -46,7 +46,7 @@ import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 
 /** The chat as a Swing component, for hosting in an editor tab. */
-fun chatPanel(model: ChatViewModel, project: Project): JComponent = JewelComposePanel { ChatView(model) { openDiff(project, it) } }
+fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JComponent = JewelComposePanel { ChatView(model) { openDiff(project, it, threadId) } }
 
 /** A thread's conversation with the composer under it. */
 @Composable

@@ -145,6 +145,62 @@ class ChangesReaderTest {
   }
 
   @Test
+  fun `a file deleted in a commit and written again is one entry, not two`() = withRepo { repo, base ->
+    git(repo, "rm", "-q", "other.txt")
+    git(repo, "commit", "-q", "-m", "remove")
+    Files.writeString(repo.resolve("other.txt"), "brand new\n")
+    val file = reader.read(repo.toString(), base).files.single()
+    assertEquals(FileChange("other.txt", ChangeKind.MODIFIED, 1, 3, false, committed = false), file)
+  }
+
+  @Test
+  fun `a staged rename lists the old path as deleted and the new one as added`() = withRepo { repo, base ->
+    git(repo, "mv", "README.md", "RENAMED.md")
+    val files = reader.read(repo.toString(), base).files
+    assertEquals(listOf("README.md" to ChangeKind.DELETED, "RENAMED.md" to ChangeKind.ADDED), files.map { it.path to it.kind })
+    assertEquals(listOf(false, false), files.map { it.committed })
+  }
+
+  @Test
+  fun `a starting point that is not a commit id is refused before git sees it`() = withRepo { repo, _ ->
+    assertEquals("This thread's starting point is not a commit id, so its changes cannot be listed.", reader.read(repo.toString(), "--output=/tmp/x").problem)
+    assertEquals("This thread's starting point is not a commit id, so its changes cannot be listed.", reader.read(repo.toString(), "main").problem)
+  }
+
+  @Test
+  fun `a file named like the starting commit does not confuse git`() = withRepo { repo, base ->
+    Files.writeString(repo.resolve(base), "a file whose name is the commit id\n")
+    val changes = reader.read(repo.toString(), base)
+    assertNull(changes.problem)
+    assertEquals(listOf(base), changes.files.map { it.path })
+  }
+
+  @Test
+  fun `many untracked files are listed up to a limit and the rest are counted`() = withRepo { repo, base ->
+    Files.createDirectories(repo.resolve("generated"))
+    repeat(260) { Files.writeString(repo.resolve("generated/f%03d.txt".format(it)), "x\n") }
+    val changes = reader.read(repo.toString(), base)
+    assertEquals(200, changes.files.size)
+    assertEquals(60, changes.notListed)
+  }
+
+  @Test
+  fun `reading does not take the repository's index lock`() = withRepo { repo, base ->
+    Files.writeString(repo.resolve("README.md"), "hello\nchanged\n")
+    // An agent running git at the same moment holds this lock; a reader that wanted it too would fail or make the agent fail.
+    val lock = repo.resolve(".git/index.lock")
+    Files.writeString(lock, "")
+    try {
+      val changes = reader.read(repo.toString(), base)
+      assertNull(changes.problem)
+      assertEquals(listOf("README.md"), changes.files.map { it.path })
+    }
+    finally {
+      Files.deleteIfExists(lock)
+    }
+  }
+
+  @Test
   fun `before returns the file as it was at base`() = withRepo { repo, base ->
     Files.writeString(repo.resolve("other.txt"), "changed\n")
     commit(repo, "change")

@@ -10,6 +10,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.ui.Messages
 import j3.sessions.ThreadSessions
 import j3.ui.chat.J3_DIFF_PATH
+import j3.ui.chat.J3_DIFF_THREAD
 import j3.ui.panel.ThreadPanelController
 import j3.workspace.J3Workspace
 
@@ -24,23 +25,35 @@ internal class CommentForAgentAction : AnAction(), DumbAware {
     val project = e.project
     val visible = project != null && J3Workspace.isWorkspace(project) && e.getData(CommonDataKeys.EDITOR) != null
     e.presentation.isVisible = visible
-    e.presentation.isEnabled = visible && project?.service<ThreadPanelController>()?.selectedThreadId() != null
+    e.presentation.isEnabled = visible && ThreadSessions.getInstance().store.list().isNotEmpty()
   }
 
   override fun actionPerformed(e: AnActionEvent) {
     val project = e.project ?: return
     val editor = e.getData(CommonDataKeys.EDITOR) ?: return
     val sessions = ThreadSessions.getInstance()
-    val thread = project.service<ThreadPanelController>().selectedThreadId()?.let { sessions.store.get(it) } ?: return
     val document = editor.document
+    val filePath = FileDocumentManager.getInstance().getFile(document)?.takeIf { it.isInLocalFileSystem }?.path
+    val taggedPath = document.getUserData(J3_DIFF_PATH)
+    val threadId = threadForComment(
+      taggedThreadId = document.getUserData(J3_DIFF_THREAD),
+      filePath = filePath ?: taggedPath,
+      threads = sessions.store.list(),
+      selectedThreadId = project.service<ThreadPanelController>().selectedThreadId(),
+    )
+    val thread = threadId?.let { sessions.store.get(it) }
+    if (thread == null) {
+      Messages.showInfoMessage(project, "It is not clear which thread this comment is for. Open the thread's tab first, then comment again.", "Comment for Agent")
+      return
+    }
     val selection = editor.selectionModel
     val hasSelection = selection.hasSelection()
     val startOffset = if (hasSelection) selection.selectionStart else editor.caretModel.offset
     val endOffset = if (hasSelection) selection.selectionEnd else editor.caretModel.offset
     val endLine = document.getLineNumber(endOffset)
     val target = commentTarget(
-      filePath = FileDocumentManager.getInstance().getFile(document)?.takeIf { it.isInLocalFileSystem }?.path,
-      taggedPath = document.getUserData(J3_DIFF_PATH),
+      filePath = filePath,
+      taggedPath = taggedPath,
       workDir = thread.workDir,
       startLine = document.getLineNumber(startOffset),
       endLine = endLine,
@@ -54,7 +67,7 @@ internal class CommentForAgentAction : AnAction(), DumbAware {
     }
     val lines = if (target.startLine == target.endLine) "line ${target.startLine}" else "lines ${target.startLine}–${target.endLine}"
     val text = Messages.showMultilineInputDialog(
-      project, "Comment on ${target.path}, $lines, for \"${thread.title}\":", "Comment for Agent", "", null, null,
+      project, "Comment on ${target.path}, $lines.\nIt goes to the thread \"${thread.title}\" in ${thread.workDir}.", "Comment for Agent", "", null, null,
     )
     if (text.isNullOrBlank()) return
     sessions.comments.add(thread.id, target.path, target.startLine, target.endLine, target.quote, text.trim())
