@@ -166,7 +166,8 @@ open class RebasedProperties(private val communityHomeDir: Path) : JetBrainsProd
   override fun createMacCustomizer(projectHome: Path): MacDistributionCustomizer = ideaCommunityMacCustomizer(communityHomeDir)
 
   override fun getSystemSelector(appInfo: ApplicationInfoProperties, buildNumber: String): String {
-    return "J3${appInfo.majorVersion}.${appInfo.minorVersionMainPart}"
+    // The prefix must not end in a digit: it would run into the version, and one build step cuts the prefix at the first digit.
+    return "J3App${appInfo.majorVersion}.${appInfo.minorVersionMainPart}"
   }
 
   override fun getBaseArtifactName(appInfo: ApplicationInfoProperties, buildNumber: String): String = "j3"
@@ -275,12 +276,12 @@ inline fun ideaCommunityMacCustomizer(
   projectHome: Path,
   configure: MacCustomizerBuilder.() -> Unit = {},
 ): MacDistributionCustomizer = macCustomizer(projectHome) {
-  urlSchemes = listOf("rebased")
+  urlSchemes = listOf("j3")
   associateIpr = true
   fileAssociations = emptyList()
-  bundleIdentifier = "io.github.detachhead.rebased"
+  bundleIdentifier = "dev.j3.app"
 
-  rootDirectoryName { _, _ -> "Rebased.app" }
+  rootDirectoryName { _, _ -> "j3.app" }
 
   // Rebased bundles no Kotlin plugin / kotlinc binaries, so don't declare executable patterns for them
   // (os_specific_distributions fails the build on patterns that match no files).

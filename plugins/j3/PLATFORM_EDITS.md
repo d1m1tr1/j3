@@ -17,6 +17,9 @@ Every change j3 makes to files it does not own. Check this list when merging a n
 | `libraries/acp-kotlin-sdk/` (new module `intellij.libraries.acp.kotlin.sdk`) | New library module for `com.agentclientprotocol:acp-jvm:0.34.0` and `acp-model-jvm`, sha256-verified, modelled on `libraries/mcp-kotlin-sdk` | The agent protocol library. Registered in `.idea/modules.xml`; embedded by the j3 plugin as its own content module |
 | `lib/BUILD.bazel`, `lib/MODULE.bazel` | Regenerated: download rules for the two ACP jars | Produced by `jpsModelToBazelCommunityOnly.cmd` |
 | `platform/platform-impl/src/com/intellij/diagnostic/GithubIssueReporter.kt` | `submit` returns false when `bugReportUrl` is null instead of `!!` | With the bug-report URL nulled above, "Report to GitHub" in the error dialog would have thrown |
+| `platform/build-scripts/licenses/src/CommunityLibraryLicenses.kt` | Licence entry for `com.agentclientprotocol.acp` (Apache 2.0, from its Maven POM) | The installer build refuses a bundled library without one |
+| `build/src/org/jetbrains/intellij/build/RebasedProperties.kt` | macOS: bundle id `dev.j3.app`, URL scheme `j3`, app folder `j3.app`; settings selector `J3App<major>.<minor>` | A packaged j3 no longer collides with an installed Rebased |
+| `build/idea-community-images/mac/product.icns`, `product_EAP.icns` | Replaced with the j3 icon (source: `docs/assets/j3-icon.png` in the docs repository) | App icon |
 
 Note on `dev_dist_content_sets.bzl`: regenerating also removed `intellij.grid.plugin` from the bundled set. That is not a j3 change. Rebased had already commented it out of the bundle (`ProductModulesLayout.kt:97`) and its committed generated file was stale.
 

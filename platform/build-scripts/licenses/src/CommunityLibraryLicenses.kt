@@ -576,6 +576,10 @@ val COMMUNITY_LICENSES_LIST: List<LibraryLicense> = listOf(
     .mit("https://github.com/z4kn4fein/kotlin-semver/blob/main/LICENSE")
     .suppliedByPersons("Peter Csajtai"),
 
+  LibraryLicense(libraryName = "com.agentclientprotocol.acp", url = "https://github.com/agentclientprotocol/acp-kotlin-sdk")
+    .apache("https://github.com/agentclientprotocol/acp-kotlin-sdk/blob/master/LICENSE")
+    .suppliedByOrganizations(Suppliers.JETBRAINS),
+
   LibraryLicense(libraryName = "io.modelcontextprotocol.kotlin.sdk", url = "https://github.com/modelcontextprotocol/kotlin-sdk/")
     .mit("https://github.com/modelcontextprotocol/kotlin-sdk/blob/master/LICENSE")
     .suppliedByOrganizations(Suppliers.JETBRAINS),
