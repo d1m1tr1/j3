@@ -13,10 +13,9 @@ internal class RebasedExternalResourceUrls : IntelliJIdeaExternalResourceUrls() 
   override val productPageUrl: Url
     get() = Urls.newFromEncoded("https://github.com/detachhead/rebased")
 
-  override val bugReportUrl
-    get() = { description: String ->
-      productPageUrl.resolve("issues/new").addParameters(mapOf("body" to description, "labels" to "IDE internal error"))
-    }
+  // j3: internal errors must not be filed against the Rebased project
+  override val bugReportUrl: ((String) -> Url)?
+    get() = null
 
   override val youtrackProjectId: String
     get() {
@@ -38,6 +37,6 @@ internal class RebasedExternalResourceUrls : IntelliJIdeaExternalResourceUrls() 
   override val gettingStartedPageUrl
     get() = null
 
-  override val whatIsNewPageUrl: Url
-    get() = productPageUrl.resolve("releases/latest")
+  override val whatIsNewPageUrl: Url?
+    get() = null
 }

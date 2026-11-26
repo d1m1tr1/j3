@@ -92,6 +92,7 @@ private val LOG = logger<UpdateChecker>()
 private const val DISABLED_UPDATE = "disabled_update.txt"
 private const val DISABLED_PLUGIN_UPDATE = "plugin_disabled_updates.txt"
 private const val PRODUCT_DATA_TTL_MIN = 5L
+private const val J3_PLATFORM_UPDATES_ENABLED = false
 
 private val shownNotifications = MultiMap<NotificationKind, Notification>()
 
@@ -277,6 +278,8 @@ object UpdateChecker {
   @JvmStatic
   @Throws(IOException::class, JDOMException::class)
   fun loadProductData(indicator: ProgressIndicator?): Product? {
+    // j3: no update channel of its own yet. Do not query Rebased's releases or offer its builds as updates.
+    if (!J3_PLATFORM_UPDATES_ENABLED) return null
     val url = Urls.newFromEncoded("https://api.github.com/repos/detachHead/rebased/releases/latest")
 
     return productDataLock.withLock {
