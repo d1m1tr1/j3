@@ -21,11 +21,15 @@ import kotlin.io.path.readText
  * Threads and their transcripts on disk: `<root>/<id>/thread.json` and `<root>/<id>/transcript.jsonl`.
  *
  * The transcript file is append-only, one item per line; a later line with the same key replaces the earlier one when
- * it is read back. That keeps a write during streaming cheap and means a crash can damage the last line at most.
+ * it is read back, and a crash can damage the last line at most. Transcripts are kept in memory once read.
  */
 class ThreadStore(private val root: Path = J3Paths.threads()) {
   private val json = Json { ignoreUnknownKeys = true }
   private val lock = Any()
+  private val transcripts = HashMap<String, LinkedHashMap<String, TranscriptItem>>()
+
+  /** Per thread, the newest item that has not been written to disk yet. */
+  private val unwritten = HashMap<String, TranscriptItem>()
   private val _changes = MutableSharedFlow<String>(extraBufferCapacity = 1024)
 
   /** The id of a thread, after anything about it changed. */
@@ -63,11 +67,33 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   }
 
   /** Items in the order they first appeared, each in its latest version. Lines that cannot be read are skipped. */
-  fun transcript(id: String): List<TranscriptItem> {
+  fun transcript(id: String): List<TranscriptItem> = synchronized(lock) { loaded(id).values.toList() }
+
+  /**
+   * Adds or replaces an item. Readers of this store see it at once. It reaches the disk when a different item
+   * follows it or on [flush]: a streamed message is rewritten for every chunk, and writing each version would make
+   * the transcript file grow with the square of the message length.
+   */
+  fun append(id: String, item: TranscriptItem) {
+    synchronized(lock) {
+      check(root.resolve(id).isDirectory()) { "Thread $id does not exist." }
+      val waiting = unwritten[id]
+      if (waiting != null && waiting.key != item.key) writeLine(id, waiting)
+      unwritten[id] = item
+      loaded(id)[item.key] = item
+    }
+    _changes.tryEmit(id)
+  }
+
+  /** Writes the latest item to disk if it is not there yet. Call at the points where losing it would matter. */
+  fun flush(id: String) {
+    synchronized(lock) { unwritten.remove(id)?.let { writeLine(id, it) } }
+  }
+
+  private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) {
     val file = root.resolve(id).resolve(TRANSCRIPT)
-    val lines = synchronized(lock) { if (file.exists()) file.readLines() else emptyList() }
     val items = LinkedHashMap<String, TranscriptItem>()
-    for (line in lines) {
+    for (line in if (file.exists()) file.readLines() else emptyList()) {
       if (line.isBlank()) continue
       val item = try {
         json.decodeFromString(TranscriptItem.serializer(), line)
@@ -77,22 +103,23 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
       }
       items[item.key] = item
     }
-    return items.values.toList()
+    items
   }
 
-  fun append(id: String, item: TranscriptItem) {
+  private fun writeLine(id: String, item: TranscriptItem) {
+    val dir = root.resolve(id)
+    if (!dir.isDirectory()) return
     val line = json.encodeToString(TranscriptItem.serializer(), item) + "\n"
-    synchronized(lock) {
-      val dir = root.resolve(id)
-      check(dir.isDirectory()) { "Thread $id does not exist." }
-      Files.writeString(dir.resolve(TRANSCRIPT), line, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
-    }
-    _changes.tryEmit(id)
+    Files.writeString(dir.resolve(TRANSCRIPT), line, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
   }
 
   @OptIn(ExperimentalPathApi::class)
   fun delete(id: String) {
-    synchronized(lock) { root.resolve(id).deleteRecursively() }
+    synchronized(lock) {
+      unwritten.remove(id)
+      transcripts.remove(id)
+      root.resolve(id).deleteRecursively()
+    }
     _changes.tryEmit(id)
   }
 

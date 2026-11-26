@@ -47,10 +47,10 @@ class ThreadStoreTest {
     store.append(id, TranscriptItem.AgentMessage("a1", "he"))
     store.append(id, TranscriptItem.Notice("n1", "note", false))
     store.append(id, TranscriptItem.AgentMessage("a1", "hello"))
-    assertEquals(
-      listOf(TranscriptItem.UserMessage("u1", "hi"), TranscriptItem.AgentMessage("a1", "hello"), TranscriptItem.Notice("n1", "note", false)),
-      ThreadStore().transcript(id),
-    )
+    val expected = listOf(TranscriptItem.UserMessage("u1", "hi"), TranscriptItem.AgentMessage("a1", "hello"), TranscriptItem.Notice("n1", "note", false))
+    assertEquals(expected, store.transcript(id))
+    store.flush(id)
+    assertEquals(expected, ThreadStore().transcript(id))
   }
 
   @Test
@@ -101,12 +101,35 @@ class ThreadStoreTest {
     val id = store.create("/repo", "replay", null, "T").id
     store.append(id, TranscriptItem.UserMessage("u1", "hi"))
     store.append(id, TranscriptItem.AgentMessage("a1", "hello"))
+    store.flush(id)
     Files.writeString(
       home.resolve("threads").resolve(id).resolve("transcript.jsonl"),
       "{\"type\":\"AgentMessage\",\"key\":\"a9\",\"te",
       StandardOpenOption.APPEND,
     )
     assertEquals(2, ThreadStore().transcript(id).size)
+  }
+
+  @Test
+  fun `a streamed item is written once, not once per chunk`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    val text = StringBuilder()
+    repeat(1_000) { store.append(id, TranscriptItem.AgentMessage("a1", text.append("word ").toString())) }
+    store.append(id, TranscriptItem.Notice("n1", "done", false))
+    store.flush(id)
+    val lines = Files.readAllLines(home.resolve("threads").resolve(id).resolve("transcript.jsonl"))
+    assertEquals(2, lines.size)
+    assertEquals(5_000, (ThreadStore().transcript(id).first() as TranscriptItem.AgentMessage).text.length)
+  }
+
+  @Test
+  fun `only the newest unflushed item can be lost`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hi"))
+    store.append(id, TranscriptItem.AgentMessage("a1", "partial"))
+    assertEquals(listOf(TranscriptItem.UserMessage("u1", "hi")), ThreadStore().transcript(id))
   }
 
   @Test

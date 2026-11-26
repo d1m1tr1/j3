@@ -29,6 +29,9 @@
   <extensions defaultExtensionNs="com.intellij">
     <postStartupActivity implementation="j3.J3Startup"/>
     <postStartupActivity implementation="j3.workspace.J3WorkspaceOpenedMarker"/>
+    <postStartupActivity implementation="j3.dev.DevCommands"/>
+    <fileEditorProvider implementation="j3.ui.chat.ThreadEditorProvider"/>
+    <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
     <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
   </extensions>
 

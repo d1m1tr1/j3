@@ -56,6 +56,7 @@ class ThreadSession(
         when (event) {
           is AgentEvent.PermissionAsked -> {
             openPermissions["perm-${event.requestId}"] = event.requestId
+            store.flush(threadId)
             setState(ThreadState.WAITING)
           }
           is AgentEvent.Failed -> dropConnection()
@@ -66,6 +67,7 @@ class ThreadSession(
     }
     finally {
       closeOpenPermissions()
+      store.flush(threadId)
       running.set(false)
       setState(ThreadState.IDLE)
     }

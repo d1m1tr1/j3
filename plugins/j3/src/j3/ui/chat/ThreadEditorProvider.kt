@@ -1,0 +1,48 @@
+package j3.ui.chat
+
+import com.intellij.openapi.fileEditor.FileEditor
+import com.intellij.openapi.fileEditor.FileEditorPolicy
+import com.intellij.openapi.fileEditor.FileEditorProvider
+import com.intellij.diff.util.FileEditorBase
+import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.VirtualFile
+import j3.agents.AgentDefinitions
+import j3.sessions.ThreadSessions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import javax.swing.JComponent
+
+/** Shows a thread's chat in an editor tab. */
+internal class ThreadEditor(private val threadFile: ThreadVirtualFile) : FileEditorBase() {
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private val component: JComponent
+
+  init {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.get(threadFile.threadId)
+    val agentName = AgentDefinitions.byId(thread?.agentId ?: "")?.name ?: "Agent"
+    val model = ChatViewModel(threadFile.threadId, sessions.store, sessions.get(threadFile.threadId), agentName, scope)
+    component = chatPanel(model)
+  }
+
+  override fun getComponent(): JComponent = component
+  override fun getPreferredFocusedComponent(): JComponent = component
+  override fun getName(): String = "Thread"
+  override fun getFile(): VirtualFile = threadFile
+
+  override fun dispose() {
+    scope.cancel()
+    super.dispose()
+  }
+}
+
+internal class ThreadEditorProvider : FileEditorProvider, DumbAware {
+  override fun accept(project: Project, file: VirtualFile): Boolean = file is ThreadVirtualFile
+  override fun acceptRequiresReadAction(): Boolean = false
+  override fun createEditor(project: Project, file: VirtualFile): FileEditor = ThreadEditor(file as ThreadVirtualFile)
+  override fun getEditorTypeId(): String = "J3ThreadEditor"
+  override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_DEFAULT_EDITOR
+}

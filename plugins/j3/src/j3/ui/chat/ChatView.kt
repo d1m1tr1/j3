@@ -1,0 +1,149 @@
+package j3.ui.chat
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import j3.agents.ToolStatus
+import j3.threads.TranscriptItem
+import javax.swing.JComponent
+import org.jetbrains.jewel.bridge.JewelComposePanel
+import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.jetbrains.jewel.ui.component.DefaultButton
+import org.jetbrains.jewel.ui.component.OutlinedButton
+import org.jetbrains.jewel.ui.component.Text
+
+/** The chat as a Swing component, for hosting in an editor tab. */
+fun chatPanel(model: ChatViewModel): JComponent = JewelComposePanel { ChatView(model) }
+
+/** A thread's conversation with the composer under it. */
+@Composable
+fun ChatView(model: ChatViewModel) {
+  val state by model.state.collectAsState()
+  Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val list = rememberLazyListState()
+    // Follow the newest output while the user is at the bottom; leave the view alone once they scroll up to read.
+    val last = state.items.lastOrNull()
+    val growth = state.items.size to ((last as? TranscriptItem.AgentMessage)?.text?.length ?: 0)
+    var follow by remember { mutableStateOf(true) }
+    LaunchedEffect(list.isScrollInProgress) {
+      if (!list.isScrollInProgress) follow = !list.canScrollForward
+    }
+    LaunchedEffect(growth) {
+      if (follow && state.items.isNotEmpty()) list.scrollToItem(state.items.lastIndex, Int.MAX_VALUE / 2)
+    }
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+      if (state.items.isEmpty()) {
+        Text("Say what you want done. ${state.agentName} will work in this thread's project folder.",
+             color = JewelTheme.globalColors.text.info, modifier = Modifier.align(Alignment.Center))
+      }
+      SelectionContainer {
+        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          items(state.items, key = { it.key }) { item -> ItemView(item, model) }
+        }
+      }
+    }
+    Composer(state, model)
+  }
+}
+
+@Composable
+private fun ItemView(item: TranscriptItem, model: ChatViewModel) {
+  val colors = JewelTheme.globalColors
+  when (item) {
+    is TranscriptItem.UserMessage -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+      Text(item.text, modifier = Modifier.widthIn(max = 640.dp).border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp))
+    }
+    is TranscriptItem.AgentMessage -> Text(styled(item.text))
+    is TranscriptItem.Thought -> Text(item.text, color = colors.text.info, fontStyle = FontStyle.Italic)
+    is TranscriptItem.Plan -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text("Plan", color = colors.text.info)
+      for (entry in item.entries) Text((if (entry.done) "☑ " else "☐ ") + entry.text)
+    }
+    is TranscriptItem.ToolCall -> ToolCallView(item)
+    is TranscriptItem.Permission -> PermissionView(item, model)
+    is TranscriptItem.Notice -> Text(item.text, color = if (item.isError) colors.text.error else colors.text.info)
+  }
+}
+
+@Composable
+private fun ToolCallView(item: TranscriptItem.ToolCall) {
+  val colors = JewelTheme.globalColors
+  var open by remember(item.key) { mutableStateOf(false) }
+  val detail = item.diff?.let { "${it.path}\n- ${it.before ?: ""}\n+ ${it.after}" } ?: item.output
+  Column {
+    Row(Modifier.clickable(enabled = detail != null) { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+      val mark = when (item.status) {
+        ToolStatus.PENDING -> "○"
+        ToolStatus.RUNNING -> "◐"
+        ToolStatus.DONE -> "✓"
+        ToolStatus.FAILED -> "✕"
+      }
+      Text("$mark ", color = if (item.status == ToolStatus.FAILED) colors.text.error else colors.text.info)
+      Text(item.title, color = colors.text.info)
+      if (detail != null) Text(if (open) "  ▾" else "  ▸", color = colors.text.info)
+    }
+    if (open && detail != null) {
+      Text(detail, fontFamily = FontFamily.Monospace, color = colors.text.info,
+           modifier = Modifier.padding(start = 18.dp, top = 4.dp).border(1.dp, colors.borders.normal, RoundedCornerShape(4.dp)).padding(8.dp))
+    }
+  }
+}
+
+@Composable
+private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel) {
+  val colors = JewelTheme.globalColors
+  Column(Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text(styled(item.title))
+    if (item.resolved) {
+      val chosen = item.choices.firstOrNull { it.id == item.chosenId }?.label
+      Text(if (chosen == null) "Dismissed" else "→ $chosen", color = colors.text.info)
+    }
+    else {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (choice in item.choices) {
+          if (choice.allows) DefaultButton(onClick = { model.answer(item.key, choice.id) }) { Text(choice.label) }
+          else OutlinedButton(onClick = { model.answer(item.key, choice.id) }) { Text(choice.label) }
+        }
+      }
+    }
+  }
+}
+
+private fun styled(text: String): AnnotatedString = buildAnnotatedString {
+  for (span in inlineSpans(text)) {
+    when (span.style) {
+      InlineStyle.PLAIN -> append(span.text)
+      InlineStyle.BOLD -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(span.text) }
+      InlineStyle.CODE -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(span.text) }
+    }
+  }
+}

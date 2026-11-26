@@ -1,32 +1,92 @@
 package j3.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.intellij.openapi.diagnostic.Logger
+import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.Text
 
-data class ThreadRow(val threadId: String, val title: String, val subtitle: String, val state: String)
-
-data class ThreadGroup(val title: String, val rows: List<ThreadRow>)
-
-data class ThreadsPanelState(val groups: List<ThreadGroup>)
-
 private val LOG = Logger.getInstance("j3.ui.ThreadsPanel")
 
+/** What the thread list can ask for. */
+class ThreadsPanelActions(
+  val newThread: () -> Unit = {},
+  val open: (threadId: String) -> Unit = {},
+  val settle: (threadId: String, settled: Boolean) -> Unit = { _, _ -> },
+  val delete: (threadId: String) -> Unit = {},
+)
+
 @Composable
-fun ThreadsPanel(state: ThreadsPanelState, onNewThread: () -> Unit = {}) {
+fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions()) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
-  Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  val dim = JewelTheme.globalColors.text.info
+  Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    DefaultButton(onClick = actions.newThread) { Text("New thread") }
     if (state.groups.isEmpty()) {
-      Text("No threads yet")
+      Text("No threads yet", color = dim)
+      return@Column
     }
-    DefaultButton(onClick = onNewThread) { Text("New thread") }
+    var collapsed by remember { mutableStateOf(setOf("Settled")) }
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      for (group in state.groups) {
+        val isCollapsed = group.title in collapsed
+        item(key = "group:${group.title}") {
+          Row(
+            Modifier.fillMaxWidth().clickable { collapsed = if (isCollapsed) collapsed - group.title else collapsed + group.title }
+              .padding(top = 8.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(if (isCollapsed) "▸ " else "▾ ", color = dim)
+            Text(group.title, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(group.rows.size.toString(), color = dim)
+          }
+        }
+        if (!isCollapsed) {
+          items(group.rows, key = { "${group.title}:${it.threadId}" }) { row -> ThreadRowView(row, actions) }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions) {
+  val dim = JewelTheme.globalColors.text.info
+  Column(Modifier.fillMaxWidth().clickable { actions.open(row.threadId) }.padding(horizontal = 6.dp, vertical = 4.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      if (row.state == "Working" || row.state == "Waiting") Text(row.state, color = dim)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(row.subtitle, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      if (row.state == "Settled") {
+        Text("Reopen", color = dim, modifier = Modifier.clickable { actions.settle(row.threadId, false) })
+      }
+      else if (row.state == "") {
+        Text("Settle", color = dim, modifier = Modifier.clickable { actions.settle(row.threadId, true) })
+      }
+      Spacer(Modifier.padding(horizontal = 4.dp))
+      Text("Delete", color = dim, modifier = Modifier.clickable { actions.delete(row.threadId) })
+    }
   }
 }
