@@ -62,20 +62,19 @@ class ChatViewModel(
     scope.launch { session.queued.collect { _state.value = read() } }
   }
 
-  /** Sends [text] together with the review comments collected so far. Comments alone are enough to send. */
+  /**
+   * Sends [text] together with the review comments collected so far; comments alone are enough to send. While a turn
+   * is running the message waits behind it.
+   */
   fun send(text: String) {
     val pending = comments.list(threadId)
     if (text.isBlank() && pending.isEmpty()) return
-    if (!_state.value.canSend) {
-      // A turn is running: the message waits for it to end. Its comments are part of the queued text from here on,
-      // so they are let go of now and cannot go out again with a later message.
-      val queued = session.queue(formatReview(pending, text))
-      if (session.queued.value.any { it.id == queued.id }) comments.clear(threadId, pending.map { it.id })
-      return
-    }
-    // Cleared only once the message is in the transcript, and only the ones that went out with it: a comment added
-    // while this is in flight belongs to the next message, and a refused send loses nothing.
-    session.start(formatReview(pending, text)) { comments.clear(threadId, pending.map { it.id }) }
+    val ids = pending.map { it.id }
+    // The session says whether the message is waiting or going out; this view's own idea of "running" can be a moment
+    // old. Comments are let go of when the agent gets them, or at once when they are part of a waiting message: either
+    // way they go out exactly once.
+    val submitted = session.submit(formatReview(pending, text)) { comments.clear(threadId, ids) } ?: return
+    if (submitted.waiting) comments.clear(threadId, ids)
   }
 
   fun sendNow(id: String) {

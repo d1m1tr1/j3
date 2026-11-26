@@ -161,6 +161,129 @@ class ThreadSessionQueueTest {
     }
   }
 
+  /** Asks for permission and then waits to be cancelled; records every answer it is given. */
+  private class AsksAndWaits(val answers: MutableList<Pair<String, String?>>) : AgentConnection {
+    private val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+    override fun prompt(text: String): Flow<AgentEvent> = flow {
+      if (text == "ask") {
+        emit(AgentEvent.ToolCallStarted("t1", "Run rm -rf build", "execute"))
+        emit(AgentEvent.PermissionAsked("r1", "t1", "Run it?", listOf(j3.agents.PermissionChoice("allow", "Allow", true), j3.agents.PermissionChoice("reject", "Reject", false))))
+        cancelled.await()
+        emit(AgentEvent.TurnEnded("cancelled"))
+      }
+      else {
+        emit(AgentEvent.MessageChunk("answer to $text"))
+        emit(AgentEvent.TurnEnded("end_turn"))
+      }
+    }
+    override suspend fun answerPermission(requestId: String, choiceId: String?) { answers += requestId to choiceId }
+    override suspend fun selectModel(modelId: String) {}
+    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectMode(modeId: String) = true
+    override suspend fun cancel() { cancelled.complete(Unit) }
+    override fun close() {}
+  }
+
+  @Test
+  fun `send now never answers an open permission request for the user`() = withTempHome {
+    agentTest { background ->
+      val answers = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String?>>()
+      val connection = AsksAndWaits(answers)
+      val f = fixture(background, AgentDefinition("asks", "Asks") { connection }, slow = false)
+      launch { f.session.send("ask") }
+      withTimeout(10_000) { while (f.store.transcript(f.id).none { it is TranscriptItem.Permission && !it.resolved }) delay(10) }
+      val now = f.session.queue("next")
+      f.session.sendNow(now.id).join()
+      f.awaitIdle()
+      assertTrue(answers.none { it.second != null }, "an answer was given to the agent: $answers")
+      assertEquals(listOf("ask", "next"), f.userMessages())
+      assertEquals("answer to next", f.answers().last())
+    }
+  }
+
+  @Test
+  fun `two messages sent at the same moment while idle are both delivered`() = withTempHome {
+    agentTest { background ->
+      repeat(25) { round ->
+        val f = fixture(background, slow = false)
+        val a = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.queue("count") }
+        val b = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.queue("count") }
+        a.join(); b.join()
+        withTimeout(10_000) { while (f.answers().size < 2) delay(10) }
+        f.awaitIdle()
+        assertEquals(listOf("count", "count"), f.userMessages(), "round $round")
+        assertEquals(listOf("1", "2"), f.answers(), "round $round")
+      }
+    }
+  }
+
+  @Test
+  fun `send now pressed twice sends the message once`() = withTempHome {
+    agentTest { background ->
+      repeat(15) { round ->
+        val f = fixture(background)
+        launch { f.session.send("long") }
+        f.awaitRunning()
+        val now = f.session.queue("count")
+        val a = f.session.sendNow(now.id)
+        val b = f.session.sendNow(now.id)
+        a.join(); b.join()
+        f.awaitIdle()
+        assertEquals(listOf("long", "count"), f.userMessages(), "round $round")
+      }
+    }
+  }
+
+  @Test
+  fun `a message typed after a stop goes first and the waiting ones follow it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val turn = launch { f.session.send("long") }
+      f.awaitRunning()
+      f.session.queue("mode")
+      f.session.stop()
+      turn.join()
+      f.session.send("count")
+      assertEquals(listOf("long", "count", "mode"), f.userMessages())
+      assertTrue(f.session.queued.value.isEmpty())
+    }
+  }
+
+  @Test
+  fun `stop pressed just as a turn ends keeps the next message waiting`() = withTempHome {
+    agentTest { background ->
+      // The agent's last word of the turn is the cue to press Stop: by then nothing is left to cancel, but the user
+      // has said stop, and the queued message must not start by itself.
+      var session: ThreadSession? = null
+      val agent = AgentDefinition("ends", "Ends") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow {
+            emit(AgentEvent.MessageChunk("done with $text"))
+            emit(AgentEvent.TurnEnded("end_turn"))
+            if (text == "first") session!!.stop()
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val f = fixture(background, agent, slow = false)
+      session = f.session
+      // Queued before the turn starts running, so it is waiting when the first turn ends.
+      val turn = launch { f.session.send("first") }
+      while (f.state() != ThreadState.WORKING) delay(5)
+      f.session.queue("second")
+      turn.join()
+      assertEquals(listOf("first"), f.userMessages())
+      assertEquals(listOf("second"), f.session.queued.value.map { it.text })
+    }
+  }
+
   @Test
   fun `queueing when nothing runs sends at once`() = withTempHome {
     agentTest { background ->
