@@ -3,6 +3,7 @@ package j3.sessions
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.service
+import j3.actions.ProjectActions
 import j3.agents.AgentDefinitions
 import j3.threads.ThreadStore
 import kotlinx.coroutines.CoroutineScope
@@ -19,7 +20,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   fun get(threadId: String): ThreadSession = sessions.computeIfAbsent(threadId) { id ->
     val thread = store.get(id) ?: error("Thread $id does not exist.")
     val agent = AgentDefinitions.byId(thread.agentId) ?: AgentDefinitions.replay
-    ThreadSession(id, store, agent, scope)
+    ThreadSession(id, store, agent, scope, setupScripts = { repository -> ProjectActions.load(repository).setupCommands })
   }
 
   fun closeAll() {
