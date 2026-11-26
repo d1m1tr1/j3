@@ -76,6 +76,8 @@ internal class DevCommands : ProjectActivity {
           "comment" -> comment(project)
           "queue" -> queue(project)
           "ask" -> ask(project)
+          "markdown" -> say(project, "markdown")
+          "markdown-cut" -> say(project, "markdown-cut")
           "scratch" -> scratch(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
@@ -363,6 +365,19 @@ internal class DevCommands : ProjectActivity {
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
     LOG.info("j3 dev ask: waiting=${sessions.store.transcript(thread.id).count { it is TranscriptItem.Permission && !it.resolved }}")
+  }
+
+  /** A Replay thread that is sent [prompt] and left open in front, for looking at how its answer is drawn. */
+  private suspend fun say(project: Project, prompt: String) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).send(prompt)
+    delay(1500)
+    LOG.info("j3 dev say $prompt: items=${sessions.store.transcript(thread.id).size}")
   }
 
   private fun settleLast() {

@@ -33,8 +33,30 @@ internal object ReplayScenarios {
     "two-asks" -> twoAsks
     "bait-kind" -> baitKind
     "bait-path" -> baitPath
+    "markdown" -> message(MARKDOWN, 6)
+    "markdown-cut" -> message(MARKDOWN.substringBefore("  links.find"), 3)
     else -> showcase
   }
+
+  /** An answer with every kind of markdown the chat draws. */
+  private val MARKDOWN = """
+    ## What changed
+
+    Links now carry an `expiresAt` and the resolver **refuses** them after that time. ~~Old links keep working.~~
+
+    - New column in migration `0042`
+    - A check in `ShareLink.resolve`, see https://example.com/docs
+
+    ```kotlin
+    fun resolve(token: String, now: Instant): Draft? =
+      links.find(token)?.takeIf { it.expiresAt > now }?.draft()
+    ```
+
+    | Case | Result |
+    |---|---|
+    | Link younger than 7 days | opens the draft |
+    | Older | 404 |
+  """.trimIndent()
 
   private fun message(text: String, chunks: Int): List<ReplayStep> {
     val size = (text.length + chunks - 1) / chunks

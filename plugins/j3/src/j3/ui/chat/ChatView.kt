@@ -54,6 +54,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
 fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
   val state by model.state.collectAsState()
   // One readable column in the middle, however wide the window is.
+  ProvideChatMarkdown {
   Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
   Column(Modifier.widthIn(max = 860.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     val list = rememberLazyListState()
@@ -91,6 +92,7 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
     Composer(state, model)
   }
   }
+  }
 }
 
 /** One line for everything the agent did between two messages; opens to show the steps. */
@@ -117,7 +119,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.UserMessage -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
       Text(item.text, modifier = Modifier.widthIn(max = 640.dp).border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp))
     }
-    is TranscriptItem.AgentMessage -> Text(styled(item.text))
+    is TranscriptItem.AgentMessage -> MarkdownMessage(item.text)
     is TranscriptItem.Thought -> Text(item.text, color = colors.text.info, fontStyle = FontStyle.Italic)
     is TranscriptItem.Plan -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
       Text("Plan", color = colors.text.info)
