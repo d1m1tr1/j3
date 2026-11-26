@@ -18,6 +18,9 @@
     <module name="intellij.libraries.compose.runtime.desktop"/>
   </dependencies>
 
+  <!-- The j3 plugin sits in the platform's own namespace so it can depend on platform-internal library modules. -->
+  <content namespace="jetbrains"/>
+
   <content>
     <module name="intellij.libraries.acp.kotlin.sdk" loading="embedded"/>
   </content>
