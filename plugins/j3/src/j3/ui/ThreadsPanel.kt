@@ -1,6 +1,21 @@
 package j3.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +57,7 @@ class ThreadsPanelActions(
   val settle: (threadId: String, settled: Boolean) -> Unit = { _, _ -> },
   val delete: (threadId: String) -> Unit = {},
   val undoSettle: (threadId: String) -> Unit = {},
+  val menu: (threadId: String) -> Unit = {},
 )
 
 /** A small upper-case label over a group of rows or a section, with something short at its right. */
@@ -107,14 +123,60 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   }
 }
 
+/** A small square button with a drawn glyph: the row's controls are buttons, not words. */
+@Composable
+private fun RowButton(label: String, onClick: () -> Unit, glyph: androidx.compose.ui.graphics.drawscope.DrawScope.(Color) -> Unit) {
+  val colors = JewelTheme.globalColors
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val shape = RoundedCornerShape(6.dp)
+  Box(
+    Modifier.size(width = 26.dp, height = 22.dp)
+      .background(if (hovered) colors.borders.normal else colors.panelBackground, shape)
+      .border(1.dp, colors.borders.normal, shape)
+      .hoverable(source)
+      .semantics { contentDescription = label; role = Role.Button }
+      .clickable(onClick = onClick),
+    contentAlignment = Alignment.Center,
+  ) {
+    val ink = colors.text.normal
+    Canvas(Modifier.size(14.dp)) { glyph(ink) }
+  }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.check(ink: Color) {
+  val w = size.width
+  val path = Path().apply { moveTo(w * 0.18f, w * 0.54f); lineTo(w * 0.40f, w * 0.75f); lineTo(w * 0.83f, w * 0.30f) }
+  drawPath(path, ink, style = Stroke(width = w * 0.11f))
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.dots(ink: Color) {
+  val w = size.width
+  for (x in listOf(0.22f, 0.5f, 0.78f)) drawCircle(ink, radius = w * 0.085f, center = Offset(w * x, w * 0.5f))
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.back(ink: Color) {
+  val w = size.width
+  val arrow = Path().apply { moveTo(w * 0.34f, w * 0.22f); lineTo(w * 0.16f, w * 0.40f); lineTo(w * 0.34f, w * 0.58f) }
+  drawPath(arrow, ink, style = Stroke(width = w * 0.11f))
+  val shaft = Path().apply { moveTo(w * 0.18f, w * 0.40f); lineTo(w * 0.58f, w * 0.40f); cubicTo(w * 0.92f, w * 0.40f, w * 0.92f, w * 0.84f, w * 0.58f, w * 0.84f); lineTo(w * 0.36f, w * 0.84f) }
+  drawPath(shaft, ink, style = Stroke(width = w * 0.11f))
+}
+
 @Composable
 private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions) {
   val dim = JewelTheme.globalColors.text.info
   val shape = RoundedCornerShape(6.dp)
-  // The thread in front is the one row with a filled background; its actions sit on it, so the list stays quiet.
-  val background = if (row.selected) Modifier.background(JewelTheme.globalColors.outlines.focused.copy(alpha = 0.22f), shape) else Modifier
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  // The thread in front has a filled background; the row under the pointer a fainter one.
+  val fill = when {
+    row.selected -> JewelTheme.globalColors.outlines.focused.copy(alpha = 0.22f)
+    hovered -> JewelTheme.globalColors.borders.normal.copy(alpha = 0.35f)
+    else -> Color.Transparent
+  }
   Column(
-    Modifier.fillMaxWidth().then(background).clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = 6.dp),
+    Modifier.fillMaxWidth().background(fill, shape).hoverable(source).clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = 6.dp),
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -126,13 +188,14 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions) {
       if (row.status != ThreadStatus.IDLE && row.status != ThreadStatus.SETTLED) Text(row.statusLabel, color = statusColor(row.status))
       else if (row.time.isNotEmpty()) Text(row.time, color = dim)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.heightIn(min = 22.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(row.subtitle, color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
       if (row.live) Text(row.time, color = dim, fontSize = 12.sp)
-      if (row.selected || row.status == ThreadStatus.SETTLED) {
-        if (row.status == ThreadStatus.SETTLED) Text("Reopen", color = dim, fontSize = 12.sp, modifier = Modifier.clickable { actions.settle(row.threadId, false) })
-        else if (!row.live) Text("Settle", color = dim, fontSize = 12.sp, modifier = Modifier.clickable { actions.settle(row.threadId, true) })
-        Text("Delete", color = dim, fontSize = 12.sp, modifier = Modifier.clickable { actions.delete(row.threadId) })
+      // Controls on the row under the pointer and on the one in front; everything else is in the menu.
+      if (hovered || row.selected) {
+        if (row.status == ThreadStatus.SETTLED) RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }
+        else if (!row.live) RowButton("Settle thread", { actions.settle(row.threadId, true) }) { check(it) }
+        RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
       }
     }
   }

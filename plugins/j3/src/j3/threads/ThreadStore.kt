@@ -151,6 +151,17 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     changed(id)
   }
 
+  /** Makes a finished thread ask to be looked at again. */
+  fun markUnread(id: String) {
+    synchronized(lock) {
+      val current = threads[id] ?: return
+      val unread = current.copy(readAt = 0, finishedAt = current.finishedAt ?: current.updatedAt, outcome = current.outcome ?: TurnOutcome.DONE)
+      write(unread)
+      threads[id] = unread
+    }
+    changed(id)
+  }
+
   private fun changed(id: String) {
     _revision.update { it + 1 }
     _changes.tryEmit(id)

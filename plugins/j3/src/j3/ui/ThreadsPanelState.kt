@@ -75,6 +75,37 @@ data class ThreadsPanelState(
   val ticking: Boolean get() = groups.any { group -> group.rows.any { it.live && it.time.isNotEmpty() } }
 }
 
+/** What stands for "threads without a project" where a project's folder is expected. */
+const val SCRATCH_PROJECT = "j3:scratch"
+
+/** One entry of the project switcher. [path] is null for "All projects" and [SCRATCH_PROJECT] for threads without one. */
+data class ProjectChoice(val path: String?, val name: String, val threads: Int)
+
+private fun projectKey(thread: J3Thread): String = if (Scratch.isScratch(thread.projectPath)) SCRATCH_PROJECT else thread.projectPath.trimEnd('/').ifEmpty { "/" }
+
+/** The switcher's list: everything, then each project by name, then Scratch. Projects sharing a folder name show their parent folder too. */
+fun projectChoices(threads: List<J3Thread>): List<ProjectChoice> {
+  val byKey = threads.groupBy(::projectKey)
+  val paths = byKey.keys.filter { it != SCRATCH_PROJECT }
+  fun folder(path: String) = path.substringAfterLast('/').ifEmpty { path }
+  val repeated = paths.groupBy(::folder).filter { it.value.size > 1 }.keys
+  val projects = paths.map { path ->
+    val name = folder(path)
+    val shown = if (name in repeated) "$name (${path.substringBeforeLast('/').substringAfterLast('/')})" else name
+    ProjectChoice(path, shown, byKey.getValue(path).size)
+  }.sortedBy { it.name.lowercase() }
+  return listOf(ProjectChoice(null, "All projects", threads.size)) + projects +
+         listOfNotNull(byKey[SCRATCH_PROJECT]?.let { ProjectChoice(SCRATCH_PROJECT, SCRATCH, it.size) })
+}
+
+/** The threads of the picked project; all of them for null. */
+fun inProject(threads: List<J3Thread>, project: String?): List<J3Thread> =
+  if (project == null) threads else threads.filter { projectKey(it) == project.trimEnd('/').ifEmpty { "/" } }
+
+/** The title text beside the project switcher: the thread in front and its branch. */
+fun titleText(title: ToolbarTitle): String =
+  if (title.project == null) "" else title.title + (title.branch?.let { "   ⎇ $it" } ?: "")
+
 /** What the window's title bar says: `postplan / Add expiring draft share links` and the branch, if the thread has one. */
 data class ToolbarTitle(val project: String?, val title: String, val branch: String?)
 

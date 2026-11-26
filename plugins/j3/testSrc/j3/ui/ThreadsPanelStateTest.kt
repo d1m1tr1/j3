@@ -237,4 +237,44 @@ class ThreadsPanelStateTest {
     assertEquals(state, state.search("  "))
     assertTrue(state.search("nothing like this").groups.isEmpty())
   }
+
+  // --- the project switcher ---------------------------------------------------------------------------------------------
+
+  @Test
+  fun `the switcher lists all projects first, then each project by name with its thread count, then scratch`() = j3.withTempHome { home ->
+    val scratch = home.resolve("scratch/2026-11-26-abc").toString()
+    val choices = projectChoices(listOf(
+      thread("A", "/x/beta", ThreadState.IDLE), thread("B", "/x/alpha", ThreadState.WORKING),
+      thread("C", "/x/alpha/", ThreadState.SETTLED), thread("D", scratch, ThreadState.IDLE),
+    ))
+    assertEquals(
+      listOf(ProjectChoice(null, "All projects", 4), ProjectChoice("/x/alpha", "alpha", 2), ProjectChoice("/x/beta", "beta", 1), ProjectChoice(SCRATCH_PROJECT, "Scratch", 1)),
+      choices,
+    )
+  }
+
+  @Test
+  fun `two projects with the same folder name are told apart by their parent folder`() {
+    val choices = projectChoices(listOf(thread("A", "/work/api", ThreadState.IDLE), thread("B", "/play/api", ThreadState.IDLE)))
+    assertEquals(listOf("All projects", "api (play)", "api (work)"), choices.map { it.name })
+  }
+
+  @Test
+  fun `picking a project keeps only its threads, and all projects keeps everything`() = j3.withTempHome { home ->
+    val scratch = home.resolve("scratch/2026-11-26-abc").toString()
+    val threads = listOf(thread("A", "/x/beta", ThreadState.IDLE), thread("B", "/x/alpha", ThreadState.IDLE), thread("C", "/x/alpha/", ThreadState.SETTLED), thread("D", scratch, ThreadState.IDLE))
+    assertEquals(listOf("B", "C"), inProject(threads, "/x/alpha").map { it.id })
+    assertEquals(listOf("D"), inProject(threads, SCRATCH_PROJECT).map { it.id })
+    assertEquals(threads, inProject(threads, null))
+    // A project whose last thread was deleted shows nothing rather than everything.
+    assertTrue(inProject(threads, "/x/gone").isEmpty())
+  }
+
+  @Test
+  fun `the title beside the switcher is the thread and its branch`() {
+    val t = thread("A", "/x/postplan", ThreadState.IDLE).copy(title = "Add share links", branch = "j3/share")
+    assertEquals("Add share links   ⎇ j3/share", titleText(toolbarTitle(t)))
+    assertEquals("Add share links", titleText(toolbarTitle(t.copy(branch = null))))
+    assertEquals("", titleText(toolbarTitle(null)))
+  }
 }

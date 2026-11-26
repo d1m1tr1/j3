@@ -10,6 +10,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.DumbAware
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
@@ -60,7 +61,61 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 @Service(Service.Level.PROJECT)
 internal class ThreadsController(private val project: Project, private val scope: CoroutineScope) {
   private val sessions get() = ThreadSessions.getInstance()
-  private fun read() = threadsPanelState(sessions.store.list(), selectedId = project.service<ThreadPanelController>().visible.value)
+  /** The project picked in the top bar; null shows every project's threads. */
+  val projectFilter = MutableStateFlow<String?>(null)
+
+  private fun read(): ThreadsPanelState {
+    val all = sessions.store.list()
+    val selected = project.service<ThreadPanelController>().visible.value
+    val shown = threadsPanelState(inProject(all, projectFilter.value), selectedId = selected)
+    if (projectFilter.value == null) return shown
+    // What needs the user is about every thread, whichever project is being looked at.
+    val everything = threadsPanelState(all, selectedId = selected)
+    return shown.copy(summary = everything.summary, needsYouId = everything.needsYouId)
+  }
+
+  fun projectChoices(): List<ProjectChoice> = projectChoices(sessions.store.list())
+
+  fun currentProjectName(): String = projectChoices().firstOrNull { it.path == projectFilter.value }?.name ?: "All projects"
+
+  fun showProject(path: String?) {
+    projectFilter.value = path
+    refresh()
+  }
+
+  /** A folder picked here becomes the project in front; its first thread is one click on New away. */
+  fun addProject() {
+    val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Add Project"), project, null) ?: return
+    J3Projects().add(folder.path)
+    project.service<RootAttacher>().sync()
+    showProject(folder.path.trimEnd('/'))
+  }
+
+  /** Everything that can be done with a thread, at the pointer. */
+  fun showRowMenu(threadId: String) {
+    val thread = sessions.store.get(threadId) ?: return
+    val group = DefaultActionGroup()
+    fun item(text: String, run: () -> Unit) = group.add(object : DumbAwareAction(text) {
+      override fun actionPerformed(e: AnActionEvent) = run()
+    })
+    item("Rename…") {
+      val name = Messages.showInputDialog(project, "Name of the thread:", "Rename Thread", null, thread.title, null)?.trim()
+      if (!name.isNullOrEmpty()) sessions.store.update(threadId) { it.copy(title = name) }
+    }
+    item("Mark Unread") { sessions.store.markUnread(threadId) }
+    item("Copy Path") { j3.ui.chat.copyToClipboard(thread.workDir) }
+    thread.branch?.let { branch -> item("Copy Branch Name") { j3.ui.chat.copyToClipboard(branch) } }
+    group.addSeparator()
+    if (thread.state == ThreadState.SETTLED) item("Reopen") { settle(threadId, false) }
+    else if (thread.state == ThreadState.IDLE) item("Settle") { settle(threadId, true) }
+    item("Delete…") { delete(threadId) }
+    val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return
+    val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createActionGroupPopup(
+      null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component),
+      com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false,
+    )
+    java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
+  }
   private val _state = MutableStateFlow(read())
 
   // The store, the clock and the tab selection all ask for a refresh, on different threads. Reading and publishing is
@@ -95,6 +150,7 @@ internal class ThreadsController(private val project: Project, private val scope
     open = ::open,
     settle = ::settle,
     delete = ::delete,
+    menu = ::showRowMenu,
     undoSettle = { id -> settle(id, false) },
   )
 
@@ -122,14 +178,20 @@ internal class ThreadsController(private val project: Project, private val scope
   private var barShown = 0L
 
   private fun newThread() {
-    val kind = Messages.showDialog(
+    // With a project picked in the top bar, a new thread starts there without asking where.
+    val inFront = projectFilter.value
+    val kind = if (inFront == SCRATCH_PROJECT) 1 else if (inFront != null) 0 else Messages.showDialog(
       project, "Start the thread in a project folder, or with no project? Without a project the agent works in an empty folder of its own.",
       "New Thread", arrayOf("Choose Folder…", "No Project", "Cancel"), 0, null,
     )
     if (kind != 0 && kind != 1) return
     val folderPath: String?
     val folderName: String
-    if (kind == 0) {
+    if (kind == 0 && inFront != null) {
+      folderPath = inFront
+      folderName = inFront.substringAfterLast('/')
+    }
+    else if (kind == 0) {
       val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Project Folder for the New Thread"), project, null)
                    ?: return
       folderPath = folder.path
