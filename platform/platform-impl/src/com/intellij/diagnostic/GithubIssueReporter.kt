@@ -28,6 +28,8 @@ open class GithubIssueReporter internal constructor() : ErrorReportSubmitter() {
     parentComponent: Component,
     consumer: Consumer<in SubmittedReportInfo>,
   ): Boolean {
+    // j3: the product has no issue tracker yet, so bugReportUrl is null; decline instead of failing
+    val bugReportUrl = ExternalProductResourceUrls.getInstance().bugReportUrl ?: return false
     // determine how much of each stack trace to show based on how many there are
     val maxStackTraceLength = (maxDescriptionLength - (additionalInfo?.length ?: 0) / events.size)
     // this looks gross as hell, but apparently trimIndent doesn't work with interpolation, and github is very particular about the newlines
@@ -43,7 +45,7 @@ ${it.throwableText.take((maxStackTraceLength))}
 
 $errorDescriptions
 </p></details>"""
-    BrowserUtil.open(ExternalProductResourceUrls.getInstance().bugReportUrl!!(description).toString())
+    BrowserUtil.open(bugReportUrl(description).toString())
     consumer.consume(SubmittedReportInfo(SubmittedReportInfo.SubmissionStatus.NEW_ISSUE))
     return true
   }

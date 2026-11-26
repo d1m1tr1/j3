@@ -12,5 +12,17 @@ Every change j3 makes to files it does not own. Check this list when merging a n
 | `.idea/modules.xml` | Added `intellij.j3` and `intellij.j3.tests` | Registers the j3 modules |
 | `platform/build-scripts/src/org/jetbrains/intellij/build/BaseIdeaProperties.kt` | Added `"intellij.j3"` to `REBASED_BUNDLED_PLUGINS` | Bundles the j3 plugin into the app |
 | `build/bazel-generated-file-list.txt`, `build/dev-dist-content/dev_dist_content_sets.bzl`, `build/dev-dist-launch/idea_community.launch.json`, `build/dev_dist_plan.bzl` | Regenerated, not hand-edited | Produced by `./build/jpsModelToBazelCommunityOnly.cmd` and `./bazel.cmd run //build:dev_dist_generator`. On a merge conflict, take upstream's version and rerun both |
+| `platform/platform-impl/src/com/intellij/diagnostic/GithubIssueReporter.kt` | `submit` returns false when `bugReportUrl` is null instead of `!!` | With the bug-report URL nulled above, "Report to GitHub" in the error dialog would have thrown |
 
-Not yet rebranded (packaging, later plan): `build/idea-community-images/` (app icons for installers), `LICENSE.txt` copied into the app.
+Note on `dev_dist_content_sets.bzl`: regenerating also removed `intellij.grid.plugin` from the bundled set. That is not a j3 change. Rebased had already commented it out of the bundle (`ProductModulesLayout.kt:97`) and its committed generated file was stale.
+
+Note: `IDEA_BUNDLED_PLUGINS` extends `REBASED_BUNDLED_PLUGINS`, so `intellij.j3` is also listed for the IDEA and Android Studio property sets. Those products are not built here.
+
+## Not yet rebranded (packaging, later plan)
+
+A packaged j3 built today would still identify as Rebased in these places, and on macOS would replace or collide with an installed Rebased:
+- `build/src/org/jetbrains/intellij/build/RebasedProperties.kt`: mac `bundleIdentifier = "io.github.detachhead.rebased"`, `urlSchemes = listOf("rebased")`, root `Rebased.app`; Windows full name and install folder `Rebased`; Linux root `idea-oss`; `getOutputDirectoryName` = `idea-ce`.
+- `getSystemSelector` gives `J3263.7307`: the `3` runs into the version digits and one build step already shortens the prefix to `J`. Pick a prefix that does not end in a digit before packaging.
+- `build/idea-community-images/` (app icons for installers).
+- `LICENSE.txt` copied into the app (JetBrains' build terms).
+- `productPageUrl` still points at the Rebased repository.
