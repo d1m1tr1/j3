@@ -21,9 +21,16 @@ sealed interface ChatBlock {
   ) : ChatBlock
 }
 
-/** The one line an activity is folded into. */
-fun activityLabel(block: ChatBlock.Activity): String = when {
-  block.running -> "Working · ${block.summary}"
+/** Time on a running clock: `0:24`, `12:05`, `1:02:03`. */
+fun clock(seconds: Long): String {
+  val s = seconds.coerceAtLeast(0)
+  val tail = "%02d".format(s % 60)
+  return if (s < 3600) "${s / 60}:$tail" else "${s / 3600}:${"%02d".format(s % 3600 / 60)}:$tail"
+}
+
+/** The one line an activity is folded into. [elapsedSeconds] is how long the running turn has gone on, when known. */
+fun activityLabel(block: ChatBlock.Activity, elapsedSeconds: Long? = null): String = when {
+  block.running -> "Working · ${block.summary}" + (elapsedSeconds?.let { " · ${clock(it)}" } ?: "")
   block.seconds != null -> "Worked for ${j3.ui.elapsed(block.seconds)} · ${block.summary}"
   else -> "Worked · ${block.summary}"
 }

@@ -34,6 +34,8 @@ data class ChatState(
   val comments: List<ReviewComment> = emptyList(),
   /** Follow-ups waiting for the running turn to end. */
   val queued: List<QueuedMessage> = emptyList(),
+  /** When the running turn started, for the clock on it; null when nothing runs. */
+  val turnStartedAt: Long? = null,
 )
 
 /**
@@ -148,6 +150,7 @@ class ChatViewModel(
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),
       queued = session.queued.value,
+      turnStartedAt = thread?.turnStartedAt,
     )
   }
 }

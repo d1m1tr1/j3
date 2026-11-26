@@ -193,6 +193,10 @@ jvm_library(
         "//libraries/kotlinx/serialization/json:json_test_lib",
         "//libraries/io",
         "//libraries/io:io_test_lib",
+        "//platform/jewel/markdown/core",
+        "//platform/jewel/markdown/core:core_test_lib",
+        "//platform/jewel/foundation",
+        "//platform/jewel/foundation:foundation_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3.tests` end

@@ -122,4 +122,24 @@ class ChatBlocksTest {
     // While it runs the list of steps is what matters; the clock is in the thread list.
     assertEquals("Working · 6 steps · 2 files edited", activityLabel(done.copy(running = true)))
   }
+
+  // --- the clock on a running turn --------------------------------------------------------------------------------------
+
+  @Test
+  fun `a clock reads minutes and seconds, and hours once there are any`() {
+    assertEquals("0:00", clock(0))
+    assertEquals("0:24", clock(24))
+    assertEquals("12:05", clock(725))
+    assertEquals("1:02:03", clock(3723))
+    assertEquals("0:00", clock(-3))
+  }
+
+  @Test
+  fun `a running fold shows how long the turn has run so far`() {
+    val running = ChatBlock.Activity("k", emptyList(), "2 steps", running = true)
+    assertEquals("Working · 2 steps · 0:24", activityLabel(running, elapsedSeconds = 24))
+    assertEquals("Working · 2 steps", activityLabel(running, elapsedSeconds = null))
+    // A finished fold says how long the turn took, never a clock.
+    assertEquals("Worked for 48s · 2 steps", activityLabel(running.copy(running = false, seconds = 48), elapsedSeconds = 99))
+  }
 }

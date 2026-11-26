@@ -1,0 +1,71 @@
+package j3.ui.chat
+
+import org.jetbrains.jewel.markdown.MarkdownBlock
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class MarkdownPartsTest {
+  private val processor = chatMarkdownProcessor()
+  private fun parts(text: String) = parseMessage(text, processor)
+  private fun shape(text: String) = parts(text).map { if (it is MarkdownPart.Code) "Code(${it.language})" else "Blocks(${(it as MarkdownPart.Blocks).blocks.size})" }
+
+  @Test
+  fun `prose is one part, however many blocks it has`() {
+    assertEquals(listOf("Blocks(3)"), shape("# Title\n\nA paragraph.\n\n- one\n- two"))
+    assertEquals(emptyList<String>(), shape(""))
+  }
+
+  @Test
+  fun `a fenced block between prose is drawn by j3, with its language and exact content`() {
+    val all = parts("Before\n\n```kotlin\nval x = 1\n\n  indented\n```\n\nAfter")
+    assertEquals(listOf("Blocks(1)", "Code(kotlin)", "Blocks(1)"), all.map { if (it is MarkdownPart.Code) "Code(${it.language})" else "Blocks(${(it as MarkdownPart.Blocks).blocks.size})" })
+    assertEquals("val x = 1\n\n  indented", (all[1] as MarkdownPart.Code).code)
+  }
+
+  @Test
+  fun `a block without a language says so with an empty one`() {
+    assertEquals(MarkdownPart.Code("", "x"), parts("```\nx\n```").single())
+    assertEquals(MarkdownPart.Code("py", "print(1)"), parts("~~~py\nprint(1)\n~~~").single())
+  }
+
+  @Test
+  fun `a fence still open at the end is code to the end`() {
+    // What a message looks like while it is still arriving.
+    assertEquals(listOf(MarkdownPart.Code("sh", "npm ci\nnpm te")), parts("Run this:\n```sh\nnpm ci\nnpm te").drop(1))
+  }
+
+  @Test
+  fun `a fence inside a list item stays in the list, and what follows is not swallowed`() {
+    // Splitting by lines would take the indented closing fence for an opening one and turn "After" into code.
+    val all = parts("- ```\n  x\n  ```\n\nAfter")
+    assertTrue(all.none { it is MarkdownPart.Code }, "$all")
+    val blocks = (all.single() as MarkdownPart.Blocks).blocks
+    assertEquals(2, blocks.size)
+    assertTrue(blocks[0] is MarkdownBlock.ListBlock && blocks[1] is MarkdownBlock.Paragraph, "$blocks")
+  }
+
+  @Test
+  fun `a link defined at the end of the message works above a code block`() {
+    val all = parts("[docs][d]\n\n```\nx\n```\n\n[d]: https://example.com")
+    val first = (all.first() as MarkdownPart.Blocks).blocks.single() as MarkdownBlock.Paragraph
+    assertTrue(first.inlineContent.toString().contains("https://example.com"), "the reference was not resolved: ${first.inlineContent}")
+  }
+
+  @Test
+  fun `two blocks in a row are two parts, in order`() {
+    assertEquals(listOf("Code(a)", "Code(b)"), shape("```a\n1\n```\n\n```b\n2\n```"))
+  }
+
+  @Test
+  fun `an indented code block is left to the renderer`() {
+    assertEquals(listOf("Blocks(2)"), shape("Text\n\n    indented code  \n"))
+  }
+
+  @Test
+  fun `a table and strikethrough are understood`() {
+    val blocks = (parts("| a | b |\n|---|---|\n| 1 | 2 |\n\n~~gone~~").single() as MarkdownPart.Blocks).blocks
+    assertEquals(2, blocks.size)
+    assertTrue(blocks[0] !is MarkdownBlock.Paragraph, "the table was read as a paragraph")
+  }
+}

@@ -12,7 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jetbrains.jewel.markdown.extensions.markdownProcessor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,13 +36,9 @@ import org.jetbrains.jewel.intui.markdown.bridge.create
 import org.jetbrains.jewel.intui.markdown.bridge.styling.create
 import org.jetbrains.jewel.intui.markdown.bridge.styling.extensions.github.tables.create
 import org.jetbrains.jewel.markdown.Markdown
-import org.jetbrains.jewel.markdown.extensions.autolink.AutolinkProcessorExtension
-import org.jetbrains.jewel.markdown.extensions.github.strikethrough.GitHubStrikethroughProcessorExtension
 import org.jetbrains.jewel.markdown.extensions.github.strikethrough.GitHubStrikethroughRendererExtension
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableStyling
-import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableProcessorExtension
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableRendererExtension
-import org.jetbrains.jewel.markdown.processing.MarkdownProcessor
 import org.jetbrains.jewel.markdown.rendering.MarkdownBlockRenderer
 import org.jetbrains.jewel.markdown.rendering.MarkdownStyling
 import org.jetbrains.jewel.ui.component.Text
@@ -53,9 +56,7 @@ fun copyToClipboard(text: String) {
 @Composable
 fun ProvideChatMarkdown(content: @Composable () -> Unit) {
   val styling = remember(JewelTheme.instanceUuid) { MarkdownStyling.create() }
-  val processor = remember {
-    MarkdownProcessor(extensions = listOf(GitHubTableProcessorExtension, GitHubStrikethroughProcessorExtension(), AutolinkProcessorExtension))
-  }
+  val processor = remember { chatMarkdownProcessor() }
   val renderer = remember(styling) {
     MarkdownBlockRenderer.create(
       styling,
@@ -66,27 +67,37 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
 }
 
 /**
- * An agent's message. Prose is drawn by the markdown renderer; fenced code by j3, with its language and a copy
- * button. Must be inside [ProvideChatMarkdown].
+ * An agent's message. It is parsed off the UI thread; until the first parse is in, the text is shown as it is, so a
+ * message is never blank. Top-level code blocks are drawn by j3, everything else by the markdown renderer. Must be
+ * inside [ProvideChatMarkdown].
  */
 @OptIn(ExperimentalJewelApi::class)
 @Composable
 fun MarkdownMessage(text: String, modifier: Modifier = Modifier) {
-  // Splitting is one pass over the lines; the parsing of each prose piece happens off the UI thread, in the renderer.
-  val segments = remember(text) { markdownSegments(text) }
+  val processor = JewelTheme.markdownProcessor
+  var parts by remember { mutableStateOf(ParsedMessages.get(text)) }
+  LaunchedEffect(text) {
+    // While a message is arriving the last parse stays on screen until the next one is ready.
+    parts = ParsedMessages.get(text) ?: withContext(Dispatchers.Default) { parseMessage(text, processor) }.also { ParsedMessages.put(text, it) }
+  }
+  val shown = parts
+  if (shown == null) {
+    Text(text, modifier)
+    return
+  }
   Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    for (segment in segments) {
-      when (segment) {
-        // A link is followed only when it is clicked, and then in the browser.
-        is MarkdownSegment.Prose -> Markdown(segment.text, onUrlClick = { url -> if (url.startsWith("http://") || url.startsWith("https://")) BrowserUtil.browse(url) })
-        is MarkdownSegment.Code -> CodeBlock(segment)
+    for (part in shown) {
+      when (part) {
+        // A link is followed only when it is clicked, and then only a web link, in the browser.
+        is MarkdownPart.Blocks -> Markdown(part.blocks, text, onUrlClick = { url -> if (url.startsWith("http://") || url.startsWith("https://")) BrowserUtil.browse(url) })
+        is MarkdownPart.Code -> CodeBlock(part)
       }
     }
   }
 }
 
 @Composable
-private fun CodeBlock(block: MarkdownSegment.Code) {
+private fun CodeBlock(block: MarkdownPart.Code) {
   val colors = JewelTheme.globalColors
   val shape = RoundedCornerShape(8.dp)
   Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, colors.borders.normal, shape)) {

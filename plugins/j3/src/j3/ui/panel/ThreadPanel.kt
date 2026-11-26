@@ -58,8 +58,8 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
       SectionLabel("Workspace")
-      // The whole path is the text, so selecting it copies all of it; only the drawing is cut, at the front.
-      Fact(state.folderLabel, shortPath(state.folder, max = Int.MAX_VALUE))
+      // The real path is the text, so selecting it copies something that works anywhere; only the drawing is cut, at the front.
+      Fact(state.folderLabel, state.folder)
       state.branch?.let { Fact("Branch", it) }
       state.worktreeNote?.let { Text(it, color = colors.text.info) }
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

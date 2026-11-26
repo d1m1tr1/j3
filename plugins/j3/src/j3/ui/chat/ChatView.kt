@@ -34,6 +34,11 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.text.selection.DisableSelection
 import com.intellij.openapi.project.Project
 import j3.agents.FileDiff
 import j3.agents.ToolStatus
@@ -64,6 +69,20 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
     // Whether the user opened or closed an activity by hand; until they do, it is open exactly while it is running.
     val toggled = remember { mutableStateMapOf<String, Boolean>() }
     var follow by remember { mutableStateOf(true) }
+    // The running turn's clock. Counted here, once a second, and only while a turn runs.
+    var elapsed by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(state.turnStartedAt) {
+      val started = state.turnStartedAt
+      if (started == null) {
+        elapsed = null
+        return@LaunchedEffect
+      }
+      while (true) {
+        elapsed = (System.currentTimeMillis() - started) / 1000
+        delay(1000)
+      }
+    }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(list.isScrollInProgress) {
       if (!list.isScrollInProgress) follow = !list.canScrollForward
     }
@@ -82,11 +101,25 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
               is ChatBlock.Single -> ItemView(block.item, model, onOpenDiff)
               is ChatBlock.Activity -> {
                 val open = toggled[block.key] ?: block.running
-                ActivityView(block, open, { toggled[block.key] = !open }, model, onOpenDiff)
+                ActivityView(block, open, { toggled[block.key] = !open }, model, onOpenDiff, if (block.running) elapsed else null)
               }
             }
           }
         }
+      }
+      if (list.canScrollForward) {
+        // Scrolled up to read: one click back to the newest output, which also resumes following it.
+        Text(
+          "↓ Newest",
+          modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
+            .background(JewelTheme.globalColors.panelBackground, RoundedCornerShape(14.dp))
+            .border(1.dp, JewelTheme.globalColors.borders.normal, RoundedCornerShape(14.dp))
+            .clickable {
+              follow = true
+              scope.launch { if (state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2) }
+            }
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        )
       }
     }
     Composer(state, model)
@@ -97,12 +130,12 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
 
 /** One line for everything the agent did between two messages; opens to show the steps. */
 @Composable
-private fun ActivityView(block: ChatBlock.Activity, open: Boolean, onToggle: () -> Unit, model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit) {
+private fun ActivityView(block: ChatBlock.Activity, open: Boolean, onToggle: () -> Unit, model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit, elapsed: Long? = null) {
   val dim = JewelTheme.globalColors.text.info
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(Modifier.clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
       Text(if (open) "▾ " else "▸ ", color = dim)
-      Text(activityLabel(block), color = dim)
+      Text(activityLabel(block, elapsed), color = dim)
     }
     if (open) {
       Column(Modifier.padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -116,10 +149,15 @@ private fun ActivityView(block: ChatBlock.Activity, open: Boolean, onToggle: () 
 private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit) {
   val colors = JewelTheme.globalColors
   when (item) {
-    is TranscriptItem.UserMessage -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+    is TranscriptItem.UserMessage -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
       Text(item.text, modifier = Modifier.widthIn(max = 640.dp).border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp))
+      CopyLink(item.text)
     }
-    is TranscriptItem.AgentMessage -> MarkdownMessage(item.text)
+    is TranscriptItem.AgentMessage -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      MarkdownMessage(item.text)
+      // The markdown as the agent wrote it, which is what pastes well elsewhere.
+      CopyLink(item.text)
+    }
     is TranscriptItem.Thought -> Text(item.text, color = colors.text.info, fontStyle = FontStyle.Italic)
     is TranscriptItem.Plan -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
       Text("Plan", color = colors.text.info)
@@ -128,6 +166,15 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.ToolCall -> ToolCallView(item, onOpenDiff)
     is TranscriptItem.Permission -> PermissionView(item, model)
     is TranscriptItem.Notice -> Text(item.text, color = if (item.isError) colors.text.error else colors.text.info)
+  }
+}
+
+/** The quiet action under a message. */
+@Composable
+private fun CopyLink(text: String) {
+  // Kept out of text selection: dragging over a message should not pick up the word "Copy".
+  DisableSelection {
+    Text("Copy", color = JewelTheme.globalColors.text.info, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(text) })
   }
 }
 

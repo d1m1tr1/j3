@@ -62,6 +62,20 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `the state says when the running turn started, and stops saying so when it is over`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(null, f.model.state.value.turnStartedAt)
+      val before = System.currentTimeMillis()
+      f.model.send("showcase")
+      val waiting = f.model.await { s -> s.items.any { it is TranscriptItem.Permission && !it.resolved } }
+      assertTrue(waiting.turnStartedAt!! >= before)
+      f.model.stop()
+      assertEquals(null, f.model.await { !it.running && it.turnStartedAt == null }.turnStartedAt)
+    }
+  }
+
+  @Test
   fun `a full turn through the view model`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
