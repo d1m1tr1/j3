@@ -64,6 +64,12 @@ class RootPlanTest {
   }
 
   @Test
+  fun `scratch folders are never wanted as git roots`() = j3.withTempHome { home ->
+    val scratch = home.resolve("scratch/2026-11-26-abc").toString()
+    assertEquals(listOf("/x/repo"), wantedRoots(listOf("/x/repo", scratch), emptyList()))
+  }
+
+  @Test
   fun `a trailing slash does not make a second root`() {
     assertEquals(RootPlan(emptyList(), emptyList()), plan(wanted = listOf("/a/"), attached = listOf("/a")))
   }

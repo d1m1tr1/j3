@@ -17,6 +17,7 @@ import j3.projects.J3Projects
 import j3.projects.RootAttacher
 import j3.sessions.ThreadSessions
 import com.intellij.openapi.application.EDT
+import j3.threads.Scratch
 import j3.threads.ThreadState
 import j3.threads.TranscriptItem
 import j3.worktrees.WorktreeException
@@ -69,26 +70,47 @@ internal class ThreadsController(private val project: Project, private val scope
   )
 
   private fun newThread() {
-    val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Project Folder for the New Thread"), project, null)
-                 ?: return
+    val kind = Messages.showDialog(
+      project, "Start the thread in a project folder, or with no project? Without a project the agent works in an empty folder of its own.",
+      "New Thread", arrayOf("Choose Folder…", "No Project", "Cancel"), 0, null,
+    )
+    if (kind != 0 && kind != 1) return
+    val folderPath: String?
+    val folderName: String
+    if (kind == 0) {
+      val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Project Folder for the New Thread"), project, null)
+                   ?: return
+      folderPath = folder.path
+      folderName = folder.name
+    }
+    else {
+      folderPath = null
+      folderName = "a scratch folder"
+    }
     val agents = AgentDefinitions.all()
     val names = agents.map { it.name }.toTypedArray()
-    val picked = Messages.showDialog(project, "Which agent should work in ${folder.name}?", "New Thread", names + "Cancel", 0, null)
+    val picked = Messages.showDialog(project, "Which agent should work in $folderName?", "New Thread", names + "Cancel", 0, null)
     if (picked !in agents.indices) return
+    if (folderPath == null) {
+      // Made only now, so cancelling the dialogs leaves no empty folder behind.
+      val scratch = Scratch.newFolder(id = java.util.UUID.randomUUID().toString())
+      open(sessions.store.create(scratch.toString(), agents[picked].id, null, "New thread").id)
+      return
+    }
     // A worktree is only on offer when the folder is the top of a git checkout.
     var inWorktree = false
-    if (WorktreeManager().isRepository(folder.path)) {
+    if (WorktreeManager().isRepository(folderPath)) {
       val where = Messages.showDialog(
         project,
-        "Work directly in ${folder.name}, or in a separate worktree on a new branch? A worktree keeps this thread's changes apart from your checkout and from other threads.",
+        "Work directly in $folderName, or in a separate worktree on a new branch? A worktree keeps this thread's changes apart from your checkout and from other threads.",
         "New Thread", arrayOf("Project Folder", "New Worktree", "Cancel"), 0, null,
       )
       if (where != 0 && where != 1) return
       inWorktree = where == 1
     }
-    J3Projects().add(folder.path)
+    J3Projects().add(folderPath)
     project.service<RootAttacher>().sync()
-    val thread = sessions.store.create(folder.path, agents[picked].id, null, "New thread", wantsWorktree = inWorktree)
+    val thread = sessions.store.create(folderPath, agents[picked].id, null, "New thread", wantsWorktree = inWorktree)
     open(thread.id)
   }
 
@@ -133,7 +155,11 @@ internal class ThreadsController(private val project: Project, private val scope
 
   private fun delete(threadId: String) {
     val thread = sessions.store.get(threadId) ?: return
-    val answer = Messages.showYesNoDialog(project, "Delete the thread \"${thread.title}\" and its transcript? Files in the project are not touched.",
+    val answer = Messages.showYesNoDialog(project, "Delete the thread \"${thread.title}\" and its transcript? " + when {
+      Scratch.isScratch(thread.projectPath) -> "Its scratch folder ${thread.projectPath} stays on disk."
+      thread.worktreePath != null -> "Its worktree ${thread.worktreePath} and branch ${thread.branch} stay as they are."
+      else -> "Files in the project are not touched."
+    },
                                           "Delete Thread", "Delete", "Cancel", null)
     if (answer != Messages.YES) return
     project.service<ThreadFiles>().close(threadId)

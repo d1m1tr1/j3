@@ -5,6 +5,7 @@ import j3.actions.ProjectScript
 import j3.changes.FileChange
 import j3.changes.ThreadChanges
 import j3.threads.J3Thread
+import j3.threads.Scratch
 import j3.worktrees.WorktreeStatus
 
 /** What the thread panel shows for the selected thread. */
@@ -25,10 +26,13 @@ data class ThreadPanelState(
   val changesSummary: String = "",
   val changesProblem: Boolean = false,
   val baseCommit: String? = null,
+  /** A thread with no project: nothing about git or project scripts applies to it. */
+  val scratch: Boolean = false,
 )
 
 fun threadPanelState(thread: J3Thread?, actions: ProjectActions?, status: WorktreeStatus?, changes: ThreadChanges? = null): ThreadPanelState? {
   if (thread == null) return null
+  val scratch = Scratch.isScratch(thread.projectPath)
   val note = when {
     thread.worktreePath == null -> if (thread.wantsWorktree) "A worktree will be created with the first message." else null
     status == null -> null
@@ -42,15 +46,19 @@ fun threadPanelState(thread: J3Thread?, actions: ProjectActions?, status: Worktr
   return ThreadPanelState(
     threadId = thread.id,
     title = thread.title,
-    folderLabel = if (thread.worktreePath != null) "Worktree" else "Project folder",
+    folderLabel = when {
+      scratch -> "Scratch folder"
+      thread.worktreePath != null -> "Worktree"
+      else -> "Project folder"
+    },
     folder = thread.workDir,
     branch = thread.branch,
     scripts = actions?.scripts.orEmpty(),
     problem = actions?.problem,
     worktreeNote = note,
-    changes = changes?.files.orEmpty(),
+    changes = if (scratch) emptyList() else changes?.files.orEmpty(),
     changesSummary = when {
-      changes == null -> ""
+      changes == null || scratch -> ""
       changes.problem != null -> changes.problem
       changes.files.isEmpty() -> "No changes yet"
       else -> "+${changes.added} −${changes.removed} · ${changes.files.size} ${if (changes.files.size == 1) "file" else "files"}" +
@@ -58,5 +66,6 @@ fun threadPanelState(thread: J3Thread?, actions: ProjectActions?, status: Worktr
     },
     changesProblem = changes?.problem != null,
     baseCommit = thread.baseCommit,
+    scratch = scratch,
   )
 }

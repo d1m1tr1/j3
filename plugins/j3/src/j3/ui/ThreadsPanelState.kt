@@ -2,7 +2,10 @@ package j3.ui
 
 import j3.agents.AgentDefinitions
 import j3.threads.J3Thread
+import j3.threads.Scratch
 import j3.threads.ThreadState
+
+private const val SCRATCH = "Scratch"
 
 data class ThreadRow(val threadId: String, val title: String, val subtitle: String, val state: String)
 
@@ -15,7 +18,8 @@ data class ThreadsPanelState(val groups: List<ThreadGroup>)
  * idle threads under the project's folder name, then everything the user has settled. Empty groups are left out.
  */
 fun threadsPanelState(threads: List<J3Thread>): ThreadsPanelState {
-  fun project(thread: J3Thread) = thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
+  fun project(thread: J3Thread) =
+    if (Scratch.isScratch(thread.projectPath)) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
   fun agent(thread: J3Thread) = AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
   fun row(thread: J3Thread, withProject: Boolean) = ThreadRow(
     threadId = thread.id,
@@ -33,7 +37,10 @@ fun threadsPanelState(threads: List<J3Thread>): ThreadsPanelState {
   val working = threads.filter { it.state == ThreadState.WORKING || it.state == ThreadState.WAITING }
   if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, withProject = true) })
   val idle = threads.filter { it.state == ThreadState.IDLE }
-  for ((name, ofProject) in idle.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, withProject = false) })
+  val (scratch, inProjects) = idle.partition { Scratch.isScratch(it.projectPath) }
+  for ((name, ofProject) in inProjects.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, withProject = false) })
+  // Threads with no project have nothing to be grouped by, so they share one group after the projects.
+  if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, withProject = false) })
   val settled = threads.filter { it.state == ThreadState.SETTLED }
   if (settled.isNotEmpty()) groups += ThreadGroup("Settled", settled.map { row(it, withProject = true) })
   return ThreadsPanelState(groups)

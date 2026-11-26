@@ -42,6 +42,22 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `threads without a project are grouped as scratch after the projects`() = j3.withTempHome { home ->
+    val scratch = home.resolve("scratch/2026-11-26-abc").toString()
+    val state = threadsPanelState(listOf(
+      thread("S", scratch, ThreadState.IDLE),
+      thread("W", scratch, ThreadState.WORKING),
+      thread("B", "/x/beta", ThreadState.IDLE),
+      thread("D", scratch, ThreadState.SETTLED),
+    ))
+    assertEquals(listOf("Working", "beta", "Scratch", "Settled"), state.groups.map { it.title })
+    assertEquals(listOf("S"), state.groups[2].rows.map { it.threadId })
+    // Where a row is not under its project's heading it says where it belongs; for a scratch thread that is "Scratch".
+    assertEquals("Scratch · Replay", state.groups[0].rows.single().subtitle)
+    assertEquals("Scratch · Replay", state.groups[3].rows.single().subtitle)
+  }
+
+  @Test
   fun `no threads gives no groups`() {
     assertTrue(threadsPanelState(emptyList()).groups.isEmpty())
   }

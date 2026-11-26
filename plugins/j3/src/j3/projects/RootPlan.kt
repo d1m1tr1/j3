@@ -1,6 +1,7 @@
 package j3.projects
 
 import j3.threads.J3Thread
+import j3.threads.Scratch
 import j3.threads.ThreadState
 
 /**
@@ -10,7 +11,8 @@ import j3.threads.ThreadState
  */
 fun wantedRoots(projects: List<String>, threads: List<J3Thread>): List<String> {
   val worktrees = threads.filter { it.state != ThreadState.SETTLED }.mapNotNull { it.worktreePath }
-  return (projects + worktrees).map(J3Projects::normalise).distinct()
+  // A scratch thread's folder is not a repository and must not be offered to the platform as one.
+  return (projects + worktrees).filter { !Scratch.isScratch(it) }.map(J3Projects::normalise).distinct()
 }
 
 /** Which folders to add to and remove from the window's version-control roots. */

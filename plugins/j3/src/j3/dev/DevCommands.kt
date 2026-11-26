@@ -22,6 +22,7 @@ import j3.ui.panel.threadPanelState
 import j3.worktrees.WorktreeManager
 import j3.permissions.PermissionMode
 import j3.projects.J3Projects
+import j3.threads.Scratch
 import j3.threads.ThreadState
 import j3.sessions.ThreadSessions
 import j3.threads.TranscriptItem
@@ -73,6 +74,7 @@ internal class DevCommands : ProjectActivity {
           "dev-clean" -> devClean(project)
           "comment" -> comment(project)
           "queue" -> queue(project)
+          "scratch" -> scratch(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
@@ -257,6 +259,8 @@ internal class DevCommands : ProjectActivity {
       sessions.close(thread.id)
       thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } } }
       sessions.store.delete(thread.id)
+      // A dev thread's scratch folder was made for it and holds nothing else.
+      if (Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { java.nio.file.Path.of(thread.projectPath).toFile().deleteRecursively() }
     }
     var removedRepository = false
     if (Files.exists(devRepositoryMarker())) {
@@ -305,6 +309,21 @@ internal class DevCommands : ProjectActivity {
     val items = sessions.store.transcript(thread.id)
     val last = items.filterIsInstance<TranscriptItem.AgentMessage>().lastOrNull()?.text
     LOG.info("j3 dev queue: userMessages=${items.count { it is TranscriptItem.UserMessage }} queuedLeft=${session.queued.value.size} last=$last")
+  }
+
+  /** A thread with no project: the agent must end up working in a scratch folder of its own. */
+  private suspend fun scratch(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val folder = Scratch.newFolder(id = java.util.UUID.randomUUID().toString())
+    val thread = sessions.store.create(folder.toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).send("pwd")
+    val answer = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.AgentMessage>().lastOrNull()?.text
+    delay(1500)
+    LOG.info("j3 dev scratch: answer=$answer exists=${Files.isDirectory(folder)} baseCommit=${sessions.store.get(thread.id)?.baseCommit}")
   }
 
   private fun settleLast() {

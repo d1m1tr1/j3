@@ -97,6 +97,19 @@ class ThreadPanelStateTest {
   }
 
   @Test
+  fun `a scratch thread shows its folder and nothing about git`() = j3.withTempHome { home ->
+    val folder = home.resolve("scratch/2026-11-26-abc").toString()
+    val t = J3Thread("id", "Disk check", folder, "replay", null, ThreadState.IDLE, null, 0, 0)
+    val state = threadPanelState(t, null, null, null)!!
+    assertEquals("Scratch folder", state.folderLabel)
+    assertEquals(folder, state.folder)
+    assertEquals(true, state.scratch)
+    assertEquals("", state.changesSummary)
+    assertNull(state.worktreeNote)
+    assertEquals(false, threadPanelState(thread(), null, null)!!.scratch)
+  }
+
+  @Test
   fun `scripts and problem come from the actions`() {
     val scripts = listOf(ProjectScript("Setup", "npm i", true), ProjectScript("Test", "npm test"))
     assertEquals(scripts, threadPanelState(thread(), ProjectActions(scripts, null), null)!!.scripts)

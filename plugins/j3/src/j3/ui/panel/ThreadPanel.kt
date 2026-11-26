@@ -48,7 +48,8 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
       state.branch?.let { Text("Branch $it", color = colors.text.info) }
       state.worktreeNote?.let { Text(it, color = colors.text.info) }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    // A thread with no project has no repository: nothing to list, commit or look up in a log.
+    if (!state.scratch) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
       Text("Changes since start", color = colors.text.info)
       if (state.changesSummary.isNotEmpty()) {
         Text(state.changesSummary, color = if (state.changesProblem) colors.text.error else colors.text.normal)
@@ -81,7 +82,7 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
         }
       }
       state.problem?.let { Text(it, color = colors.text.error) }
-      if (state.scripts.isEmpty() && state.problem == null) {
+      if (state.scripts.isEmpty() && state.problem == null && !state.scratch) {
         Text("Add a j3.json to the repository to get buttons for setup, dev and test commands.", color = colors.text.info)
       }
     }

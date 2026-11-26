@@ -16,6 +16,7 @@ import j3.actions.ProjectActions
 import j3.changes.ChangesReader
 import j3.ui.chat.openChange
 import j3.sessions.ThreadSessions
+import j3.threads.Scratch
 import j3.ui.chat.ThreadVirtualFile
 import j3.workspace.J3Workspace
 import j3.worktrees.WorktreeManager
@@ -92,6 +93,7 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
   private suspend fun read(threadId: String?): ThreadPanelState? {
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     return withContext(Dispatchers.IO) {
+      if (Scratch.isScratch(thread.projectPath)) return@withContext threadPanelState(thread, null, null, null)
       val actions = ProjectActions.load(thread.projectPath)
       val status = thread.worktreePath?.let { path -> runCatching { WorktreeManager().status(path) }.getOrNull() }
       // A thread that has not had its first message yet has no starting point, and nothing to list.
