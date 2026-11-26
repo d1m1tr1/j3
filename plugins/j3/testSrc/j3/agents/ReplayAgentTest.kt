@@ -117,6 +117,38 @@ class ReplayAgentTest {
     c.close()
   }
 
+  private suspend fun AgentConnection.say(prompt: String) = prompt(prompt).toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text }
+
+  @Test
+  fun `a resumed session continues where it left off`() = agentTest { background ->
+    val first = ReplayAgent.connect(background)
+    val started = first.start(Path.of("/tmp"))
+    assertEquals(false, started.resumed)
+    assertEquals("1", first.say("count"))
+    first.close()
+    val second = ReplayAgent.connect(background)
+    val resumed = second.start(Path.of("/tmp"), resumeSessionId = started.sessionId)
+    assertEquals(true, resumed.resumed)
+    assertEquals(started.sessionId, resumed.sessionId)
+    assertEquals("2", second.say("count"))
+    second.close()
+  }
+
+  @Test
+  fun `resuming a session the agent has forgotten starts a new one`() = agentTest { background ->
+    val first = ReplayAgent.connect(background)
+    val started = first.start(Path.of("/tmp"))
+    first.say("count")
+    first.close()
+    ReplayAgent.forget(started.sessionId)
+    val second = ReplayAgent.connect(background)
+    val fresh = second.start(Path.of("/tmp"), resumeSessionId = started.sessionId)
+    assertEquals(false, fresh.resumed)
+    assertTrue(fresh.sessionId != started.sessionId)
+    assertEquals("1", second.say("count"))
+    second.close()
+  }
+
   @Test
   fun `cancel ends a slow turn early`() = agentTest { background ->
     val c = ReplayAgent.connect(background)

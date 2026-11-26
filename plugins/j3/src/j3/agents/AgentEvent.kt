@@ -49,11 +49,17 @@ data class SessionInfo(
   val currentModelId: String?,
   val efforts: List<ModelChoice> = emptyList(),
   val currentEffortId: String? = null,
+  /** True when this is an earlier session picked up again, so the agent still has the conversation. */
+  val resumed: Boolean = false,
 )
 
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
 interface AgentConnection {
-  suspend fun start(cwd: Path): SessionInfo
+  /**
+   * Starts the agent's session. With a [resumeSessionId] the agent is asked to pick that earlier session up again;
+   * if it cannot, a new session is started instead and [SessionInfo.resumed] is false.
+   */
+  suspend fun start(cwd: Path, resumeSessionId: String? = null): SessionInfo
 
   /** The flow completes after [AgentEvent.TurnEnded] or [AgentEvent.Failed]. It never throws for agent or transport errors. */
   fun prompt(text: String): Flow<AgentEvent>

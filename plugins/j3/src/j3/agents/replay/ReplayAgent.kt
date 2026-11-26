@@ -1,6 +1,7 @@
 package j3.agents.replay
 
 import com.agentclientprotocol.agent.Agent
+import com.agentclientprotocol.annotations.UnstableApi
 import com.agentclientprotocol.agent.AgentInfo
 import com.agentclientprotocol.agent.AgentSession
 import com.agentclientprotocol.agent.AgentSupport
@@ -8,6 +9,7 @@ import com.agentclientprotocol.agent.client
 import com.agentclientprotocol.client.ClientInfo
 import com.agentclientprotocol.common.Event
 import com.agentclientprotocol.common.SessionCreationParameters
+import com.agentclientprotocol.model.AgentCapabilities
 import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.ModelId
 import com.agentclientprotocol.model.ModelInfo
@@ -16,6 +18,8 @@ import com.agentclientprotocol.model.PermissionOptionId
 import com.agentclientprotocol.model.PermissionOptionKind
 import com.agentclientprotocol.model.PromptResponse
 import com.agentclientprotocol.model.RequestPermissionOutcome
+import com.agentclientprotocol.model.SessionCapabilities
+import com.agentclientprotocol.model.SessionResumeCapabilities
 import com.agentclientprotocol.model.SessionConfigId
 import com.agentclientprotocol.model.SessionConfigOption
 import com.agentclientprotocol.model.SessionConfigOptionCategory
@@ -47,6 +51,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.serialization.json.JsonElement
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * An agent that plays recorded turns instead of calling a model, so the chat can be exercised for free.
@@ -54,6 +60,14 @@ import java.util.UUID
  * decoded by the same [AcpAgentConnection] that talks to real agents.
  */
 object ReplayAgent {
+  /** Sessions this agent still "remembers": session id to the number of prompts it has seen. Lives as long as the app. */
+  internal val remembered = ConcurrentHashMap<String, AtomicInteger>()
+
+  /** Makes the agent lose a session, the way a real one does when its history is gone. */
+  fun forget(sessionId: String) {
+    remembered.remove(sessionId)
+  }
+
   const val FAST = "replay-fast"
   const val SLOW = "replay-slow"
 
@@ -70,10 +84,21 @@ object ReplayAgent {
 }
 
 private class ReplaySupport(private val modelsAsConfigOption: Boolean) : AgentSupport {
-  override suspend fun initialize(clientInfo: ClientInfo): AgentInfo = AgentInfo()
+  @OptIn(UnstableApi::class)
+  override suspend fun initialize(clientInfo: ClientInfo): AgentInfo =
+    AgentInfo(capabilities = AgentCapabilities(sessionCapabilities = SessionCapabilities(resume = SessionResumeCapabilities())))
 
-  override suspend fun createSession(sessionParameters: SessionCreationParameters): AgentSession =
-    ReplaySession(SessionId("replay-" + UUID.randomUUID()), modelsAsConfigOption)
+  override suspend fun createSession(sessionParameters: SessionCreationParameters): AgentSession {
+    val id = "replay-" + UUID.randomUUID()
+    ReplayAgent.remembered[id] = AtomicInteger()
+    return ReplaySession(SessionId(id), modelsAsConfigOption)
+  }
+
+  @UnstableApi
+  override suspend fun resumeSession(sessionId: SessionId, sessionParameters: SessionCreationParameters): AgentSession {
+    check(ReplayAgent.remembered.containsKey(sessionId.value)) { "Session ${sessionId.value} is not known." }
+    return ReplaySession(sessionId, modelsAsConfigOption)
+  }
 }
 
 private class ReplaySession(override val sessionId: SessionId, private val modelsAsConfigOption: Boolean) : AgentSession {
@@ -140,6 +165,13 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   override suspend fun prompt(content: List<ContentBlock>, _meta: JsonElement?): Flow<Event> = flow {
     cancelled = false
     val prompt = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
+    val seen = ReplayAgent.remembered.getOrPut(sessionId.value) { AtomicInteger() }.incrementAndGet()
+    if (prompt.trim() == "count") {
+      // Says how many prompts this session has seen, so a test can tell a resumed session from a new one.
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(seen.toString()))))
+      emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
+      return@flow
+    }
     if (prompt.trim() in setOf("model", "mode", "effort")) {
       // Says which model, mode or effort is selected, so a test can see that a change reached the agent.
       val answer = when (prompt.trim()) { "model" -> model; "mode" -> mode; else -> effort }

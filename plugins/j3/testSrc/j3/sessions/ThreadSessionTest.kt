@@ -151,6 +151,51 @@ class ThreadSessionTest {
     }
   }
 
+  private fun Fixture.lastAnswer() = (store.transcript(id).last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text
+  private fun Fixture.notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+
+  @Test
+  fun `after the connection is dropped the next message resumes the agent's session`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("count")
+      assertEquals("1", f.lastAnswer())
+      f.session.close()
+      f.session.send("count")
+      assertEquals("2", f.lastAnswer())
+      assertTrue(f.notices().isEmpty(), "notices: ${f.notices()}")
+    }
+  }
+
+  @Test
+  fun `when resume is not possible the thread says so and carries on`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("count")
+      val before = f.store.transcript(f.id)
+      ReplayAgent.forget(f.store.get(f.id)!!.sessionId!!)
+      f.session.close()
+      f.session.send("count")
+      assertEquals("1", f.lastAnswer())
+      assertEquals(listOf("The agent was restarted and does not remember the earlier messages in this thread."), f.notices())
+      assertEquals(before, f.store.transcript(f.id).take(before.size))
+    }
+  }
+
+  @Test
+  fun `a new store and session resume too`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("count")
+      f.session.close()
+      val store = ThreadStore()
+      val session = ThreadSession(f.id, store, AgentDefinitions.replay, background)
+      session.send("count")
+      assertEquals("2", (store.transcript(f.id).last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text)
+      assertTrue(store.transcript(f.id).none { it is TranscriptItem.Notice })
+    }
+  }
+
   // --- failures -------------------------------------------------------------------------------------------------
 
   private class FakeConnection(
@@ -159,7 +204,7 @@ class ThreadSessionTest {
     private val startDelayMs: Long = 0,
     private val prompts: MutableList<String> = ArrayList(),
   ) : AgentConnection {
-    override suspend fun start(cwd: Path): SessionInfo {
+    override suspend fun start(cwd: Path, resumeSessionId: String?): SessionInfo {
       delay(startDelayMs)
       startError?.let { throw it }
       return SessionInfo("fake-session", emptyList(), null)

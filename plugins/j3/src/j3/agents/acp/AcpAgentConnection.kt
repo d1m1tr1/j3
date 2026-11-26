@@ -1,5 +1,6 @@
 package j3.agents.acp
 
+import com.agentclientprotocol.annotations.UnstableApi
 import com.agentclientprotocol.client.Client
 import com.agentclientprotocol.client.ClientInfo
 import com.agentclientprotocol.client.ClientSession
@@ -20,6 +21,7 @@ import com.agentclientprotocol.model.SessionConfigOption
 import com.agentclientprotocol.model.SessionConfigOptionCategory
 import com.agentclientprotocol.model.SessionConfigSelectOptions
 import com.agentclientprotocol.model.SessionConfigValueId
+import com.agentclientprotocol.model.SessionId
 import com.agentclientprotocol.model.SessionModeId
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallContent
@@ -83,25 +85,43 @@ class AcpAgentConnection(
   /** Ids of the tool calls announced so far in the running turn. */
   private val announcedToolCalls = MutableStateFlow<Set<String>>(emptySet())
 
-  override suspend fun start(cwd: Path): SessionInfo {
+  @OptIn(UnstableApi::class)
+  override suspend fun start(cwd: Path, resumeSessionId: String?): SessionInfo {
     val protocol = Protocol(scope, transport(scope))
     this.protocol = protocol
     val client = Client(protocol)
     protocol.start()
-    client.initialize(ClientInfo())
-    val session = client.newSession(SessionCreationParameters(cwd.toString(), emptyList())) { _, _ -> Operations() }
+    val agent = client.initialize(ClientInfo())
+    val parameters = SessionCreationParameters(cwd.toString(), emptyList())
+    var resumed = false
+    val session = if (resumeSessionId != null && agent.capabilities.sessionCapabilities.resume != null) {
+      try {
+        // Resume, not load: the transcript is already on j3's side, so the agent must not replay its history.
+        client.resumeSession(SessionId(resumeSessionId), parameters) { _, _ -> Operations() }.also { resumed = true }
+      }
+      catch (e: CancellationException) {
+        throw e
+      }
+      catch (e: Exception) {
+        LOG.info("j3 agent resume: could not resume $resumeSessionId (${e.message}); starting a new session")
+        client.newSession(parameters) { _, _ -> Operations() }
+      }
+    }
+    else {
+      client.newSession(parameters) { _, _ -> Operations() }
+    }
     this.session = session
     val effort = selectOption(session, SessionConfigOptionCategory.THOUGHT_LEVEL, "effort")
     effortConfigId = effort?.id
     val efforts = choices(effort)
     if (session.modelsSupported && session.availableModels.isNotEmpty()) {
       val models = session.availableModels.map { ModelChoice(it.modelId.value, it.name) }
-      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value)
+      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed)
     }
     // Some agents (Claude's adapter among them) offer their models as a "model" config option instead of a model list.
     val model = selectOption(session, SessionConfigOptionCategory.MODEL, "model")
     modelConfigId = model?.id
-    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value)
+    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed)
   }
 
   private fun choices(option: SessionConfigOption.Select?): List<ModelChoice> = when (val options = option?.options) {

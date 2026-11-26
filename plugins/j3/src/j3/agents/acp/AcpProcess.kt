@@ -109,14 +109,14 @@ class ProcessAgentConnection(
   private val exit = CompletableDeferred<Int>()
   private var delegate: AcpAgentConnection? = null
 
-  override suspend fun start(cwd: Path): SessionInfo {
+  override suspend fun start(cwd: Path, resumeSessionId: String?): SessionInfo {
     val resolved = command(cwd)
     val connection = AcpAgentConnection(scope) { connectionScope ->
       startAgentProcess(connectionScope, resolved, cwd, env) { exit.complete(it) }
     }
     delegate = connection
     return coroutineScope {
-      val started = async { connection.start(cwd) }
+      val started = async { connection.start(cwd, resumeSessionId) }
       select {
         started.onAwait { it }
         exit.onAwait { code ->

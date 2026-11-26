@@ -46,6 +46,9 @@ class ThreadSession(
   @Volatile private var connection: AgentConnection? = null
   @Volatile private var stopRequested = false
 
+  /** Whether the current connection picked up the thread's earlier agent session. */
+  @Volatile private var resumed = false
+
   private class OpenPermission(val requestId: String, val request: PermissionRequest)
 
   /** Open permission requests of the running turn, by transcript key. */
@@ -83,7 +86,7 @@ class ThreadSession(
         store.append(threadId, reducer.notice("Stopped.", isError = false))
         return
       }
-      if (!hadConnection && turn > 1) {
+      if (!hadConnection && turn > 1 && !resumed) {
         store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
       }
       connection.prompt(text).collect { event ->
@@ -180,7 +183,9 @@ class ThreadSession(
     val thread = store.get(threadId) ?: return null
     val fresh = agent.connect(scope)
     try {
-      val info = fresh.start(Path.of(thread.projectPath))
+      // Ask for the thread's earlier session back, so the agent still knows what was said before a restart.
+      val info = fresh.start(Path.of(thread.projectPath), thread.sessionId)
+      resumed = info.resumed
       _models.value = info.models
       val wanted = thread.modelId
       if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)
