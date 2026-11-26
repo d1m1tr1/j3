@@ -184,7 +184,9 @@ class ThreadSession(
     val fresh = agent.connect(scope)
     try {
       // Ask for the thread's earlier session back, so the agent still knows what was said before a restart.
-      val info = fresh.start(Path.of(thread.projectPath), thread.sessionId)
+      val info = fresh.start(Path.of(thread.projectPath), thread.sessionId) { status ->
+        store.append(threadId, reducer.notice(status, isError = false))
+      }
       resumed = info.resumed
       _models.value = info.models
       val wanted = thread.modelId

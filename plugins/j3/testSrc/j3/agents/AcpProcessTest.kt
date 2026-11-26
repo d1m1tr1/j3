@@ -51,8 +51,21 @@ class AcpProcessTest {
 
 class ProcessAgentConnectionTest {
   @Test
+  fun `the command resolver can report what it is doing`() = agentTest { background ->
+    val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { _, onStatus ->
+      onStatus("Downloading…")
+      listOf("/bin/sh", "-c", "exit 7")
+    }
+    runCatching { connection.start(Path.of("/tmp"), null) { seen += it } }
+    assertEquals(listOf("Downloading…"), seen.toList())
+    connection.close()
+  }
+
+
+  @Test
   fun `an agent process that dies before answering fails the start with its exit code`() = agentTest { background ->
-    val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { listOf("/bin/sh", "-c", "exit 7") }
+    val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { _, _ -> listOf("/bin/sh", "-c", "exit 7") }
     val error = runCatching { connection.start(Path.of("/tmp")) }.exceptionOrNull()
     assertEquals("Agent process exited (code 7)", error?.message)
     connection.close()
@@ -60,7 +73,7 @@ class ProcessAgentConnectionTest {
 
   @Test
   fun `a command that cannot be resolved fails the start with the resolver's message`() = agentTest { background ->
-    val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { throw AgentInstallException("Could not download the Claude agent: timeout") }
+    val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { _, _ -> throw AgentInstallException("Could not download the Claude agent: timeout") }
     val error = runCatching { connection.start(Path.of("/tmp")) }.exceptionOrNull()
     assertEquals("Could not download the Claude agent: timeout", error?.message)
   }

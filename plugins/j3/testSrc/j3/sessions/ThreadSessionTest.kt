@@ -196,6 +196,35 @@ class ThreadSessionTest {
     }
   }
 
+  @Test
+  fun `a status line from the agent's start is shown as a notice before the answer`() = withTempHome {
+    agentTest { background ->
+      val agent = AgentDefinition("fake", "Fake") {
+        FakeConnection(null, listOf(AgentEvent.MessageChunk("hi"), AgentEvent.TurnEnded("end_turn")), status = "Downloading the Fake agent…")
+      }
+      val f = fixture(background, agent)
+      f.session.send("go")
+      assertEquals(
+        listOf(
+          TranscriptItem.UserMessage("t1-u", "go"),
+          TranscriptItem.Notice("t1-n1", "Downloading the Fake agent…", false),
+          TranscriptItem.AgentMessage("t1-m1", "hi"),
+        ),
+        f.store.transcript(f.id),
+      )
+    }
+  }
+
+  @Test
+  fun `no status means no notice`() = withTempHome {
+    agentTest { background ->
+      val agent = AgentDefinition("fake", "Fake") { FakeConnection(null, listOf(AgentEvent.MessageChunk("hi"), AgentEvent.TurnEnded("end_turn"))) }
+      val f = fixture(background, agent)
+      f.session.send("go")
+      assertTrue(f.notices().isEmpty())
+    }
+  }
+
   // --- failures -------------------------------------------------------------------------------------------------
 
   private class FakeConnection(
@@ -203,8 +232,10 @@ class ThreadSessionTest {
     private val events: List<AgentEvent>,
     private val startDelayMs: Long = 0,
     private val prompts: MutableList<String> = ArrayList(),
+    private val status: String? = null,
   ) : AgentConnection {
-    override suspend fun start(cwd: Path, resumeSessionId: String?): SessionInfo {
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+      status?.let(onStatus)
       delay(startDelayMs)
       startError?.let { throw it }
       return SessionInfo("fake-session", emptyList(), null)

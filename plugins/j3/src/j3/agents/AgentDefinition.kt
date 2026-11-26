@@ -55,9 +55,12 @@ object AgentDefinitions {
     ),
   ) { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
-    ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap()) {
+    ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap()) { _, onStatus ->
       val installer = AgentInstaller()
-      val command = installer.installed(claudePackage) ?: withContext(Dispatchers.IO) { installer.install(claudePackage) }
+      val command = installer.installed(claudePackage) ?: run {
+        onStatus("Downloading the ${claudePackage.name} (about 130 MB). This happens once.")
+        withContext(Dispatchers.IO) { installer.install(claudePackage) }
+      }
       listOf(command.toString())
     }
   }

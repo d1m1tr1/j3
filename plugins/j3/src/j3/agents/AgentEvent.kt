@@ -58,8 +58,11 @@ interface AgentConnection {
   /**
    * Starts the agent's session. With a [resumeSessionId] the agent is asked to pick that earlier session up again;
    * if it cannot, a new session is started instead and [SessionInfo.resumed] is false.
+   *
+   * [onStatus] may be called with a short line for the user when starting takes a while for a reason worth telling,
+   * such as a first-time download.
    */
-  suspend fun start(cwd: Path, resumeSessionId: String? = null): SessionInfo
+  suspend fun start(cwd: Path, resumeSessionId: String? = null, onStatus: (String) -> Unit = {}): SessionInfo
 
   /** The flow completes after [AgentEvent.TurnEnded] or [AgentEvent.Failed]. It never throws for agent or transport errors. */
   fun prompt(text: String): Flow<AgentEvent>

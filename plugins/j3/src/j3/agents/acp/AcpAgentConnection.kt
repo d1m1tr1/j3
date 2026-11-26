@@ -86,7 +86,7 @@ class AcpAgentConnection(
   private val announcedToolCalls = MutableStateFlow<Set<String>>(emptySet())
 
   @OptIn(UnstableApi::class)
-  override suspend fun start(cwd: Path, resumeSessionId: String?): SessionInfo {
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
     val protocol = Protocol(scope, transport(scope))
     this.protocol = protocol
     val client = Client(protocol)

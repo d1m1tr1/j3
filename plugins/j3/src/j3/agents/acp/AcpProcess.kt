@@ -104,13 +104,13 @@ private const val STOP_GRACE_MS = 2_000L
 class ProcessAgentConnection(
   private val scope: CoroutineScope,
   private val env: Map<String, String>,
-  private val command: suspend (cwd: Path) -> List<String>,
+  private val command: suspend (cwd: Path, onStatus: (String) -> Unit) -> List<String>,
 ) : AgentConnection {
   private val exit = CompletableDeferred<Int>()
   private var delegate: AcpAgentConnection? = null
 
-  override suspend fun start(cwd: Path, resumeSessionId: String?): SessionInfo {
-    val resolved = command(cwd)
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+    val resolved = command(cwd, onStatus)
     val connection = AcpAgentConnection(scope) { connectionScope ->
       startAgentProcess(connectionScope, resolved, cwd, env) { exit.complete(it) }
     }
