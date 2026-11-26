@@ -255,4 +255,19 @@ class ThreadStoreTest {
       folder.setWritable(true)
     }
   }
+
+  @Test
+  fun `only a thread that has finished a turn can be marked unread`() = withTempHome {
+    val store = ThreadStore()
+    val fresh = store.create("/x", "replay", null, "New thread").id
+    store.markUnread(fresh)
+    // Nothing was finished, so there is nothing to call unread, and no finished turn is made up.
+    assertNull(store.get(fresh)!!.finishedAt)
+    assertNull(store.get(fresh)!!.outcome)
+    val done = store.create("/x", "replay", null, "New thread").id
+    store.update(done) { it.copy(finishedAt = 50, outcome = TurnOutcome.DONE, readAt = 60) }
+    store.markUnread(done)
+    assertEquals(0, store.get(done)!!.readAt)
+    assertEquals(50L, store.get(done)!!.finishedAt)
+  }
 }

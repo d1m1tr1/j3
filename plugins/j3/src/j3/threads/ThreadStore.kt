@@ -155,7 +155,9 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   fun markUnread(id: String) {
     synchronized(lock) {
       val current = threads[id] ?: return
-      val unread = current.copy(readAt = 0, finishedAt = current.finishedAt ?: current.updatedAt, outcome = current.outcome ?: TurnOutcome.DONE)
+      // Unread means "a finished turn not looked at". A thread that has finished none has nothing to be unread.
+      if (current.finishedAt == null || current.readAt == 0L) return
+      val unread = current.copy(readAt = 0)
       write(unread)
       threads[id] = unread
     }

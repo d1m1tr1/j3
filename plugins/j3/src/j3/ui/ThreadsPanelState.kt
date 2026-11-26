@@ -84,15 +84,16 @@ data class ProjectChoice(val path: String?, val name: String, val threads: Int)
 private fun projectKey(thread: J3Thread): String = if (Scratch.isScratch(thread.projectPath)) SCRATCH_PROJECT else thread.projectPath.trimEnd('/').ifEmpty { "/" }
 
 /** The switcher's list: everything, then each project by name, then Scratch. Projects sharing a folder name show their parent folder too. */
-fun projectChoices(threads: List<J3Thread>): List<ProjectChoice> {
+fun projectChoices(threads: List<J3Thread>, registered: List<String> = emptyList()): List<ProjectChoice> {
   val byKey = threads.groupBy(::projectKey)
-  val paths = byKey.keys.filter { it != SCRATCH_PROJECT }
+  // Projects the user added count too, before they have a thread: otherwise a project just added could not be found again.
+  val paths = (byKey.keys.filter { it != SCRATCH_PROJECT } + registered.map { it.trimEnd('/').ifEmpty { "/" } }).distinct()
   fun folder(path: String) = path.substringAfterLast('/').ifEmpty { path }
   val repeated = paths.groupBy(::folder).filter { it.value.size > 1 }.keys
   val projects = paths.map { path ->
     val name = folder(path)
     val shown = if (name in repeated) "$name (${path.substringBeforeLast('/').substringAfterLast('/')})" else name
-    ProjectChoice(path, shown, byKey.getValue(path).size)
+    ProjectChoice(path, shown, byKey[path]?.size ?: 0)
   }.sortedBy { it.name.lowercase() }
   return listOf(ProjectChoice(null, "All projects", threads.size)) + projects +
          listOfNotNull(byKey[SCRATCH_PROJECT]?.let { ProjectChoice(SCRATCH_PROJECT, SCRATCH, it.size) })

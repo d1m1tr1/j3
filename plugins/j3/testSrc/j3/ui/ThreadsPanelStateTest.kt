@@ -277,4 +277,10 @@ class ThreadsPanelStateTest {
     assertEquals("Add share links", titleText(toolbarTitle(t.copy(branch = null))))
     assertEquals("", titleText(toolbarTitle(null)))
   }
+
+  @Test
+  fun `a project that was added but has no thread yet is in the switcher, with nothing counted`() {
+    val choices = projectChoices(listOf(thread("A", "/x/alpha", ThreadState.IDLE)), registered = listOf("/x/new-one/", "/x/alpha"))
+    assertEquals(listOf(ProjectChoice(null, "All projects", 1), ProjectChoice("/x/alpha", "alpha", 1), ProjectChoice("/x/new-one", "new-one", 0)), choices)
+  }
 }

@@ -68,4 +68,19 @@ class MarkdownPartsTest {
     assertEquals(2, blocks.size)
     assertTrue(blocks[0] !is MarkdownBlock.Paragraph, "the table was read as a paragraph")
   }
+
+  @Test
+  fun `the cache of parsed messages is held to a size, dropping what was used longest ago`() {
+    val cache = ParsedMessageCache(maxChars = 100)
+    cache.put("a".repeat(40), emptyList())
+    cache.put("b".repeat(40), emptyList())
+    cache.get("a".repeat(40))
+    cache.put("c".repeat(40), emptyList())
+    assertTrue(cache.get("a".repeat(40)) != null && cache.get("c".repeat(40)) != null)
+    assertEquals(null, cache.get("b".repeat(40)))
+    // Something larger than the whole budget is not kept at all.
+    cache.put("d".repeat(500), emptyList())
+    assertEquals(null, cache.get("d".repeat(500)))
+    assertTrue(cache.chars <= 100)
+  }
 }

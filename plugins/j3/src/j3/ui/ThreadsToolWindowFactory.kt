@@ -33,6 +33,9 @@ import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import j3.ui.panel.ThreadPanelController
@@ -58,6 +61,7 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 }
 
 /** Keeps the thread list in step with the store and carries out what the list asks for. */
+@OptIn(FlowPreview::class)
 @Service(Service.Level.PROJECT)
 internal class ThreadsController(private val project: Project, private val scope: CoroutineScope) {
   private val sessions get() = ThreadSessions.getInstance()
@@ -74,13 +78,23 @@ internal class ThreadsController(private val project: Project, private val scope
     return shown.copy(summary = everything.summary, needsYouId = everything.needsYouId)
   }
 
-  fun projectChoices(): List<ProjectChoice> = projectChoices(sessions.store.list())
+  private val _choices = MutableStateFlow(listOf(ProjectChoice(null, "All projects", 0)))
 
-  fun currentProjectName(): String = projectChoices().firstOrNull { it.path == projectFilter.value }?.name ?: "All projects"
+  /** The switcher's entries. Worked out off the UI thread (it asks the file system about every thread's folder) and kept. */
+  fun projectChoices(): List<ProjectChoice> = _choices.value
+
+  private fun readChoices() = projectChoices(sessions.store.list(), J3Projects().list())
+
+  fun currentProjectName(): String {
+    val picked = projectFilter.value ?: return "All projects"
+    // A project picked a moment ago may not be in the kept list yet; its folder name will do until it is.
+    return _choices.value.firstOrNull { it.path == picked }?.name ?: picked.substringAfterLast('/')
+  }
 
   fun showProject(path: String?) {
-    projectFilter.value = path
+    projectFilter.value = path?.trimEnd('/')
     refresh()
+    scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
   }
 
   /** A folder picked here becomes the project in front; its first thread is one click on New away. */
@@ -141,6 +155,7 @@ internal class ThreadsController(private val project: Project, private val scope
         if (_state.value.ticking || seconds % 30 == 0) refresh()
       }
     }
+    scope.launch(Dispatchers.IO) { sessions.store.revision.sample(1000).onStart { emit(0L) }.collect { _choices.value = readChoices() } }
     // Which thread is in front decides what counts as seen.
     scope.launch { project.service<ThreadPanelController>().visible.collect { refresh() } }
   }

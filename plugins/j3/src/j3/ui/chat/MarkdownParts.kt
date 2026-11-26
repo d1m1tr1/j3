@@ -48,16 +48,33 @@ fun parseMessage(text: String, processor: MarkdownProcessor): List<MarkdownPart>
   return parts
 }
 
-/** Parsed messages, most recently used last. Keeps a message from being parsed again each time it scrolls back into view. */
-internal object ParsedMessages {
-  private const val LIMIT = 300
-  private val cache = object : LinkedHashMap<String, List<MarkdownPart>>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownPart>>?) = size > LIMIT
-  }
+/**
+ * Parsed messages, most recently used last, held to a total size of text. A message is parsed again each time its
+ * text changes while it arrives, and each of those versions lands here: counting entries alone would let a long
+ * answer fill the cache with megabytes of its own earlier halves.
+ */
+class ParsedMessageCache(private val maxChars: Int = 2_000_000) {
+  private val entries = LinkedHashMap<String, List<MarkdownPart>>(64, 0.75f, true)
 
-  fun get(text: String): List<MarkdownPart>? = synchronized(cache) { cache[text] }
+  /** The text held, in characters. */
+  var chars = 0
+    private set
 
+  @Synchronized
+  fun get(text: String): List<MarkdownPart>? = entries[text]
+
+  @Synchronized
   fun put(text: String, parts: List<MarkdownPart>) {
-    synchronized(cache) { cache[text] = parts }
+    if (text.length > maxChars) return
+    if (entries.put(text, parts) == null) chars += text.length
+    val eldest = entries.keys.iterator()
+    while (chars > maxChars && eldest.hasNext()) {
+      val key = eldest.next()
+      if (key == text) continue
+      chars -= key.length
+      eldest.remove()
+    }
   }
 }
+
+internal val ParsedMessages = ParsedMessageCache()
