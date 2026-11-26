@@ -13,6 +13,8 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import j3.agents.AgentDefinitions
+import j3.projects.J3Projects
+import j3.projects.RootAttacher
 import j3.sessions.ThreadSessions
 import j3.threads.ThreadState
 import j3.ui.chat.ThreadFiles
@@ -62,6 +64,8 @@ internal class ThreadsController(private val project: Project, private val scope
   private fun newThread() {
     val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Project Folder for the New Thread"), project, null)
                  ?: return
+    J3Projects().add(folder.path)
+    project.service<RootAttacher>().sync()
     val thread = sessions.store.create(folder.path, AgentDefinitions.replay.id, null, "New thread")
     open(thread.id)
   }

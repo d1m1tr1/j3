@@ -1,0 +1,39 @@
+package j3.projects
+
+import j3.withTempHome
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+
+class J3ProjectsTest {
+  @Test
+  fun `added projects persist and duplicates and trailing slashes collapse`() = withTempHome {
+    val projects = J3Projects()
+    projects.add("/x/alpha")
+    projects.add("/x/alpha/")
+    projects.add("/x/beta/../beta")
+    assertEquals(listOf("/x/alpha", "/x/beta"), J3Projects().list())
+  }
+
+  @Test
+  fun `removed projects are gone`() = withTempHome {
+    val projects = J3Projects()
+    projects.add("/x/alpha")
+    projects.add("/x/beta")
+    projects.remove("/x/alpha/")
+    assertEquals(listOf("/x/beta"), J3Projects().list())
+  }
+
+  @Test
+  fun `an unreadable projects file reads as empty and is kept until the next add`() = withTempHome { home ->
+    Files.createDirectories(home)
+    val file = home.resolve("projects.json")
+    Files.writeString(file, "not json")
+    val projects = J3Projects()
+    assertTrue(projects.list().isEmpty())
+    assertEquals("not json", Files.readString(file))
+    projects.add("/x/alpha")
+    assertEquals(listOf("/x/alpha"), J3Projects().list())
+  }
+}

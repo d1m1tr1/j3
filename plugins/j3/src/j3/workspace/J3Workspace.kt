@@ -10,6 +10,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.wm.ToolWindowManager
 import j3.J3Paths
+import j3.projects.RootAttacher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.nio.file.Files
@@ -54,6 +55,7 @@ internal class J3WorkspaceOpenedMarker : ProjectActivity {
   override suspend fun execute(project: Project) {
     if (!J3Workspace.isWorkspace(project)) return
     LOG.info("j3 workspace opened")
+    project.service<RootAttacher>().start()
     // The thread list is the way into everything else, so it is always showing when the window appears.
     val toolWindows = ToolWindowManager.getInstance(project)
     toolWindows.invokeLater { toolWindows.getToolWindow("Threads")?.show() }

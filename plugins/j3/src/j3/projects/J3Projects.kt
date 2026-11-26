@@ -1,0 +1,53 @@
+package j3.projects
+
+import j3.J3Paths
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+
+/** The folders the user has started threads in. j3 keeps this list itself; the platform does not remember attached roots. */
+class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json")) {
+  private val lock = Any()
+
+  fun list(): List<String> = synchronized(lock) { read() }
+
+  fun add(path: String) = synchronized(lock) {
+    val normal = normalise(path)
+    val current = read()
+    if (normal !in current) write(current + normal)
+  }
+
+  fun remove(path: String) = synchronized(lock) {
+    val normal = normalise(path)
+    val current = read()
+    if (normal in current) write(current - normal)
+  }
+
+  private fun read(): List<String> {
+    if (!file.exists()) return emptyList()
+    return try {
+      Json.decodeFromString(ListSerializer(String.serializer()), file.readText())
+    }
+    catch (_: Exception) {
+      // Unreadable: treat as empty, but leave the file alone until there is something to write.
+      emptyList()
+    }
+  }
+
+  private fun write(paths: List<String>) {
+    Files.createDirectories(file.parent)
+    val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
+    Files.writeString(temp, Json.encodeToString(ListSerializer(String.serializer()), paths))
+    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+  }
+
+  companion object {
+    /** Absolute, without `..` segments or a trailing slash, so the same folder is never listed twice. */
+    fun normalise(path: String): String = Path.of(path).toAbsolutePath().normalize().toString()
+  }
+}
