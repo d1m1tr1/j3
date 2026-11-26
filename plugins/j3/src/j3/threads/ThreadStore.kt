@@ -56,7 +56,11 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
       for (thread in readAll()) {
         // A thread found "working" when a store starts was interrupted by the app closing or crashing: nothing is running it now.
         val interrupted = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-        val loaded = if (interrupted) thread.copy(state = ThreadState.IDLE, turnStartedAt = null, question = false) else thread
+        val loaded = if (interrupted) thread.copy(
+          state = ThreadState.IDLE, turnStartedAt = null, question = false,
+          // Not "done": whatever the agent was doing was cut off.
+          outcome = TurnOutcome.FAILED, problem = "j3 was closed while this turn was running.",
+        ) else thread
         if (interrupted) write(loaded)
         threads[loaded.id] = loaded
       }
@@ -84,8 +88,16 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     val updated = synchronized(lock) {
       val current = threads[id] ?: error("Thread $id does not exist.")
       change(current).copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also {
-        write(it)
+        // In memory first: if the disk refuses, the running app still shows what happened, and the error goes to
+        // the caller. The file catches up with the next update that can be written.
         threads[id] = it
+        try {
+          write(it)
+        }
+        catch (e: Exception) {
+          changed(id)
+          throw e
+        }
       }
     }
     changed(id)

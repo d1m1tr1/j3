@@ -286,6 +286,7 @@ class ThreadSession(
     // pressed in the moment between picking the turn and starting it.
     running.set(true)
     var endedNormally = false
+    var broken: String? = null
     val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage } + 1
     val reducer = TranscriptReducer(turn)
     try {
@@ -340,6 +341,12 @@ class ThreadSession(
         }
       }
     }
+    catch (e: Throwable) {
+      // Cut off from outside (the app closing, a scope ending) or broken by something nobody handled: either way
+      // the turn did not finish, and must not be recorded as if it had.
+      broken = if (e is CancellationException) "The turn was interrupted." else (e.message ?: e.javaClass.simpleName)
+      throw e
+    }
     finally {
       // Each step on its own: a disk that refuses one write must not leave the thread marked as working for good.
       try {
@@ -348,30 +355,39 @@ class ThreadSession(
       }
       finally {
         running.set(false)
-        finishTurn(turn, endedNormally && !stopRequested)
+        finishTurn(turn, endedNormally && !stopRequested, broken)
       }
     }
     return endedNormally && !stopRequested
   }
 
   /** Back to idle, with how the turn ended for the thread list to show. */
-  private fun finishTurn(turn: Int, endedNormally: Boolean) {
+  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?) {
     val items = store.transcript(threadId)
     val error = items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1).filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
     val outcome = when {
-      endedNormally -> TurnOutcome.DONE
+      // The user's Stop explains an interruption that follows it.
       stopRequested -> TurnOutcome.STOPPED
+      broken != null -> TurnOutcome.FAILED
+      endedNormally -> TurnOutcome.DONE
       error != null -> TurnOutcome.FAILED
       // Ended for a reason of the agent's own (a length limit, a refusal) without reporting an error.
       else -> TurnOutcome.DONE
     }
-    if (store.get(threadId) == null) return
+    val thread = store.get(threadId) ?: return
+    // How long the turn took goes on the message that started it: the same row, written again.
+    val started = thread.turnStartedAt
+    val user = items.lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage
+    if (started != null && user != null) {
+      store.append(threadId, user.copy(seconds = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(0)))
+      store.flush(threadId)
+    }
     store.update(threadId) {
       it.copy(
         // A thread the user settled stays settled.
         state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
         turnStartedAt = null, finishedAt = System.currentTimeMillis(), outcome = outcome,
-        problem = if (outcome == TurnOutcome.FAILED) error?.text?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
+        problem = if (outcome == TurnOutcome.FAILED) (broken ?: error?.text)?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
       )
     }
   }

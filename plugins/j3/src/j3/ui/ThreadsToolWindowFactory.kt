@@ -52,24 +52,34 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 @Service(Service.Level.PROJECT)
 internal class ThreadsController(private val project: Project, private val scope: CoroutineScope) {
   private val sessions get() = ThreadSessions.getInstance()
-  private fun read() = threadsPanelState(sessions.store.list(), selectedId = project.service<ThreadPanelController>().selectedThreadId())
+  private fun read() = threadsPanelState(sessions.store.list(), selectedId = project.service<ThreadPanelController>().visible.value)
   private val _state = MutableStateFlow(read())
+
+  // The store, the clock and the tab selection all ask for a refresh, on different threads. Reading and publishing is
+  // one step, so an older reading is never published over a newer one.
+  private val refreshLock = Any()
+  private fun refresh() = synchronized(refreshLock) { _state.value = read() }
   val state: StateFlow<ThreadsPanelState> = _state
 
   init {
     scope.launch {
       sessions.store.revision.collect {
-        _state.value = read()
+        refresh()
         project.service<ThreadFiles>().refreshTitles()
       }
     }
     scope.launch {
       // Running times count up with nothing changing in the store. Only while one is on show.
+      // Ages ("7m") move too, only slower: those are brought up to date twice a minute.
+      var seconds = 0
       while (true) {
         delay(1000)
-        if (_state.value.ticking) _state.value = read()
+        seconds++
+        if (_state.value.ticking || seconds % 30 == 0) refresh()
       }
     }
+    // Which thread is in front decides what counts as seen.
+    scope.launch { project.service<ThreadPanelController>().visible.collect { refresh() } }
   }
 
   val actions = ThreadsPanelActions(

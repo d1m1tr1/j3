@@ -96,7 +96,7 @@ private fun ActivityView(block: ChatBlock.Activity, open: Boolean, onToggle: () 
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(Modifier.clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
       Text(if (open) "▾ " else "▸ ", color = dim)
-      Text((if (block.running) "Working" else "Worked") + " · " + block.summary, color = dim)
+      Text(activityLabel(block), color = dim)
     }
     if (open) {
       Column(Modifier.padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

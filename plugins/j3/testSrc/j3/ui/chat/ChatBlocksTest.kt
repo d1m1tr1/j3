@@ -94,4 +94,32 @@ class ChatBlocksTest {
   fun `no items gives no blocks`() {
     assertTrue(chatBlocks(emptyList(), turnRunning = false).isEmpty())
   }
+
+  // --- how long a turn took -------------------------------------------------------------------------------------------
+
+  private fun activities(blocks: List<ChatBlock>) = blocks.filterIsInstance<ChatBlock.Activity>()
+
+  @Test
+  fun `the first activity of a finished turn carries how long the turn took`() {
+    val items = listOf(user(1).copy(seconds = 48), tool("1"), message("t1-m1"), tool("2"), message("t1-m2"))
+    assertEquals(listOf(48L, null), activities(chatBlocks(items, turnRunning = false)).map { it.seconds })
+  }
+
+  @Test
+  fun `each turn has its own duration, and a turn without one has none`() {
+    val second = TranscriptItem.ToolCall("t2-tool-1", "Tool", "edit", ToolStatus.DONE, null, null)
+    val third = TranscriptItem.ToolCall("t3-tool-1", "Tool", "edit", ToolStatus.DONE, null, null)
+    val items = listOf(user(1).copy(seconds = 5), tool("1"), user(2), second, user(3).copy(seconds = 61), third)
+    assertEquals(listOf(5L, null, 61L), activities(chatBlocks(items, turnRunning = false)).map { it.seconds })
+  }
+
+  @Test
+  fun `the fold line says working, or worked and for how long`() {
+    val done = ChatBlock.Activity("k", emptyList(), "6 steps · 2 files edited", running = false, seconds = 48)
+    assertEquals("Worked for 48s · 6 steps · 2 files edited", activityLabel(done))
+    assertEquals("Worked for 1m 12s · 6 steps · 2 files edited", activityLabel(done.copy(seconds = 72)))
+    assertEquals("Worked · 6 steps · 2 files edited", activityLabel(done.copy(seconds = null)))
+    // While it runs the list of steps is what matters; the clock is in the thread list.
+    assertEquals("Working · 6 steps · 2 files edited", activityLabel(done.copy(running = true)))
+  }
 }

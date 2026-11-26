@@ -14,7 +14,18 @@ sealed interface ChatBlock {
    * Consecutive thoughts, plans, tool calls and answered permission requests. [running] is true while the agent is
    * still adding to it, which is when it is shown open.
    */
-  data class Activity(override val key: String, val steps: List<TranscriptItem>, val summary: String, val running: Boolean) : ChatBlock
+  data class Activity(
+    override val key: String, val steps: List<TranscriptItem>, val summary: String, val running: Boolean,
+    /** How long the whole turn took, on the turn's first activity only; null while it runs and for old transcripts. */
+    val seconds: Long? = null,
+  ) : ChatBlock
+}
+
+/** The one line an activity is folded into. */
+fun activityLabel(block: ChatBlock.Activity): String = when {
+  block.running -> "Working · ${block.summary}"
+  block.seconds != null -> "Worked for ${j3.ui.elapsed(block.seconds)} · ${block.summary}"
+  else -> "Worked · ${block.summary}"
 }
 
 /**
@@ -25,12 +36,19 @@ sealed interface ChatBlock {
 fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBlock> {
   val blocks = ArrayList<ChatBlock>()
   val run = ArrayList<TranscriptItem>()
+  // The duration of the turn being read, until an activity has taken it.
+  var turnSeconds: Long? = null
   fun closeRun() {
     if (run.isEmpty()) return
-    blocks += ChatBlock.Activity("activity:${run.first().key}", run.toList(), summary(run), running = false)
+    blocks += ChatBlock.Activity("activity:${run.first().key}", run.toList(), summary(run), running = false, seconds = turnSeconds)
+    turnSeconds = null
     run.clear()
   }
   for (item in items) {
+    if (item is TranscriptItem.UserMessage) {
+      closeRun()
+      turnSeconds = item.seconds
+    }
     val isStep = item is TranscriptItem.Thought || item is TranscriptItem.Plan || item is TranscriptItem.ToolCall ||
                  (item is TranscriptItem.Permission && item.resolved)
     if (isStep) {

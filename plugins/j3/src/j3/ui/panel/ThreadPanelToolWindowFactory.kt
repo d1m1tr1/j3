@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.sample
@@ -54,16 +55,22 @@ internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
 internal class ThreadPanelController(private val project: Project, scope: CoroutineScope) {
   private val sessions get() = ThreadSessions.getInstance()
   private val selected = MutableStateFlow<String?>(null)
+  // Declared up here because the listeners started below use it straight away.
+  private val _visible = MutableStateFlow<String?>(null)
   private val _state = MutableStateFlow<ThreadPanelState?>(null)
   val state: StateFlow<ThreadPanelState?> = _state
 
   init {
     selected.value = (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId
+    _visible.value = selected.value
+    selected.value?.let { sessions.store.markRead(it) }
     project.messageBus.connect(scope).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
       override fun selectionChanged(event: FileEditorManagerEvent) {
         // A diff or a file opened from a thread keeps that thread's panel; only another thread replaces it.
         // Leaving a thread's tab and arriving at one both count as having seen it up to now.
         (event.oldFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId) }
+        // What is in front right now; null for any other kind of tab and when the last tab closes.
+        _visible.value = (event.newFile as? ThreadVirtualFile)?.threadId
         (event.newFile as? ThreadVirtualFile)?.let {
           sessions.store.markRead(it.threadId)
           selected.value = it.threadId
@@ -84,7 +91,8 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
         val current = _state.value ?: continue
         if (current.usage.isEmpty()) continue
         val lines = usageLines(sessions.store.get(current.threadId)?.usage, System.currentTimeMillis() / 1000)
-        if (lines != current.usage) _state.value = _state.value?.takeIf { it.threadId == current.threadId }?.copy(usage = lines) ?: _state.value
+        // Applied to whatever the panel shows at that instant, and only if it is still this thread.
+        if (lines != current.usage) _state.update { now -> if (now?.threadId == current.threadId) now.copy(usage = lines) else now }
       }
     }
   }
@@ -102,6 +110,12 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
       }
     },
   )
+
+  /**
+   * The thread whose tab is in front at this moment, or null. Unlike [selectedThreadId] it does not remember a thread
+   * after its tab is closed or another kind of tab is selected: this is "what the user can see", not "what the panel shows".
+   */
+  val visible: StateFlow<String?> = _visible
 
   /** The thread whose tab is selected, for actions elsewhere in the window that act "on the current thread". */
   fun selectedThreadId(): String? = selected.value

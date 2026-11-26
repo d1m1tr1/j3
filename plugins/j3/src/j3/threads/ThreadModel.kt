@@ -74,7 +74,8 @@ sealed interface TranscriptItem {
   val key: String
 
   @Serializable @SerialName("UserMessage")
-  data class UserMessage(override val key: String, val text: String) : TranscriptItem
+  /** [seconds] is how long the turn this message started took; filled in when the turn ends. */
+  data class UserMessage(override val key: String, val text: String, val seconds: Long? = null) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
   data class AgentMessage(override val key: String, val text: String) : TranscriptItem

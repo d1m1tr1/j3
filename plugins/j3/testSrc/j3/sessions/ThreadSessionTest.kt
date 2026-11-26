@@ -25,6 +25,9 @@ import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 
 class ThreadSessionTest {
+  /** How long a turn took is not what these tests are about, and differs from run to run. */
+  private fun List<TranscriptItem>.withoutTimes() = map { if (it is TranscriptItem.UserMessage) it.copy(seconds = null) else it }
+
   private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession)
 
   private fun fixture(background: CoroutineScope, agent: AgentDefinition = AgentDefinitions.replay): Fixture {
@@ -210,7 +213,7 @@ class ThreadSessionTest {
           TranscriptItem.Notice("t1-n1", "Downloading the Fake agent…", false),
           TranscriptItem.AgentMessage("t1-m1", "hi"),
         ),
-        f.store.transcript(f.id),
+        f.store.transcript(f.id).withoutTimes(),
       )
     }
   }
@@ -264,7 +267,7 @@ class ThreadSessionTest {
       f.session.stop()
       turn.join()
       assertTrue(prompts.isEmpty())
-      assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.Notice("t1-n1", "Stopped.", false)), f.store.transcript(f.id))
+      assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.Notice("t1-n1", "Stopped.", false)), f.store.transcript(f.id).withoutTimes())
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
     }
   }
@@ -295,7 +298,7 @@ class ThreadSessionTest {
           TranscriptItem.AgentMessage("t1-m1", "partial"),
           TranscriptItem.Notice("t1-n1", "Agent process exited (code 1)", true),
         ),
-        f.store.transcript(f.id),
+        f.store.transcript(f.id).withoutTimes(),
       )
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
     }
@@ -308,7 +311,7 @@ class ThreadSessionTest {
       val agent = AgentDefinition("fake", "Fake") { FakeConnection(IllegalStateException(message), emptyList()) }
       val f = fixture(background, agent)
       f.session.send("go")
-      val transcript = f.store.transcript(f.id)
+      val transcript = f.store.transcript(f.id).withoutTimes()
       assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.Notice("t1-n1", message, true)), transcript)
       val notice = (transcript.last() as TranscriptItem.Notice).text
       assertFalse(notice.contains("\tat "))

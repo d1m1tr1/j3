@@ -401,6 +401,60 @@ class ThreadSessionQueueTest {
   }
 
   @Test
+  fun `a finished turn's user message says how long the turn took`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, slow = false)
+      f.session.send("count")
+      val first = f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().single()
+      assertEquals("count", first.text)
+      assertTrue(first.seconds != null && first.seconds!! >= 0, "no duration: $first")
+      // It is the same row, not a second message, and it is still first.
+      assertTrue(f.store.transcript(f.id).first() is TranscriptItem.UserMessage)
+      assertEquals(first, ThreadStore().transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().single())
+    }
+  }
+
+  private fun misbehaving(prompt: suspend kotlinx.coroutines.flow.FlowCollector<AgentEvent>.(String) -> Unit) = AgentDefinition("odd", "Odd") {
+    object : AgentConnection {
+      override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+      override fun prompt(text: String): Flow<AgentEvent> = flow { prompt(text) }
+      override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+      override suspend fun selectModel(modelId: String) {}
+      override suspend fun selectEffort(effortId: String) {}
+      override suspend fun selectMode(modeId: String) = true
+      override suspend fun cancel() {}
+      override fun close() {}
+    }
+  }
+
+  @Test
+  fun `a turn that blows up is a failed turn, not a finished one`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, misbehaving { emit(AgentEvent.MessageChunk("partial")); throw IllegalStateException("boom") }, slow = false)
+      runCatching { f.session.send("go") }
+      val thread = f.store.get(f.id)!!
+      assertEquals(ThreadState.IDLE, thread.state)
+      assertEquals(j3.threads.TurnOutcome.FAILED, thread.outcome)
+      assertEquals("boom", thread.problem)
+    }
+  }
+
+  @Test
+  fun `a turn cut off from outside is recorded as interrupted`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, misbehaving { emit(AgentEvent.MessageChunk("partial")); kotlinx.coroutines.awaitCancellation() }, slow = false)
+      val turn = launch { f.session.send("go") }
+      f.awaitRunning()
+      turn.cancel()
+      turn.join()
+      val thread = f.store.get(f.id)!!
+      assertEquals(ThreadState.IDLE, thread.state)
+      assertEquals(j3.threads.TurnOutcome.FAILED, thread.outcome)
+      assertEquals("The turn was interrupted.", thread.problem)
+    }
+  }
+
+  @Test
   fun `a turn that fails records the failure and its first line`() = withTempHome {
     agentTest { background ->
       val agent = AgentDefinition("fails", "Fails") {

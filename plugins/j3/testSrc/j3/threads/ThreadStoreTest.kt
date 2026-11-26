@@ -225,4 +225,34 @@ class ThreadStoreTest {
     assertEquals(revision, store.revision.value)
     store.markRead("no-such-thread", at = 1)
   }
+
+  @Test
+  fun `a thread found working at start-up was interrupted, and says so`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "New thread").id
+    store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 5, outcome = null) }
+    val loaded = ThreadStore().get(id)!!
+    assertEquals(ThreadState.IDLE, loaded.state)
+    assertNull(loaded.turnStartedAt)
+    assertEquals(TurnOutcome.FAILED, loaded.outcome)
+    assertEquals("j3 was closed while this turn was running.", loaded.problem)
+  }
+
+  @Test
+  fun `an update that cannot be saved still shows in the running app`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "New thread").id
+    val folder = home.resolve("threads").resolve(id).toFile()
+    folder.setWritable(false)
+    try {
+      val before = store.revision.value
+      assertTrue(runCatching { store.update(id) { it.copy(state = ThreadState.SETTLED) } }.isFailure)
+      // The disk said no, but what the app shows must not stay behind what happened.
+      assertEquals(ThreadState.SETTLED, store.get(id)!!.state)
+      assertTrue(store.revision.value > before)
+    }
+    finally {
+      folder.setWritable(true)
+    }
+  }
 }
