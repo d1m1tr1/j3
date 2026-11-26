@@ -1,8 +1,12 @@
 <!--
   Agent Client Protocol Kotlin SDK. Not part of the core plugin: the j3 plugin registers this module as its own embedded
-  content module, in an implicit per-plugin namespace. It declares no dependencies of its own: its classes are loaded by
-  the j3 plugin's class loader, and the j3 plugin depends on the kotlinx modules the SDK needs (they are internal to the
-  'jetbrains' namespace, which a module in an implicit namespace cannot see).
+  content module, in an implicit per-plugin namespace, next to its own copy of kotlin-logging (as the MCP server plugin does).
+  The kotlinx modules the SDK also needs are internal to the 'jetbrains' namespace, which a module in an implicit namespace
+  cannot see, so they are not listed here: the SDK's classes are loaded by the j3 plugin's class loader, and the j3 plugin
+  depends on them.
 -->
 <idea-plugin visibility="private">
+  <dependencies>
+    <module name="intellij.libraries.kotlin.logging"/>
+  </dependencies>
 </idea-plugin>

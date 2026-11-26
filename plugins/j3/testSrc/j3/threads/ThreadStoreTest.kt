@@ -1,0 +1,120 @@
+package j3.threads
+
+import j3.withTempHome
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import kotlin.io.path.exists
+
+class ThreadStoreTest {
+  @Test
+  fun `a created thread is listed and survives a new store instance`() = withTempHome {
+    ThreadStore().create("/repo", "replay", "replay-fast", "First")
+    val thread = ThreadStore().list().single()
+    assertEquals("First", thread.title)
+    assertEquals("/repo", thread.projectPath)
+    assertEquals("replay", thread.agentId)
+    assertEquals("replay-fast", thread.modelId)
+    assertEquals(ThreadState.IDLE, thread.state)
+    assertNull(thread.sessionId)
+  }
+
+  @Test
+  fun `list is newest first`() = withTempHome {
+    val store = ThreadStore()
+    val a = store.create("/repo", "replay", null, "A")
+    Thread.sleep(5)
+    store.create("/repo", "replay", null, "B")
+    Thread.sleep(5)
+    store.update(a.id) { it.copy(title = "A2") }
+    assertEquals(listOf("A2", "B"), store.list().map { it.title })
+  }
+
+  @Test
+  fun `appended items come back in order and a repeated key replaces in place`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hi"))
+    store.append(id, TranscriptItem.AgentMessage("a1", "he"))
+    store.append(id, TranscriptItem.Notice("n1", "note", false))
+    store.append(id, TranscriptItem.AgentMessage("a1", "hello"))
+    assertEquals(
+      listOf(TranscriptItem.UserMessage("u1", "hi"), TranscriptItem.AgentMessage("a1", "hello"), TranscriptItem.Notice("n1", "note", false)),
+      ThreadStore().transcript(id),
+    )
+  }
+
+  @Test
+  fun `delete removes the thread and its files`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hi"))
+    store.delete(id)
+    assertTrue(store.list().isEmpty())
+    assertFalse(home.resolve("threads").resolve(id).exists())
+  }
+
+  @Test
+  fun `changes emits the thread id on append`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    runBlocking {
+      val next = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(5_000) { store.changes.first() } }
+      store.append(id, TranscriptItem.UserMessage("u1", "hi"))
+      assertEquals(id, next.await())
+    }
+  }
+
+  @Test
+  fun `a thread left working or waiting loads as idle`() = withTempHome {
+    val store = ThreadStore()
+    val working = store.create("/repo", "replay", null, "W").id
+    val waiting = store.create("/repo", "replay", null, "Q").id
+    val settled = store.create("/repo", "replay", null, "S").id
+    store.update(working) { it.copy(state = ThreadState.WORKING) }
+    store.update(waiting) { it.copy(state = ThreadState.WAITING) }
+    store.update(settled) { it.copy(state = ThreadState.SETTLED) }
+    val reloaded = ThreadStore().list().associate { it.title to it.state }
+    assertEquals(mapOf("W" to ThreadState.IDLE, "Q" to ThreadState.IDLE, "S" to ThreadState.SETTLED), reloaded)
+  }
+
+  @Test
+  fun `a running thread is not reset by the store that is running it`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "W").id
+    store.update(id) { it.copy(state = ThreadState.WORKING) }
+    assertEquals(ThreadState.WORKING, store.list().single().state)
+  }
+
+  @Test
+  fun `a torn last transcript line is ignored and the rest loads`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hi"))
+    store.append(id, TranscriptItem.AgentMessage("a1", "hello"))
+    Files.writeString(
+      home.resolve("threads").resolve(id).resolve("transcript.jsonl"),
+      "{\"type\":\"AgentMessage\",\"key\":\"a9\",\"te",
+      StandardOpenOption.APPEND,
+    )
+    assertEquals(2, ThreadStore().transcript(id).size)
+  }
+
+  @Test
+  fun `a thread folder with an unreadable thread json is skipped by list`() = withTempHome { home ->
+    ThreadStore().create("/repo", "replay", null, "Good")
+    val bad = home.resolve("threads").resolve("bad")
+    Files.createDirectories(bad)
+    Files.writeString(bad.resolve("thread.json"), "not json")
+    assertEquals(listOf("Good"), ThreadStore().list().map { it.title })
+  }
+}

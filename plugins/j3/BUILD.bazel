@@ -5,9 +5,17 @@ load("//build:compiler-options.bzl", "create_kotlinc_options")
 
 ### auto-generated section `dev intellij.j3` start
 dev_dist_plugin(
-    content_modules = ["intellij.libraries.acp.kotlin.sdk"],
+    content_modules = [
+        # do not sort,
+        "intellij.libraries.kotlin.logging",
+        "intellij.libraries.acp.kotlin.sdk",
+    ],
     descriptor = "resources/META-INF/plugin.xml",
     jars = {
+        "lib/intellij.libraries.kotlin.logging.jar": [
+            "intellij.libraries.kotlin.logging",
+            "@lib//:libraries-kotlin-logging-io-github-oshai-kotlin-logging-jvm",
+        ],
         "lib/intellij.libraries.acp.kotlin.sdk.jar": [
             "intellij.libraries.acp.kotlin.sdk",
             "@lib//:libraries-acp-kotlin-sdk-com-agentclientprotocol-acp",

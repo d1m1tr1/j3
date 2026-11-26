@@ -14,7 +14,16 @@ jvm_library(
     ),
     visibility = ["//visibility:public"],
     exports = ["@lib//:libraries-acp-kotlin-sdk-com-agentclientprotocol-acp"],
-    runtime_deps = ["@lib//:libraries-acp-kotlin-sdk-com-agentclientprotocol-acp"],
+    runtime_deps = [
+        # do not sort,
+        "@lib//:libraries-acp-kotlin-sdk-com-agentclientprotocol-acp",
+        "//libraries/io",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+        "//libraries/kotlinx/serialization/core",
+        "//libraries/kotlinx/serialization/json",
+        "//libraries/kotlinx/coroutines/core",
+        "//libraries/kotlin/logging",
+    ],
 )
 
 jvm_library(
@@ -27,7 +36,16 @@ jvm_library(
     module_name = "intellij.libraries.acp.kotlin.sdk",
     visibility = ["//visibility:public"],
     exports = ["@lib//:libraries-acp-kotlin-sdk-com-agentclientprotocol-acp"],
-    runtime_deps = [":acp-kotlin-sdk"],
+    runtime_deps = [
+        # do not sort,
+        ":acp-kotlin-sdk",
+        "//libraries/io:io_test_lib",
+        "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
+        "//libraries/kotlinx/serialization/core:core_test_lib",
+        "//libraries/kotlinx/serialization/json:json_test_lib",
+        "//libraries/kotlinx/coroutines/core:core_test_lib",
+        "//libraries/kotlin/logging:logging_test_lib",
+    ],
 )
 ### auto-generated section `build intellij.libraries.acp.kotlin.sdk` end
 
