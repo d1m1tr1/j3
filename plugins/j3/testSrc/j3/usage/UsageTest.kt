@@ -83,6 +83,13 @@ class UsageTest {
   }
 
   @Test
+  fun `a window with nothing in it takes what the note itself says about that window`() {
+    val meta = """{"_claude/rateLimit":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1800000500,"utilization":1,
+      "unifiedWindows":{"five_hour":{}}}}"""
+    assertEquals(listOf(UsageLimit("five_hour", "rejected", 100.0, 1_800_000_500)), limitsFromMeta(meta))
+  }
+
+  @Test
   fun `a note that is not what is expected gives no limits and no error`() {
     assertEquals(emptyList<UsageLimit>(), limitsFromMeta("""{"other":1}"""))
     assertEquals(emptyList<UsageLimit>(), limitsFromMeta("""{"_claude/rateLimit":"soon"}"""))

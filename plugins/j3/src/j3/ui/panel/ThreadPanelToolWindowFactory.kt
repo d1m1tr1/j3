@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
+import j3.usage.usageLines
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.bridge.addComposeTab
 
@@ -68,6 +70,17 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
       // A change of thread shows at once. Store changes are sampled, not debounced: while an agent streams, the store
       // changes many times a second and a debounce would never fire, leaving the panel showing an old thread.
       combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }.collect { id -> _state.value = read(id) }
+    }
+    scope.launch {
+      // Limits count down and then expire with nothing changing in the store, so the usage lines alone are worked
+      // out again now and then. Only those: the rest of the panel costs git calls and has not changed.
+      while (true) {
+        delay(USAGE_EVERY_MS)
+        val current = _state.value ?: continue
+        if (current.usage.isEmpty()) continue
+        val lines = usageLines(sessions.store.get(current.threadId)?.usage, System.currentTimeMillis() / 1000)
+        if (lines != current.usage) _state.value = _state.value?.takeIf { it.threadId == current.threadId }?.copy(usage = lines) ?: _state.value
+      }
     }
   }
 
@@ -110,5 +123,6 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
 
   private companion object {
     const val REFRESH_EVERY_MS = 500L
+    const val USAGE_EVERY_MS = 30_000L
   }
 }

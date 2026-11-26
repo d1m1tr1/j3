@@ -211,7 +211,7 @@ fun createIdeaPropertyFile(context: BuildContext): CharSequence {
 
 /** The `@@settings_dir@@` value of `idea.properties`: the system selector without its version. */
 //todo introduce special systemSelectorWithoutVersion instead?
-internal fun ideaPropertiesSettingsDir(systemSelector: String): String = systemSelector.replaceFirst(Regex("\\d+(\\.\\d+)?"), "")
+internal fun ideaPropertiesSettingsDir(systemSelector: String): String = systemSelector.replaceFirst(Regex("\\d+(\\.\\d+)?$"), "")
 
 /** The block an IDE that is not a language server appends to `idea.properties`. */
 internal fun ideaPropertiesFatalErrorNotification(isEap: Boolean): String {

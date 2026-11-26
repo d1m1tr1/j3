@@ -337,10 +337,15 @@ class ThreadSession(
       }
     }
     finally {
-      closeOpenPermissions()
-      store.flush(threadId)
-      running.set(false)
-      setState(ThreadState.IDLE)
+      // Each step on its own: a disk that refuses one write must not leave the thread marked as working for good.
+      try {
+        closeOpenPermissions()
+        store.flush(threadId)
+      }
+      finally {
+        running.set(false)
+        setState(ThreadState.IDLE)
+      }
     }
     return endedNormally && !stopRequested
   }

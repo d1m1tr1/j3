@@ -107,7 +107,12 @@ fun limitsFromMeta(meta: String?): List<UsageLimit> {
   val windows = (info["unifiedWindows"] as? JsonObject).orEmpty().mapNotNull { (kind, value) ->
     val window = value as? JsonObject ?: return@mapNotNull null
     // The note's own status is about the window it names.
-    UsageLimit(kind, text(window, "status") ?: status.takeIf { kind == type }, percent(window), seconds(window))
+    // What the note says at the top is about the window it names, and fills in whatever that window leaves out.
+    val named = kind == type
+    UsageLimit(
+      kind, text(window, "status") ?: status.takeIf { named },
+      percent(window) ?: percent(info).takeIf { named }, seconds(window) ?: seconds(info).takeIf { named },
+    )
   }
   if (windows.isNotEmpty()) return windows
   if (type == null && status == null && percent(info) == null && seconds(info) == null) return emptyList()
