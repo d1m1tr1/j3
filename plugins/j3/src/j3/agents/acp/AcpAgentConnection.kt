@@ -43,6 +43,8 @@ import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.job
@@ -87,7 +89,21 @@ class AcpAgentConnection(
     this.session = session
     if (initialModeId != null && session.modesSupported && session.availableModes.any { it.id.value == initialModeId } &&
         session.currentMode.value.value != initialModeId) {
+      val before = session.currentMode.value.value
       session.setMode(SessionModeId(initialModeId))
+      // The agent confirms a mode change with an update of its own; without that confirmation the request may have
+      // been accepted and ignored, which for an ask-first mode must not go unnoticed.
+      // Claude's adapter reports it as a change of its "mode" config option rather than as a mode update, so both count.
+      val confirmed = withTimeoutOrNull(MODE_CONFIRM_MS) {
+        merge(
+          session.currentMode.map { it.value == initialModeId },
+          session.configOptions.map { options -> options.filterIsInstance<SessionConfigOption.Select>().any { isModeOption(it) && it.currentValue.value == initialModeId } },
+        ).first { it }
+      } != null
+      LOG.info("j3 agent mode: $before -> $initialModeId, confirmed by the agent: $confirmed, modes offered: ${session.availableModes.map { it.id.value }}")
+    }
+    else {
+      LOG.info("j3 agent mode: left as it is (asked for $initialModeId, modes supported: ${session.modesSupported})")
     }
     if (session.modelsSupported && session.availableModels.isNotEmpty()) {
       return SessionInfo(session.sessionId.value, session.availableModels.map { ModelChoice(it.modelId.value, it.name) }, session.currentModel.value.value)
@@ -145,6 +161,8 @@ class AcpAgentConnection(
     if (configId != null) session.setConfigOption(configId, SessionConfigValueId(modelId)) else session.setModel(ModelId(modelId))
   }
 
+  private fun isModeOption(option: SessionConfigOption.Select) = option.category == SessionConfigOptionCategory.MODE || option.id.value == "mode"
+
   private fun modelOption(session: ClientSession): SessionConfigOption.Select? {
     if (!session.configOptionsSupported) return null
     val selects = session.configOptions.value.filterIsInstance<SessionConfigOption.Select>()
@@ -186,6 +204,8 @@ class AcpAgentConnection(
 
   private companion object {
     const val ANNOUNCE_WAIT_MS = 2_000L
+    const val MODE_CONFIRM_MS = 3_000L
+    val LOG: java.util.logging.Logger = java.util.logging.Logger.getLogger("j3.agents.acp")
   }
 
   private fun text(block: ContentBlock): String? = (block as? ContentBlock.Text)?.text
