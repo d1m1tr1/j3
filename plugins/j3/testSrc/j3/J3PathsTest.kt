@@ -7,21 +7,32 @@ import java.nio.file.Path
 class J3PathsTest {
   @Test
   fun `home defaults to dot j3 in the user home`() {
+    val previous = System.getProperty("j3.home")
     System.clearProperty("j3.home")
-    assertEquals(Path.of(System.getProperty("user.home"), ".j3"), J3Paths.home())
+    try {
+      assertEquals(Path.of(System.getProperty("user.home"), ".j3"), J3Paths.home())
+    }
+    finally {
+      if (previous != null) System.setProperty("j3.home", previous)
+    }
   }
 
   @Test
-  fun `home follows the j3 home property`() {
-    System.setProperty("j3.home", "/tmp/j3-test")
-    try {
-      assertEquals(Path.of("/tmp/j3-test"), J3Paths.home())
-      assertEquals(Path.of("/tmp/j3-test/worktrees"), J3Paths.worktrees())
-      assertEquals(Path.of("/tmp/j3-test/scratch"), J3Paths.scratch())
-      assertEquals(Path.of("/tmp/j3-test/spike"), J3Paths.spike())
-    }
-    finally {
-      System.clearProperty("j3.home")
-    }
+  fun `home follows the j3 home property`() = withHome("/tmp/j3-test") {
+    assertEquals(Path.of("/tmp/j3-test"), J3Paths.home())
+    assertEquals(Path.of("/tmp/j3-test/worktrees"), J3Paths.worktrees())
+    assertEquals(Path.of("/tmp/j3-test/scratch"), J3Paths.scratch())
+  }
+
+  @Test
+  fun `workspace threads and agents live under home`() = withHome("/tmp/j3-test") {
+    assertEquals(Path.of("/tmp/j3-test/workspace"), J3Paths.workspace())
+    assertEquals(Path.of("/tmp/j3-test/threads"), J3Paths.threads())
+    assertEquals(Path.of("/tmp/j3-test/agents"), J3Paths.agents())
+  }
+
+  @Test
+  fun `a blank j3 home falls back to the default`() = withHome("  ") {
+    assertEquals(Path.of(System.getProperty("user.home"), ".j3"), J3Paths.home())
   }
 }

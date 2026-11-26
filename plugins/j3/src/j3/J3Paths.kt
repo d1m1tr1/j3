@@ -14,5 +14,11 @@ object J3Paths {
 
   fun scratch(): Path = home().resolve("scratch")
 
-  fun spike(): Path = home().resolve("spike")
+  /** The folder of the single internal project that the j3 window is opened on. */
+  fun workspace(): Path = home().resolve("workspace")
+
+  fun threads(): Path = home().resolve("threads")
+
+  /** Downloaded agent adapters, one folder per agent and version. */
+  fun agents(): Path = home().resolve("agents")
 }

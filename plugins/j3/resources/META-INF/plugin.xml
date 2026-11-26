@@ -10,5 +10,10 @@
 
   <extensions defaultExtensionNs="com.intellij">
     <postStartupActivity implementation="j3.J3Startup"/>
+    <postStartupActivity implementation="j3.workspace.J3WorkspaceOpenedMarker"/>
   </extensions>
+
+  <applicationListeners>
+    <listener class="j3.workspace.J3WorkspaceStarter" topic="com.intellij.ide.AppLifecycleListener"/>
+  </applicationListeners>
 </idea-plugin>

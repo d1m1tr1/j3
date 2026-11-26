@@ -1,0 +1,56 @@
+package j3.workspace
+
+import com.intellij.ide.AppLifecycleListener
+import com.intellij.ide.impl.ProjectUtil
+import com.intellij.ide.impl.TrustedPathsSettings
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.startup.ProjectActivity
+import j3.J3Paths
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.nio.file.Files
+import java.nio.file.Path
+
+private val LOG = logger<J3Workspace>()
+
+/**
+ * j3 shows every project's threads in one window. That window is a single internal project opened on an empty folder;
+ * the user's repositories are attached to it as version-control roots instead of being opened as projects of their own.
+ */
+object J3Workspace {
+  fun isWorkspace(project: Project): Boolean {
+    val base = project.basePath ?: return false
+    return Path.of(base).normalize() == J3Paths.workspace().normalize()
+  }
+}
+
+/** Opens the workspace when the app starts with nothing else to open. */
+internal class J3WorkspaceStarter : AppLifecycleListener {
+  override fun appFrameCreated(commandLineArgs: List<String>) {
+    // A folder on the command line means "open that instead", which dev runs rely on.
+    if (commandLineArgs.any { !it.startsWith("-") }) return
+    service<J3WorkspaceOpener>().open()
+  }
+}
+
+@Service(Service.Level.APP)
+internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
+  fun open() {
+    scope.launch {
+      val workspace = J3Paths.workspace()
+      Files.createDirectories(workspace)
+      // Without this the platform blocks on a "trust this folder?" dialog for a folder the user never chose.
+      TrustedPathsSettings.getInstance().addTrustedPath(J3Paths.home().toString())
+      ProjectUtil.openOrImportAsync(workspace)
+    }
+  }
+}
+
+internal class J3WorkspaceOpenedMarker : ProjectActivity {
+  override suspend fun execute(project: Project) {
+    if (J3Workspace.isWorkspace(project)) LOG.info("j3 workspace opened")
+  }
+}
