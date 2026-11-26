@@ -69,6 +69,23 @@ class ThreadSessionTest {
   }
 
   @Test
+  fun `the session holds the agent's commands after the first turn and follows a later list`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(emptyList<String>(), f.session.commands.value.map { it.name })
+      f.session.send("count")
+      assertEquals(listOf("compact", "clear", "usage"), f.session.commands.value.map { it.name })
+      f.session.send("commands")
+      assertEquals(listOf("compact", "review"), f.session.commands.value.map { it.name })
+      // An agent that takes its commands back leaves none.
+      f.session.send("no-commands")
+      assertEquals(emptyList<String>(), f.session.commands.value.map { it.name })
+      // Commands are not part of the conversation.
+      assertEquals(listOf("UserMessage", "AgentMessage"), f.store.transcript(f.id).map { it::class.simpleName }.distinct())
+    }
+  }
+
+  @Test
   fun `the thread is working during a turn and waiting while a permission is open`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

@@ -10,6 +10,8 @@ import com.agentclientprotocol.client.ClientInfo
 import com.agentclientprotocol.common.Event
 import com.agentclientprotocol.common.SessionCreationParameters
 import com.agentclientprotocol.model.AgentCapabilities
+import com.agentclientprotocol.model.AvailableCommand
+import com.agentclientprotocol.model.AvailableCommandInput
 import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.ModelId
 import com.agentclientprotocol.model.ModelInfo
@@ -115,6 +117,15 @@ private class ReplaySession(override val sessionId: SessionId, private val model
     else -> update
   }
 
+  /** Like real agents, Replay says which commands it has as soon as the session exists, before any prompt. */
+  override suspend fun postInitialize() {
+    currentCoroutineContext().client.notify(SessionUpdate.AvailableCommandsUpdate(listOf(
+      AvailableCommand("compact", "Summarise the conversation to free up context", AvailableCommandInput.Unstructured("what to keep")),
+      AvailableCommand("clear", "Start over with an empty conversation"),
+      AvailableCommand("usage", "Show what this account has used"),
+    )))
+  }
+
   @Volatile
   private var model = ReplayAgent.FAST
 
@@ -182,6 +193,17 @@ private class ReplaySession(override val sessionId: SessionId, private val model
     if (prompt.trim() == "count") {
       // Says how many prompts this session has seen, so a test can tell a resumed session from a new one.
       emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(seen.toString()))))
+      emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
+      return@flow
+    }
+    if (prompt.trim() == "commands" || prompt.trim() == "no-commands") {
+      // Sends its command list again, changed, the way an agent does when its commands change during a session.
+      val commands = if (prompt.trim() == "no-commands") emptyList() else listOf(
+        AvailableCommand("compact", "Summarise the conversation to free up context"),
+        AvailableCommand("review", "Review the changes in this folder"),
+      )
+      emit(Event.SessionUpdateEvent(SessionUpdate.AvailableCommandsUpdate(commands)))
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("${commands.size} commands"))))
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
     }

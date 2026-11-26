@@ -95,6 +95,18 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `the state carries the agent's commands once it has listed them`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(emptyList<String>(), f.model.state.value.commands.map { it.name })
+      f.model.send("count")
+      // Waits for the turn to be over as well: the test's home folder is deleted when the test ends.
+      val done = f.model.await { s -> s.commands.isNotEmpty() && !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      assertEquals(listOf("compact", "clear", "usage"), done.commands.map { it.name })
+    }
+  }
+
+  @Test
   fun `the state offers the agent's modes and shows the thread's`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

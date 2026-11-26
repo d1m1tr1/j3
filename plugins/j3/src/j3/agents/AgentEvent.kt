@@ -33,6 +33,8 @@ sealed interface AgentEvent {
   /** [reason] is the protocol's stop reason in lower case: `end_turn`, `cancelled`, `max_tokens`, `refusal`. */
   /** The agent's own report of context use, cost and limits. Not part of the transcript. */
   data class Usage(val usage: j3.usage.ThreadUsage) : AgentEvent
+  /** The commands the agent offers from now on, replacing any list sent before. Not part of the transcript. */
+  data class CommandsAvailable(val commands: List<AgentCommand>) : AgentEvent
   data class TurnEnded(val reason: String) : AgentEvent
   data class Failed(val message: String) : AgentEvent
 }
@@ -50,6 +52,9 @@ data class FileDiff(val path: String, val before: String?, val after: String)
 data class PermissionChoice(val id: String, val label: String, val allows: Boolean, val once: Boolean = true)
 
 data class ModelChoice(val id: String, val label: String)
+
+/** A command of the agent's own, typed as `/name`. [hint] says what to type after it, when the agent says so. */
+data class AgentCommand(val name: String, val description: String, val hint: String? = null)
 
 /** [efforts] are the reasoning-effort levels the agent offers, in its own words; empty when it offers none. */
 data class SessionInfo(

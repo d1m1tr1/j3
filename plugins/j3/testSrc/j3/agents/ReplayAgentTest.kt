@@ -20,7 +20,8 @@ class ReplayAgentTest {
       events += e
       if (e is AgentEvent.PermissionAsked) c.answerPermission(e.requestId, "allow")
     }
-    val kinds = events.map { it::class.simpleName }.distinct()
+    // The command list comes with the first turn; it has a test of its own.
+    val kinds = events.filter { it !is AgentEvent.CommandsAvailable }.map { it::class.simpleName }.distinct()
     assertEquals(
       listOf("ThoughtChunk", "PlanUpdated", "ToolCallStarted", "ToolCallUpdated", "PermissionAsked", "MessageChunk", "TurnEnded"),
       kinds,
@@ -36,6 +37,20 @@ class ReplayAgentTest {
       "Done. **hello.txt** now says hello.",
       events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text },
     )
+    c.close()
+  }
+
+  @Test
+  fun `the commands sent when the session is made reach the first turn, and a later list replaces them`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val first = c.prompt("count").toList().filterIsInstance<AgentEvent.CommandsAvailable>()
+    assertEquals(listOf(listOf("compact", "clear", "usage")), first.map { list -> list.commands.map { it.name } })
+    assertEquals(AgentCommand("compact", "Summarise the conversation to free up context", "what to keep"), first.single().commands.first())
+    // Passed on once, not again with every turn.
+    assertEquals(emptyList<AgentEvent>(), c.prompt("count").toList().filterIsInstance<AgentEvent.CommandsAvailable>())
+    val second = c.prompt("commands").toList().filterIsInstance<AgentEvent.CommandsAvailable>()
+    assertEquals(listOf("compact", "review"), second.single().commands.map { it.name })
     c.close()
   }
 

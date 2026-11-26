@@ -95,6 +95,13 @@ internal class DevCommands : ProjectActivity {
           }
           "markdown-cut" -> say(project, "markdown-cut")
           "draft" -> draft(project)
+          "slash" -> {
+            // One turn, so the agent has listed its commands; then `/c` in the box opens the menu.
+            val id = say(project, "count")
+            j3.ui.chat.ComposerRequests.type(id, "/c")
+            delay(1500)
+            LOG.info("j3 dev slash: commands=${ThreadSessions.getInstance().get(id).commands.value.map { it.name }}")
+          }
           "scratch" -> scratch(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
@@ -399,7 +406,7 @@ internal class DevCommands : ProjectActivity {
   }
 
   /** A Replay thread that is sent [prompt] and left open in front, for looking at how its answer is drawn. */
-  private suspend fun say(project: Project, prompt: String) {
+  private suspend fun say(project: Project, prompt: String): String {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
     rememberDevThread(thread.id)
@@ -409,6 +416,7 @@ internal class DevCommands : ProjectActivity {
     sessions.get(thread.id).send(prompt)
     delay(1500)
     LOG.info("j3 dev say $prompt: items=${sessions.store.transcript(thread.id).size}")
+    return thread.id
   }
 
   private fun settleLast() {

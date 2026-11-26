@@ -8,6 +8,7 @@ import com.agentclientprotocol.client.setConfigOption
 import com.agentclientprotocol.common.ClientSessionOperations
 import com.agentclientprotocol.common.Event
 import com.agentclientprotocol.common.SessionCreationParameters
+import com.agentclientprotocol.model.AvailableCommandInput
 import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.ModelId
 import com.agentclientprotocol.model.PermissionOption
@@ -29,6 +30,7 @@ import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.protocol.Protocol
 import com.agentclientprotocol.transport.Transport
+import j3.agents.AgentCommand
 import j3.agents.AgentConnection
 import j3.agents.AgentEvent
 import j3.agents.FileDiff
@@ -58,6 +60,7 @@ import kotlinx.serialization.json.JsonElement
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * [AgentConnection] over the Agent Client Protocol. The only place in j3 that knows the protocol library's types.
@@ -81,6 +84,12 @@ class AcpAgentConnection(
   @Volatile
   private var turn: SendChannel<AgentEvent>? = null
   private val pendingPermissions = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+
+  /**
+   * The newest command list that arrived outside a turn and has not been passed on yet. Agents send their commands
+   * right after the session is made, before any prompt; the list is handed to the next turn that can take it.
+   */
+  private val commandsOutsideTurn = AtomicReference<AgentEvent.CommandsAvailable?>(null)
 
   /** Ids of the tool calls announced so far in the running turn. */
   private val announcedToolCalls = MutableStateFlow<Set<String>>(emptySet())
@@ -146,6 +155,7 @@ class AcpAgentConnection(
     announcedToolCalls.value = emptySet()
     turn = this
     try {
+      commandsOutsideTurn.getAndSet(null)?.let { send(it) }
       session.prompt(listOf(ContentBlock.Text(text))).collect { event ->
         when (event) {
           is Event.SessionUpdateEvent -> for (mapped in map(event.update)) {
@@ -267,8 +277,13 @@ class AcpAgentConnection(
       AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content),
                                  paths(update.locations, update.content))
     )
+    is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
     else -> emptyList()
   }
+
+  private fun commands(update: SessionUpdate.AvailableCommandsUpdate) = AgentEvent.CommandsAvailable(
+    update.availableCommands.map { AgentCommand(it.name, it.description, (it.input as? AvailableCommandInput.Unstructured)?.hint) }
+  )
 
   private companion object {
     const val ANNOUNCE_WAIT_MS = 2_000L
@@ -334,7 +349,13 @@ class AcpAgentConnection(
     }
 
     override suspend fun notify(notification: SessionUpdate, _meta: JsonElement?) {
-      // Updates that belong to a turn arrive through the prompt flow. Anything outside a turn is not shown yet.
+      // Updates that belong to a turn arrive through the prompt flow. Outside a turn only the command list is kept.
+      if (notification !is SessionUpdate.AvailableCommandsUpdate) return
+      commandsOutsideTurn.set(commands(notification))
+      // A turn that is just starting may already have looked: whichever of the two takes the list passes it on, once.
+      val sink = turn ?: return
+      val waiting = commandsOutsideTurn.getAndSet(null) ?: return
+      if (!sink.trySend(waiting).isSuccess) commandsOutsideTurn.compareAndSet(null, waiting)
     }
   }
 }

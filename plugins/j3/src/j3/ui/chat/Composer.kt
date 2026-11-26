@@ -28,11 +28,15 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.text.TextRange
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
@@ -98,6 +102,45 @@ fun Composer(state: ChatState, model: ChatViewModel) {
   DisposableEffect(model.threadId) {
     onDispose { model.closeDraft(input.text.toString()) }
   }
+  LaunchedEffect(model.threadId) {
+    ComposerRequests.requests.collect { request ->
+      if (request.threadId == model.threadId) request.text?.let { show(it) }
+    }
+  }
+  // The menu a `/` or `@` at the caret opens. Worked out from the text as it is, so it cannot disagree with it.
+  val text = input.text.toString()
+  val trigger = if (input.selection.collapsed) composerTrigger(text, input.selection.end) else null
+  val commands = if (trigger?.kind == TriggerKind.COMMAND) matchCommands(state.commands, trigger.query) else emptyList()
+  val rows = commands.map(::commandRow)
+  /** The trigger as it was when Esc closed its menu; the menu stays closed until the trigger changes. */
+  var dismissed by remember { mutableStateOf<Trigger?>(null) }
+  var selectedRow by remember { mutableStateOf(0) }
+  LaunchedEffect(trigger) { selectedRow = 0 }
+  val menu = menuOpen(trigger, rows.size, dismissed)
+  val selected = selectedRow.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+  fun pick(index: Int) {
+    val at = trigger ?: return
+    val insert = commands.getOrNull(index)?.let(::commandText) ?: return
+    val (picked, caret) = applyPick(text, at, insert)
+    input.edit {
+      replace(0, length, picked)
+      selection = TextRange(caret)
+    }
+  }
+  /** The keys a menu takes while it is open, before anything else sees them: none of them may send the message. */
+  fun menuKey(event: KeyEvent): Boolean {
+    if (!menu) return false
+    val down = event.type == KeyEventType.KeyDown
+    when (event.key) {
+      Key.DirectionUp -> if (down) selectedRow = menuMove(selected, rows.size, up = true)
+      Key.DirectionDown -> if (down) selectedRow = menuMove(selected, rows.size, up = false)
+      Key.Tab -> if (down) pick(selected)
+      Key.Enter -> if (event.isShiftPressed) return false else if (down) pick(selected)
+      Key.Escape -> if (down) dismissed = trigger
+      else -> return false
+    }
+    return true
+  }
   /** ↑ and ↓ through the thread's earlier messages; false when the key is not for recall. */
   fun recallKey(up: Boolean): Boolean {
     val (place, text) = recallStep(recall, input.text.toString(), model.recall(), up) ?: return false
@@ -136,11 +179,13 @@ fun Composer(state: ChatState, model: ChatViewModel) {
       val count = state.comments.size
       Text("$count ${if (count == 1) "comment goes" else "comments go"} with your next message", color = colors.text.info)
     }
+    if (menu) ComposerMenu(rows, selected) { pick(it) }
     TextArea(
       state = input,
       placeholder = { Text("Ask for a change", color = colors.text.info) },
       undecorated = true,
       modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).onPreviewKeyEvent { event ->
+        if (menuKey(event)) return@onPreviewKeyEvent true
         val plain = !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
         when {
           event.key == Key.Enter && !event.isShiftPressed -> {
@@ -193,5 +238,18 @@ fun Composer(state: ChatState, model: ChatViewModel) {
       "${state.permissionMode.label}: ${state.permissionMode.warning ?: state.permissionMode.description}",
       color = if (state.permissionMode.warning != null) colors.text.warning else colors.text.info,
     )
+  }
+}
+
+/** Asks the composer of a thread to do something, from outside its composable. [text] replaces what is in the box. */
+class ComposerRequest(val threadId: String, val text: String? = null)
+
+object ComposerRequests {
+  private val _requests = MutableSharedFlow<ComposerRequest>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  val requests: SharedFlow<ComposerRequest> = _requests
+
+  /** Puts [text] in the box as if it had been typed, the caret after it. */
+  fun type(threadId: String, text: String) {
+    _requests.tryEmit(ComposerRequest(threadId, text))
   }
 }

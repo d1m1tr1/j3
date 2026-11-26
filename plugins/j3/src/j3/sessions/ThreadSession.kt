@@ -1,5 +1,6 @@
 package j3.sessions
 
+import j3.agents.AgentCommand
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
@@ -66,6 +67,11 @@ class ThreadSession(
 
   /** Reasoning-effort levels the agent offers. Empty until the agent has been started, and for agents that offer none. */
   val efforts: StateFlow<List<ModelChoice>> = _efforts
+
+  private val _commands = MutableStateFlow<List<AgentCommand>>(emptyList())
+
+  /** The agent's own commands, as it last listed them. Empty until the agent has been started, and for agents that list none. */
+  val commands: StateFlow<List<AgentCommand>> = _commands
 
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
@@ -332,6 +338,7 @@ class ThreadSession(
             // Agents repeat themselves; an update that changes nothing is not written to disk again.
             if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
           }
+          is AgentEvent.CommandsAvailable -> _commands.value = event.commands
           is AgentEvent.Failed -> dropConnection()
           is AgentEvent.TurnEnded -> {
             if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))

@@ -1,5 +1,6 @@
 package j3.ui.chat
 
+import j3.agents.AgentCommand
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
 import j3.review.ReviewComment
@@ -41,6 +42,8 @@ data class ChatState(
   val queued: List<QueuedMessage> = emptyList(),
   /** When the running turn started, for the clock on it; null when nothing runs. */
   val turnStartedAt: Long? = null,
+  /** The agent's own commands, for the `/` menu. Empty until the agent has started, and for agents that list none. */
+  val commands: List<AgentCommand> = emptyList(),
 )
 
 /**
@@ -84,6 +87,7 @@ class ChatViewModel(
     scope.launch { session.efforts.collect { refresh() } }
     scope.launch { comments.revision.collect { refresh() } }
     scope.launch { session.queued.collect { refresh() } }
+    scope.launch { session.commands.collect { refresh() } }
   }
 
   /**
@@ -237,6 +241,7 @@ class ChatViewModel(
       comments = if (thread == null) emptyList() else comments.pending(threadId),
       queued = session.queued.value,
       turnStartedAt = thread?.turnStartedAt,
+      commands = session.commands.value,
     )
   }
 }
