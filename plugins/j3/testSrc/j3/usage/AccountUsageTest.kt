@@ -106,4 +106,23 @@ class AccountUsageTest {
     assertEquals(700L, ThreadUsage(2, 100).after(withLimits).limitsAt)
     assertEquals(900L, ThreadUsage(2, 100, limits = listOf(UsageLimit("five_hour", null, 20.0, 6)), limitsAt = 900).after(withLimits).limitsAt)
   }
+
+  @Test
+  fun `a report saved before reports were dated is skipped, not shown as decades old`() {
+    val undated = ThreadUsage(1, 100, limits = listOf(UsageLimit("five_hour", null, 10.0, now + 60)))
+    val dated = ThreadUsage(1, 100, limits = listOf(UsageLimit("five_hour", null, 55.0, now + 60)), limitsAt = 900)
+    assertEquals(null, reportedLimits(listOf(thread("a", "claude", 1, undated)), "claude", "Claude"))
+    assertEquals(AgentLimits("Claude", dated.limits, 900), reportedLimits(listOf(thread("a", "claude", 1, undated), thread("b", "claude", 2, dated)), "claude", "Claude"))
+  }
+
+  @Test
+  fun `a read that gave nothing, Codex removed included, lets old numbers go, and a read that answered replaces them`() {
+    val limits = listOf(UsageLimit("seven_day", null, 10.0, now + 90_000))
+    val stale = AgentLimits("Codex", limits, now - 3600)
+    val fresh = AgentLimits("Codex", limits, now - 600)
+    // Codex not on the PATH is a read that gave nothing (readCodexLimits returns null for it).
+    assertEquals(null, afterCodexRead(stale, null, now))
+    assertEquals(fresh, afterCodexRead(fresh, null, now))
+    assertEquals(AgentLimits("Codex", limits, now), afterCodexRead(stale, limits, now))
+  }
 }

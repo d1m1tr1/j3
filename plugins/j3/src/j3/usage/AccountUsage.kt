@@ -39,7 +39,8 @@ fun codexLimits(json: String): List<UsageLimit> {
 /** The newest limits any thread of this agent has reported; null when none has. */
 fun reportedLimits(threads: List<J3Thread>, agentId: String, name: String): AgentLimits? =
   // By when the limits were reported, not by when the thread was last touched: renaming a thread is not news about limits.
-  threads.mapNotNull { it.takeIf { t -> t.agentId == agentId }?.usage?.takeIf { u -> u.limits.isNotEmpty() } }
+  // A report saved before reports were dated has no time to show; the thread's next turn replaces it.
+  threads.mapNotNull { it.takeIf { t -> t.agentId == agentId }?.usage?.takeIf { u -> u.limits.isNotEmpty() && u.limitsAt != null } }
     .maxByOrNull { it.limitsAt ?: 0 }?.let { AgentLimits(name, it.limits, it.limitsAt ?: 0) }
 
 /** Whether [line] is the answer to request [id]: a JSON-RPC response whose own id is exactly that, not text that merely contains it. */
@@ -55,6 +56,13 @@ fun isAnswerTo(line: String, id: Int): Boolean {
  */
 fun afterFailedRead(known: AgentLimits?, now: Long, keepSeconds: Long = 20 * 60): AgentLimits? =
   known?.takeIf { now - it.asOf <= keepSeconds }
+
+/**
+ * What to show after asking Codex: the answer, dated now; or, when there was none (Codex removed from the PATH counts:
+ * it is a read that gave nothing), what [afterFailedRead] keeps.
+ */
+fun afterCodexRead(known: AgentLimits?, limits: List<UsageLimit>?, now: Long): AgentLimits? =
+  if (limits != null) AgentLimits("Codex", limits, now) else afterFailedRead(known, now)
 
 /** A window in two or three characters, for the bottom bar. */
 private fun shortName(kind: String?): String = when {

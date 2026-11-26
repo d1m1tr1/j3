@@ -37,8 +37,14 @@ fun readCodexLimits(env: Map<String, String>, timeoutMs: Long = 15_000): List<Us
   catch (e: Exception) {
     return null
   }
-  // Whatever the process started is remembered now: once the parent is gone its children can no longer be found.
-  val children = process.descendants().toList()
+  // Whatever the process started is remembered as it is seen: once the parent is gone its children can no longer be
+  // found. `codex` is a launcher that starts the real program a moment later, so one look right after the start is
+  // usually too early; it is taken again after the questions are written and after the wait.
+  val children = LinkedHashSet<ProcessHandle>()
+  fun remember() {
+    runCatching { children.addAll(process.descendants().toList()) }
+  }
+  remember()
   val reader = process.inputStream.bufferedReader()
   try {
     process.outputStream.bufferedWriter().apply {
@@ -47,6 +53,7 @@ fun readCodexLimits(env: Map<String, String>, timeoutMs: Long = 15_000): List<Us
       write("""{"jsonrpc":"2.0","id":$QUESTION,"method":"account/rateLimits/read"}""" + "\n")
       flush()
     }
+    remember()
     // The read is on another thread so that a process that says nothing cannot hold this one past the deadline.
     val answer = java.util.concurrent.CompletableFuture.supplyAsync {
       generateSequence { runCatching { reader.readLine() }.getOrNull() }.firstOrNull { isAnswerTo(it, QUESTION) }
@@ -56,23 +63,26 @@ fun readCodexLimits(env: Map<String, String>, timeoutMs: Long = 15_000): List<Us
     }
     catch (e: Exception) {
       null
-    } ?: return null
-    return codexLimits(line).takeIf { it.isNotEmpty() }
+    }
+    remember()
+    return line?.let { codexLimits(it) }?.takeIf { it.isNotEmpty() }
   }
   catch (e: Exception) {
     return null
   }
   finally {
-    val all = (children + process.descendants().toList()).distinct()
-    all.forEach { it.destroy() }
+    remember()
+    children.forEach { it.destroy() }
     process.destroy()
-    // Closing the pipes ends the reading thread whatever the process does.
-    runCatching { process.outputStream.close() }
-    runCatching { reader.close() }
-    if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
-    // Anything that ignored the polite request is killed, parent and children alike.
-    all.filter { it.isAlive }.forEach { it.destroyForcibly() }
     process.waitFor(2, TimeUnit.SECONDS)
+    // Anything that ignored the polite request is killed, parent and children alike.
+    if (process.isAlive) process.destroyForcibly()
+    children.filter { it.isAlive }.forEach { it.destroyForcibly() }
+    process.waitFor(2, TimeUnit.SECONDS)
+    // Only now the pipes, and the raw ones: closing the BufferedReader can wait for ever on the thread that sits in
+    // readLine() on it. With every process dead that thread sees the end of the stream by itself.
+    runCatching { process.inputStream.close() }
+    runCatching { process.outputStream.close() }
   }
 }
 
@@ -104,19 +114,12 @@ class AccountUsageService(private val scope: CoroutineScope) {
     }
   }
 
-  /** Asks Codex again now. Does nothing when Codex is not installed. */
+  /** Asks Codex again now. Codex not installed is a read that gave nothing: numbers read earlier are let go like after any failed read. */
   suspend fun refreshCodex() {
-    if (resolveCommand("codex", EnvironmentUtil.getEnvironmentMap()["PATH"]) == null) return
     reading.withLock {
       val limits = withContext(Dispatchers.IO) { readCodexLimits(EnvironmentUtil.getEnvironmentMap()) }
-      val now = System.currentTimeMillis() / 1000
-      if (limits != null) {
-        codex = AgentLimits("Codex", limits, now)
-      }
-      else {
-        LOG.info("j3 usage: Codex gave no limits")
-        codex = afterFailedRead(codex, now)
-      }
+      if (limits == null && codex != null) LOG.info("j3 usage: Codex gave no limits")
+      codex = afterCodexRead(codex, limits, System.currentTimeMillis() / 1000)
     }
     publish()
   }
