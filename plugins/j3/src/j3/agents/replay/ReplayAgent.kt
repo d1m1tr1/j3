@@ -185,9 +185,9 @@ private class ReplaySession(override val sessionId: SessionId, private val model
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
     }
-    if (prompt.trim() in setOf("model", "mode", "effort")) {
-      // Says which model, mode or effort is selected, so a test can see that a change reached the agent.
-      val answer = when (prompt.trim()) { "model" -> model; "mode" -> mode; else -> effort }
+    if (prompt.trim() in setOf("model", "mode", "effort", "pwd")) {
+      // Says which model, mode, effort or folder the session has, so a test can see what reached the agent.
+      val answer = when (prompt.trim()) { "model" -> model; "mode" -> mode; "pwd" -> cwd; else -> effort }
       emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(answer))))
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow

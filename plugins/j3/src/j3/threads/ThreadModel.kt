@@ -38,7 +38,17 @@ data class J3Thread(
   val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
   /** The agent's reasoning-effort level picked for this thread, in the agent's own ids. */
   val effortId: String? = null,
-)
+  /** The user asked for this thread to work in its own git worktree. It is made with the first message. */
+  val wantsWorktree: Boolean = false,
+  val worktreePath: String? = null,
+  /** The branch made for the worktree. */
+  val branch: String? = null,
+  /** The commit the thread started from: what "changes since the thread started" are measured against. */
+  val baseCommit: String? = null,
+) {
+  /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
+  val workDir: String get() = worktreePath ?: projectPath
+}
 
 /**
  * One row of a thread's transcript. [key] identifies the row: storing an item whose key already exists replaces

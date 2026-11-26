@@ -191,6 +191,9 @@ class ThreadStoreTest {
       """{"type":"Permission","key":"perm-1","toolCallKey":"t1-tool-1","title":"Edit?","choices":[{"id":"allow","label":"Allow","allows":true}],"chosenId":"allow","resolved":true}""" + "\n")
     val store = ThreadStore()
     assertEquals(j3.permissions.PermissionMode.SUPERVISED, store.get("old")!!.permissionMode)
+    assertEquals(false, store.get("old")!!.wantsWorktree)
+    assertEquals(null, store.get("old")!!.worktreePath)
+    assertEquals("/repo", store.get("old")!!.workDir)
     val items = store.transcript("old")
     assertEquals(emptyList<String>(), (items[0] as TranscriptItem.ToolCall).paths)
     val permission = items[1] as TranscriptItem.Permission

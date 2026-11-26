@@ -13,8 +13,13 @@ import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.threads.TranscriptReducer
+import j3.worktrees.SetupRunner
+import j3.worktrees.WorktreeException
+import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -34,6 +39,10 @@ class ThreadSession(
   private val store: ThreadStore,
   private val agent: AgentDefinition,
   private val scope: CoroutineScope,
+  private val worktrees: WorktreeManager = WorktreeManager(),
+  /** The commands to run in a new worktree before the agent starts, given the thread's repository. */
+  private val setupScripts: (repository: String) -> List<String> = { emptyList() },
+  private val setupRunner: SetupRunner = SetupRunner(),
 ) {
   private val _models = MutableStateFlow<List<ModelChoice>>(emptyList())
 
@@ -84,6 +93,7 @@ class ThreadSession(
       store.update(threadId) {
         it.copy(state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title)
       }
+      prepareWorkspace(text, turn, reducer)
       val hadConnection = connection != null
       val connection = connect(reducer) ?: return
       if (stopRequested) {
@@ -129,7 +139,7 @@ class ThreadSession(
       else -> claimed ?: announced ?: "other"
     }
     val request = PermissionRequest(kind, (tool?.paths.orEmpty() + event.paths).distinct(), item.choices)
-    when (val decision = decide(thread.permissionMode, request, thread.projectPath)) {
+    when (val decision = decide(thread.permissionMode, request, thread.workDir)) {
       is PermissionDecision.Answer -> {
         store.append(threadId, item.copy(chosenId = decision.choiceId, resolved = true, automatic = true))
         connection.answerPermission(event.requestId, decision.choiceId)
@@ -186,7 +196,7 @@ class ThreadSession(
       }
     }
     for ((key, open) in openPermissions.entries.toList()) {
-      val decision = decide(mode, open.request, thread.projectPath) as? PermissionDecision.Answer ?: continue
+      val decision = decide(mode, open.request, thread.workDir) as? PermissionDecision.Answer ?: continue
       if (openPermissions.remove(key) == null) continue
       markResolved(key, decision.choiceId, automatic = true)
       connection.answerPermission(open.requestId, decision.choiceId)
@@ -216,6 +226,46 @@ class ThreadSession(
     dropConnection()
   }
 
+  /**
+   * Before a thread's first turn: gives it its worktree if it asked for one, and notes the commit it starts from.
+   * A worktree is made here and not when the thread is created because only now is there a message to name it after.
+   */
+  private suspend fun prepareWorkspace(text: String, turn: Int, reducer: TranscriptReducer) {
+    val thread = store.get(threadId) ?: return
+    if (!thread.wantsWorktree || thread.worktreePath != null) {
+      if (turn == 1 && thread.baseCommit == null) {
+        val head = withContext(Dispatchers.IO) { worktrees.headCommit(thread.projectPath) }
+        if (head != null) store.update(threadId) { it.copy(baseCommit = head) }
+      }
+      return
+    }
+    val worktree = try {
+      withContext(Dispatchers.IO) {
+        if (!worktrees.isRepository(thread.projectPath)) null else worktrees.create(thread.projectPath, text)
+      }
+    }
+    catch (e: WorktreeException) {
+      store.update(threadId) { it.copy(wantsWorktree = false) }
+      store.append(threadId, reducer.notice("${e.message} This thread works in the project folder instead.", isError = true))
+      return
+    }
+    if (worktree == null) {
+      store.update(threadId) { it.copy(wantsWorktree = false) }
+      store.append(threadId, reducer.notice("${thread.projectPath} is not a git repository, so this thread works in the folder itself.", isError = true))
+      return
+    }
+    store.update(threadId) { it.copy(worktreePath = worktree.path, branch = worktree.branch, baseCommit = worktree.baseCommit) }
+    store.append(threadId, reducer.notice("Working in a new worktree on branch ${worktree.branch}.", isError = false))
+    // Each script is run even if an earlier one failed, so the user sees the state of all of them at once.
+    for (command in setupScripts(thread.projectPath)) {
+      if (stopRequested) return
+      val result = withContext(Dispatchers.IO) { setupRunner.run(command, worktree.path) }
+      val notice = if (result.ok) reducer.notice("Setup: $command — done.", isError = false)
+                   else reducer.notice("Setup: $command — failed.\n${result.tail}".trimEnd(), isError = true)
+      store.append(threadId, notice)
+    }
+  }
+
   /** The existing connection, or a newly started one. On failure writes an error notice and returns null. */
   private suspend fun connect(reducer: TranscriptReducer): AgentConnection? {
     connection?.let { return it }
@@ -223,7 +273,7 @@ class ThreadSession(
     val fresh = agent.connect(scope)
     try {
       // Ask for the thread's earlier session back, so the agent still knows what was said before a restart.
-      val info = fresh.start(Path.of(thread.projectPath), thread.sessionId) { status ->
+      val info = fresh.start(Path.of(thread.workDir), thread.sessionId) { status ->
         store.append(threadId, reducer.notice(status, isError = false))
       }
       resumed = info.resumed

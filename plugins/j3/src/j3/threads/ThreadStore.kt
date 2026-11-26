@@ -68,9 +68,10 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
 
   fun get(id: String): J3Thread? = synchronized(lock) { threads[id] }
 
-  fun create(projectPath: String, agentId: String, modelId: String?, title: String): J3Thread {
+  fun create(projectPath: String, agentId: String, modelId: String?, title: String, wantsWorktree: Boolean = false): J3Thread {
     val now = System.currentTimeMillis()
-    val thread = J3Thread(UUID.randomUUID().toString(), title, projectPath, agentId, modelId, ThreadState.IDLE, null, now, now)
+    val thread = J3Thread(UUID.randomUUID().toString(), title, projectPath, agentId, modelId, ThreadState.IDLE, null, now, now,
+                          wantsWorktree = wantsWorktree)
     synchronized(lock) {
       write(thread)
       threads[thread.id] = thread
