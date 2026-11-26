@@ -38,8 +38,23 @@ fun codexLimits(json: String): List<UsageLimit> {
 
 /** The newest limits any thread of this agent has reported; null when none has. */
 fun reportedLimits(threads: List<J3Thread>, agentId: String, name: String): AgentLimits? =
-  threads.filter { it.agentId == agentId && it.usage?.limits?.isNotEmpty() == true }.maxByOrNull { it.updatedAt }
-    ?.let { AgentLimits(name, it.usage!!.limits, it.updatedAt / 1000) }
+  // By when the limits were reported, not by when the thread was last touched: renaming a thread is not news about limits.
+  threads.mapNotNull { it.takeIf { t -> t.agentId == agentId }?.usage?.takeIf { u -> u.limits.isNotEmpty() } }
+    .maxByOrNull { it.limitsAt ?: 0 }?.let { AgentLimits(name, it.limits, it.limitsAt ?: 0) }
+
+/** Whether [line] is the answer to request [id]: a JSON-RPC response whose own id is exactly that, not text that merely contains it. */
+fun isAnswerTo(line: String, id: Int): Boolean {
+  val root = runCatching { Json.parseToJsonElement(line) }.getOrNull() as? JsonObject ?: return false
+  if ("method" in root || ("result" !in root && "error" !in root)) return false
+  return (root["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull == id.toLong()
+}
+
+/**
+ * What to show after a refresh that got no answer (not signed in any more, Codex gone, no reply in time): the last
+ * numbers for a while, since one missed answer is not news, and then nothing rather than numbers nobody can vouch for.
+ */
+fun afterFailedRead(known: AgentLimits?, now: Long, keepSeconds: Long = 20 * 60): AgentLimits? =
+  known?.takeIf { now - it.asOf <= keepSeconds }
 
 /** A window in two or three characters, for the bottom bar. */
 private fun shortName(kind: String?): String = when {

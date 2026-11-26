@@ -37,21 +37,22 @@ fun readCodexLimits(env: Map<String, String>, timeoutMs: Long = 15_000): List<Us
   catch (e: Exception) {
     return null
   }
+  // Whatever the process started is remembered now: once the parent is gone its children can no longer be found.
+  val children = process.descendants().toList()
+  val reader = process.inputStream.bufferedReader()
   try {
     process.outputStream.bufferedWriter().apply {
       write("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"j3","title":"j3","version":"1"}}}""" + "\n")
       write("""{"jsonrpc":"2.0","method":"initialized"}""" + "\n")
-      write("""{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read"}""" + "\n")
+      write("""{"jsonrpc":"2.0","id":$QUESTION,"method":"account/rateLimits/read"}""" + "\n")
       flush()
     }
-    val deadline = System.currentTimeMillis() + timeoutMs
-    val reader = process.inputStream.bufferedReader()
     // The read is on another thread so that a process that says nothing cannot hold this one past the deadline.
     val answer = java.util.concurrent.CompletableFuture.supplyAsync {
-      generateSequence { reader.readLine() }.firstOrNull { it.contains("\"id\":2") || it.contains("\"id\": 2") }
+      generateSequence { runCatching { reader.readLine() }.getOrNull() }.firstOrNull { isAnswerTo(it, QUESTION) }
     }
     val line = try {
-      answer.get((deadline - System.currentTimeMillis()).coerceAtLeast(1), TimeUnit.MILLISECONDS)
+      answer.get(timeoutMs, TimeUnit.MILLISECONDS)
     }
     catch (e: Exception) {
       null
@@ -62,11 +63,20 @@ fun readCodexLimits(env: Map<String, String>, timeoutMs: Long = 15_000): List<Us
     return null
   }
   finally {
-    process.descendants().forEach { it.destroy() }
+    val all = (children + process.descendants().toList()).distinct()
+    all.forEach { it.destroy() }
     process.destroy()
+    // Closing the pipes ends the reading thread whatever the process does.
+    runCatching { process.outputStream.close() }
+    runCatching { reader.close() }
     if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
+    // Anything that ignored the polite request is killed, parent and children alike.
+    all.filter { it.isAlive }.forEach { it.destroyForcibly() }
+    process.waitFor(2, TimeUnit.SECONDS)
   }
 }
+
+private const val QUESTION = 2
 
 /**
  * What j3 knows about each agent's account limits. Claude's come with its turns and are read from its threads;
@@ -99,8 +109,14 @@ class AccountUsageService(private val scope: CoroutineScope) {
     if (resolveCommand("codex", EnvironmentUtil.getEnvironmentMap()["PATH"]) == null) return
     reading.withLock {
       val limits = withContext(Dispatchers.IO) { readCodexLimits(EnvironmentUtil.getEnvironmentMap()) }
-      if (limits != null) codex = AgentLimits("Codex", limits, System.currentTimeMillis() / 1000)
-      else LOG.info("j3 usage: Codex gave no limits")
+      val now = System.currentTimeMillis() / 1000
+      if (limits != null) {
+        codex = AgentLimits("Codex", limits, now)
+      }
+      else {
+        LOG.info("j3 usage: Codex gave no limits")
+        codex = afterFailedRead(codex, now)
+      }
     }
     publish()
   }
@@ -109,6 +125,8 @@ class AccountUsageService(private val scope: CoroutineScope) {
     scope.launch { refreshCodex() }
   }
 
+  // One at a time: two publishers reading at different moments must not leave the older reading on show.
+  @Synchronized
   private fun publish() {
     _usage.value = listOfNotNull(reportedLimits(ThreadSessions.getInstance().store.list(), "claude", "Claude"), codex)
   }

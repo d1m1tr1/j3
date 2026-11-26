@@ -7,6 +7,7 @@ import j3.threads.ThreadStore
 import j3.withTempHome
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class UsageTest {
@@ -129,8 +130,10 @@ class UsageTest {
       session.send("usage")
       assertEquals(
         ThreadUsage(24_300, 200_000, cost = 0.42, currency = "USD", limits = listOf(UsageLimit("five_hour", "allowed", 42.0, 1_800_007_800))),
-        store.get(id)!!.usage,
+        // When the limits were reported is the clock's business, not this test's.
+        store.get(id)!!.usage?.copy(limitsAt = null),
       )
+      assertTrue(store.get(id)!!.usage!!.limitsAt!! > 1_700_000_000)
       // It is saved with the thread, so it is still there after a restart.
       assertEquals(24_300, ThreadStore().get(id)!!.usage!!.used)
     }

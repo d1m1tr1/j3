@@ -72,11 +72,38 @@ class AccountUsageTest {
     J3Thread(id, "T", "/x", agent, null, ThreadState.IDLE, null, 0, updatedAt, usage = usage)
 
   @Test
-  fun `claude's limits are the newest ones any of its threads has reported`() {
-    val old = ThreadUsage(1, 100, limits = listOf(UsageLimit("five_hour", null, 10.0, now + 60)))
-    val new = ThreadUsage(1, 100, limits = listOf(UsageLimit("five_hour", null, 55.0, now + 60)))
-    val threads = listOf(thread("a", "claude", 5_000, old), thread("b", "claude", 9_000, new), thread("c", "claude", 12_000, ThreadUsage(1, 100)), thread("d", "codex", 20_000, old))
-    assertEquals(AgentLimits("Claude", new.limits, 9), reportedLimits(threads, "claude", "Claude"))
+  fun `claude's limits are the ones reported last, whichever thread was touched last`() {
+    val old = ThreadUsage(1, 100, limits = listOf(UsageLimit("five_hour", null, 10.0, now + 60)), limitsAt = 500)
+    val new = ThreadUsage(1, 100, limits = listOf(UsageLimit("five_hour", null, 55.0, now + 60)), limitsAt = 900)
+    // The thread with the older report was renamed afterwards: that makes it the most recently updated, not the best informed.
+    val threads = listOf(thread("a", "claude", 99_000_000, old), thread("b", "claude", 9_000, new), thread("c", "claude", 12_000, ThreadUsage(1, 100)), thread("d", "codex", 20_000, old))
+    assertEquals(AgentLimits("Claude", new.limits, 900), reportedLimits(threads, "claude", "Claude"))
     assertEquals(null, reportedLimits(threads, "replay", "Replay"))
+  }
+
+  @Test
+  fun `only the answer to the question asked is taken for the answer`() {
+    assertEquals(true, isAnswerTo("""{"jsonrpc":"2.0","id":2,"result":{}}""", 2))
+    assertEquals(true, isAnswerTo("""{"id":2,"error":{"code":1,"message":"x"}}""", 2))
+    assertEquals(false, isAnswerTo("""{"id":20,"result":{}}""", 2))
+    assertEquals(false, isAnswerTo("""{"id":1,"result":{"nested":{"id":2}}}""", 2))
+    assertEquals(false, isAnswerTo("""{"method":"account/updated","params":{"id":2}}""", 2))
+    assertEquals(false, isAnswerTo("""{"id":2,"method":"something/asked/of/us"}""", 2))
+    assertEquals(false, isAnswerTo("not json", 2))
+  }
+
+  @Test
+  fun `numbers that could not be refreshed are kept for a while and then let go`() {
+    val known = AgentLimits("Codex", listOf(UsageLimit("seven_day", null, 10.0, now + 90_000)), now - 600)
+    assertEquals(known, afterFailedRead(known, now))
+    assertEquals(null, afterFailedRead(known.copy(asOf = now - 3600), now))
+    assertEquals(null, afterFailedRead(null, now))
+  }
+
+  @Test
+  fun `when a report carries limits is kept with it, and survives reports that carry none`() {
+    val withLimits = ThreadUsage(1, 100, limits = listOf(UsageLimit("five_hour", null, 10.0, 5)), limitsAt = 700)
+    assertEquals(700L, ThreadUsage(2, 100).after(withLimits).limitsAt)
+    assertEquals(900L, ThreadUsage(2, 100, limits = listOf(UsageLimit("five_hour", null, 20.0, 6)), limitsAt = 900).after(withLimits).limitsAt)
   }
 }

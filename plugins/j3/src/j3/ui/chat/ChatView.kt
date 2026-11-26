@@ -46,6 +46,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -71,7 +73,13 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
   // One readable column in the middle, however wide the window is.
   ProvideChatMarkdown {
   Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-  Column(Modifier.widthIn(max = 860.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  var closeFind by remember { mutableStateOf(0) }
+  Column(
+    Modifier.widthIn(max = 860.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp)
+      // Escape closes the find bar from anywhere in the chat, not only from its own box.
+      .onPreviewKeyEvent { event -> if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) { closeFind++; false } else false },
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
     val list = rememberLazyListState()
     // Follow the newest output while the user is at the bottom; leave the view alone once they scroll up to read.
     val last = state.items.lastOrNull()
@@ -97,7 +105,9 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
     var findOpen by remember { mutableStateOf(false) }
     val findQuery = rememberTextFieldState()
     var findCurrent by remember { mutableStateOf(-1) }
-    val matches = remember(state.items, findQuery.text, findOpen) { if (findOpen) findInThread(state.items, findQuery.text.toString()) else emptyList() }
+    // Searched off the UI thread: a long conversation is searched again on every piece of a streaming answer.
+    var matches by remember { mutableStateOf(emptyList<FindMatch>()) }
+    var searched by remember { mutableStateOf("") }
     val currentKey = matches.getOrNull(findCurrent)?.itemKey
     fun blockOf(itemKey: String) = state.blocks.indexOfFirst { block ->
       when (block) {
@@ -115,6 +125,7 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
       follow = false
       scope.launch { list.animateScrollToItem(index) }
     }
+    LaunchedEffect(closeFind) { if (closeFind > 0) findOpen = false }
     LaunchedEffect(model.threadId) {
       FindRequests.requests.collect { request ->
         if (request.threadId != model.threadId) return@collect
@@ -122,11 +133,19 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
         request.query?.let { findQuery.edit { replace(0, length, it) } }
       }
     }
-    // The first match comes into view as soon as there is one; typing more keeps to the nearest that still matches.
-    LaunchedEffect(matches.size, findOpen) {
-      if (!findOpen) findCurrent = -1
-      else if (matches.isEmpty()) findCurrent = -1
-      else if (findCurrent !in matches.indices) { findCurrent = -1; go(forward = true) }
+    LaunchedEffect(state.items, findQuery.text.toString(), findOpen) {
+      val query = if (findOpen) findQuery.text.toString() else ""
+      val found = if (query.isBlank()) emptyList() else withContext(Dispatchers.Default) { findInThread(state.items, query) }
+      val newQuery = query != searched
+      searched = query
+      matches = found
+      when {
+        found.isEmpty() -> findCurrent = -1
+        // Something else is being looked for: start again from its first match, wherever the last one was.
+        newQuery -> { findCurrent = -1; go(forward = true) }
+        // The same search over a conversation that has grown or shrunk: stay where the user is, unless that place is gone.
+        findCurrent !in found.indices -> { findCurrent = -1; go(forward = true) }
+      }
     }
     if (findOpen) {
       val colors = JewelTheme.globalColors

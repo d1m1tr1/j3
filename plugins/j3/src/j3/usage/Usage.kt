@@ -20,6 +20,8 @@ data class ThreadUsage(
   val cost: Double? = null,
   val currency: String? = null,
   val limits: List<UsageLimit> = emptyList(),
+  /** When the agent last reported limits, in seconds since 1970: what "as of" means for them. */
+  val limitsAt: Long? = null,
 )
 
 /** One account limit as an agent reports it. [resetsAt] is in seconds since 1970. */
@@ -85,6 +87,7 @@ fun ThreadUsage.after(before: ThreadUsage?): ThreadUsage {
   val kinds = limits.map { it.kind }.toSet()
   return copy(
     cost = cost ?: before.cost,
+    limitsAt = if (limits.isNotEmpty()) limitsAt ?: before.limitsAt else before.limitsAt,
     currency = currency ?: before.currency,
     limits = before.limits.filter { it.kind !in kinds }.plus(limits).sortedBy { ORDER.indexOf(it.kind).let { i -> if (i < 0) ORDER.size else i } },
   )
