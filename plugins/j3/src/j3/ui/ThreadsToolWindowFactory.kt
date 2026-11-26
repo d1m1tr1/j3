@@ -29,6 +29,7 @@ import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import j3.ui.panel.ThreadPanelController
 import kotlinx.coroutines.delay
@@ -43,7 +44,8 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
     // The tool window is already titled "Threads"; an untitled single tab avoids showing the word twice.
     toolWindow.addComposeTab("") {
       val state by controller.state.collectAsState()
-      ThreadsPanel(state, controller.actions)
+      val bar by controller.bar.collectAsState()
+      ThreadsPanel(state, controller.actions, bar)
     }
   }
 }
@@ -87,7 +89,22 @@ internal class ThreadsController(private val project: Project, private val scope
     open = ::open,
     settle = ::settle,
     delete = ::delete,
+    undoSettle = { id -> settle(id, false) },
   )
+
+  private val _bar = MutableStateFlow<SettleBar?>(null)
+
+  /** Shown for a few seconds after settling. */
+  val bar: StateFlow<SettleBar?> = _bar
+
+  /** Shows [bar] and takes it away again after a while, unless a newer one has replaced it by then. */
+  private fun showBar(bar: SettleBar) {
+    _bar.value = bar
+    scope.launch {
+      delay(BAR_MS)
+      _bar.compareAndSet(bar, null)
+    }
+  }
 
   private fun newThread() {
     val kind = Messages.showDialog(
@@ -146,8 +163,13 @@ internal class ThreadsController(private val project: Project, private val scope
    */
   private fun settle(threadId: String, settled: Boolean) {
     val thread = sessions.store.update(threadId) { it.copy(state = if (settled) ThreadState.SETTLED else ThreadState.IDLE) }
+    if (!settled) {
+      // Brought back, by Undo or by Reopen: the bar has nothing left to offer.
+      _bar.update { if (it?.threadId == threadId) null else it }
+      return
+    }
+    showBar(settleBar(threadId, thread.title, worktreeRemoved = false))
     val worktree = thread.worktreePath ?: return
-    if (!settled) return
     scope.launch(Dispatchers.IO) {
       val manager = WorktreeManager()
       val status = runCatching { manager.status(worktree) }.getOrNull() ?: return@launch
@@ -167,6 +189,8 @@ internal class ThreadsController(private val project: Project, private val scope
         sessions.store.update(threadId) { it.copy(worktreePath = null, wantsWorktree = false) }
         sessions.store.append(threadId, TranscriptItem.Notice("worktree-removed-${System.nanoTime()}", "The worktree folder was removed. Branch ${thread.branch} is kept. If this thread is continued, it works in ${thread.projectPath}, not on that branch.", false))
         sessions.store.flush(threadId)
+        // Only if the thread is still settled: an Undo pressed while the question was open has already brought it back.
+        if (sessions.store.get(threadId)?.state == ThreadState.SETTLED) showBar(settleBar(threadId, thread.title, worktreeRemoved = true))
       }
       catch (e: WorktreeException) {
         withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, e.message ?: "The worktree could not be removed.", "Settle Thread") }
@@ -193,3 +217,5 @@ internal class ThreadsController(private val project: Project, private val scope
     sessions.store.delete(threadId)
   }
 }
+
+private const val BAR_MS = 8_000L

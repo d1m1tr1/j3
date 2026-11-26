@@ -379,8 +379,14 @@ class ThreadSession(
     val started = thread.turnStartedAt
     val user = items.lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage
     if (started != null && user != null) {
-      store.append(threadId, user.copy(seconds = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(0)))
-      store.flush(threadId)
+      // A nicety: if it cannot be written, the thread still has to be put back to idle below.
+      try {
+        store.append(threadId, user.copy(seconds = ((System.currentTimeMillis() - started) / 1000).coerceAtLeast(0)))
+        store.flush(threadId)
+      }
+      catch (e: Exception) {
+        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: the duration of turn $turn could not be saved", e)
+      }
     }
     store.update(threadId) {
       it.copy(

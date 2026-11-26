@@ -1,6 +1,8 @@
 package j3.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,10 +36,11 @@ class ThreadsPanelActions(
   val open: (threadId: String) -> Unit = {},
   val settle: (threadId: String, settled: Boolean) -> Unit = { _, _ -> },
   val delete: (threadId: String) -> Unit = {},
+  val undoSettle: (threadId: String) -> Unit = {},
 )
 
 @Composable
-fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions()) {
+fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions(), bar: SettleBar? = null) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   val dim = JewelTheme.globalColors.text.info
   Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -47,7 +50,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       return@Column
     }
     var collapsed by remember { mutableStateOf(setOf("Settled")) }
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
       for (group in state.groups) {
         val isCollapsed = group.title in collapsed
         item(key = "group:${group.title}") {
@@ -64,6 +67,15 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
         if (!isCollapsed) {
           items(group.rows, key = { "${group.title}:${it.threadId}" }) { row -> ThreadRowView(row, actions) }
         }
+      }
+    }
+    if (bar != null) {
+      Row(
+        Modifier.fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(bar.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (bar.canUndo) Text("Undo", color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.undoSettle(bar.threadId) })
       }
     }
   }

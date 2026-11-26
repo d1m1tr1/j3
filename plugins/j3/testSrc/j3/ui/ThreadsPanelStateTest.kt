@@ -130,4 +130,26 @@ class ThreadsPanelStateTest {
     assertEquals("Agent process exited (code 1)", subtitle(idle { it.copy(outcome = TurnOutcome.FAILED, problem = "Agent process exited (code 1)", branch = "j3/x") }))
     assertEquals("Replay", subtitle(idle { it.copy(outcome = TurnOutcome.FAILED, problem = null) }))
   }
+
+  // --- undo after settling --------------------------------------------------------------------------------------------
+
+  @Test
+  fun `settling offers undo`() {
+    assertEquals(SettleBar("A", "Settled \u201cReserve package name\u201d", canUndo = true), settleBar("A", "Reserve package name", worktreeRemoved = false))
+  }
+
+  @Test
+  fun `once the worktree is gone there is nothing to undo, and the bar says why`() {
+    assertEquals(
+      SettleBar("A", "Settled \u201cReserve package name\u201d · worktree removed", canUndo = false),
+      settleBar("A", "Reserve package name", worktreeRemoved = true),
+    )
+  }
+
+  @Test
+  fun `a long title is cut so the undo stays reachable`() {
+    val bar = settleBar("A", "x".repeat(200), worktreeRemoved = false)
+    assertTrue(bar.text.length < 70, bar.text)
+    assertTrue(bar.text.endsWith("…\u201d"), bar.text)
+  }
 }

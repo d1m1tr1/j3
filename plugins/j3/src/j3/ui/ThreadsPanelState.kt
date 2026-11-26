@@ -54,6 +54,18 @@ data class ThreadsPanelState(val groups: List<ThreadGroup>) {
   val ticking: Boolean get() = groups.any { group -> group.rows.any { it.live && it.time.isNotEmpty() } }
 }
 
+/** The bar shown for a few seconds after a thread is settled. */
+data class SettleBar(val threadId: String, val text: String, val canUndo: Boolean)
+
+/**
+ * Undo is offered only while it really undoes: once the thread's worktree folder has been removed, bringing the
+ * thread back would not bring that back, so the bar says what happened instead.
+ */
+fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean): SettleBar {
+  val shown = if (title.length > 40) title.take(40).trimEnd() + "…" else title
+  return SettleBar(threadId, "Settled \u201c$shown\u201d" + if (worktreeRemoved) " · worktree removed" else "", canUndo = !worktreeRemoved)
+}
+
 /** How long something has been going on: `24s`, `1m 12s`, `1h 5m`. */
 fun elapsed(seconds: Long): String {
   val s = seconds.coerceAtLeast(0)
