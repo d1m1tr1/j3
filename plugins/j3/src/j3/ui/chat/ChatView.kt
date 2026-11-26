@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -52,7 +53,9 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
 @Composable
 fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
   val state by model.state.collectAsState()
-  Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  // One readable column in the middle, however wide the window is.
+  Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+  Column(Modifier.widthIn(max = 860.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     val list = rememberLazyListState()
     // Follow the newest output while the user is at the bottom; leave the view alone once they scroll up to read.
     val last = state.items.lastOrNull()
@@ -86,6 +89,7 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
       }
     }
     Composer(state, model)
+  }
   }
 }
 
@@ -166,12 +170,19 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
     }
     return
   }
-  Column(Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Text(styled(card.heading), fontWeight = FontWeight.Bold)
-    Text(card.modeNote, color = colors.text.info)
+  // The one thing in the thread waiting for the user: marked in the colour the list uses for "Approval".
+  val amber = j3.ui.statusColor(j3.ui.ThreadStatus.APPROVAL)
+  Column(
+    Modifier.fillMaxWidth().background(amber.copy(alpha = 0.07f), RoundedCornerShape(8.dp)).border(1.dp, amber.copy(alpha = 0.45f), RoundedCornerShape(8.dp)).padding(12.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(styled(card.heading), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+      Text(card.modeNote, color = amber.copy(alpha = 0.85f))
+    }
     card.detail?.let {
       Text(it, fontFamily = FontFamily.Monospace,
-           modifier = Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(4.dp)).padding(8.dp))
+           modifier = Modifier.fillMaxWidth().background(colors.panelBackground, RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 8.dp))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       for (button in card.buttons) {

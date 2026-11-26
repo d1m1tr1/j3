@@ -194,4 +194,47 @@ class ThreadsPanelStateTest {
     assertEquals("", threadsPanelState(listOf(failed.copy(readAt = 9)), now).summary)
     assertEquals("", threadsPanelState(listOf(failed), now, selectedId = "A").summary)
   }
+
+  // --- the window's title bar -------------------------------------------------------------------------------------------
+
+  @Test
+  fun `the title bar names the project, the thread and its branch`() {
+    val t = thread("A", "/x/postplan", ThreadState.IDLE).copy(title = "Add expiring draft share links", branch = "j3/expiring-share-links")
+    assertEquals(ToolbarTitle("postplan", "Add expiring draft share links", "j3/expiring-share-links"), toolbarTitle(t))
+    assertEquals(ToolbarTitle("postplan", "Title A", null), toolbarTitle(thread("A", "/x/postplan/", ThreadState.IDLE)))
+  }
+
+  @Test
+  fun `with no thread in front the title bar only says j3`() {
+    assertEquals(ToolbarTitle(null, "j3", null), toolbarTitle(null))
+  }
+
+  @Test
+  fun `a thread without a project is filed under scratch`() = j3.withTempHome { home ->
+    val t = thread("A", home.resolve("scratch/2026-11-26-abc").toString(), ThreadState.IDLE)
+    assertEquals("Scratch", toolbarTitle(t).project)
+  }
+
+  // --- looking: which row is in front, searching ------------------------------------------------------------------------
+
+  @Test
+  fun `the row of the thread in front is marked`() {
+    val state = threadsPanelState(listOf(thread("A", "/x/a", ThreadState.IDLE), thread("B", "/x/a", ThreadState.IDLE)), now, selectedId = "B")
+    assertEquals(listOf(false, true), state.groups.single().rows.map { it.selected })
+  }
+
+  @Test
+  fun `searching keeps the rows whose title or project matches, whatever the case, and drops empty groups`() {
+    val state = threadsPanelState(listOf(
+      thread("A", "/x/alpha", ThreadState.IDLE).copy(title = "Add share links"),
+      thread("B", "/x/alpha", ThreadState.IDLE).copy(title = "Fix login"),
+      thread("C", "/x/beta", ThreadState.SETTLED).copy(title = "Share page copy"),
+    ), now)
+    val found = state.search("SHARE")
+    assertEquals(listOf("alpha", "Settled"), found.groups.map { it.title })
+    assertEquals(listOf("A", "C"), found.groups.flatMap { it.rows }.map { it.threadId })
+    assertEquals(listOf("C"), state.search("beta").groups.flatMap { it.rows }.map { it.threadId })
+    assertEquals(state, state.search("  "))
+    assertTrue(state.search("nothing like this").groups.isEmpty())
+  }
 }

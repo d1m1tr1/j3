@@ -6,6 +6,7 @@ import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.worktrees.WorktreeStatus
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
@@ -125,5 +126,16 @@ class ThreadPanelStateTest {
     val broken = threadPanelState(thread(), ProjectActions(emptyList(), "j3.json could not be read: it is not valid JSON."), null)!!
     assertEquals("j3.json could not be read: it is not valid JSON.", broken.problem)
     assertEquals(emptyList<ProjectScript>(), broken.scripts)
+  }
+
+  @Test
+  fun `a path under the home folder is shown with a tilde, and a long one keeps its end`() {
+    assertEquals("~/.j3/worktrees/postplan/x", shortPath("/Users/me/.j3/worktrees/postplan/x", "/Users/me"))
+    assertEquals("/opt/repo", shortPath("/opt/repo", "/Users/me"))
+    assertEquals("/Users/meow/repo", shortPath("/Users/meow/repo", "/Users/me"))
+    assertEquals("~", shortPath("/Users/me", "/Users/me"))
+    val long = shortPath("/Users/me/" + "a/".repeat(40) + "end", "/Users/me", max = 30)
+    assertEquals(30, long.length)
+    assertTrue(long.startsWith("…") && long.endsWith("/end"), long)
   }
 }

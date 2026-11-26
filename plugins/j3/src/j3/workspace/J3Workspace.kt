@@ -3,6 +3,7 @@ package j3.workspace
 import com.intellij.ide.AppLifecycleListener
 import com.intellij.ide.GeneralSettings
 import com.intellij.ide.impl.ProjectUtil
+import com.intellij.ide.ui.UISettings
 import com.intellij.ide.impl.TrustedPathsSettings
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -43,6 +44,14 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
     // Rebased shows the git log as a tab in the editor area and opens it whenever a repository is attached. In j3 the
     // editor area belongs to threads and diffs, so the log goes back to its tool window, one click away from the panel.
     service<VcsLogApplicationSettings>().set(CommonUiProperties.SHOW_IN_EDITOR, false)
+    // The window is j3's own, not an IDE's: no project and version-control menus in the top bar, no strips of
+    // tool-window icons down the sides, no file path along the bottom. The top bar's toggles open and close the sides.
+    j3.ui.removePlatformToolbarEntries()
+    UISettings.getInstance().apply {
+      hideToolStripes = true
+      showNavigationBar = false
+      fireUISettingsChanged()
+    }
     service<J3WorkspaceOpener>().open()
   }
 }

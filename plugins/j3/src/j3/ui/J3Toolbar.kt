@@ -6,7 +6,19 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.wm.ToolWindowManager
 import j3.workspace.J3Workspace
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.Presentation
+import com.intellij.openapi.actionSystem.ex.CustomComponentAction
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.util.text.StringUtil
+import com.intellij.ui.components.JBLabel
+import com.intellij.util.ui.JBUI
+import j3.sessions.ThreadSessions
+import j3.ui.panel.ThreadPanelController
 import javax.swing.Icon
+import javax.swing.JComponent
 
 /**
  * A button in the window's top bar that shows and hides one side of the layout: the thread list, the panel about the
@@ -34,3 +46,50 @@ internal abstract class ToggleSideAction(private val toolWindowId: String, text:
 internal class ToggleThreadsAction : ToggleSideAction("Threads", "Thread List", AllIcons.Actions.ListFiles)
 internal class ToggleThreadPanelAction : ToggleSideAction("Thread", "Thread Panel", AllIcons.Actions.PreviewDetails)
 internal class ToggleTerminalAction : ToggleSideAction("Terminal", "Terminal", AllIcons.Debugger.Console)
+
+/**
+ * The left of the window's top bar: which project and thread is in front, and its branch. It replaces the platform's
+ * project and version-control menus, which are about "the open project" — in j3 that is an empty folder nobody chose.
+ */
+internal class J3TitleAction : DumbAwareAction(), CustomComponentAction {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  override fun actionPerformed(e: AnActionEvent) {}
+
+  override fun update(e: AnActionEvent) {
+    val project = e.project?.takeIf { J3Workspace.isWorkspace(it) }
+    e.presentation.isEnabledAndVisible = project != null
+    if (project == null) return
+    val thread = project.service<ThreadPanelController>().visible.value?.let { ThreadSessions.getInstance().store.get(it) }
+    e.presentation.text = text(toolbarTitle(thread))
+  }
+
+  override fun createCustomComponent(presentation: Presentation, place: String): JComponent =
+    JBLabel(presentation.text.orEmpty()).apply { border = JBUI.Borders.empty(0, 10) }
+
+  override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
+    (component as? JBLabel)?.text = presentation.text.orEmpty()
+  }
+
+  // Plain text: the top bar shows an action's text as it is, markup and all.
+  private fun text(title: ToolbarTitle): String = buildString {
+    append("j3")
+    if (title.project != null) append("   ${title.project} / ${StringUtil.shortenTextWithEllipsis(title.title, 70, 0)}")
+    if (title.branch != null) append("   ⎇ ${title.branch}")
+  }
+}
+
+/**
+ * Takes the platform's own entries out of the top bar's left and middle, leaving j3's. Done once, before the window
+ * is built. Search and Settings on the right stay.
+ */
+internal fun removePlatformToolbarEntries() {
+  val actions = ActionManager.getInstance()
+  for ((groupId, remove) in listOf(
+    "MainToolbarLeft" to listOf("main.toolbar.Project", "MainToolbarVCSGroup", "MainToolbarGeneralActionsGroup"),
+    "MainToolbarCenter" to listOf("main.toolbar.Filename"),
+  )) {
+    val group = actions.getAction(groupId) as? DefaultActionGroup ?: continue
+    for (id in remove) actions.getAction(id)?.let { group.remove(it, actions) }
+  }
+}

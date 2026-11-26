@@ -36,6 +36,19 @@ data class ThreadPanelState(
   val usageCommand: String? = null,
 )
 
+/**
+ * A folder as the panel shows it: the home folder as `~`, and a path longer than [max] cut at the front, where it
+ * says least.
+ */
+fun shortPath(path: String, home: String = System.getProperty("user.home"), max: Int = 44): String {
+  val short = when {
+    path == home -> "~"
+    path.startsWith("$home/") -> "~" + path.removePrefix(home)
+    else -> path
+  }
+  return if (short.length <= max) short else "…" + short.takeLast(max - 1)
+}
+
 fun threadPanelState(
   thread: J3Thread?, actions: ProjectActions?, status: WorktreeStatus?, changes: ThreadChanges? = null,
   nowSeconds: Long = System.currentTimeMillis() / 1000,

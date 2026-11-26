@@ -42,6 +42,10 @@ data class ThreadRow(
   val status: ThreadStatus = ThreadStatus.IDLE,
   /** For a running turn how long it has run, otherwise how long ago the last one ended. */
   val time: String = "",
+  /** The thread whose tab is in front. */
+  val selected: Boolean = false,
+  /** The project's name, for searching. */
+  val project: String = "",
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -56,8 +60,29 @@ data class ThreadsPanelState(
   /** The first thread waiting for the user, for the summary to lead to. */
   val needsYouId: String? = null,
 ) {
+  /** The rows whose title or project contains [query], whatever the case; groups left without rows are dropped. */
+  fun search(query: String): ThreadsPanelState {
+    val wanted = query.trim()
+    if (wanted.isEmpty()) return this
+    val kept = groups.mapNotNull { group ->
+      group.rows.filter { it.title.contains(wanted, ignoreCase = true) || it.project.contains(wanted, ignoreCase = true) }
+        .takeIf { it.isNotEmpty() }?.let { ThreadGroup(group.title, it) }
+    }
+    return copy(groups = kept)
+  }
+
   /** Whether anything shown counts time by the second. */
   val ticking: Boolean get() = groups.any { group -> group.rows.any { it.live && it.time.isNotEmpty() } }
+}
+
+/** What the window's title bar says: `postplan / Add expiring draft share links` and the branch, if the thread has one. */
+data class ToolbarTitle(val project: String?, val title: String, val branch: String?)
+
+fun toolbarTitle(thread: J3Thread?): ToolbarTitle {
+  if (thread == null) return ToolbarTitle(null, "j3", null)
+  val project = if (Scratch.isScratch(thread.projectPath)) SCRATCH
+                else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
+  return ToolbarTitle(project, thread.title, thread.branch)
 }
 
 /** The bar shown for a few seconds after a thread is settled. */
@@ -121,6 +146,8 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
         else -> agent(thread)
       },
       status = status,
+      selected = thread.id == selectedId,
+      project = project(thread),
       time = when {
         live -> thread.turnStartedAt?.let { elapsed((nowMs - it) / 1000) } ?: ""
         else -> thread.finishedAt?.let { age(((nowMs - it) / 1000).coerceAtLeast(0)) } ?: ""

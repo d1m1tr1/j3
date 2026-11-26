@@ -145,7 +145,8 @@ fun Composer(state: ChatState, model: ChatViewModel) {
     }
     // What the picked mode lets through, in the colour of a warning for the modes in which the agent may act unasked.
     Text(
-      "${state.permissionMode.label}: ${state.permissionMode.description}",
+      // The modes in which the agent may act unasked keep their full warning; a shorter line would say less.
+      "${state.permissionMode.label}: ${state.permissionMode.warning ?: state.permissionMode.description}",
       color = if (state.permissionMode.warning != null) colors.text.warning else colors.text.info,
     )
   }
