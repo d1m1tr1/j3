@@ -18,6 +18,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
+import j3.permissions.label
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.ListComboBox
@@ -56,6 +57,20 @@ fun Composer(state: ChatState, model: ChatViewModel) {
           modifier = Modifier.widthIn(min = 160.dp, max = 260.dp),
         )
       }
+      if (state.efforts.isNotEmpty()) {
+        ListComboBox(
+          items = state.efforts.map { it.label },
+          selectedIndex = state.efforts.indexOfFirst { it.id == state.effortId }.coerceAtLeast(0),
+          onSelectedItemChange = { index -> model.selectEffort(state.efforts[index].id) },
+          modifier = Modifier.widthIn(min = 90.dp, max = 150.dp),
+        )
+      }
+      ListComboBox(
+        items = state.permissionModes.map { it.label },
+        selectedIndex = state.permissionModes.indexOf(state.permissionMode).coerceAtLeast(0),
+        onSelectedItemChange = { index -> model.selectPermissionMode(state.permissionModes[index]) },
+        modifier = Modifier.widthIn(min = 150.dp, max = 200.dp),
+      )
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
         if (state.running) OutlinedButton(onClick = { model.stop() }) { Text("Stop") }
         else DefaultButton(onClick = { send() }, enabled = state.canSend) { Text("Send") }

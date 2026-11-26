@@ -155,6 +155,10 @@ class ProcessAgentConnection(
     delegate?.selectMode(modeId)
   }
 
+  override suspend fun selectEffort(effortId: String) {
+    delegate?.selectEffort(effortId)
+  }
+
   override suspend fun cancel() {
     delegate?.cancel()
   }

@@ -72,6 +72,9 @@ class AcpAgentConnection(
   /** Set when the agent's models are a config option; the id to set it by. */
   private var modelConfigId: SessionConfigId? = null
 
+  /** Set when the agent offers reasoning effort as a config option. */
+  private var effortConfigId: SessionConfigId? = null
+
   /** Where permission requests go while a turn is running; null between turns. */
   @Volatile
   private var turn: SendChannel<AgentEvent>? = null
@@ -88,19 +91,24 @@ class AcpAgentConnection(
     client.initialize(ClientInfo())
     val session = client.newSession(SessionCreationParameters(cwd.toString(), emptyList())) { _, _ -> Operations() }
     this.session = session
+    val effort = selectOption(session, SessionConfigOptionCategory.THOUGHT_LEVEL, "effort")
+    effortConfigId = effort?.id
+    val efforts = choices(effort)
     if (session.modelsSupported && session.availableModels.isNotEmpty()) {
-      return SessionInfo(session.sessionId.value, session.availableModels.map { ModelChoice(it.modelId.value, it.name) }, session.currentModel.value.value)
+      val models = session.availableModels.map { ModelChoice(it.modelId.value, it.name) }
+      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value)
     }
     // Some agents (Claude's adapter among them) offer their models as a "model" config option instead of a model list.
-    val option = modelOption(session)
-    modelConfigId = option?.id
-    val models = when (val options = option?.options) {
-      is SessionConfigSelectOptions.Flat -> options.options
-      is SessionConfigSelectOptions.Grouped -> options.groups.flatMap { it.options }
-      null -> emptyList()
-    }.map { ModelChoice(it.value.value, it.name) }
-    return SessionInfo(session.sessionId.value, models, option?.currentValue?.value)
+    val model = selectOption(session, SessionConfigOptionCategory.MODEL, "model")
+    modelConfigId = model?.id
+    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value)
   }
+
+  private fun choices(option: SessionConfigOption.Select?): List<ModelChoice> = when (val options = option?.options) {
+    is SessionConfigSelectOptions.Flat -> options.options
+    is SessionConfigSelectOptions.Grouped -> options.groups.flatMap { it.options }
+    null -> emptyList()
+  }.map { ModelChoice(it.value.value, it.name) }
 
   override fun prompt(text: String): Flow<AgentEvent> = channelFlow {
     val session = session
@@ -169,10 +177,17 @@ class AcpAgentConnection(
     }
   }
 
-  private fun modelOption(session: ClientSession): SessionConfigOption.Select? {
+  /** The agent's select option of this [category], or failing that the one with this [id]. */
+  private fun selectOption(session: ClientSession, category: SessionConfigOptionCategory, id: String): SessionConfigOption.Select? {
     if (!session.configOptionsSupported) return null
     val selects = session.configOptions.value.filterIsInstance<SessionConfigOption.Select>()
-    return selects.firstOrNull { it.category == SessionConfigOptionCategory.MODEL } ?: selects.firstOrNull { it.id.value == "model" }
+    return selects.firstOrNull { it.category == category } ?: selects.firstOrNull { it.id.value == id }
+  }
+
+  override suspend fun selectEffort(effortId: String) {
+    val session = session ?: return
+    val configId = effortConfigId ?: return
+    session.setConfigOption(configId, SessionConfigValueId(effortId))
   }
 
   override suspend fun cancel() {

@@ -14,6 +14,7 @@ import java.awt.image.BufferedImage
 import javax.imageio.ImageIO
 import j3.J3Paths
 import j3.agents.AgentDefinitions
+import j3.permissions.PermissionMode
 import j3.sessions.ThreadSessions
 import j3.threads.TranscriptItem
 import j3.ui.chat.ThreadFiles
@@ -54,6 +55,7 @@ internal class DevCommands : ProjectActivity {
           "smoke" -> smoke(project)
           "claude-handshake" -> claudeHandshake()
           "frame" -> frame(project)
+          "modes" -> modes(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
@@ -101,6 +103,20 @@ internal class DevCommands : ProjectActivity {
     val file = J3Paths.home().resolve("dev-frame.png")
     ImageIO.write(image, "png", file.toFile())
     LOG.info("j3 dev frame: wrote $file ${frame.width}x${frame.height}")
+  }
+
+  /** Plays a turn with two permission requests on a full-access Replay thread: both must be answered without anyone clicking. */
+  private suspend fun modes(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).send("two-asks")
+    val items = sessions.store.transcript(thread.id)
+    val automatic = items.filterIsInstance<TranscriptItem.Permission>().count { it.automatic }
+    LOG.info("j3 dev modes: items=${items.size} automatic=$automatic state=${sessions.store.get(thread.id)?.state}")
   }
 
   private suspend fun smoke(project: Project) = coroutineScope {

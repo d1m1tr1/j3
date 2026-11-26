@@ -1,6 +1,7 @@
 package j3.ui.chat
 
 import j3.agents.ModelChoice
+import j3.permissions.PermissionMode
 import j3.sessions.ThreadSession
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
@@ -19,6 +20,10 @@ data class ChatState(
   val models: List<ModelChoice>,
   val modelId: String?,
   val agentName: String,
+  val permissionMode: PermissionMode,
+  val permissionModes: List<PermissionMode>,
+  val efforts: List<ModelChoice>,
+  val effortId: String?,
 )
 
 /**
@@ -30,6 +35,8 @@ class ChatViewModel(
   private val store: ThreadStore,
   private val session: ThreadSession,
   private val agentName: String,
+  /** The permission modes this thread's agent supports. */
+  private val modes: List<PermissionMode>,
   private val scope: CoroutineScope,
 ) {
   private val _state = MutableStateFlow(read())
@@ -39,6 +46,7 @@ class ChatViewModel(
     // The revision cannot skip the last change, so the view never ends up showing a finished turn as running.
     scope.launch { store.revision.collect { _state.value = read() } }
     scope.launch { session.models.collect { _state.value = read() } }
+    scope.launch { session.efforts.collect { _state.value = read() } }
   }
 
   fun send(text: String) {
@@ -58,6 +66,14 @@ class ChatViewModel(
     scope.launch { session.selectModel(id) }
   }
 
+  fun selectPermissionMode(mode: PermissionMode) {
+    scope.launch { session.selectPermissionMode(mode) }
+  }
+
+  fun selectEffort(id: String) {
+    scope.launch { session.selectEffort(id) }
+  }
+
   private fun read(): ChatState {
     val thread = store.get(threadId)
     val running = thread?.state == ThreadState.WORKING || thread?.state == ThreadState.WAITING
@@ -69,6 +85,10 @@ class ChatViewModel(
       models = session.models.value,
       modelId = thread?.modelId,
       agentName = agentName,
+      permissionMode = thread?.permissionMode ?: PermissionMode.SUPERVISED,
+      permissionModes = modes,
+      efforts = session.efforts.value,
+      effortId = thread?.effortId,
     )
   }
 }

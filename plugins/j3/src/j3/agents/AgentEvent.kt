@@ -42,7 +42,14 @@ data class PermissionChoice(val id: String, val label: String, val allows: Boole
 
 data class ModelChoice(val id: String, val label: String)
 
-data class SessionInfo(val sessionId: String, val models: List<ModelChoice>, val currentModelId: String?)
+/** [efforts] are the reasoning-effort levels the agent offers, in its own words; empty when it offers none. */
+data class SessionInfo(
+  val sessionId: String,
+  val models: List<ModelChoice>,
+  val currentModelId: String?,
+  val efforts: List<ModelChoice> = emptyList(),
+  val currentEffortId: String? = null,
+)
 
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
 interface AgentConnection {
@@ -54,6 +61,8 @@ interface AgentConnection {
   /** Answers a [AgentEvent.PermissionAsked]. A null [choiceId] means the user dismissed it. */
   suspend fun answerPermission(requestId: String, choiceId: String?)
   suspend fun selectModel(modelId: String)
+
+  suspend fun selectEffort(effortId: String)
 
   /** Switches the agent to one of its own modes. Does nothing when the agent has no mode with this id. */
   suspend fun selectMode(modeId: String)

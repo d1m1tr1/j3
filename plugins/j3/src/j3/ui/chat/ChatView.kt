@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import j3.agents.ToolStatus
+import j3.permissions.label
 import j3.threads.TranscriptItem
 import javax.swing.JComponent
 import org.jetbrains.jewel.bridge.JewelComposePanel
@@ -120,12 +121,18 @@ private fun ToolCallView(item: TranscriptItem.ToolCall) {
 
 @Composable
 private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel) {
+  val state by model.state.collectAsState()
   val colors = JewelTheme.globalColors
   Column(Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text(styled(item.title))
     if (item.resolved) {
       val chosen = item.choices.firstOrNull { it.id == item.chosenId }?.label
-      Text(if (chosen == null) "Dismissed" else "→ $chosen", color = colors.text.info)
+      val outcome = when {
+        chosen == null -> "Dismissed"
+        item.automatic -> "Allowed automatically (${state.permissionMode.label})"
+        else -> "→ $chosen"
+      }
+      Text(outcome, color = colors.text.info)
     }
     else {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

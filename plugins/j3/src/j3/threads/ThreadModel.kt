@@ -36,6 +36,8 @@ data class J3Thread(
   val createdAt: Long,
   val updatedAt: Long,
   val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
+  /** The agent's reasoning-effort level picked for this thread, in the agent's own ids. */
+  val effortId: String? = null,
 )
 
 /**

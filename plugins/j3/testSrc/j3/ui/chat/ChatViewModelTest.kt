@@ -1,6 +1,8 @@
 package j3.ui.chat
 
+import j3.agents.AgentDefinition
 import j3.agents.AgentDefinitions
+import j3.permissions.PermissionMode
 import j3.agents.agentTest
 import j3.agents.replay.ReplayAgent
 import j3.sessions.ThreadSession
@@ -26,7 +28,7 @@ class ChatViewModelTest {
     val store = ThreadStore()
     val id = store.create("/tmp", "replay", null, "New thread").id
     val session = ThreadSession(id, store, AgentDefinitions.replay, background)
-    return Fixture(store, id, ChatViewModel(id, store, session, AgentDefinitions.replay.name, background))
+    return Fixture(store, id, ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background))
   }
 
   @Test
@@ -36,7 +38,7 @@ class ChatViewModelTest {
       val id = store.create("/tmp", "replay", ReplayAgent.SLOW, "New thread").id
       val session = ThreadSession(id, store, AgentDefinitions.replay, background)
       val tab = CoroutineScope(background.coroutineContext + SupervisorJob())
-      val model = ChatViewModel(id, store, session, "Replay", tab)
+      val model = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, tab)
       model.send("long")
       model.await { s -> s.items.any { it is TranscriptItem.AgentMessage } }
       tab.cancel()
@@ -75,6 +77,45 @@ class ChatViewModelTest {
       assertEquals("showcase", done.title)
       assertEquals(listOf(ReplayAgent.FAST, ReplayAgent.SLOW), done.models.map { it.id })
       assertEquals(ReplayAgent.FAST, done.modelId)
+    }
+  }
+
+  @Test
+  fun `the state offers the agent's modes and shows the thread's`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(PermissionMode.entries, f.model.state.value.permissionModes)
+      assertEquals(PermissionMode.SUPERVISED, f.model.state.value.permissionMode)
+    }
+  }
+
+  @Test
+  fun `picking a mode updates the state`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      assertEquals(PermissionMode.FULL_ACCESS, f.model.await { it.permissionMode == PermissionMode.FULL_ACCESS }.permissionMode)
+      assertEquals(PermissionMode.FULL_ACCESS, f.store.get(f.id)!!.permissionMode)
+    }
+  }
+
+  @Test
+  fun `efforts appear once the agent has started and the picked one is kept`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val agent = AgentDefinition("replay-config", "Replay") { ReplayAgent.connect(it, modelsAsConfigOption = true) }
+      val session = ThreadSession(id, store, agent, background)
+      val model = ChatViewModel(id, store, session, "Replay", agent.modes, background)
+      assertTrue(model.state.value.efforts.isEmpty())
+      session.send("effort")
+      val started = model.await { it.efforts.isNotEmpty() }
+      assertEquals(listOf("low", "high"), started.efforts.map { it.id })
+      assertEquals("low", started.effortId)
+      model.selectEffort("high")
+      assertEquals("high", model.await { it.effortId == "high" }.effortId)
+      session.send("effort")
+      assertEquals("high", (store.transcript(id).last() as TranscriptItem.AgentMessage).text)
     }
   }
 

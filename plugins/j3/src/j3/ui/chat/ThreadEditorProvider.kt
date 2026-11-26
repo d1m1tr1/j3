@@ -23,8 +23,8 @@ internal class ThreadEditor(private val threadFile: ThreadVirtualFile) : FileEdi
   init {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.get(threadFile.threadId)
-    val agentName = AgentDefinitions.byId(thread?.agentId ?: "")?.name ?: "Agent"
-    val model = ChatViewModel(threadFile.threadId, sessions.store, sessions.get(threadFile.threadId), agentName, scope)
+    val agent = AgentDefinitions.byId(thread?.agentId ?: "") ?: AgentDefinitions.replay
+    val model = ChatViewModel(threadFile.threadId, sessions.store, sessions.get(threadFile.threadId), agent.name, agent.modes, scope)
     component = chatPanel(model)
   }
 

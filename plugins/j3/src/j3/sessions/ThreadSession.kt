@@ -37,6 +37,11 @@ class ThreadSession(
   /** Models the agent offers. Empty until the agent has been started, and for agents that offer none. */
   val models: StateFlow<List<ModelChoice>> = _models
 
+  private val _efforts = MutableStateFlow<List<ModelChoice>>(emptyList())
+
+  /** Reasoning-effort levels the agent offers. Empty until the agent has been started, and for agents that offer none. */
+  val efforts: StateFlow<List<ModelChoice>> = _efforts
+
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
   @Volatile private var stopRequested = false
@@ -153,6 +158,12 @@ class ThreadSession(
     connection?.selectModel(modelId)
   }
 
+  /** Remembers the reasoning effort on the thread and, if the agent is already running, switches it now. */
+  suspend fun selectEffort(effortId: String) {
+    store.update(threadId) { it.copy(effortId = effortId) }
+    connection?.selectEffort(effortId)
+  }
+
   suspend fun stop() {
     if (!running.get()) return
     stopRequested = true
@@ -174,7 +185,10 @@ class ThreadSession(
       val wanted = thread.modelId
       if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)
       val model = if (wanted != null && info.models.any { it.id == wanted }) wanted else info.currentModelId
-      store.update(threadId) { it.copy(sessionId = info.sessionId, modelId = model) }
+      _efforts.value = info.efforts
+      val wantedEffort = thread.effortId?.takeIf { id -> info.efforts.any { it.id == id } }
+      if (wantedEffort != null && wantedEffort != info.currentEffortId) fresh.selectEffort(wantedEffort)
+      store.update(threadId) { it.copy(sessionId = info.sessionId, modelId = model, effortId = wantedEffort ?: info.currentEffortId) }
       agent.modeIds[thread.permissionMode]?.let { fresh.selectMode(it) }
       connection = fresh
       return fresh

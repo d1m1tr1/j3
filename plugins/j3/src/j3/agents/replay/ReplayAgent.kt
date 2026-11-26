@@ -86,6 +86,9 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   @Volatile
   private var mode = "auto"
 
+  @Volatile
+  private var effort = "low"
+
   /** Like Claude's adapter, Replay starts in a mode where it would decide for itself, and offers one that asks. */
   override val availableModes: List<SessionMode> = listOf(SessionMode(SessionModeId("auto"), "Auto"), SessionMode(SessionModeId("ask"), "Ask"))
 
@@ -115,20 +118,31 @@ private class ReplaySession(override val sessionId: SessionId, private val model
         category = SessionConfigOptionCategory.MODEL,
         currentValue = SessionConfigValueId(model),
         options = SessionConfigSelectOptions.Flat(modelInfos.map { SessionConfigSelectOption(SessionConfigValueId(it.modelId.value), it.name) }),
-      )
+      ),
+      SessionConfigOption.Select(
+        id = SessionConfigId("effort"),
+        name = "Effort",
+        category = SessionConfigOptionCategory.THOUGHT_LEVEL,
+        currentValue = SessionConfigValueId(effort),
+        options = SessionConfigSelectOptions.Flat(listOf(
+          SessionConfigSelectOption(SessionConfigValueId("low"), "Low"),
+          SessionConfigSelectOption(SessionConfigValueId("high"), "High"),
+        )),
+      ),
     )
 
   override suspend fun setConfigOption(configId: SessionConfigId, value: SessionConfigOptionValue, _meta: JsonElement?): SetSessionConfigOptionResponse {
     if (configId.value == "model" && value is SessionConfigOptionValue.StringValue) model = value.value
+    if (configId.value == "effort" && value is SessionConfigOptionValue.StringValue) effort = value.value
     return SetSessionConfigOptionResponse(configOptions = configOptions)
   }
 
   override suspend fun prompt(content: List<ContentBlock>, _meta: JsonElement?): Flow<Event> = flow {
     cancelled = false
     val prompt = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
-    if (prompt.trim() == "model" || prompt.trim() == "mode") {
-      // Says which model or mode is selected, so a test can see that a change reached the agent.
-      val answer = if (prompt.trim() == "model") model else mode
+    if (prompt.trim() in setOf("model", "mode", "effort")) {
+      // Says which model, mode or effort is selected, so a test can see that a change reached the agent.
+      val answer = when (prompt.trim()) { "model" -> model; "mode" -> mode; else -> effort }
       emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(answer))))
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow

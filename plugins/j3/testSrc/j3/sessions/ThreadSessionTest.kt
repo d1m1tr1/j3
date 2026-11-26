@@ -172,6 +172,7 @@ class ThreadSessionTest {
     override suspend fun answerPermission(requestId: String, choiceId: String?) {}
     override suspend fun selectModel(modelId: String) {}
     override suspend fun selectMode(modeId: String) {}
+    override suspend fun selectEffort(effortId: String) {}
     override suspend fun cancel() {}
     override fun close() {}
   }
