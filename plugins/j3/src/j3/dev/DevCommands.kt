@@ -94,6 +94,7 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev find: opened")
           }
           "markdown-cut" -> say(project, "markdown-cut")
+          "draft" -> draft(project)
           "scratch" -> scratch(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
@@ -381,6 +382,20 @@ internal class DevCommands : ProjectActivity {
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
     LOG.info("j3 dev ask: waiting=${sessions.store.transcript(thread.id).count { it is TranscriptItem.Permission && !it.resolved }}")
+  }
+
+  /** A Replay thread with a draft on disk, opened: the box must show the draft. */
+  private suspend fun draft(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    val drafts = j3.ui.chat.Drafts()
+    withContext(Dispatchers.IO) { drafts.write(thread.id, "Rename the field in ShareLink\nand keep the old getter for one release.") }
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    delay(1500)
+    LOG.info("j3 dev draft: onDisk='${withContext(Dispatchers.IO) { drafts.read(thread.id) }.lineSequence().first()}'")
   }
 
   /** A Replay thread that is sent [prompt] and left open in front, for looking at how its answer is drawn. */

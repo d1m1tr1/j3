@@ -1,0 +1,111 @@
+package j3.ui.chat
+
+import j3.J3Paths
+import j3.threads.TranscriptItem
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+
+@Serializable
+private data class DraftFile(val text: String = "")
+
+/** What is typed and not yet sent, per thread, in `<root>/<threadId>/draft.json`. */
+class Drafts(private val root: Path = J3Paths.threads()) {
+  private val json = Json { ignoreUnknownKeys = true }
+
+  /** Empty when there is no draft, when it cannot be read, and when the thread's folder is gone. */
+  fun read(threadId: String): String = try {
+    val file = root.resolve(threadId).resolve(DRAFT)
+    if (Files.isRegularFile(file)) json.decodeFromString(DraftFile.serializer(), Files.readString(file)).text else ""
+  }
+  catch (_: Exception) {
+    ""
+  }
+
+  /**
+   * Blank [text] removes the draft. Nothing is written for a thread whose folder does not exist: a draft must not
+   * bring a deleted thread's folder back. A disk that refuses is not an error for whoever is typing.
+   */
+  fun write(threadId: String, text: String) {
+    val dir = root.resolve(threadId)
+    try {
+      if (text.isBlank()) {
+        Files.deleteIfExists(dir.resolve(DRAFT))
+        return
+      }
+      if (!Files.isDirectory(dir)) return
+      // Written beside the file and moved into place, so a crash never leaves half a draft.
+      val temp = dir.resolve("$DRAFT.tmp")
+      Files.writeString(temp, json.encodeToString(DraftFile.serializer(), DraftFile(text)))
+      Files.move(temp, dir.resolve(DRAFT), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+    catch (_: IOException) {
+    }
+  }
+
+  private companion object {
+    const val DRAFT = "draft.json"
+  }
+}
+
+private val REVIEW_HEADING = Regex("""\d+\. .* lines? \d+(-\d+)?""")
+
+/**
+ * What the user typed in a message, without the review comments `j3.review.formatReview` puts in front of it: a first
+ * line that starts with "Review comments on your changes.", then per comment an empty line, a numbered line naming the
+ * place, and lines indented by three spaces. A message that does not have that shape is returned as it is.
+ */
+private fun typedPart(message: String): String {
+  val lines = message.lines()
+  if (!lines[0].startsWith("Review comments on your changes. Lines starting with")) return message
+  var at = 1
+  var number = 1
+  while (at + 1 < lines.size && lines[at].isEmpty() && lines[at + 1].startsWith("$number. ") && REVIEW_HEADING.matches(lines[at + 1])) {
+    at += 2
+    while (at < lines.size && lines[at].startsWith("   ")) at++
+    number++
+  }
+  if (number == 1) return message
+  return lines.drop(at).joinToString("\n").trim()
+}
+
+/** Earlier user messages for ↑, newest first, each without the review-comment preamble, blanks and repeats-in-a-row dropped. */
+fun recallable(items: List<TranscriptItem>): List<String> {
+  val result = ArrayList<String>()
+  for (item in items.asReversed()) {
+    if (item !is TranscriptItem.UserMessage) continue
+    val text = typedPart(item.text)
+    if (text.isBlank() || result.lastOrNull() == text) continue
+    result += text
+  }
+  return result
+}
+
+/** Where ↑/↓ lands: an index into [recallable] of [count] messages; -1 is the draft being typed. Stays in [-1, count-1]. */
+fun recallMove(current: Int, count: Int, up: Boolean): Int {
+  val last = count.coerceAtLeast(0) - 1
+  return (if (up) current + 1 else current - 1).coerceIn(-1, last)
+}
+
+/** Which recalled message the box shows; -1 when it shows what is being typed. */
+data class Recall(val index: Int = -1)
+
+/**
+ * What ↑ or ↓ does in a box that shows [text]: the new place and the text to show, or null when the key is not for
+ * recall and moves the caret as usual. ↑ recalls only from an empty box or from a recalled message that was not
+ * edited; ↓ goes forward from such a message and ends at the empty box recall started from.
+ */
+fun recallStep(recall: Recall, text: String, history: List<String>, up: Boolean): Pair<Recall, String>? {
+  val untouched = history.getOrNull(recall.index) == text
+  val from = when {
+    untouched -> recall.index
+    up && text.isEmpty() -> -1
+    else -> return null
+  }
+  if (history.isEmpty()) return null
+  val next = recallMove(from, history.size, up)
+  return Recall(next) to (history.getOrNull(next) ?: "")
+}

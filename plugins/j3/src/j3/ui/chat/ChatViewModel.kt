@@ -11,6 +11,11 @@ import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -51,11 +56,21 @@ class ChatViewModel(
   private val modes: List<PermissionMode>,
   private val scope: CoroutineScope,
   private val comments: ReviewComments = ReviewComments(),
+  private val drafts: Drafts = Drafts(),
 ) {
   // Several things can ask for a refresh at the same moment, on different threads. Reading and publishing is one
   // step, so an older reading can never be published over a newer one and leave the view behind for good.
   // Declared before the listeners below are started: they use it straight away.
   private val refreshLock = Any()
+
+  // The draft: what was typed last and is not on disk yet, numbered so that writes can be told apart by age.
+  private val draftLock = Any()
+  private val draftWriteLock = Any()
+  private var draftNumber = 0L
+  private var draftWritten = 0L
+  private var unsavedDraft: Pair<Long, String>? = null
+  private var draftWriteWaiting = false
+
   private val _state = MutableStateFlow(read())
   private fun refresh() = synchronized(refreshLock) { _state.value = read() }
   val state: StateFlow<ChatState> = _state
@@ -93,11 +108,62 @@ class ChatViewModel(
       comments.release(ids)
       return
     }
+    // The session has the message from here on; what was typed is no longer a draft.
+    flushDraft("")
     if (submitted.waiting) {
       // Part of a waiting message from here on. If that message is removed, the comments went with it.
       try { comments.clear(threadId, ids) } finally { comments.release(ids) }
     }
   }
+
+  /** The text left in this thread's box the last time; empty when there is none. Reads a file: not for the UI thread. */
+  fun draft(): String = drafts.read(threadId)
+
+  /**
+   * Notes [text] as the draft. It reaches the disk within half a second, however fast the user types: one write
+   * carries the newest text, not one write per key.
+   */
+  fun saveDraft(text: String) {
+    synchronized(draftLock) {
+      unsavedDraft = ++draftNumber to text
+      if (draftWriteWaiting) return
+      draftWriteWaiting = true
+    }
+    scope.launch(Dispatchers.IO) {
+      delay(DRAFT_WRITE_MS)
+      val (number, newest) = synchronized(draftLock) {
+        draftWriteWaiting = false
+        unsavedDraft.also { unsavedDraft = null }
+      } ?: return@launch
+      writeDraft(number, newest)
+    }
+  }
+
+  /**
+   * Writes [text] as the draft now, off the caller's thread. For the moments that cannot wait: the tab closing, a
+   * message sent. It does not run in this view's scope, which is over by the time a closing tab asks.
+   */
+  @OptIn(DelicateCoroutinesApi::class)
+  fun flushDraft(text: String): Job {
+    val number = synchronized(draftLock) {
+      unsavedDraft = null
+      ++draftNumber
+    }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, text) }
+  }
+
+  /** Writes happen one at a time and never go back in time: an older text that comes late is dropped. */
+  private fun writeDraft(number: Long, text: String) {
+    synchronized(draftWriteLock) {
+      if (number < draftWritten) return
+      draftWritten = number
+      // A thread deleted meanwhile gets nothing written, and cannot be deleted in the middle of the write.
+      store.ifExists(threadId) { drafts.write(threadId, text) }
+    }
+  }
+
+  /** The thread's earlier messages for ↑, newest first. */
+  fun recall(): List<String> = recallable(_state.value.items)
 
   fun sendNow(id: String) {
     session.sendNow(id)
@@ -129,6 +195,10 @@ class ChatViewModel(
 
   fun selectEffort(id: String) {
     scope.launch { session.selectEffort(id) }
+  }
+
+  private companion object {
+    const val DRAFT_WRITE_MS = 500L
   }
 
   private fun read(): ChatState {

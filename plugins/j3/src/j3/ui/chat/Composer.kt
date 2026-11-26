@@ -16,6 +16,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.text.TextRange
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -60,11 +75,36 @@ fun queuedLabel(message: QueuedMessage): String {
 fun Composer(state: ChatState, model: ChatViewModel) {
   val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
+  var recall by remember { mutableStateOf(Recall()) }
+  fun show(text: String) = input.edit {
+    replace(0, length, text)
+    selection = TextRange(length)
+  }
   fun send() {
     val text = input.text.toString()
     if (text.isBlank() && state.comments.isEmpty()) return
     model.send(text)
     input.clearText()
+    recall = Recall()
+  }
+  // The draft: read once when the box appears, then written as the text changes and when the box goes away.
+  // Nothing is written before the read is over, or an empty new box would erase the draft it is about to show.
+  val draftRead = remember { AtomicBoolean(false) }
+  LaunchedEffect(model.threadId) {
+    val draft = withContext(Dispatchers.IO) { model.draft() }
+    if (draft.isNotEmpty() && input.text.isEmpty()) show(draft)
+    draftRead.set(true)
+    snapshotFlow { input.text.toString() }.drop(1).collect { model.saveDraft(it) }
+  }
+  DisposableEffect(model.threadId) {
+    onDispose { if (draftRead.get()) model.flushDraft(input.text.toString()) }
+  }
+  /** ↑ and ↓ through the thread's earlier messages; false when the key is not for recall. */
+  fun recallKey(up: Boolean): Boolean {
+    val (place, text) = recallStep(recall, input.text.toString(), model.recall(), up) ?: return false
+    recall = place
+    show(text)
+    return true
   }
   Column(
     Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(10.dp),
@@ -102,11 +142,16 @@ fun Composer(state: ChatState, model: ChatViewModel) {
       placeholder = { Text("Ask for a change", color = colors.text.info) },
       undecorated = true,
       modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).onPreviewKeyEvent { event ->
-        if (event.key == Key.Enter && !event.isShiftPressed) {
-          if (event.type == KeyEventType.KeyDown) send()
-          true
+        val plain = !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
+        when {
+          event.key == Key.Enter && !event.isShiftPressed -> {
+            if (event.type == KeyEventType.KeyDown) send()
+            true
+          }
+          plain && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp -> recallKey(up = true)
+          plain && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown -> recallKey(up = false)
+          else -> false
         }
-        else false
       },
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

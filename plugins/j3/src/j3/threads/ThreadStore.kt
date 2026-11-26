@@ -208,6 +208,14 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     }
   }
 
+  /**
+   * Runs [action] if the thread exists, and keeps the thread from being deleted while it runs. For files kept in the
+   * thread's folder beside the ones this store writes.
+   */
+  fun ifExists(id: String, action: () -> Unit) {
+    synchronized(lock) { if (id in threads) action() }
+  }
+
   @OptIn(ExperimentalPathApi::class)
   fun delete(id: String) {
     synchronized(lock) {
