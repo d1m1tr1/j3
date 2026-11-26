@@ -7,6 +7,10 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.WindowManager
+import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
 import j3.J3Paths
 import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
@@ -48,6 +52,7 @@ internal class DevCommands : ProjectActivity {
         when (command) {
           "smoke" -> smoke(project)
           "claude-handshake" -> claudeHandshake()
+          "frame" -> frame(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
@@ -74,6 +79,27 @@ internal class DevCommands : ProjectActivity {
       scope.cancel()
       Files.deleteIfExists(folder)
     }
+  }
+
+  /** Renders the j3 window (only that window) to `~/.j3/dev-frame.png` and logs the state of the Threads tool window. */
+  private suspend fun frame(project: Project) = withContext(Dispatchers.EDT) {
+    val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Threads")
+    val component = toolWindow?.component
+    LOG.info("j3 dev frame: threads toolWindow=${toolWindow != null} available=${toolWindow?.isAvailable} visible=${toolWindow?.isVisible} " +
+             "anchor=${toolWindow?.anchor} type=${toolWindow?.type} size=${component?.width}x${component?.height} showing=${component?.isShowing} " +
+             "ids=${ToolWindowManager.getInstance(project).toolWindowIds.sorted()}")
+    val frame = WindowManager.getInstance().getFrame(project)
+    if (frame == null) {
+      LOG.info("j3 dev frame: no frame")
+      return@withContext
+    }
+    val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+    val graphics = image.createGraphics()
+    frame.paint(graphics)
+    graphics.dispose()
+    val file = J3Paths.home().resolve("dev-frame.png")
+    ImageIO.write(image, "png", file.toFile())
+    LOG.info("j3 dev frame: wrote $file ${frame.width}x${frame.height}")
   }
 
   private suspend fun smoke(project: Project) = coroutineScope {
