@@ -66,6 +66,20 @@ class AgentInstallerTest {
   }
 
   @Test
+  fun `two installs at the same time download once`() = withTempHome { home ->
+    val archive = zip("claude-agent-acp" to "x")
+    val downloads = java.util.concurrent.atomic.AtomicInteger()
+    val slow: (String, Path) -> Unit = { _, target -> downloads.incrementAndGet(); Thread.sleep(300); Files.write(target, archive) }
+    val results = java.util.concurrent.CopyOnWriteArrayList<Any>()
+    val threads = List(2) { Thread { results += runCatching { AgentInstaller(download = slow).install(pkg(archive)) }.getOrElse { it } } }
+    threads.forEach { it.start() }
+    threads.forEach { it.join() }
+    assertEquals(1, downloads.get())
+    val expected = home.resolve("agents/claude-acp/0.112.0/claude-agent-acp")
+    assertEquals(listOf<Any>(expected, expected), results.toList())
+  }
+
+  @Test
   fun `a checksum mismatch is refused and leaves nothing behind`() = withTempHome { home ->
     val archive = zip("claude-agent-acp" to "x")
     val installer = AgentInstaller(download = Downloads(archive))

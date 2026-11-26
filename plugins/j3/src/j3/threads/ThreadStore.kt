@@ -2,7 +2,10 @@ package j3.threads
 
 import j3.J3Paths
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
 import java.nio.file.Files
 import java.nio.file.Path
@@ -14,7 +17,6 @@ import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
-import kotlin.io.path.readLines
 import kotlin.io.path.readText
 
 /**
@@ -30,39 +32,62 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
 
   /** Per thread, the newest item that has not been written to disk yet. */
   private val unwritten = HashMap<String, TranscriptItem>()
+
+  /** Threads whose transcript file has been checked for an unfinished last line in this run. */
+  private val tailChecked = HashSet<String>()
   private val _changes = MutableSharedFlow<String>(extraBufferCapacity = 1024)
 
   /** The id of a thread, after anything about it changed. */
   val changes: SharedFlow<String> = _changes
 
+  private val _revision = MutableStateFlow(0L)
+
+  /**
+   * Goes up by one on every change to any thread. A reader that only wants to know "something changed, look again"
+   * collects this: unlike [changes] it cannot miss the last change, however slow the reader is.
+   */
+  val revision: StateFlow<Long> = _revision
+
+  /** Every thread, by id. Read from disk once, when the store is created. */
+  private val threads = HashMap<String, J3Thread>()
+
   init {
-    // A thread found "working" when a store starts was interrupted by the app closing or crashing: nothing is running it now.
     synchronized(lock) {
       for (thread in readAll()) {
-        if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) write(thread.copy(state = ThreadState.IDLE))
+        // A thread found "working" when a store starts was interrupted by the app closing or crashing: nothing is running it now.
+        val interrupted = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
+        val loaded = if (interrupted) thread.copy(state = ThreadState.IDLE) else thread
+        if (interrupted) write(loaded)
+        threads[loaded.id] = loaded
       }
     }
   }
 
   /** Newest first by last update. */
-  fun list(): List<J3Thread> = synchronized(lock) { readAll().sortedByDescending { it.updatedAt } }
+  fun list(): List<J3Thread> = synchronized(lock) { threads.values.sortedByDescending { it.updatedAt } }
 
-  fun get(id: String): J3Thread? = synchronized(lock) { read(id) }
+  fun get(id: String): J3Thread? = synchronized(lock) { threads[id] }
 
   fun create(projectPath: String, agentId: String, modelId: String?, title: String): J3Thread {
     val now = System.currentTimeMillis()
     val thread = J3Thread(UUID.randomUUID().toString(), title, projectPath, agentId, modelId, ThreadState.IDLE, null, now, now)
-    synchronized(lock) { write(thread) }
-    _changes.tryEmit(thread.id)
+    synchronized(lock) {
+      write(thread)
+      threads[thread.id] = thread
+    }
+    changed(thread.id)
     return thread
   }
 
   fun update(id: String, change: (J3Thread) -> J3Thread): J3Thread {
     val updated = synchronized(lock) {
-      val current = read(id) ?: error("Thread $id does not exist.")
-      change(current).copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also { write(it) }
+      val current = threads[id] ?: error("Thread $id does not exist.")
+      change(current).copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also {
+        write(it)
+        threads[id] = it
+      }
     }
-    _changes.tryEmit(id)
+    changed(id)
     return updated
   }
 
@@ -76,13 +101,13 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
    */
   fun append(id: String, item: TranscriptItem) {
     synchronized(lock) {
-      check(root.resolve(id).isDirectory()) { "Thread $id does not exist." }
+      check(id in threads) { "Thread $id does not exist." }
       val waiting = unwritten[id]
       if (waiting != null && waiting.key != item.key) writeLine(id, waiting)
       unwritten[id] = item
       loaded(id)[item.key] = item
     }
-    _changes.tryEmit(id)
+    changed(id)
   }
 
   /** Writes the latest item to disk if it is not there yet. Call at the points where losing it would matter. */
@@ -90,10 +115,26 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     synchronized(lock) { unwritten.remove(id)?.let { writeLine(id, it) } }
   }
 
+  /** [flush] for every thread; for when the app is closing. */
+  fun flushAll() {
+    synchronized(lock) {
+      for ((id, item) in unwritten) writeLine(id, item)
+      unwritten.clear()
+    }
+  }
+
+  private fun changed(id: String) {
+    _revision.update { it + 1 }
+    _changes.tryEmit(id)
+  }
+
   private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) {
     val file = root.resolve(id).resolve(TRANSCRIPT)
     val items = LinkedHashMap<String, TranscriptItem>()
-    for (line in if (file.exists()) file.readLines() else emptyList()) {
+    if (!file.exists()) return@getOrPut items
+    // Decoded leniently: a crash can cut the file in the middle of a character, and that must not make it unreadable.
+    val text = String(Files.readAllBytes(file), Charsets.UTF_8)
+    for (line in text.lineSequence()) {
       if (line.isBlank()) continue
       val item = try {
         json.decodeFromString(TranscriptItem.serializer(), line)
@@ -109,8 +150,21 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   private fun writeLine(id: String, item: TranscriptItem) {
     val dir = root.resolve(id)
     if (!dir.isDirectory()) return
+    val file = dir.resolve(TRANSCRIPT)
     val line = json.encodeToString(TranscriptItem.serializer(), item) + "\n"
-    Files.writeString(dir.resolve(TRANSCRIPT), line, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+    // A crash can leave the last line unfinished. Without a line break first, this item would be glued onto that
+    // fragment and lost with it the next time the file is read.
+    val repair = if (tailChecked.add(id) && endsWithoutLineBreak(file)) "\n" else ""
+    Files.writeString(file, repair + line, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+  }
+
+  private fun endsWithoutLineBreak(file: Path): Boolean {
+    if (!file.exists()) return false
+    java.io.RandomAccessFile(file.toFile(), "r").use { raf ->
+      if (raf.length() == 0L) return false
+      raf.seek(raf.length() - 1)
+      return raf.read() != '\n'.code
+    }
   }
 
   @OptIn(ExperimentalPathApi::class)
@@ -118,9 +172,11 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     synchronized(lock) {
       unwritten.remove(id)
       transcripts.remove(id)
+      threads.remove(id)
+      tailChecked.remove(id)
       root.resolve(id).deleteRecursively()
     }
-    _changes.tryEmit(id)
+    changed(id)
   }
 
   private fun readAll(): List<J3Thread> {

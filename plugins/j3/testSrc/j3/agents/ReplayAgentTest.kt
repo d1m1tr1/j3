@@ -71,6 +71,18 @@ class ReplayAgentTest {
   }
 
   @Test
+  fun `the connection starts in the mode it was asked for`() = agentTest { background ->
+    val asked = ReplayAgent.connect(background, initialModeId = "ask")
+    asked.start(Path.of("/tmp"))
+    assertEquals("ask", asked.prompt("mode").toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+    asked.close()
+    val untouched = ReplayAgent.connect(background)
+    untouched.start(Path.of("/tmp"))
+    assertEquals("auto", untouched.prompt("mode").toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+    untouched.close()
+  }
+
+  @Test
   fun `cancel ends a slow turn early`() = agentTest { background ->
     val c = ReplayAgent.connect(background)
     c.start(Path.of("/tmp"))

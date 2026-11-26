@@ -47,7 +47,7 @@ internal class ThreadsController(private val project: Project, private val scope
 
   init {
     scope.launch {
-      sessions.store.changes.collect {
+      sessions.store.revision.collect {
         _state.value = threadsPanelState(sessions.store.list())
         project.service<ThreadFiles>().refreshTitles()
       }

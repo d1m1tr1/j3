@@ -10,6 +10,8 @@ import j3.threads.TranscriptItem
 import j3.threads.TranscriptReducer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.nio.file.Path
@@ -38,6 +40,19 @@ class ThreadSession(
   /** Open permission requests of the running turn: transcript key to the agent's request id. */
   private val openPermissions = ConcurrentHashMap<String, String>()
 
+  /**
+   * Starts a turn that belongs to this session, not to whoever asked for it. The chat tab uses this: closing the tab
+   * must not cut a running turn short or leave the agent working unrecorded.
+   */
+  fun start(text: String): Job = scope.launch {
+    try {
+      send(text)
+    }
+    catch (_: IllegalStateException) {
+      // A turn was already running; the composer shows that.
+    }
+  }
+
   /** Sends [text] as the next user message and suspends until the agent's turn is over. */
   suspend fun send(text: String) {
     if (text.isBlank()) return
@@ -50,7 +65,16 @@ class ThreadSession(
       store.update(threadId) {
         it.copy(state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title)
       }
+      val hadConnection = connection != null
       val connection = connect(reducer) ?: return
+      if (stopRequested) {
+        // Stopped while the agent was still starting (or being downloaded): nothing has been sent to it yet.
+        store.append(threadId, reducer.notice("Stopped.", isError = false))
+        return
+      }
+      if (!hadConnection && turn > 1) {
+        store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
+      }
       connection.prompt(text).collect { event ->
         reducer.apply(event)?.let { store.append(threadId, it) }
         when (event) {

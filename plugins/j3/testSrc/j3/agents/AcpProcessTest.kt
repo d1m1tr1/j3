@@ -27,6 +27,8 @@ class AcpProcessTest {
     // The shell starts a child and waits for it, the way the Claude adapter runs the claude program.
     startAgentProcess(scope, listOf("/bin/sh", "-c", "/bin/sh -c 'exec -a $marker sleep 60' & wait"), Path.of("/tmp"), emptyMap()) { exit.complete(it) }
     delay(300)
+    val alive = ProcessHandle.allProcesses().filter { it.info().commandLine().orElse("").contains(marker) }.count()
+    assertEquals(1, alive, "the child process must exist before the scope ends, or this test proves nothing")
     scope.cancel()
     withTimeout(5_000) { exit.await() }
     delay(300)

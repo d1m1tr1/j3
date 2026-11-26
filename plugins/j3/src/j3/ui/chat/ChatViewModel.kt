@@ -8,7 +8,6 @@ import j3.threads.TranscriptItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
 /** Everything the chat tab shows, as one value. */
@@ -37,20 +36,14 @@ class ChatViewModel(
   val state: StateFlow<ChatState> = _state
 
   init {
-    scope.launch { store.changes.filter { it == threadId }.collect { _state.value = read() } }
+    // The revision cannot skip the last change, so the view never ends up showing a finished turn as running.
+    scope.launch { store.revision.collect { _state.value = read() } }
     scope.launch { session.models.collect { _state.value = read() } }
   }
 
   fun send(text: String) {
     if (text.isBlank() || !_state.value.canSend) return
-    scope.launch {
-      try {
-        session.send(text)
-      }
-      catch (_: IllegalStateException) {
-        // A turn started in the meantime; the composer already shows that.
-      }
-    }
+    session.start(text)
   }
 
   fun stop() {

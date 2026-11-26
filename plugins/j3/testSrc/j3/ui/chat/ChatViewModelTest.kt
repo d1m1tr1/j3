@@ -7,7 +7,10 @@ import j3.sessions.ThreadSession
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
+import j3.threads.ThreadState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
@@ -24,6 +27,22 @@ class ChatViewModelTest {
     val id = store.create("/tmp", "replay", null, "New thread").id
     val session = ThreadSession(id, store, AgentDefinitions.replay, background)
     return Fixture(store, id, ChatViewModel(id, store, session, AgentDefinitions.replay.name, background))
+  }
+
+  @Test
+  fun `a turn keeps running when the tab that started it is closed`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", ReplayAgent.SLOW, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      val tab = CoroutineScope(background.coroutineContext + SupervisorJob())
+      val model = ChatViewModel(id, store, session, "Replay", tab)
+      model.send("long")
+      model.await { s -> s.items.any { it is TranscriptItem.AgentMessage } }
+      tab.cancel()
+      withTimeout(20_000) { while (store.get(id)!!.state != ThreadState.IDLE) delay(50) }
+      assertEquals(200 * 5, (store.transcript(id).last() as TranscriptItem.AgentMessage).text.length)
+    }
   }
 
   private suspend fun ChatViewModel.await(what: (ChatState) -> Boolean): ChatState = withTimeout(10_000) { state.first(what) }

@@ -1,6 +1,7 @@
 package j3.sessions
 
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.service
 import j3.agents.AgentDefinitions
 import j3.threads.ThreadStore
@@ -9,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** The app's one [ThreadStore] and the live session of each thread that has been used since the app started. */
 @Service(Service.Level.APP)
-class ThreadSessions(private val scope: CoroutineScope) {
+class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** There must be exactly one store per app: a second one would treat running threads as interrupted. */
   val store: ThreadStore = ThreadStore()
 
@@ -28,6 +29,12 @@ class ThreadSessions(private val scope: CoroutineScope) {
 
   fun close(threadId: String) {
     sessions.remove(threadId)?.close()
+  }
+
+  /** The app is closing: stop every agent process and make sure nothing that was shown is missing from disk. */
+  override fun dispose() {
+    closeAll()
+    store.flushAll()
   }
 
   companion object {

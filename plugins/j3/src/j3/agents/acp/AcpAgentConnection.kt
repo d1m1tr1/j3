@@ -20,6 +20,7 @@ import com.agentclientprotocol.model.SessionConfigOption
 import com.agentclientprotocol.model.SessionConfigOptionCategory
 import com.agentclientprotocol.model.SessionConfigSelectOptions
 import com.agentclientprotocol.model.SessionConfigValueId
+import com.agentclientprotocol.model.SessionModeId
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallStatus
@@ -58,6 +59,8 @@ import java.util.concurrent.ConcurrentHashMap
 class AcpAgentConnection(
   parentScope: CoroutineScope,
   private val transport: (CoroutineScope) -> Transport,
+  /** A session mode to switch to as soon as the session exists, if the agent offers a mode with this id. */
+  private val initialModeId: String? = null,
 ) : AgentConnection {
   private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job))
   private var protocol: Protocol? = null
@@ -82,6 +85,10 @@ class AcpAgentConnection(
     client.initialize(ClientInfo())
     val session = client.newSession(SessionCreationParameters(cwd.toString(), emptyList())) { _, _ -> Operations() }
     this.session = session
+    if (initialModeId != null && session.modesSupported && session.availableModes.any { it.id.value == initialModeId } &&
+        session.currentMode.value.value != initialModeId) {
+      session.setMode(SessionModeId(initialModeId))
+    }
     if (session.modelsSupported && session.availableModels.isNotEmpty()) {
       return SessionInfo(session.sessionId.value, session.availableModels.map { ModelChoice(it.modelId.value, it.name) }, session.currentModel.value.value)
     }

@@ -153,17 +153,54 @@ class ThreadSessionTest {
 
   // --- failures -------------------------------------------------------------------------------------------------
 
-  private class FakeConnection(private val startError: Throwable?, private val events: List<AgentEvent>) : AgentConnection {
+  private class FakeConnection(
+    private val startError: Throwable?,
+    private val events: List<AgentEvent>,
+    private val startDelayMs: Long = 0,
+    private val prompts: MutableList<String> = ArrayList(),
+  ) : AgentConnection {
     override suspend fun start(cwd: Path): SessionInfo {
+      delay(startDelayMs)
       startError?.let { throw it }
       return SessionInfo("fake-session", emptyList(), null)
     }
 
-    override fun prompt(text: String): Flow<AgentEvent> = flow { events.forEach { emit(it) } }
+    override fun prompt(text: String): Flow<AgentEvent> = flow {
+      prompts += text
+      events.forEach { emit(it) }
+    }
     override suspend fun answerPermission(requestId: String, choiceId: String?) {}
     override suspend fun selectModel(modelId: String) {}
     override suspend fun cancel() {}
     override fun close() {}
+  }
+
+  @Test
+  fun `stop while the agent is still starting sends nothing to it`() = withTempHome {
+    agentTest { background ->
+      val prompts = CopyOnWriteArrayList<String>()
+      val agent = AgentDefinition("fake", "Fake") { FakeConnection(null, listOf(AgentEvent.MessageChunk("hi"), AgentEvent.TurnEnded("end_turn")), 400, prompts) }
+      val f = fixture(background, agent)
+      val turn = launch { f.session.send("go") }
+      while (f.store.get(f.id)!!.state != ThreadState.WORKING) delay(10)
+      f.session.stop()
+      turn.join()
+      assertTrue(prompts.isEmpty())
+      assertEquals(listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.Notice("t1-n1", "Stopped.", false)), f.store.transcript(f.id))
+      assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
+    }
+  }
+
+  @Test
+  fun `a thread with history that gets a fresh agent says the agent does not remember`() = withTempHome {
+    agentTest { background ->
+      val agent = AgentDefinition("fake", "Fake") { FakeConnection(null, listOf(AgentEvent.Failed("boom"))) }
+      val f = fixture(background, agent)
+      f.session.send("one")
+      f.session.send("two")
+      val notices = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+      assertEquals(listOf("boom", "The agent was restarted and does not remember the earlier messages in this thread.", "boom"), notices)
+    }
   }
 
   @Test

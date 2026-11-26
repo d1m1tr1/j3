@@ -133,6 +133,54 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `an item appended after a torn tail is not lost`() = withTempHome { home ->
+    val first = ThreadStore()
+    val id = first.create("/repo", "replay", null, "T").id
+    first.append(id, TranscriptItem.UserMessage("u1", "hi"))
+    first.flush(id)
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    Files.writeString(file, "{\"type\":\"AgentMessage\",\"key\":\"a9\",\"te", StandardOpenOption.APPEND)
+    val second = ThreadStore()
+    second.append(id, TranscriptItem.UserMessage("u2", "again"))
+    second.flush(id)
+    assertEquals(listOf(TranscriptItem.UserMessage("u1", "hi"), TranscriptItem.UserMessage("u2", "again")), ThreadStore().transcript(id))
+  }
+
+  @Test
+  fun `a tail torn in the middle of a character still loads`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hi"))
+    store.flush(id)
+    val torn = "{\"type\":\"AgentMessage\",\"key\":\"a9\",\"text\":\"é".toByteArray(Charsets.UTF_8).dropLast(1).toByteArray()
+    Files.write(home.resolve("threads").resolve(id).resolve("transcript.jsonl"), torn, StandardOpenOption.APPEND)
+    assertEquals(listOf(TranscriptItem.UserMessage("u1", "hi")), ThreadStore().transcript(id))
+  }
+
+  @Test
+  fun `revision advances on every change and is never lost to a slow reader`() = withTempHome {
+    val store = ThreadStore()
+    val before = store.revision.value
+    val id = store.create("/repo", "replay", null, "T").id
+    repeat(5_000) { store.append(id, TranscriptItem.AgentMessage("a1", "x")) }
+    store.update(id) { it.copy(state = ThreadState.SETTLED) }
+    assertEquals(before + 5_002, store.revision.value)
+  }
+
+  @Test
+  fun `flush all writes every thread's waiting item`() = withTempHome {
+    val store = ThreadStore()
+    val a = store.create("/repo", "replay", null, "A").id
+    val b = store.create("/repo", "replay", null, "B").id
+    store.append(a, TranscriptItem.AgentMessage("a1", "one"))
+    store.append(b, TranscriptItem.AgentMessage("b1", "two"))
+    store.flushAll()
+    val reloaded = ThreadStore()
+    assertEquals(listOf(TranscriptItem.AgentMessage("a1", "one")), reloaded.transcript(a))
+    assertEquals(listOf(TranscriptItem.AgentMessage("b1", "two")), reloaded.transcript(b))
+  }
+
+  @Test
   fun `a thread folder with an unreadable thread json is skipped by list`() = withTempHome { home ->
     ThreadStore().create("/repo", "replay", null, "Good")
     val bad = home.resolve("threads").resolve("bad")

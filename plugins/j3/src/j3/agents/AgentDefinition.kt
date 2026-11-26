@@ -31,7 +31,9 @@ object AgentDefinitions {
   /** Claude Code, using the sign-in the user already has. The adapter is downloaded the first time it is needed. */
   val claude = AgentDefinition("claude", "Claude Code") { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
-    ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap()) {
+    // Claude's adapter starts in its "auto" mode, where it decides for itself what needs approval. j3's default is
+    // to ask the user, so every session is switched to the adapter's ask-first mode ("default") straight away.
+    ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap(), initialModeId = "default") {
       val installer = AgentInstaller()
       val command = installer.installed(claudePackage) ?: withContext(Dispatchers.IO) { installer.install(claudePackage) }
       listOf(command.toString())

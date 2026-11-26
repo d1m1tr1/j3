@@ -13,6 +13,9 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
 import java.security.MessageDigest
 import java.time.Duration
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.zip.ZipInputStream
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
@@ -36,9 +39,11 @@ class AgentInstaller(
   /** The executable of an installed package, or null when it is not installed. */
   fun installed(pkg: AgentPackage): Path? = commandPath(pkg).takeIf { Files.isExecutable(it) }
 
+  /** One install at a time in the whole app: two threads that both need the agent must not download it twice or undo each other. */
+  fun install(pkg: AgentPackage): Path = synchronized(INSTALL_LOCK) { installLocked(pkg) }
+
   @OptIn(ExperimentalPathApi::class)
-  @Synchronized
-  fun install(pkg: AgentPackage): Path {
+  private fun installLocked(pkg: AgentPackage): Path {
     installed(pkg)?.let { return it }
     val agentDir = root.resolve(pkg.id)
     val existedBefore = agentDir.exists()
@@ -72,6 +77,10 @@ class AgentInstaller(
       staging.deleteRecursively()
       if (!existedBefore && installed(pkg) == null) agentDir.deleteRecursively()
     }
+  }
+
+  private companion object {
+    val INSTALL_LOCK = Any()
   }
 
   private fun versionDir(pkg: AgentPackage): Path = root.resolve(pkg.id).resolve(pkg.version)
@@ -124,14 +133,26 @@ class AgentInstaller(
   }
 }
 
+private const val DOWNLOAD_LIMIT_MINUTES = 15L
+
 private fun httpDownload(url: String, target: Path) {
   val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(30)).build()
-  val request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofMinutes(10)).GET().build()
+  val request = HttpRequest.newBuilder(URI.create(url)).GET().build()
+  // The request's own timeout only covers the wait for the first byte; this bounds the whole download.
+  val pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofFile(target))
   val response = try {
-    client.send(request, HttpResponse.BodyHandlers.ofFile(target))
+    pending.get(DOWNLOAD_LIMIT_MINUTES, TimeUnit.MINUTES)
+  }
+  catch (e: TimeoutException) {
+    pending.cancel(true)
+    throw IOException("it took longer than $DOWNLOAD_LIMIT_MINUTES minutes")
   }
   catch (e: InterruptedException) {
+    pending.cancel(true)
     throw IOException("the download was interrupted")
+  }
+  catch (e: ExecutionException) {
+    throw IOException(e.cause?.message ?: "the connection failed")
   }
   if (response.statusCode() != 200) throw IOException("the server answered ${response.statusCode()}")
 }

@@ -24,6 +24,9 @@ import com.agentclientprotocol.model.SessionConfigSelectOption
 import com.agentclientprotocol.model.SessionConfigSelectOptions
 import com.agentclientprotocol.model.SessionConfigValueId
 import com.agentclientprotocol.model.SessionId
+import com.agentclientprotocol.model.SessionMode
+import com.agentclientprotocol.model.SessionModeId
+import com.agentclientprotocol.model.SetSessionModeResponse
 import com.agentclientprotocol.model.SetSessionConfigOptionResponse
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.SetSessionModelResponse
@@ -55,7 +58,7 @@ object ReplayAgent {
   const val SLOW = "replay-slow"
 
   /** [modelsAsConfigOption] makes the agent offer its models the way Claude's adapter does, as a config option. */
-  fun connect(scope: CoroutineScope, modelsAsConfigOption: Boolean = false): AgentConnection = AcpAgentConnection(scope) { connectionScope ->
+  fun connect(scope: CoroutineScope, modelsAsConfigOption: Boolean = false, initialModeId: String? = null): AgentConnection = AcpAgentConnection(scope, { connectionScope ->
     val clientToAgent = Channel<String>(Channel.UNLIMITED)
     val agentToClient = Channel<String>(Channel.UNLIMITED)
     val agentTransport = StdioTransport(connectionScope, Dispatchers.IO, clientToAgent.receiveAsFlow(), agentToClient::send, "j3-replay-agent")
@@ -63,7 +66,7 @@ object ReplayAgent {
     Agent(agentProtocol, ReplaySupport(modelsAsConfigOption))
     agentProtocol.start()
     StdioTransport(connectionScope, Dispatchers.IO, agentToClient.receiveAsFlow(), clientToAgent::send, "j3-replay-client")
-  }
+  }, initialModeId)
 }
 
 private class ReplaySupport(private val modelsAsConfigOption: Boolean) : AgentSupport {
@@ -79,6 +82,19 @@ private class ReplaySession(override val sessionId: SessionId, private val model
 
   @Volatile
   private var cancelled = false
+
+  @Volatile
+  private var mode = "auto"
+
+  /** Like Claude's adapter, Replay starts in a mode where it would decide for itself, and offers one that asks. */
+  override val availableModes: List<SessionMode> = listOf(SessionMode(SessionModeId("auto"), "Auto"), SessionMode(SessionModeId("ask"), "Ask"))
+
+  override val defaultMode: SessionModeId = SessionModeId("auto")
+
+  override suspend fun setMode(modeId: SessionModeId, _meta: JsonElement?): SetSessionModeResponse {
+    mode = modeId.value
+    return SetSessionModeResponse()
+  }
 
   private val modelInfos = listOf(ModelInfo(ModelId(ReplayAgent.FAST), "Replay Fast"), ModelInfo(ModelId(ReplayAgent.SLOW), "Replay Slow"))
 
@@ -110,9 +126,10 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   override suspend fun prompt(content: List<ContentBlock>, _meta: JsonElement?): Flow<Event> = flow {
     cancelled = false
     val prompt = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
-    if (prompt.trim() == "model") {
-      // Says which model is selected, so a test can see that a model change reached the agent.
-      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(model))))
+    if (prompt.trim() == "model" || prompt.trim() == "mode") {
+      // Says which model or mode is selected, so a test can see that a change reached the agent.
+      val answer = if (prompt.trim() == "model") model else mode
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(answer))))
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
     }
