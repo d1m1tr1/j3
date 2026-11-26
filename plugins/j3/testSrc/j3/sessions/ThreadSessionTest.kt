@@ -39,7 +39,7 @@ class ThreadSessionTest {
     f.store.changes.collect {
       f.store.get(f.id)?.state?.let { s -> if (states.lastOrNull() != s) states += s }
       for (p in f.store.transcript(f.id).filterIsInstance<TranscriptItem.Permission>()) {
-        if (!p.resolved && answered.add(p.key)) f.session.answer(p.key, p.choices.first { it.allows == allow }.id)
+        if (!p.resolved && answered.add(p.key)) f.session.answer(p.key, if (allow) "allow" else "reject")
       }
     }
   }
@@ -247,7 +247,7 @@ class ThreadSessionTest {
     }
     override suspend fun answerPermission(requestId: String, choiceId: String?) {}
     override suspend fun selectModel(modelId: String) {}
-    override suspend fun selectMode(modeId: String) {}
+    override suspend fun selectMode(modeId: String): Boolean = true
     override suspend fun selectEffort(effortId: String) {}
     override suspend fun cancel() {}
     override fun close() {}

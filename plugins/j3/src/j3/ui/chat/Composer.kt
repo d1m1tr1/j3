@@ -19,6 +19,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import j3.permissions.label
+import j3.permissions.warning
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.ListComboBox
@@ -47,6 +48,7 @@ fun Composer(state: ChatState, model: ChatViewModel) {
         else false
       },
     )
+    state.permissionMode.warning?.let { Text(it, color = JewelTheme.globalColors.text.warning) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(state.agentName, color = JewelTheme.globalColors.text.info)
       if (state.models.isNotEmpty()) {

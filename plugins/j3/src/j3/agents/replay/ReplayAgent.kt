@@ -35,7 +35,9 @@ import com.agentclientprotocol.model.SetSessionConfigOptionResponse
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.SetSessionModelResponse
 import com.agentclientprotocol.model.StopReason
+import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallId
+import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.protocol.Protocol
 import com.agentclientprotocol.transport.StdioTransport
 import j3.agents.AgentConnection
@@ -91,17 +93,28 @@ private class ReplaySupport(private val modelsAsConfigOption: Boolean) : AgentSu
   override suspend fun createSession(sessionParameters: SessionCreationParameters): AgentSession {
     val id = "replay-" + UUID.randomUUID()
     ReplayAgent.remembered[id] = AtomicInteger()
-    return ReplaySession(SessionId(id), modelsAsConfigOption)
+    return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd)
   }
 
   @UnstableApi
   override suspend fun resumeSession(sessionId: SessionId, sessionParameters: SessionCreationParameters): AgentSession {
     check(ReplayAgent.remembered.containsKey(sessionId.value)) { "Session ${sessionId.value} is not known." }
-    return ReplaySession(sessionId, modelsAsConfigOption)
+    return ReplaySession(sessionId, modelsAsConfigOption, sessionParameters.cwd)
   }
 }
 
-private class ReplaySession(override val sessionId: SessionId, private val modelsAsConfigOption: Boolean) : AgentSession {
+private class ReplaySession(override val sessionId: SessionId, private val modelsAsConfigOption: Boolean, private val cwd: String) : AgentSession {
+  /** Scenarios name files relative to the project; agents must send absolute paths, so they are placed under the session's folder. */
+  private fun absolute(path: String) = if (path.startsWith("/")) path else cwd.trimEnd('/') + "/" + path
+
+  private fun absolute(content: List<ToolCallContent>?) = content?.map { if (it is ToolCallContent.Diff) it.copy(path = absolute(it.path)) else it }
+
+  private fun absolute(update: SessionUpdate): SessionUpdate = when (update) {
+    is SessionUpdate.ToolCall -> update.copy(locations = update.locations.map { it.copy(path = absolute(it.path)) }, content = absolute(update.content).orEmpty())
+    is SessionUpdate.ToolCallUpdate -> update.copy(locations = update.locations?.map { it.copy(path = absolute(it.path)) }, content = absolute(update.content))
+    else -> update
+  }
+
   @Volatile
   private var model = ReplayAgent.FAST
 
@@ -189,17 +202,22 @@ private class ReplaySession(override val sessionId: SessionId, private val model
       if (cancelled) return false
       if (model == ReplayAgent.SLOW) delay(40)
       when (step) {
-        is ReplayStep.Send -> emit(Event.SessionUpdateEvent(step.update))
+        is ReplayStep.Send -> emit(Event.SessionUpdateEvent(absolute(step.update)))
         is ReplayStep.Ask -> {
           val response = currentCoroutineContext().client.requestPermissions(
-            SessionUpdate.ToolCallUpdate(ToolCallId(step.toolCallId), title = step.title),
+            SessionUpdate.ToolCallUpdate(
+              ToolCallId(step.toolCallId), title = step.title, kind = step.kind,
+              locations = step.locations.takeIf { it.isNotEmpty() }?.map { ToolCallLocation(absolute(it)) },
+            ),
             listOf(
+              // Listed first, as real agents do: j3 must not pick it when approving on the user's behalf.
+              PermissionOption(PermissionOptionId("always"), "Always allow", PermissionOptionKind.ALLOW_ALWAYS),
               PermissionOption(PermissionOptionId("allow"), "Allow", PermissionOptionKind.ALLOW_ONCE),
               PermissionOption(PermissionOptionId("reject"), "Reject", PermissionOptionKind.REJECT_ONCE),
             ),
           )
           val outcome = response.outcome
-          val allowed = outcome is RequestPermissionOutcome.Selected && outcome.optionId.value == "allow"
+          val allowed = outcome is RequestPermissionOutcome.Selected && outcome.optionId.value in setOf("allow", "always")
           if (!play(if (allowed) step.allowed else step.refused)) return false
         }
       }

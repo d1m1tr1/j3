@@ -67,12 +67,59 @@ class PermissionPolicyTest {
   fun `dot dot segments are resolved before the check`() {
     assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/sub/../../etc/x"), "/repo"))
     assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/sub/../a.txt"), "/repo"))
-    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("../outside.txt"), "/repo"))
   }
 
   @Test
-  fun `a relative path is taken as inside the folder`() {
-    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("src/a.txt"), "/repo"))
+  fun `a path that is not absolute is not trusted`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("src/a.txt"), "/repo"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("~/.ssh/authorized_keys"), "/repo"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("file:///etc/passwd"), "/repo"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("C:\\Windows\\x"), "/repo"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(""), "/repo"))
+  }
+
+  @Test
+  fun `a path that cannot be parsed asks instead of failing`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/a\u0000b"), "/repo"))
+  }
+
+  @Test
+  fun `a project folder that is the whole disk or unknown covers nothing`() {
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/etc/hosts"), "/"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/etc/hosts"), ""))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("/etc/hosts"), "relative/folder"))
+  }
+
+  @Test
+  fun `a link inside the folder that points outside is outside`() {
+    val base = java.nio.file.Files.createTempDirectory("j3-policy").toRealPath()
+    try {
+      val repo = java.nio.file.Files.createDirectories(base.resolve("repo"))
+      val elsewhere = java.nio.file.Files.createDirectories(base.resolve("elsewhere"))
+      java.nio.file.Files.createSymbolicLink(repo.resolve("link"), elsewhere)
+      java.nio.file.Files.createDirectories(repo.resolve("src"))
+      assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/link/secrets.txt"), repo.toString()))
+      assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/link/new/deeper.txt"), repo.toString()))
+      assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/src/new-file.txt"), repo.toString()))
+      assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/not/yet/there.txt"), repo.toString()))
+    }
+    finally {
+      base.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `a folder reached through a link still counts as itself`() {
+    val base = java.nio.file.Files.createTempDirectory("j3-policy").toRealPath()
+    try {
+      val repo = java.nio.file.Files.createDirectories(base.resolve("repo"))
+      val alias = java.nio.file.Files.createSymbolicLink(base.resolve("alias"), repo)
+      assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/a.txt"), alias.toString()))
+      assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$alias/a.txt"), repo.toString()))
+    }
+    finally {
+      base.toFile().deleteRecursively()
+    }
   }
 
   @Test

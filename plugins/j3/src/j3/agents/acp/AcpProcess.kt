@@ -151,9 +151,7 @@ class ProcessAgentConnection(
     delegate?.selectModel(modelId)
   }
 
-  override suspend fun selectMode(modeId: String) {
-    delegate?.selectMode(modeId)
-  }
+  override suspend fun selectMode(modeId: String): Boolean = delegate?.selectMode(modeId) ?: false
 
   override suspend fun selectEffort(effortId: String) {
     delegate?.selectEffort(effortId)

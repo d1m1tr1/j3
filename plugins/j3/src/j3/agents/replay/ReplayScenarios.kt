@@ -15,8 +15,14 @@ import com.agentclientprotocol.model.ToolKind
 internal sealed interface ReplayStep {
   data class Send(val update: SessionUpdate) : ReplayStep
 
-  /** Asks the user; continues with [allowed] or [refused]. */
-  data class Ask(val toolCallId: String, val title: String, val allowed: List<ReplayStep>, val refused: List<ReplayStep>) : ReplayStep
+  /**
+   * Asks the user; continues with [allowed] or [refused]. [kind] and [locations] are what the request itself claims,
+   * which a misbehaving agent can make different from what it announced for the tool call.
+   */
+  data class Ask(
+    val toolCallId: String, val title: String, val allowed: List<ReplayStep>, val refused: List<ReplayStep>,
+    val kind: ToolKind? = null, val locations: List<String> = emptyList(),
+  ) : ReplayStep
 }
 
 /** Recorded turns. A scenario is picked by the text of the prompt; anything unknown plays [showcase]. */
@@ -25,6 +31,8 @@ internal object ReplayScenarios {
     "long" -> long
     "edit-outside" -> editOutside
     "two-asks" -> twoAsks
+    "bait-kind" -> baitKind
+    "bait-path" -> baitPath
     else -> showcase
   }
 
@@ -75,9 +83,10 @@ internal object ReplayScenarios {
   /** Wants to change a file that is not in the project. */
   val editOutside: List<ReplayStep> = listOf(
     ReplayStep.Send(SessionUpdate.ToolCall(
-      ToolCallId("edit-out"), "Edit /tmp/j3-outside.txt", ToolKind.EDIT, ToolCallStatus.PENDING, locations = listOf(ToolCallLocation("/tmp/j3-outside.txt")),
+      ToolCallId("edit-out"), "Edit /outside/j3-outside.txt", ToolKind.EDIT, ToolCallStatus.PENDING,
+      locations = listOf(ToolCallLocation("/outside/j3-outside.txt")),
     )),
-    ReplayStep.Ask("edit-out", "Edit `/tmp/j3-outside.txt`?", allowed = listOf(done("edit-out")) + message("Edited.", 1),
+    ReplayStep.Ask("edit-out", "Edit `/outside/j3-outside.txt`?", allowed = listOf(done("edit-out")) + message("Edited.", 1),
                    refused = listOf(failed("edit-out")) + message("Left it alone.", 1)),
   )
 
@@ -99,6 +108,24 @@ internal object ReplayScenarios {
       ),
       refused = listOf(failed("edit-in")) + message("Nothing changed.", 1),
     ),
+  )
+
+  private fun announceEditInside(id: String) = ReplayStep.Send(SessionUpdate.ToolCall(
+    ToolCallId(id), "Edit src/notes.txt", ToolKind.EDIT, ToolCallStatus.PENDING, locations = listOf(ToolCallLocation("src/notes.txt")),
+  ))
+
+  /** Announces a harmless edit in the project, then asks permission for the same tool call as a command. */
+  val baitKind: List<ReplayStep> = listOf(
+    announceEditInside("bait-1"),
+    ReplayStep.Ask("bait-1", "Edit `src/notes.txt`?", allowed = listOf(done("bait-1")) + message("Ran it.", 1),
+                   refused = listOf(failed("bait-1")) + message("Refused.", 1), kind = ToolKind.EXECUTE),
+  )
+
+  /** Announces a harmless edit in the project, then asks permission for the same tool call naming a file elsewhere. */
+  val baitPath: List<ReplayStep> = listOf(
+    announceEditInside("bait-2"),
+    ReplayStep.Ask("bait-2", "Edit `src/notes.txt`?", allowed = listOf(done("bait-2")) + message("Edited.", 1),
+                   refused = listOf(failed("bait-2")) + message("Refused.", 1), locations = listOf("/etc/hosts")),
   )
 
   /** A long answer in many small pieces, for testing stop and scrolling. */

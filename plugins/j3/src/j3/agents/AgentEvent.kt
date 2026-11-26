@@ -21,7 +21,14 @@ sealed interface AgentEvent {
     /** Files named by this update, added to the ones already known. */
     val paths: List<String> = emptyList(),
   ) : AgentEvent
-  data class PermissionAsked(val requestId: String, val toolCallId: String, val title: String, val choices: List<PermissionChoice>) : AgentEvent
+  /**
+   * [toolKind] and [paths] are what the request itself says it is about, which can differ from what the tool call said
+   * when it was announced. Null and empty when the request does not say.
+   */
+  data class PermissionAsked(
+    val requestId: String, val toolCallId: String, val title: String, val choices: List<PermissionChoice>,
+    val toolKind: String? = null, val paths: List<String> = emptyList(),
+  ) : AgentEvent
 
   /** [reason] is the protocol's stop reason in lower case: `end_turn`, `cancelled`, `max_tokens`, `refusal`. */
   data class TurnEnded(val reason: String) : AgentEvent
@@ -73,8 +80,8 @@ interface AgentConnection {
 
   suspend fun selectEffort(effortId: String)
 
-  /** Switches the agent to one of its own modes. Does nothing when the agent has no mode with this id. */
-  suspend fun selectMode(modeId: String)
+  /** Switches the agent to one of its own modes. False when the agent has no such mode or refused the switch. */
+  suspend fun selectMode(modeId: String): Boolean
   suspend fun cancel()
   fun close()
 }

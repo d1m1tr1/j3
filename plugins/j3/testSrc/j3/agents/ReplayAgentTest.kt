@@ -18,7 +18,7 @@ class ReplayAgentTest {
     val events = mutableListOf<AgentEvent>()
     c.prompt("showcase").collect { e ->
       events += e
-      if (e is AgentEvent.PermissionAsked) c.answerPermission(e.requestId, e.choices.first { it.allows }.id)
+      if (e is AgentEvent.PermissionAsked) c.answerPermission(e.requestId, "allow")
     }
     val kinds = events.map { it::class.simpleName }.distinct()
     assertEquals(
@@ -26,7 +26,7 @@ class ReplayAgentTest {
       kinds,
     )
     assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
-    assertTrue(events.filterIsInstance<AgentEvent.ToolCallUpdated>().any { it.diff?.path == "src/hello.txt" })
+    assertTrue(events.filterIsInstance<AgentEvent.ToolCallUpdated>().any { it.diff?.path == "/tmp/src/hello.txt" })
     assertEquals("Run `echo hello`?", events.filterIsInstance<AgentEvent.PermissionAsked>().single().title)
     // The request travels separately from the tool call it is about; it must still arrive after it.
     val asked = events.indexOfFirst { it is AgentEvent.PermissionAsked }
@@ -89,8 +89,11 @@ class ReplayAgentTest {
     c.start(Path.of("/tmp"))
     val events = c.prompt("showcase").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, "allow") }.toList()
     val edit = events.filterIsInstance<AgentEvent.ToolCallStarted>().single { it.kind == "edit" }
-    assertEquals(listOf("src/hello.txt"), edit.paths)
-    assertEquals(listOf(true, true), events.filterIsInstance<AgentEvent.PermissionAsked>().single().choices.map { it.once })
+    assertEquals(listOf("/tmp/src/hello.txt"), edit.paths)
+    val asked = events.filterIsInstance<AgentEvent.PermissionAsked>().single()
+    // The "always" answer comes first, as real agents list it; it must be told apart from the one-time ones.
+    assertEquals(listOf("always" to false, "allow" to true, "reject" to true), asked.choices.map { it.id to it.once })
+    assertEquals(listOf(true, true, false), asked.choices.map { it.allows })
     c.close()
   }
 
@@ -99,7 +102,7 @@ class ReplayAgentTest {
     val c = ReplayAgent.connect(background)
     c.start(Path.of("/tmp"))
     val events = c.prompt("edit-outside").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, "allow") }.toList()
-    assertEquals(listOf("/tmp/j3-outside.txt"), events.filterIsInstance<AgentEvent.ToolCallStarted>().single().paths)
+    assertEquals(listOf("/outside/j3-outside.txt"), events.filterIsInstance<AgentEvent.ToolCallStarted>().single().paths)
     assertEquals(1, events.count { it is AgentEvent.PermissionAsked })
     assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
     c.close()
@@ -112,7 +115,7 @@ class ReplayAgentTest {
     val events = c.prompt("two-asks").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, "allow") }.toList()
     val started = events.filterIsInstance<AgentEvent.ToolCallStarted>()
     assertEquals(listOf("edit", "execute"), started.map { it.kind })
-    assertEquals(listOf("src/notes.txt"), started.first().paths)
+    assertEquals(listOf("/tmp/src/notes.txt"), started.first().paths)
     assertEquals(started.map { it.id }, events.filterIsInstance<AgentEvent.PermissionAsked>().map { it.toolCallId })
     c.close()
   }
@@ -147,6 +150,29 @@ class ReplayAgentTest {
     assertTrue(fresh.sessionId != started.sessionId)
     assertEquals("1", second.say("count"))
     second.close()
+  }
+
+  @Test
+  fun `a permission request carries what it says about itself`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val kind = c.prompt("bait-kind").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, null) }.toList()
+      .filterIsInstance<AgentEvent.PermissionAsked>().single()
+    assertEquals("execute", kind.toolKind)
+    val path = c.prompt("bait-path").onEach { if (it is AgentEvent.PermissionAsked) c.answerPermission(it.requestId, null) }.toList()
+      .filterIsInstance<AgentEvent.PermissionAsked>().single()
+    assertEquals(listOf("/etc/hosts"), path.paths)
+    c.close()
+  }
+
+  @Test
+  fun `selecting a mode says whether the agent took it`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    assertEquals(true, c.selectMode("ask"))
+    assertEquals(true, c.selectMode("ask"))
+    assertEquals(false, c.selectMode("no-such-mode"))
+    c.close()
   }
 
   @Test

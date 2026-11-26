@@ -3,8 +3,11 @@ package j3.permissions
 import kotlinx.serialization.Serializable
 
 /**
- * How much a thread's agent may do without asking. This is j3's own setting; where the agent has a mode of the same
- * meaning it is switched to it as well, but j3 applies the rule itself to every request it receives either way.
+ * How much a thread's agent may do without asking. This is j3's own setting, applied to every permission request the
+ * agent sends. Where the agent has a mode of the same meaning it is switched to that mode as well.
+ *
+ * In [AUTO] and [FULL_ACCESS] the agent's own mode means it sends few or no requests, so there is nothing for j3 to
+ * apply its rule to: the agent acts on its own. [warning] is what the user is told about that.
  */
 @Serializable
 enum class PermissionMode {
@@ -20,6 +23,14 @@ enum class PermissionMode {
   /** Everything goes through. */
   FULL_ACCESS,
 }
+
+/** What the user must know before picking this mode; null for the modes in which the agent still asks. */
+val PermissionMode.warning: String?
+  get() = when (this) {
+    PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS -> null
+    PermissionMode.AUTO -> "The agent decides for itself what to ask about."
+    PermissionMode.FULL_ACCESS -> "The agent will not ask before changing files or running commands."
+  }
 
 val PermissionMode.label: String
   get() = when (this) {

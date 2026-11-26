@@ -1,6 +1,9 @@
 package j3.permissions
 
 import j3.agents.PermissionChoice
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.Path
 
 /** What the agent wants to do: the kind of tool, the files it names, and the answers it offers. */
@@ -20,8 +23,11 @@ private val EDIT_KINDS = setOf("edit", "delete", "move")
  * Decides whether j3 answers a request itself.
  *
  * j3 only ever approves, and only with a one-time choice: it never rejects on the user's behalf and never picks an
- * "always allow" answer, which would change the agent's behaviour beyond this one request. Whenever something cannot be
- * shown to be covered by the mode, the answer is to ask.
+ * "always allow" answer, which would change the agent's behaviour beyond this one request. A request is approved only
+ * when the mode clearly covers it; see [isInside] for what counts as a file inside the thread's folder.
+ *
+ * The decision rests on what the agent declares (the kind of tool and the files it names). An agent that declares one
+ * thing and does another is outside what j3 can check.
  */
 fun decide(mode: PermissionMode, request: PermissionRequest, projectPath: String): PermissionDecision {
   val approve = request.choices.firstOrNull { it.allows && it.once }?.let { PermissionDecision.Answer(it.id) } ?: return PermissionDecision.Ask
@@ -36,9 +42,40 @@ fun decide(mode: PermissionMode, request: PermissionRequest, projectPath: String
   }
 }
 
-/** True when [path] is a file somewhere under [folder]. Works on the text of the paths only; nothing on disk is touched. */
+/**
+ * True when [path] can be shown to be a file under [folder]. Anything that cannot be shown is "no":
+ * a path that is not absolute (agents must send absolute paths; `~/x`, `file://…` and `C:\x` are not), a folder that is
+ * unknown or is the whole disk, and a path that cannot be parsed.
+ *
+ * Links are followed as far as the path exists on disk, so a link inside the folder that points somewhere else does not
+ * make that other place "inside". The part of the path that does not exist yet (a new file, a new folder) is taken as
+ * written.
+ *
+ * This checks what the agent says it will touch. j3 cannot see what a tool then really does.
+ */
 private fun isInside(path: String, folder: String): Boolean {
-  val root = Path.of(folder).toAbsolutePath().normalize()
-  val target = root.resolve(path).normalize()
-  return target != root && target.startsWith(root)
+  try {
+    val root = Path.of(folder)
+    val target = Path.of(path)
+    if (!root.isAbsolute || !target.isAbsolute) return false
+    val realRoot = real(root.normalize())
+    if (realRoot.parent == null) return false
+    val realTarget = real(target.normalize())
+    return realTarget != realRoot && realTarget.startsWith(realRoot)
+  }
+  catch (_: InvalidPathException) {
+    return false
+  }
+  catch (_: IOException) {
+    return false
+  }
+}
+
+/** [path] with links resolved for as much of it as exists; the rest appended as written. */
+private fun real(path: Path): Path {
+  var existing: Path? = path
+  while (existing != null && !Files.exists(existing)) existing = existing.parent
+  if (existing == null) return path
+  val resolved = existing.toRealPath()
+  return if (existing == path) resolved else resolved.resolve(existing.relativize(path)).normalize()
 }

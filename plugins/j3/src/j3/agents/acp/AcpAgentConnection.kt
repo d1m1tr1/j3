@@ -174,12 +174,21 @@ class AcpAgentConnection(
 
   private fun isModeOption(option: SessionConfigOption.Select) = option.category == SessionConfigOptionCategory.MODE || option.id.value == "mode"
 
-  override suspend fun selectMode(modeId: String) {
-    val session = session ?: return
-    if (!session.modesSupported || session.availableModes.none { it.id.value == modeId }) return
+  override suspend fun selectMode(modeId: String): Boolean {
+    val session = session ?: return false
+    if (!session.modesSupported || session.availableModes.none { it.id.value == modeId }) return false
     val before = session.currentMode.value.value
-    if (before == modeId) return
-    session.setMode(SessionModeId(modeId))
+    if (before == modeId) return true
+    try {
+      session.setMode(SessionModeId(modeId))
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      LOG.info("j3 agent mode: $before -> $modeId refused: ${e.message}")
+      return false
+    }
     // The agent confirms a mode change with an update of its own; without that confirmation the request may have been
     // accepted and ignored, which for an ask-first mode must not go unnoticed. Claude's adapter reports it as a change
     // of its "mode" config option rather than as a mode update, so both count.
@@ -195,6 +204,7 @@ class AcpAgentConnection(
       } != null
       LOG.info("j3 agent mode: $before -> $modeId, confirmed by the agent: $confirmed")
     }
+    return true
   }
 
   /** The agent's select option of this [category], or failing that the one with this [id]. */
@@ -296,7 +306,11 @@ class AcpAgentConnection(
           once = it.kind == PermissionOptionKind.ALLOW_ONCE || it.kind == PermissionOptionKind.REJECT_ONCE,
         )
       }
-      sink.send(AgentEvent.PermissionAsked(requestId, toolCall.toolCallId.value, toolCall.title ?: "Permission needed", choices))
+      sink.send(AgentEvent.PermissionAsked(
+        requestId, toolCallId, toolCall.title ?: "Permission needed", choices,
+        toolKind = toolCall.kind?.name?.lowercase(),
+        paths = paths(toolCall.locations, toolCall.content),
+      ))
       val chosen = answer.await()
       return RequestPermissionResponse(
         if (chosen == null) RequestPermissionOutcome.Cancelled else RequestPermissionOutcome.Selected(PermissionOptionId(chosen))

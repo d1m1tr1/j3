@@ -8,6 +8,7 @@ import j3.permissions.PermissionDecision
 import j3.permissions.PermissionMode
 import j3.permissions.PermissionRequest
 import j3.permissions.decide
+import j3.permissions.label
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
@@ -16,6 +17,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.nio.file.Path
@@ -53,6 +56,8 @@ class ThreadSession(
 
   /** Open permission requests of the running turn, by transcript key. */
   private val openPermissions = ConcurrentHashMap<String, OpenPermission>()
+
+  private val modeLock = Mutex()
 
   /**
    * Starts a turn that belongs to this session, not to whoever asked for it. The chat tab uses this: closing the tab
@@ -115,7 +120,15 @@ class ThreadSession(
   private suspend fun asked(connection: AgentConnection, item: TranscriptItem.Permission, event: AgentEvent.PermissionAsked) {
     val thread = store.get(threadId) ?: return
     val tool = store.transcript(threadId).firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
-    val request = PermissionRequest(tool?.kind ?: "other", tool?.paths.orEmpty(), item.choices)
+    // What the tool call was announced as and what the request says about itself must agree. If the request claims a
+    // different kind, it is treated as a kind no mode approves by itself; files named by either one all have to pass.
+    val announced = tool?.kind
+    val claimed = event.toolKind
+    val kind = when {
+      announced != null && claimed != null && announced != claimed -> "other"
+      else -> claimed ?: announced ?: "other"
+    }
+    val request = PermissionRequest(kind, (tool?.paths.orEmpty() + event.paths).distinct(), item.choices)
     when (val decision = decide(thread.permissionMode, request, thread.projectPath)) {
       is PermissionDecision.Answer -> {
         store.append(threadId, item.copy(chosenId = decision.choiceId, resolved = true, automatic = true))
@@ -143,16 +156,42 @@ class ThreadSession(
    * mode if it has one, and requests that are already waiting are decided again under the new mode.
    */
   suspend fun selectPermissionMode(mode: PermissionMode) {
-    val thread = store.update(threadId) { it.copy(permissionMode = mode) }
-    val connection = connection ?: return
-    agent.modeIds[mode]?.let { connection.selectMode(it) }
+    store.update(threadId) { it.copy(permissionMode = mode) }
+    connection?.let { applyMode(it) }
+  }
+
+  /**
+   * Brings the agent and the open requests in line with the mode stored on the thread. One at a time, and always from
+   * the stored mode as it is when its turn comes: however mode changes and the agent's start overlap, the last one to
+   * run sees the mode the user ended on, so the agent cannot be left in a looser mode than the thread shows.
+   */
+  private suspend fun applyMode(connection: AgentConnection) = modeLock.withLock {
+    val thread = store.get(threadId) ?: return@withLock
+    val mode = thread.permissionMode
+    val agentMode = agent.modeIds[mode]
+    if (agentMode != null) {
+      val switched = try {
+        connection.selectMode(agentMode)
+      }
+      catch (e: CancellationException) {
+        throw e
+      }
+      catch (_: Exception) {
+        false
+      }
+      if (!switched) {
+        val text = "The agent could not be switched to its ${mode.label} mode, so it may act without asking. " +
+                   "j3 still applies ${mode.label} to every request the agent sends."
+        store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", text, isError = true))
+      }
+    }
     for ((key, open) in openPermissions.entries.toList()) {
       val decision = decide(mode, open.request, thread.projectPath) as? PermissionDecision.Answer ?: continue
       if (openPermissions.remove(key) == null) continue
       markResolved(key, decision.choiceId, automatic = true)
       connection.answerPermission(open.requestId, decision.choiceId)
     }
-    if (openPermissions.isEmpty() && running.get()) setState(ThreadState.WORKING)
+    if (openPermissions.isEmpty() && running.get() && store.get(threadId)?.state == ThreadState.WAITING) setState(ThreadState.WORKING)
   }
 
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */
@@ -196,8 +235,9 @@ class ThreadSession(
       val wantedEffort = thread.effortId?.takeIf { id -> info.efforts.any { it.id == id } }
       if (wantedEffort != null && wantedEffort != info.currentEffortId) fresh.selectEffort(wantedEffort)
       store.update(threadId) { it.copy(sessionId = info.sessionId, modelId = model, effortId = wantedEffort ?: info.currentEffortId) }
-      agent.modeIds[thread.permissionMode]?.let { fresh.selectMode(it) }
+      // Published before the mode is applied, so a mode picked from now on reaches this connection too.
       connection = fresh
+      applyMode(fresh)
       return fresh
     }
     catch (e: CancellationException) {
