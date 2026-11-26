@@ -3,6 +3,7 @@ package j3.agents.acp
 import com.agentclientprotocol.client.Client
 import com.agentclientprotocol.client.ClientInfo
 import com.agentclientprotocol.client.ClientSession
+import com.agentclientprotocol.client.setConfigOption
 import com.agentclientprotocol.common.ClientSessionOperations
 import com.agentclientprotocol.common.Event
 import com.agentclientprotocol.common.SessionCreationParameters
@@ -14,6 +15,11 @@ import com.agentclientprotocol.model.PermissionOptionKind
 import com.agentclientprotocol.model.PlanEntryStatus
 import com.agentclientprotocol.model.RequestPermissionOutcome
 import com.agentclientprotocol.model.RequestPermissionResponse
+import com.agentclientprotocol.model.SessionConfigId
+import com.agentclientprotocol.model.SessionConfigOption
+import com.agentclientprotocol.model.SessionConfigOptionCategory
+import com.agentclientprotocol.model.SessionConfigSelectOptions
+import com.agentclientprotocol.model.SessionConfigValueId
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallStatus
@@ -57,6 +63,9 @@ class AcpAgentConnection(
   private var protocol: Protocol? = null
   private var session: ClientSession? = null
 
+  /** Set when the agent's models are a config option; the id to set it by. */
+  private var modelConfigId: SessionConfigId? = null
+
   /** Where permission requests go while a turn is running; null between turns. */
   @Volatile
   private var turn: SendChannel<AgentEvent>? = null
@@ -73,9 +82,18 @@ class AcpAgentConnection(
     client.initialize(ClientInfo())
     val session = client.newSession(SessionCreationParameters(cwd.toString(), emptyList())) { _, _ -> Operations() }
     this.session = session
-    val models = if (session.modelsSupported) session.availableModels.map { ModelChoice(it.modelId.value, it.name) } else emptyList()
-    val current = if (session.modelsSupported) session.currentModel.value.value else null
-    return SessionInfo(session.sessionId.value, models, current)
+    if (session.modelsSupported && session.availableModels.isNotEmpty()) {
+      return SessionInfo(session.sessionId.value, session.availableModels.map { ModelChoice(it.modelId.value, it.name) }, session.currentModel.value.value)
+    }
+    // Some agents (Claude's adapter among them) offer their models as a "model" config option instead of a model list.
+    val option = modelOption(session)
+    modelConfigId = option?.id
+    val models = when (val options = option?.options) {
+      is SessionConfigSelectOptions.Flat -> options.options
+      is SessionConfigSelectOptions.Grouped -> options.groups.flatMap { it.options }
+      null -> emptyList()
+    }.map { ModelChoice(it.value.value, it.name) }
+    return SessionInfo(session.sessionId.value, models, option?.currentValue?.value)
   }
 
   override fun prompt(text: String): Flow<AgentEvent> = channelFlow {
@@ -115,7 +133,15 @@ class AcpAgentConnection(
   }
 
   override suspend fun selectModel(modelId: String) {
-    session?.setModel(ModelId(modelId))
+    val session = session ?: return
+    val configId = modelConfigId
+    if (configId != null) session.setConfigOption(configId, SessionConfigValueId(modelId)) else session.setModel(ModelId(modelId))
+  }
+
+  private fun modelOption(session: ClientSession): SessionConfigOption.Select? {
+    if (!session.configOptionsSupported) return null
+    val selects = session.configOptions.value.filterIsInstance<SessionConfigOption.Select>()
+    return selects.firstOrNull { it.category == SessionConfigOptionCategory.MODEL } ?: selects.firstOrNull { it.id.value == "model" }
   }
 
   override suspend fun cancel() {

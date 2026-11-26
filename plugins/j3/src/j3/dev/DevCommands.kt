@@ -13,7 +13,11 @@ import j3.sessions.ThreadSessions
 import j3.threads.TranscriptItem
 import j3.ui.chat.ThreadFiles
 import j3.workspace.J3Workspace
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -29,7 +33,7 @@ private val LOG = logger<DevCommands>()
  * `~/.j3/dev-command.txt` and the result appears in the log as a line starting with `j3 dev`.
  *
  * `smoke` creates a Replay thread, opens its tab, plays the showcase turn allowing its permission request, and reports
- * what ended up in the transcript.
+ * what ended up in the transcript. `claude-handshake` checks that Claude Code can be started, without sending a prompt.
  */
 internal class DevCommands : ProjectActivity {
   override suspend fun execute(project: Project) {
@@ -43,12 +47,32 @@ internal class DevCommands : ProjectActivity {
       try {
         when (command) {
           "smoke" -> smoke(project)
+          "claude-handshake" -> claudeHandshake()
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
       catch (e: Exception) {
         LOG.warn("j3 dev $command: failed: ${e.message}", e)
       }
+    }
+  }
+
+  /** Installs the Claude adapter if needed, starts it and opens a session, then closes it. Sends no prompt, so it costs nothing. */
+  private suspend fun claudeHandshake() = coroutineScope {
+    val folder = Files.createTempDirectory("j3-handshake")
+    val scope = CoroutineScope(coroutineContext + SupervisorJob())
+    val connection = AgentDefinitions.claude.connect(scope)
+    try {
+      val info = withTimeout(300_000) { connection.start(folder) }
+      LOG.info("j3 dev claude handshake ok: ${info.models.size} models, current ${info.currentModelId}, models=${info.models.map { it.id }}")
+    }
+    catch (e: Exception) {
+      LOG.info("j3 dev claude handshake failed: ${e.message}")
+    }
+    finally {
+      connection.close()
+      scope.cancel()
+      Files.deleteIfExists(folder)
     }
   }
 

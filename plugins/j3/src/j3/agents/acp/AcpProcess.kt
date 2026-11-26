@@ -1,0 +1,161 @@
+package j3.agents.acp
+
+import com.agentclientprotocol.transport.StdioTransport
+import com.agentclientprotocol.transport.Transport
+import j3.agents.AgentConnection
+import j3.agents.AgentEvent
+import j3.agents.SessionInfo
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+
+/**
+ * Starts an agent as a child process and returns a transport over its standard input and output.
+ * The process is killed when [scope] ends. [onExit] is called once with the exit code, however the process ends.
+ */
+fun startAgentProcess(scope: CoroutineScope, command: List<String>, cwd: Path, env: Map<String, String>, onExit: (Int) -> Unit): Transport {
+  if (!Files.isDirectory(cwd)) throw IllegalStateException("Could not start the agent: the folder $cwd does not exist.")
+  val builder = ProcessBuilder(command).directory(cwd.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
+  builder.environment().putAll(env)
+  val process = try {
+    builder.start()
+  }
+  catch (e: IOException) {
+    val program = command.first()
+    if (!Files.exists(Path.of(program))) throw IllegalStateException("Could not start the agent: $program was not found.")
+    throw IllegalStateException("Could not start the agent: ${e.message}")
+  }
+  // The exit is reported through the process itself, not from a coroutine in [scope]: a coroutine blocked waiting for
+  // the process would keep the scope from ever finishing, and the process would then never be told to stop.
+  process.onExit().thenAccept { onExit(it.exitValue()) }
+  scope.launch {
+    try {
+      awaitCancellation()
+    }
+    finally {
+      stop(process)
+    }
+  }
+
+  val lines: Flow<String> = callbackFlow {
+    val reader = process.inputStream.bufferedReader()
+    launch(Dispatchers.IO) {
+      try {
+        while (true) {
+          val line = reader.readLine() ?: break
+          send(normaliseIncoming(line))
+        }
+      }
+      catch (_: IOException) {
+        // The process went away; the exit code is reported through onExit.
+      }
+      close()
+    }
+    awaitClose { runCatching { reader.close() } }
+  }.flowOn(Dispatchers.IO)
+
+  val writer = process.outputStream.bufferedWriter()
+  return StdioTransport(scope, Dispatchers.IO, lines, { line ->
+    withContext(Dispatchers.IO) {
+      writer.write(line)
+      writer.write("\n")
+      writer.flush()
+    }
+  }, "j3-agent-process")
+}
+
+/** Stops an agent and whatever it started. Agents run helper programs of their own, which do not die with their parent. */
+private fun stop(process: Process) {
+  val children = process.descendants().toList()
+  for (child in children) child.destroy()
+  process.destroy()
+  // Anything that ignores a polite request is killed after a short grace period.
+  process.onExit().orTimeout(STOP_GRACE_MS, TimeUnit.MILLISECONDS).whenComplete { _, _ ->
+    for (child in children) if (child.isAlive) child.destroyForcibly()
+    if (process.isAlive) process.destroyForcibly()
+  }
+}
+
+private const val STOP_GRACE_MS = 2_000L
+
+/**
+ * An [AgentConnection] to an agent that runs as a child process. [command] is resolved when the connection starts,
+ * which is where a missing agent gets installed; whatever it throws is what the user is told.
+ *
+ * A process that dies does not always close the conversation cleanly, so its exit is watched separately and turned
+ * into a failure straight away instead of leaving the thread waiting for an answer that will never come.
+ */
+class ProcessAgentConnection(
+  private val scope: CoroutineScope,
+  private val env: Map<String, String>,
+  private val command: suspend (cwd: Path) -> List<String>,
+) : AgentConnection {
+  private val exit = CompletableDeferred<Int>()
+  private var delegate: AcpAgentConnection? = null
+
+  override suspend fun start(cwd: Path): SessionInfo {
+    val resolved = command(cwd)
+    val connection = AcpAgentConnection(scope) { connectionScope ->
+      startAgentProcess(connectionScope, resolved, cwd, env) { exit.complete(it) }
+    }
+    delegate = connection
+    return coroutineScope {
+      val started = async { connection.start(cwd) }
+      select {
+        started.onAwait { it }
+        exit.onAwait { code ->
+          started.cancelAndJoin()
+          throw IllegalStateException("Agent process exited (code $code)")
+        }
+      }
+    }
+  }
+
+  override fun prompt(text: String): Flow<AgentEvent> = channelFlow {
+    val connection = delegate
+    if (connection == null) {
+      send(AgentEvent.Failed("The agent is not connected."))
+      return@channelFlow
+    }
+    val turn = launch { connection.prompt(text).collect { send(it) } }
+    val died = launch {
+      val code = exit.await()
+      turn.cancelAndJoin()
+      send(AgentEvent.Failed("Agent process exited (code $code)"))
+    }
+    turn.join()
+    if (!exit.isCompleted) died.cancel()
+  }
+
+  override suspend fun answerPermission(requestId: String, choiceId: String?) {
+    delegate?.answerPermission(requestId, choiceId)
+  }
+
+  override suspend fun selectModel(modelId: String) {
+    delegate?.selectModel(modelId)
+  }
+
+  override suspend fun cancel() {
+    delegate?.cancel()
+  }
+
+  override fun close() {
+    delegate?.close()
+  }
+}

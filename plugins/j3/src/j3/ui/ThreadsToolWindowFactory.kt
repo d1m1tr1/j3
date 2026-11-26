@@ -64,9 +64,13 @@ internal class ThreadsController(private val project: Project, private val scope
   private fun newThread() {
     val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Project Folder for the New Thread"), project, null)
                  ?: return
+    val agents = AgentDefinitions.all()
+    val names = agents.map { it.name }.toTypedArray()
+    val picked = Messages.showDialog(project, "Which agent should work in ${folder.name}?", "New Thread", names + "Cancel", 0, null)
+    if (picked !in agents.indices) return
     J3Projects().add(folder.path)
     project.service<RootAttacher>().sync()
-    val thread = sessions.store.create(folder.path, AgentDefinitions.replay.id, null, "New thread")
+    val thread = sessions.store.create(folder.path, agents[picked].id, null, "New thread")
     open(thread.id)
   }
 

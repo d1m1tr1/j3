@@ -16,7 +16,15 @@ import com.agentclientprotocol.model.PermissionOptionId
 import com.agentclientprotocol.model.PermissionOptionKind
 import com.agentclientprotocol.model.PromptResponse
 import com.agentclientprotocol.model.RequestPermissionOutcome
+import com.agentclientprotocol.model.SessionConfigId
+import com.agentclientprotocol.model.SessionConfigOption
+import com.agentclientprotocol.model.SessionConfigOptionCategory
+import com.agentclientprotocol.model.SessionConfigOptionValue
+import com.agentclientprotocol.model.SessionConfigSelectOption
+import com.agentclientprotocol.model.SessionConfigSelectOptions
+import com.agentclientprotocol.model.SessionConfigValueId
 import com.agentclientprotocol.model.SessionId
+import com.agentclientprotocol.model.SetSessionConfigOptionResponse
 import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.SetSessionModelResponse
 import com.agentclientprotocol.model.StopReason
@@ -46,35 +54,35 @@ object ReplayAgent {
   const val FAST = "replay-fast"
   const val SLOW = "replay-slow"
 
-  fun connect(scope: CoroutineScope): AgentConnection = AcpAgentConnection(scope) { connectionScope ->
+  /** [modelsAsConfigOption] makes the agent offer its models the way Claude's adapter does, as a config option. */
+  fun connect(scope: CoroutineScope, modelsAsConfigOption: Boolean = false): AgentConnection = AcpAgentConnection(scope) { connectionScope ->
     val clientToAgent = Channel<String>(Channel.UNLIMITED)
     val agentToClient = Channel<String>(Channel.UNLIMITED)
     val agentTransport = StdioTransport(connectionScope, Dispatchers.IO, clientToAgent.receiveAsFlow(), agentToClient::send, "j3-replay-agent")
     val agentProtocol = Protocol(connectionScope, agentTransport)
-    Agent(agentProtocol, ReplaySupport())
+    Agent(agentProtocol, ReplaySupport(modelsAsConfigOption))
     agentProtocol.start()
     StdioTransport(connectionScope, Dispatchers.IO, agentToClient.receiveAsFlow(), clientToAgent::send, "j3-replay-client")
   }
 }
 
-private class ReplaySupport : AgentSupport {
+private class ReplaySupport(private val modelsAsConfigOption: Boolean) : AgentSupport {
   override suspend fun initialize(clientInfo: ClientInfo): AgentInfo = AgentInfo()
 
   override suspend fun createSession(sessionParameters: SessionCreationParameters): AgentSession =
-    ReplaySession(SessionId("replay-" + UUID.randomUUID()))
+    ReplaySession(SessionId("replay-" + UUID.randomUUID()), modelsAsConfigOption)
 }
 
-private class ReplaySession(override val sessionId: SessionId) : AgentSession {
+private class ReplaySession(override val sessionId: SessionId, private val modelsAsConfigOption: Boolean) : AgentSession {
   @Volatile
   private var model = ReplayAgent.FAST
 
   @Volatile
   private var cancelled = false
 
-  override val availableModels: List<ModelInfo> = listOf(
-    ModelInfo(ModelId(ReplayAgent.FAST), "Replay Fast"),
-    ModelInfo(ModelId(ReplayAgent.SLOW), "Replay Slow"),
-  )
+  private val modelInfos = listOf(ModelInfo(ModelId(ReplayAgent.FAST), "Replay Fast"), ModelInfo(ModelId(ReplayAgent.SLOW), "Replay Slow"))
+
+  override val availableModels: List<ModelInfo> = if (modelsAsConfigOption) emptyList() else modelInfos
 
   override val defaultModel: ModelId = ModelId(ReplayAgent.FAST)
 
@@ -83,9 +91,31 @@ private class ReplaySession(override val sessionId: SessionId) : AgentSession {
     return SetSessionModelResponse()
   }
 
+  override val configOptions: List<SessionConfigOption>
+    get() = if (!modelsAsConfigOption) emptyList() else listOf(
+      SessionConfigOption.Select(
+        id = SessionConfigId("model"),
+        name = "Model",
+        category = SessionConfigOptionCategory.MODEL,
+        currentValue = SessionConfigValueId(model),
+        options = SessionConfigSelectOptions.Flat(modelInfos.map { SessionConfigSelectOption(SessionConfigValueId(it.modelId.value), it.name) }),
+      )
+    )
+
+  override suspend fun setConfigOption(configId: SessionConfigId, value: SessionConfigOptionValue, _meta: JsonElement?): SetSessionConfigOptionResponse {
+    if (configId.value == "model" && value is SessionConfigOptionValue.StringValue) model = value.value
+    return SetSessionConfigOptionResponse(configOptions = configOptions)
+  }
+
   override suspend fun prompt(content: List<ContentBlock>, _meta: JsonElement?): Flow<Event> = flow {
     cancelled = false
     val prompt = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
+    if (prompt.trim() == "model") {
+      // Says which model is selected, so a test can see that a model change reached the agent.
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(model))))
+      emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
+      return@flow
+    }
     val finished = play(ReplayScenarios.byPrompt(prompt))
     emit(Event.PromptResponseEvent(PromptResponse(if (finished) StopReason.END_TURN else StopReason.CANCELLED)))
   }

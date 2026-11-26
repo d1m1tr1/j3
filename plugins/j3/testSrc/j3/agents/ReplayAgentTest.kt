@@ -51,6 +51,26 @@ class ReplayAgentTest {
   }
 
   @Test
+  fun `the model can be read and changed`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    c.selectModel("replay-slow")
+    assertEquals("replay-slow", c.prompt("model").toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+    c.close()
+  }
+
+  @Test
+  fun `models offered as a config option work like a model list`() = agentTest { background ->
+    val c = ReplayAgent.connect(background, modelsAsConfigOption = true)
+    val info = c.start(Path.of("/tmp"))
+    assertEquals(listOf(ModelChoice("replay-fast", "Replay Fast"), ModelChoice("replay-slow", "Replay Slow")), info.models)
+    assertEquals("replay-fast", info.currentModelId)
+    c.selectModel("replay-slow")
+    assertEquals("replay-slow", c.prompt("model").toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+    c.close()
+  }
+
+  @Test
   fun `cancel ends a slow turn early`() = agentTest { background ->
     val c = ReplayAgent.connect(background)
     c.start(Path.of("/tmp"))
