@@ -42,7 +42,7 @@ fun usageLines(usage: ThreadUsage?, nowSeconds: Long): List<String> {
   return lines
 }
 
-private fun limitLine(limit: UsageLimit, now: Long): String? {
+internal fun limitLine(limit: UsageLimit, now: Long): String? {
   val label = when {
     limit.kind == "five_hour" -> "5-hour limit"
     limit.kind == "seven_day" -> "Weekly limit"
@@ -60,7 +60,7 @@ private fun limitLine(limit: UsageLimit, now: Long): String? {
   return "$label: " + listOfNotNull(used, reset).joinToString(" · ")
 }
 
-private fun duration(seconds: Long): String {
+internal fun duration(seconds: Long): String {
   val minutes = (seconds + 59) / 60
   val hours = minutes / 60
   return when {
