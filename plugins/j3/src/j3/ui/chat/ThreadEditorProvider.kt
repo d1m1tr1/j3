@@ -16,7 +16,7 @@ import kotlinx.coroutines.cancel
 import javax.swing.JComponent
 
 /** Shows a thread's chat in an editor tab. */
-internal class ThreadEditor(private val threadFile: ThreadVirtualFile) : FileEditorBase() {
+internal class ThreadEditor(project: Project, private val threadFile: ThreadVirtualFile) : FileEditorBase() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val component: JComponent
 
@@ -25,7 +25,7 @@ internal class ThreadEditor(private val threadFile: ThreadVirtualFile) : FileEdi
     val thread = sessions.store.get(threadFile.threadId)
     val agent = AgentDefinitions.byId(thread?.agentId ?: "") ?: AgentDefinitions.replay
     val model = ChatViewModel(threadFile.threadId, sessions.store, sessions.get(threadFile.threadId), agent.name, agent.modes, scope)
-    component = chatPanel(model)
+    component = chatPanel(model, project)
   }
 
   override fun getComponent(): JComponent = component
@@ -42,7 +42,7 @@ internal class ThreadEditor(private val threadFile: ThreadVirtualFile) : FileEdi
 internal class ThreadEditorProvider : FileEditorProvider, DumbAware {
   override fun accept(project: Project, file: VirtualFile): Boolean = file is ThreadVirtualFile
   override fun acceptRequiresReadAction(): Boolean = false
-  override fun createEditor(project: Project, file: VirtualFile): FileEditor = ThreadEditor(file as ThreadVirtualFile)
+  override fun createEditor(project: Project, file: VirtualFile): FileEditor = ThreadEditor(project, file as ThreadVirtualFile)
   override fun getEditorTypeId(): String = "J3ThreadEditor"
   override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_DEFAULT_EDITOR
 }

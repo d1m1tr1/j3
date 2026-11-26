@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,6 +33,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.intellij.openapi.project.Project
+import j3.agents.FileDiff
 import j3.agents.ToolStatus
 import j3.permissions.label
 import j3.threads.TranscriptItem
@@ -43,23 +46,25 @@ import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 
 /** The chat as a Swing component, for hosting in an editor tab. */
-fun chatPanel(model: ChatViewModel): JComponent = JewelComposePanel { ChatView(model) }
+fun chatPanel(model: ChatViewModel, project: Project): JComponent = JewelComposePanel { ChatView(model) { openDiff(project, it) } }
 
 /** A thread's conversation with the composer under it. */
 @Composable
-fun ChatView(model: ChatViewModel) {
+fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
   val state by model.state.collectAsState()
   Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     val list = rememberLazyListState()
     // Follow the newest output while the user is at the bottom; leave the view alone once they scroll up to read.
     val last = state.items.lastOrNull()
     val growth = state.items.size to ((last as? TranscriptItem.AgentMessage)?.text?.length ?: 0)
+    // Whether the user opened or closed an activity by hand; until they do, it is open exactly while it is running.
+    val toggled = remember { mutableStateMapOf<String, Boolean>() }
     var follow by remember { mutableStateOf(true) }
     LaunchedEffect(list.isScrollInProgress) {
       if (!list.isScrollInProgress) follow = !list.canScrollForward
     }
     LaunchedEffect(growth) {
-      if (follow && state.items.isNotEmpty()) list.scrollToItem(state.items.lastIndex, Int.MAX_VALUE / 2)
+      if (follow && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
     }
     Box(Modifier.weight(1f).fillMaxWidth()) {
       if (state.items.isEmpty()) {
@@ -68,7 +73,15 @@ fun ChatView(model: ChatViewModel) {
       }
       SelectionContainer {
         LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          items(state.items, key = { it.key }) { item -> ItemView(item, model) }
+          items(state.blocks, key = { it.key }) { block ->
+            when (block) {
+              is ChatBlock.Single -> ItemView(block.item, model, onOpenDiff)
+              is ChatBlock.Activity -> {
+                val open = toggled[block.key] ?: block.running
+                ActivityView(block, open, { toggled[block.key] = !open }, model, onOpenDiff)
+              }
+            }
+          }
         }
       }
     }
@@ -76,8 +89,25 @@ fun ChatView(model: ChatViewModel) {
   }
 }
 
+/** One line for everything the agent did between two messages; opens to show the steps. */
 @Composable
-private fun ItemView(item: TranscriptItem, model: ChatViewModel) {
+private fun ActivityView(block: ChatBlock.Activity, open: Boolean, onToggle: () -> Unit, model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit) {
+  val dim = JewelTheme.globalColors.text.info
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
+      Text(if (open) "▾ " else "▸ ", color = dim)
+      Text((if (block.running) "Working" else "Worked") + " · " + block.summary, color = dim)
+    }
+    if (open) {
+      Column(Modifier.padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (step in block.steps) ItemView(step, model, onOpenDiff)
+      }
+    }
+  }
+}
+
+@Composable
+private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit) {
   val colors = JewelTheme.globalColors
   when (item) {
     is TranscriptItem.UserMessage -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -89,14 +119,14 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel) {
       Text("Plan", color = colors.text.info)
       for (entry in item.entries) Text((if (entry.done) "☑ " else "☐ ") + entry.text)
     }
-    is TranscriptItem.ToolCall -> ToolCallView(item)
+    is TranscriptItem.ToolCall -> ToolCallView(item, onOpenDiff)
     is TranscriptItem.Permission -> PermissionView(item, model)
     is TranscriptItem.Notice -> Text(item.text, color = if (item.isError) colors.text.error else colors.text.info)
   }
 }
 
 @Composable
-private fun ToolCallView(item: TranscriptItem.ToolCall) {
+private fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) -> Unit) {
   val colors = JewelTheme.globalColors
   var open by remember(item.key) { mutableStateOf(false) }
   val detail = item.diff?.let { "${it.path}\n- ${it.before ?: ""}\n+ ${it.after}" } ?: item.output
@@ -111,6 +141,9 @@ private fun ToolCallView(item: TranscriptItem.ToolCall) {
       Text("$mark ", color = if (item.status == ToolStatus.FAILED) colors.text.error else colors.text.info)
       Text(item.title, color = colors.text.info)
       if (detail != null) Text(if (open) "  ▾" else "  ▸", color = colors.text.info)
+      item.diff?.let { diff ->
+        Text("   Open diff", color = colors.outlines.focused, modifier = Modifier.clickable { onOpenDiff(diff) })
+      }
     }
     if (open && detail != null) {
       Text(detail, fontFamily = FontFamily.Monospace, color = colors.text.info,

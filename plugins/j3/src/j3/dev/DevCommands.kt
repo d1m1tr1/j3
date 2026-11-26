@@ -18,6 +18,7 @@ import j3.permissions.PermissionMode
 import j3.sessions.ThreadSessions
 import j3.threads.TranscriptItem
 import j3.ui.chat.ThreadFiles
+import j3.ui.chat.openDiff
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,7 @@ internal class DevCommands : ProjectActivity {
           "claude-handshake" -> claudeHandshake()
           "frame" -> frame(project)
           "modes" -> modes(project)
+          "diff" -> diff(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
@@ -117,6 +119,25 @@ internal class DevCommands : ProjectActivity {
     val items = sessions.store.transcript(thread.id)
     val automatic = items.filterIsInstance<TranscriptItem.Permission>().count { it.automatic }
     LOG.info("j3 dev modes: items=${items.size} automatic=$automatic state=${sessions.store.get(thread.id)?.state}")
+  }
+
+  /** Plays the showcase turn with full access, then opens its file edit in the diff viewer. */
+  private suspend fun diff(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).send("showcase")
+    val edit = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.ToolCall>().firstNotNullOfOrNull { it.diff }
+    if (edit == null) {
+      LOG.info("j3 dev diff: no edit in the transcript")
+      return
+    }
+    openDiff(project, edit)
+    delay(1500)
+    LOG.info("j3 dev diff: opened ${edit.path}")
   }
 
   private suspend fun smoke(project: Project) = coroutineScope {

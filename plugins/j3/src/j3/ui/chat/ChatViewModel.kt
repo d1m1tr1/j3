@@ -15,6 +15,8 @@ import kotlinx.coroutines.launch
 data class ChatState(
   val title: String,
   val items: List<TranscriptItem>,
+  /** [items] grouped for display. */
+  val blocks: List<ChatBlock>,
   val running: Boolean,
   val canSend: Boolean,
   val models: List<ModelChoice>,
@@ -77,9 +79,11 @@ class ChatViewModel(
   private fun read(): ChatState {
     val thread = store.get(threadId)
     val running = thread?.state == ThreadState.WORKING || thread?.state == ThreadState.WAITING
+    val items = if (thread == null) emptyList() else store.transcript(threadId)
     return ChatState(
       title = thread?.title ?: "",
-      items = if (thread == null) emptyList() else store.transcript(threadId),
+      items = items,
+      blocks = chatBlocks(items, running),
       running = running,
       canSend = thread != null && !running,
       models = session.models.value,
