@@ -138,4 +138,19 @@ class ThreadPanelStateTest {
     assertEquals(30, long.length)
     assertTrue(long.startsWith("…") && long.endsWith("/end"), long)
   }
+
+  @Test
+  fun `the changes heading keeps the totals, and a cut-off list says so apart from them`() {
+    assertEquals("+61 −4" to null, changesHeading("+61 −4 · 3 files"))
+    assertEquals("+900 −20" to "37 more not shown", changesHeading("+900 −20 · 200 files · 37 more not shown"))
+    assertEquals("" to null, changesHeading("No changes yet"))
+    assertEquals("" to null, changesHeading(""))
+  }
+
+  @Test
+  fun `a changed file is named with the folder it is in`() {
+    assertEquals("index.ts" to "src", changeName("src/index.ts"))
+    assertEquals("index.ts" to "test/unit", changeName("test/unit/index.ts"))
+    assertEquals("README.md" to "", changeName("README.md"))
+  }
 }

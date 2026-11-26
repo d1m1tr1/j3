@@ -15,7 +15,6 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
-import j3.sessions.ThreadSessions
 import j3.ui.panel.ThreadPanelController
 import javax.swing.Icon
 import javax.swing.JComponent
@@ -60,8 +59,8 @@ internal class J3TitleAction : DumbAwareAction(), CustomComponentAction {
     val project = e.project?.takeIf { J3Workspace.isWorkspace(it) }
     e.presentation.isEnabledAndVisible = project != null
     if (project == null) return
-    val thread = project.service<ThreadPanelController>().visible.value?.let { ThreadSessions.getInstance().store.get(it) }
-    e.presentation.text = text(toolbarTitle(thread))
+    // Only read here: this runs on the UI thread, often.
+    e.presentation.text = text(project.service<ThreadPanelController>().title.value)
   }
 
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent =

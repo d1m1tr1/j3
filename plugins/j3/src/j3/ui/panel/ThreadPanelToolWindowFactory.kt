@@ -57,6 +57,7 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
   private val selected = MutableStateFlow<String?>(null)
   // Declared up here because the listeners started below use it straight away.
   private val _visible = MutableStateFlow<String?>(null)
+  private val _title = MutableStateFlow(j3.ui.toolbarTitle(null))
   private val _state = MutableStateFlow<ThreadPanelState?>(null)
   val state: StateFlow<ThreadPanelState?> = _state
 
@@ -82,6 +83,10 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
       // A change of thread shows at once. Store changes are sampled, not debounced: while an agent streams, the store
       // changes many times a second and a debounce would never fire, leaving the panel showing an old thread.
       combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }.collect { id -> _state.value = read(id) }
+    }
+    scope.launch(Dispatchers.IO) {
+      combine(_visible, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }
+        .collect { id -> _title.value = j3.ui.toolbarTitle(id?.let { sessions.store.get(it) }) }
     }
     scope.launch {
       // Limits count down and then expire with nothing changing in the store, so the usage lines alone are worked
@@ -116,6 +121,9 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
    * after its tab is closed or another kind of tab is selected: this is "what the user can see", not "what the panel shows".
    */
   val visible: StateFlow<String?> = _visible
+
+  /** What the window's title bar says. Worked out here, off the UI thread: it asks the file system about the thread's folder. */
+  val title: StateFlow<j3.ui.ToolbarTitle> = _title
 
   /** The thread whose tab is selected, for actions elsewhere in the window that act "on the current thread". */
   fun selectedThreadId(): String? = selected.value

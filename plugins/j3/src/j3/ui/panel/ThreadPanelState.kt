@@ -49,6 +49,19 @@ fun shortPath(path: String, home: String = System.getProperty("user.home"), max:
   return if (short.length <= max) short else "…" + short.takeLast(max - 1)
 }
 
+/**
+ * The changes summary split for the section's heading: the totals (`+61 −4`), and the note that the list was cut
+ * off, which must stay in sight or a partial list reads as the whole of it.
+ */
+fun changesHeading(summary: String): Pair<String, String?> {
+  val parts = summary.split(" · ")
+  val totals = parts.first().takeIf { it.startsWith("+") } ?: ""
+  return totals to parts.firstOrNull { it.endsWith("more not shown") }
+}
+
+/** A changed file as its name and the folder it is in, so two files of the same name can be told apart. */
+fun changeName(path: String): Pair<String, String> = path.substringAfterLast('/') to path.substringBeforeLast('/', "")
+
 fun threadPanelState(
   thread: J3Thread?, actions: ProjectActions?, status: WorktreeStatus?, changes: ThreadChanges? = null,
   nowSeconds: Long = System.currentTimeMillis() / 1000,

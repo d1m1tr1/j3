@@ -58,7 +58,8 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
       SectionLabel("Workspace")
-      Fact(state.folderLabel, shortPath(state.folder))
+      // The whole path is the text, so selecting it copies all of it; only the drawing is cut, at the front.
+      Fact(state.folderLabel, shortPath(state.folder, max = Int.MAX_VALUE))
       state.branch?.let { Fact("Branch", it) }
       state.worktreeNote?.let { Text(it, color = colors.text.info) }
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -74,14 +75,18 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
     }
     // A thread with no project has no repository: nothing to list, commit or look up in a log.
     if (!state.scratch) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      SectionLabel("Changes since start", if (state.changesProblem) "" else state.changesSummary.substringBefore(" · "))
+      val (totals, cutOff) = changesHeading(if (state.changesProblem) "" else state.changesSummary)
+      SectionLabel("Changes since start", totals)
+      cutOff?.let { Text("Only the first ${state.changes.size} files are listed: $it.", color = colors.text.warning) }
       if (state.changesProblem) Text(state.changesSummary, color = colors.text.error)
       else if (state.changes.isEmpty() && state.changesSummary.isNotEmpty()) Text(state.changesSummary, color = colors.text.info)
       for (change in state.changes) {
         Row(Modifier.fillMaxWidth().clickable { actions.openChange(change) }.padding(horizontal = 6.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
           // A dot marks a file that still has something uncommitted.
           Text(if (change.committed) "  " else "● ", color = colors.text.info)
-          Text(change.path.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+          val (name, folder) = changeName(change.path)
+          Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text("  $folder", color = colors.text.info, maxLines = 1, overflow = TextOverflow.StartEllipsis, modifier = Modifier.weight(1f))
           val tag = when {
             change.binary -> "binary"
             change.kind == ChangeKind.ADDED -> "new +${change.added}"
