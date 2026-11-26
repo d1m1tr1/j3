@@ -74,15 +74,23 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions) {
   val dim = JewelTheme.globalColors.text.info
   Column(Modifier.fillMaxWidth().clickable { actions.open(row.threadId) }.padding(horizontal = 6.dp, vertical = 4.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-      Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      if (row.state == "Working" || row.state == "Waiting") Text(row.state, color = dim)
+      // An unread result is the one thing in the list that asks to be looked at, so its title stands out.
+      Text(
+        row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        fontWeight = if (row.status == ThreadStatus.DONE_UNREAD) FontWeight.Bold else null,
+      )
+      if (row.status != ThreadStatus.IDLE && row.status != ThreadStatus.SETTLED) Text(row.statusLabel, color = statusColor(row.status))
+      else if (row.time.isNotEmpty()) Text(row.time, color = dim)
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
       Text(row.subtitle, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      if (row.state == "Settled") {
+      if (row.live) {
+        Text(row.time, color = dim)
+      }
+      else if (row.status == ThreadStatus.SETTLED) {
         Text("Reopen", color = dim, modifier = Modifier.clickable { actions.settle(row.threadId, false) })
       }
-      else if (row.state == "") {
+      else {
         Text("Settle", color = dim, modifier = Modifier.clickable { actions.settle(row.threadId, true) })
       }
       Spacer(Modifier.padding(horizontal = 4.dp))

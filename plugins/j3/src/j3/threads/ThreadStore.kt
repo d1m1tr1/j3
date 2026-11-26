@@ -56,7 +56,7 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
       for (thread in readAll()) {
         // A thread found "working" when a store starts was interrupted by the app closing or crashing: nothing is running it now.
         val interrupted = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-        val loaded = if (interrupted) thread.copy(state = ThreadState.IDLE) else thread
+        val loaded = if (interrupted) thread.copy(state = ThreadState.IDLE, turnStartedAt = null, question = false) else thread
         if (interrupted) write(loaded)
         threads[loaded.id] = loaded
       }
@@ -122,6 +122,21 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
       for ((id, item) in unwritten) writeLine(id, item)
       unwritten.clear()
     }
+  }
+
+  /**
+   * Notes that the user has seen the thread as it is at [at]. This is not a change to the thread itself, so it does
+   * not count as its last update.
+   */
+  fun markRead(id: String, at: Long = System.currentTimeMillis()) {
+    synchronized(lock) {
+      val current = threads[id] ?: return
+      if (current.readAt >= at) return
+      val read = current.copy(readAt = at)
+      write(read)
+      threads[id] = read
+    }
+    changed(id)
   }
 
   private fun changed(id: String) {

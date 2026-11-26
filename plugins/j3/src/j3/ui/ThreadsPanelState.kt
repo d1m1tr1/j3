@@ -4,40 +4,109 @@ import j3.agents.AgentDefinitions
 import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.threads.ThreadState
+import j3.threads.TurnOutcome
 
 private const val SCRATCH = "Scratch"
 
-data class ThreadRow(val threadId: String, val title: String, val subtitle: String, val state: String)
+/** What a thread is to the person looking at the list. */
+enum class ThreadStatus(val label: String) {
+  WORKING("Working"),
+  /** The agent wants to do something and waits for a yes or no. */
+  APPROVAL("Approval"),
+  /** j3 itself is asking something. */
+  QUESTION("Question"),
+  /** The last turn finished and has not been looked at. */
+  DONE_UNREAD("Done"),
+  FAILED("Failed"),
+  IDLE(""),
+  SETTLED("Settled"),
+}
+
+/**
+ * [selected] is true for the thread whose tab is in front: what happens there is seen as it happens, so it is never
+ * unread. A failure is shown whether or not it was seen, because it says what state the thread is in.
+ */
+fun threadStatus(thread: J3Thread, selected: Boolean = false): ThreadStatus = when (thread.state) {
+  ThreadState.WORKING -> ThreadStatus.WORKING
+  ThreadState.WAITING -> if (thread.question) ThreadStatus.QUESTION else ThreadStatus.APPROVAL
+  ThreadState.SETTLED -> ThreadStatus.SETTLED
+  ThreadState.IDLE -> when {
+    thread.outcome == TurnOutcome.FAILED -> ThreadStatus.FAILED
+    thread.outcome == TurnOutcome.DONE && !selected && (thread.finishedAt ?: 0) > thread.readAt -> ThreadStatus.DONE_UNREAD
+    else -> ThreadStatus.IDLE
+  }
+}
+
+data class ThreadRow(
+  val threadId: String, val title: String, val subtitle: String,
+  val status: ThreadStatus = ThreadStatus.IDLE,
+  /** For a running turn how long it has run, otherwise how long ago the last one ended. */
+  val time: String = "",
+) {
+  val statusLabel: String get() = status.label
+  val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
+}
 
 data class ThreadGroup(val title: String, val rows: List<ThreadRow>)
 
-data class ThreadsPanelState(val groups: List<ThreadGroup>)
+data class ThreadsPanelState(val groups: List<ThreadGroup>) {
+  /** Whether anything shown counts time by the second. */
+  val ticking: Boolean get() = groups.any { group -> group.rows.any { it.live && it.time.isNotEmpty() } }
+}
+
+/** How long something has been going on: `24s`, `1m 12s`, `1h 5m`. */
+fun elapsed(seconds: Long): String {
+  val s = seconds.coerceAtLeast(0)
+  return when {
+    s < 60 -> "${s}s"
+    s < 3600 -> "${s / 60}m ${s % 60}s"
+    else -> "${s / 3600}h ${s % 3600 / 60}m"
+  }
+}
+
+/** How long ago something happened, roughly: `now`, `7m`, `4h`, `1d`. */
+private fun age(seconds: Long): String = when {
+  seconds < 60 -> "now"
+  seconds < 3600 -> "${seconds / 60}m"
+  seconds < 86_400 -> "${seconds / 3600}h"
+  else -> "${seconds / 86_400}d"
+}
 
 /**
  * How the thread list is laid out: what is running comes first whatever project it belongs to, then each project's
  * idle threads under the project's folder name, then everything the user has settled. Empty groups are left out.
  */
-fun threadsPanelState(threads: List<J3Thread>): ThreadsPanelState {
+fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeMillis(), selectedId: String? = null): ThreadsPanelState {
+  // Asked once per thread and not once per use: the answer comes from the file system.
+  val scratchIds = threads.filter { Scratch.isScratch(it.projectPath) }.map { it.id }.toSet()
   fun project(thread: J3Thread) =
-    if (Scratch.isScratch(thread.projectPath)) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
+    if (thread.id in scratchIds) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
   fun agent(thread: J3Thread) = AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
-  fun row(thread: J3Thread, withProject: Boolean) = ThreadRow(
-    threadId = thread.id,
-    title = thread.title,
-    subtitle = if (withProject) "${project(thread)} · ${agent(thread)}" else agent(thread),
-    state = when (thread.state) {
-      ThreadState.WORKING -> "Working"
-      ThreadState.WAITING -> "Waiting"
-      ThreadState.SETTLED -> "Settled"
-      ThreadState.IDLE -> ""
-    },
-  )
+  fun row(thread: J3Thread, withProject: Boolean): ThreadRow {
+    val status = threadStatus(thread, selected = thread.id == selectedId)
+    val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
+    return ThreadRow(
+      threadId = thread.id,
+      title = thread.title,
+      subtitle = when {
+        withProject -> "${project(thread)} · ${agent(thread)}"
+        status == ThreadStatus.FAILED && thread.problem != null -> thread.problem
+        thread.branch != null -> "${thread.branch} · ${agent(thread)}"
+        else -> agent(thread)
+      },
+      status = status,
+      time = when {
+        live -> thread.turnStartedAt?.let { elapsed((nowMs - it) / 1000) } ?: ""
+        else -> thread.finishedAt?.let { age(((nowMs - it) / 1000).coerceAtLeast(0)) } ?: ""
+      },
+    )
+  }
 
   val groups = ArrayList<ThreadGroup>()
   val working = threads.filter { it.state == ThreadState.WORKING || it.state == ThreadState.WAITING }
   if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, withProject = true) })
   val idle = threads.filter { it.state == ThreadState.IDLE }
-  val (scratch, inProjects) = idle.partition { Scratch.isScratch(it.projectPath) }
+  val (scratch, inProjects) = idle.partition { it.id in scratchIds }
   for ((name, ofProject) in inProjects.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, withProject = false) })
   // Threads with no project have nothing to be grouped by, so they share one group after the projects.
   if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, withProject = false) })

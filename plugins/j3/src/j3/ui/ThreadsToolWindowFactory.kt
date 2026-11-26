@@ -30,6 +30,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import j3.ui.panel.ThreadPanelController
+import kotlinx.coroutines.delay
 import org.jetbrains.jewel.bridge.addComposeTab
 
 /** The thread list. Only the j3 workspace window has it; a folder opened on its own (dev runs) does not. */
@@ -50,14 +52,22 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 @Service(Service.Level.PROJECT)
 internal class ThreadsController(private val project: Project, private val scope: CoroutineScope) {
   private val sessions get() = ThreadSessions.getInstance()
-  private val _state = MutableStateFlow(threadsPanelState(sessions.store.list()))
+  private fun read() = threadsPanelState(sessions.store.list(), selectedId = project.service<ThreadPanelController>().selectedThreadId())
+  private val _state = MutableStateFlow(read())
   val state: StateFlow<ThreadsPanelState> = _state
 
   init {
     scope.launch {
       sessions.store.revision.collect {
-        _state.value = threadsPanelState(sessions.store.list())
+        _state.value = read()
         project.service<ThreadFiles>().refreshTitles()
+      }
+    }
+    scope.launch {
+      // Running times count up with nothing changing in the store. Only while one is on show.
+      while (true) {
+        delay(1000)
+        if (_state.value.ticking) _state.value = read()
       }
     }
   }

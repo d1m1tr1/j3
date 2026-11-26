@@ -209,4 +209,20 @@ class ThreadStoreTest {
     Files.writeString(bad.resolve("thread.json"), "not json")
     assertEquals(listOf("Good"), ThreadStore().list().map { it.title })
   }
+
+  @Test
+  fun `marking a thread read records the time and does not make it look recently changed`() = withTempHome {
+    val store = ThreadStore()
+    val created = store.create("/x", "replay", null, "New thread")
+    store.markRead(created.id, at = 1234)
+    val read = store.get(created.id)!!
+    assertEquals(1234, read.readAt)
+    assertEquals(created.updatedAt, read.updatedAt)
+    assertEquals(1234, ThreadStore().get(created.id)!!.readAt)
+    // Reading again at the same moment writes nothing new.
+    val revision = store.revision.value
+    store.markRead(created.id, at = 1234)
+    assertEquals(revision, store.revision.value)
+    store.markRead("no-such-thread", at = 1)
+  }
 }

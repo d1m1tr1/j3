@@ -377,6 +377,56 @@ class ThreadSessionQueueTest {
     }
   }
 
+  // --- what the thread list needs to know about a turn ----------------------------------------------------------------
+
+  @Test
+  fun `a turn records when it started and how it ended`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val before = System.currentTimeMillis()
+      launch { f.session.send("long") }
+      f.awaitRunning()
+      val running = f.store.get(f.id)!!
+      assertTrue(running.turnStartedAt!! >= before)
+      assertEquals(null, running.outcome)
+      f.session.stop()
+      f.awaitIdle()
+      val stopped = f.store.get(f.id)!!
+      assertEquals(j3.threads.TurnOutcome.STOPPED, stopped.outcome)
+      assertEquals(null, stopped.turnStartedAt)
+      assertTrue(stopped.finishedAt!! >= running.turnStartedAt!!)
+      f.session.send("count")
+      assertEquals(j3.threads.TurnOutcome.DONE, f.store.get(f.id)!!.outcome)
+    }
+  }
+
+  @Test
+  fun `a turn that fails records the failure and its first line`() = withTempHome {
+    agentTest { background ->
+      val agent = AgentDefinition("fails", "Fails") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow { emit(AgentEvent.Failed("Agent process exited (code 1)\nmore detail")) }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val f = fixture(background, agent, slow = false)
+      f.session.send("go")
+      val thread = f.store.get(f.id)!!
+      assertEquals(j3.threads.TurnOutcome.FAILED, thread.outcome)
+      assertEquals("Agent process exited (code 1)", thread.problem)
+      // The next turn starts clean.
+      f.session.submit("again")
+      withTimeout(10_000) { while (f.store.get(f.id)!!.turnStartedAt == null && f.store.get(f.id)!!.outcome == j3.threads.TurnOutcome.FAILED && f.userMessages().size < 2) delay(5) }
+      f.awaitIdle()
+    }
+  }
+
   @Test
   fun `a removed message tells whoever sent it`() = withTempHome {
     agentTest { background ->

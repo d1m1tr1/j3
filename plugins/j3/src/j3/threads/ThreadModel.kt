@@ -22,6 +22,9 @@ enum class ThreadState {
   SETTLED,
 }
 
+/** How a thread's last turn ended. */
+enum class TurnOutcome { DONE, FAILED, STOPPED }
+
 /** One conversation with one agent about one project folder. */
 @Serializable
 data class J3Thread(
@@ -47,6 +50,16 @@ data class J3Thread(
   val baseCommit: String? = null,
   /** What the agent last reported about context, cost and limits. */
   val usage: j3.usage.ThreadUsage? = null,
+  /** When the user last had this thread in front of them. */
+  val readAt: Long = 0,
+  /** When the running turn started; null when none is running. */
+  val turnStartedAt: Long? = null,
+  /** When the last turn ended and how. [problem] is the first line of what went wrong, for a failed one. */
+  val finishedAt: Long? = null,
+  val outcome: TurnOutcome? = null,
+  val problem: String? = null,
+  /** While waiting: it is a question of j3's own (setup scripts), not an approval of something the agent wants to do. */
+  val question: Boolean = false,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath

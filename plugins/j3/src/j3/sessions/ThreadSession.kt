@@ -11,6 +11,7 @@ import j3.permissions.decide
 import j3.permissions.label
 import j3.threads.ThreadState
 import j3.threads.Scratch
+import j3.threads.TurnOutcome
 import j3.usage.after
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
@@ -291,7 +292,10 @@ class ThreadSession(
       // Marked as working before the message is written: the other way round there is a moment in which the
       // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
       store.update(threadId) {
-        it.copy(state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title)
+        it.copy(
+          state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title,
+          turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
+        )
       }
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text))
       if (!prepareWorkspace(text, turn, reducer)) return false
@@ -344,10 +348,32 @@ class ThreadSession(
       }
       finally {
         running.set(false)
-        setState(ThreadState.IDLE)
+        finishTurn(turn, endedNormally && !stopRequested)
       }
     }
     return endedNormally && !stopRequested
+  }
+
+  /** Back to idle, with how the turn ended for the thread list to show. */
+  private fun finishTurn(turn: Int, endedNormally: Boolean) {
+    val items = store.transcript(threadId)
+    val error = items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1).filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
+    val outcome = when {
+      endedNormally -> TurnOutcome.DONE
+      stopRequested -> TurnOutcome.STOPPED
+      error != null -> TurnOutcome.FAILED
+      // Ended for a reason of the agent's own (a length limit, a refusal) without reporting an error.
+      else -> TurnOutcome.DONE
+    }
+    if (store.get(threadId) == null) return
+    store.update(threadId) {
+      it.copy(
+        // A thread the user settled stays settled.
+        state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
+        turnStartedAt = null, finishedAt = System.currentTimeMillis(), outcome = outcome,
+        problem = if (outcome == TurnOutcome.FAILED) error?.text?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
+      )
+    }
   }
 
   /** A request from the agent: answered at once if the thread's mode covers it, shown to the user otherwise. */
@@ -553,6 +579,7 @@ class ThreadSession(
     store.append(threadId, TranscriptItem.Permission(key, "", title, listOf(PermissionChoice("run", "Run", true), PermissionChoice("skip", "Skip", false))))
     store.flush(threadId)
     setState(ThreadState.WAITING)
+    store.update(threadId) { it.copy(question = true) }
     // A Stop that came before the question existed found nothing to dismiss. The question is registered first and
     // the flag read second, and Stop sets the flag first and looks for the question second: one of the two sees the other.
     if (stopRequested && !answer.isCompleted) {
@@ -564,6 +591,7 @@ class ThreadSession(
     }
     finally {
       pendingSetup = null
+      if (store.get(threadId) != null) store.update(threadId) { it.copy(question = false) }
     }
     if (running.get()) setState(ThreadState.WORKING)
     if (choice == "run") {

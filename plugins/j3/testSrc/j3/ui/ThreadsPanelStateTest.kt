@@ -2,6 +2,7 @@ package j3.ui
 
 import j3.threads.J3Thread
 import j3.threads.ThreadState
+import j3.threads.TurnOutcome
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -21,11 +22,11 @@ class ThreadsPanelStateTest {
     ))
     assertEquals(listOf("Working", "alpha", "beta", "Settled"), state.groups.map { it.title })
     assertEquals(listOf("A", "E"), state.groups[0].rows.map { it.threadId })
-    assertEquals(listOf("Working", "Waiting"), state.groups[0].rows.map { it.state })
+    assertEquals(listOf("Working", "Approval"), state.groups[0].rows.map { it.statusLabel })
     assertEquals(listOf("B"), state.groups[1].rows.map { it.threadId })
     assertEquals(listOf("D"), state.groups[3].rows.map { it.threadId })
-    assertEquals("Settled", state.groups[3].rows.single().state)
-    assertEquals("", state.groups[1].rows.single().state)
+    assertEquals("Settled", state.groups[3].rows.single().statusLabel)
+    assertEquals("", state.groups[1].rows.single().statusLabel)
   }
 
   @Test
@@ -60,5 +61,73 @@ class ThreadsPanelStateTest {
   @Test
   fun `no threads gives no groups`() {
     assertTrue(threadsPanelState(emptyList()).groups.isEmpty())
+  }
+
+  // --- status vocabulary ---------------------------------------------------------------------------------------------
+
+  private val now = 1_800_000_000_000L
+  private fun idle(change: (J3Thread) -> J3Thread = { it }) = change(thread("A", "/x/alpha", ThreadState.IDLE))
+
+  @Test
+  fun `the status of a thread comes from what it is doing and how its last turn ended`() {
+    assertEquals(ThreadStatus.WORKING, threadStatus(thread("A", "/x", ThreadState.WORKING)))
+    assertEquals(ThreadStatus.APPROVAL, threadStatus(thread("A", "/x", ThreadState.WAITING)))
+    assertEquals(ThreadStatus.QUESTION, threadStatus(thread("A", "/x", ThreadState.WAITING).copy(question = true)))
+    assertEquals(ThreadStatus.SETTLED, threadStatus(thread("A", "/x", ThreadState.SETTLED).copy(outcome = TurnOutcome.FAILED)))
+    assertEquals(ThreadStatus.IDLE, threadStatus(idle()))
+    assertEquals(ThreadStatus.FAILED, threadStatus(idle { it.copy(outcome = TurnOutcome.FAILED, finishedAt = 5, readAt = 9) }))
+    assertEquals(ThreadStatus.DONE_UNREAD, threadStatus(idle { it.copy(outcome = TurnOutcome.DONE, finishedAt = 5, readAt = 4) }))
+    assertEquals(ThreadStatus.IDLE, threadStatus(idle { it.copy(outcome = TurnOutcome.DONE, finishedAt = 5, readAt = 5) }))
+    assertEquals(ThreadStatus.IDLE, threadStatus(idle { it.copy(outcome = TurnOutcome.STOPPED, finishedAt = 5, readAt = 0) }))
+  }
+
+  @Test
+  fun `the thread being looked at is never unread`() {
+    val done = idle { it.copy(outcome = TurnOutcome.DONE, finishedAt = 5, readAt = 0) }
+    assertEquals(ThreadStatus.IDLE, threadStatus(done, selected = true))
+    // A failure stays a failure whether or not it has been seen: it says what state the thread is in.
+    assertEquals(ThreadStatus.FAILED, threadStatus(done.copy(outcome = TurnOutcome.FAILED), selected = true))
+    val row = threadsPanelState(listOf(done), now, selectedId = "A").groups.single().rows.single()
+    assertEquals("", row.statusLabel)
+  }
+
+  @Test
+  fun `status words`() {
+    fun label(t: J3Thread) = threadsPanelState(listOf(t), now).groups.single().rows.single().statusLabel
+    assertEquals("Question", label(thread("A", "/x", ThreadState.WAITING).copy(question = true)))
+    assertEquals("Done", label(idle { it.copy(outcome = TurnOutcome.DONE, finishedAt = 5) }))
+    assertEquals("Failed", label(idle { it.copy(outcome = TurnOutcome.FAILED, finishedAt = 5) }))
+  }
+
+  @Test
+  fun `a running thread shows how long its turn has run, an idle one how long ago it last did something`() {
+    fun time(t: J3Thread) = threadsPanelState(listOf(t), now).groups.single().rows.single().time
+    assertEquals("24s", time(thread("A", "/x", ThreadState.WORKING).copy(turnStartedAt = now - 24_000)))
+    assertEquals("1m 12s", time(thread("A", "/x", ThreadState.WAITING).copy(turnStartedAt = now - 72_000)))
+    assertEquals("", time(thread("A", "/x", ThreadState.WORKING)))
+    assertEquals("7m", time(idle { it.copy(finishedAt = now - 7 * 60_000 - 30_000) }))
+    assertEquals("4h", time(idle { it.copy(finishedAt = now - 4 * 3_600_000L - 100) }))
+    assertEquals("1d", time(idle { it.copy(finishedAt = now - 30 * 3_600_000L) }))
+    assertEquals("now", time(idle { it.copy(finishedAt = now - 5_000) }))
+    // A thread that never ran a turn has nothing to date.
+    assertEquals("", time(idle()))
+  }
+
+  @Test
+  fun `elapsed time is short and never negative`() {
+    assertEquals("0s", elapsed(-5))
+    assertEquals("59s", elapsed(59))
+    assertEquals("1m 0s", elapsed(60))
+    assertEquals("59m 59s", elapsed(3599))
+    assertEquals("1h 0m", elapsed(3600))
+    assertEquals("26h 3m", elapsed(26 * 3600 + 3 * 60 + 9))
+  }
+
+  @Test
+  fun `an idle row shows its branch, a failed row what went wrong`() {
+    fun subtitle(t: J3Thread) = threadsPanelState(listOf(t), now).groups.single().rows.single().subtitle
+    assertEquals("j3/site-favourites · Replay", subtitle(idle { it.copy(branch = "j3/site-favourites") }))
+    assertEquals("Agent process exited (code 1)", subtitle(idle { it.copy(outcome = TurnOutcome.FAILED, problem = "Agent process exited (code 1)", branch = "j3/x") }))
+    assertEquals("Replay", subtitle(idle { it.copy(outcome = TurnOutcome.FAILED, problem = null) }))
   }
 }

@@ -62,7 +62,12 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
     project.messageBus.connect(scope).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
       override fun selectionChanged(event: FileEditorManagerEvent) {
         // A diff or a file opened from a thread keeps that thread's panel; only another thread replaces it.
-        (event.newFile as? ThreadVirtualFile)?.let { selected.value = it.threadId }
+        // Leaving a thread's tab and arriving at one both count as having seen it up to now.
+        (event.oldFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId) }
+        (event.newFile as? ThreadVirtualFile)?.let {
+          sessions.store.markRead(it.threadId)
+          selected.value = it.threadId
+        }
       }
     })
     scope.launch {
