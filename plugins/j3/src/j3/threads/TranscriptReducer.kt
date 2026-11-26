@@ -56,6 +56,7 @@ class TranscriptReducer(private val turn: Int) {
     }
     is AgentEvent.Failed -> notice(event.message, isError = true)
     is AgentEvent.TurnEnded -> null
+    is AgentEvent.Usage -> null
   }
 
   /** A line from j3 itself, such as "Stopped." */

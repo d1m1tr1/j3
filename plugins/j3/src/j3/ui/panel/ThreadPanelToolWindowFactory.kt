@@ -15,6 +15,7 @@ import com.intellij.openapi.wm.ToolWindowManager
 import j3.actions.ProjectActions
 import j3.changes.ChangesReader
 import j3.ui.chat.openChange
+import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
 import j3.threads.Scratch
 import j3.ui.chat.ThreadVirtualFile
@@ -77,6 +78,11 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
     // Committing is the user's act, done in the platform's own commit window; j3 only brings it up.
     commit = { showToolWindow("Commit") },
     gitLog = { showToolWindow("Version Control") },
+    askUsage = {
+      shown()?.let { thread ->
+        AgentDefinitions.byId(thread.agentId)?.usageCommand?.let { command -> ThreadSessions.getInstance().get(thread.id).submit(command) }
+      }
+    },
   )
 
   /** The thread whose tab is selected, for actions elsewhere in the window that act "on the current thread". */

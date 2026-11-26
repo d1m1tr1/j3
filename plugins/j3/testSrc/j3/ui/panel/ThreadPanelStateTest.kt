@@ -110,6 +110,15 @@ class ThreadPanelStateTest {
   }
 
   @Test
+  fun `usage lines and the agent's usage command are part of the panel`() {
+    val t = thread().copy(agentId = "claude", usage = j3.usage.ThreadUsage(24_300, 200_000))
+    val state = threadPanelState(t, null, null)!!
+    assertEquals(listOf("Context: 12% used (24k of 200k)"), state.usage)
+    assertEquals("/usage", state.usageCommand)
+    assertEquals(emptyList<String>(), threadPanelState(thread(), null, null)!!.usage)
+  }
+
+  @Test
   fun `scripts and problem come from the actions`() {
     val scripts = listOf(ProjectScript("Setup", "npm i", true), ProjectScript("Test", "npm test"))
     assertEquals(scripts, threadPanelState(thread(), ProjectActions(scripts, null), null)!!.scripts)

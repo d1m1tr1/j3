@@ -31,6 +31,8 @@ sealed interface AgentEvent {
   ) : AgentEvent
 
   /** [reason] is the protocol's stop reason in lower case: `end_turn`, `cancelled`, `max_tokens`, `refusal`. */
+  /** The agent's own report of context use, cost and limits. Not part of the transcript. */
+  data class Usage(val usage: j3.usage.ThreadUsage) : AgentEvent
   data class TurnEnded(val reason: String) : AgentEvent
   data class Failed(val message: String) : AgentEvent
 }

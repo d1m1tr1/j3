@@ -185,6 +185,15 @@ private class ReplaySession(override val sessionId: SessionId, private val model
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
     }
+    if (prompt.trim() == "usage") {
+      // Reports usage the way a real agent does: as an update beside the answer, with the limit in Claude's form.
+      val limit = kotlinx.serialization.json.Json.parseToJsonElement(
+        """{"_claude/rateLimit":{"status":"allowed","rateLimitType":"five_hour","resetsAt":1800007800,"utilization":42}}""")
+      emit(Event.SessionUpdateEvent(SessionUpdate.UsageUpdate(24_300, 200_000, com.agentclientprotocol.model.Cost(0.42, "USD"), limit)))
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("**5-hour limit** — 42%"))))
+      emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
+      return@flow
+    }
     if (prompt.trim() in setOf("model", "mode", "effort", "pwd")) {
       // Says which model, mode, effort or folder the session has, so a test can see what reached the agent.
       val answer = when (prompt.trim()) { "model" -> model; "mode" -> mode; "pwd" -> cwd; else -> effort }

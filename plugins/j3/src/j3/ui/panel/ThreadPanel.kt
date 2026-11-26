@@ -29,6 +29,7 @@ class ThreadPanelActions(
   val openChange: (FileChange) -> Unit = {},
   val commit: () -> Unit = {},
   val gitLog: () -> Unit = {},
+  val askUsage: () -> Unit = {},
 )
 
 /** The right-hand panel for the selected thread: where it works, its branch, and the project's scripts. */
@@ -71,6 +72,17 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(onClick = actions.commit) { Text("Commit…") }
         OutlinedButton(onClick = actions.gitLog) { Text("Git log") }
+      }
+    }
+    if (state.usage.isNotEmpty() || state.usageCommand != null) {
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Usage", color = colors.text.info)
+        for (line in state.usage) Text(line)
+        if (state.usage.isEmpty()) Text("Reported by the agent once it has answered a message.", color = colors.text.info)
+        state.usageCommand?.let { command ->
+          // The account's limits are the agent's to report: this sends its own command into the thread.
+          OutlinedButton(onClick = actions.askUsage) { Text("Show account limits ($command)") }
+        }
       }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -6,6 +6,8 @@ import j3.changes.FileChange
 import j3.changes.ThreadChanges
 import j3.threads.J3Thread
 import j3.threads.Scratch
+import j3.agents.AgentDefinitions
+import j3.usage.usageLines
 import j3.worktrees.WorktreeStatus
 
 /** What the thread panel shows for the selected thread. */
@@ -28,9 +30,16 @@ data class ThreadPanelState(
   val baseCommit: String? = null,
   /** A thread with no project: nothing about git or project scripts applies to it. */
   val scratch: Boolean = false,
+  /** What the agent last reported about context, cost and limits, ready to show. */
+  val usage: List<String> = emptyList(),
+  /** The agent's own command that prints the account's usage and limits, if it has one. */
+  val usageCommand: String? = null,
 )
 
-fun threadPanelState(thread: J3Thread?, actions: ProjectActions?, status: WorktreeStatus?, changes: ThreadChanges? = null): ThreadPanelState? {
+fun threadPanelState(
+  thread: J3Thread?, actions: ProjectActions?, status: WorktreeStatus?, changes: ThreadChanges? = null,
+  nowSeconds: Long = System.currentTimeMillis() / 1000,
+): ThreadPanelState? {
   if (thread == null) return null
   val scratch = Scratch.isScratch(thread.projectPath)
   val note = when {
@@ -67,5 +76,7 @@ fun threadPanelState(thread: J3Thread?, actions: ProjectActions?, status: Worktr
     changesProblem = changes?.problem != null,
     baseCommit = thread.baseCommit,
     scratch = scratch,
+    usage = usageLines(thread.usage, nowSeconds),
+    usageCommand = AgentDefinitions.byId(thread.agentId)?.usageCommand,
   )
 }

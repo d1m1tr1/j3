@@ -241,6 +241,9 @@ class AcpAgentConnection(
 
   private fun map(update: SessionUpdate): List<AgentEvent> = when (update) {
     is SessionUpdate.AgentMessageChunk -> text(update.content)?.let { listOf(AgentEvent.MessageChunk(it)) } ?: emptyList()
+    is SessionUpdate.UsageUpdate -> listOf(AgentEvent.Usage(j3.usage.ThreadUsage(
+      update.used, update.size, update.cost?.amount, update.cost?.currency, j3.usage.limitFromMeta(update._meta?.toString()),
+    )))
     is SessionUpdate.AgentThoughtChunk -> text(update.content)?.let { listOf(AgentEvent.ThoughtChunk(it)) } ?: emptyList()
     is SessionUpdate.PlanUpdate -> listOf(AgentEvent.PlanUpdated(update.entries.map { PlanEntry(it.content, it.status == PlanEntryStatus.COMPLETED) }))
     is SessionUpdate.ToolCall -> {

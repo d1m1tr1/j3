@@ -299,6 +299,13 @@ class ThreadSession(
         }
         item?.let { store.append(threadId, it) }
         when (event) {
+          // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
+          is AgentEvent.Usage -> store.update(threadId) { thread ->
+            val before = thread.usage
+            thread.copy(usage = event.usage.copy(
+              cost = event.usage.cost ?: before?.cost, currency = event.usage.currency ?: before?.currency, limit = event.usage.limit ?: before?.limit,
+            ))
+          }
           is AgentEvent.Failed -> dropConnection()
           is AgentEvent.TurnEnded -> {
             if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))

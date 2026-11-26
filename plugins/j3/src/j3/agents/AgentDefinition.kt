@@ -17,6 +17,8 @@ class AgentDefinition(
   val name: String,
   /** The agent's own mode for each j3 permission mode it has an equivalent of. */
   val modeIds: Map<PermissionMode, String> = emptyMap(),
+  /** What to send the agent to have it print the account's usage and limits; its own command, answered without a model call. */
+  val usageCommand: String? = null,
   val connect: (CoroutineScope) -> AgentConnection,
 ) {
   /** The permission modes a thread with this agent can use. "Auto" needs an automatic review of the agent's own. */
@@ -49,6 +51,7 @@ object AgentDefinitions {
   val replay = AgentDefinition(
     "replay", "Replay",
     modeIds = mapOf(PermissionMode.SUPERVISED to "ask", PermissionMode.AUTO to "auto"),
+    usageCommand = "usage",
   ) { ReplayAgent.connect(it) }
 
   /**
@@ -76,6 +79,7 @@ object AgentDefinitions {
       PermissionMode.AUTO to "auto",
       PermissionMode.FULL_ACCESS to "bypassPermissions",
     ),
+    usageCommand = "/usage",
   ) { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
     ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap()) { _, onStatus ->
@@ -101,6 +105,7 @@ object AgentDefinitions {
       PermissionMode.AUTO to "agent",
       PermissionMode.FULL_ACCESS to "agent-full-access",
     ),
+    usageCommand = "/status",
   ) { scope ->
     val env = EnvironmentUtil.getEnvironmentMap()
     ProcessAgentConnection(scope, env) { _, onStatus ->

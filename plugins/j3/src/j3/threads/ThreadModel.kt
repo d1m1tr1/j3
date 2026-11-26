@@ -45,6 +45,8 @@ data class J3Thread(
   val branch: String? = null,
   /** The commit the thread started from: what "changes since the thread started" are measured against. */
   val baseCommit: String? = null,
+  /** What the agent last reported about context, cost and limits. */
+  val usage: j3.usage.ThreadUsage? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
