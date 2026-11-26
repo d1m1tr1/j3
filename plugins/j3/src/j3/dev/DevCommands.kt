@@ -76,6 +76,16 @@ internal class DevCommands : ProjectActivity {
           "comment" -> comment(project)
           "queue" -> queue(project)
           "ask" -> ask(project)
+          "usage-bar" -> {
+            // A Replay thread reports Claude-shaped limits; Codex is asked only if the user has a Codex thread.
+            say(project, "usage")
+            delay(7000)
+            val now = System.currentTimeMillis() / 1000
+            // Asked directly here, whatever threads exist: this is the check that Codex answers. No prompt is sent.
+            val codex = withContext(Dispatchers.IO) { j3.usage.readCodexLimits(com.intellij.util.EnvironmentUtil.getEnvironmentMap()) }
+            val asked = codex?.let { j3.usage.usageBarText(listOf(j3.usage.AgentLimits("Codex", it, now)), now) }
+            LOG.info("j3 dev usage-bar: shown='${j3.usage.usageBarText(j3.usage.AccountUsageService.getInstance().usage.value, now)}' codexAsked='$asked'")
+          }
           "markdown" -> say(project, "markdown")
           "find" -> {
             say(project, "markdown")
