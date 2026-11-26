@@ -54,6 +54,9 @@ interface AgentConnection {
   /** Answers a [AgentEvent.PermissionAsked]. A null [choiceId] means the user dismissed it. */
   suspend fun answerPermission(requestId: String, choiceId: String?)
   suspend fun selectModel(modelId: String)
+
+  /** Switches the agent to one of its own modes. Does nothing when the agent has no mode with this id. */
+  suspend fun selectMode(modeId: String)
   suspend fun cancel()
   fun close()
 }

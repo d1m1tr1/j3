@@ -3,16 +3,30 @@ package j3.agents
 import com.intellij.util.EnvironmentUtil
 import j3.agents.acp.ProcessAgentConnection
 import j3.agents.replay.ReplayAgent
+import j3.permissions.PermissionMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** An agent j3 can start a thread with. [connect] makes a new, not yet started connection living in the given scope. */
-class AgentDefinition(val id: String, val name: String, val connect: (CoroutineScope) -> AgentConnection)
+class AgentDefinition(
+  val id: String,
+  val name: String,
+  /** The agent's own mode for each j3 permission mode it has an equivalent of. */
+  val modeIds: Map<PermissionMode, String> = emptyMap(),
+  val connect: (CoroutineScope) -> AgentConnection,
+) {
+  /** The permission modes a thread with this agent can use. "Auto" needs an automatic review of the agent's own. */
+  val modes: List<PermissionMode>
+    get() = PermissionMode.entries.filter { it != PermissionMode.AUTO || PermissionMode.AUTO in modeIds }
+}
 
 object AgentDefinitions {
   /** Plays recorded turns. Costs nothing; used for trying the app out and for tests. */
-  val replay = AgentDefinition("replay", "Replay") { ReplayAgent.connect(it) }
+  val replay = AgentDefinition(
+    "replay", "Replay",
+    modeIds = mapOf(PermissionMode.SUPERVISED to "ask", PermissionMode.AUTO to "auto"),
+  ) { ReplayAgent.connect(it) }
 
   /**
    * The ACP adapter for Claude Code, as listed in the ACP registry (entry `claude-acp`, read 2026-11-26).
@@ -29,11 +43,19 @@ object AgentDefinitions {
   )
 
   /** Claude Code, using the sign-in the user already has. The adapter is downloaded the first time it is needed. */
-  val claude = AgentDefinition("claude", "Claude Code") { scope ->
+  val claude = AgentDefinition(
+    "claude", "Claude Code",
+    // Claude's adapter starts every session in "auto", where it decides for itself what needs approval. A thread's
+    // permission mode is applied as soon as the session exists, so a supervised thread is switched to "default".
+    modeIds = mapOf(
+      PermissionMode.SUPERVISED to "default",
+      PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits",
+      PermissionMode.AUTO to "auto",
+      PermissionMode.FULL_ACCESS to "bypassPermissions",
+    ),
+  ) { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
-    // Claude's adapter starts in its "auto" mode, where it decides for itself what needs approval. j3's default is
-    // to ask the user, so every session is switched to the adapter's ask-first mode ("default") straight away.
-    ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap(), initialModeId = "default") {
+    ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap()) {
       val installer = AgentInstaller()
       val command = installer.installed(claudePackage) ?: withContext(Dispatchers.IO) { installer.install(claudePackage) }
       listOf(command.toString())

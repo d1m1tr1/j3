@@ -4,6 +4,10 @@ import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
 import j3.agents.ModelChoice
+import j3.permissions.PermissionDecision
+import j3.permissions.PermissionMode
+import j3.permissions.PermissionRequest
+import j3.permissions.decide
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
@@ -37,8 +41,10 @@ class ThreadSession(
   @Volatile private var connection: AgentConnection? = null
   @Volatile private var stopRequested = false
 
-  /** Open permission requests of the running turn: transcript key to the agent's request id. */
-  private val openPermissions = ConcurrentHashMap<String, String>()
+  private class OpenPermission(val requestId: String, val request: PermissionRequest)
+
+  /** Open permission requests of the running turn, by transcript key. */
+  private val openPermissions = ConcurrentHashMap<String, OpenPermission>()
 
   /**
    * Starts a turn that belongs to this session, not to whoever asked for it. The chat tab uses this: closing the tab
@@ -76,13 +82,13 @@ class ThreadSession(
         store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
       }
       connection.prompt(text).collect { event ->
-        reducer.apply(event)?.let { store.append(threadId, it) }
+        val item = reducer.apply(event)
+        if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
+          asked(connection, item, event)
+          return@collect
+        }
+        item?.let { store.append(threadId, it) }
         when (event) {
-          is AgentEvent.PermissionAsked -> {
-            openPermissions["perm-${event.requestId}"] = event.requestId
-            store.flush(threadId)
-            setState(ThreadState.WAITING)
-          }
           is AgentEvent.Failed -> dropConnection()
           is AgentEvent.TurnEnded -> if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
           else -> {}
@@ -97,12 +103,48 @@ class ThreadSession(
     }
   }
 
+  /** A request from the agent: answered at once if the thread's mode covers it, shown to the user otherwise. */
+  private suspend fun asked(connection: AgentConnection, item: TranscriptItem.Permission, event: AgentEvent.PermissionAsked) {
+    val thread = store.get(threadId) ?: return
+    val tool = store.transcript(threadId).firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
+    val request = PermissionRequest(tool?.kind ?: "other", tool?.paths.orEmpty(), item.choices)
+    when (val decision = decide(thread.permissionMode, request, thread.projectPath)) {
+      is PermissionDecision.Answer -> {
+        store.append(threadId, item.copy(chosenId = decision.choiceId, resolved = true, automatic = true))
+        connection.answerPermission(event.requestId, decision.choiceId)
+      }
+      PermissionDecision.Ask -> {
+        openPermissions[item.key] = OpenPermission(event.requestId, request)
+        store.append(threadId, item)
+        store.flush(threadId)
+        setState(ThreadState.WAITING)
+      }
+    }
+  }
+
   /** Answers an open permission request. A null [choiceId] dismisses it. */
   suspend fun answer(permissionKey: String, choiceId: String?) {
-    val requestId = openPermissions.remove(permissionKey) ?: return
-    markResolved(permissionKey, choiceId)
+    val open = openPermissions.remove(permissionKey) ?: return
+    markResolved(permissionKey, choiceId, automatic = false)
     if (openPermissions.isEmpty() && running.get()) setState(ThreadState.WORKING)
-    connection?.answerPermission(requestId, choiceId)
+    connection?.answerPermission(open.requestId, choiceId)
+  }
+
+  /**
+   * Changes how much the agent may do without asking. Takes effect at once: the agent is switched to its own matching
+   * mode if it has one, and requests that are already waiting are decided again under the new mode.
+   */
+  suspend fun selectPermissionMode(mode: PermissionMode) {
+    val thread = store.update(threadId) { it.copy(permissionMode = mode) }
+    val connection = connection ?: return
+    agent.modeIds[mode]?.let { connection.selectMode(it) }
+    for ((key, open) in openPermissions.entries.toList()) {
+      val decision = decide(mode, open.request, thread.projectPath) as? PermissionDecision.Answer ?: continue
+      if (openPermissions.remove(key) == null) continue
+      markResolved(key, decision.choiceId, automatic = true)
+      connection.answerPermission(open.requestId, decision.choiceId)
+    }
+    if (openPermissions.isEmpty() && running.get()) setState(ThreadState.WORKING)
   }
 
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */
@@ -133,6 +175,7 @@ class ThreadSession(
       if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)
       val model = if (wanted != null && info.models.any { it.id == wanted }) wanted else info.currentModelId
       store.update(threadId) { it.copy(sessionId = info.sessionId, modelId = model) }
+      agent.modeIds[thread.permissionMode]?.let { fresh.selectMode(it) }
       connection = fresh
       return fresh
     }
@@ -156,12 +199,12 @@ class ThreadSession(
   private fun closeOpenPermissions() {
     val keys = openPermissions.keys.toList()
     openPermissions.clear()
-    for (key in keys) markResolved(key, null)
+    for (key in keys) markResolved(key, null, automatic = false)
   }
 
-  private fun markResolved(permissionKey: String, choiceId: String?) {
+  private fun markResolved(permissionKey: String, choiceId: String?, automatic: Boolean) {
     val item = store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission ?: return
-    store.append(threadId, item.copy(chosenId = choiceId, resolved = true))
+    store.append(threadId, item.copy(chosenId = choiceId, resolved = true, automatic = automatic))
   }
 
   private fun setState(state: ThreadState) {

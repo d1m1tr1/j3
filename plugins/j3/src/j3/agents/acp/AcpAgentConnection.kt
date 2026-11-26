@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import java.nio.file.Path
@@ -63,8 +64,6 @@ import java.util.concurrent.ConcurrentHashMap
 class AcpAgentConnection(
   parentScope: CoroutineScope,
   private val transport: (CoroutineScope) -> Transport,
-  /** A session mode to switch to as soon as the session exists, if the agent offers a mode with this id. */
-  private val initialModeId: String? = null,
 ) : AgentConnection {
   private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job))
   private var protocol: Protocol? = null
@@ -89,26 +88,6 @@ class AcpAgentConnection(
     client.initialize(ClientInfo())
     val session = client.newSession(SessionCreationParameters(cwd.toString(), emptyList())) { _, _ -> Operations() }
     this.session = session
-    if (initialModeId != null && session.modesSupported && session.availableModes.any { it.id.value == initialModeId } &&
-        session.currentMode.value.value != initialModeId) {
-      val before = session.currentMode.value.value
-      session.setMode(SessionModeId(initialModeId))
-      // The agent confirms a mode change with an update of its own; without that confirmation the request may have
-      // been accepted and ignored, which for an ask-first mode must not go unnoticed.
-      // Claude's adapter reports it as a change of its "mode" config option rather than as a mode update, so both count.
-      val confirmed = withTimeoutOrNull(MODE_CONFIRM_MS) {
-        val byMode = session.currentMode.map { it.value == initialModeId }
-        // Asking an agent without config options for them is an error, not an empty list.
-        val byOption = if (!session.configOptionsSupported) emptyFlow() else session.configOptions.map { options ->
-          options.filterIsInstance<SessionConfigOption.Select>().any { isModeOption(it) && it.currentValue.value == initialModeId }
-        }
-        merge(byMode, byOption).first { it }
-      } != null
-      LOG.info("j3 agent mode: $before -> $initialModeId, confirmed by the agent: $confirmed, modes offered: ${session.availableModes.map { it.id.value }}")
-    }
-    else {
-      LOG.info("j3 agent mode: left as it is (asked for $initialModeId, modes supported: ${session.modesSupported})")
-    }
     if (session.modelsSupported && session.availableModels.isNotEmpty()) {
       return SessionInfo(session.sessionId.value, session.availableModels.map { ModelChoice(it.modelId.value, it.name) }, session.currentModel.value.value)
     }
@@ -166,6 +145,29 @@ class AcpAgentConnection(
   }
 
   private fun isModeOption(option: SessionConfigOption.Select) = option.category == SessionConfigOptionCategory.MODE || option.id.value == "mode"
+
+  override suspend fun selectMode(modeId: String) {
+    val session = session ?: return
+    if (!session.modesSupported || session.availableModes.none { it.id.value == modeId }) return
+    val before = session.currentMode.value.value
+    if (before == modeId) return
+    session.setMode(SessionModeId(modeId))
+    // The agent confirms a mode change with an update of its own; without that confirmation the request may have been
+    // accepted and ignored, which for an ask-first mode must not go unnoticed. Claude's adapter reports it as a change
+    // of its "mode" config option rather than as a mode update, so both count.
+    // Checked on the side: the caller must not wait several seconds for an agent that never sends a confirmation.
+    scope.launch {
+      val confirmed = withTimeoutOrNull(MODE_CONFIRM_MS) {
+        val byMode = session.currentMode.map { it.value == modeId }
+        // Asking an agent without config options for them is an error, not an empty list.
+        val byOption = if (!session.configOptionsSupported) emptyFlow() else session.configOptions.map { options ->
+          options.filterIsInstance<SessionConfigOption.Select>().any { isModeOption(it) && it.currentValue.value == modeId }
+        }
+        merge(byMode, byOption).first { it }
+      } != null
+      LOG.info("j3 agent mode: $before -> $modeId, confirmed by the agent: $confirmed")
+    }
+  }
 
   private fun modelOption(session: ClientSession): SessionConfigOption.Select? {
     if (!session.configOptionsSupported) return null

@@ -71,15 +71,16 @@ class ReplayAgentTest {
   }
 
   @Test
-  fun `the connection starts in the mode it was asked for`() = agentTest { background ->
-    val asked = ReplayAgent.connect(background, initialModeId = "ask")
-    asked.start(Path.of("/tmp"))
-    assertEquals("ask", asked.prompt("mode").toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
-    asked.close()
-    val untouched = ReplayAgent.connect(background)
-    untouched.start(Path.of("/tmp"))
-    assertEquals("auto", untouched.prompt("mode").toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
-    untouched.close()
+  fun `the agent's mode can be changed and an unknown mode is ignored`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    suspend fun mode() = c.prompt("mode").toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text }
+    assertEquals("auto", mode())
+    c.selectMode("ask")
+    assertEquals("ask", mode())
+    c.selectMode("no-such-mode")
+    assertEquals("ask", mode())
+    c.close()
   }
 
   @Test

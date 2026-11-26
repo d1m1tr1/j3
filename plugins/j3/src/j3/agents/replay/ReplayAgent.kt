@@ -58,7 +58,7 @@ object ReplayAgent {
   const val SLOW = "replay-slow"
 
   /** [modelsAsConfigOption] makes the agent offer its models the way Claude's adapter does, as a config option. */
-  fun connect(scope: CoroutineScope, modelsAsConfigOption: Boolean = false, initialModeId: String? = null): AgentConnection = AcpAgentConnection(scope, { connectionScope ->
+  fun connect(scope: CoroutineScope, modelsAsConfigOption: Boolean = false): AgentConnection = AcpAgentConnection(scope) { connectionScope ->
     val clientToAgent = Channel<String>(Channel.UNLIMITED)
     val agentToClient = Channel<String>(Channel.UNLIMITED)
     val agentTransport = StdioTransport(connectionScope, Dispatchers.IO, clientToAgent.receiveAsFlow(), agentToClient::send, "j3-replay-agent")
@@ -66,7 +66,7 @@ object ReplayAgent {
     Agent(agentProtocol, ReplaySupport(modelsAsConfigOption))
     agentProtocol.start()
     StdioTransport(connectionScope, Dispatchers.IO, agentToClient.receiveAsFlow(), clientToAgent::send, "j3-replay-client")
-  }, initialModeId)
+  }
 }
 
 private class ReplaySupport(private val modelsAsConfigOption: Boolean) : AgentSupport {
