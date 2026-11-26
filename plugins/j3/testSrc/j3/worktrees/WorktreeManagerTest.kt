@@ -1,0 +1,166 @@
+package j3.worktrees
+
+import j3.withTempHome
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.exists
+
+class WorktreeManagerTest {
+  private fun <T> withRepo(block: (home: Path, repo: Path) -> T): T = withTempHome { home ->
+    val real = home.toRealPath()
+    block(real, gitRepo(real.resolve("src").resolve("postplan")))
+  }
+
+  @Test
+  fun `create makes a worktree on its own branch from head`() = withRepo { home, repo ->
+    val worktree = WorktreeManager(home.resolve("worktrees")).create(repo.toString(), "Add share links")
+    assertEquals(home.resolve("worktrees/postplan/add-share-links").toString(), worktree.path)
+    assertEquals("j3/add-share-links", worktree.branch)
+    assertEquals(git(repo, "rev-parse", "HEAD"), worktree.baseCommit)
+    assertTrue(Path.of(worktree.path, "README.md").exists())
+    assertEquals("j3/add-share-links", git(Path.of(worktree.path), "branch", "--show-current"))
+    assertEquals("main", git(repo, "branch", "--show-current"))
+  }
+
+  @Test
+  fun `a second thread with the same title gets a numbered worktree`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    manager.create(repo.toString(), "Add share links")
+    val second = manager.create(repo.toString(), "Add share links")
+    assertTrue(second.path.endsWith("/add-share-links-2"), second.path)
+    assertEquals("j3/add-share-links-2", second.branch)
+    assertTrue(manager.create(repo.toString(), "Add share links").path.endsWith("/add-share-links-3"))
+  }
+
+  @Test
+  fun `a branch that already exists is not reused`() = withRepo { home, repo ->
+    git(repo, "branch", "j3/add-share-links")
+    val worktree = WorktreeManager(home.resolve("worktrees")).create(repo.toString(), "Add share links")
+    assertEquals("j3/add-share-links-2", worktree.branch)
+  }
+
+  @Test
+  fun `creating in a folder that is not a repository says so`() = withTempHome { home ->
+    val folder = Files.createDirectories(home.toRealPath().resolve("plain"))
+    val error = assertThrows(WorktreeException::class.java) { WorktreeManager(home.resolve("worktrees")).create(folder.toString(), "x") }
+    assertEquals("$folder is not a git repository, so a worktree cannot be made from it.", error.message)
+  }
+
+  @Test
+  fun `isRepository and headCommit`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    assertTrue(manager.isRepository(repo.toString()))
+    assertEquals(git(repo, "rev-parse", "HEAD"), manager.headCommit(repo.toString()))
+    val plain = Files.createDirectories(home.resolve("plain"))
+    assertFalse(manager.isRepository(plain.toString()))
+    assertNull(manager.headCommit(plain.toString()))
+    assertFalse(manager.isRepository(home.resolve("missing").toString()))
+  }
+
+  @Test
+  fun `a folder inside a repository is not itself a repository`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val inner = Files.createDirectories(repo.resolve("packages/web"))
+    assertFalse(manager.isRepository(inner.toString()))
+    assertNull(manager.headCommit(inner.toString()))
+    val error = assertThrows(WorktreeException::class.java) { manager.create(inner.toString(), "x") }
+    assertEquals("$inner is not a git repository, so a worktree cannot be made from it.", error.message)
+    assertEquals(1, git(repo, "worktree", "list").lines().size)
+  }
+
+  @Test
+  fun `status refuses a folder that is not a worktree`() = withRepo { home, repo ->
+    val inner = Files.createDirectories(repo.resolve("packages/web"))
+    val error = assertThrows(WorktreeException::class.java) { WorktreeManager(home.resolve("worktrees")).status(inner.toString()) }
+    assertEquals("$inner is not a git worktree, so j3 cannot tell what is in it.", error.message)
+  }
+
+  // --- status and remove ------------------------------------------------------------------------------------------
+
+  private fun commitIn(worktree: Path, name: String) {
+    Files.writeString(worktree.resolve(name), "x\n")
+    git(worktree, "add", "-A")
+    git(worktree, "commit", "-q", "-m", "add $name")
+  }
+
+  @Test
+  fun `a fresh worktree is safe to remove`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val status = manager.status(manager.create(repo.toString(), "t").path)
+    assertEquals(WorktreeStatus(true, 0, 0), status)
+    assertTrue(status.safeToRemove)
+  }
+
+  @Test
+  fun `an uncommitted file is counted`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val path = Path.of(manager.create(repo.toString(), "t").path)
+    Files.writeString(path.resolve("new.txt"), "x")
+    Files.writeString(path.resolve("README.md"), "changed\n")
+    val status = manager.status(path.toString())
+    assertEquals(2, status.uncommittedFiles)
+    assertFalse(status.safeToRemove)
+  }
+
+  @Test
+  fun `a commit only on the worktree's branch is counted`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val path = Path.of(manager.create(repo.toString(), "t").path)
+    commitIn(path, "a.txt")
+    commitIn(path, "b.txt")
+    assertEquals(WorktreeStatus(true, 0, 2), manager.status(path.toString()))
+  }
+
+  @Test
+  fun `a commit that another branch also has is not counted`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val worktree = manager.create(repo.toString(), "t")
+    commitIn(Path.of(worktree.path), "a.txt")
+    git(repo, "branch", "keep", worktree.branch)
+    assertEquals(WorktreeStatus(true, 0, 0), manager.status(worktree.path))
+  }
+
+  @Test
+  fun `remove refuses a worktree with work and says what is in it`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val path = Path.of(manager.create(repo.toString(), "t").path)
+    commitIn(path, "a.txt")
+    Files.writeString(path.resolve("new.txt"), "x")
+    val error = assertThrows(WorktreeException::class.java) { manager.remove(repo.toString(), path.toString()) }
+    assertEquals("This worktree has 1 uncommitted file and 1 commit that exists nowhere else. It was not removed.", error.message)
+    assertTrue(path.exists())
+  }
+
+  @Test
+  fun `remove with evenWithWork removes it and keeps the branch`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val worktree = manager.create(repo.toString(), "t")
+    Files.writeString(Path.of(worktree.path, "new.txt"), "x")
+    manager.remove(repo.toString(), worktree.path, evenWithWork = true)
+    assertFalse(Path.of(worktree.path).exists())
+    assertTrue(git(repo, "branch", "--list", worktree.branch).contains(worktree.branch))
+  }
+
+  @Test
+  fun `remove deletes a clean worktree and keeps the branch`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val worktree = manager.create(repo.toString(), "t")
+    manager.remove(repo.toString(), worktree.path)
+    assertFalse(Path.of(worktree.path).exists())
+    assertTrue(git(repo, "branch", "--list", worktree.branch).contains(worktree.branch))
+    assertFalse(git(repo, "worktree", "list").contains(worktree.path))
+  }
+
+  @Test
+  fun `status of a folder that is gone`() = withRepo { home, repo ->
+    val status = WorktreeManager(home.resolve("worktrees")).status(home.resolve("worktrees/postplan/nope").toString())
+    assertEquals(WorktreeStatus(false, 0, 0), status)
+    assertTrue(status.safeToRemove)
+  }
+}

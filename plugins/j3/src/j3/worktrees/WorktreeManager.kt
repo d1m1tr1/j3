@@ -1,0 +1,129 @@
+package j3.worktrees
+
+import j3.J3Paths
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+
+/** A thread's own checkout: where it is, the branch made for it, and the commit it was cut from. */
+data class Worktree(val path: String, val branch: String, val baseCommit: String)
+
+/** What would be lost if a worktree were removed now. */
+data class WorktreeStatus(val exists: Boolean, val uncommittedFiles: Int, val unsavedCommits: Int) {
+  val safeToRemove: Boolean get() = !exists || (uncommittedFiles == 0 && unsavedCommits == 0)
+}
+
+/** Something about a worktree went wrong. The message is written for the user. */
+class WorktreeException(message: String) : Exception(message)
+
+/**
+ * Makes and removes git worktrees for threads, under `<root>/<repository folder name>/<slug>`, each on a new branch
+ * `j3/<slug>` cut from the repository's current HEAD. The user's main checkout is never changed, nothing is pushed and
+ * no branch is ever deleted: removing a worktree removes its folder and leaves its branch.
+ *
+ * Plain git on the command line, so it works the same with or without a window open.
+ */
+class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
+  /**
+   * True when [folder] is the top folder of a git checkout. A folder that merely lies somewhere inside a repository does
+   * not count: git would answer for the repository around it, and a worktree made "from this folder" would really be a
+   * worktree of that other repository.
+   */
+  fun isRepository(folder: String): Boolean {
+    val path = Path.of(folder)
+    if (!Files.isDirectory(path)) return false
+    val top = try { git(folder, "rev-parse", "--show-toplevel") } catch (_: WorktreeException) { return false }
+    if (!top.ok || top.output.isEmpty()) return false
+    return try {
+      Path.of(top.output).toRealPath() == path.toRealPath()
+    }
+    catch (_: IOException) {
+      false
+    }
+  }
+
+  fun headCommit(folder: String): String? {
+    if (!isRepository(folder)) return null
+    return git(folder, "rev-parse", "HEAD").takeIf { it.ok }?.output
+  }
+
+  /** Creates a worktree named after [title]. A name already taken by a folder or a branch gets a number appended. */
+  fun create(repository: String, title: String): Worktree {
+    if (!isRepository(repository)) throw WorktreeException("$repository is not a git repository, so a worktree cannot be made from it.")
+    val base = headCommit(repository) ?: throw WorktreeException("$repository has no commits yet, so a worktree cannot be made from it.")
+    val parent = root.resolve(Path.of(repository).fileName.toString())
+    val name = slug(title)
+    for (attempt in 1..MAX_ATTEMPTS) {
+      val candidate = if (attempt == 1) name else "$name-$attempt"
+      val path = parent.resolve(candidate)
+      val branch = "j3/$candidate"
+      if (Files.exists(path) || git(repository, "show-ref", "--verify", "--quiet", "refs/heads/$branch").ok) continue
+      Files.createDirectories(parent)
+      git(repository, "worktree", "add", "-b", branch, path.toString(), base).orThrow()
+      return Worktree(path.toString(), branch, base)
+    }
+    throw WorktreeException("Could not find a free worktree name starting with \"$name\".")
+  }
+
+  fun status(worktree: String): WorktreeStatus {
+    if (!Files.isDirectory(Path.of(worktree))) return WorktreeStatus(false, 0, 0)
+    if (!isRepository(worktree)) throw WorktreeException("$worktree is not a git worktree, so j3 cannot tell what is in it.")
+    val uncommitted = git(worktree, "status", "--porcelain").orThrow().lines().count { it.isNotBlank() }
+    val branch = git(worktree, "branch", "--show-current").output
+    // Commits that only this worktree's branch has: gone for practical purposes if the branch is later cleaned up,
+    // and the thing a user most regrets losing. A commit that any other branch or any remote has is safe.
+    val others = if (branch.isEmpty()) arrayOf("--branches", "--remotes") else arrayOf("--exclude=$branch", "--branches", "--remotes")
+    val unsaved = git(worktree, "rev-list", "--count", "HEAD", "--not", *others).orThrow().toIntOrNull() ?: 0
+    return WorktreeStatus(true, uncommitted, unsaved)
+  }
+
+  /** Removes the worktree's folder, leaving its branch. Refuses when work would be lost, unless [evenWithWork]. */
+  fun remove(repository: String, worktree: String, evenWithWork: Boolean = false) {
+    val status = status(worktree)
+    if (!status.exists) {
+      git(repository, "worktree", "prune")
+      return
+    }
+    if (!status.safeToRemove && !evenWithWork) {
+      val parts = listOfNotNull(
+        status.uncommittedFiles.takeIf { it > 0 }?.let { "$it uncommitted ${if (it == 1) "file" else "files"}" },
+        status.unsavedCommits.takeIf { it > 0 }?.let { "$it ${if (it == 1) "commit that exists" else "commits that exist"} nowhere else" },
+      )
+      throw WorktreeException("This worktree has ${parts.joinToString(" and ")}. It was not removed.")
+    }
+    val args = if (evenWithWork) arrayOf("worktree", "remove", "--force", worktree) else arrayOf("worktree", "remove", worktree)
+    git(repository, *args).orThrow()
+  }
+
+  private class GitResult(val ok: Boolean, val output: String) {
+    fun orThrow(): String {
+      if (!ok) throw WorktreeException(output.lines().lastOrNull { it.isNotBlank() }?.removePrefix("fatal: ") ?: "git failed.")
+      return output
+    }
+  }
+
+  private fun git(dir: String, vararg args: String): GitResult {
+    val builder = ProcessBuilder(listOf("git") + args).directory(Path.of(dir).toFile()).redirectErrorStream(true)
+    // Never stop to ask for a password or passphrase: there is nobody at this prompt.
+    builder.environment()["GIT_TERMINAL_PROMPT"] = "0"
+    val process = try {
+      builder.start()
+    }
+    catch (_: IOException) {
+      throw WorktreeException("git was not found. Install git to use worktrees.")
+    }
+    process.outputStream.close()
+    val output = process.inputStream.bufferedReader().readText().trim()
+    if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+      process.destroyForcibly()
+      throw WorktreeException("git ${args.first()} did not finish within $GIT_TIMEOUT_SECONDS seconds.")
+    }
+    return GitResult(process.exitValue() == 0, output)
+  }
+
+  private companion object {
+    const val MAX_ATTEMPTS = 50
+    const val GIT_TIMEOUT_SECONDS = 60L
+  }
+}
