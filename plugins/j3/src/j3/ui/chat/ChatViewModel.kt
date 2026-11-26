@@ -49,6 +49,8 @@ data class ChatState(
   val filesListing: Boolean = false,
   /** Goes up each time the thread's files have been listed, so that a menu showing matches looks again. */
   val filesRevision: Int = 0,
+  /** Every agent j3 knows by name, for the picker; the thread's own is [agentName]. */
+  val agentNames: List<String> = emptyList(),
 )
 
 /**
@@ -65,6 +67,8 @@ class ChatViewModel(
   private val scope: CoroutineScope,
   private val comments: ReviewComments = ReviewComments(),
   private val drafts: Drafts = Drafts(),
+  /** The names of all agents, for the picker to show beside the thread's own. */
+  private val agentNames: List<String> = listOf(agentName),
 ) {
   // The thread's files for the `@` menu. Declared before the state below: reading the state looks at them.
   private val fileLock = Any()
@@ -291,6 +295,7 @@ class ChatViewModel(
       queued = session.queued.value,
       turnStartedAt = thread?.turnStartedAt,
       commands = session.commands.value,
+      agentNames = agentNames,
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },
     )

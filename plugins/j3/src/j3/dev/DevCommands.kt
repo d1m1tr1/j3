@@ -96,6 +96,13 @@ internal class DevCommands : ProjectActivity {
           "markdown-cut" -> say(project, "markdown-cut")
           "draft" -> draft(project)
           "at" -> at(project)
+          "picker" -> {
+            // One turn, so the agent has listed its models; then the picker is opened.
+            val id = say(project, "count")
+            j3.ui.chat.ComposerRequests.openPicker(id)
+            delay(1500)
+            LOG.info("j3 dev picker: models=${ThreadSessions.getInstance().get(id).models.value.map { it.id }}")
+          }
           "slash" -> {
             // One turn, so the agent has listed its commands; then `/c` in the box opens the menu.
             val id = say(project, "count")

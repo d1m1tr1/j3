@@ -55,6 +55,8 @@ class ChatViewModelTest {
       val f = fixture(background)
       assertEquals("New thread", f.model.state.value.title)
       assertEquals("Replay", f.model.state.value.agentName)
+      // Without a list of agents the picker still has the thread's own to show.
+      assertEquals(listOf("Replay"), f.model.state.value.agentNames)
       f.store.append(f.id, TranscriptItem.Notice("n1", "hello", false))
       val state = f.model.await { it.items.isNotEmpty() }
       assertEquals(listOf(TranscriptItem.Notice("n1", "hello", false)), state.items)

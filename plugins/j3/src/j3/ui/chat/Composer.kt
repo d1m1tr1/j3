@@ -102,9 +102,12 @@ fun Composer(state: ChatState, model: ChatViewModel) {
   DisposableEffect(model.threadId) {
     onDispose { model.closeDraft(input.text.toString()) }
   }
+  var pickerOpen by remember { mutableStateOf(false) }
   LaunchedEffect(model.threadId) {
     ComposerRequests.requests.collect { request ->
-      if (request.threadId == model.threadId) request.text?.let { show(it) }
+      if (request.threadId != model.threadId) return@collect
+      request.text?.let { show(it) }
+      if (request.openPicker) pickerOpen = true
     }
   }
   // The menu a `/` or `@` at the caret opens. Worked out from the text as it is, so it cannot disagree with it.
@@ -212,23 +215,7 @@ fun Composer(state: ChatState, model: ChatViewModel) {
       },
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(state.agentName, color = colors.text.info)
-      if (state.models.isNotEmpty()) {
-        ListComboBox(
-          items = state.models.map { it.label },
-          selectedIndex = state.models.indexOfFirst { it.id == state.modelId }.coerceAtLeast(0),
-          onSelectedItemChange = { index -> model.selectModel(state.models[index].id) },
-          modifier = Modifier.widthIn(min = 160.dp, max = 260.dp),
-        )
-      }
-      if (state.efforts.isNotEmpty()) {
-        ListComboBox(
-          items = state.efforts.map { it.label },
-          selectedIndex = state.efforts.indexOfFirst { it.id == state.effortId }.coerceAtLeast(0),
-          onSelectedItemChange = { index -> model.selectEffort(state.efforts[index].id) },
-          modifier = Modifier.widthIn(min = 90.dp, max = 150.dp),
-        )
-      }
+      ModelPicker(state, model, pickerOpen) { pickerOpen = it }
       ListComboBox(
         items = state.permissionModes.map { it.label },
         selectedIndex = state.permissionModes.indexOf(state.permissionMode).coerceAtLeast(0),
@@ -254,8 +241,11 @@ fun Composer(state: ChatState, model: ChatViewModel) {
   }
 }
 
-/** Asks the composer of a thread to do something, from outside its composable. [text] replaces what is in the box. */
-class ComposerRequest(val threadId: String, val text: String? = null)
+/**
+ * Asks the composer of a thread to do something, from outside its composable. [text] replaces what is in the box;
+ * [openPicker] opens the agent, model and effort picker.
+ */
+class ComposerRequest(val threadId: String, val text: String? = null, val openPicker: Boolean = false)
 
 object ComposerRequests {
   private val _requests = MutableSharedFlow<ComposerRequest>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -264,5 +254,10 @@ object ComposerRequests {
   /** Puts [text] in the box as if it had been typed, the caret after it. */
   fun type(threadId: String, text: String) {
     _requests.tryEmit(ComposerRequest(threadId, text))
+  }
+
+  /** Opens the agent, model and effort picker. */
+  fun openPicker(threadId: String) {
+    _requests.tryEmit(ComposerRequest(threadId, openPicker = true))
   }
 }
