@@ -64,3 +64,62 @@ internal fun runProcess(dir: String, command: List<String>, timeoutSeconds: Long
     Files.deleteIfExists(errorFile)
   }
 }
+
+/**
+ * The first [limit] entries of a NUL-separated git list (the `-z` forms). The output is read entry by entry and git is
+ * stopped once the limit is reached, so a checkout of any size costs no more than the limit. Null when git failed.
+ * As for [runGit], [dir] must be the top of a checkout.
+ */
+internal fun gitFields(dir: String, limit: Int, vararg args: String): List<String>? =
+  runFields(dir, listOf("git") + args, limit, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0"))
+
+/** Runs [command] and returns the first [limit] NUL-separated fields it prints; null when it failed or took longer than [timeoutSeconds]. */
+internal fun runFields(dir: String, command: List<String>, limit: Int, timeoutSeconds: Long, environment: Map<String, String> = emptyMap()): List<String>? {
+  val builder = ProcessBuilder(command).directory(Path.of(dir).toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
+  builder.environment().putAll(environment)
+  val process = try {
+    builder.start()
+  }
+  catch (_: IOException) {
+    throw GitUnavailable()
+  }
+  fun stop() {
+    process.descendants().forEach { it.destroyForcibly() }
+    process.destroyForcibly()
+  }
+  try {
+    process.outputStream.close()
+    val fields = ArrayList<String>()
+    // Read on the side, as in [runProcess]: reading here could not be given a time limit.
+    val reader = Thread({
+      try {
+        process.inputStream.buffered().use { input ->
+          val field = java.io.ByteArrayOutputStream()
+          while (fields.size < limit) {
+            val byte = input.read()
+            if (byte < 0) break
+            if (byte == 0) {
+              fields += field.toString(Charsets.UTF_8)
+              field.reset()
+            }
+            else field.write(byte)
+          }
+        }
+      }
+      catch (_: IOException) {
+      }
+    }, "j3-git-output")
+    reader.isDaemon = true
+    reader.start()
+    reader.join(timeoutSeconds * 1000)
+    // Still reading: the list is not looked at, the reader may be writing to it.
+    if (reader.isAlive) return null
+    // Enough was read. Whatever git still had to say is not waited for.
+    if (fields.size >= limit) return fields
+    if (!process.waitFor(5, TimeUnit.SECONDS) || process.exitValue() != 0) return null
+    return fields
+  }
+  finally {
+    stop()
+  }
+}

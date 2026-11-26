@@ -1,7 +1,7 @@
 package j3.ui.chat
 
 import j3.git.GitUnavailable
-import j3.git.runGit
+import j3.git.gitFields
 import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -19,12 +19,13 @@ fun listFiles(folder: Path, limit: Int = 20_000): List<String> {
   // Only the top of a checkout is asked: git would answer for whatever repository surrounds any other folder.
   if (Files.exists(folder.resolve(".git"))) {
     val listed = try {
-      runGit(folder.toString(), "ls-files", "--cached", "--others", "--exclude-standard", "-z").takeIf { it.ok }?.fields()
+      // Read up to the cap and no further: a checkout can hold far more files than a menu can use.
+      gitFields(folder.toString(), limit, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
     }
     catch (_: GitUnavailable) {
       null
     }
-    if (listed != null) return listed.distinct().sorted().take(limit)
+    if (listed != null) return listed.distinct().sorted()
   }
   val found = ArrayList<String>()
   try {

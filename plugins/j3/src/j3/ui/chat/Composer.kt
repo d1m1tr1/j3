@@ -112,7 +112,6 @@ fun Composer(state: ChatState, model: ChatViewModel) {
   val trigger = if (input.selection.collapsed) composerTrigger(text, input.selection.end) else null
   val commands = if (trigger?.kind == TriggerKind.COMMAND) matchCommands(state.commands, trigger.query) else emptyList()
   val fileTrigger = trigger?.kind == TriggerKind.FILE
-  LaunchedEffect(fileTrigger) { if (fileTrigger) model.fileMenuOpened() }
   // Looked up again when the query changes and when the folder has been listed, not on every redraw.
   val files = remember(if (fileTrigger) trigger?.query else null, state.filesRevision) { if (fileTrigger) model.files(trigger?.query ?: "") else emptyList() }
   val rows = if (fileTrigger) files.map(::fileRow) else commands.map(::commandRow)
@@ -124,6 +123,9 @@ fun Composer(state: ChatState, model: ChatViewModel) {
     selectedRow = 0
     dismissed = keptDismissal(trigger, dismissed)
   }
+  // Each time a file menu comes up, also after Esc and more typing: the folder may have changed since.
+  val fileMenu = fileTrigger && trigger != dismissed
+  LaunchedEffect(fileMenu) { if (fileMenu) model.fileMenuOpened() }
   val heldKey = remember { HeldKey<Key>() }
   val menu = menuOpen(trigger, rows.size + (if (status != null) 1 else 0), dismissed)
   val selected = selectedRow.coerceIn(0, (rows.size - 1).coerceAtLeast(0))

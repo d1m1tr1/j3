@@ -26,4 +26,24 @@ class GitCliTest {
     assertEquals("answer", run.output)
     assertEquals("warning", run.errors)
   }
+
+  @Test
+  fun `a list is read field by field and no further than the limit`() {
+    val dir = Files.createTempDirectory("j3-git").toString()
+    assertEquals(listOf("a", "b c", "d"), runFields(dir, listOf("/bin/sh", "-c", "printf 'a\\0b c\\0d\\0'"), limit = 10, timeoutSeconds = 10))
+    // Stands in for a checkout with no end of files: only the limit is read, and the command is not waited for.
+    val started = System.currentTimeMillis()
+    val capped = runFields(dir, listOf("/bin/sh", "-c", "yes path | tr '\\n' '\\0'"), limit = 5, timeoutSeconds = 20)
+    assertEquals(List(5) { "path" }, capped)
+    assertTrue(System.currentTimeMillis() - started < 6_000)
+  }
+
+  @Test
+  fun `a list from a command that failed or hung is no list`() {
+    val dir = Files.createTempDirectory("j3-git").toString()
+    assertEquals(null, runFields(dir, listOf("/bin/sh", "-c", "printf 'a\\0'; exit 3"), limit = 10, timeoutSeconds = 10))
+    val started = System.currentTimeMillis()
+    assertEquals(null, runFields(dir, listOf("/bin/sh", "-c", "printf 'a\\0'; sleep 30"), limit = 10, timeoutSeconds = 1))
+    assertTrue(System.currentTimeMillis() - started < 6_000)
+  }
 }
