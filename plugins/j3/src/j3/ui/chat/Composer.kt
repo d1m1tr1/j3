@@ -27,7 +27,6 @@ import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.text.TextRange
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
@@ -88,16 +87,16 @@ fun Composer(state: ChatState, model: ChatViewModel) {
     recall = Recall()
   }
   // The draft: read once when the box appears, then written as the text changes and when the box goes away.
-  // Nothing is written before the read is over, or an empty new box would erase the draft it is about to show.
-  val draftRead = remember { AtomicBoolean(false) }
+  // An empty new box writes nothing before the read is over, or it would erase the draft it is about to show.
   LaunchedEffect(model.threadId) {
     val draft = withContext(Dispatchers.IO) { model.draft() }
-    if (draft.isNotEmpty() && input.text.isEmpty()) show(draft)
-    draftRead.set(true)
+    val typed = input.text.toString()
+    // Typed while the draft was being read: that is the draft now.
+    if (typed.isNotEmpty()) model.saveDraft(typed) else if (draft.isNotEmpty()) show(draft)
     snapshotFlow { input.text.toString() }.drop(1).collect { model.saveDraft(it) }
   }
   DisposableEffect(model.threadId) {
-    onDispose { if (draftRead.get()) model.flushDraft(input.text.toString()) }
+    onDispose { model.closeDraft(input.text.toString()) }
   }
   /** ↑ and ↓ through the thread's earlier messages; false when the key is not for recall. */
   fun recallKey(up: Boolean): Boolean {

@@ -70,6 +70,8 @@ class ChatViewModel(
   private var draftWritten = 0L
   private var unsavedDraft: Pair<Long, String>? = null
   private var draftWriteWaiting = false
+  /** The text this view last read from the disk or handed over to be written; null before either. */
+  private var draftSeen: String? = null
 
   private val _state = MutableStateFlow(read())
   private fun refresh() = synchronized(refreshLock) { _state.value = read() }
@@ -117,7 +119,7 @@ class ChatViewModel(
   }
 
   /** The text left in this thread's box the last time; empty when there is none. Reads a file: not for the UI thread. */
-  fun draft(): String = drafts.read(threadId)
+  fun draft(): String = drafts.read(threadId).also { synchronized(draftLock) { draftSeen = it } }
 
   /**
    * Notes [text] as the draft. It reaches the disk within half a second, however fast the user types: one write
@@ -126,6 +128,7 @@ class ChatViewModel(
   fun saveDraft(text: String) {
     synchronized(draftLock) {
       unsavedDraft = ++draftNumber to text
+      draftSeen = text
       if (draftWriteWaiting) return
       draftWriteWaiting = true
     }
@@ -147,9 +150,22 @@ class ChatViewModel(
   fun flushDraft(text: String): Job {
     val number = synchronized(draftLock) {
       unsavedDraft = null
+      draftSeen = text
       ++draftNumber
     }
     return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, text) }
+  }
+
+  /**
+   * The box that shows [text] is going away. Writes the text if this box has something the disk does not: a write
+   * still waiting, or text it never noted. A box that only shows what it read or already saved writes nothing, so a
+   * second tab on the same thread cannot bring back a draft the first tab sent or replaced. Null when nothing is written.
+   */
+  fun closeDraft(text: String): Job? {
+    val needed = synchronized(draftLock) {
+      unsavedDraft != null || (text != draftSeen && (draftSeen != null || text.isNotEmpty()))
+    }
+    return if (needed) flushDraft(text) else null
   }
 
   /** Writes happen one at a time and never go back in time: an older text that comes late is dropped. */

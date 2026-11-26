@@ -57,6 +57,9 @@ private val REVIEW_HEADING = Regex("""\d+\. .* lines? \d+(-\d+)?""")
  * What the user typed in a message, without the review comments `j3.review.formatReview` puts in front of it: a first
  * line that starts with "Review comments on your changes.", then per comment an empty line, a numbered line naming the
  * place, and lines indented by three spaces. A message that does not have that shape is returned as it is.
+ *
+ * The shape cannot tell the user's own text from one more comment when that text starts exactly like the next
+ * numbered comment (`2. Foo.kt line 7`): such a start is taken for a comment and is not recalled.
  */
 private fun typedPart(message: String): String {
   val lines = message.lines()

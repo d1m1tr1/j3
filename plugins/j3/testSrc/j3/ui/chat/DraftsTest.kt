@@ -186,6 +186,51 @@ class DraftsTest {
   }
 
   @Test
+  fun `closing writes what is not saved yet, and nothing when there is nothing new`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals("", f.model.draft())
+      // Nothing typed: nothing to write.
+      assertNull(f.model.closeDraft(""))
+      f.model.saveDraft("half")
+      f.model.closeDraft("half")!!.join()
+      assertEquals("half", f.drafts.read(f.id))
+      assertNull(f.model.closeDraft("half"))
+      // Typed before the draft was even read, in a box that closes at once.
+      val other = fixture(background)
+      other.model.closeDraft("quick")!!.join()
+      assertEquals("quick", other.drafts.read(other.id))
+    }
+  }
+
+  @Test
+  fun `a second tab that only shows the draft does not bring it back after the first tab sent it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.flushDraft("count").join()
+      val second = ChatViewModel(f.id, f.store, ThreadSession(f.id, f.store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      assertEquals("count", second.draft())
+      f.model.send("count")
+      until { f.drafts.read(f.id) == "" }
+      assertNull(second.closeDraft("count"))
+      delay(200)
+      assertEquals("", f.drafts.read(f.id))
+    }
+  }
+
+  @Test
+  fun `a tab with older text does not overwrite what another tab typed later`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val second = ChatViewModel(f.id, f.store, ThreadSession(f.id, f.store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      second.flushDraft("older").join()
+      f.model.flushDraft("newer").join()
+      assertNull(second.closeDraft("older"))
+      assertEquals("newer", f.drafts.read(f.id))
+    }
+  }
+
+  @Test
   fun `sending removes the draft`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
