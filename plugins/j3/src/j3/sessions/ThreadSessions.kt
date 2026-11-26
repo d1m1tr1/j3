@@ -4,7 +4,9 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.service
 import j3.actions.ProjectActions
+import com.intellij.util.EnvironmentUtil
 import j3.agents.AgentDefinitions
+import j3.worktrees.SetupRunner
 import j3.threads.ThreadStore
 import kotlinx.coroutines.CoroutineScope
 import java.util.concurrent.ConcurrentHashMap
@@ -20,7 +22,12 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   fun get(threadId: String): ThreadSession = sessions.computeIfAbsent(threadId) { id ->
     val thread = store.get(id) ?: error("Thread $id does not exist.")
     val agent = AgentDefinitions.byId(thread.agentId) ?: AgentDefinitions.replay
-    ThreadSession(id, store, agent, scope, setupScripts = { repository -> ProjectActions.load(repository).setupCommands })
+    ThreadSession(
+      id, store, agent, scope,
+      setupScripts = { repository -> ProjectActions.load(repository).setupCommands },
+      // The login shell's environment, as for agents: a script must find the same PATH as it would in a terminal.
+      setupRunner = SetupRunner(environment = EnvironmentUtil.getEnvironmentMap()),
+    )
   }
 
   fun closeAll() {

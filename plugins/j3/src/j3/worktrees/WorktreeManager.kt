@@ -9,8 +9,12 @@ import java.util.concurrent.TimeUnit
 /** A thread's own checkout: where it is, the branch made for it, and the commit it was cut from. */
 data class Worktree(val path: String, val branch: String, val baseCommit: String)
 
-/** What would be lost if a worktree were removed now. */
-data class WorktreeStatus(val exists: Boolean, val uncommittedFiles: Int, val unsavedCommits: Int) {
+/**
+ * What would be lost if a worktree were removed now. [ignoredEntries] are files and folders git ignores: usually build
+ * output, sometimes a local `.env`. They do not make a worktree unsafe to remove, but they are deleted with it, so
+ * whoever offers the removal has to say so.
+ */
+data class WorktreeStatus(val exists: Boolean, val uncommittedFiles: Int, val unsavedCommits: Int, val ignoredEntries: Int = 0) {
   val safeToRemove: Boolean get() = !exists || (uncommittedFiles == 0 && unsavedCommits == 0)
 }
 
@@ -69,13 +73,18 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
   fun status(worktree: String): WorktreeStatus {
     if (!Files.isDirectory(Path.of(worktree))) return WorktreeStatus(false, 0, 0)
     if (!isRepository(worktree)) throw WorktreeException("$worktree is not a git worktree, so j3 cannot tell what is in it.")
-    val uncommitted = git(worktree, "status", "--porcelain").orThrow().lines().count { it.isNotBlank() }
+    // Every untracked file, whatever the user's own git settings hide, and ignored entries marked "!!".
+    val entries = git(worktree, "status", "--porcelain", "--untracked-files=all", "--ignored").orThrow().lines().filter { it.isNotBlank() }
+    val ignored = entries.count { it.startsWith("!!") }
+    val uncommitted = entries.size - ignored
     val branch = git(worktree, "branch", "--show-current").output
     // Commits that only this worktree's branch has: gone for practical purposes if the branch is later cleaned up,
     // and the thing a user most regrets losing. A commit that any other branch or any remote has is safe.
     val others = if (branch.isEmpty()) arrayOf("--branches", "--remotes") else arrayOf("--exclude=$branch", "--branches", "--remotes")
-    val unsaved = git(worktree, "rev-list", "--count", "HEAD", "--not", *others).orThrow().toIntOrNull() ?: 0
-    return WorktreeStatus(true, uncommitted, unsaved)
+    // An answer that is not a number must not be read as "none": that would call a worktree safe that may not be.
+    val unsaved = git(worktree, "rev-list", "--count", "HEAD", "--not", *others).orThrow().toIntOrNull()
+                  ?: throw WorktreeException("git could not say which commits in $worktree exist nowhere else.")
+    return WorktreeStatus(true, uncommitted, unsaved, ignored)
   }
 
   /** Removes the worktree's folder, leaving its branch. Refuses when work would be lost, unless [evenWithWork]. */
@@ -96,21 +105,27 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
     git(repository, *args).orThrow()
   }
 
-  private class GitResult(val ok: Boolean, val output: String) {
+  /** [output] is what git printed as its answer; warnings and errors are kept apart in [errors] so they are never parsed as data. */
+  private class GitResult(val ok: Boolean, val output: String, val errors: String) {
     fun orThrow(): String {
-      if (!ok) throw WorktreeException(output.lines().lastOrNull { it.isNotBlank() }?.removePrefix("fatal: ") ?: "git failed.")
+      if (!ok) {
+        val line = (errors.lines() + output.lines()).lastOrNull { it.isNotBlank() }
+        throw WorktreeException(line?.removePrefix("fatal: ")?.removePrefix("error: ") ?: "git failed.")
+      }
       return output
     }
   }
 
   private fun git(dir: String, vararg args: String): GitResult {
-    val builder = ProcessBuilder(listOf("git") + args).directory(Path.of(dir).toFile()).redirectErrorStream(true)
+    val errorFile = Files.createTempFile("j3-git", ".err")
+    val builder = ProcessBuilder(listOf("git") + args).directory(Path.of(dir).toFile()).redirectError(errorFile.toFile())
     // Never stop to ask for a password or passphrase: there is nobody at this prompt.
     builder.environment()["GIT_TERMINAL_PROMPT"] = "0"
     val process = try {
       builder.start()
     }
     catch (_: IOException) {
+      Files.deleteIfExists(errorFile)
       throw WorktreeException("git was not found. Install git to use worktrees.")
     }
     process.outputStream.close()
@@ -119,7 +134,8 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
       process.destroyForcibly()
       throw WorktreeException("git ${args.first()} did not finish within $GIT_TIMEOUT_SECONDS seconds.")
     }
-    return GitResult(process.exitValue() == 0, output)
+    val errors = try { Files.readString(errorFile).trim() } catch (_: IOException) { "" } finally { Files.deleteIfExists(errorFile) }
+    return GitResult(process.exitValue() == 0, output, errors)
   }
 
   private companion object {

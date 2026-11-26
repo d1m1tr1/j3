@@ -6,6 +6,7 @@ import j3.permissions.PermissionMode
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
+import j3.worktrees.SetupApprovals
 import j3.worktrees.WorktreeManager
 import j3.worktrees.git
 import j3.worktrees.gitRepo
@@ -38,7 +39,8 @@ class ThreadSessionWorktreeTest {
     val store = ThreadStore()
     val id = store.create(project.toString(), "replay", null, "New thread", wantsWorktree).id
     if (mode != null) store.update(id) { it.copy(permissionMode = mode) }
-    val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setupScripts = { setup })
+    val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setupScripts = { setup },
+                                setupApprovals = SetupApprovals(real.resolve("approved-setup.json")))
     return Fixture(store, id, session, project, real)
   }
 
@@ -135,7 +137,7 @@ class ThreadSessionWorktreeTest {
   @Test
   fun `setup scripts run in the worktree before the agent and are reported`() = withTempHome { home ->
     agentTest { background ->
-      val f = fixture(background, home, wantsWorktree = true, setup = listOf("touch setup-ran", "echo second"))
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setup = listOf("touch setup-ran", "echo second"))
       f.session.send("pwd")
       assertTrue(Path.of(f.thread().worktreePath!!, "setup-ran").exists())
       assertFalse(f.repo.resolve("setup-ran").exists())
@@ -150,7 +152,7 @@ class ThreadSessionWorktreeTest {
   @Test
   fun `a failing setup script is reported and the turn still runs`() = withTempHome { home ->
     agentTest { background ->
-      val f = fixture(background, home, wantsWorktree = true, setup = listOf("echo boom; exit 2", "touch after-failure"))
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setup = listOf("echo boom; exit 2", "touch after-failure"))
       f.session.send("pwd")
       val failure = f.notices()[1]
       assertEquals("Setup: echo boom; exit 2 — failed.\nboom", failure.text)
@@ -158,6 +160,118 @@ class ThreadSessionWorktreeTest {
       // A later script still gets its chance: one broken step should not hide the state of the rest.
       assertTrue(Path.of(f.thread().worktreePath!!, "after-failure").exists())
       assertEquals(f.thread().worktreePath, f.answer())
+    }
+  }
+
+  // --- setup scripts are someone else's commands: they need a yes ---------------------------------------------------
+
+  private suspend fun Fixture.awaitOpenPermission(): TranscriptItem.Permission {
+    while (true) {
+      store.transcript(id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }?.let { return it }
+      delay(20)
+    }
+  }
+
+  @Test
+  fun `setup scripts are shown and wait for a yes before they run`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true, setup = listOf("touch setup-ran", "echo second"))
+      val turn = launch { f.session.send("pwd") }
+      val ask = f.awaitOpenPermission()
+      assertEquals("Run this repository's setup scripts in the new worktree?\n`touch setup-ran`\n`echo second`", ask.title)
+      assertEquals(listOf("Run" to true, "Skip" to false), ask.choices.map { it.label to it.allows })
+      assertEquals(j3.threads.ThreadState.WAITING, f.thread().state)
+      assertFalse(Path.of(f.thread().worktreePath!!, "setup-ran").exists())
+      f.session.answer(ask.key, ask.choices.first { it.allows }.id)
+      turn.join()
+      assertTrue(Path.of(f.thread().worktreePath!!, "setup-ran").exists())
+      assertEquals(f.thread().worktreePath, f.answer())
+    }
+  }
+
+  @Test
+  fun `skipped setup scripts do not run and the turn goes on`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true, setup = listOf("touch setup-ran"))
+      val turn = launch { f.session.send("pwd") }
+      val ask = f.awaitOpenPermission()
+      f.session.answer(ask.key, ask.choices.first { !it.allows }.id)
+      turn.join()
+      assertFalse(Path.of(f.thread().worktreePath!!, "setup-ran").exists())
+      assertTrue(f.notices().any { it.text == "Setup scripts were skipped." })
+      assertEquals(f.thread().worktreePath, f.answer())
+    }
+  }
+
+  @Test
+  fun `approved setup scripts are not asked about again until they change`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val approvals = SetupApprovals(real.resolve("approved-setup.json"))
+      val repo = gitRepo(real.resolve("src").resolve("postplan"))
+      val store = ThreadStore()
+      fun session(setup: List<String>): Pair<String, ThreadSession> {
+        val id = store.create(repo.toString(), "replay", null, "New thread", true).id
+        return id to ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setupScripts = { setup }, setupApprovals = approvals)
+      }
+      suspend fun openAsk(id: String): TranscriptItem.Permission? {
+        repeat(40) {
+          store.transcript(id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }?.let { return it }
+          if (store.transcript(id).any { it is TranscriptItem.AgentMessage }) return null
+          delay(25)
+        }
+        return null
+      }
+      val (first, firstSession) = session(listOf("touch one"))
+      val t1 = launch { firstSession.send("pwd") }
+      firstSession.answer(openAsk(first)!!.key, "run")
+      t1.join()
+      val (second, secondSession) = session(listOf("touch one"))
+      val t2 = launch { secondSession.send("pwd") }
+      assertNull(openAsk(second), "the same scripts for the same repository were approved already")
+      t2.join()
+      assertTrue(Path.of(store.get(second)!!.worktreePath!!, "one").exists())
+      val (third, thirdSession) = session(listOf("touch one", "touch two"))
+      val t3 = launch { thirdSession.send("pwd") }
+      val again = openAsk(third)
+      assertTrue(again != null, "changed scripts must be asked about again")
+      thirdSession.answer(again!!.key, "skip")
+      t3.join()
+    }
+  }
+
+  @Test
+  fun `stop during setup ends the script and nothing is sent to the agent`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setup = listOf("sleep 30"))
+      val started = System.currentTimeMillis()
+      val turn = launch { f.session.send("pwd") }
+      while (f.thread().worktreePath == null) delay(20)
+      delay(200)
+      f.session.stop()
+      turn.join()
+      assertTrue(System.currentTimeMillis() - started < 10_000)
+      assertTrue(f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage })
+      assertEquals("Stopped.", f.notices().last().text)
+      assertEquals(j3.threads.ThreadState.IDLE, f.thread().state)
+    }
+  }
+
+  @Test
+  fun `a worktree that cannot be made ends the turn instead of working in the main checkout`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS)
+      // A branch called exactly "j3" makes every "j3/<name>" branch impossible to create.
+      git(f.repo, "branch", "j3")
+      f.session.send("pwd")
+      assertTrue(f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage }, "the agent must not have been started")
+      assertNull(f.thread().worktreePath)
+      assertTrue(f.thread().wantsWorktree, "the thread still wants its worktree, so the next message tries again")
+      val notice = f.notices().single()
+      assertTrue(notice.isError)
+      assertTrue(notice.text.startsWith("The worktree could not be created:"), notice.text)
+      assertTrue(notice.text.endsWith("Nothing was sent to the agent."), notice.text)
+      assertEquals(j3.threads.ThreadState.IDLE, f.thread().state)
     }
   }
 

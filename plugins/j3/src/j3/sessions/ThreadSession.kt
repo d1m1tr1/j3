@@ -13,10 +13,12 @@ import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.threads.TranscriptReducer
+import j3.agents.PermissionChoice
+import j3.worktrees.SetupApprovals
 import j3.worktrees.SetupRunner
-import j3.worktrees.WorktreeException
 import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,6 +45,7 @@ class ThreadSession(
   /** The commands to run in a new worktree before the agent starts, given the thread's repository. */
   private val setupScripts: (repository: String) -> List<String> = { emptyList() },
   private val setupRunner: SetupRunner = SetupRunner(),
+  private val setupApprovals: SetupApprovals = SetupApprovals(),
 ) {
   private val _models = MutableStateFlow<List<ModelChoice>>(emptyList())
 
@@ -67,6 +70,9 @@ class ThreadSession(
   private val openPermissions = ConcurrentHashMap<String, OpenPermission>()
 
   private val modeLock = Mutex()
+
+  /** The question "run this repository's setup scripts?" while it is waiting for an answer: its transcript key and the answer. */
+  @Volatile private var pendingSetup: Pair<String, CompletableDeferred<String?>>? = null
 
   /**
    * Starts a turn that belongs to this session, not to whoever asked for it. The chat tab uses this: closing the tab
@@ -93,7 +99,12 @@ class ThreadSession(
       store.update(threadId) {
         it.copy(state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title)
       }
-      prepareWorkspace(text, turn, reducer)
+      if (!prepareWorkspace(text, turn, reducer)) return
+      if (stopRequested) {
+        // Stopped while the worktree was being set up: the agent is not even started.
+        store.append(threadId, reducer.notice("Stopped.", isError = false))
+        return
+      }
       val hadConnection = connection != null
       val connection = connect(reducer) ?: return
       if (stopRequested) {
@@ -155,6 +166,11 @@ class ThreadSession(
 
   /** Answers an open permission request. A null [choiceId] dismisses it. */
   suspend fun answer(permissionKey: String, choiceId: String?) {
+    pendingSetup?.takeIf { it.first == permissionKey }?.let { (key, answer) ->
+      markResolved(key, choiceId, automatic = false)
+      answer.complete(choiceId)
+      return
+    }
     val open = openPermissions.remove(permissionKey) ?: return
     markResolved(permissionKey, choiceId, automatic = false)
     if (openPermissions.isEmpty() && running.get()) setState(ThreadState.WORKING)
@@ -219,6 +235,10 @@ class ThreadSession(
   suspend fun stop() {
     if (!running.get()) return
     stopRequested = true
+    pendingSetup?.let { (key, answer) ->
+      markResolved(key, null, automatic = false)
+      answer.complete(null)
+    }
     connection?.cancel()
   }
 
@@ -229,41 +249,84 @@ class ThreadSession(
   /**
    * Before a thread's first turn: gives it its worktree if it asked for one, and notes the commit it starts from.
    * A worktree is made here and not when the thread is created because only now is there a message to name it after.
+   *
+   * Returns false when the turn must not go on. A thread that asked for a worktree and could not get one does not fall
+   * back to the project folder: the user asked for the work to be kept apart from their checkout, and an agent let
+   * loose there instead is the opposite. The one exception is a folder that is not a repository at all, where there is
+   * nothing to keep apart from.
    */
-  private suspend fun prepareWorkspace(text: String, turn: Int, reducer: TranscriptReducer) {
-    val thread = store.get(threadId) ?: return
+  private suspend fun prepareWorkspace(text: String, turn: Int, reducer: TranscriptReducer): Boolean {
+    val thread = store.get(threadId) ?: return false
     if (!thread.wantsWorktree || thread.worktreePath != null) {
       if (turn == 1 && thread.baseCommit == null) {
-        val head = withContext(Dispatchers.IO) { worktrees.headCommit(thread.projectPath) }
+        val head = withContext(Dispatchers.IO) { runCatching { worktrees.headCommit(thread.projectPath) }.getOrNull() }
         if (head != null) store.update(threadId) { it.copy(baseCommit = head) }
       }
-      return
+      return true
     }
     val worktree = try {
       withContext(Dispatchers.IO) {
         if (!worktrees.isRepository(thread.projectPath)) null else worktrees.create(thread.projectPath, text)
       }
     }
-    catch (e: WorktreeException) {
-      store.update(threadId) { it.copy(wantsWorktree = false) }
-      store.append(threadId, reducer.notice("${e.message} This thread works in the project folder instead.", isError = true))
-      return
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      val why = (e.message ?: e.javaClass.simpleName).trimEnd('.')
+      store.append(threadId, reducer.notice("The worktree could not be created: $why. Nothing was sent to the agent.", isError = true))
+      return false
     }
     if (worktree == null) {
       store.update(threadId) { it.copy(wantsWorktree = false) }
       store.append(threadId, reducer.notice("${thread.projectPath} is not a git repository, so this thread works in the folder itself.", isError = true))
-      return
+      return true
     }
     store.update(threadId) { it.copy(worktreePath = worktree.path, branch = worktree.branch, baseCommit = worktree.baseCommit) }
     store.append(threadId, reducer.notice("Working in a new worktree on branch ${worktree.branch}.", isError = false))
+
+    val commands = setupScripts(thread.projectPath)
+    if (commands.isEmpty() || !mayRunSetup(thread.projectPath, commands, turn, reducer)) return true
     // Each script is run even if an earlier one failed, so the user sees the state of all of them at once.
-    for (command in setupScripts(thread.projectPath)) {
-      if (stopRequested) return
-      val result = withContext(Dispatchers.IO) { setupRunner.run(command, worktree.path) }
+    for (command in commands) {
+      if (stopRequested) return true
+      val result = withContext(Dispatchers.IO) { setupRunner.run(command, worktree.path) { stopRequested } }
+      if (stopRequested) return true
       val notice = if (result.ok) reducer.notice("Setup: $command — done.", isError = false)
                    else reducer.notice("Setup: $command — failed.\n${result.tail}".trimEnd(), isError = true)
       store.append(threadId, notice)
     }
+    return true
+  }
+
+  /**
+   * Setup scripts come from the repository's `j3.json`, so they are commands someone else wrote. They run only in
+   * Full access, or after the user has seen exactly these commands for this repository and said yes; that yes is
+   * remembered until the commands change.
+   */
+  private suspend fun mayRunSetup(repository: String, commands: List<String>, turn: Int, reducer: TranscriptReducer): Boolean {
+    val mode = store.get(threadId)?.permissionMode ?: return false
+    if (mode == PermissionMode.FULL_ACCESS || setupApprovals.isApproved(repository, commands)) return true
+    val key = "setup-t$turn"
+    val title = "Run this repository's setup scripts in the new worktree?\n" + commands.joinToString("\n") { "`$it`" }
+    val answer = CompletableDeferred<String?>()
+    pendingSetup = key to answer
+    store.append(threadId, TranscriptItem.Permission(key, "", title, listOf(PermissionChoice("run", "Run", true), PermissionChoice("skip", "Skip", false))))
+    store.flush(threadId)
+    setState(ThreadState.WAITING)
+    val choice = try {
+      answer.await()
+    }
+    finally {
+      pendingSetup = null
+    }
+    if (running.get()) setState(ThreadState.WORKING)
+    if (choice == "run") {
+      setupApprovals.approve(repository, commands)
+      return true
+    }
+    if (!stopRequested) store.append(threadId, reducer.notice("Setup scripts were skipped.", isError = false))
+    return false
   }
 
   /** The existing connection, or a newly started one. On failure writes an error notice and returns null. */

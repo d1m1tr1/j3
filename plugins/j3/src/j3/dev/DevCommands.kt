@@ -184,6 +184,8 @@ internal class DevCommands : ProjectActivity {
       """{"scripts":[{"name":"Setup","command":"touch setup-ran","runOnWorktreeCreate":true},{"name":"Test","command":"echo tests"}]}""")
     J3Projects().add(repository)
     val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    // Full access, so the setup script runs without the question a real thread would get first.
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
     sessions.get(thread.id).send("pwd")
     val after = sessions.store.get(thread.id) ?: return
     withContext(Dispatchers.EDT) {

@@ -109,6 +109,42 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `untracked files in a new folder are each counted`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val path = Path.of(manager.create(repo.toString(), "t").path)
+    Files.createDirectories(path.resolve("notes"))
+    Files.writeString(path.resolve("notes/a.txt"), "x")
+    Files.writeString(path.resolve("notes/b.txt"), "x")
+    assertEquals(2, manager.status(path.toString()).uncommittedFiles)
+  }
+
+  @Test
+  fun `untracked files count even when the user's git hides them`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val path = Path.of(manager.create(repo.toString(), "t").path)
+    git(repo, "config", "status.showUntrackedFiles", "no")
+    Files.writeString(path.resolve("new.txt"), "x")
+    assertEquals(1, manager.status(path.toString()).uncommittedFiles)
+  }
+
+  @Test
+  fun `ignored files are counted on their own and would be deleted with the folder`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    Files.writeString(repo.resolve(".gitignore"), ".env\nbuild/\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "ignore")
+    val path = Path.of(manager.create(repo.toString(), "t").path)
+    Files.writeString(path.resolve(".env"), "SECRET=1")
+    Files.createDirectories(path.resolve("build"))
+    Files.writeString(path.resolve("build/out.bin"), "x")
+    val status = manager.status(path.toString())
+    assertEquals(0, status.uncommittedFiles)
+    assertEquals(2, status.ignoredEntries)
+    // Ignored things are usually build output, so they do not block removal; the caller must say they go too.
+    assertTrue(status.safeToRemove)
+  }
+
+  @Test
   fun `a commit only on the worktree's branch is counted`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     val path = Path.of(manager.create(repo.toString(), "t").path)

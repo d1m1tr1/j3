@@ -107,7 +107,8 @@ internal class ThreadsController(private val project: Project, private val scope
       val remove = withContext(Dispatchers.EDT) {
         Messages.showYesNoDialog(
           project,
-          "The worktree of \"${thread.title}\" has nothing uncommitted and no commits that exist only there. Remove its folder? The branch ${thread.branch} is kept.",
+          "The worktree of \"${thread.title}\" has nothing uncommitted and no commits that exist only there. Remove its folder? The branch ${thread.branch} is kept." +
+          (if (status.ignoredEntries > 0) "\n\n${status.ignoredEntries} ignored ${if (status.ignoredEntries == 1) "file or folder" else "files or folders"} in it (build output, or local files such as .env) will be deleted with it." else ""),
           "Settle Thread", "Remove Folder", "Keep", null,
         ) == Messages.YES
       }
@@ -116,7 +117,7 @@ internal class ThreadsController(private val project: Project, private val scope
         manager.remove(thread.projectPath, worktree)
         sessions.close(threadId)
         sessions.store.update(threadId) { it.copy(worktreePath = null, wantsWorktree = false) }
-        sessions.store.append(threadId, TranscriptItem.Notice("worktree-removed-${System.nanoTime()}", "The worktree folder was removed. Branch ${thread.branch} is kept.", false))
+        sessions.store.append(threadId, TranscriptItem.Notice("worktree-removed-${System.nanoTime()}", "The worktree folder was removed. Branch ${thread.branch} is kept. If this thread is continued, it works in ${thread.projectPath}, not on that branch.", false))
         sessions.store.flush(threadId)
       }
       catch (e: WorktreeException) {
