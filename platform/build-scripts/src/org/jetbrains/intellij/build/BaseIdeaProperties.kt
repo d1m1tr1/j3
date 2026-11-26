@@ -17,6 +17,7 @@ val REBASED_BUNDLED_PLUGINS = DEFAULT_BUNDLED_PLUGINS + persistentListOf(
   "intellij.vcs.gitlab",
   "intellij.terminal",
   "intellij.textmate.plugin",
+  "intellij.platform.compose.plugin",
   "intellij.j3",
 )
 

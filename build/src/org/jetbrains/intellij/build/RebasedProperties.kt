@@ -247,7 +247,8 @@ fun intellijCommunityBaseFragment(platformPrefix: String? = null): ProductModule
   moduleSet(CommunityModuleSets.ideCommon())
   // from upstream:
   // the bundled Compose plugin needs the Compose runtime
-  //moduleSet(CommunityModuleSets.composeRuntime())
+  // j3: the Compose UI plugin (bundled for the j3 UI) needs the Compose runtime in the platform
+  moduleSet(CommunityModuleSets.composeRuntime())
   //moduleSet(CommunityModuleSets.platformResourceDefaults())
   //moduleSet(CommunityModuleSets.rdCommon())
 

@@ -12,6 +12,8 @@ Every change j3 makes to files it does not own. Check this list when merging a n
 | `.idea/modules.xml` | Added `intellij.j3` and `intellij.j3.tests` | Registers the j3 modules |
 | `platform/build-scripts/src/org/jetbrains/intellij/build/BaseIdeaProperties.kt` | Added `"intellij.j3"` to `REBASED_BUNDLED_PLUGINS` | Bundles the j3 plugin into the app |
 | `build/bazel-generated-file-list.txt`, `build/dev-dist-content/dev_dist_content_sets.bzl`, `build/dev-dist-launch/idea_community.launch.json`, `build/dev_dist_plan.bzl` | Regenerated, not hand-edited | Produced by `./build/jpsModelToBazelCommunityOnly.cmd` and `./bazel.cmd run //build:dev_dist_generator`. On a merge conflict, take upstream's version and rerun both |
+| `platform/build-scripts/src/org/jetbrains/intellij/build/BaseIdeaProperties.kt` | Added `"intellij.platform.compose.plugin"` to `REBASED_BUNDLED_PLUGINS` | Rebased strips Compose; the j3 UI is written in Compose and Jewel |
+| `build/src/org/jetbrains/intellij/build/RebasedProperties.kt` | Un-commented `moduleSet(CommunityModuleSets.composeRuntime())` | The Compose UI plugin needs the Compose runtime modules in the platform |
 | `platform/platform-impl/src/com/intellij/diagnostic/GithubIssueReporter.kt` | `submit` returns false when `bugReportUrl` is null instead of `!!` | With the bug-report URL nulled above, "Report to GitHub" in the error dialog would have thrown |
 
 Note on `dev_dist_content_sets.bzl`: regenerating also removed `intellij.grid.plugin` from the bundled set. That is not a j3 change. Rebased had already commented it out of the bundle (`ProductModulesLayout.kt:97`) and its committed generated file was stale.

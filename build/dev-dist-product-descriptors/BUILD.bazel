@@ -64,6 +64,10 @@ dev_dist_product_descriptor(
     },
     main_module = "intellij.idea.community.customization",
     module_set_table = DEV_DIST_MODULE_SETS,
-    module_sets = ["intellij.moduleSets.ide.common"],
+    module_sets = [
+        # do not sort,
+        "intellij.moduleSets.ide.common",
+        "intellij.moduleSets.compose.runtime",
+    ],
     private_content_modules = ["intellij.libraries.sqlite"],
 )

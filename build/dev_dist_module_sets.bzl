@@ -42,6 +42,25 @@ DEV_DIST_MODULE_SETS = {
             "intellij.platform.externalProcessAuthHelper",
         ],
     ),
+    "intellij.moduleSets.compose.runtime": struct(
+        modules = [
+            "intellij.libraries.compose.runtime.desktop",
+            "intellij.libraries.compose.swing",
+            "intellij.platform.compose.swing",
+        ],
+        nested = [
+        ],
+        packed = {
+            "intellij.libraries.compose.runtime.desktop": "//libraries/compose-runtime-desktop:compose-runtime-desktop_content_module_jar",
+            "intellij.libraries.compose.swing": "//libraries/compose-swing-ui:compose-swing_content_module_jar",
+            "intellij.platform.compose.swing": "//platform/compose/swing-ui:swing_content_module_jar",
+        },
+        module_system_loaded = [
+            "intellij.libraries.compose.runtime.desktop",
+            "intellij.libraries.compose.swing",
+            "intellij.platform.compose.swing",
+        ],
+    ),
     "intellij.moduleSets.core.ide": struct(
         modules = [
             "intellij.platform.ide",

@@ -16,6 +16,7 @@
       "pathsSelector": "J3263.7307",
       "jnaNativeDir": "plugins/jna-plugin/lib/jna",
       "pty4jNativeDir": "plugins/pty4j-plugin/lib/pty4j",
+      "skikoNativeDir": "plugins/platform-compose-plugin/lib/skiko-awt-runtime-all",
       "platformPrefix": "Rebased",
       "nativeAccess": true
     }
@@ -36,6 +37,7 @@
         "pathsSelector": "J3263.7307",
         "jnaNativeDir": "plugins/jna-plugin/lib/jna",
         "pty4jNativeDir": "plugins/pty4j-plugin/lib/pty4j",
+        "skikoNativeDir": "plugins/platform-compose-plugin/lib/skiko-awt-runtime-all",
         "platformPrefix": "Rebased",
         "nativeAccess": true
       },

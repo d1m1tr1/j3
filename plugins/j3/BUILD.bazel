@@ -1,6 +1,7 @@
 load("@community//build:tests-options.bzl", "jps_test")
 load("@jps_dynamic_deps_community//:targets.bzl", "dev_dist_plugin")
 load("@rules_jvm//:jvm.bzl", "jvm_library")
+load("//build:compiler-options.bzl", "create_kotlinc_options")
 
 ### auto-generated section `dev intellij.j3` start
 dev_dist_plugin(
@@ -13,6 +14,15 @@ dev_dist_plugin(
 ### auto-generated section `dev intellij.j3` end
 
 ### auto-generated section `build intellij.j3` start
+create_kotlinc_options(
+    name = "custom_j3",
+    opt_in = [
+        "androidx.compose.foundation.ExperimentalFoundationApi",
+        "kotlinx.coroutines.ExperimentalCoroutinesApi",
+    ],
+    plugin_options = ["plugin:androidx.compose.compiler.plugins.kotlin:generateFunctionKeyMetaAnnotations=true"],
+)
+
 jvm_library(
     name = "j3",
     srcs = glob(
@@ -23,6 +33,7 @@ jvm_library(
         ],
         allow_empty = True,
     ),
+    kotlinc_opts = ":custom_j3",
     module_name = "intellij.j3",
     resource_strip_prefix = "resources",
     resources = glob(
@@ -37,6 +48,14 @@ jvm_library(
         "//platform/ide-core",
         "//platform/platform-impl:ide-impl",
         "//libraries/kotlinx/coroutines/core",
+        "//platform/compose",
+        "//platform/compose/markdown",
+        "//libraries/compose-runtime-desktop",
+        "//libraries/compose-foundation-desktop",
+        "//libraries/skiko",
+        "//libraries/kotlinx/serialization/core",
+        "//libraries/kotlinx/serialization/json",
+        "//platform/core-ui",
         "//platform/projectModel-api:projectModel",
         "//platform/vcs-api:vcs",
         "//platform/vcs-impl",
@@ -51,6 +70,7 @@ jvm_library(
         [],
         allow_empty = True,
     ),
+    kotlinc_opts = ":custom_j3",
     module_name = "intellij.j3",
     visibility = ["//visibility:public"],
     runtime_deps = [
@@ -61,6 +81,14 @@ jvm_library(
         "//platform/ide-core:ide-core_test_lib",
         "//platform/platform-impl:ide-impl_test_lib",
         "//libraries/kotlinx/coroutines/core:core_test_lib",
+        "//platform/compose:compose_test_lib",
+        "//platform/compose/markdown:markdown_test_lib",
+        "//libraries/compose-runtime-desktop:compose-runtime-desktop_test_lib",
+        "//libraries/compose-foundation-desktop:compose-foundation-desktop_test_lib",
+        "//libraries/skiko:skiko_test_lib",
+        "//libraries/kotlinx/serialization/core:core_test_lib",
+        "//libraries/kotlinx/serialization/json:json_test_lib",
+        "//platform/core-ui:core-ui_test_lib",
         "//platform/projectModel-api:projectModel_test_lib",
         "//platform/vcs-api:vcs_test_lib",
         "//platform/vcs-impl:vcs-impl_test_lib",

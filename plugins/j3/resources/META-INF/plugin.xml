@@ -6,11 +6,20 @@
 
   <dependencies>
     <plugin id="Git4Idea"/>
+    <plugin id="com.intellij.modules.compose"/>
+    <module name="intellij.platform.compose"/>
+    <module name="intellij.platform.jewel.foundation"/>
+    <module name="intellij.platform.jewel.ui"/>
+    <module name="intellij.platform.jewel.ideLafBridge"/>
+    <module name="intellij.libraries.skiko"/>
+    <module name="intellij.libraries.compose.foundation.desktop"/>
+    <module name="intellij.libraries.compose.runtime.desktop"/>
   </dependencies>
 
   <extensions defaultExtensionNs="com.intellij">
     <postStartupActivity implementation="j3.J3Startup"/>
     <postStartupActivity implementation="j3.workspace.J3WorkspaceOpenedMarker"/>
+    <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
   </extensions>
 
   <applicationListeners>
