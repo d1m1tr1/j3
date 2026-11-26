@@ -51,6 +51,12 @@
       <keyboard-shortcut keymap="$default" first-keystroke="control alt C"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta alt C" replace-all="true"/>
     </action>
+    <group id="j3.Layout">
+      <action id="j3.ToggleThreads" class="j3.ui.ToggleThreadsAction" text="Thread List" description="Show or hide the thread list"/>
+      <action id="j3.ToggleThreadPanel" class="j3.ui.ToggleThreadPanelAction" text="Thread Panel" description="Show or hide the panel about the selected thread"/>
+      <action id="j3.ToggleTerminal" class="j3.ui.ToggleTerminalAction" text="Terminal" description="Show or hide the terminal"/>
+      <add-to-group group-id="MainToolbarRight" anchor="first"/>
+    </group>
   </actions>
 
   <applicationListeners>

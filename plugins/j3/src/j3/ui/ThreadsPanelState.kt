@@ -49,7 +49,13 @@ data class ThreadRow(
 
 data class ThreadGroup(val title: String, val rows: List<ThreadRow>)
 
-data class ThreadsPanelState(val groups: List<ThreadGroup>) {
+data class ThreadsPanelState(
+  val groups: List<ThreadGroup>,
+  /** `2 working · 1 needs you`, or empty when nothing is going on. */
+  val summary: String = "",
+  /** The first thread waiting for the user, for the summary to lead to. */
+  val needsYouId: String? = null,
+) {
   /** Whether anything shown counts time by the second. */
   val ticking: Boolean get() = groups.any { group -> group.rows.any { it.live && it.time.isNotEmpty() } }
 }
@@ -132,5 +138,15 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
   if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, withProject = false) })
   val settled = threads.filter { it.state == ThreadState.SETTLED }
   if (settled.isNotEmpty()) groups += ThreadGroup("Settled", settled.map { row(it, withProject = true) })
-  return ThreadsPanelState(groups)
+  // Needing the user: an open approval or question, and a failure they have not looked at yet.
+  val needsYou = threads.filter {
+    it.state == ThreadState.WAITING ||
+    (it.state == ThreadState.IDLE && it.outcome == TurnOutcome.FAILED && it.id != selectedId && (it.finishedAt ?: 0) > it.readAt)
+  }
+  val workingCount = threads.count { it.state == ThreadState.WORKING }
+  val summary = listOfNotNull(
+    workingCount.takeIf { it > 0 }?.let { "$it working" },
+    needsYou.size.takeIf { it > 0 }?.let { if (it == 1) "1 needs you" else "$it need you" },
+  ).joinToString(" · ")
+  return ThreadsPanelState(groups, summary, needsYou.firstOrNull()?.id)
 }

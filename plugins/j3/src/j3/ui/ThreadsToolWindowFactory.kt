@@ -8,6 +8,9 @@ import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.DumbAware
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.wm.ToolWindow
@@ -41,6 +44,9 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val controller = project.service<ThreadsController>()
+    toolWindow.setTitleActions(listOf(object : DumbAwareAction("New Thread", "Start a new thread", AllIcons.General.Add) {
+      override fun actionPerformed(e: AnActionEvent) = controller.actions.newThread()
+    }))
     // The tool window is already titled "Threads"; an untitled single tab avoids showing the word twice.
     toolWindow.addComposeTab("") {
       val state by controller.state.collectAsState()

@@ -164,4 +164,34 @@ class ThreadsPanelStateTest {
     assertEquals(false, mayRemoveWorktree(settled, settled.copy(turnStartedAt = 7, state = ThreadState.WORKING)))
     assertEquals(false, mayRemoveWorktree(settled, null))
   }
+
+  // --- the one-line summary ---------------------------------------------------------------------------------------------
+
+  @Test
+  fun `the summary counts what is working and what is waiting for the user`() {
+    val threads = listOf(
+      thread("A", "/x", ThreadState.WORKING), thread("B", "/x", ThreadState.WORKING),
+      thread("C", "/x", ThreadState.WAITING), thread("D", "/x", ThreadState.IDLE),
+    )
+    val state = threadsPanelState(threads, now)
+    assertEquals("2 working · 1 needs you", state.summary)
+    assertEquals("C", state.needsYouId)
+  }
+
+  @Test
+  fun `a part with nothing to count is left out, and nothing at all gives no summary`() {
+    assertEquals("1 working", threadsPanelState(listOf(thread("A", "/x", ThreadState.WORKING)), now).summary)
+    assertEquals("2 need you", threadsPanelState(listOf(thread("A", "/x", ThreadState.WAITING), thread("B", "/x", ThreadState.WAITING).copy(question = true)), now).summary)
+    val quiet = threadsPanelState(listOf(thread("A", "/x", ThreadState.IDLE), thread("B", "/x", ThreadState.SETTLED)), now)
+    assertEquals("", quiet.summary)
+    assertEquals(null, quiet.needsYouId)
+  }
+
+  @Test
+  fun `a failed turn also needs the user, but only until they have seen it`() {
+    val failed = idle { it.copy(outcome = TurnOutcome.FAILED, finishedAt = 5, readAt = 0) }
+    assertEquals("1 needs you", threadsPanelState(listOf(failed), now).summary)
+    assertEquals("", threadsPanelState(listOf(failed.copy(readAt = 9)), now).summary)
+    assertEquals("", threadsPanelState(listOf(failed), now, selectedId = "A").summary)
+  }
 }

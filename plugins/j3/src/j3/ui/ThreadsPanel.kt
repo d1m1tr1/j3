@@ -25,7 +25,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.intellij.openapi.diagnostic.Logger
 import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.Text
 
 private val LOG = Logger.getInstance("j3.ui.ThreadsPanel")
@@ -44,9 +43,10 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   val dim = JewelTheme.globalColors.text.info
   Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    DefaultButton(onClick = actions.newThread) { Text("New thread") }
+    // Starting a thread is the "+" in this panel's title bar. Only an empty list says so in words.
     if (state.groups.isEmpty()) {
       Text("No threads yet", color = dim)
+      Text("Start one", color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable(onClick = actions.newThread))
       return@Column
     }
     var collapsed by remember { mutableStateOf(setOf("Settled")) }
@@ -68,6 +68,13 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
           items(group.rows, key = { "${group.title}:${it.threadId}" }) { row -> ThreadRowView(row, actions) }
         }
       }
+    }
+    if (state.summary.isNotEmpty()) {
+      // Where to look next: leads to the first thread that is waiting for an answer.
+      Text(
+        state.summary, color = if (state.needsYouId != null) statusColor(ThreadStatus.APPROVAL) else dim,
+        modifier = Modifier.clickable(enabled = state.needsYouId != null) { state.needsYouId?.let(actions.open) },
+      )
     }
     if (bar != null) {
       Row(
