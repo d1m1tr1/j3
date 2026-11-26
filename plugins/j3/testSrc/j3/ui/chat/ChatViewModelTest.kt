@@ -107,6 +107,36 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `the thread's files are listed when a file menu opens, and again only after a turn has ended`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = java.nio.file.Files.createDirectories(home.resolve("project"))
+      java.nio.file.Files.writeString(folder.resolve("alpha.txt"), "a")
+      val store = ThreadStore()
+      val id = store.create(folder.toString(), "replay", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      // Nothing is listed before a menu asks.
+      assertEquals(emptyList<String>(), model.files(""))
+      assertFalse(model.state.value.filesListing)
+      model.fileMenuOpened()
+      model.await { it.filesRevision == 1 && !it.filesListing }
+      assertEquals(listOf("alpha.txt"), model.files(""))
+      assertEquals(listOf("alpha.txt"), model.files("alp"))
+      // No turn since: the list is kept, however often the menu opens.
+      java.nio.file.Files.writeString(folder.resolve("beta.txt"), "b")
+      model.fileMenuOpened()
+      delay(300)
+      assertEquals(1, model.state.value.filesRevision)
+      assertEquals(listOf("alpha.txt"), model.files(""))
+      // A turn may have changed the folder: the next menu lists it again.
+      model.send("count")
+      model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      model.fileMenuOpened()
+      model.await { it.filesRevision == 2 }
+      assertEquals(listOf("alpha.txt", "beta.txt"), model.files(""))
+    }
+  }
+
+  @Test
   fun `the state offers the agent's modes and shows the thread's`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

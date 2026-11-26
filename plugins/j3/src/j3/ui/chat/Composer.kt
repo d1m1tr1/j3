@@ -111,7 +111,12 @@ fun Composer(state: ChatState, model: ChatViewModel) {
   val text = input.text.toString()
   val trigger = if (input.selection.collapsed) composerTrigger(text, input.selection.end) else null
   val commands = if (trigger?.kind == TriggerKind.COMMAND) matchCommands(state.commands, trigger.query) else emptyList()
-  val rows = commands.map(::commandRow)
+  val fileTrigger = trigger?.kind == TriggerKind.FILE
+  LaunchedEffect(fileTrigger) { if (fileTrigger) model.fileMenuOpened() }
+  // Looked up again when the query changes and when the folder has been listed, not on every redraw.
+  val files = remember(if (fileTrigger) trigger?.query else null, state.filesRevision) { if (fileTrigger) model.files(trigger?.query ?: "") else emptyList() }
+  val rows = if (fileTrigger) files.map(::fileRow) else commands.map(::commandRow)
+  val status = if (fileTrigger && rows.isEmpty() && state.filesListing) "Listing files…" else null
   /** The trigger as it was when Esc closed its menu; the menu stays closed until the trigger changes. */
   var dismissed by remember { mutableStateOf<Trigger?>(null) }
   var selectedRow by remember { mutableStateOf(0) }
@@ -120,11 +125,11 @@ fun Composer(state: ChatState, model: ChatViewModel) {
     dismissed = keptDismissal(trigger, dismissed)
   }
   val heldKey = remember { HeldKey<Key>() }
-  val menu = menuOpen(trigger, rows.size, dismissed)
+  val menu = menuOpen(trigger, rows.size + (if (status != null) 1 else 0), dismissed)
   val selected = selectedRow.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
   fun pick(index: Int) {
     val at = trigger ?: return
-    val insert = commands.getOrNull(index)?.let(::commandText) ?: return
+    val insert = (if (fileTrigger) files.getOrNull(index)?.let(::mention) else commands.getOrNull(index)?.let(::commandText)) ?: return
     val (picked, caret) = applyPick(text, at, insert)
     input.edit {
       replace(0, length, picked)
@@ -183,7 +188,7 @@ fun Composer(state: ChatState, model: ChatViewModel) {
       val count = state.comments.size
       Text("$count ${if (count == 1) "comment goes" else "comments go"} with your next message", color = colors.text.info)
     }
-    if (menu) ComposerMenu(rows, selected) { pick(it) }
+    if (menu) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
     TextArea(
       state = input,
       placeholder = { Text("Ask for a change", color = colors.text.info) },

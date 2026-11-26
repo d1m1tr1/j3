@@ -1,0 +1,129 @@
+package j3.ui.chat
+
+import j3.worktrees.git
+import j3.worktrees.gitRepo
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+
+class FileIndexTest {
+  private fun write(root: Path, path: String) {
+    val file = root.resolve(path)
+    Files.createDirectories(file.parent)
+    Files.writeString(file, "x\n")
+  }
+
+  @Test
+  fun `a repository is listed the way git sees it`(@TempDir dir: Path) {
+    val repo = gitRepo(dir.resolve("repo"))
+    write(repo, "src/share/ShareLink.kt")
+    write(repo, ".gitignore")
+    Files.writeString(repo.resolve(".gitignore"), "build/\n*.log\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "more")
+    write(repo, "notes/new file.txt")
+    write(repo, "build/out.bin")
+    write(repo, "debug.log")
+    assertEquals(listOf(".gitignore", "README.md", "notes/new file.txt", "src/share/ShareLink.kt"), listFiles(repo))
+  }
+
+  @Test
+  fun `a plain folder is walked, without its git folder`(@TempDir dir: Path) {
+    write(dir, "a.txt")
+    write(dir, "sub/b.txt")
+    write(dir, "sub/deep/c.txt")
+    // Not the top of a checkout: a stray `.git` folder further down is skipped, not read.
+    write(dir, "sub/.git/config")
+    assertEquals(listOf("a.txt", "sub/b.txt", "sub/deep/c.txt"), listFiles(dir))
+  }
+
+  @Test
+  fun `a folder inside someone else's repository is not listed as that repository`(@TempDir dir: Path) {
+    val repo = gitRepo(dir.resolve("repo"))
+    write(repo, "inner/only.txt")
+    assertEquals(listOf("only.txt"), listFiles(repo.resolve("inner")))
+  }
+
+  @Test
+  fun `a link that points out of the folder is not followed`(@TempDir dir: Path) {
+    val outside = dir.resolve("outside")
+    write(outside, "secret.txt")
+    val folder = dir.resolve("folder")
+    write(folder, "mine.txt")
+    Files.createSymbolicLink(folder.resolve("link"), outside)
+    Files.createSymbolicLink(folder.resolve("file-link.txt"), outside.resolve("secret.txt"))
+    assertEquals(listOf("mine.txt"), listFiles(folder))
+  }
+
+  @Test
+  fun `a link in a repository is not followed either`(@TempDir dir: Path) {
+    val outside = dir.resolve("outside")
+    write(outside, "secret.txt")
+    val repo = gitRepo(dir.resolve("repo"))
+    Files.createSymbolicLink(repo.resolve("link"), outside)
+    assertFalse(listFiles(repo).any { it.contains("secret") })
+  }
+
+  @Test
+  fun `listing stops at the cap`(@TempDir dir: Path) {
+    for (i in 1..30) write(dir, "d${i % 3}/f$i.txt")
+    assertEquals(10, listFiles(dir, limit = 10).size)
+    val repo = gitRepo(dir.resolve("repo"))
+    for (i in 1..30) write(repo, "f$i.txt")
+    assertEquals(10, listFiles(repo, limit = 10).size)
+  }
+
+  @Test
+  fun `a folder that is not there lists nothing`(@TempDir dir: Path) {
+    assertEquals(emptyList<String>(), listFiles(dir.resolve("gone")))
+  }
+
+  @Test
+  fun `matches in the file name come before matches in the folder, shorter paths first`() {
+    val paths = listOf(
+      "share/other/Main.kt", "src/share/ShareLinkTest.kt", "docs/sharing.md", "src/share/ShareLink.kt", "src/SomeHandlerA.kt", "README.md",
+    )
+    assertEquals(
+      listOf("docs/sharing.md", "src/share/ShareLink.kt", "src/share/ShareLinkTest.kt", "src/SomeHandlerA.kt", "share/other/Main.kt"),
+      matchFiles(paths, "Sha"),
+    )
+    // Every character in order, not necessarily side by side; case does not matter.
+    assertEquals(listOf("src/share/ShareLink.kt", "src/share/ShareLinkTest.kt"), matchFiles(paths, "shlink"))
+    assertEquals(listOf("src/share/ShareLink.kt", "src/share/ShareLinkTest.kt"), matchFiles(paths, "src/share"))
+    assertEquals(emptyList<String>(), matchFiles(paths, "zzz"))
+  }
+
+  @Test
+  fun `an empty query offers the first paths in order, and no more than the limit`() {
+    val paths = (1..50).map { "f%02d.txt".format(it) }
+    assertEquals(paths.take(20), matchFiles(paths, ""))
+    assertEquals(paths.take(3), matchFiles(paths, "", limit = 3))
+    assertEquals(listOf("f01.txt", "f10.txt", "f11.txt"), matchFiles(paths, "1", limit = 3))
+  }
+
+  @Test
+  fun `a path is written into a message with an at sign, in backticks when it has a space`() {
+    assertEquals("@src/a.kt", mention("src/a.kt"))
+    assertEquals("@`notes/new file.txt`", mention("notes/new file.txt"))
+  }
+
+  @Test
+  fun `a file row shows the name and its folder`() {
+    assertEquals(MenuRow("ShareLink.kt", "src/share"), fileRow("src/share/ShareLink.kt"))
+    assertEquals(MenuRow("README.md", ""), fileRow("README.md"))
+  }
+
+  @Test
+  fun `the menu shows eight rows and keeps the selected one in sight`() {
+    assertEquals(0..7, menuWindow(0, 20))
+    assertEquals(0..7, menuWindow(7, 20))
+    assertEquals(1..8, menuWindow(8, 20))
+    assertEquals(12..19, menuWindow(19, 20))
+    assertEquals(0..2, menuWindow(1, 3))
+    assertTrue(menuWindow(0, 0).isEmpty())
+  }
+}

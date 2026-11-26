@@ -95,6 +95,7 @@ internal class DevCommands : ProjectActivity {
           }
           "markdown-cut" -> say(project, "markdown-cut")
           "draft" -> draft(project)
+          "at" -> at(project)
           "slash" -> {
             // One turn, so the agent has listed its commands; then `/c` in the box opens the menu.
             val id = say(project, "count")
@@ -389,6 +390,29 @@ internal class DevCommands : ProjectActivity {
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
     LOG.info("j3 dev ask: waiting=${sessions.store.transcript(thread.id).count { it is TranscriptItem.Permission && !it.resolved }}")
+  }
+
+  /** A Replay thread on the dev repository with a few files in it, and `@Sha` typed: the file menu must list the matches. */
+  private suspend fun at(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    withContext(Dispatchers.IO) {
+      for (path in listOf("src/share/ShareLink.kt", "src/share/ShareLinkTest.kt", "docs/sharing.md", "src/Main.kt")) {
+        val file = java.nio.file.Path.of(repository, path)
+        Files.createDirectories(file.parent)
+        Files.writeString(file, "// $path\n")
+      }
+    }
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    delay(1500)
+    j3.ui.chat.ComposerRequests.type(thread.id, "@Sha")
+    delay(1500)
+    LOG.info("j3 dev at: files=${withContext(Dispatchers.IO) { j3.ui.chat.listFiles(java.nio.file.Path.of(repository)) }}")
   }
 
   /** A Replay thread with a draft on disk, opened: the box must show the draft. */

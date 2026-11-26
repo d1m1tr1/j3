@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.nio.file.Path
 
 /** Everything the chat tab shows, as one value. */
 data class ChatState(
@@ -44,6 +45,10 @@ data class ChatState(
   val turnStartedAt: Long? = null,
   /** The agent's own commands, for the `/` menu. Empty until the agent has started, and for agents that list none. */
   val commands: List<AgentCommand> = emptyList(),
+  /** True while the thread's files are being listed for the first time, for the `@` menu to say so. */
+  val filesListing: Boolean = false,
+  /** Goes up each time the thread's files have been listed, so that a menu showing matches looks again. */
+  val filesRevision: Int = 0,
 )
 
 /**
@@ -61,6 +66,15 @@ class ChatViewModel(
   private val comments: ReviewComments = ReviewComments(),
   private val drafts: Drafts = Drafts(),
 ) {
+  // The thread's files for the `@` menu. Declared before the state below: reading the state looks at them.
+  private val fileLock = Any()
+  private var fileList: List<String>? = null
+  private var filesLoading = false
+  private var filesLoadedOnce = false
+  /** When the thread's last turn had ended at the time of the last listing; a later end means the files may have changed. */
+  private var filesLoadedFor: Long? = null
+  private var filesRevision = 0
+
   // Several things can ask for a refresh at the same moment, on different threads. Reading and publishing is one
   // step, so an older reading can never be published over a newer one and leave the view behind for good.
   // Declared before the listeners below are started: they use it straight away.
@@ -182,6 +196,41 @@ class ChatViewModel(
     }
   }
 
+  /**
+   * A file menu has opened. The thread's folder is listed the first time, and again when a turn has ended since the
+   * last listing; off the caller's thread either way. Until a first list is there, the state says it is being made.
+   */
+  fun fileMenuOpened() {
+    val thread = store.get(threadId) ?: return
+    val turnEnd = thread.finishedAt
+    synchronized(fileLock) {
+      if (filesLoading || (filesLoadedOnce && filesLoadedFor == turnEnd)) return
+      filesLoading = true
+    }
+    refresh()
+    scope.launch(Dispatchers.IO) {
+      var listed: List<String>? = null
+      try {
+        listed = try { listFiles(Path.of(thread.workDir)) } catch (_: java.io.IOException) { emptyList() }
+      }
+      finally {
+        synchronized(fileLock) {
+          filesLoading = false
+          if (listed != null) {
+            fileList = listed
+            filesLoadedOnce = true
+            filesLoadedFor = turnEnd
+            filesRevision++
+          }
+        }
+        refresh()
+      }
+    }
+  }
+
+  /** The files of the thread's folder that match [query], best first. Empty until the folder has been listed. */
+  fun files(query: String): List<String> = matchFiles(synchronized(fileLock) { fileList } ?: emptyList(), query)
+
   /** The thread's earlier messages for ↑, newest first. */
   fun recall(): List<String> = recallable(_state.value.items)
 
@@ -242,6 +291,8 @@ class ChatViewModel(
       queued = session.queued.value,
       turnStartedAt = thread?.turnStartedAt,
       commands = session.commands.value,
+      filesListing = synchronized(fileLock) { filesLoading && fileList == null },
+      filesRevision = synchronized(fileLock) { filesRevision },
     )
   }
 }
