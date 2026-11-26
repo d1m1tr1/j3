@@ -34,6 +34,16 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import org.jetbrains.jewel.ui.component.TextField
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.sp
@@ -83,6 +93,63 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
       }
     }
     val scope = rememberCoroutineScope()
+    // Find in thread: the bar, what it found, and which match is in front.
+    var findOpen by remember { mutableStateOf(false) }
+    val findQuery = rememberTextFieldState()
+    var findCurrent by remember { mutableStateOf(-1) }
+    val matches = remember(state.items, findQuery.text, findOpen) { if (findOpen) findInThread(state.items, findQuery.text.toString()) else emptyList() }
+    val currentKey = matches.getOrNull(findCurrent)?.itemKey
+    fun blockOf(itemKey: String) = state.blocks.indexOfFirst { block ->
+      when (block) {
+        is ChatBlock.Single -> block.item.key == itemKey
+        is ChatBlock.Activity -> block.steps.any { it.key == itemKey }
+      }
+    }
+    fun go(forward: Boolean) {
+      findCurrent = nextMatch(matches.size, findCurrent, forward)
+      val key = matches.getOrNull(findCurrent)?.itemKey ?: return
+      val index = blockOf(key)
+      if (index < 0) return
+      // A match inside a folded run of steps is no use hidden: its fold is opened.
+      (state.blocks[index] as? ChatBlock.Activity)?.let { toggled[it.key] = true }
+      follow = false
+      scope.launch { list.animateScrollToItem(index) }
+    }
+    LaunchedEffect(model.threadId) {
+      FindRequests.requests.collect { request ->
+        if (request.threadId != model.threadId) return@collect
+        findOpen = true
+        request.query?.let { findQuery.edit { replace(0, length, it) } }
+      }
+    }
+    // The first match comes into view as soon as there is one; typing more keeps to the nearest that still matches.
+    LaunchedEffect(matches.size, findOpen) {
+      if (!findOpen) findCurrent = -1
+      else if (matches.isEmpty()) findCurrent = -1
+      else if (findCurrent !in matches.indices) { findCurrent = -1; go(forward = true) }
+    }
+    if (findOpen) {
+      val colors = JewelTheme.globalColors
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        TextField(
+          state = findQuery, placeholder = { Text("Find in thread", color = colors.text.info) },
+          modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (event.key) {
+              Key.Enter -> { go(forward = !event.isShiftPressed); true }
+              Key.Escape -> { findOpen = false; true }
+              else -> false
+            }
+          },
+        )
+        Text(findSummary(findQuery.text.toString(), matches, findCurrent), color = colors.text.info)
+        OutlinedButton(onClick = { go(forward = false) }, enabled = matches.isNotEmpty()) { Text("↑") }
+        OutlinedButton(onClick = { go(forward = true) }, enabled = matches.isNotEmpty()) { Text("↓") }
+        OutlinedButton(onClick = { findOpen = false }) { Text("Close") }
+      }
+    }
     LaunchedEffect(list.isScrollInProgress) {
       if (!list.isScrollInProgress) follow = !list.canScrollForward
     }
@@ -97,11 +164,19 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
       SelectionContainer {
         LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
           items(state.blocks, key = { it.key }) { block ->
-            when (block) {
-              is ChatBlock.Single -> ItemView(block.item, model, onOpenDiff)
-              is ChatBlock.Activity -> {
-                val open = toggled[block.key] ?: block.running
-                ActivityView(block, open, { toggled[block.key] = !open }, model, onOpenDiff, if (block.running) elapsed else null)
+            // The block holding the match in front is outlined; marking the words inside it is not done.
+            val found = currentKey != null && when (block) {
+              is ChatBlock.Single -> block.item.key == currentKey
+              is ChatBlock.Activity -> block.steps.any { it.key == currentKey }
+            }
+            val mark = if (found) Modifier.border(1.dp, JewelTheme.globalColors.outlines.focused, RoundedCornerShape(8.dp)).padding(6.dp) else Modifier
+            Box(mark) {
+              when (block) {
+                is ChatBlock.Single -> ItemView(block.item, model, onOpenDiff)
+                is ChatBlock.Activity -> {
+                  val open = toggled[block.key] ?: block.running
+                  ActivityView(block, open, { toggled[block.key] = !open }, model, onOpenDiff, if (block.running) elapsed else null)
+                }
               }
             }
           }

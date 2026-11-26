@@ -77,6 +77,12 @@ internal class DevCommands : ProjectActivity {
           "queue" -> queue(project)
           "ask" -> ask(project)
           "markdown" -> say(project, "markdown")
+          "find" -> {
+            say(project, "markdown")
+            ThreadSessions.getInstance().store.list().firstOrNull()?.let { j3.ui.chat.FindRequests.open(it.id, "link") }
+            delay(1500)
+            LOG.info("j3 dev find: opened")
+          }
           "markdown-cut" -> say(project, "markdown-cut")
           "scratch" -> scratch(project)
           else -> LOG.info("j3 dev: unknown command '$command'")

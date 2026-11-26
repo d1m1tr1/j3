@@ -1,0 +1,85 @@
+package j3.ui.chat
+
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.project.DumbAwareAction
+import j3.threads.TranscriptItem
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+
+/** An item of the conversation that contains what is being looked for, and how often. */
+data class FindMatch(val itemKey: String, val occurrences: Int)
+
+/** The text of an item that a person reads in the conversation; null for items that are controls, not text. */
+private fun searchable(item: TranscriptItem): String? = when (item) {
+  is TranscriptItem.UserMessage -> item.text
+  is TranscriptItem.AgentMessage -> item.text
+  is TranscriptItem.Thought -> item.text
+  is TranscriptItem.ToolCall -> item.title
+  is TranscriptItem.Notice -> item.text
+  else -> null
+}
+
+/** Where [query] occurs in the conversation, in order. Case does not matter; the text is taken as typed, not as a pattern. */
+fun findInThread(items: List<TranscriptItem>, query: String): List<FindMatch> {
+  val wanted = query.trim()
+  if (wanted.isEmpty()) return emptyList()
+  return items.mapNotNull { item ->
+    val text = searchable(item) ?: return@mapNotNull null
+    var count = 0
+    var from = text.indexOf(wanted, ignoreCase = true)
+    while (from >= 0) {
+      count++
+      from = text.indexOf(wanted, from + wanted.length, ignoreCase = true)
+    }
+    if (count == 0) null else FindMatch(item.key, count)
+  }
+}
+
+/** `2 of 4`, `No matches`, or nothing while there is nothing to look for. */
+fun findSummary(query: String, matches: List<FindMatch>, current: Int): String = when {
+  query.isBlank() -> ""
+  matches.isEmpty() -> "No matches"
+  else -> "${current.coerceIn(0, matches.lastIndex) + 1} of ${matches.size}"
+}
+
+/**
+ * The match to go to from [current], round and round. [current] may be out of range: the conversation changes while
+ * the agent writes, and the place held is brought back inside before moving. -1 when there is nothing to go to.
+ */
+fun nextMatch(count: Int, current: Int, forward: Boolean): Int {
+  if (count <= 0) return -1
+  if (current < 0) return if (forward) 0 else count - 1
+  if (current >= count) return if (forward) 0 else count - 1
+  return if (forward) (current + 1) % count else (current - 1 + count) % count
+}
+
+/** Asks the chat of a thread to open its find bar. [query] is put in the box when given. */
+class FindRequest(val threadId: String, val query: String? = null)
+
+object FindRequests {
+  private val _requests = MutableSharedFlow<FindRequest>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  val requests: SharedFlow<FindRequest> = _requests
+
+  fun open(threadId: String, query: String? = null) {
+    _requests.tryEmit(FindRequest(threadId, query))
+  }
+}
+
+/** ⌘F in a thread: opens the find bar of the conversation in front. */
+internal class FindInThreadAction : DumbAwareAction() {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  private fun thread(e: AnActionEvent): String? =
+    e.project?.let { (FileEditorManager.getInstance(it).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId }
+
+  override fun update(e: AnActionEvent) {
+    e.presentation.isEnabledAndVisible = thread(e) != null
+  }
+
+  override fun actionPerformed(e: AnActionEvent) {
+    thread(e)?.let { FindRequests.open(it) }
+  }
+}

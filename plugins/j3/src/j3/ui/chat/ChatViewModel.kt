@@ -43,7 +43,7 @@ data class ChatState(
  * actions on. Holds no Compose types, so it is tested without a window.
  */
 class ChatViewModel(
-  private val threadId: String,
+  val threadId: String,
   private val store: ThreadStore,
   private val session: ThreadSession,
   private val agentName: String,
