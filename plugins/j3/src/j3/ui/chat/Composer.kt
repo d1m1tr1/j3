@@ -40,11 +40,28 @@ fun Composer(state: ChatState, model: ChatViewModel) {
   val input = rememberTextFieldState()
   fun send() {
     val text = input.text.toString()
-    if ((text.isBlank() && state.comments.isEmpty()) || !state.canSend) return
+    // While a turn runs the same action queues the message instead of sending it.
+    if (text.isBlank() && state.comments.isEmpty()) return
     model.send(text)
     input.clearText()
   }
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (state.queued.isNotEmpty()) {
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Queued for when this turn ends (not saved if j3 is closed)", color = JewelTheme.globalColors.text.info)
+        for (message in state.queued) {
+          Row(
+            Modifier.fillMaxWidth().border(1.dp, JewelTheme.globalColors.borders.normal, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            val firstLine = message.text.lineSequence().first()
+            Text(if (firstLine.length > 90) firstLine.take(90) + "…" else firstLine, modifier = Modifier.weight(1f))
+            Text("Send now", color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { model.sendNow(message.id) })
+            Text("   Remove", color = JewelTheme.globalColors.text.info, modifier = Modifier.clickable { model.removeQueued(message.id) })
+          }
+        }
+      }
+    }
     if (state.comments.isNotEmpty()) {
       // Review comments made in diffs and editors; they go out with the next message.
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -97,7 +114,12 @@ fun Composer(state: ChatState, model: ChatViewModel) {
         modifier = Modifier.widthIn(min = 150.dp, max = 200.dp),
       )
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
-        if (state.running) OutlinedButton(onClick = { model.stop() }) { Text("Stop") }
+        if (state.running) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { model.stop() }) { Text("Stop") }
+            DefaultButton(onClick = { send() }) { Text("Queue") }
+          }
+        }
         else DefaultButton(onClick = { send() }, enabled = state.canSend) { Text("Send") }
       }
     }

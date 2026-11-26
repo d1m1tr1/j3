@@ -174,21 +174,43 @@ class ChatViewModelTest {
   }
 
   @Test
-  fun `comments added while a turn runs stay for the next message, and a refused send keeps them`() = withTempHome {
+  fun `sending while a turn runs queues the message with its review comments, once`() = withTempHome {
     agentTest { background ->
       val f = reviewFixture(background, ReplayAgent.SLOW)
       f.model.send("long")
       f.model.await { s -> s.running && s.items.any { it is TranscriptItem.AgentMessage } }
       f.comments.add(f.id, "a.txt", 3, 3, "x", "added during the turn")
       f.model.await { it.comments.isNotEmpty() }
-      // The composer refuses a send while a turn runs; nothing may be lost by trying.
-      f.model.send("too early")
-      delay(200)
-      assertEquals(1, f.comments.list(f.id).size)
+      val expected = j3.review.formatReview(f.comments.list(f.id), "also this")
+      f.model.send("also this")
+      val queued = f.model.await { it.queued.isNotEmpty() }.queued
+      assertEquals(listOf(expected), queued.map { it.text })
+      // The comments are part of the queued message now; they must not go out a second time with a later one.
+      f.model.await { it.comments.isEmpty() }
+      assertTrue(f.comments.list(f.id).isEmpty())
+      f.model.send("and this")
+      assertEquals(listOf(expected, "and this"), f.model.await { it.queued.size == 2 }.queued.map { it.text })
       assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
       f.model.stop()
       f.model.await { !it.running }
-      assertEquals(listOf("added during the turn"), f.comments.list(f.id).map { it.text })
+      assertEquals(2, f.model.state.value.queued.size)
+    }
+  }
+
+  @Test
+  fun `send now and remove are passed through`() = withTempHome {
+    agentTest { background ->
+      val f = reviewFixture(background, ReplayAgent.SLOW)
+      f.model.send("long")
+      f.model.await { s -> s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      f.model.send("mode")
+      f.model.send("count")
+      val queued = f.model.await { it.queued.size == 2 }.queued
+      f.model.removeQueued(queued[0].id)
+      f.model.await { it.queued.size == 1 }
+      f.model.sendNow(queued[1].id)
+      val done = f.model.await { s -> !s.running && s.queued.isEmpty() && s.items.count { it is TranscriptItem.UserMessage } == 2 }
+      assertEquals(listOf("long", "count"), done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
     }
   }
 

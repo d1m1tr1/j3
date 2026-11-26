@@ -5,6 +5,7 @@ import j3.permissions.PermissionMode
 import j3.review.ReviewComment
 import j3.review.ReviewComments
 import j3.review.formatReview
+import j3.sessions.QueuedMessage
 import j3.sessions.ThreadSession
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
@@ -31,6 +32,8 @@ data class ChatState(
   val effortId: String?,
   /** Review comments waiting to go out with the next message. */
   val comments: List<ReviewComment> = emptyList(),
+  /** Follow-ups waiting for the running turn to end. */
+  val queued: List<QueuedMessage> = emptyList(),
 )
 
 /**
@@ -56,16 +59,31 @@ class ChatViewModel(
     scope.launch { session.models.collect { _state.value = read() } }
     scope.launch { session.efforts.collect { _state.value = read() } }
     scope.launch { comments.revision.collect { _state.value = read() } }
+    scope.launch { session.queued.collect { _state.value = read() } }
   }
 
   /** Sends [text] together with the review comments collected so far. Comments alone are enough to send. */
   fun send(text: String) {
-    if (!_state.value.canSend) return
     val pending = comments.list(threadId)
     if (text.isBlank() && pending.isEmpty()) return
+    if (!_state.value.canSend) {
+      // A turn is running: the message waits for it to end. Its comments are part of the queued text from here on,
+      // so they are let go of now and cannot go out again with a later message.
+      val queued = session.queue(formatReview(pending, text))
+      if (session.queued.value.any { it.id == queued.id }) comments.clear(threadId, pending.map { it.id })
+      return
+    }
     // Cleared only once the message is in the transcript, and only the ones that went out with it: a comment added
     // while this is in flight belongs to the next message, and a refused send loses nothing.
     session.start(formatReview(pending, text)) { comments.clear(threadId, pending.map { it.id }) }
+  }
+
+  fun sendNow(id: String) {
+    session.sendNow(id)
+  }
+
+  fun removeQueued(id: String) {
+    session.removeQueued(id)
   }
 
   fun removeComment(id: String) {
@@ -110,6 +128,7 @@ class ChatViewModel(
       efforts = session.efforts.value,
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.list(threadId),
+      queued = session.queued.value,
     )
   }
 }

@@ -20,6 +20,8 @@ import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
@@ -29,8 +31,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.nio.file.Path
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** A follow-up message typed while the agent was working. */
+data class QueuedMessage(val id: String, val text: String)
 
 /**
  * The live side of one thread: it owns the connection to the agent, runs turns, and writes everything that
@@ -71,6 +77,11 @@ class ThreadSession(
 
   private val modeLock = Mutex()
 
+  private val _queued = MutableStateFlow<List<QueuedMessage>>(emptyList())
+
+  /** Follow-up messages waiting for the running turn to end. Kept in memory only. */
+  val queued: StateFlow<List<QueuedMessage>> = _queued
+
   /** The question "run this repository's setup scripts?" while it is waiting for an answer: its transcript key and the answer. */
   @Volatile private var pendingSetup: Pair<String, CompletableDeferred<String?>>? = null
 
@@ -93,8 +104,58 @@ class ThreadSession(
    */
   suspend fun send(text: String, onAccepted: () -> Unit = {}) {
     if (text.isBlank()) return
+    var finished = runTurn(text, onAccepted)
+    // Messages queued meanwhile go out one per turn, but only while turns end the ordinary way: after a stop or a
+    // failure the user has to look first, so the queue waits.
+    while (finished) {
+      val next = takeQueued() ?: break
+      finished = runTurn(next.text) {}
+    }
+  }
+
+  /** Adds a follow-up to send when the running turn is over. With nothing running it is sent straight away. */
+  fun queue(text: String): QueuedMessage {
+    val message = QueuedMessage(UUID.randomUUID().toString(), text)
+    if (text.isBlank()) return message
+    if (running.get()) _queued.update { it + message } else start(text)
+    return message
+  }
+
+  fun removeQueued(id: String) {
+    _queued.update { list -> list.filter { it.id != id } }
+  }
+
+  /**
+   * Sends a queued message now instead of at the end of the turn: the running turn is stopped first, the way the Stop
+   * button would, so nothing the agent was waiting on is answered for the user.
+   */
+  fun sendNow(id: String): Job = scope.launch {
+    val message = _queued.value.firstOrNull { it.id == id } ?: return@launch
+    removeQueued(id)
+    stop()
+    while (running.get()) delay(20)
+    try {
+      send(message.text)
+    }
+    catch (_: IllegalStateException) {
+      // Another turn started in between; keep the message rather than lose it.
+      _queued.update { listOf(message) + it }
+    }
+  }
+
+  private fun takeQueued(): QueuedMessage? {
+    while (true) {
+      val current = _queued.value
+      val first = current.firstOrNull() ?: return null
+      if (_queued.compareAndSet(current, current.drop(1))) return first
+    }
+  }
+
+  /** One turn. True when it ended the ordinary way: the agent finished, nothing failed and nobody stopped it. */
+  private suspend fun runTurn(text: String, onAccepted: () -> Unit): Boolean {
     check(running.compareAndSet(false, true)) { "A turn is already running." }
     stopRequested = false
+    var endedNormally = false
     val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage } + 1
     val reducer = TranscriptReducer(turn)
     try {
@@ -102,18 +163,18 @@ class ThreadSession(
       store.update(threadId) {
         it.copy(state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title)
       }
-      if (!prepareWorkspace(text, turn, reducer)) return
+      if (!prepareWorkspace(text, turn, reducer)) return false
       if (stopRequested) {
         // Stopped while the worktree was being set up: the agent is not even started.
         store.append(threadId, reducer.notice("Stopped.", isError = false))
-        return
+        return false
       }
       val hadConnection = connection != null
-      val connection = connect(reducer) ?: return
+      val connection = connect(reducer) ?: return false
       if (stopRequested) {
         // Stopped while the agent was still starting (or being downloaded): nothing has been sent to it yet.
         store.append(threadId, reducer.notice("Stopped.", isError = false))
-        return
+        return false
       }
       if (!hadConnection && turn > 1 && !resumed) {
         store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
@@ -130,7 +191,10 @@ class ThreadSession(
         item?.let { store.append(threadId, it) }
         when (event) {
           is AgentEvent.Failed -> dropConnection()
-          is AgentEvent.TurnEnded -> if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
+          is AgentEvent.TurnEnded -> {
+            if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
+            else if (event.reason == "end_turn") endedNormally = true
+          }
           else -> {}
         }
       }
@@ -141,6 +205,7 @@ class ThreadSession(
       running.set(false)
       setState(ThreadState.IDLE)
     }
+    return endedNormally && !stopRequested
   }
 
   /** A request from the agent: answered at once if the thread's mode covers it, shown to the user otherwise. */

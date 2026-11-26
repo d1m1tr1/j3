@@ -72,6 +72,7 @@ internal class DevCommands : ProjectActivity {
           "changes" -> changes(project)
           "dev-clean" -> devClean(project)
           "comment" -> comment(project)
+          "queue" -> queue(project)
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
@@ -286,6 +287,24 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     val registered = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.CommentForAgent") != null
     LOG.info("j3 dev comment: comments=${sessions.comments.list(thread.id).size} actionRegistered=$registered")
+  }
+
+  /** A slow Replay turn with a follow-up queued behind it: both must run, one after the other, with nobody clicking. */
+  private suspend fun queue(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, "replay-slow", "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val session = sessions.get(thread.id)
+    val turn = session.start("long")
+    while (sessions.store.transcript(thread.id).none { it is TranscriptItem.AgentMessage }) delay(20)
+    session.queue("count")
+    turn.join()
+    val items = sessions.store.transcript(thread.id)
+    val last = items.filterIsInstance<TranscriptItem.AgentMessage>().lastOrNull()?.text
+    LOG.info("j3 dev queue: userMessages=${items.count { it is TranscriptItem.UserMessage }} queuedLeft=${session.queued.value.size} last=$last")
   }
 
   private fun settleLast() {
