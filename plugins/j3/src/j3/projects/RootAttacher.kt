@@ -5,6 +5,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.ProjectLevelVcsManager
 import com.intellij.openapi.vcs.VcsDirectoryMapping
+import j3.sessions.ThreadSessions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -46,7 +47,7 @@ class RootAttacher(private val project: Project, private val scope: CoroutineSco
   fun sync() {
     val manager = ProjectLevelVcsManager.getInstance(project)
     val mappings = manager.getDirectoryMappings()
-    val wanted = J3Projects().list()
+    val wanted = wantedRoots(J3Projects().list(), ThreadSessions.getInstance().store.list())
     val wantedSet = wanted.toSet()
     val attached = mappings.map { it.directory }.filter { it.isNotEmpty() }.map(J3Projects::normalise).filter { it in managed || it in wantedSet }
     val plan = rootPlan(wanted, attached, exists = { Files.isDirectory(Path.of(it)) }, isGitRepo = { Files.exists(Path.of(it, ".git")) })

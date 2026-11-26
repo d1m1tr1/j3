@@ -1,5 +1,18 @@
 package j3.projects
 
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+
+/**
+ * The folders that should be attached to the window: every project, and the worktree of every thread that is still in
+ * use. A settled thread's worktree is left on disk but taken out of the window, so finished work does not keep adding
+ * roots for the platform to watch.
+ */
+fun wantedRoots(projects: List<String>, threads: List<J3Thread>): List<String> {
+  val worktrees = threads.filter { it.state != ThreadState.SETTLED }.mapNotNull { it.worktreePath }
+  return (projects + worktrees).map(J3Projects::normalise).distinct()
+}
+
 /** Which folders to add to and remove from the window's version-control roots. */
 data class RootPlan(val attach: List<String>, val detach: List<String>)
 

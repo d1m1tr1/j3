@@ -15,6 +15,8 @@ import javax.imageio.ImageIO
 import j3.J3Paths
 import j3.agents.AgentDefinitions
 import j3.permissions.PermissionMode
+import j3.projects.J3Projects
+import j3.threads.ThreadState
 import j3.sessions.ThreadSessions
 import j3.threads.TranscriptItem
 import j3.ui.chat.ThreadFiles
@@ -58,6 +60,8 @@ internal class DevCommands : ProjectActivity {
           "frame" -> frame(project)
           "modes" -> modes(project)
           "diff" -> diff(project)
+          "worktree" -> worktree(project)
+          "settle-last" -> settleLast()
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
@@ -138,6 +142,46 @@ internal class DevCommands : ProjectActivity {
     openDiff(project, edit)
     delay(1500)
     LOG.info("j3 dev diff: opened ${edit.path}")
+  }
+
+  /** A small repository for trying worktrees out, at `~/.j3/dev-repo`. Made once. */
+  private fun devRepository(): String {
+    val dir = J3Paths.home().resolve("dev-repo")
+    if (!Files.isDirectory(dir.resolve(".git"))) {
+      Files.createDirectories(dir)
+      Files.writeString(dir.resolve("README.md"), "j3 dev repository\n")
+      for (args in listOf(listOf("init", "-q", "-b", "main"), listOf("add", "-A"),
+                          listOf("-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "commit", "-q", "-m", "initial"))) {
+        ProcessBuilder(listOf("git") + args).directory(dir.toFile()).redirectErrorStream(true).start().waitFor()
+      }
+    }
+    return dir.toString()
+  }
+
+  /** A Replay thread in its own worktree of the dev repository: says where the agent ended up working. */
+  private suspend fun worktree(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).send("pwd")
+    val after = sessions.store.get(thread.id)
+    val answer = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.AgentMessage>().lastOrNull()?.text
+    LOG.info("j3 dev worktree: path=${after?.worktreePath} branch=${after?.branch} answer=$answer")
+  }
+
+  private fun settleLast() {
+    val store = ThreadSessions.getInstance().store
+    val thread = store.list().firstOrNull { it.worktreePath != null && it.state != ThreadState.SETTLED }
+    if (thread == null) {
+      LOG.info("j3 dev settle-last: no worktree thread to settle")
+      return
+    }
+    store.update(thread.id) { it.copy(state = ThreadState.SETTLED) }
+    LOG.info("j3 dev settle-last: settled ${thread.worktreePath}")
   }
 
   private suspend fun smoke(project: Project) = coroutineScope {

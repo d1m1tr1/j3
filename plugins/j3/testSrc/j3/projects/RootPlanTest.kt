@@ -37,6 +37,32 @@ class RootPlanTest {
     assertEquals(RootPlan(emptyList(), emptyList()), plan(wanted = listOf("/a", "/b"), attached = listOf("/b", "/a")))
   }
 
+  private fun thread(id: String, state: j3.threads.ThreadState, worktree: String?) =
+    j3.threads.J3Thread(id, "T", "/x/repo", "replay", null, state, null, 0, 0, worktreePath = worktree)
+
+  @Test
+  fun `a working or idle thread's worktree is wanted`() {
+    val threads = listOf(thread("a", j3.threads.ThreadState.IDLE, "/w/a"), thread("b", j3.threads.ThreadState.WORKING, "/w/b"),
+                         thread("c", j3.threads.ThreadState.WAITING, "/w/c"))
+    assertEquals(listOf("/x/repo", "/w/a", "/w/b", "/w/c"), wantedRoots(listOf("/x/repo"), threads))
+  }
+
+  @Test
+  fun `a settled thread's worktree is not wanted`() {
+    assertEquals(listOf("/x/repo"), wantedRoots(listOf("/x/repo"), listOf(thread("a", j3.threads.ThreadState.SETTLED, "/w/a"))))
+  }
+
+  @Test
+  fun `a thread without a worktree adds nothing`() {
+    assertEquals(listOf("/x/repo"), wantedRoots(listOf("/x/repo"), listOf(thread("a", j3.threads.ThreadState.IDLE, null))))
+  }
+
+  @Test
+  fun `the same worktree is listed once`() {
+    val threads = listOf(thread("a", j3.threads.ThreadState.IDLE, "/w/a"), thread("b", j3.threads.ThreadState.IDLE, "/w/a/"))
+    assertEquals(listOf("/x/repo", "/w/a"), wantedRoots(listOf("/x/repo", "/x/repo/"), threads))
+  }
+
   @Test
   fun `a trailing slash does not make a second root`() {
     assertEquals(RootPlan(emptyList(), emptyList()), plan(wanted = listOf("/a/"), attached = listOf("/a")))
