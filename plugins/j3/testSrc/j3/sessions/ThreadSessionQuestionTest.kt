@@ -278,6 +278,146 @@ class ThreadSessionQuestionTest {
   }
 
   @Test
+  fun `a message steered into the turn leaves an open question open, and its answer then reaches the agent once`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val turn = launch { f.session.send("question") }
+      val open = f.awaitOpenQuestion()
+      assertEquals(true, f.session.canSteer.value)
+      f.session.steer(j3.agents.Message("also keep the old getter")).join()
+      // Steering does not end the turn, so nothing about the question changes: open, waited on, nothing cancelled.
+      assertEquals(listOf(open), f.questions())
+      assertEquals(ThreadState.WAITING to true, f.thread().let { it.state to it.question })
+      assertEquals(listOf(true), f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().drop(1).map { it.steer })
+      assertNull(ReplayAgent.questionOutcomes[f.thread().sessionId!!])
+      f.session.answerQuestion(open.key, mapOf("question_0" to listOf("joda")))
+      turn.join()
+      assertEquals("accept", f.awaitOutcome())
+      val said = f.messages().joinToString(" ")
+      assertEquals(1, said.split("You answered: question_0 = joda").size - 1, said)
+      assertEquals(1, said.split("[steered: also keep the old getter]").size - 1, said)
+      val item = f.questions().single()
+      assertTrue(item.resolved && !item.dismissed)
+      assertEquals(TurnOutcome.DONE, f.thread().outcome)
+    }
+  }
+
+  /** Like [Asks], and keeps the order of what it is told: answers, the cancel of the turn, and the close. */
+  private inner class Ordered(val withPermission: Boolean = false, val slowCancel: CompletableDeferred<Unit>? = null) : AgentConnection {
+    val told = CopyOnWriteArrayList<String>()
+    val cancelling = CompletableDeferred<Unit>()
+    private val over = CompletableDeferred<Unit>()
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+    override fun prompt(text: String): Flow<AgentEvent> = flow {
+      if (withPermission) {
+        emit(AgentEvent.ToolCallStarted("t1", "Run make", "execute"))
+        emit(AgentEvent.PermissionAsked("r1", "t1", "Run it?", listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))))
+      }
+      else emit(AgentEvent.QuestionAsked("q1", null, "Which one?", fields))
+      over.await()
+      emit(AgentEvent.TurnEnded("cancelled"))
+    }
+    override suspend fun answerPermission(requestId: String, choiceId: String?) { told += "permission:$choiceId" }
+    override suspend fun answerQuestion(requestId: String, answers: Map<String, List<String>>?) { told += if (answers == null) "question:cancel" else "question:answer" }
+    override suspend fun selectModel(modelId: String) {}
+    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectMode(modeId: String) = true
+    override suspend fun cancel() {
+      told += "cancel"
+      cancelling.complete(Unit)
+      slowCancel?.await()
+      over.complete(Unit)
+    }
+    override fun close() { told += "close"; over.complete(Unit) }
+  }
+
+  private fun ordered(background: CoroutineScope, connection: Ordered) = fixture(background, AgentDefinition("ordered", "Ordered") { connection })
+
+  @Test
+  fun `an approval given after Stop was pressed is refused - not sent, not recorded as given, shown as dismissed`() = withTempHome {
+    agentTest { background ->
+      // The agent takes its time over the cancel: the turn is still running, and stopped, when the answer comes.
+      val release = CompletableDeferred<Unit>()
+      val connection = Ordered(withPermission = true, slowCancel = release)
+      val f = ordered(background, connection)
+      val turn = launch { f.session.send("go") }
+      val open = withTimeout(10_000) {
+        var p: TranscriptItem.Permission?
+        do { p = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }; if (p == null) delay(10) } while (p == null)
+        p
+      }
+      val stopping = launch { f.session.stop() }
+      connection.cancelling.await()
+      f.session.answer(open.key, "allow")
+      val shown = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Permission>().single()
+      assertEquals(listOf(true, null, false), listOf(shown.resolved, shown.chosenId, shown.automatic))
+      assertEquals(listOf("cancel"), connection.told.toList())
+      release.complete(Unit)
+      stopping.join()
+      turn.join()
+      assertEquals(listOf("cancel"), connection.told.toList())
+      assertEquals(TurnOutcome.STOPPED, f.thread().outcome)
+    }
+  }
+
+  @Test
+  fun `Stop and an answer in the same moment - the answer is wholly before the stop, or refused`() = withTempHome {
+    agentTest { background ->
+      repeat(40) { round ->
+        for (withPermission in listOf(false, true)) {
+          val connection = Ordered(withPermission)
+          val f = ordered(background, connection)
+          val turn = launch { f.session.send("go") }
+          val key = withTimeout(10_000) {
+            var k: String?
+            do {
+              k = f.store.transcript(f.id).firstOrNull { (it is TranscriptItem.Question && !it.resolved) || (it is TranscriptItem.Permission && !it.resolved) }?.key
+              if (k == null) delay(5)
+            } while (k == null)
+            while (f.thread().state != ThreadState.WAITING) delay(5)
+            k
+          }
+          val stopping = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.stop() }
+          val answering = launch(kotlinx.coroutines.Dispatchers.Default) {
+            if (withPermission) f.session.answer(key, "allow") else f.session.answerQuestion(key, mapOf("q" to listOf("a")))
+          }
+          stopping.join(); answering.join(); turn.join()
+          val told = connection.told.toList()
+          val answer = if (withPermission) "permission:allow" else "question:answer"
+          val item = f.store.transcript(f.id).first { it.key == key }
+          val recorded = (item as? TranscriptItem.Question)?.answers != null || (item as? TranscriptItem.Permission)?.chosenId != null
+          // Recorded as given exactly when the agent got it, and it got it before it was told to stop.
+          assertEquals(recorded, answer in told, "round $round permission=$withPermission: $told / $item")
+          if (answer in told) assertTrue(told.indexOf(answer) < told.indexOf("cancel"), "round $round permission=$withPermission: $told")
+          assertTrue(told.count { it == answer } <= 1, "round $round: $told")
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `closing the session and an answer in the same moment - nothing is recorded as answered that the agent did not get before the close`() = withTempHome {
+    agentTest { background ->
+      repeat(60) { round ->
+        val connection = Ordered()
+        val f = ordered(background, connection)
+        val turn = launch { f.session.send("go") }
+        val open = f.awaitOpenQuestion()
+        val closing = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.close() }
+        val answering = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.answerQuestion(open.key, mapOf("q" to listOf("a"))) }
+        closing.join(); answering.join(); turn.join()
+        val told = connection.told.toList()
+        val item = f.questions().single()
+        assertTrue(item.resolved, "round $round: $item")
+        if (item.answers != null) {
+          assertTrue("question:answer" in told && told.indexOf("question:answer") < told.indexOf("close"), "round $round: recorded as answered, but the agent was told $told")
+        }
+        else assertTrue("question:answer" !in told || told.indexOf("question:answer") > told.indexOf("close"), "round $round: dismissed, but the agent got the answer: $told")
+      }
+    }
+  }
+
+  @Test
   fun `stop sends the agent a cancel and never an answer`() = withTempHome {
     agentTest { background ->
       val connection = Asks()

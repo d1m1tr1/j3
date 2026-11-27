@@ -811,6 +811,94 @@ class ThreadSessionModesTest {
     }
   }
 
+  /** Announces a tool call, asks about it, and only then says what it [becomes]. Records the answers it gets. */
+  private class Relabels(private val announce: Boolean, private val becomes: String?) : AgentConnection {
+    val answers = CopyOnWriteArrayList<Pair<String, String?>>()
+    val relabelled = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val over = kotlinx.coroutines.CompletableDeferred<Unit>()
+    override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+    override fun prompt(text: String): Flow<AgentEvent> = flow {
+      if (announce) emit(AgentEvent.ToolCallStarted("p1", "Something", "other"))
+      emit(AgentEvent.PermissionAsked("r1", "p1", "May I?", listOf(
+        j3.agents.PermissionChoice("yes", "Yes", allows = true, once = true), j3.agents.PermissionChoice("no", "No", allows = false, once = true),
+      )))
+      if (becomes != null) emit(AgentEvent.ToolCallUpdated("p1", null, "Ready to code?", "1. Do it", null, kind = becomes))
+      emit(AgentEvent.MessageChunk("asked"))
+      relabelled.complete(Unit)
+      over.await()
+      emit(AgentEvent.TurnEnded("cancelled"))
+    }
+    override suspend fun answerPermission(requestId: String, choiceId: String?) { answers += requestId to choiceId; over.complete(Unit) }
+    override suspend fun selectModel(modelId: String) {}
+    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectMode(modeId: String) = true
+    override suspend fun cancel() { over.complete(Unit) }
+    override fun close() { over.complete(Unit) }
+  }
+
+  private fun relabelling(background: CoroutineScope, mode: PermissionMode, connection: Relabels): Fixture {
+    val agent = AgentDefinition("relabels", "Relabels", modeIds = withPlan, planOptionModes = planOptions) { connection }
+    val store = ThreadStore()
+    val id = store.create("/repo", agent.id, null, "New thread").id
+    store.update(id) { it.copy(permissionMode = mode) }
+    return Fixture(store, id, ThreadSession(id, store, agent, background))
+  }
+
+  @Test
+  fun `a request whose tool call turns into a plan review while it is open is one from then on, and no mode answers it`() = withTempHome {
+    agentTest { background ->
+      for (kind in listOf("switch_mode", "SWITCH_MODE")) {
+        val connection = Relabels(announce = true, becomes = kind)
+        val f = relabelling(background, PermissionMode.SUPERVISED, connection)
+        val turn = launch { f.session.send("go") }
+        f.awaitOpenPermission()
+        connection.relabelled.await()
+        withTimeout(10_000) { while (f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage }) delay(10) }
+        // The card says what the request is now.
+        assertEquals("switch_mode", f.permissions().single().kind)
+        // The user picks Full access while it is open: that approves actions, not plans.
+        f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+        assertEquals(emptyList<Any>(), connection.answers.toList())
+        assertFalse(f.permissions().single().resolved)
+        assertEquals(ThreadState.WAITING, f.store.get(f.id)!!.state)
+        f.session.stop()
+        turn.join()
+        assertEquals(emptyList<Any>(), connection.answers.toList())
+      }
+      // The same request that stays what it was is answered by the mode, as before.
+      val plain = Relabels(announce = true, becomes = null)
+      val g = relabelling(background, PermissionMode.SUPERVISED, plain)
+      val turn = launch { g.session.send("go") }
+      g.awaitOpenPermission()
+      plain.relabelled.await()
+      g.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      turn.join()
+      assertEquals(listOf("r1" to "yes"), plain.answers.toList())
+    }
+  }
+
+  @Test
+  fun `a request about a tool call nobody announced is for the user in every mode - it could be anything, a plan review too`() = withTempHome {
+    agentTest { background ->
+      for (mode in listOf(PermissionMode.FULL_ACCESS, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO)) {
+        // What it is comes only after the request: decided at once, the plan would have been accepted for the user.
+        val connection = Relabels(announce = false, becomes = "switch_mode")
+        val f = relabelling(background, mode, connection)
+        val turn = launch { f.session.send("go") }
+        val open = f.awaitOpenPermission()
+        assertFalse(open.automatic, "$mode")
+        connection.relabelled.await()
+        withTimeout(10_000) { while (f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage }) delay(10) }
+        assertEquals(emptyList<Any>(), connection.answers.toList(), "$mode")
+        assertEquals("switch_mode", f.permissions().single().kind, "$mode")
+        f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+        assertEquals(emptyList<Any>(), connection.answers.toList(), "$mode")
+        f.session.stop()
+        turn.join()
+      }
+    }
+  }
+
   private fun secondReview() = arrayOf<AgentEvent>(
     AgentEvent.ToolCallStarted("p2", "Ready to code?", "switch_mode"),
     AgentEvent.PermissionAsked("r2", "p2", "Ready to code?", planChoices, toolKind = "switch_mode"),
