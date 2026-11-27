@@ -326,6 +326,23 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a pin is turned round in one step - presses at the same moment each count`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    assertEquals(true, store.togglePin(id))
+    assertEquals(false, store.togglePin(id))
+    assertNull(store.togglePin("no-such-thread"))
+    repeat(20) { round ->
+      val presses = (1..4).map { Thread { store.togglePin(id) } }
+      presses.forEach { it.start() }
+      presses.forEach { it.join() }
+      assertFalse(store.get(id)!!.pinned, "round $round")
+    }
+    store.togglePin(id)
+    assertTrue(ThreadStore().get(id)!!.pinned)
+  }
+
+  @Test
   fun `only a thread that has finished a turn can be marked unread`() = withTempHome {
     val store = ThreadStore()
     val fresh = store.create("/x", "replay", null, "New thread").id

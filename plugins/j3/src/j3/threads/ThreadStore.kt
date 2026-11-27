@@ -265,6 +265,19 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     changed(id)
   }
 
+  /** Turns the thread's pin round, in one step. Returns what it is now; null when there is no such thread. */
+  fun togglePin(id: String): Boolean? {
+    val pinned = synchronized(lock) {
+      val current = threads[id] ?: return null
+      val turned = current.copy(pinned = !current.pinned)
+      write(turned)
+      threads[id] = turned
+      turned.pinned
+    }
+    changed(id)
+    return pinned
+  }
+
   /** Makes a finished thread ask to be looked at again. */
   fun markUnread(id: String) {
     synchronized(lock) {

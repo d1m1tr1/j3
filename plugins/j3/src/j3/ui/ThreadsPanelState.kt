@@ -65,7 +65,11 @@ data class ThreadRow(
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
 }
 
-data class ThreadGroup(val title: String, val rows: List<ThreadRow>)
+/**
+ * A section of the list. [id] is what the list tells its sections apart by: a project can have the name of one of
+ * the list's own sections, and is still a section of its own.
+ */
+data class ThreadGroup(val title: String, val rows: List<ThreadRow>, val id: String = title)
 
 data class ThreadsPanelState(
   val groups: List<ThreadGroup>,
@@ -222,7 +226,8 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
   if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, withProject = true) })
   val idle = threads.filter { it.state == ThreadState.IDLE && !it.pinned }
   val (scratch, inProjects) = idle.partition { it.id in scratchIds }
-  for ((name, ofProject) in inProjects.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, withProject = false) })
+  // A project's section goes by an id of its own kind: its name may be that of one of the list's own sections.
+  for ((name, ofProject) in inProjects.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, withProject = false) }, id = "project:$name")
   // Threads with no project have nothing to be grouped by, so they share one group after the projects.
   if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, withProject = false) })
   val settled = threads.filter { it.state == ThreadState.SETTLED }

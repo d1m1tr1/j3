@@ -134,7 +134,7 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** Pins the thread, or takes its pin off. The store writes a small file: not on the UI thread. */
   fun togglePin(threadId: String) {
-    scope.launch(Dispatchers.IO) { sessions.store.get(threadId)?.let { sessions.store.setPinned(threadId, !it.pinned) } }
+    scope.launch(Dispatchers.IO) { sessions.store.togglePin(threadId) }
   }
 
   /** Everything that can be done with a thread, at the pointer. */
@@ -148,7 +148,8 @@ internal class ThreadsController(private val project: Project, private val scope
       val name = Messages.showInputDialog(project, "Name of the thread:", "Rename Thread", null, thread.title, null)?.trim()
       if (!name.isNullOrEmpty()) sessions.store.update(threadId) { it.copy(title = name) }
     }
-    item(if (thread.pinned) "Unpin" else "Pin") { sessions.store.setPinned(threadId, !thread.pinned) }
+    // What the menu said is what is done, off the UI thread: the store writes a file.
+    item(if (thread.pinned) "Unpin" else "Pin") { scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, !thread.pinned) } }
     item("Mark Unread") { sessions.store.markUnread(threadId) }
     item("Copy Path") { j3.ui.chat.copyToClipboard(thread.workDir) }
     thread.branch?.let { branch -> item("Copy Branch Name") { j3.ui.chat.copyToClipboard(branch) } }

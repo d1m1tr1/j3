@@ -96,16 +96,16 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
       for (group in shown.groups) {
         // While searching, everything found is shown: a match hidden in a closed group would look like no match.
-        val isCollapsed = isCollapsed(group.title, query.text.toString(), collapsed)
-        item(key = "group:${group.title}") {
+        val isCollapsed = isCollapsed(group.id, query.text.toString(), collapsed)
+        item(key = "group:${group.id}") {
           SectionLabel(
             group.title, "${group.rows.size}" + if (isCollapsed) " ▸" else "",
-            Modifier.clickable { collapsed = if (group.title in collapsed) collapsed - group.title else collapsed + group.title }
+            Modifier.clickable { collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id }
               .padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 2.dp),
           )
         }
         if (!isCollapsed) {
-          items(group.rows, key = { "${group.title}:${it.threadId}" }) { row -> ThreadRowView(row, actions) }
+          items(group.rows, key = { "${group.id}:${it.threadId}" }) { row -> ThreadRowView(row, actions) }
         }
       }
     }

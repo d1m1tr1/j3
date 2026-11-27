@@ -108,6 +108,23 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `a project called like a section of the list is a section of its own`() {
+    val state = threadsPanelState(listOf(
+      thread("A", "/x/Pinned", ThreadState.IDLE).copy(pinned = true),
+      thread("B", "/x/Pinned", ThreadState.IDLE),
+      thread("C", "/x/Settled", ThreadState.IDLE),
+      thread("D", "/x/Working", ThreadState.WORKING),
+      thread("E", "/x/Working", ThreadState.IDLE),
+      thread("F", "/x/alpha", ThreadState.SETTLED),
+    ))
+    assertEquals(listOf("Pinned", "Working", "Pinned", "Settled", "Working", "Settled"), state.groups.map { it.title })
+    // What the list tells sections apart by, for its rows and for what is closed.
+    assertEquals(state.groups.size, state.groups.map { it.id }.toSet().size, state.groups.map { it.id }.toString())
+    // Closing Settled closes the section, not the project of that name.
+    assertEquals(listOf("A", "D", "B", "C", "E"), shownThreadIds(state, collapsed = INITIALLY_COLLAPSED))
+  }
+
+  @Test
   fun `with one project picked, the idle pinned threads of the other projects stay on show`() {
     val threads = listOf(
       thread("A", "/x/alpha", ThreadState.IDLE),
