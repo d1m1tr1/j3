@@ -106,7 +106,8 @@ internal class AttentionService(private val project: Project, private val scope:
     val visible = project.service<ThreadPanelController>().visible.value ?: return
     // The store writes the thread's file.
     scope.launch(Dispatchers.IO) {
-      sessions.store.markRead(visible)
+      // Only if it is still in front when this runs: a tab left meanwhile may have made the thread unread.
+      sessions.store.markRead(visible) { project.service<ThreadPanelController>().visible.value == visible }
       nudge.update { it + 1 }
     }
   }

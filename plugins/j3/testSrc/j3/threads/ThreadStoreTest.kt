@@ -390,7 +390,6 @@ class ThreadStoreTest {
     store.markUnread(id, visible = true)
     // Still in front: it is seen, so nothing about "read" changes yet. The wish is kept, on disk too.
     assertEquals(60L to true, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
-    assertTrue(ThreadStore().get(id)!!.unreadWhenLeft)
     // Looked at again while in front (something happened in it): the wish stays.
     store.markRead(id, at = 70)
     assertEquals(70L to true, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
@@ -404,6 +403,49 @@ class ThreadStoreTest {
     store.markRead(id, at = 90)
     store.markRead(id, at = 95, leaving = true)
     assertEquals(95L to false, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+  }
+
+  @Test
+  fun `whether the thread is in front is asked in the step that writes - a tab left a moment before makes it unread at once`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    store.update(id) { it.copy(finishedAt = 50, outcome = TurnOutcome.DONE, readAt = 60) }
+    // The menu was opened on the thread in front; by the time this is written its tab has been left, and read.
+    store.markRead(id, at = 70, leaving = true)
+    store.markUnread(id) { false }
+    assertEquals(0L to false, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    // A wish left over on a thread that is not in front is used up by marking it unread, not kept for later.
+    store.markRead(id, at = 80)
+    store.markUnread(id) { true }
+    store.markUnread(id) { false }
+    assertEquals(0L to false, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+  }
+
+  @Test
+  fun `a look that was noted for a thread in front is not written once the thread is no longer in front`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    store.update(id) { it.copy(finishedAt = 50, outcome = TurnOutcome.DONE, readAt = 60) }
+    store.markUnread(id, visible = true)
+    store.markRead(id, at = 70, leaving = true)
+    // Queued while the thread was in front, run after its tab was left: it must not read the thread again.
+    store.markRead(id, at = 80) { false }
+    assertEquals(0L, store.get(id)!!.readAt)
+    store.markRead(id, at = 90) { true }
+    assertEquals(90L, store.get(id)!!.readAt)
+  }
+
+  @Test
+  fun `a wish to be unread that the app closed on is applied when the app starts - nothing is in front then`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    store.update(id) { it.copy(finishedAt = 50, outcome = TurnOutcome.DONE, readAt = 60) }
+    store.markUnread(id, visible = true)
+    val loaded = ThreadStore()
+    assertEquals(0L to false, loaded.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    // On disk too, not only in the store that read it.
+    assertEquals(0L to false, ThreadStore().get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    assertEquals(store.get(id)!!.updatedAt, loaded.get(id)!!.updatedAt)
   }
 
   @Test

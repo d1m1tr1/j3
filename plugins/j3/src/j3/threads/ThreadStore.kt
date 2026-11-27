@@ -61,12 +61,15 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
       for (thread in readAll()) {
         // A thread found "working" when a store starts was interrupted by the app closing or crashing: nothing is running it now.
         val interrupted = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-        val loaded = if (interrupted) thread.copy(
+        val settled = if (interrupted) thread.copy(
           state = ThreadState.IDLE, turnStartedAt = null, question = false,
           // Not "done": whatever the agent was doing was cut off.
           outcome = TurnOutcome.FAILED, problem = "j3 was closed while this turn was running.",
         ) else thread
-        if (interrupted) write(loaded)
+        // Marked unread while it was in front, and the app closed before its tab was left: no thread is in front
+        // when a store starts, so it is unread now.
+        val loaded = if (settled.unreadWhenLeft) settled.copy(readAt = 0, unreadWhenLeft = false) else settled
+        if (loaded !== thread) write(loaded)
         threads[loaded.id] = loaded
       }
     }
@@ -203,11 +206,13 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   /**
    * Notes that the user has seen the thread as it is at [at]. This is not a change to the thread itself, so it does
    * not count as its last update. [leaving] says the thread's tab stops being in front: a thread that was marked
-   * unread while in front becomes unread then, instead of read.
+   * unread while in front becomes unread then, instead of read. [onlyIf] is asked in the same step as the write:
+   * false, and nothing is noted. A look noted for "the thread in front" asks there whether it still is.
    */
-  fun markRead(id: String, at: Long = System.currentTimeMillis(), leaving: Boolean = false) {
+  fun markRead(id: String, at: Long = System.currentTimeMillis(), leaving: Boolean = false, onlyIf: () -> Boolean = { true }) {
     synchronized(lock) {
       val current = threads[id] ?: return
+      if (!onlyIf()) return
       val unread = leaving && current.unreadWhenLeft
       if (!unread && current.readAt >= at) return
       val read = if (unread) current.copy(readAt = 0, unreadWhenLeft = false) else current.copy(readAt = at)
@@ -311,13 +316,21 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
    * Makes a finished thread ask to be looked at again. A thread that is [visible], in front of the user, cannot be
    * unread while it is: the wish is kept and applied when its tab stops being in front ([markRead] with `leaving`).
    */
-  fun markUnread(id: String, visible: Boolean = false) {
+  fun markUnread(id: String, visible: Boolean = false) = markUnread(id) { visible }
+
+  /**
+   * [markUnread], asking whether the thread is in front in the same step as the write. Whoever tells this store
+   * that a tab was left ([markRead] with `leaving`) changes what [visible] answers first: then the wish is either
+   * written before the tab is left, and applied by that, or the thread is unread at once.
+   */
+  fun markUnread(id: String, visible: () -> Boolean) {
     synchronized(lock) {
       val current = threads[id] ?: return
       // Unread means "a finished turn not looked at". A thread that has finished none has nothing to be unread.
       if (current.finishedAt == null) return
-      if (if (visible) current.unreadWhenLeft else current.readAt == 0L) return
-      val unread = if (visible) current.copy(unreadWhenLeft = true) else current.copy(readAt = 0)
+      // A thread that is not in front keeps no wish for later: one left over is used up here.
+      val unread = if (visible()) current.copy(unreadWhenLeft = true) else current.copy(readAt = 0, unreadWhenLeft = false)
+      if (unread == current) return
       write(unread)
       threads[id] = unread
     }

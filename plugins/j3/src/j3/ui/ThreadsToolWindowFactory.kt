@@ -245,8 +245,8 @@ internal class ThreadsController(private val project: Project, private val scope
     item(if (thread.pinned) "Unpin" else "Pin") { scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, !thread.pinned) } }
     item("Mark Unread") {
       // The thread in front is seen while it is in front: it becomes unread when its tab is left.
-      val inFront = visibleId() == threadId
-      scope.launch(Dispatchers.IO) { sessions.store.markUnread(threadId, visible = inFront) }
+      // Asked when the store writes, not now: the tab may be left between this click and the write.
+      scope.launch(Dispatchers.IO) { sessions.store.markUnread(threadId) { visibleId() == threadId } }
     }
     item("Copy Path") { j3.ui.chat.copyToClipboard(thread.workDir) }
     thread.branch?.let { branch -> item("Copy Branch Name") { j3.ui.chat.copyToClipboard(branch) } }
