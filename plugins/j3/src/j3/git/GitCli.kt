@@ -148,7 +148,8 @@ internal fun runProcess(
   run {
     val builder = ProcessBuilder((GROUP_LAUNCHER ?: emptyList()) + command).directory(Path.of(dir).toFile())
     val grouped = GROUP_LAUNCHER != null
-    if (stdoutTo != null) builder.redirectOutput(stdoutTo.toFile())
+    // By its name: a path that is not of the default file system has no `toFile`, and a restore works with such paths in the app.
+    if (stdoutTo != null) builder.redirectOutput(java.io.File(stdoutTo.toString()))
     builder.environment().putAll(environment)
     for (name in unset) builder.environment().remove(name)
     val process = try {

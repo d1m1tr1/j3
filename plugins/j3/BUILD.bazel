@@ -91,6 +91,7 @@ jvm_library(
         "//libraries/io",
         "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
         "//libraries/jna",
+        "//platform/core-nio-fs",
     ],
 )
 
@@ -142,6 +143,7 @@ jvm_library(
         "//libraries/io:io_test_lib",
         "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
         "//libraries/jna:jna_test_lib",
+        "//platform/core-nio-fs:core-nio-fs_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3` end
@@ -205,6 +207,8 @@ jvm_library(
         "//platform/jewel/markdown/core:core_test_lib",
         "//platform/jewel/foundation",
         "//platform/jewel/foundation:foundation_test_lib",
+        "//platform/core-nio-fs",
+        "//platform/core-nio-fs:core-nio-fs_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3.tests` end

@@ -68,6 +68,9 @@ class Checkpoints(
   private val ceiling: Int = MAX_CHECKPOINTS_AT_ALL,
 ) {
   private val dir = workDir.toString()
+
+  /** Every path of a restore is of this file system: a folder opened through the app's own cannot be held open. */
+  private val files = jdkFileSystem()
   private val refs = "refs/j3/$threadId/"
 
   /** A seam for tests: runs after the folder was found to be a checkout and the settings for its commands are made, before the first command of an operation. */
@@ -231,7 +234,7 @@ class Checkpoints(
    */
   fun restore(target: Checkpoint, onSafety: (Checkpoint) -> Unit = {}): RestoreResult? = guarded(null) { settings ->
     // The folder as git was told it, and what tells it from another folder that lies at its path later.
-    val root = Path.of(settings.getValue("GIT_WORK_TREE"))
+    val root = files.getPath(settings.getValue("GIT_WORK_TREE"))
     val rootKey = folderKey(root) ?: return@guarded null
     if (list(settings).none { it == target }) return@guarded null
     val safety = snapshot(settings, "before restore", protect = target.index) ?: return@guarded null
@@ -462,7 +465,7 @@ class Checkpoints(
       if (link == null) Files.createDirectory(place) else Files.createSymbolicLink(place, link)
     }
     if (!hands.byPath) {
-      val name = Path.of("made-${hands.made++}")
+      val name = files.getPath("made-${hands.made++}")
       create(hands.scratch.resolve(name))
       try {
         // A move puts itself in the place of a file that came to lie there. Looked at as late as can be: the JDK has no move that refuses.
@@ -506,7 +509,7 @@ class Checkpoints(
     val name = file.fileName
     val place = if (write.mode != LINK) null else {
       if (size > MAX_LINK_BYTES) throw IOException("the link ${write.path} is longer than a link can be")
-      Path.of(String(input.readNBytes(size.toInt()), Charsets.UTF_8))
+      files.getPath(String(input.readNBytes(size.toInt()), Charsets.UTF_8))
     }
     beforeChange?.invoke()
     inFolder(hands, file.parent, make = true) { folder ->
@@ -702,6 +705,7 @@ class Checkpoints(
   /** Runs [block] with a folder of j3's own, outside the repository, that is removed afterwards: for the index and other files of one operation. */
   @OptIn(ExperimentalPathApi::class)
   private fun <T> withScratch(block: (Path) -> T): T {
+    val tmp = files.getPath(tmp.toString())
     Files.createDirectories(tmp)
     val own = Files.createDirectory(tmp.resolve("$LEFTOVER${UUID.randomUUID()}"))
     try {

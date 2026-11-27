@@ -154,6 +154,7 @@ internal class DevCommands : ProjectActivity {
           "worklog-done" -> workLogDone()
           "worklog-subagents" -> workLogSubagents(project)
           "snapshots" -> snapshots(project)
+          "restore" -> restore(project)
           "markdown" -> say(project, "markdown")
           "find" -> {
             say(project, "markdown")
@@ -1100,6 +1101,75 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev snapshots: section=$section restoreQuestion=${changed?.let { j3.ui.panel.restoreQuestion(first.title, it) }} compared=${compared?.paths}")
     controller.refresh()
     delay(3000)
+  }
+
+  /**
+   * A Replay thread in its own worktree of the dev repository. A turn snapshots the folder with a file, a folder
+   * with a file in it and a link. Then the folder is changed and put back as the Details tab does it, without the
+   * question. The folder and the link of the snapshot are removed first, so the restore must make both anew.
+   */
+  private suspend fun restore(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    val session = sessions.get(thread.id)
+    session.send("pwd")
+    // The snapshot after the turn is taken on the side: it is over before the folder changes.
+    session.awaitSnapshots()
+    val after = sessions.store.get(thread.id)
+    val folder = after?.worktreePath?.let { java.nio.file.Path.of(it) }
+    if (folder == null) {
+      LOG.info("j3 dev restore: not run: the thread has no worktree")
+      return
+    }
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(folder.resolve("kept/deep"))
+      Files.writeString(folder.resolve("kept/deep/file.txt"), "in a folder of the snapshot\n")
+      Files.writeString(folder.resolve("gone.txt"), "deleted after the snapshot\n")
+      Files.createSymbolicLink(folder.resolve("kept-link"), java.nio.file.Path.of("README.md"))
+    }
+    session.send("count")
+    session.awaitSnapshots()
+    val snapshot = withContext(Dispatchers.IO) { j3.checkpoints.Checkpoints(thread.id, folder).list().lastOrNull() }
+    if (snapshot == null) {
+      LOG.info("j3 dev restore: not run: no snapshot was taken")
+      return
+    }
+    val before = withContext(Dispatchers.IO) { folderContent(folder) }
+    withContext(Dispatchers.IO) {
+      Files.writeString(folder.resolve("README.md"), "edited after the snapshot\n")
+      Files.createDirectories(folder.resolve("added/sub"))
+      Files.writeString(folder.resolve("added/sub/new.txt"), "added after the snapshot\n")
+      Files.createSymbolicLink(folder.resolve("added-link"), java.nio.file.Path.of("/etc/hosts"))
+      Files.delete(folder.resolve("gone.txt"))
+      folder.resolve("kept").toFile().deleteRecursively()
+      Files.delete(folder.resolve("kept-link"))
+    }
+    val changed = withContext(Dispatchers.IO) { folderContent(folder) }
+    val refused = session.restoreSnapshot(snapshot.index)
+    val now = withContext(Dispatchers.IO) { folderContent(folder) }
+    val said = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Notice>().lastOrNull()?.text
+    LOG.info("j3 dev restore: snapshot=#${snapshot.index} (${snapshot.label}) nativeCalls=${j3.checkpoints.NativeFolders.supported} changedBefore=${changed != before} " +
+             "returned=${refused ?: "null (files put back)"} notice='$said' equalsSnapshot=${now == before} " +
+             "differs=${(now.keys + before.keys).filter { now[it] != before[it] }}")
+  }
+
+  /** Every file, folder and link of [folder] with what it holds, without `.git`. Links are not followed. */
+  private fun folderContent(folder: java.nio.file.Path): Map<String, String> {
+    val content = sortedMapOf<String, String>()
+    Files.walk(folder).use { paths ->
+      for (path in paths) {
+        val name = folder.relativize(path).toString()
+        if (name.isEmpty() || name == ".git" || name.startsWith(".git/")) continue
+        content[name] = when {
+          Files.isSymbolicLink(path) -> "link to ${Files.readSymbolicLink(path)}"
+          Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) -> "folder"
+          else -> "file ${Files.readString(path)}"
+        }
+      }
+    }
+    return content
   }
 
   private fun settleLast() {
