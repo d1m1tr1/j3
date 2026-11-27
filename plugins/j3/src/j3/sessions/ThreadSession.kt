@@ -155,7 +155,11 @@ class ThreadSession(
   private val agentModeOrder = Mutex()
 
   /** A mode written for a plan answer that the agent does not have yet: what the thread had before, and the write's revision. */
-  private class ProvisionalMode(val revision: Long, val mode: PermissionMode, val modeBeforePlan: PermissionMode?)
+  private class ProvisionalMode(
+    val revision: Long, val mode: PermissionMode, val modeBeforePlan: PermissionMode?,
+    /** Nothing was written: a mode the user picked after the plan answer was kept, and there is nothing to take back. */
+    val kept: Boolean = false,
+  )
 
   /** For tests: whether a Stop is asked for and not yet used up by the next turn. */
   internal val stopIsRequested: Boolean get() = stopRequested
@@ -247,6 +251,26 @@ class ThreadSession(
     }
   } ?: false
 
+  /** Set while the thread is being deleted: no message is taken. Guarded by [gate]. */
+  private var retired = false
+
+  /** Whether a worker of the session runs: a turn, or the step between two turns. */
+  internal val busy: Boolean get() = synchronized(gate) { workerActive }
+
+  /**
+   * Takes the session out of use, for the deletion of its thread: from here on no message is taken, the running turn
+   * is stopped as Stop does, and the worker is waited for. False when the worker is still there after [waitMs].
+   * Messages that wait stay where they are: they go with the thread, or wait on when the deletion fails.
+   */
+  suspend fun retire(waitMs: Long = RETIRE_WAIT_MS): Boolean {
+    synchronized(gate) { retired = true }
+    stop()
+    return withTimeoutOrNull(waitMs) { while (busy) delay(20) } != null
+  }
+
+  /** Takes back [retire]: the deletion failed, and the thread is in use again. */
+  fun revive() = synchronized(gate) { retired = false }
+
   /** Claims the session for a new worker. Call under [gate]. */
   private fun claim(): Long {
     workerActive = true
@@ -280,13 +304,20 @@ class ThreadSession(
   fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty()) return null
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments)
+    val refused = Any()
     val token = synchronized(gate) {
+      // Decided in one step with taking the message: a thread that is being deleted takes none.
+      if (retired) return@synchronized refused
       val token = if (workerActive) null else claim()
       if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting)) else pending.addLast(Pending(message, onAccepted, onDropped))
       publishQueued()
       token
     }
-    if (token != null) launchWorker(token)
+    if (token === refused) {
+      onDropped()
+      return null
+    }
+    if (token is Long) launchWorker(token)
     return Submitted(message, waiting = token == null)
   }
 
@@ -299,7 +330,7 @@ class ThreadSession(
   fun submitIfIdle(text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }): Boolean {
     if (text.isBlank()) return false
     val token = synchronized(gate) {
-      if (workerActive || pending.isNotEmpty()) return false
+      if (retired || workerActive || pending.isNotEmpty()) return false
       pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted = {}, immediate = true, onlyIf = onlyIf))
       publishQueued()
       claim()
@@ -329,6 +360,7 @@ class ThreadSession(
   suspend fun send(message: Message, onAccepted: () -> Unit = {}) {
     if (message.text.isBlank() && message.attachments.isEmpty()) return
     val token = synchronized(gate) {
+      check(!retired) { "The thread is being deleted." }
       check(!workerActive) { "A turn is already running." }
       pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments), onAccepted, immediate = true))
       publishQueued()
@@ -821,8 +853,11 @@ class ThreadSession(
     // The connection to tell the thread's mode to: a plan was accepted, or its acceptance was taken back.
     var tell: AgentConnection? = null
     var telling: Job? = null
+    // The writes of the mode as they stand when the user's answer comes in, before any wait: a mode the user
+    // picks while the answer waits for its turn is newer than the answer, and stays.
+    val modeSeen = modeLock.withLock { modeRevision }
     try {
-      answerGate.withLock { answerUnderGate(permissionKey, choiceId) { tell = it } }
+      answerGate.withLock { answerUnderGate(permissionKey, choiceId, modeSeen) { tell = it } }
     }
     finally {
       // The agent is told the mode j3 decided on, whatever its own idea of the answer is. The session does that
@@ -841,7 +876,7 @@ class ThreadSession(
    * the answer is refused. [tellMode] gets the connection to tell the thread's mode to, when a plan was accepted or
    * its acceptance was taken back.
    */
-  private suspend fun answerUnderGate(permissionKey: String, choiceId: String?, tellMode: (AgentConnection) -> Unit) {
+  private suspend fun answerUnderGate(permissionKey: String, choiceId: String?, modeSeen: Long, tellMode: (AgentConnection) -> Unit) {
     pendingSetup?.takeIf { it.first == permissionKey }?.let { (key, answer) ->
       // After a Stop an answer is refused. It is recorded only when the question took it: one that Stop or an
       // earlier answer closed already stays as it was closed.
@@ -870,7 +905,7 @@ class ThreadSession(
     var given: String? = null
     try {
       afterClaim?.invoke()
-      if (accepted != null) provisional = planAccepted(accepted, open.turn)
+      if (accepted != null) provisional = planAccepted(accepted, open.turn, modeSeen)
       // Writing the mode can wait for others. A Stop pressed meanwhile is the last word: nothing is sent.
       // This look at Stop, under the lock Stop sets its flag under, is where the answer is decided on. A Stop that
       // comes after it waits for the gate this answer holds: the agent gets the answer first and the cancel second.
@@ -908,7 +943,7 @@ class ThreadSession(
    */
   private suspend fun takeBack(written: ProvisionalMode) = modeLock.withLock {
     planAcceptedIn = -1L
-    if (modeRevision != written.revision) return@withLock
+    if (written.kept || modeRevision != written.revision) return@withLock
     modeRevision++
     store.update(threadId) { it.copy(permissionMode = written.mode, modeBeforePlan = written.modeBeforePlan) }
   }
@@ -938,11 +973,14 @@ class ThreadSession(
    * Puts the thread in the mode the accepted plan answer [choice] stands for. An answer nobody listed stands for
    * asking about everything. Returns what to undo if the agent does not get the answer.
    */
-  private suspend fun planAccepted(choice: PermissionChoice, turn: Long): ProvisionalMode? = modeLock.withLock {
+  private suspend fun planAccepted(choice: PermissionChoice, turn: Long, modeSeen: Long): ProvisionalMode? = modeLock.withLock {
     // Stop was pressed while this waited for the lock: the plan is not accepted, and no mode is written for it.
     if (tooLate(turn)) return@withLock null
     val thread = store.get(threadId) ?: return@withLock null
     planAcceptedIn = turn
+    // The user picked a mode after giving this answer: the plan is accepted, and the thread keeps the newer mode.
+    // The agent is told that mode after the answer, like any mode a plan answer leaves.
+    if (modeRevision != modeSeen) return@withLock ProvisionalMode(modeRevision, thread.permissionMode, thread.modeBeforePlan, kept = true)
     val mode = when (choice.id) {
       in agent.planOptionModes -> agent.planOptionModes.getValue(choice.id)
       // A thread that is not in Plan for j3 (the agent planned in a way of its own, or the user picked another
@@ -1464,24 +1502,77 @@ class ThreadSession(
     const val TITLE_LENGTH = 60
     const val REJECTED = "rejected"
     const val CLOSE_WAIT_MS = 500L
+    const val RETIRE_WAIT_MS = 15_000L
     val TURN_KEY = Regex("^(?:setup-)?t(\\d+)(?:-|$)")
   }
 }
 
-/** Notes that the thread [id] is being deleted. False when it already is. */
-internal fun beginDeletion(deleting: MutableSet<String>, id: String): Boolean = deleting.add(id)
+/**
+ * The live sessions, and which threads are being deleted. A thread that is being deleted gives out no session: the
+ * question and the making of a session are one step, so no session is made behind a deletion's back.
+ */
+internal class SessionRegistry<S : Any>(private val make: (String) -> S) {
+  private val sessions = HashMap<String, S>()
+  private val deleting = HashSet<String>()
+
+  /** The session of [id], made when there is none; null while the thread is being deleted. */
+  @Synchronized fun get(id: String): S? = if (id in deleting) null else sessions.getOrPut(id) { make(id) }
+
+  /** The session of [id] if one was made. */
+  @Synchronized fun existing(id: String): S? = sessions[id]
+
+  @Synchronized fun remove(id: String): S? = sessions.remove(id)
+
+  /** Takes every session out: for closing them all. */
+  @Synchronized fun removeAll(): List<S> = ArrayList(sessions.values).also { sessions.clear() }
+
+  /** Notes that the thread [id] is being deleted. False when it already is. */
+  @Synchronized fun beginDeletion(id: String): Boolean = deleting.add(id)
+
+  /** The deletion of [id] is over. When it [deleted] the thread, its session is forgotten. */
+  @Synchronized fun endDeletion(id: String, deleted: Boolean) {
+    if (deleted) sessions.remove(id)
+    deleting.remove(id)
+  }
+
+  @Synchronized fun isDeleting(id: String): Boolean = id in deleting
+}
 
 /**
- * The rest of a deletion begun with [beginDeletion]: the session is closed, the thread removed, and a session that
- * was made for it in between is closed as well. The thread counts as being deleted until all of that is over.
+ * The rest of a deletion begun with [SessionRegistry.beginDeletion]. The session takes no more messages, its turn
+ * is stopped and waited for, and its agent is closed. Only then is the thread removed with [delete]. When the session
+ * cannot be stopped or closed, nothing is removed: the thread is in use again as it was, and [notice] says so in it.
+ * The thread counts as being deleted until all of that is over. True when the thread was removed.
  */
-internal fun finishDeletion(deleting: MutableSet<String>, id: String, close: (String) -> Unit, delete: (String) -> Unit) {
+internal suspend fun deleteThread(registry: SessionRegistry<ThreadSession>, id: String, delete: (String) -> Unit, notice: (String) -> Unit): Boolean {
+  var deleted = false
   try {
-    close(id)
+    val session = registry.existing(id)
+    if (session != null) {
+      val problem = try {
+        if (!session.retire()) "its turn did not stop" else {
+          session.close()
+          null
+        }
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        session.revive()
+        throw e
+      }
+      catch (e: Exception) {
+        e.message ?: e.javaClass.simpleName
+      }
+      if (problem != null) {
+        session.revive()
+        try { notice("The thread was not deleted: $problem. It is as it was. Delete it again to retry.") } catch (_: Exception) {}
+        return false
+      }
+    }
     delete(id)
-    close(id)
+    deleted = true
+    return true
   }
   finally {
-    deleting.remove(id)
+    registry.endDeletion(id, deleted)
   }
 }

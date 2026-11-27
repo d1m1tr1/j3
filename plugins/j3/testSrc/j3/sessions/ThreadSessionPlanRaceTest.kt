@@ -322,4 +322,37 @@ class ThreadSessionPlanRaceTest {
       }
     }
   }
+
+  @Test
+  fun `a plan accepted before a stricter mode was picked, and answered after it, leaves the mode the user picked`() = withTempHome {
+    agentTest { background ->
+      repeat(20) { round ->
+        val f = fixture(background, PermissionMode.FULL_ACCESS, Reviews())
+        // The answer is held on its way, after it was given: the user's pick comes in between.
+        val held = CompletableDeferred<Unit>()
+        val goOn = CompletableDeferred<Unit>()
+        f.session.afterClaim = { held.complete(Unit); goOn.await() }
+        val turn = launch { f.session.send("go") }
+        val open = f.awaitOpen()
+        val accepting = launch(Dispatchers.Default) { f.session.answer(open.key, "accept-edits") }
+        try {
+          withTimeout(10_000) { held.await() }
+          val picking = launch(Dispatchers.Default) { f.session.selectPermissionMode(PermissionMode.SUPERVISED) }
+          f.awaitMode(PermissionMode.SUPERVISED)
+          goOn.complete(Unit)
+          withTimeout(10_000) { accepting.join(); picking.join() }
+        }
+        finally {
+          goOn.complete(Unit)
+        }
+        // The plan is answered to the agent as accepted; the thread and the agent are in the mode picked later.
+        assertTrue("answer:accept-edits" in f.connection.told, "round $round: ${f.connection.told}")
+        assertEquals(listOf<Any?>(true, "accept-edits"), f.card().let { listOf(it.resolved, it.chosenId) }, "round $round")
+        assertEquals(PermissionMode.SUPERVISED, f.mode(), "round $round")
+        assertEquals("ask", f.connection.modes.last(), "round $round: ${f.connection.modes}")
+        withTimeout(10_000) { turn.join() }
+        assertEquals(PermissionMode.SUPERVISED, f.mode(), "round $round")
+      }
+    }
+  }
 }

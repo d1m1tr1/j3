@@ -13,7 +13,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
 
 /** The app's one [ThreadStore] and the live session of each thread that has been used since the app started. */
 @Service(Service.Level.APP)
@@ -24,9 +23,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The review comments waiting to be sent, for all threads. */
   val comments: ReviewComments = ReviewComments()
 
-  private val sessions = ConcurrentHashMap<String, ThreadSession>()
-
-  fun get(threadId: String): ThreadSession = sessions.computeIfAbsent(threadId) { id ->
+  private val sessions = SessionRegistry { id ->
     val thread = store.get(id) ?: error("Thread $id does not exist.")
     val agent = AgentDefinitions.byId(thread.agentId) ?: AgentDefinitions.replay
     ThreadSession(
@@ -37,9 +34,14 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     )
   }
 
+  /** The session of [threadId]. Fails for a thread that does not exist or is being deleted: see [getOrNull]. */
+  fun get(threadId: String): ThreadSession = sessions.get(threadId) ?: error("Thread $threadId is being deleted.")
+
+  /** The session of [threadId]; null for a thread that is gone or is being deleted, which takes no new work. */
+  fun getOrNull(threadId: String): ThreadSession? = if (store.get(threadId) == null) null else try { sessions.get(threadId) } catch (_: IllegalStateException) { null }
+
   fun closeAll() {
-    for (session in sessions.values) session.close()
-    sessions.clear()
+    for (session in sessions.removeAll()) session.close()
   }
 
   fun close(threadId: String) {
@@ -47,19 +49,19 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   }
 
   /**
-   * Ends the thread's session and then removes the thread, off the caller's thread: closing can wait for an answer
-   * that is on its way to the agent. Null when the thread is already being deleted.
+   * Ends the thread's session and then removes the thread, off the caller's thread: stopping a turn and closing can
+   * wait. Null when the thread is already being deleted. A thread whose session cannot be ended is not removed.
    */
   fun closeAndDelete(threadId: String): Job? {
-    // Noted at once, on the caller's thread: from here the thread is not shown and not opened.
-    if (!beginDeletion(deleting, threadId)) return null
-    return scope.launch(Dispatchers.IO) { finishDeletion(deleting, threadId, ::close, store::delete) }
+    // Noted at once, on the caller's thread: from here the thread is not shown, not opened, and takes no work.
+    if (!sessions.beginDeletion(threadId)) return null
+    return scope.launch(Dispatchers.IO) {
+      deleteThread(sessions, threadId, store::delete) { text -> store.append(threadId, j3.threads.TranscriptItem.Notice("delete-${System.nanoTime()}", text, isError = true)) }
+    }
   }
 
-  private val deleting: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
   /** Whether the thread is on its way out: its session is being closed and the thread removed after it. */
-  fun isDeleting(threadId: String): Boolean = threadId in deleting
+  fun isDeleting(threadId: String): Boolean = sessions.isDeleting(threadId)
 
   /** The app is closing: stop every agent process and make sure nothing that was shown is missing from disk. */
   override fun dispose() {
