@@ -82,13 +82,13 @@ class J3ActionsTest {
   }
 
   @Test
-  fun `a key that j3 gives a meaning in its window runs the j3 action and nothing else`() {
+  fun `a key that j3 gives a meaning in its window runs the j3 action first, and the others stay behind it`() {
     // ⌘K: the platform's Commit and j3's palette.
-    assertEquals(KeyOrder(first = listOf(1), suppressed = listOf(0, 2)), keyOrder(listOf("CheckinProject", "j3.Palette", null)))
-    assertEquals(KeyOrder(listOf(0), listOf(1)), keyOrder(listOf("j3.NewThread", "NewElement")))
+    assertEquals(KeyOrder(listOf(1)), keyOrder(listOf("CheckinProject", "j3.Palette", null)))
+    assertEquals(KeyOrder(listOf(0)), keyOrder(listOf("j3.NewThread", "NewElement")))
     for (id in listOf("j3.Palette", "j3.NewThread", "j3.NewThreadInProject", "j3.SettleThread", "j3.NextThread", "j3.PreviousThread", "j3.FocusComposer",
                       "j3.StopTurn", "j3.ToggleThreads", "j3.ToggleThreadPanel", "j3.ToggleTerminal", "j3.PinThread")) {
-      assertEquals(KeyOrder(listOf(1), listOf(0)), keyOrder(listOf("Other", id)), id)
+      assertEquals(KeyOrder(listOf(1)), keyOrder(listOf("Other", id)), id)
     }
   }
 
@@ -104,7 +104,7 @@ class J3ActionsTest {
     assertFalse(ownsItsKey("j3.FindInThread"))
     // In a modal window (a file chooser, the settings) the j3 actions do not run, so the key stays the window's own.
     assertNull(keyOrder(listOf("FileChooser.NewFolder", "j3.NewThread"), inModalWindow = true))
-    assertEquals(KeyOrder(listOf(1), listOf(0)), keyOrder(listOf("FileChooser.NewFolder", "j3.NewThread"), inModalWindow = false))
+    assertEquals(KeyOrder(listOf(1)), keyOrder(listOf("FileChooser.NewFolder", "j3.NewThread"), inModalWindow = false))
     assertTrue(ownsItsKey("j3.StopTurn"))
   }
 
@@ -134,7 +134,7 @@ class J3ActionsTest {
     // ⌘L with no thread in front: Go to Line stays.
     assertNull(keyOrder(listOf("GotoLine", "j3.FocusComposer"), focus = FocusKind.OTHER) { false })
     assertNull(keyOrder(listOf("GotoLine", "j3.FocusComposer"), focus = FocusKind.CHAT) { false })
-    assertEquals(KeyOrder(listOf(1), listOf(0)), keyOrder(listOf("GotoLine", "j3.FocusComposer"), focus = FocusKind.CHAT) { true })
+    assertEquals(KeyOrder(listOf(1)), keyOrder(listOf("GotoLine", "j3.FocusComposer"), focus = FocusKind.CHAT) { true })
     // Asked only about the j3 action.
     val asked = mutableListOf<String>()
     keyOrder(listOf("GotoLine", "j3.FocusComposer", null), focus = FocusKind.OTHER) { asked += it; true }
@@ -145,13 +145,22 @@ class J3ActionsTest {
   fun `in an editor, a terminal and a diff the platform's actions for a key go before the j3 action`() {
     for (focus in listOf(FocusKind.TEXT_EDITOR, FocusKind.TERMINAL, FocusKind.DIFF)) {
       // ⌘L in a file: Go to Line first; the j3 action is left as what runs when nothing of the platform can.
-      assertEquals(KeyOrder(first = listOf(0, 2), suppressed = emptyList()), keyOrder(listOf("GotoLine", "j3.FocusComposer", "Other"), focus = focus) { true }, "$focus")
-      assertEquals(KeyOrder(listOf(1), emptyList()), keyOrder(listOf("j3.NewThread", "Generate"), focus = focus) { false }, "$focus")
+      assertEquals(KeyOrder(listOf(0, 2)), keyOrder(listOf("GotoLine", "j3.FocusComposer", "Other"), focus = focus) { true }, "$focus")
+      assertEquals(KeyOrder(listOf(1)), keyOrder(listOf("j3.NewThread", "Generate"), focus = focus) { false }, "$focus")
       // The palette and the layout keys are j3's there too, while they can run.
-      assertEquals(KeyOrder(listOf(1), listOf(0)), keyOrder(listOf("CheckinProject", "j3.Palette"), focus = focus) { true }, "$focus")
-      assertEquals(KeyOrder(listOf(0), listOf(1)), keyOrder(listOf("j3.ToggleTerminal", "EditorJoinLines"), focus = focus) { true }, "$focus")
-      assertEquals(KeyOrder(listOf(0), emptyList()), keyOrder(listOf("CheckinProject", "j3.Palette"), focus = focus) { false }, "$focus")
+      assertEquals(KeyOrder(listOf(1)), keyOrder(listOf("CheckinProject", "j3.Palette"), focus = focus) { true }, "$focus")
+      assertEquals(KeyOrder(listOf(0)), keyOrder(listOf("j3.ToggleTerminal", "EditorJoinLines"), focus = focus) { true }, "$focus")
+      assertEquals(KeyOrder(listOf(0)), keyOrder(listOf("CheckinProject", "j3.Palette"), focus = focus) { false }, "$focus")
       assertNull(keyOrder(listOf("CheckinProject", "j3.Palette"), inModalWindow = true, focus = focus) { true })
     }
+  }
+
+  @Test
+  fun `no action is ever taken off a key - a j3 action that stops being enabled after the order was made leaves the others to run`() {
+    // ⌘. while a turn runs: Stop first. The turn can end before the key is acted on, and then the platform's action is still there.
+    val order = keyOrder(listOf("CollapseSelection", "j3.StopTurn"), focus = FocusKind.CHAT) { true }!!
+    assertEquals(listOf(1), order.first)
+    assertEquals(listOf(1, 0), order.tried(2))
+    assertEquals(listOf(0, 2, 1), keyOrder(listOf("GotoLine", "j3.FocusComposer", "Other"), focus = FocusKind.DIFF) { true }!!.tried(3))
   }
 }

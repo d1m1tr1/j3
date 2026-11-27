@@ -538,7 +538,9 @@ internal class DevCommands : ProjectActivity {
     val actions = com.intellij.openapi.actionSystem.ActionManager.getInstance()
     val keymap = com.intellij.openapi.keymap.KeymapManager.getInstance().activeKeymap
     val frame = WindowManager.getInstance().getFrame(project)
-    val context = com.intellij.ide.DataManager.getInstance().getDataContext(frame?.rootPane)
+    // As a key press sees it: from the component that has the focus, when one of this window has it.
+    val focused = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner?.takeIf { frame != null && javax.swing.SwingUtilities.isDescendingFrom(it, frame) }
+    val context = com.intellij.ide.DataManager.getInstance().getDataContext(focused ?: frame?.rootPane)
     val promoter = j3.ui.J3KeyPromoter()
     var collisions = 0
     var unresolved = 0
@@ -554,22 +556,18 @@ internal class DevCommands : ProjectActivity {
       }
       val others = bound.filter { it !== action }
       if (others.isNotEmpty()) collisions++
-      // For each place the focus can be: the actions of the key in the order a press tries them. The first that is
-      // enabled there runs. Whether a platform action is enabled depends on the focused component, so only the
-      // state in the window as it is now is given, in brackets.
+      // For each place the focus can be: the actions of the key in the order a press would try them there. The
+      // first that is enabled there runs, and that depends on the focused component: these are candidates only.
       val perFocus = j3.ui.FocusKind.entries.joinToString(" ") { focus ->
-        val order = promoter.order(bound, context, focus)
-        val first = order?.first.orEmpty().map { bound[it] }
-        val suppressed = order?.suppressed.orEmpty().map { bound[it] }
-        val left = (first + bound).distinct().filter { it !in suppressed }
-        "$focus=${left.map { actions.getId(it) }}"
+        val tried = promoter.order(bound, context, focus)?.tried(bound.size) ?: bound.indices.toList()
+        "$focus=${tried.map { actions.getId(bound[it]) }}"
       }
       val here = promoter.order(bound, context)
       // A collision is resolved when j3 decided the order of the key in the window as it is now.
       val resolved = others.isEmpty() || here != null || enabled(action) == false
       if (!resolved) unresolved++
       LOG.info("j3 dev keys: $id ${com.intellij.openapi.keymap.KeymapUtil.getShortcutText(shortcut)} enabled=${enabled(action)} focusNow=${j3.ui.focusKind(context)} " +
-               "others=${others.map { "${actions.getId(it)}(${enabled(it) ?: "?"})" }} $perFocus resolved=$resolved")
+               "others=${others.map { "${actions.getId(it)}(${enabled(it) ?: "?"})" }} candidates: $perFocus resolved=$resolved")
     }
     LOG.info("j3 dev keys: done keymap=${keymap.name} collisions=$collisions unresolved=$unresolved")
   }

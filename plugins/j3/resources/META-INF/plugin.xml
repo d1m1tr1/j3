@@ -47,7 +47,7 @@
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
     <statusBarWidgetFactory id="j3.Usage" implementation="j3.ui.UsageWidgetFactory" order="first"/>
     <notificationGroup displayType="BALLOON" id="j3.threads"/>
-    <actionPromoter implementation="j3.ui.J3KeyPromoter"/>
+    <actionPromoter implementation="j3.ui.J3KeyPromoter" order="last"/>
     <applicationConfigurable id="j3.settings" displayName="j3" instance="j3.settings.J3SettingsConfigurable" groupId="root"/>
     <toolWindow id="Thread" anchor="right" secondary="false" factoryClass="j3.ui.panel.ThreadPanelToolWindowFactory"/>
     <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>

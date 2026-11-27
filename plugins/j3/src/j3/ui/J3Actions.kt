@@ -113,15 +113,19 @@ fun promote(j3ActionEnabled: Boolean, key: J3Key, focus: FocusKind): Boolean =
 
 fun ownsItsKey(actionId: String?): Boolean = J3Key.of(actionId) != null
 
-/** Of the actions bound to one key: the positions of those that go [first], and of those that do not run at all. */
-data class KeyOrder(val first: List<Int>, val suppressed: List<Int>)
+/** Of the actions bound to one key: the positions of those that go [first]. The others stay, behind them. */
+data class KeyOrder(val first: List<Int>) {
+  /** The positions of all [count] actions in the order a key press tries them: the first that is enabled runs. */
+  fun tried(count: Int): List<Int> = first + (0 until count).filter { it !in first }
+}
 
 /**
- * What a key press in the j3 window runs when the key belongs to several actions, given their ids. A j3 action that
- * [promote] accepts goes first and the others are taken out, so the key never runs a platform action as well.
- * [enabled] says whether a j3 action can run now. With the focus in an editor, a terminal or a diff, the other
- * actions go before a j3 action that is not promoted. Null leaves the platform's order as it is. That is so in a
- * modal window: the j3 actions do not run there, and its keys stay its own.
+ * What a key press in the j3 window tries first when the key belongs to several actions, given their ids. A j3
+ * action that [promote] accepts goes first. [enabled] says whether a j3 action can run now. With the focus in an
+ * editor, a terminal or a diff, the other actions go before a j3 action that is not promoted. No action is taken
+ * off the key: what is enabled is decided again when the key is acted on, and the j3 action can be disabled by then.
+ * Null leaves the platform's order as it is. That is so in a modal window: the j3 actions do not run there, and
+ * its keys stay its own.
  */
 fun keyOrder(
   actionIds: List<String?>, inModalWindow: Boolean = false, focus: FocusKind = FocusKind.OTHER, enabled: (String) -> Boolean = { true },
@@ -130,8 +134,8 @@ fun keyOrder(
   val (owners, others) = actionIds.indices.partition { ownsItsKey(actionIds[it]) }
   if (owners.isEmpty() || others.isEmpty()) return null
   val promoted = owners.filter { at -> val id = actionIds[at]!!; promote(enabled(id), J3Key.of(id)!!, focus) }
-  if (promoted.isNotEmpty()) return KeyOrder(promoted, others)
-  return if (focus.platformFirst) KeyOrder(others, emptyList()) else null
+  if (promoted.isNotEmpty()) return KeyOrder(promoted)
+  return if (focus.platformFirst) KeyOrder(others) else null
 }
 
 /** Where the focus is, from what the focused component says about itself. Reads only the context. */
@@ -152,7 +156,7 @@ private fun isTerminalEditor(editor: com.intellij.openapi.editor.Editor): Boolea
   editor.isReworkedTerminalEditor || editor.isPromptEditor || editor.isOutputEditor || editor.isAlternateBufferEditor
 }
 
-/** Applies [keyOrder] in the j3 window. */
+/** Applies [keyOrder] in the j3 window. It is the last promoter asked, so what it puts first stays first. */
 internal class J3KeyPromoter : ActionPromoter {
   /** [focus] is given by the dev command that lists the keys; a key press reads it from [context]. */
   internal fun order(actions: List<AnAction>, context: DataContext, focus: FocusKind? = null): KeyOrder? {
@@ -186,8 +190,6 @@ internal class J3KeyPromoter : ActionPromoter {
   }
 
   override fun promote(actions: List<AnAction>, context: DataContext): List<AnAction>? = order(actions, context)?.first?.map { actions[it] }
-
-  override fun suppress(actions: List<AnAction>, context: DataContext): List<AnAction>? = order(actions, context)?.suppressed?.map { actions[it] }
 }
 
 /** An action of the j3 window. It is there only in that window, and decides on what the window's controllers keep. */
