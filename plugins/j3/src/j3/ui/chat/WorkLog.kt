@@ -1,0 +1,513 @@
+package j3.ui.chat
+
+import j3.agents.FileDiff
+import j3.agents.ToolStatus
+import j3.permissions.isPlanReview
+import j3.permissions.label
+import j3.threads.TranscriptItem
+import java.util.Locale
+
+enum class StepKind { COMMAND, READ, EDIT, SEARCH, THOUGHT, AGENT, OTHER }
+
+enum class StepEnd { RUNNING, DONE, FAILED, REJECTED, INTERRUPTED }
+
+/**
+ * One step of the agent's work as one line. [verb] says what was done and how it ended, [target] to what, in one
+ * line of plain text. [meta] is how it ended in numbers: the time it took, or a running clock, and the exit code
+ * when it is not 0. [note] is what became of the request for permission. A part that is not known is empty or null.
+ */
+data class StepLine(
+  val key: String, val kind: StepKind, val end: StepEnd, val verb: String, val target: String,
+  val meta: String, val note: String?, val added: Int?, val removed: Int?, val canOpenDiff: Boolean,
+)
+
+/** A row of the work log. */
+sealed interface WorkRow {
+  /** What the agent said between steps, in full. */
+  data class Say(val item: TranscriptItem.AgentMessage) : WorkRow
+
+  data class Step(val line: StepLine) : WorkRow
+
+  /** Two or more finished steps of one kind in a row. [forcedOpen] is true when one of them still runs. */
+  data class Group(
+    val key: String, val kind: StepKind, val title: String, val summary: String, val meta: String, val steps: List<StepLine>, val forcedOpen: Boolean,
+  ) : WorkRow
+
+  /**
+   * A subagent: the call that launched it, and under it what it did. [steps] counts its tool calls. [forcedOpen] is
+   * true while one of them runs or waits for the user.
+   */
+  data class Agent(val line: StepLine, val agentKind: String?, val steps: Int, val children: List<WorkRow>, val forcedOpen: Boolean) : WorkRow
+
+  /** A request that waits for the user: drawn as the full card, never folded away. */
+  data class Ask(val item: TranscriptItem) : WorkRow
+
+  /** The agent's list of what it will do. */
+  data class Plan(val item: TranscriptItem.Plan) : WorkRow
+}
+
+/** The line over a work log. [counts] are the tool calls by kind, subagents' calls included; kinds with none are left out. */
+data class WorkHead(val title: String, val counts: List<Pair<StepKind, Int>>, val live: Boolean)
+
+/** A step opened in place. [moreLines] is how many lines of output are above the ones in [output]. */
+data class StepDetail(val command: String, val output: String?, val moreLines: Int, val footer: String)
+
+private const val TARGET_LIMIT = 160
+private const val DETAIL_LIMIT = 8_000
+private const val TAIL_LINES = 12
+private const val MAX_DEPTH = 16
+private val GROUPED = setOf(StepKind.COMMAND, StepKind.READ, StepKind.SEARCH, StepKind.THOUGHT)
+private val AGENT_TOOLS = setOf("Task", "Agent")
+private val HEAD_ORDER = listOf(StepKind.AGENT, StepKind.COMMAND, StepKind.READ, StepKind.EDIT, StepKind.SEARCH, StepKind.OTHER)
+/** Commands whose second word says what they do. */
+private val TWO_WORDS = setOf("git", "npm", "yarn", "pnpm", "cargo", "go", "docker", "kubectl", "brew", "gh")
+
+/**
+ * The work of one turn as rows. [items] are that work in the order of the transcript, with what a cut hides already
+ * taken out: thoughts, plans, tool calls, requests for permission, and what the agent said in between.
+ *
+ * A pure function of its arguments. Its cost is linear in the number of items: of each text it looks at a bounded
+ * piece only, and line counts come from [counts].
+ */
+fun workLog(
+  items: List<TranscriptItem>, workDir: String?, home: String, now: Long, running: Boolean,
+  counts: (FileDiff) -> Pair<Int, Int>? = ::lineCounts,
+): Pair<WorkHead, List<WorkRow>> {
+  val tools = LinkedHashMap<String, TranscriptItem.ToolCall>()
+  val answered = HashMap<String, TranscriptItem.Permission>()
+  val asked = HashSet<String>()
+  for (item in items) {
+    when (item) {
+      is TranscriptItem.ToolCall -> tools[item.key] = item
+      is TranscriptItem.Permission -> if (item.resolved) answered[item.toolCallKey] = item else asked += item.toolCallKey
+      else -> {}
+    }
+  }
+  // A call is under its parent only when the parent is here and the way up from it ends: otherwise it stands at the top.
+  val parents = HashMap<String, String>()
+  for (tool in tools.values) {
+    val parent = tool.parent ?: continue
+    var at: String? = parent
+    var depth = 0
+    while (at != null && at in tools && at != tool.key && depth < MAX_DEPTH) {
+      at = tools[at]?.parent
+      depth++
+    }
+    if (parent in tools && (at == null || at !in tools)) parents[tool.key] = parent
+  }
+  val agents = parents.values.toHashSet()
+  val under = HashMap<String?, MutableList<TranscriptItem>>()
+  for (item in items) {
+    val container = when (item) {
+      is TranscriptItem.ToolCall -> parents[item.key]
+      is TranscriptItem.Permission -> parents[item.toolCallKey]
+      else -> null
+    }
+    under.getOrPut(container) { ArrayList() } += item
+  }
+  val spent = HashMap<String, Long>()
+
+  fun line(tool: TranscriptItem.ToolCall): StepLine {
+    val review = isPlanReview(tool.kind)
+    val permission = answered[tool.key]
+    val chosen = permission?.choices?.firstOrNull { it.id == permission.chosenId }
+    val open = tool.key in asked
+    val kind = when {
+      tool.key in agents || tool.toolName in AGENT_TOOLS -> StepKind.AGENT
+      else -> stepKind(tool.kind)
+    }
+    val end = when {
+      review -> if (permission != null && !open) StepEnd.DONE else if (running) StepEnd.RUNNING else StepEnd.INTERRUPTED
+      tool.status == ToolStatus.DONE -> StepEnd.DONE
+      chosen != null && !chosen.allows -> StepEnd.REJECTED
+      tool.status == ToolStatus.FAILED -> if (tool.interrupted) StepEnd.INTERRUPTED else StepEnd.FAILED
+      running -> StepEnd.RUNNING
+      else -> StepEnd.INTERRUPTED
+    }
+    val waiting = open && end == StepEnd.RUNNING
+    val title = plain(tool.title.removeSurrounding("`"), TARGET_LIMIT, oneLine = true)
+    val path = tool.paths.firstOrNull() ?: tool.diff?.path
+    val named = when (kind) {
+      StepKind.COMMAND -> plain(homeShort(dropWord(tool.title.removeSurrounding("`"), "Run"), home), TARGET_LIMIT, oneLine = true)
+      StepKind.READ, StepKind.EDIT ->
+        if (path != null) plain(shownPath(path, workDir, home), TARGET_LIMIT, oneLine = true) + (tool.paths.size - 1).let { if (it > 0) " +$it" else "" }
+        else plain(dropWord(tool.title, "Read", "Edit", "Write", "Delete", "Move"), TARGET_LIMIT, oneLine = true)
+      else -> title
+    }
+    val doing = end == StepEnd.RUNNING
+    val (verb, target) = when {
+      kind == StepKind.AGENT -> when (end) {
+        StepEnd.FAILED -> "Subagent failed"
+        StepEnd.REJECTED -> "Subagent rejected"
+        StepEnd.INTERRUPTED -> "Subagent interrupted"
+        else -> "Subagent"
+      } to named
+      review -> "Plan" to named
+      waiting -> "Waiting" to named
+      end == StepEnd.FAILED -> "Failed" to named
+      end == StepEnd.REJECTED -> "Rejected" to named
+      end == StepEnd.INTERRUPTED -> "Interrupted" to named
+      kind == StepKind.COMMAND -> (if (doing) "Running" else "Ran") to named
+      kind == StepKind.READ -> (if (doing) "Reading" else "Read") to named
+      kind == StepKind.EDIT -> when {
+        tool.kind == "delete" -> if (doing) "Deleting" else "Deleted"
+        tool.kind == "move" -> if (doing) "Moving" else "Moved"
+        tool.diff != null && tool.diff.before == null -> if (doing) "Writing" else "Wrote"
+        else -> if (doing) "Editing" else "Edited"
+      } to named
+      kind == StepKind.SEARCH -> (if (doing) "Searching" else "Searched") to named
+      kind == StepKind.THOUGHT -> (if (doing) "Thinking" else "Thought") to named
+      // A tool j3 does not know: what the agent calls it is all there is to say.
+      else -> title to ""
+    }
+    val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) tool.endedAt - tool.startedAt else null
+    if (took != null) spent[tool.key] = took
+    val meta = listOfNotNull(
+      tool.exitCode?.takeIf { it != 0 }?.let { "exit $it" },
+      "interrupted".takeIf { end == StepEnd.INTERRUPTED && kind != StepKind.AGENT },
+      when (end) {
+        StepEnd.DONE, StepEnd.FAILED, StepEnd.INTERRUPTED -> took?.let { span(it) }
+        // The clock of a call that waits for the user would count the user's time, not the call's.
+        StepEnd.RUNNING -> tool.startedAt?.takeIf { !waiting && !review }?.let { clock(((now - it) / 1000).coerceAtLeast(0)) }
+        StepEnd.REJECTED -> null
+      },
+    ).joinToString(" · ")
+    val note = when {
+      waiting -> "needs you"
+      permission == null -> null
+      review -> chosen?.label?.let { plain(it, 60, oneLine = true) } ?: "dismissed"
+      else -> permissionNote(permission)
+    }
+    val lines = tool.diff?.takeIf { kind == StepKind.EDIT }?.let(counts)
+    return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null)
+  }
+
+  fun rows(container: String?, depth: Int): List<WorkRow> {
+    val out = ArrayList<WorkRow>()
+    for (item in under[container].orEmpty()) {
+      when (item) {
+        is TranscriptItem.AgentMessage -> if (item.text.isNotBlank()) out += WorkRow.Say(item)
+        is TranscriptItem.Thought -> out += WorkRow.Step(StepLine(
+          item.key, StepKind.THOUGHT, StepEnd.DONE, "Thought",
+          plain(item.text.take(TARGET_LIMIT * 4).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim(), TARGET_LIMIT, oneLine = true),
+          "", null, null, null, false,
+        ))
+        is TranscriptItem.Plan -> out += WorkRow.Plan(item)
+        is TranscriptItem.ToolCall -> {
+          val line = line(item)
+          if (line.kind == StepKind.AGENT && depth < MAX_DEPTH) {
+            val children = rows(item.key, depth + 1)
+            out += WorkRow.Agent(line, null, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) })
+          }
+          else out += WorkRow.Step(line)
+        }
+        is TranscriptItem.Permission -> when {
+          !item.resolved -> out += WorkRow.Ask(item)
+          // Answered, and the call it was about is not here: the answer is still said, on a line of its own.
+          item.toolCallKey !in tools -> {
+            val refused = item.choices.firstOrNull { it.id == item.chosenId }?.allows == false
+            out += WorkRow.Step(StepLine(
+              item.key, StepKind.OTHER, if (refused) StepEnd.REJECTED else StepEnd.DONE, if (refused) "Rejected" else "Asked",
+              plain(item.title, TARGET_LIMIT, oneLine = true), "", permissionNote(item), null, null, false,
+            ))
+          }
+          else -> {}
+        }
+        else -> {}
+      }
+    }
+    return grouped(out, spent)
+  }
+
+  val rows = rows(null, 0)
+  val byKind = HashMap<StepKind, Int>()
+  for (tool in tools.values) {
+    if (isPlanReview(tool.kind)) continue
+    val kind = if (tool.key in agents || tool.toolName in AGENT_TOOLS) StepKind.AGENT else stepKind(tool.kind)
+    byKind[kind] = (byKind[kind] ?: 0) + 1
+  }
+  val head = WorkHead(if (running) "Working" else "Worked", HEAD_ORDER.mapNotNull { kind -> byKind[kind]?.let { kind to it } }, live = running)
+  return head to rows
+}
+
+private fun stepKind(kind: String): StepKind = when (kind) {
+  "execute" -> StepKind.COMMAND
+  "read" -> StepKind.READ
+  "edit", "delete", "move" -> StepKind.EDIT
+  "search", "fetch" -> StepKind.SEARCH
+  "think" -> StepKind.THOUGHT
+  else -> StepKind.OTHER
+}
+
+/** Steps of one kind in a row become one group. A step that did not simply finish stays on a line of its own. */
+private fun grouped(rows: List<WorkRow>, spent: Map<String, Long>): List<WorkRow> {
+  val out = ArrayList<WorkRow>(rows.size)
+  val run = ArrayList<StepLine>()
+  fun close() {
+    if (run.size == 1) out += WorkRow.Step(run[0])
+    if (run.size > 1) {
+      val steps = run.toTypedArray().asList()
+      val kind = steps[0].kind
+      val times = steps.map { spent[it.key] }
+      out += WorkRow.Group(
+        key = "group:${steps[0].key}", kind = kind,
+        title = when (kind) {
+          StepKind.COMMAND -> "Ran ${steps.size} commands"
+          StepKind.READ -> "Read ${steps.size} files"
+          StepKind.SEARCH -> "Searched ${steps.size} times"
+          else -> "Thought ×${steps.size}"
+        },
+        summary = if (kind == StepKind.THOUGHT) "" else plain(steps.take(6).joinToString(", ") { short(it) } + if (steps.size > 6) ", …" else "", TARGET_LIMIT, oneLine = true),
+        // The total is said only when every part of it is known.
+        meta = if (times.all { it != null }) span(times.sumOf { it ?: 0 }) else "",
+        steps = steps, forcedOpen = steps.any { it.end == StepEnd.RUNNING },
+      )
+    }
+    run.clear()
+  }
+  for (row in rows) {
+    val line = (row as? WorkRow.Step)?.line
+    if (line != null && line.kind in GROUPED && line.end == StepEnd.DONE) {
+      if (run.isNotEmpty() && run[0].kind != line.kind) close()
+      run += line
+    }
+    else {
+      close()
+      out += row
+    }
+  }
+  close()
+  return out
+}
+
+/** A step in a few letters, for the line of a group: the command's name, the file's name. */
+private fun short(line: StepLine): String = when (line.kind) {
+  StepKind.COMMAND -> {
+    val words = line.target.split(' ').filter { it.isNotEmpty() }
+    val first = words.firstOrNull().orEmpty().substringAfterLast('/')
+    if (first in TWO_WORDS && words.size > 1 && !words[1].startsWith("-")) "$first ${words[1]}" else first
+  }
+  StepKind.READ -> line.target.substringBefore(" +").trimEnd('/').substringAfterLast('/')
+  else -> line.target.take(40)
+}
+
+private fun needsOpen(row: WorkRow): Boolean = when (row) {
+  is WorkRow.Ask -> true
+  is WorkRow.Step -> row.line.end == StepEnd.RUNNING
+  is WorkRow.Group -> row.forcedOpen
+  is WorkRow.Agent -> row.forcedOpen || row.line.end == StepEnd.RUNNING
+  else -> false
+}
+
+private fun stepsIn(row: WorkRow): Int = when (row) {
+  is WorkRow.Step -> if (row.line.kind == StepKind.THOUGHT) 0 else 1
+  is WorkRow.Group -> if (row.kind == StepKind.THOUGHT) 0 else row.steps.size
+  is WorkRow.Agent -> 1 + row.steps
+  else -> 0
+}
+
+/**
+ * What of [rows] stays on show when the turn is folded: a request that waits, a step that failed or was rejected,
+ * and a subagent with any of those inside it. A step the end of the turn cut off is not one of them.
+ */
+fun outsideFold(rows: List<WorkRow>): List<WorkRow> = rows.filter { staysOut(it) }
+
+private fun staysOut(row: WorkRow): Boolean = when (row) {
+  is WorkRow.Ask -> true
+  is WorkRow.Step -> row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED
+  is WorkRow.Agent -> row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED || row.children.any { staysOut(it) }
+  is WorkRow.Group -> row.steps.any { it.end == StepEnd.FAILED || it.end == StepEnd.REJECTED }
+  else -> false
+}
+
+/** What became of a request, as the note on its step. */
+private fun permissionNote(item: TranscriptItem.Permission): String {
+  val chosen = item.choices.firstOrNull { it.id == item.chosenId }
+  return when {
+    item.chosenId == null -> "dismissed"
+    chosen == null -> "answered"
+    // The mode it was answered in, not the one the thread is in now.
+    item.automatic && chosen.allows -> "allowed automatically" + (item.mode?.let { " · ${it.label}" } ?: "")
+    item.automatic -> "rejected automatically" + (item.mode?.let { " · ${it.label}" } ?: "")
+    !chosen.allows -> "rejected by you"
+    chosen.once -> "allowed"
+    else -> "allowed · always"
+  }
+}
+
+/**
+ * [path] as a step shows it: inside [workDir], the part after it; under [home], `~/…`; anywhere else, the whole path.
+ * Never with `..` in front: a path that leaves the folder is shown where it really is.
+ */
+fun shownPath(path: String, workDir: String?, home: String): String {
+  if (!path.startsWith("/")) {
+    // Not a place on the disk as given: said as it is, and never made to look like a file of the folder.
+    return path
+  }
+  val full = normal(path)
+  val dir = workDir?.takeIf { it.startsWith("/") }?.let { normal(it) }
+  if (dir != null && dir != "/" && full.startsWith("$dir/")) return full.substring(dir.length + 1)
+  val user = home.takeIf { it.startsWith("/") }?.let { normal(it) }
+  if (user != null && user != "/") {
+    if (full == user) return "~"
+    if (full.startsWith("$user/")) return "~" + full.substring(user.length)
+  }
+  return full
+}
+
+/** An absolute path without `.`, `..` and doubled slashes, worked out from its text alone. */
+private fun normal(path: String): String {
+  val parts = ArrayList<String>()
+  for (part in path.split('/')) {
+    when (part) {
+      "", "." -> {}
+      ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+      else -> parts += part
+    }
+  }
+  return "/" + parts.joinToString("/")
+}
+
+/** [command] with the home folder written `~`, wherever it stands as the start of a path. */
+private fun homeShort(command: String, home: String): String {
+  val user = home.trimEnd('/')
+  if (!user.startsWith("/") || user.length < 2) return command
+  val head = if (command.length > TARGET_LIMIT * 8) command.substring(0, TARGET_LIMIT * 8) else command
+  val out = StringBuilder(head.length)
+  var at = 0
+  while (true) {
+    val found = head.indexOf(user, at)
+    if (found < 0) break
+    val after = head.getOrNull(found + user.length)
+    val before = head.getOrNull(found - 1)
+    val whole = (after == null || after == '/' || after.isWhitespace() || after in "\"'`;&|)") && (before == null || !(before.isLetterOrDigit() || before in "/._-~"))
+    out.append(head, at, found).append(if (whole) "~" else user)
+    at = found + user.length
+  }
+  return out.append(head, at, head.length).toString()
+}
+
+/** [title] without one of [words] in front of it: agents name a step "Read src/a.kt", and the line says "Read" itself. */
+private fun dropWord(title: String, vararg words: String): String {
+  for (word in words) if (title.length > word.length && title.startsWith(word, ignoreCase = true) && title[word.length] == ' ') return title.substring(word.length + 1)
+  return title
+}
+
+/** How long something took: `0.3s`, `12s`, `3m 12s`. */
+internal fun span(ms: Long): String = when {
+  ms < 10_000 -> String.format(Locale.ROOT, "%.1fs", ms.coerceAtLeast(0) / 1000.0)
+  else -> j3.ui.elapsed(ms / 1000)
+}
+
+private fun invisible(ch: Char): Boolean =
+  ch == '؜' || ch in '​'..'‏' || ch in '‪'..'‮' || ch in '⁠'..'⁩' || ch == '﻿'
+
+/**
+ * Text from the agent as plain text of at most [limit] characters, with `…` when it was longer. It is cut before
+ * anything else looks at it, so its cost does not grow with the text. Characters that change the direction of
+ * writing or are not seen are dropped; control characters are shown as their pictures. With [oneLine], a line
+ * break is shown as `⏎` and a tab as a space.
+ */
+internal fun plain(text: String, limit: Int, oneLine: Boolean): String {
+  val out = StringBuilder(minOf(text.length, limit) + 1)
+  var at = 0
+  // Dropped characters do not count, but they are not looked through for ever either.
+  val stop = minOf(text.length.toLong(), limit * 4L).toInt()
+  while (at < stop && out.length < limit) {
+    val ch = text[at++]
+    when {
+      invisible(ch) -> {}
+      ch == '\r' -> {}
+      ch == '\n' -> out.append(if (oneLine) '⏎' else '\n')
+      ch == '\t' -> out.append(if (oneLine) ' ' else '\t')
+      ch < ' ' -> out.append((0x2400 + ch.code).toChar())
+      ch == '\u007F' -> out.append('␡')
+      ch in '\u0080'..'\u009F' -> out.append('�')
+      else -> out.append(ch)
+    }
+  }
+  if (out.isNotEmpty() && Character.isHighSurrogate(out[out.length - 1]) && at < text.length) out.setLength(out.length - 1)
+  if (at < text.length) out.append('…')
+  return out.toString()
+}
+
+/**
+ * A step opened in place: the whole command, the last lines of its output, and one line that says how it ended and
+ * who allowed it. [permission] is the answered request for this call, when there was one.
+ */
+fun stepDetail(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permission?): StepDetail {
+  val command = plain(tool.title, DETAIL_LIMIT, oneLine = false)
+  var output: String? = null
+  var more = 0
+  val text = tool.output?.trimEnd('\n', '\r')
+  if (!text.isNullOrEmpty()) {
+    // From the end: the place where the last lines begin, then how many lines are above it.
+    var start = text.length
+    var lines = 0
+    while (lines < TAIL_LINES) {
+      val breakAt = text.lastIndexOf('\n', start - 1)
+      lines++
+      if (breakAt < 0) { start = 0; break }
+      start = breakAt
+      if (lines == TAIL_LINES) start = breakAt + 1
+    }
+    if (start > 0) for (i in 0 until start) if (text[i] == '\n') more++
+    val tail = text.substring(start)
+    // A tail too long to draw keeps its end, which is where a command says how it went.
+    output = if (tail.length > DETAIL_LIMIT) "…" + plain(tail.substring(tail.length - DETAIL_LIMIT), DETAIL_LIMIT, oneLine = false) else plain(tail, DETAIL_LIMIT, oneLine = false)
+  }
+  val chosen = permission?.choices?.firstOrNull { it.id == permission.chosenId }
+  val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) tool.endedAt - tool.startedAt else null
+  val footer = listOfNotNull(
+    tool.exitCode?.let { "exit $it" },
+    "interrupted".takeIf { tool.interrupted },
+    took?.let { span(it) },
+    when {
+      permission == null || !permission.resolved -> null
+      permission.chosenId == null -> "dismissed"
+      chosen == null -> "answered"
+      permission.automatic -> (if (chosen.allows) "allowed automatically" else "rejected automatically") + (permission.mode?.let { " · ${it.label}" } ?: "")
+      !chosen.allows -> "rejected by you"
+      chosen.once -> "allowed by you"
+      // The words are the agent's: what "always" covers is its rule, not j3's.
+      else -> "allowed by you · " + plain(chosen.label, 80, oneLine = true)
+    },
+  ).joinToString(" · ")
+  return StepDetail(command, output, more, footer)
+}
+
+private const val COUNT_TEXT_LIMIT = 400_000
+private const val COUNT_CELLS_LIMIT = 250_000L
+
+/**
+ * The lines [diff] adds and removes, as a line-by-line comparison counts them. Null when the texts are too large to
+ * compare at a small, fixed cost: then no number is shown.
+ */
+fun lineCounts(diff: FileDiff): Pair<Int, Int>? {
+  if (diff.after.length.toLong() + (diff.before?.length ?: 0) > COUNT_TEXT_LIMIT) return null
+  val after = linesOf(diff.after)
+  val before = linesOf(diff.before ?: return after.size to 0)
+  var head = 0
+  while (head < before.size && head < after.size && before[head] == after[head]) head++
+  var tail = 0
+  while (tail < before.size - head && tail < after.size - head && before[before.size - 1 - tail] == after[after.size - 1 - tail]) tail++
+  val a = before.subList(head, before.size - tail)
+  val b = after.subList(head, after.size - tail)
+  if (a.isEmpty() || b.isEmpty()) return b.size to a.size
+  if (a.size.toLong() * b.size > COUNT_CELLS_LIMIT) return null
+  // The longest run of lines both have, in order: what is not in it was removed or added.
+  var previous = IntArray(b.size + 1)
+  var current = IntArray(b.size + 1)
+  for (i in a.indices) {
+    for (j in b.indices) current[j + 1] = if (a[i] == b[j]) previous[j] + 1 else maxOf(previous[j + 1], current[j])
+    val swap = previous; previous = current; current = swap
+  }
+  val common = previous[b.size]
+  return (b.size - common) to (a.size - common)
+}
+
+private fun linesOf(text: String): List<String> {
+  if (text.isEmpty()) return emptyList()
+  val lines = text.split('\n')
+  return if (lines.last().isEmpty()) lines.subList(0, lines.size - 1) else lines
+}
