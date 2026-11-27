@@ -75,4 +75,14 @@ class SnapshotsTest {
     assertEquals(true, restoreQuestion("After turn 1", 1)!!.startsWith("1 file returns to how it was at “After turn 1”."))
     assertNull(restoreQuestion("After turn 1", 0))
   }
+
+  @Test
+  fun `a file that is on one side only has an empty other side, and one that cannot be read is not shown as empty`() {
+    val text = j3.checkpoints.SnapshotText.Text("one\n")
+    assertEquals("one\n" to "two\n", comparedSides(text, j3.checkpoints.SnapshotText.Text("two\n")))
+    assertEquals("" to "one\n", comparedSides(j3.checkpoints.SnapshotText.Missing, text))
+    assertEquals("one\n" to "", comparedSides(text, j3.checkpoints.SnapshotText.Missing))
+    assertNull(comparedSides(j3.checkpoints.SnapshotText.Unreadable, text))
+    assertNull(comparedSides(text, j3.checkpoints.SnapshotText.Unreadable))
+  }
 }

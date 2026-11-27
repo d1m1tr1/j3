@@ -272,7 +272,10 @@ internal class ThreadPanelController(private val project: Project, private val s
     scope.launch(Dispatchers.IO) {
       val compared = ThreadSessions.getInstance().get(thread.id).compareWithNow(number)
       val title = _state.value?.snapshots?.rows?.firstOrNull { it.index == number }?.title ?: "Snapshot #$number"
-      val sides = compared?.paths?.sorted()?.take(MAX_COMPARED)?.map { path -> path to snapshotSides(thread.workDir, compared.commit, path) }
+      // Both sides from the two snapshots, read by commands tied to the thread's repository: a turn that starts now changes neither.
+      val snapshots = j3.checkpoints.Checkpoints(thread.id, java.nio.file.Path.of(thread.workDir))
+      val sides = compared?.paths?.sorted()?.take(MAX_COMPARED)?.map { path -> path to comparedSides(snapshots.text(compared.from, path), snapshots.text(compared.now, path)) }
+      val left = (compared?.paths?.size ?: 0) - MAX_COMPARED
       refresh()
       withContext(Dispatchers.EDT) {
         when {
@@ -281,28 +284,16 @@ internal class ThreadPanelController(private val project: Project, private val s
           else -> {
             val contents = com.intellij.diff.DiffContentFactory.getInstance()
             val types = com.intellij.openapi.fileTypes.FileTypeManager.getInstance()
-            val requests = sides.map { (path, texts) ->
+            val more = if (left > 0) listOf(com.intellij.diff.requests.MessageDiffRequest("$left more files differ and are not shown here.")) else emptyList()
+            val requests = more + sides.map { (path, texts) ->
               val type = types.getFileTypeByFileName(path.substringAfterLast('/'))
-              if (texts == null) com.intellij.diff.requests.MessageDiffRequest("$path is binary, too large, or outside the folder, so it is not shown as text.")
+              if (texts == null) com.intellij.diff.requests.MessageDiffRequest("$path is binary, too large or a link on one side, so it is not shown as text.")
               else com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, type), contents.create(project, texts.second, type), title, "Now")
             }
             com.intellij.diff.DiffManager.getInstance().showDiff(project, com.intellij.diff.chains.SimpleDiffRequestChain(requests), com.intellij.diff.DiffDialogHints.DEFAULT)
           }
         }
       }
-    }
-  }
-
-  /** The file [path] as the snapshot [commit] has it and as it is now; a side is empty where the file is not there. Null when it cannot be shown as text. */
-  private fun snapshotSides(workDir: String, commit: String, path: String): Pair<String, String>? {
-    val before = ChangesReader().before(workDir, commit, path)
-    val file = j3.ui.right.insideFolder(java.nio.file.Path.of(workDir), path)
-    val now = if (file == null) j3.ui.right.FileText.Missing else j3.ui.right.readText(file.file)
-    return when (now) {
-      is j3.ui.right.FileText.Text -> (before ?: "") to now.text
-      // Gone since: what the snapshot has against nothing. Not there on either side as text: nothing to show.
-      j3.ui.right.FileText.Missing -> before?.let { it to "" }
-      else -> null
     }
   }
 

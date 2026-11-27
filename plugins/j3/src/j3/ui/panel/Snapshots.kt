@@ -77,3 +77,16 @@ fun restoreQuestion(title: String, changed: Int): String? {
   return "$files to how ${if (changed == 1) "it was" else "they were"} at “$title”. The folder as it is now is kept as a snapshot first, so this can be taken back. " +
          "Only files in the thread's folder change: nothing the agent ran, committed or pushed is undone, and the conversation stays as it is."
 }
+
+/**
+ * The two texts a comparison shows for one file: as the snapshot has it and as the folder had it. A side is empty
+ * where there is no file. Null when a side cannot be shown as text: nothing is shown as if it were empty.
+ */
+fun comparedSides(before: j3.checkpoints.SnapshotText, now: j3.checkpoints.SnapshotText): Pair<String, String>? {
+  fun side(text: j3.checkpoints.SnapshotText): String? = when (text) {
+    is j3.checkpoints.SnapshotText.Text -> text.text
+    j3.checkpoints.SnapshotText.Missing -> ""
+    j3.checkpoints.SnapshotText.Unreadable -> null
+  }
+  return (side(before) ?: return null) to (side(now) ?: return null)
+}

@@ -33,6 +33,17 @@ data class Checkpoint(val index: Int, val commit: String, val label: String, val
  */
 data class RestoreResult(val restored: Int, val deleted: Int, val safety: Checkpoint, val skipped: List<String> = emptyList(), val problem: String? = null)
 
+/** A file as a snapshot has it, for showing. */
+sealed interface SnapshotText {
+  data class Text(val text: String) : SnapshotText
+
+  /** The snapshot has no file there. */
+  data object Missing : SnapshotText
+
+  /** There is something that cannot be shown as text: binary, too large, a link, or git could not read it. */
+  data object Unreadable : SnapshotText
+}
+
 /**
  * Snapshots of the folder [workDir] of the thread [threadId], kept as commits under `refs/j3/<threadId>/`.
  *
@@ -140,6 +151,26 @@ class Checkpoints(
   /** The paths that differ between two snapshots. Empty when git cannot say. */
   fun changedPaths(from: Checkpoint, to: Checkpoint): List<String> = guarded(emptyList()) { settings ->
     git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", "--name-only", from.commit, to.commit).takeIf { it.ok }?.fields() ?: emptyList()
+  }
+
+  /** The file [path] as [snapshot] has it, when it is text of at most [maxBytes]. */
+  fun text(snapshot: Checkpoint, path: String, maxBytes: Long = 1_000_000): SnapshotText = guarded(SnapshotText.Unreadable) { settings ->
+    if (!OBJECT_ID.matches(snapshot.commit)) return@guarded SnapshotText.Unreadable
+    // The path is taken as it is written, not as a pattern.
+    val listed = git(settings + ("GIT_LITERAL_PATHSPECS" to "1"), "ls-tree", "-z", snapshot.commit, "--", path)
+    if (!listed.ok) return@guarded SnapshotText.Unreadable
+    val entry = listed.stdout.decodeToString().substringBefore('\u0000')
+    if (entry.isEmpty()) return@guarded SnapshotText.Missing
+    // `<mode> <type> <object>`, a tab, the path.
+    val fields = entry.substringBefore('\t').split(' ')
+    if (fields.size != 3 || entry.substringAfter('\t') != path) return@guarded SnapshotText.Unreadable
+    // A folder there is no file there. A link and a repository of its own are not text.
+    if (fields[1] == "tree") return@guarded SnapshotText.Missing
+    if (fields[1] != "blob" || fields[0] == LINK || !OBJECT_ID.matches(fields[2])) return@guarded SnapshotText.Unreadable
+    val size = git(settings, "cat-file", "-s", fields[2]).takeIf { it.ok }?.output?.toLongOrNull() ?: return@guarded SnapshotText.Unreadable
+    if (size > maxBytes) return@guarded SnapshotText.Unreadable
+    val bytes = git(settings, "cat-file", "blob", fields[2], maxOutputBytes = (size + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).takeIf { it.ok }?.stdout ?: return@guarded SnapshotText.Unreadable
+    if (bytes.size.toLong() != size || bytes.any { it == 0.toByte() }) SnapshotText.Unreadable else SnapshotText.Text(bytes.decodeToString())
   }
 
   /** Removes every snapshot of the thread. The files they held go when git next tidies up. False when nothing could be looked at. */

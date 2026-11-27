@@ -59,8 +59,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** A follow-up message typed while the agent was working. */
 data class QueuedMessage(val id: String, val text: String, val attachments: List<Attachment> = emptyList())
 
-/** What differs between a snapshot and the folder now: the snapshot's [commit] and the [paths] that are not the same. */
-class SnapshotComparison(val commit: String, val paths: List<String>)
+/**
+ * What differs between a snapshot and the folder as it was when they were compared: the snapshot [from], the snapshot
+ * [now] taken of the folder for it, and the [paths] that are not the same in the two. Both sides are snapshots, so
+ * what is shown of them is of one moment whatever happens in the folder afterwards.
+ */
+class SnapshotComparison(val from: Checkpoint, val now: Checkpoint, val paths: List<String>)
 
 /**
  * The live side of one thread: it owns the connection to the agent, runs turns, and writes everything that
@@ -1036,7 +1040,7 @@ class ThreadSession(
       val snapshots = checkpoints(folder)
       val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
       val now = snapshots.snapshot("when compared") ?: return@withContext null
-      SnapshotComparison(target.commit, snapshots.changedPaths(target, now))
+      SnapshotComparison(target, now, snapshots.changedPaths(target, now))
     }
   }
 

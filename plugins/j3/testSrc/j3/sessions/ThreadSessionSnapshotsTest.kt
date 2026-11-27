@@ -1,6 +1,7 @@
 package j3.sessions
 
 import j3.agents.agentTest
+import j3.checkpoints.SnapshotText
 import j3.checkpoints.checkpointTest
 import j3.checkpoints.userView
 import j3.sessions.ThreadSessionCheckpointsTest.Companion.fixture
@@ -34,10 +35,26 @@ class ThreadSessionSnapshotsTest {
       val view = userView(f.project)
       val first = f.checkpoints().list().first()
       val compared = f.session.compareWithNow(first.index)!!
-      assertEquals(first.commit, compared.commit)
+      assertEquals(first, compared.from)
       assertEquals(listOf("a.txt", "b.txt", "new.txt"), compared.paths.sorted())
       // Looking changes nothing the user sees, also in a thread that works in the project folder itself.
       assertEquals(view, userView(f.project))
+      // Both sides are read from the two snapshots: what happens in the folder afterwards is in neither.
+      Files.writeString(f.project.resolve("a.txt"), "changed again, after the comparison\n")
+      Files.write(f.project.resolve("picture.bin"), byteArrayOf(1, 0, 2, 0, 3))
+      val changed = userView(f.project)
+      val snapshots = f.checkpoints()
+      assertEquals(SnapshotText.Missing, snapshots.text(compared.from, "a.txt"))
+      assertEquals(SnapshotText.Text("changed since\n"), snapshots.text(compared.now, "a.txt"))
+      assertEquals(SnapshotText.Text("j3 test repository\n".let { Files.readString(f.project.resolve("README.md")) }), snapshots.text(compared.from, "README.md"))
+      assertEquals(SnapshotText.Missing, snapshots.text(compared.from, "new.txt"))
+      assertEquals(SnapshotText.Missing, snapshots.text(compared.now, "no such file.txt"))
+      // What is not text, or too much of it, is not shown as an empty file.
+      val later = f.session.compareWithNow(first.index)!!
+      assertEquals(SnapshotText.Unreadable, snapshots.text(later.now, "picture.bin"))
+      assertEquals(SnapshotText.Unreadable, snapshots.text(later.now, "a.txt", maxBytes = 5))
+      assertEquals(SnapshotText.Text("changed again, after the comparison\n"), snapshots.text(later.now, "a.txt"))
+      assertEquals(changed, userView(f.project))
       assertEquals(0, f.session.compareWithNow(f.checkpoints().list().last().index)!!.paths.size)
       assertNull(f.session.compareWithNow(99))
     }
