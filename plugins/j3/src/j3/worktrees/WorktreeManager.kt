@@ -53,10 +53,23 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
     return git(folder, "rev-parse", "HEAD").takeIf { it.ok }?.output
   }
 
-  /** Creates a worktree named after [title]. A name already taken by a folder or a branch gets a number appended. */
-  fun create(repository: String, title: String): Worktree {
+  /** The repository's local branches by name, at most [BRANCH_LIMIT] of them. Empty for a folder that is not a repository. */
+  fun branches(repository: String): List<String> {
+    if (!Files.isDirectory(Path.of(repository)) || !isRepository(repository)) return emptyList()
+    val listed = git(repository, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+    return if (listed.ok) listed.output.lines().filter { it.isNotBlank() }.take(BRANCH_LIMIT) else emptyList()
+  }
+
+  /**
+   * Creates a worktree named after [title], on a new branch that starts from [baseBranch], or from where the
+   * checkout is when that is null. A name already taken by a folder or a branch gets a number appended.
+   */
+  fun create(repository: String, title: String, baseBranch: String? = null): Worktree {
     if (!isRepository(repository)) throw WorktreeException("$repository is not a git repository, so a worktree cannot be made from it.")
-    val base = headCommit(repository) ?: throw WorktreeException("$repository has no commits yet, so a worktree cannot be made from it.")
+    val base = if (baseBranch == null) headCommit(repository) ?: throw WorktreeException("$repository has no commits yet, so a worktree cannot be made from it.")
+               // Asked for as a full ref name, so whatever the name is, git cannot take it for an option or another kind of ref.
+               else git(repository, "rev-parse", "--verify", "--quiet", "refs/heads/$baseBranch^{commit}").takeIf { it.ok && it.output.isNotBlank() }?.output
+                    ?: throw WorktreeException("The branch $baseBranch was not found in $repository, so a worktree cannot start from it.")
     val parent = root.resolve(Path.of(repository).fileName.toString())
     val name = slug(title)
     for (attempt in 1..MAX_ATTEMPTS) {
@@ -129,5 +142,6 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
 
   private companion object {
     const val MAX_ATTEMPTS = 50
+    const val BRANCH_LIMIT = 200
   }
 }

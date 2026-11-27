@@ -1,5 +1,6 @@
 package j3.ui.chat
 
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorPolicy
 import com.intellij.openapi.fileEditor.FileEditorProvider
@@ -25,7 +26,10 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
     val thread = sessions.store.get(threadFile.threadId)
     val agent = AgentDefinitions.byId(thread?.agentId ?: "") ?: AgentDefinitions.replay
     val model = ChatViewModel(threadFile.threadId, sessions.store, sessions.get(threadFile.threadId), agent.name, agent.modes, scope, sessions.comments,
-                              agentNames = AgentDefinitions.all().map { it.name })
+                              agentNames = AgentDefinitions.all().map { it.name }, agents = AgentDefinitions.all(),
+                              // The switcher's own list, kept by the thread list's controller: no file system here.
+                              projects = { project.service<j3.ui.ThreadsController>().projectChoices() },
+                              projectChanged = { project.service<j3.projects.RootAttacher>().sync() })
     component = chatPanel(model, project, threadFile.threadId)
   }
 

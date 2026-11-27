@@ -199,4 +199,34 @@ class WorktreeManagerTest {
     assertEquals(WorktreeStatus(false, 0, 0), status)
     assertTrue(status.safeToRemove)
   }
+
+  @Test
+  fun `a worktree can start from a branch other than the one checked out`() = withRepo { home, repo ->
+    git(repo, "checkout", "-q", "-b", "release")
+    Files.writeString(repo.resolve("RELEASE.md"), "1.0\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "release notes")
+    git(repo, "checkout", "-q", "main")
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    assertEquals(listOf("main", "release"), manager.branches(repo.toString()))
+    val worktree = manager.create(repo.toString(), "Fix the release", "release")
+    assertEquals(git(repo, "rev-parse", "release"), worktree.baseCommit)
+    assertTrue(Path.of(worktree.path, "RELEASE.md").exists())
+    assertEquals("j3/fix-the-release", git(Path.of(worktree.path), "branch", "--show-current"))
+    // Without a branch it starts where the checkout is, as before.
+    val fromHead = manager.create(repo.toString(), "Other work")
+    assertEquals(git(repo, "rev-parse", "main"), fromHead.baseCommit)
+    assertFalse(Path.of(fromHead.path, "RELEASE.md").exists())
+    assertEquals("main", git(repo, "branch", "--show-current"))
+  }
+
+  @Test
+  fun `a base branch that does not exist, or is not a branch name at all, makes no worktree`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val gone = assertThrows(WorktreeException::class.java) { manager.create(repo.toString(), "x", "gone") }
+    assertEquals("The branch gone was not found in $repo, so a worktree cannot start from it.", gone.message)
+    assertThrows(WorktreeException::class.java) { manager.create(repo.toString(), "x", "--orphan") }
+    assertFalse(home.resolve("worktrees").exists())
+    assertEquals(emptyList<String>(), manager.branches(home.resolve("nowhere").toString()))
+  }
 }

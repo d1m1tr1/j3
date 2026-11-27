@@ -299,4 +299,19 @@ class ThreadSessionWorktreeTest {
       assertFalse(f.repo.resolve("setup-ran").exists())
     }
   }
+
+  @Test
+  fun `a thread's base branch is where its worktree starts, and an agent picked before the first message is the one that answers`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      git(f.repo, "branch", "release")
+      git(f.repo, "commit", "-q", "--allow-empty", "-m", "on main only")
+      f.store.update(f.id) { it.copy(baseBranch = "release") }
+      f.session.send("pwd")
+      assertEquals(git(f.repo, "rev-parse", "release"), f.thread().baseCommit)
+      assertEquals(git(f.repo, "rev-parse", "release"), git(Path.of(f.thread().worktreePath!!), "rev-parse", "HEAD"))
+      // Once the thread has talked to an agent it keeps that agent.
+      assertFalse(f.session.useAgent(AgentDefinitions.claude))
+    }
+  }
 }

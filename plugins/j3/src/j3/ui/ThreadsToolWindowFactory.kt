@@ -29,6 +29,7 @@ import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import j3.ui.chat.ThreadFiles
+import j3.ui.chat.newThreadDefaults
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -192,61 +193,28 @@ internal class ThreadsController(private val project: Project, private val scope
   private val barLock = Any()
   private var barShown = 0L
 
+  /**
+   * Makes a thread at once and opens it: in the project in front in the switcher, else where the last thread was,
+   * else with no project; with the agent used last. Where it works and who answers can be changed in the thread's
+   * composer until the first message.
+   */
   private fun newThread() {
-    // With a project picked in the top bar, a new thread starts there without asking where.
     val inFront = projectFilter.value
-    val kind = if (inFront == SCRATCH_PROJECT) 1 else if (inFront != null) 0 else Messages.showDialog(
-      project, "Start the thread in a project folder, or with no project? Without a project the agent works in an empty folder of its own.",
-      "New Thread", arrayOf("Choose Folder…", "No Project", "Cancel"), 0, null,
-    )
-    if (kind != 0 && kind != 1) return
-    val folderPath: String?
-    val folderName: String
-    if (kind == 0 && inFront != null) {
-      folderPath = inFront
-      folderName = inFront.substringAfterLast('/')
+    scope.launch(Dispatchers.IO) {
+      val defaults = newThreadDefaults(sessions.store.list(), inFront, AgentDefinitions.all().map { it.id }.toSet())
+      // A project whose folder is gone cannot hold a new thread; such a thread starts with no project.
+      val folder = defaults.project?.takeIf { java.nio.file.Files.isDirectory(java.nio.file.Path.of(it)) && !Scratch.isScratch(it) }
+      val created = if (folder == null) {
+        sessions.store.create(Scratch.newFolder(id = java.util.UUID.randomUUID().toString()).toString(), defaults.agentId, null, "New thread")
+      }
+      else {
+        J3Projects().add(folder)
+        project.service<RootAttacher>().sync()
+        val thread = sessions.store.create(folder, defaults.agentId, null, "New thread", wantsWorktree = defaults.wantsWorktree)
+        if (defaults.baseBranch != null) sessions.store.update(thread.id) { it.copy(baseBranch = defaults.baseBranch) } else thread
+      }
+      withContext(Dispatchers.EDT) { open(created.id) }
     }
-    else if (kind == 0) {
-      val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Project Folder for the New Thread"), project, null)
-                   ?: return
-      folderPath = folder.path
-      folderName = folder.name
-    }
-    else {
-      folderPath = null
-      folderName = "a scratch folder"
-    }
-    val agents = AgentDefinitions.all()
-    val names = agents.map { it.name }.toTypedArray()
-    val picked = Messages.showDialog(project, "Which agent should work in $folderName?", "New Thread", names + "Cancel", 0, null)
-    if (picked !in agents.indices) return
-    if (folderPath == null) {
-      // Made only now, so cancelling the dialogs leaves no empty folder behind.
-      val scratch = Scratch.newFolder(id = java.util.UUID.randomUUID().toString())
-      open(sessions.store.create(scratch.toString(), agents[picked].id, null, "New thread").id)
-      return
-    }
-    // A worktree is only on offer when the folder is the top of a git checkout.
-    var inWorktree = false
-    // Someone can pick one of j3's own scratch folders here; that stays a thread without a project.
-    val pickedScratch = Scratch.isScratch(folderPath)
-    if (pickedScratch) {
-      open(sessions.store.create(folderPath, agents[picked].id, null, "New thread").id)
-      return
-    }
-    if (WorktreeManager().isRepository(folderPath)) {
-      val where = Messages.showDialog(
-        project,
-        "Work directly in $folderName, or in a separate worktree on a new branch? A worktree keeps this thread's changes apart from your checkout and from other threads.",
-        "New Thread", arrayOf("Project Folder", "New Worktree", "Cancel"), 0, null,
-      )
-      if (where != 0 && where != 1) return
-      inWorktree = where == 1
-    }
-    J3Projects().add(folderPath)
-    project.service<RootAttacher>().sync()
-    val thread = sessions.store.create(folderPath, agents[picked].id, null, "New thread", wantsWorktree = inWorktree)
-    open(thread.id)
   }
 
   /**

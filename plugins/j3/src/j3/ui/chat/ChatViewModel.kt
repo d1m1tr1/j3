@@ -1,6 +1,13 @@
 package j3.ui.chat
 
 import j3.agents.AgentCommand
+import j3.agents.AgentDefinition
+import j3.projects.J3Projects
+import j3.threads.J3Thread
+import j3.threads.Scratch
+import j3.ui.ProjectChoice
+import j3.ui.SCRATCH_PROJECT
+import j3.worktrees.WorktreeManager
 import j3.agents.Attachment
 import j3.agents.AttachmentKind
 import j3.agents.Message
@@ -59,6 +66,8 @@ data class ChatState(
   val agentNames: List<String> = emptyList(),
   /** What the agent takes beside text. Before the agent has started nobody knows: images are let through until it says. */
   val takes: PromptCapabilities = PromptCapabilities(images = true),
+  /** Where the thread works and who answers, for the row above an empty thread's text. Null until it has been worked out. */
+  val newThread: NewThreadChoices? = null,
 )
 
 /** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
@@ -80,7 +89,20 @@ class ChatViewModel(
   private val drafts: Drafts = Drafts(),
   /** The names of all agents, for the picker to show beside the thread's own. */
   private val agentNames: List<String> = listOf(agentName),
+  /** Every agent a thread can have. The thread's own is looked up here by its id; empty leaves [agentName] and [modes] as given. */
+  private val agents: List<AgentDefinition> = emptyList(),
+  /** The project switcher's list as it is now. Must not touch the file system: it is asked for on any thread. */
+  private val projects: () -> List<ProjectChoice> = { emptyList() },
+  private val worktrees: WorktreeManager = WorktreeManager(),
+  /** Called after the thread moved to another project folder, off the UI thread. */
+  private val projectChanged: () -> Unit = {},
 ) {
+  /** What the row above an empty thread needs to know about the thread's folder; asked of the file system and git, off the UI thread. */
+  private class RowFacts(val path: String, val scratch: Boolean, val isRepository: Boolean, val branches: List<String>)
+  @Volatile private var rowFacts: RowFacts? = null
+  /** Changes made in the row happen one at a time, in the order they were asked for. */
+  private val rowQueue = Dispatchers.IO.limitedParallelism(1)
+
   // The thread's files for the `@` menu. Declared before the state below: reading the state looks at them.
   private val fileLock = Any()
   private var fileList: List<String>? = null
@@ -119,6 +141,10 @@ class ChatViewModel(
     scope.launch { session.queued.collect { refresh() } }
     scope.launch { session.commands.collect { refresh() } }
     scope.launch { session.promptCapabilities.collect { refresh() } }
+    scope.launch(rowQueue) {
+      loadRowFacts()
+      refresh()
+    }
   }
 
   /**
@@ -306,6 +332,85 @@ class ChatViewModel(
   /** The files of the thread's folder that match [query], best first. Empty until the folder has been listed. */
   fun files(query: String): List<String> = matchFiles(synchronized(fileLock) { fileList } ?: emptyList(), query)
 
+  private fun loadRowFacts() {
+    val thread = store.get(threadId) ?: return
+    val path = thread.projectPath
+    val scratch = Scratch.isScratch(path)
+    val repository = !scratch && runCatching { worktrees.isRepository(path) }.getOrDefault(false)
+    rowFacts = RowFacts(path, scratch, repository, if (repository) runCatching { worktrees.branches(path) }.getOrDefault(emptyList()) else emptyList())
+  }
+
+  /** True once the thread has a message, or is about to: from then on where it works and who answers stay as they are. */
+  private fun hasMessages(thread: J3Thread, items: List<TranscriptItem>): Boolean =
+    items.any { it is TranscriptItem.UserMessage } || thread.sessionId != null || thread.worktreePath != null ||
+    thread.state != ThreadState.IDLE || session.queued.value.isNotEmpty()
+
+  /**
+   * Changes something the row of an empty thread offers. Does nothing for a thread that has a message, or that a
+   * message is on its way to: the session is held unused while the change is made.
+   */
+  private fun changeRow(change: (J3Thread) -> Unit) {
+    scope.launch(rowQueue) {
+      val before = store.get(threadId)?.projectPath
+      session.whileUnused {
+        val thread = store.get(threadId)
+        if (thread != null && !hasMessages(thread, store.transcript(threadId))) change(thread)
+      }
+      loadRowFacts()
+      refresh()
+      // Outside the session's hold: whoever listens may take its time.
+      if (store.get(threadId)?.projectPath != before) try { projectChanged() } catch (_: Exception) {}
+    }
+  }
+
+  /** Moves an empty thread to the project at [path], or with [SCRATCH_PROJECT] to a folder of its own. */
+  fun setProject(path: String) = changeRow { thread ->
+    val wasScratch = Scratch.isScratch(thread.projectPath)
+    val target = if (path == SCRATCH_PROJECT) {
+      if (wasScratch) return@changeRow
+      Scratch.newFolder(id = threadId).toString()
+    }
+    else {
+      val folder = J3Projects.normalise(path)
+      if (folder == J3Projects.normalise(thread.projectPath) || !Files.isDirectory(Path.of(folder)) || Scratch.isScratch(folder)) return@changeRow
+      J3Projects().add(folder)
+      folder
+    }
+    // The worktree choice was made for the folder the thread leaves.
+    store.update(threadId) { it.copy(projectPath = target, wantsWorktree = false, baseBranch = null) }
+    if (wasScratch && store.list().none { it.id != threadId && it.projectPath == thread.projectPath }) {
+      // The folder made for this thread, if nothing was put in it: a folder that holds anything stays.
+      try { Files.delete(Path.of(thread.projectPath)) } catch (_: java.io.IOException) {}
+    }
+    synchronized(fileLock) {
+      fileList = null
+      filesLoadedOnce = false
+      filesRevision++
+    }
+  }
+
+  /** Whether the thread works in a worktree of its own. Only a repository can give one. */
+  fun setWorktree(wanted: Boolean) = changeRow { thread ->
+    if (wanted && (Scratch.isScratch(thread.projectPath) || !worktrees.isRepository(thread.projectPath))) return@changeRow
+    store.update(threadId) { it.copy(wantsWorktree = wanted, baseBranch = if (wanted) it.baseBranch else null) }
+  }
+
+  /** The branch the worktree starts from; null for where the checkout is. */
+  fun setBaseBranch(branch: String?) = changeRow { thread ->
+    if (!thread.wantsWorktree || (branch != null && branch !in worktrees.branches(thread.projectPath))) return@changeRow
+    store.update(threadId) { it.copy(baseBranch = branch) }
+  }
+
+  /** Who answers in an empty thread. The model and effort picked for the agent before do not carry over. */
+  fun setAgent(agentId: String) = changeRow { thread ->
+    val definition = agents.firstOrNull { it.id == agentId } ?: return@changeRow
+    if (thread.agentId == agentId || !session.useAgent(definition)) return@changeRow
+    store.update(threadId) {
+      it.copy(agentId = agentId, modelId = null, effortId = null,
+              permissionMode = if (it.permissionMode in definition.modes) it.permissionMode else PermissionMode.SUPERVISED)
+    }
+  }
+
   /** The thread's earlier messages for ↑, newest first. */
   fun recall(): List<String> = recallable(_state.value.items)
 
@@ -349,6 +454,8 @@ class ChatViewModel(
     val thread = store.get(threadId)
     val running = thread?.state == ThreadState.WORKING || thread?.state == ThreadState.WAITING
     val items = if (thread == null) emptyList() else store.transcript(threadId)
+    val agent = agents.firstOrNull { it.id == thread?.agentId }
+    val facts = rowFacts?.takeIf { it.path == thread?.projectPath }
     return ChatState(
       title = thread?.title ?: "",
       items = items,
@@ -357,16 +464,20 @@ class ChatViewModel(
       canSend = thread != null && !running,
       models = session.models.value,
       modelId = thread?.modelId,
-      agentName = agentName,
+      agentName = agent?.name ?: agentName,
       permissionMode = thread?.permissionMode ?: PermissionMode.SUPERVISED,
-      permissionModes = modes,
+      permissionModes = agent?.modes ?: modes,
       efforts = session.efforts.value,
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),
       queued = session.queued.value,
       turnStartedAt = thread?.turnStartedAt,
       commands = session.commands.value,
-      agentNames = agentNames,
+      agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
+      newThread = if (thread == null || facts == null) null else newThreadChoices(
+        thread, hasMessages(thread, items), projects(), facts.isRepository, facts.branches, facts.scratch,
+        if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
+      ),
       takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },

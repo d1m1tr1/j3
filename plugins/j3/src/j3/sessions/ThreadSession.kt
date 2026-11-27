@@ -55,7 +55,7 @@ data class QueuedMessage(val id: String, val text: String, val attachments: List
 class ThreadSession(
   private val threadId: String,
   private val store: ThreadStore,
-  private val agent: AgentDefinition,
+  agent: AgentDefinition,
   private val scope: CoroutineScope,
   private val worktrees: WorktreeManager = WorktreeManager(),
   /** The commands to run in a new worktree before the agent starts, given the thread's repository. */
@@ -63,6 +63,9 @@ class ThreadSession(
   private val setupRunner: SetupRunner = SetupRunner(),
   private val setupApprovals: SetupApprovals = SetupApprovals(),
 ) {
+  /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
+  @Volatile private var agent: AgentDefinition = agent
+
   private val _models = MutableStateFlow<List<ModelChoice>>(emptyList())
 
   /** Models the agent offers. Empty until the agent has been started, and for agents that offer none. */
@@ -139,6 +142,32 @@ class ThreadSession(
 
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
+
+  /**
+   * Runs [block] if this session has not been used yet and is not about to be: nothing running, nothing waiting, no
+   * agent started. A message sent meanwhile waits until [block] is over, so what [block] changes about the thread is
+   * what that message finds. Null when the session is in use.
+   */
+  fun <T> whileUnused(block: () -> T): T? = synchronized(gate) {
+    if (workerActive || pending.isNotEmpty() || connection != null) null else block()
+  }
+
+  /**
+   * Makes [definition] the agent of this thread. Only for a thread that has not talked to an agent yet; false, and
+   * nothing changes, for any other.
+   */
+  fun useAgent(definition: AgentDefinition): Boolean = whileUnused {
+    val thread = store.get(threadId)
+    if (thread == null || thread.sessionId != null || store.transcript(threadId).any { it is TranscriptItem.UserMessage }) false
+    else {
+      agent = definition
+      _models.value = emptyList()
+      _efforts.value = emptyList()
+      _commands.value = emptyList()
+      _promptCapabilities.value = null
+      true
+    }
+  } ?: false
 
   /** Claims the session for a new worker. Call under [gate]. */
   private fun claim(): Long {
@@ -641,7 +670,7 @@ class ThreadSession(
     }
     val worktree = try {
       withContext(Dispatchers.IO) {
-        if (!worktrees.isRepository(thread.projectPath)) null else worktrees.create(thread.projectPath, text)
+        if (!worktrees.isRepository(thread.projectPath)) null else worktrees.create(thread.projectPath, text, thread.baseBranch)
       }
     }
     catch (e: CancellationException) {

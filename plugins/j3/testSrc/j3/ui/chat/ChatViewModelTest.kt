@@ -387,4 +387,77 @@ class ChatViewModelTest {
       assertFalse(java.nio.file.Files.exists(home.resolve("threads").resolve(f.id)))
     }
   }
+
+  @Test
+  fun `an empty thread's project, worktree, base branch and agent are changed from its row, and not any more once it has a message`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val repo = j3.worktrees.gitRepo(real.resolve("code").resolve("app"))
+      j3.worktrees.git(repo, "branch", "release")
+      val plain = java.nio.file.Files.createDirectories(real.resolve("plain"))
+      val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val fake = AgentDefinition("fake", "Fake") {
+        object : j3.agents.AgentConnection {
+          override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = j3.agents.SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String) = kotlinx.coroutines.flow.flow { prompts += text; emit(j3.agents.AgentEvent.TurnEnded("end_turn")) }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val store = ThreadStore()
+      val id = store.create(plain.toString(), "replay", null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      var synced = 0
+      val model = ChatViewModel(
+        id, store, session, "Replay", AgentDefinitions.replay.modes, background,
+        agents = listOf(AgentDefinitions.replay, fake),
+        projects = { listOf(j3.ui.ProjectChoice(null, "All projects", 1), j3.ui.ProjectChoice(repo.toString(), "app", 0)) },
+        projectChanged = { synced++ },
+      )
+      fun thread() = store.get(id)!!
+      val first = model.await { it.newThread != null }.newThread!!
+      assertEquals(listOf("app", "plain", "No project"), first.projects.map { it.name })
+      assertEquals(false to false, first.canWorktree to first.locked)
+      // A worktree is not to be had in a folder that is not a repository, also when asked for directly.
+      model.setWorktree(true)
+      model.setProject(repo.toString())
+      val inRepo = model.await { it.newThread?.project == repo.toString() && it.newThread.canWorktree }.newThread!!
+      assertEquals(listOf("main", "release"), inRepo.baseBranches)
+      assertEquals(repo.toString() to false, thread().projectPath to thread().wantsWorktree)
+      assertEquals(1, synced)
+      model.setWorktree(true)
+      model.setBaseBranch("release")
+      model.await { it.newThread?.worktree == true && it.newThread.baseBranch == "release" }
+      assertEquals(true to "release", thread().wantsWorktree to thread().baseBranch)
+      // No project: a folder of its own, and nothing left of the worktree choice.
+      model.setProject(j3.ui.SCRATCH_PROJECT)
+      model.await { it.newThread?.project == j3.ui.SCRATCH_PROJECT }
+      val scratch = java.nio.file.Path.of(thread().projectPath)
+      assertTrue(scratch.startsWith(real.resolve("scratch")) && java.nio.file.Files.isDirectory(scratch), scratch.toString())
+      assertEquals(false to null, thread().wantsWorktree to thread().baseBranch)
+      // Back to a project: the folder made a moment ago is empty and goes; nothing else in the scratch folder is touched.
+      model.setProject(repo.toString())
+      model.await { it.newThread?.project == repo.toString() }
+      assertFalse(java.nio.file.Files.exists(scratch))
+      // Another agent: its name and modes show at once, and it is the one that gets the message.
+      model.setAgent("fake")
+      val other = model.await { it.agentName == "Fake" }
+      assertEquals("fake", other.newThread!!.agentId)
+      assertEquals(fake.modes, other.permissionModes)
+      assertEquals("fake", thread().agentId)
+      model.send("hello")
+      val locked = model.await { s -> !s.running && s.newThread?.locked == true && s.items.any { it is TranscriptItem.UserMessage } }
+      assertEquals(listOf("hello"), prompts.toList())
+      assertEquals("app · This checkout · Fake", lockedRowText(locked.newThread!!))
+      model.setProject(j3.ui.SCRATCH_PROJECT)
+      model.setAgent("replay")
+      model.setWorktree(true)
+      delay(300)
+      assertEquals(Triple(repo.toString(), "fake", false), Triple(thread().projectPath, thread().agentId, thread().wantsWorktree))
+    }
+  }
 }

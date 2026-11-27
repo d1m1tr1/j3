@@ -309,6 +309,7 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget).padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
+    state.newThread?.let { NewThreadRow(it, model) }
     for (message in state.queued) {
       Row(
         Modifier.fillMaxWidth().background(colors.borders.normal.copy(alpha = 0.35f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 6.dp),

@@ -120,8 +120,15 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, onOpen: (
         horizontalArrangement = Arrangement.spacedBy(16.dp),
       ) {
         PickerColumn("Agent", 170) {
-          for (name in state.agentNames) PickerRow(name, selected = name == state.agentName, enabled = name == state.agentName) {}
-          Text("The agent is chosen when the thread is made.", color = colors.text.info, fontSize = 12.sp)
+          val row = state.newThread
+          if (row != null && !row.locked) {
+            // Before the first message the agent is still a choice.
+            for ((id, name) in row.agents) PickerRow(name, selected = id == row.agentId) { model.setAgent(id) }
+          }
+          else {
+            for (name in state.agentNames) PickerRow(name, selected = name == state.agentName, enabled = name == state.agentName) {}
+            Text("The agent cannot be changed after the first message.", color = colors.text.info, fontSize = 12.sp)
+          }
         }
         PickerColumn("Model", 250) {
           if (state.models.isEmpty()) Text("Listed once the agent has started.", color = colors.text.info)

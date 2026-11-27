@@ -61,6 +61,8 @@ data class J3Thread(
   val problem: String? = null,
   /** While waiting: it is a question of j3's own (setup scripts), not an approval of something the agent wants to do. */
   val question: Boolean = false,
+  /** The branch the thread's worktree starts from; null for where the checkout is when the worktree is made. */
+  val baseBranch: String? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath

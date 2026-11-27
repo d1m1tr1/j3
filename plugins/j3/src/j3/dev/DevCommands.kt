@@ -96,6 +96,7 @@ internal class DevCommands : ProjectActivity {
           "markdown-cut" -> say(project, "markdown-cut")
           "draft" -> draft(project)
           "attach" -> attach(project)
+          "new-row" -> newRow(project)
           "at" -> at(project)
           "picker" -> {
             // One turn, so the agent has listed its models; then the picker is opened.
@@ -460,6 +461,21 @@ internal class DevCommands : ProjectActivity {
     }
     delay(1500)
     LOG.info("j3 dev attach: draft=${withContext(Dispatchers.IO) { drafts.readDraft(thread.id) }.attachments.map { it.name to it.kind }} made=${attached.size}")
+  }
+
+  /** An empty Replay thread on the dev repository, asking for a worktree: the row above the text must offer project, where and branch. */
+  private suspend fun newRow(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    withContext(Dispatchers.IO) { ProcessBuilder("git", "branch", "release").directory(java.io.File(repository)).redirectErrorStream(true).start().waitFor() }
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    delay(2500)
+    LOG.info("j3 dev new-row: branches=${withContext(Dispatchers.IO) { WorktreeManager().branches(repository) }} wantsWorktree=${sessions.store.get(thread.id)?.wantsWorktree}")
   }
 
   /** A Replay thread that is sent [prompt] and left open in front, for looking at how its answer is drawn. */
