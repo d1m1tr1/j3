@@ -521,4 +521,21 @@ class ChatViewModelTest {
       assertEquals(false, store.get(id)!!.wantsWorktree)
     }
   }
+
+  @Test
+  fun `a queued message is taken back for editing and is then no longer waiting`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.send("showcase")
+      f.model.await { s -> s.items.any { it is TranscriptItem.Permission && !it.resolved } }
+      f.model.send("second")
+      f.model.send("third")
+      val queued = f.model.await { it.queued.size == 2 }.queued
+      assertEquals("second", f.model.editQueued(queued[0].id)?.text)
+      assertEquals(listOf("third"), f.model.await { it.queued.size == 1 }.queued.map { it.text })
+      assertEquals(null, f.model.editQueued(queued[0].id))
+      f.model.stop()
+      f.model.await { !it.running }
+    }
+  }
 }

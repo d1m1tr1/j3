@@ -258,6 +258,22 @@ class ThreadSession(
   }
 
   /**
+   * Takes a waiting message out of the queue and returns it, for the user to edit. Null when it is no longer waiting:
+   * sent meanwhile, removed, or taken already, so pressing twice gives it once. Whoever sent it gets back what it was
+   * holding for it, as with [removeQueued].
+   */
+  fun takeQueued(id: String): QueuedMessage? {
+    val taken = synchronized(gate) {
+      // Not one that is about to start: that one is on its way and is not shown as waiting.
+      val index = pending.indexOfFirst { it.message.id == id && !it.immediate }
+      if (index < 0) return null
+      pending.removeAt(index).also { publishQueued() }
+    }
+    taken.onDropped()
+    return taken.message
+  }
+
+  /**
    * Sends a queued message now instead of at the end of the turn: the running turn is stopped first, the way the Stop
    * button would, so nothing the agent was waiting on is answered for the user. Does nothing if the message is no
    * longer waiting, so pressing it twice sends once.

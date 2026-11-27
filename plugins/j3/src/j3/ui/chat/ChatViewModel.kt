@@ -474,6 +474,9 @@ class ChatViewModel(
     session.sendNow(id)
   }
 
+  /** Takes a waiting message back for editing; null when it is no longer waiting. */
+  fun editQueued(id: String): QueuedMessage? = session.takeQueued(id)
+
   fun removeQueued(id: String) {
     session.removeQueued(id)
   }

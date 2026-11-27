@@ -612,4 +612,40 @@ class ThreadSessionQueueTest {
       assertEquals(2, cancels.get())
     }
   }
+
+  @Test
+  fun `a queued message taken back for editing leaves the queue once, is not sent, and gives back what was held for it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val turn = launch { f.session.send("long") }
+      f.awaitRunning()
+      var dropped = 0
+      var accepted = 0
+      val file = j3.agents.Attachment("/x/error.log", "error.log", j3.agents.AttachmentKind.FILE)
+      val taken = f.session.submit(j3.agents.Message("count", listOf(file)), onAccepted = { accepted++ }, onDropped = { dropped++ })!!.message
+      f.session.queue("mode")
+      assertEquals(taken, f.session.takeQueued(taken.id))
+      assertEquals("count" to listOf(file), taken.text to taken.attachments)
+      assertEquals(1, dropped)
+      assertEquals(listOf("mode"), f.session.queued.value.map { it.text })
+      // Gone: a second press finds nothing, and so does one for a message that never was.
+      assertEquals(null, f.session.takeQueued(taken.id))
+      assertEquals(null, f.session.takeQueued("no-such-id"))
+      turn.join()
+      assertEquals(listOf("long", "mode"), f.userMessages())
+      assertEquals(0 to 1, accepted to dropped)
+    }
+  }
+
+  @Test
+  fun `the message a turn is running for cannot be taken back`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val running = f.session.submit("long")!!.message
+      f.awaitRunning()
+      assertEquals(null, f.session.takeQueued(running.id))
+      f.awaitIdle()
+      assertEquals(listOf("long"), f.userMessages())
+    }
+  }
 }

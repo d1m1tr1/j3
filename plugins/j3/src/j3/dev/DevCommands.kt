@@ -97,6 +97,7 @@ internal class DevCommands : ProjectActivity {
           "draft" -> draft(project)
           "attach" -> attach(project)
           "new-row" -> newRow(project)
+          "queue-edit" -> queueEdit(project)
           "at" -> at(project)
           "picker" -> {
             // One turn, so the agent has listed its models; then the picker is opened.
@@ -476,6 +477,22 @@ internal class DevCommands : ProjectActivity {
     }
     delay(2500)
     LOG.info("j3 dev new-row: branches=${withContext(Dispatchers.IO) { WorktreeManager().branches(repository) }} wantsWorktree=${sessions.store.get(thread.id)?.wantsWorktree}")
+  }
+
+  /** A Replay turn left waiting on its approval with a follow-up queued behind it, so the queued row can be looked at. `dev-clean` removes it. */
+  private suspend fun queueEdit(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val session = sessions.get(thread.id)
+    session.start("showcase")
+    while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+    session.queue("also update the README")
+    delay(1500)
+    LOG.info("j3 dev queue-edit: queued=${session.queued.value.map { it.text }}")
   }
 
   /** A Replay thread that is sent [prompt] and left open in front, for looking at how its answer is drawn. */

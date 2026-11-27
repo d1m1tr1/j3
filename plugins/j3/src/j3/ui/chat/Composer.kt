@@ -89,6 +89,19 @@ fun queuedLabel(message: QueuedMessage): String {
          (if (files == 0) "" else if (files == 1) " · ${message.attachments[0].name}" else " · $files attachments")
 }
 
+/**
+ * The box after a queued message was taken back into it: what was in the [box] stays in front, a blank line between,
+ * and the message's files join the ones already attached.
+ */
+fun editedDraft(box: Draft, queued: QueuedMessage): Draft = Draft(
+  text = when {
+    box.text.isBlank() -> queued.text
+    queued.text.isBlank() -> box.text
+    else -> box.text.trimEnd() + "\n\n" + queued.text
+  },
+  attachments = (box.attachments + queued.attachments).distinctBy { it.path },
+)
+
 /** What a paste holds that is not for the text: files copied in a file manager, or a picture. Null when it is text. */
 private sealed interface Pasted {
   class Files(val files: List<Path>) : Pasted
@@ -317,6 +330,15 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       ) {
         Text(queuedLabel(message), maxLines = 1, modifier = Modifier.weight(1f))
         Text("Send now", color = colors.outlines.focused, modifier = Modifier.clickable { model.sendNow(message.id) })
+        Text("Edit", color = colors.outlines.focused, modifier = Modifier.clickable {
+          // Out of the queue and into the box; a message that went out in this very moment is simply not there to take.
+          val taken = model.editQueued(message.id) ?: return@clickable
+          val merged = editedDraft(Draft(input.text.toString(), attachments), taken)
+          show(merged.text)
+          attachments = merged.attachments
+          recall = Recall()
+          scope.launch { sizes = sizes + model.sizes(taken.attachments) }
+        })
         Text("Remove", color = colors.text.info, modifier = Modifier.clickable { model.removeQueued(message.id) })
       }
     }

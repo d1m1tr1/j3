@@ -35,4 +35,23 @@ class ComposerTextTest {
     assertEquals("The agent reviews its own actions and asks about risky ones", PermissionMode.AUTO.description)
     assertEquals("Nothing asks", PermissionMode.FULL_ACCESS.description)
   }
+
+  @Test
+  fun `a queued message taken back goes into the box behind what is already there`() {
+    val shot = j3.agents.Attachment("/x/shot.png", "shot.png", j3.agents.AttachmentKind.IMAGE, "image/png")
+    val log = j3.agents.Attachment("/x/error.log", "error.log", j3.agents.AttachmentKind.FILE)
+    val queued = QueuedMessage("q", "also update the README\nand the changelog", listOf(shot, log))
+    assertEquals(Draft("also update the README\nand the changelog", listOf(shot, log)), editedDraft(Draft(), queued))
+    assertEquals(Draft("also update the README\nand the changelog", listOf(shot, log)), editedDraft(Draft("  \n"), queued))
+    // What was being typed stays in front, a blank line between; a file in both is there once.
+    assertEquals(Draft("first this\n\nalso update the README\nand the changelog", listOf(log, shot)), editedDraft(Draft("first this\n", listOf(log)), queued))
+    assertEquals(Draft("typing", listOf(log)), editedDraft(Draft("typing", listOf(log)), QueuedMessage("q", "", emptyList())))
+  }
+
+  @Test
+  fun `a queued message with files says so`() {
+    val log = j3.agents.Attachment("/x/error.log", "error.log", j3.agents.AttachmentKind.FILE)
+    assertEquals("Queued: “look” · error.log", queuedLabel(QueuedMessage("q", "look", listOf(log))))
+    assertEquals("Queued: “look” · 2 attachments", queuedLabel(QueuedMessage("q", "look", listOf(log, log.copy(path = "/y")))))
+  }
 }
