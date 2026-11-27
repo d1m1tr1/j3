@@ -792,4 +792,45 @@ class ThreadSessionQueueTest {
       }
     }
   }
+
+  @Test
+  fun `a steer the agent never answers is not sent a second time and does not vanish, and the thread says what is not known`() = withTempHome {
+    agentTest { background ->
+      val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val agent = AgentDefinition("silent", "Silent") {
+        object : AgentConnection {
+          val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null, canSteer = true)
+          override fun prompt(text: String): Flow<AgentEvent> = flow {
+            prompts += text
+            emit(AgentEvent.MessageChunk("answer to $text"))
+            release.await()
+            emit(AgentEvent.TurnEnded("end_turn"))
+          }
+          // It may well have taken the message; it just never says so.
+          override suspend fun steer(message: j3.agents.Message): j3.agents.SteerOutcome = kotlinx.coroutines.awaitCancellation()
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() { release.complete(Unit) }
+          override fun close() {}
+        }
+      }
+      val f = fixture(background, agent, slow = false)
+      f.session.steerTimeoutMs = 200
+      launch { f.session.send("first") }
+      f.awaitRunning()
+      val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+      f.session.steer(j3.agents.Message("second"), onAccepted = { events += "accepted" }, onDropped = { events += "dropped" }, onWaiting = { events += "waiting" }).join()
+      // Shown as the user's, so it can be read and sent again by hand; not queued, so it cannot reach the agent twice.
+      assertEquals(listOf("first" to false, "second" to true), f.users().map { it.text to it.steer })
+      assertTrue(f.session.queued.value.isEmpty())
+      assertEquals(listOf("The agent did not say whether it took the message above. It was not sent again: send it again if the agent does not act on it."), f.notices())
+      assertEquals(listOf("accepted"), events.toList())
+      f.session.stop()
+      withTimeout(10_000) { while (f.state() != ThreadState.IDLE) delay(10) }
+      assertEquals(listOf("first"), prompts.toList())
+    }
+  }
 }

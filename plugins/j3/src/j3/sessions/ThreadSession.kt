@@ -95,6 +95,9 @@ class ThreadSession(
   /** Set when a steered message was written into the running turn: what the agent says next belongs under it. */
   @Volatile private var steered = false
 
+  /** Held while a row of the running turn, or a steered message, is written: the two never interleave. */
+  private val transcriptOrder = Any()
+
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
   @Volatile private var stopRequested = false
@@ -154,6 +157,9 @@ class ThreadSession(
    * land on N+1.
    */
   private val transition = Mutex()
+
+  /** How long the agent may take to say what it did with a steered message. */
+  internal var steerTimeoutMs = 15_000L
 
   /** How long a cancel may take before the agent is given up on. */
   internal var cancelTimeoutMs = 5_000L
@@ -286,9 +292,11 @@ class ThreadSession(
   fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job = scope.launch {
     if (message.text.isBlank() && message.attachments.isEmpty()) return@launch
     val connection = connection
-    val outcome = if (connection == null || !running.get() || !_canSteer.value) SteerOutcome.NO_RUNNING_TURN else try {
-      // An agent that never answers must not hold the message for ever.
-      withTimeoutOrNull(STEER_TIMEOUT_MS) { connection.steer(message) } ?: SteerOutcome.UNSUPPORTED
+    // The turn the message is meant for, counted before the agent is asked: the answer can come after that turn.
+    val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage && !it.steer }
+    // Null: the agent was asked and did not answer in time. Whether it took the message is not known.
+    val outcome: SteerOutcome? = if (connection == null || !running.get() || !_canSteer.value) SteerOutcome.NO_RUNNING_TURN else try {
+      withTimeoutOrNull(steerTimeoutMs) { connection.steer(message) }
     }
     catch (e: CancellationException) {
       throw e
@@ -296,7 +304,8 @@ class ThreadSession(
     catch (_: Exception) {
       SteerOutcome.UNSUPPORTED
     }
-    if (outcome != SteerOutcome.INJECTED) {
+    if (outcome != null && outcome != SteerOutcome.INJECTED) {
+      // The agent said it did not take it: only then is it safe to send it the ordinary way.
       val submitted = submit(message, onAccepted, onDropped, onWaiting)
       if (submitted == null) onDropped() else if (submitted.waiting) onWaiting()
       return@launch
@@ -305,10 +314,17 @@ class ThreadSession(
       onAccepted()
     }
     finally {
-      // The agent has it: it is recorded whatever else goes wrong.
-      val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage && !it.steer }
-      steered = true
-      store.append(threadId, TranscriptItem.UserMessage("t$turn-s${System.nanoTime()}", message.text, attachments = message.attachments, steer = true))
+      // The agent has it, or may have: it is recorded whatever else goes wrong, and never sent a second time by j3.
+      val key = "t$turn-s${System.nanoTime()}"
+      synchronized(transcriptOrder) {
+        store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, steer = true))
+        if (outcome == null) {
+          store.append(threadId, TranscriptItem.Notice(
+            "$key-n", "The agent did not say whether it took the message above. It was not sent again: send it again if the agent does not act on it.", isError = true,
+          ))
+        }
+        steered = true
+      }
       store.flush(threadId)
     }
   }
@@ -511,16 +527,19 @@ class ThreadSession(
           stopRepeated = true
           scope.launch { cancelTurn(number) }
         }
-        if (steered) {
-          steered = false
-          reducer.split()
+        // One step with the writing of a steered message: an event is either wholly before that message, in the row
+        // it was already growing, or wholly after it, in a new row under it.
+        val item = synchronized(transcriptOrder) {
+          if (steered) {
+            steered = false
+            reducer.split()
+          }
+          reducer.apply(event).also { made -> if (made != null && made !is TranscriptItem.Permission) store.append(threadId, made) }
         }
-        val item = reducer.apply(event)
         if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
           asked(connection, item, event)
           return@collect
         }
-        item?.let { store.append(threadId, it) }
         when (event) {
           // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
           is AgentEvent.Usage -> {
@@ -904,6 +923,5 @@ class ThreadSession(
 
   private companion object {
     const val TITLE_LENGTH = 60
-    const val STEER_TIMEOUT_MS = 15_000L
   }
 }

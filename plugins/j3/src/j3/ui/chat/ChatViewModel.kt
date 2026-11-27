@@ -163,12 +163,29 @@ class ChatViewModel(
    */
   fun steer(text: String, attachments: List<Attachment> = emptyList()) = deliver(text, attachments, steer = true)
 
+  /** Messages leave in the order they were handed in, off the caller's thread. */
+  private val deliveries = Dispatchers.IO.limitedParallelism(1)
+
+  // Taking the pending comments and promising them to a message is one step: two messages never get the same ones.
+  private val commentsLock = Any()
+
+  @OptIn(DelicateCoroutinesApi::class)
   private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean) {
+    if (steer) {
+      // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
+      flushDraft("")
+      // Steering asks the agent and waits for its answer, and reads the comments from disk first: none of that on
+      // the caller's thread. Not in this view's scope either: the tab may close before the agent has answered.
+      GlobalScope.launch(deliveries) { deliverNow(text, attachments, steer = true) }
+    }
+    else deliverNow(text, attachments, steer = false)
+  }
+
+  private fun deliverNow(text: String, attachments: List<Attachment>, steer: Boolean) {
     // Comments already promised to a message that is on its way are not offered to this one.
-    val pending = comments.pending(threadId)
+    val pending = synchronized(commentsLock) { comments.pending(threadId).also { found -> comments.reserve(found.map { it.id }) } }
     if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return
     val ids = pending.map { it.id }
-    comments.reserve(ids)
     val message = Message(formatReview(pending, text), attachments)
     // The session says whether the message is waiting or going out; this view's own idea of "running" can be a moment
     // old. Comments are deleted when the agent gets them, or at once when they are part of a waiting message, and
@@ -178,8 +195,7 @@ class ChatViewModel(
     val gone = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } }
     val back = { comments.release(ids) }
     if (steer) {
-      // The session has the message from here on: it reaches the agent now, or is queued; it does not come back.
-      flushDraft("")
+      // It reaches the agent now, or is queued; it does not come back.
       session.steer(message, onAccepted = gone, onDropped = back, onWaiting = gone)
       return
     }
