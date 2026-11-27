@@ -51,8 +51,10 @@ internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
       val state by controller.state.collectAsState()
       ThreadPanel(state, controller.actions)
     }
-    val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.DETAILS to details), toolWindow.disposable)
+    val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.DETAILS to details))
     val content = toolWindow.contentManager.factory.createContent(panel, "", false)
+    // The panel ends with its content, also when the content goes before the tool window does.
+    content.setDisposer(panel)
     content.isCloseable = false
     toolWindow.contentManager.addContent(content)
   }

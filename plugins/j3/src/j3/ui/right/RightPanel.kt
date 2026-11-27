@@ -4,7 +4,6 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
-import com.intellij.openapi.util.Disposer
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
@@ -59,14 +58,13 @@ private class TabButton(val tab: RightTab) : JButton() {
 /**
  * The panel at the right of the j3 window: a strip of tabs over one card per tab. It follows the thread in front
  * ([threadState]) and shows the tab [tabs] remembers for it. Made and used on the UI thread. What it starts ends
- * with [parent].
+ * when it is disposed: whoever puts it into a tool window makes it the disposer of its content.
  */
 internal class RightPanel(
   threadState: StateFlow<ThreadPanelState?>,
   private val tabs: RightPanelController,
   cards: Map<RightTab, JComponent>,
-  parent: Disposable,
-) : JPanel(BorderLayout()) {
+) : JPanel(BorderLayout()), Disposable {
   private val strip = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(2), 0)).apply {
     isOpaque = false
     border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(JBColor.border()), JBUI.Borders.empty(6, 8, 0, 8))
@@ -80,12 +78,18 @@ internal class RightPanel(
     for (tab in RightTab.entries) body.add(cards[tab] ?: placeholder(), tab.name)
     add(strip, BorderLayout.NORTH)
     add(body, BorderLayout.CENTER)
-    Disposer.register(parent) { scope.cancel() }
     scope.launch {
       combine(threadState, tabs.selection) { thread, _ ->
         rightPanelState(thread?.threadId, thread?.scratch == true, thread?.changes?.size ?: 0, tabs)
       }.distinctUntilChanged().collect { show(it) }
     }
+  }
+
+  override fun dispose() {
+    scope.cancel()
+    // Nothing of the panel is reachable from a listener or a card after this.
+    strip.removeAll()
+    body.removeAll()
   }
 
   private fun placeholder(): JComponent = JBLabel("Coming in the next step", SwingConstants.CENTER).apply { foreground = UIUtil.getContextHelpForeground() }
