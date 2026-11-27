@@ -98,6 +98,7 @@ internal class DevCommands : ProjectActivity {
           "attach" -> attach(project)
           "new-row" -> newRow(project)
           "queue-edit" -> queueEdit(project)
+          "steer" -> steer(project)
           "at" -> at(project)
           "picker" -> {
             // One turn, so the agent has listed its models; then the picker is opened.
@@ -493,6 +494,23 @@ internal class DevCommands : ProjectActivity {
     session.queue("also update the README")
     delay(1500)
     LOG.info("j3 dev queue-edit: queued=${session.queued.value.map { it.text }}")
+  }
+
+  /** A slow Replay turn with a message steered into it: the message must show as steered and the turn must go on. */
+  private suspend fun steer(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, "replay-slow", "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val session = sessions.get(thread.id)
+    session.start("long")
+    while (sessions.store.transcript(thread.id).none { it is TranscriptItem.AgentMessage }) delay(20)
+    session.steer(j3.agents.Message("look at the tests first")).join()
+    delay(1500)
+    val users = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.UserMessage>()
+    LOG.info("j3 dev steer: users=${users.map { it.text to it.steer }} state=${sessions.store.get(thread.id)?.state} canSteer=${session.canSteer.value}")
   }
 
   /** A Replay thread that is sent [prompt] and left open in front, for looking at how its answer is drawn. */

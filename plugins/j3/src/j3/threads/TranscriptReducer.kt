@@ -60,6 +60,11 @@ class TranscriptReducer(private val turn: Int) {
     is AgentEvent.CommandsAvailable -> null
   }
 
+  /** Whatever the agent says next starts a new row, under whatever was put in the transcript meanwhile. */
+  fun split() {
+    run = Run.NONE
+  }
+
   /** A line from j3 itself, such as "Stopped." */
   fun notice(message: String, isError: Boolean): TranscriptItem.Notice {
     run = Run.NONE

@@ -44,6 +44,16 @@ import j3.agents.ModelChoice
 import j3.agents.PermissionChoice
 import j3.agents.PlanEntry
 import j3.agents.SessionInfo
+import j3.agents.SteerOutcome
+import com.agentclientprotocol.rpc.MethodName
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import j3.agents.ToolStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -74,6 +84,77 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
+/** Whether an agent's `initialize` answer announces steering: `_meta.steering.supported` is `true`. */
+internal fun steeringAnnounced(meta: JsonElement?): Boolean =
+  (((meta as? JsonObject)?.get("steering") as? JsonObject)?.get("supported") as? JsonPrimitive)?.let { !it.isString && it.booleanOrNull == true } ?: false
+
+/** What the agent's answer to a steering request means. Only an answer that says the agent took the message counts as taken. */
+internal fun steerOutcome(answer: JsonElement?): SteerOutcome = when (((answer as? JsonObject)?.get("outcome") as? JsonPrimitive)?.takeIf { it.isString }?.content) {
+  "injected" -> SteerOutcome.INJECTED
+  // Not asked for, and not expected with `promptRequired`; but the agent has the message, and must not get it twice.
+  "startedNewTurn" -> SteerOutcome.INJECTED
+  "promptRequired" -> SteerOutcome.NO_RUNNING_TURN
+  else -> SteerOutcome.UNSUPPORTED
+}
+
+private class Unsendable(val reason: String) : Exception(reason)
+
+/** An image's bytes, never more than an image may have: a file that grew is not read into memory first. */
+private fun imageBytes(attachment: Attachment, file: Path): ByteArray {
+  val bytes = try {
+    Files.newInputStream(file).use { it.readNBytes(MAX_IMAGE_BYTES.toInt() + 1) }
+  }
+  catch (_: java.io.IOException) {
+    throw Unsendable("${attachment.name} could not be read.")
+  }
+  if (bytes.size > MAX_IMAGE_BYTES) throw Unsendable("${attachment.name} is now over 5 MB; an image can be at most 5 MB.")
+  return bytes
+}
+
+/**
+ * The parameters of the `_session/steering` extension request both adapters take: the session, the message as the
+ * protocol's content blocks, and `idleBehavior: promptRequired`, so that an agent with no turn running says so
+ * instead of starting one of its own accord. Reads the attached files; null when one of them cannot be sent.
+ */
+internal fun steeringParams(sessionId: String, message: Message): JsonObject? {
+  val blocks = try {
+    buildJsonArray {
+      if (message.text.isNotEmpty() || message.attachments.isEmpty()) addJsonObject { put("type", "text"); put("text", message.text) }
+      for (attachment in message.attachments) {
+        if (attachmentProblem(attachment) != null) return null
+        val file = Path.of(attachment.path)
+        addJsonObject {
+          when (attachment.kind) {
+            AttachmentKind.IMAGE -> {
+              put("type", "image")
+              put("data", Base64.getEncoder().encodeToString(imageBytes(attachment, file)))
+              put("mimeType", attachment.mimeType ?: "image/png")
+            }
+            AttachmentKind.FILE -> {
+              put("type", "resource_link")
+              put("name", attachment.name)
+              put("uri", file.toUri().toString())
+              attachment.mimeType?.let { put("mimeType", it) }
+              put("size", Files.size(file))
+            }
+          }
+        }
+      }
+    }
+  }
+  catch (_: Unsendable) {
+    return null
+  }
+  catch (_: java.io.IOException) {
+    return null
+  }
+  return buildJsonObject {
+    put("sessionId", sessionId)
+    put("prompt", blocks)
+    putJsonObject("_meta") { putJsonObject("steering") { put("idleBehavior", "promptRequired") } }
+  }
+}
+
 /**
  * [AgentConnection] over the Agent Client Protocol. The only place in j3 that knows the protocol library's types.
  * [transport] is called once, on [start], with the scope the connection lives in.
@@ -85,6 +166,10 @@ class AcpAgentConnection(
   private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job))
   private var protocol: Protocol? = null
   private var session: ClientSession? = null
+
+  /** Whether the agent announced that it takes a message in the middle of a turn. */
+  @Volatile
+  private var canSteer = false
 
   /** Set when the agent's models are a config option; the id to set it by. */
   private var modelConfigId: SessionConfigId? = null
@@ -114,6 +199,7 @@ class AcpAgentConnection(
     val client = Client(protocol)
     protocol.start()
     val agent = client.initialize(ClientInfo())
+    canSteer = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
     val takes = PromptCapabilities(images = agent.capabilities.promptCapabilities.image, files = true)
     val parameters = SessionCreationParameters(cwd.toString(), emptyList())
     var resumed = false
@@ -146,12 +232,12 @@ class AcpAgentConnection(
                       else selectOption(session, SessionConfigOptionCategory.MODEL, "model")
     if (modelOption == null && hasModelList) {
       val models = session.availableModels.map { ModelChoice(it.modelId.value, it.name) }
-      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed, takes)
+      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer)
     }
     // Some agents (Claude's adapter among them) offer their models as a "model" config option instead of a model list.
     val model = modelOption
     modelConfigId = model?.id
-    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed, takes)
+    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer)
   }
 
   private fun choices(option: SessionConfigOption.Select?): List<ModelChoice> = when (val options = option?.options) {
@@ -170,8 +256,6 @@ class AcpAgentConnection(
   @Volatile
   private var ready: Pair<Message, List<ContentBlock>>? = null
 
-  private class Unsendable(val reason: String) : Exception(reason)
-
   override suspend fun check(message: Message): String? {
     ready = null
     if (message.attachments.isEmpty()) return null
@@ -183,18 +267,6 @@ class AcpAgentConnection(
     catch (e: Unsendable) {
       e.reason
     }
-  }
-
-  /** An image's bytes, never more than an image may have: a file that grew is not read into memory first. */
-  private fun imageBytes(attachment: Attachment, file: Path): ByteArray {
-    val bytes = try {
-      Files.newInputStream(file).use { it.readNBytes(MAX_IMAGE_BYTES.toInt() + 1) }
-    }
-    catch (_: java.io.IOException) {
-      throw Unsendable("${attachment.name} could not be read.")
-    }
-    if (bytes.size > MAX_IMAGE_BYTES) throw Unsendable("${attachment.name} is now over 5 MB; an image can be at most 5 MB.")
-    return bytes
   }
 
   private fun blocks(message: Message): List<ContentBlock> {
@@ -257,6 +329,24 @@ class AcpAgentConnection(
     finally {
       turn = null
       dismissPendingPermissions()
+    }
+  }
+
+  override suspend fun steer(message: Message): SteerOutcome {
+    val session = session ?: return SteerOutcome.UNSUPPORTED
+    val protocol = protocol ?: return SteerOutcome.UNSUPPORTED
+    if (!canSteer) return SteerOutcome.UNSUPPORTED
+    // A message that cannot be read is not steered; sent the ordinary way, it is refused there with the reason.
+    val params = withContext(Dispatchers.IO) { steeringParams(session.sessionId.value, message) } ?: return SteerOutcome.UNSUPPORTED
+    return try {
+      steerOutcome(protocol.sendRequestRaw(MethodName(STEERING), params))
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      LOG.info("j3 agent steer: refused: ${e.message}")
+      SteerOutcome.UNSUPPORTED
     }
   }
 
@@ -367,6 +457,7 @@ class AcpAgentConnection(
   )
 
   private companion object {
+    const val STEERING = "_session/steering"
     const val ANNOUNCE_WAIT_MS = 2_000L
     const val MODE_CONFIRM_MS = 3_000L
     val LOG: java.util.logging.Logger = java.util.logging.Logger.getLogger("j3.agents.acp")

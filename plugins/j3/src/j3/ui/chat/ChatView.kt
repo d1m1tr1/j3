@@ -262,7 +262,11 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
           }
         }
       }
-      if (item.text.isNotEmpty()) CopyLink(item.text)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Given to the agent in the middle of its turn, not at the start of one.
+        if (item.steer) Text("Steer", color = colors.text.info, fontSize = 12.sp)
+        if (item.text.isNotEmpty()) CopyLink(item.text)
+      }
     }
     is TranscriptItem.AgentMessage -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
       MarkdownMessage(item.text)

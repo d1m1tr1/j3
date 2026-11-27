@@ -206,11 +206,12 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
     replace(0, length, text)
     selection = TextRange(length)
   }
-  fun send() {
+  /** [steer] hands the message to the agent in the turn it is in; otherwise it is sent, or queued behind that turn. */
+  fun send(steer: Boolean = false) {
     val text = input.text.toString()
     if (text.isBlank() && state.comments.isEmpty() && attachments.isEmpty()) return
     if (attachments.isEmpty()) {
-      model.send(text)
+      if (steer) model.steer(text) else model.send(text)
       input.clearText()
       recall = Recall()
       return
@@ -227,7 +228,7 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
           refusal = "Not sent: $problem Remove it from the message, or put the file back."
           return@launch
         }
-        model.send(input.text.toString(), going)
+        if (steer) model.steer(input.text.toString(), going) else model.send(input.text.toString(), going)
         input.clearText()
         attachments = attachments - going.toSet()
         recall = Recall()
@@ -434,6 +435,8 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
         if (state.running) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { model.stop() }) { Text("Stop") }
+            // Only for an agent that says it takes a message in the middle of a turn. Queue stays the action of Enter.
+            if (state.canSteer) OutlinedButton(onClick = { send(steer = true) }) { Text("Steer") }
             DefaultButton(onClick = { send() }) { Text("Queue") }
           }
         }

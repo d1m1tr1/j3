@@ -105,6 +105,16 @@ fun attachmentProblem(attachment: Attachment): String? {
   }
 }
 
+/** What came of handing a message to the agent in the middle of its turn. */
+enum class SteerOutcome {
+  /** The agent took the message into the turn it is in. */
+  INJECTED,
+  /** The agent has no turn running: nothing was taken, and the message is to be sent the ordinary way. */
+  NO_RUNNING_TURN,
+  /** The agent cannot be steered, or did not answer in a way that says it took the message. */
+  UNSUPPORTED,
+}
+
 /** [efforts] are the reasoning-effort levels the agent offers, in its own words; empty when it offers none. */
 data class SessionInfo(
   val sessionId: String,
@@ -116,6 +126,8 @@ data class SessionInfo(
   val resumed: Boolean = false,
   /** What the agent takes in a message beside text. */
   val prompt: PromptCapabilities = PromptCapabilities(),
+  /** The agent says it takes a message in the middle of a turn. */
+  val canSteer: Boolean = false,
 )
 
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
@@ -140,6 +152,12 @@ interface AgentConnection {
    * a sentence for the user, or null. A [prompt] with the same message straight after sends exactly what was read here.
    */
   suspend fun check(message: Message): String? = null
+
+  /**
+   * Hands [message] to the agent for the turn it is in, without stopping that turn and without starting one. Anything
+   * but [SteerOutcome.INJECTED] means the agent did not take the message.
+   */
+  suspend fun steer(message: Message): SteerOutcome = SteerOutcome.UNSUPPORTED
 
   /** Answers a [AgentEvent.PermissionAsked]. A null [choiceId] means the user dismissed it. */
   suspend fun answerPermission(requestId: String, choiceId: String?)

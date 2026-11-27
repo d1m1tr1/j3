@@ -82,6 +82,8 @@ sealed interface TranscriptItem {
     override val key: String, val text: String, val seconds: Long? = null,
     /** What was attached, by name and place. The files' bytes are not kept here. */
     val attachments: List<Attachment> = emptyList(),
+    /** Handed to the agent in the middle of a turn, not at the start of one. */
+    val steer: Boolean = false,
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")

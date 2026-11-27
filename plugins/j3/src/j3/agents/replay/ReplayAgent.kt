@@ -9,7 +9,15 @@ import com.agentclientprotocol.agent.client
 import com.agentclientprotocol.client.ClientInfo
 import com.agentclientprotocol.common.Event
 import com.agentclientprotocol.common.SessionCreationParameters
+import com.agentclientprotocol.model.AcpMethod
 import com.agentclientprotocol.model.AgentCapabilities
+import com.agentclientprotocol.model.PromptRequest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import com.agentclientprotocol.model.AvailableCommand
 import com.agentclientprotocol.model.AvailableCommandInput
 import com.agentclientprotocol.model.ContentBlock
@@ -73,6 +81,7 @@ object ReplayAgent {
     remembered.remove(sessionId)
   }
 
+  private const val STEERING = "_session/steering"
   const val FAST = "replay-fast"
   const val SLOW = "replay-slow"
 
@@ -82,27 +91,39 @@ object ReplayAgent {
     val agentToClient = Channel<String>(Channel.UNLIMITED)
     val agentTransport = StdioTransport(connectionScope, Dispatchers.IO, clientToAgent.receiveAsFlow(), agentToClient::send, "j3-replay-agent")
     val agentProtocol = Protocol(connectionScope, agentTransport)
-    Agent(agentProtocol, ReplaySupport(modelsAsConfigOption))
+    val support = ReplaySupport(modelsAsConfigOption)
+    Agent(agentProtocol, support)
+    // Steering is an extension of the protocol, as in the real adapters: a request the library has no method for.
+    agentProtocol.setRequestHandlerRaw(AcpMethod.AcpRequestResponseMethod(STEERING, PromptRequest.serializer(), PromptResponse.serializer())) { request ->
+      val params = request.params as? JsonObject
+      val session = ((params?.get("sessionId") as? JsonPrimitive)?.content)?.let { support.sessions[it] }
+      val text = (params?.get("prompt") as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }.joinToString(" ")
+      buildJsonObject { put("outcome", if (session != null && session.steer(text)) "injected" else "promptRequired") }
+    }
     agentProtocol.start()
     StdioTransport(connectionScope, Dispatchers.IO, agentToClient.receiveAsFlow(), clientToAgent::send, "j3-replay-client")
   }
 }
 
 private class ReplaySupport(private val modelsAsConfigOption: Boolean) : AgentSupport {
+  /** The sessions of this connection, by id, for requests that name one. */
+  val sessions = ConcurrentHashMap<String, ReplaySession>()
+
   @OptIn(UnstableApi::class)
   override suspend fun initialize(clientInfo: ClientInfo): AgentInfo =
-    AgentInfo(capabilities = AgentCapabilities(promptCapabilities = PromptCapabilities(image = true, embeddedContext = true), sessionCapabilities = SessionCapabilities(resume = SessionResumeCapabilities())))
+    // Announced the way the real adapters announce it.
+    AgentInfo(_meta = buildJsonObject { putJsonObject("steering") { put("supported", true) } }, capabilities = AgentCapabilities(promptCapabilities = PromptCapabilities(image = true, embeddedContext = true), sessionCapabilities = SessionCapabilities(resume = SessionResumeCapabilities())))
 
   override suspend fun createSession(sessionParameters: SessionCreationParameters): AgentSession {
     val id = "replay-" + UUID.randomUUID()
     ReplayAgent.remembered[id] = AtomicInteger()
-    return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd)
+    return ReplaySession(SessionId(id), modelsAsConfigOption, sessionParameters.cwd).also { sessions[id] = it }
   }
 
   @UnstableApi
   override suspend fun resumeSession(sessionId: SessionId, sessionParameters: SessionCreationParameters): AgentSession {
     check(ReplayAgent.remembered.containsKey(sessionId.value)) { "Session ${sessionId.value} is not known." }
-    return ReplaySession(sessionId, modelsAsConfigOption, sessionParameters.cwd)
+    return ReplaySession(sessionId, modelsAsConfigOption, sessionParameters.cwd).also { sessions[sessionId.value] = it }
   }
 }
 
@@ -187,6 +208,25 @@ private class ReplaySession(override val sessionId: SessionId, private val model
     return SetSessionConfigOptionResponse(configOptions = configOptions)
   }
 
+  private val steerLock = Any()
+  private var playing = false
+  private val steered = ArrayList<String>()
+
+  /** Takes [text] into the turn that is running; false when none is, and then nothing is kept of it. */
+  fun steer(text: String): Boolean = synchronized(steerLock) {
+    if (playing) steered += text
+    playing
+  }
+
+  /** What was steered in since the last look, echoed as the agent's next words. [last] ends the turn for steering. */
+  private suspend fun FlowCollector<Event>.echoSteered(last: Boolean = false) {
+    val texts = synchronized(steerLock) {
+      if (last) playing = false
+      steered.toList().also { steered.clear() }
+    }
+    for (text in texts) emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("[steered: $text] "))))
+  }
+
   override suspend fun prompt(content: List<ContentBlock>, _meta: JsonElement?): Flow<Event> = flow {
     cancelled = false
     val prompt = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
@@ -238,7 +278,14 @@ private class ReplaySession(override val sessionId: SessionId, private val model
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
     }
-    val finished = play(ReplayScenarios.byPrompt(prompt))
+    synchronized(steerLock) { playing = true }
+    val finished = try {
+      play(ReplayScenarios.byPrompt(prompt))
+    }
+    finally {
+      // A message taken in the turn's last moment is still answered within the turn.
+      echoSteered(last = true)
+    }
     emit(Event.PromptResponseEvent(PromptResponse(if (finished) StopReason.END_TURN else StopReason.CANCELLED)))
   }
 
@@ -247,6 +294,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
     for (step in steps) {
       if (cancelled) return false
       if (model == ReplayAgent.SLOW) delay(40)
+      echoSteered()
       when (step) {
         is ReplayStep.Send -> emit(Event.SessionUpdateEvent(absolute(step.update)))
         is ReplayStep.Ask -> {

@@ -223,4 +223,50 @@ class ReplayAgentTest {
       c.close()
     }
   }
+
+  @Test
+  fun `replay says it can be steered, takes a message into a running turn and refuses one when idle`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    val info = c.start(Path.of("/tmp"))
+    assertEquals(true, info.canSteer)
+    assertEquals(SteerOutcome.NO_RUNNING_TURN, c.steer(Message("too early")))
+    c.selectModel(ReplayAgent.SLOW)
+    val text = StringBuilder()
+    var steered: SteerOutcome? = null
+    c.prompt("long").collect { e ->
+      if (e is AgentEvent.MessageChunk) {
+        text.append(e.text)
+        if (steered == null) steered = c.steer(Message("mind the tests"))
+      }
+    }
+    assertEquals(SteerOutcome.INJECTED, steered)
+    assertEquals(1, text.split("[steered: mind the tests] ").size - 1)
+    assertEquals(SteerOutcome.NO_RUNNING_TURN, c.steer(Message("too late")))
+    // Nothing of the refused ones turns up later.
+    assertEquals("2", c.prompt("count").toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+    c.close()
+  }
+
+  @Test
+  fun `what is sent to steer is the session, the message as content blocks, and the wish not to start a turn`() = j3.withTempHome { home ->
+    val shot = home.resolve("shot.png").also { java.nio.file.Files.write(it, byteArrayOf(1, 2, 3)) }
+    val log = home.resolve("error.log").also { java.nio.file.Files.writeString(it, "boom") }
+    val message = Message("look", listOf(
+      Attachment(shot.toString(), "shot.png", AttachmentKind.IMAGE, "image/png"), Attachment(log.toString(), "error.log", AttachmentKind.FILE),
+    ))
+    assertEquals(
+      """{"sessionId":"s1","prompt":[{"type":"text","text":"look"},{"type":"image","data":"AQID","mimeType":"image/png"},""" +
+      """{"type":"resource_link","name":"error.log","uri":"${log.toUri()}","size":4}],"_meta":{"steering":{"idleBehavior":"promptRequired"}}}""",
+      j3.agents.acp.steeringParams("s1", message).toString(),
+    )
+    assertEquals(SteerOutcome.INJECTED, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("""{"outcome":"injected"}""")))
+    assertEquals(SteerOutcome.NO_RUNNING_TURN, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("""{"outcome":"promptRequired","reason":"idle"}""")))
+    // The agent took it, whatever it did with it: it must not be sent a second time.
+    assertEquals(SteerOutcome.INJECTED, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("""{"outcome":"startedNewTurn"}""")))
+    assertEquals(SteerOutcome.UNSUPPORTED, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("""{"outcome":"else"}""")))
+    assertEquals(SteerOutcome.UNSUPPORTED, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("[]")))
+    assertEquals(true, j3.agents.acp.steeringAnnounced(kotlinx.serialization.json.Json.parseToJsonElement("""{"steering":{"supported":true}}""")))
+    assertEquals(false, j3.agents.acp.steeringAnnounced(kotlinx.serialization.json.Json.parseToJsonElement("""{"steering":{"supported":"yes"}}""")))
+    assertEquals(false, j3.agents.acp.steeringAnnounced(null))
+  }
 }

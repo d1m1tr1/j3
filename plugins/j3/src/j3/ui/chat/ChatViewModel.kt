@@ -68,6 +68,8 @@ data class ChatState(
   val takes: PromptCapabilities = PromptCapabilities(images = true),
   /** Where the thread works and who answers, for the row above an empty thread's text. Null until it has been worked out. */
   val newThread: NewThreadChoices? = null,
+  /** The agent says it takes a message in the middle of a turn. False until it has started. */
+  val canSteer: Boolean = false,
 )
 
 /** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
@@ -141,6 +143,7 @@ class ChatViewModel(
     scope.launch { session.queued.collect { refresh() } }
     scope.launch { session.commands.collect { refresh() } }
     scope.launch { session.promptCapabilities.collect { refresh() } }
+    scope.launch { session.canSteer.collect { refresh() } }
     scope.launch(rowQueue) {
       loadRowFacts()
       tidyRow()
@@ -152,35 +155,45 @@ class ChatViewModel(
    * Sends [text] together with the review comments collected so far; comments alone are enough to send. While a turn
    * is running the message waits behind it.
    */
-  fun send(text: String, attachments: List<Attachment> = emptyList()) {
+  fun send(text: String, attachments: List<Attachment> = emptyList()) = deliver(text, attachments, steer = false)
+
+  /**
+   * Hands [text] to the agent now, into the turn it is in, with the review comments collected so far. If the agent
+   * does not take it (no turn running any more, an agent that cannot be steered), it is sent as [send] would.
+   */
+  fun steer(text: String, attachments: List<Attachment> = emptyList()) = deliver(text, attachments, steer = true)
+
+  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean) {
     // Comments already promised to a message that is on its way are not offered to this one.
     val pending = comments.pending(threadId)
     if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return
     val ids = pending.map { it.id }
     comments.reserve(ids)
+    val message = Message(formatReview(pending, text), attachments)
     // The session says whether the message is waiting or going out; this view's own idea of "running" can be a moment
     // old. Comments are deleted when the agent gets them, or at once when they are part of a waiting message, and
     // handed back if the turn ends before the agent got anything.
-    val submitted = session.submit(
-      Message(formatReview(pending, text), attachments),
-      // Whatever happens to the file, the promise ends here: a comment that could not be deleted shows up again
-      // instead of staying hidden for good.
-      onAccepted = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } },
-      onDropped = { comments.release(ids) },
-      // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
-      // are in its text, as for any waiting message, and are not kept beside it.
-      onWaiting = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } },
-    )
+    // Whatever happens to the file, the promise ends there: a comment that could not be deleted shows up again
+    // instead of staying hidden for good.
+    val gone = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } }
+    val back = { comments.release(ids) }
+    if (steer) {
+      // The session has the message from here on: it reaches the agent now, or is queued; it does not come back.
+      flushDraft("")
+      session.steer(message, onAccepted = gone, onDropped = back, onWaiting = gone)
+      return
+    }
+    // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
+    // are in its text, as for any waiting message, and are not kept beside it.
+    val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone)
     if (submitted == null) {
       comments.release(ids)
       return
     }
     // The session has the message from here on; what was typed is no longer a draft.
     flushDraft("")
-    if (submitted.waiting) {
-      // Part of a waiting message from here on. If that message is removed, the comments went with it.
-      try { comments.clear(threadId, ids) } finally { comments.release(ids) }
-    }
+    // Part of a waiting message from here on. If that message is removed, the comments went with it.
+    if (submitted.waiting) gone()
   }
 
   /** The text left in this thread's box the last time; empty when there is none. Reads a file: not for the UI thread. */
@@ -535,6 +548,7 @@ class ChatViewModel(
       queued = session.queued.value,
       turnStartedAt = thread?.turnStartedAt,
       commands = session.commands.value,
+      canSteer = session.canSteer.value,
       agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
       newThread = if (thread == null || facts == null) null else newThreadChoices(
         thread, hasMessages(thread, items), projects(), facts.isRepository, facts.branches, facts.scratch,

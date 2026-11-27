@@ -560,4 +560,27 @@ class ChatViewModelTest {
       assertTrue(f.comments.list(f.id).isEmpty())
     }
   }
+
+  @Test
+  fun `review comments go with a steered message, once, and the state says when steering is on offer`() = withTempHome {
+    agentTest { background ->
+      val f = reviewFixture(background, ReplayAgent.SLOW)
+      assertEquals(false, f.model.state.value.canSteer)
+      f.model.send("long")
+      f.model.await { s -> s.running && s.canSteer && s.items.any { it is TranscriptItem.AgentMessage } }
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "added during the turn")
+      f.model.await { it.comments.isNotEmpty() }
+      val expected = j3.review.formatReview(f.comments.list(f.id), "mind this")
+      f.model.steer("mind this")
+      val steered = f.model.await { s -> s.items.any { it is TranscriptItem.UserMessage && it.steer } }
+      assertEquals(expected, steered.items.filterIsInstance<TranscriptItem.UserMessage>().last().text)
+      f.model.await { it.comments.isEmpty() }
+      kotlinx.coroutines.withTimeout(10_000) { while (f.comments.list(f.id).isNotEmpty()) kotlinx.coroutines.delay(10) }
+      // A message right behind it does not carry them again, and nothing was left in the queue to go out later.
+      f.model.steer("and this")
+      val done = f.model.await { s -> !s.running && s.queued.isEmpty() && s.items.count { it is TranscriptItem.UserMessage } == 3 }
+      assertEquals(listOf("long", expected, "and this"), done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+      assertEquals(1, done.items.filterIsInstance<TranscriptItem.AgentMessage>().joinToString("") { it.text }.split("Review comments on your changes").size - 1)
+    }
+  }
 }

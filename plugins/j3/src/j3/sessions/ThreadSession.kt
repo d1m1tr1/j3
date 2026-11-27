@@ -5,6 +5,7 @@ import j3.agents.Attachment
 import j3.agents.AttachmentKind
 import j3.agents.Message
 import j3.agents.PromptCapabilities
+import j3.agents.SteerOutcome
 import j3.agents.attachmentProblem
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
@@ -85,6 +86,14 @@ class ThreadSession(
 
   /** What the agent takes in a message beside text. Null until the agent has been started: not known yet. */
   val promptCapabilities: StateFlow<PromptCapabilities?> = _promptCapabilities
+
+  private val _canSteer = MutableStateFlow(false)
+
+  /** Whether the agent says it takes a message in the middle of a turn. False until the agent has been started. */
+  val canSteer: StateFlow<Boolean> = _canSteer
+
+  /** Set when a steered message was written into the running turn: what the agent says next belongs under it. */
+  @Volatile private var steered = false
 
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
@@ -174,6 +183,7 @@ class ThreadSession(
       _efforts.value = emptyList()
       _commands.value = emptyList()
       _promptCapabilities.value = null
+      _canSteer.value = false
       true
     }
   } ?: false
@@ -264,6 +274,43 @@ class ThreadSession(
     }
     // It will never reach the agent: whoever sent it gets back what it was holding for it.
     for (message in removed) message.onDropped()
+  }
+
+  /**
+   * Hands [message] to the agent now, into the turn it is in, without stopping that turn. If the agent takes it, it is
+   * written to the transcript as the user's message, marked as steered, and [onAccepted] is called. In every other
+   * case (no turn running, an agent that cannot be steered, an agent that says its turn is over, a failure on the
+   * way) the message is given to [submit] exactly as Queue would have done: it waits behind the running turn
+   * ([onWaiting] says so), or goes out at once if there is none. One of the two always happens, and never both.
+   */
+  fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job = scope.launch {
+    if (message.text.isBlank() && message.attachments.isEmpty()) return@launch
+    val connection = connection
+    val outcome = if (connection == null || !running.get() || !_canSteer.value) SteerOutcome.NO_RUNNING_TURN else try {
+      // An agent that never answers must not hold the message for ever.
+      withTimeoutOrNull(STEER_TIMEOUT_MS) { connection.steer(message) } ?: SteerOutcome.UNSUPPORTED
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      SteerOutcome.UNSUPPORTED
+    }
+    if (outcome != SteerOutcome.INJECTED) {
+      val submitted = submit(message, onAccepted, onDropped, onWaiting)
+      if (submitted == null) onDropped() else if (submitted.waiting) onWaiting()
+      return@launch
+    }
+    try {
+      onAccepted()
+    }
+    finally {
+      // The agent has it: it is recorded whatever else goes wrong.
+      val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage && !it.steer }
+      steered = true
+      store.append(threadId, TranscriptItem.UserMessage("t$turn-s${System.nanoTime()}", message.text, attachments = message.attachments, steer = true))
+      store.flush(threadId)
+    }
   }
 
   /**
@@ -407,8 +454,10 @@ class ThreadSession(
     running.set(true)
     var endedNormally = false
     var broken: String? = null
-    val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage } + 1
+    // Counted by the messages that started a turn: a steered one went into a turn that was already there.
+    val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage && !it.steer } + 1
     val reducer = TranscriptReducer(turn)
+    steered = false
     try {
       // Marked as working before the message is written: the other way round there is a moment in which the
       // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
@@ -461,6 +510,10 @@ class ThreadSession(
                                                 event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked)) {
           stopRepeated = true
           scope.launch { cancelTurn(number) }
+        }
+        if (steered) {
+          steered = false
+          reducer.split()
         }
         val item = reducer.apply(event)
         if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
@@ -796,6 +849,7 @@ class ThreadSession(
       if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) }) }
       _models.value = info.models
       _promptCapabilities.value = info.prompt
+      _canSteer.value = info.canSteer
       val wanted = thread.modelId
       if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)
       val model = if (wanted != null && info.models.any { it.id == wanted }) wanted else info.currentModelId
@@ -850,5 +904,6 @@ class ThreadSession(
 
   private companion object {
     const val TITLE_LENGTH = 60
+    const val STEER_TIMEOUT_MS = 15_000L
   }
 }

@@ -54,7 +54,8 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
   for (item in items) {
     if (item is TranscriptItem.UserMessage) {
       closeRun()
-      turnSeconds = item.seconds
+      // A steered message is part of the turn it went into; that turn's duration is on the message that started it.
+      if (!item.steer) turnSeconds = item.seconds
     }
     val isStep = item is TranscriptItem.Thought || item is TranscriptItem.Plan || item is TranscriptItem.ToolCall ||
                  (item is TranscriptItem.Permission && item.resolved)

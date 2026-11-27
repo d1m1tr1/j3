@@ -5,6 +5,7 @@ import com.agentclientprotocol.transport.Transport
 import j3.agents.AgentConnection
 import j3.agents.AgentEvent
 import j3.agents.Message
+import j3.agents.SteerOutcome
 import j3.agents.SessionInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -131,6 +132,8 @@ class ProcessAgentConnection(
   override fun prompt(text: String): Flow<AgentEvent> = prompt(Message(text))
 
   override suspend fun check(message: Message): String? = delegate?.check(message)
+
+  override suspend fun steer(message: Message): SteerOutcome = delegate?.steer(message) ?: SteerOutcome.UNSUPPORTED
 
   override fun prompt(message: Message): Flow<AgentEvent> = channelFlow {
     val connection = delegate
