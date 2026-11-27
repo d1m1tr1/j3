@@ -129,7 +129,20 @@ class ThreadSession(
    */
   private val answerGate = Mutex()
 
-  private val modeLock = Mutex()
+  /** Held while the thread's mode is read to decide on it, or written. Never held across a call to the agent. */
+  internal val modeLock = Mutex()
+
+  /** Counts the writes of the thread's mode. Read and changed under [modeLock]. */
+  private var modeRevision = 0L
+
+  /** Held while the agent is told the thread's mode: one call at a time, so the last call carries the newest mode. */
+  private val agentModeOrder = Mutex()
+
+  /** A mode written for a plan answer that the agent does not have yet: what the thread had before, and the write's revision. */
+  private class ProvisionalMode(val revision: Long, val mode: PermissionMode, val modeBeforePlan: PermissionMode?)
+
+  /** For tests: whether a Stop is asked for and not yet used up by the next turn. */
+  internal val stopIsRequested: Boolean get() = stopRequested
 
   private val _queued = MutableStateFlow<List<QueuedMessage>>(emptyList())
 
@@ -747,60 +760,94 @@ class ThreadSession(
 
   /** Answers an open permission request. A null [choiceId] dismisses it. */
   suspend fun answer(permissionKey: String, choiceId: String?) {
-    val accepted = answerGate.withLock { answerUnderGate(permissionKey, choiceId) } ?: return
+    // The connection to tell the thread's mode to: a plan was accepted, or its acceptance was taken back.
+    var tell: AgentConnection? = null
+    try {
+      answerGate.withLock { answerUnderGate(permissionKey, choiceId) { tell = it } }
+    }
+    catch (e: CancellationException) {
+      // Whoever answered is gone. The agent is still told, by the session itself.
+      tell?.let { connection -> scope.launch { applyMode(connection, atStart = false) } }
+      throw e
+    }
     // The agent is told the mode j3 decided on, whatever its own idea of the answer is. Outside the gate: an agent
     // that is slow to switch must not hold up a Stop.
-    applyMode(accepted, atStart = false)
+    tell?.let { applyMode(it, atStart = false) }
   }
+
+  /** Whether an answer for turn [turn] comes too late: Stop was pressed, or that turn is over. */
+  private fun tooLate(turn: Long): Boolean = synchronized(gate) { stopRequested || turnNumber != turn } || !running.get()
 
   /**
    * [answer], in one step with a Stop: wholly before it, and then the agent gets the answer, or after it, and then
-   * the answer is refused. Returns the connection to tell the thread's new mode to, when a plan was accepted.
+   * the answer is refused. [tellMode] gets the connection to tell the thread's mode to, when a plan was accepted or
+   * its acceptance was taken back.
    */
-  private suspend fun answerUnderGate(permissionKey: String, choiceId: String?): AgentConnection? {
+  private suspend fun answerUnderGate(permissionKey: String, choiceId: String?, tellMode: (AgentConnection) -> Unit) {
     pendingSetup?.takeIf { it.first == permissionKey }?.let { (key, answer) ->
       markResolved(key, choiceId, automatic = false)
       answer.complete(choiceId)
-      return null
+      return
     }
-    val open = openPermissions.remove(permissionKey) ?: return null
     val connection = connection
-    if (choiceId != null && (stopRequested || connection == null || !running.get() || open.turn != synchronized(gate) { turnNumber })) {
+    // The request is taken and Stop is looked at in one step, under the lock Stop sets its flag under.
+    val (open, refused) = synchronized(gate) {
+      val open = openPermissions.remove(permissionKey) ?: return
+      open to (choiceId != null && (stopRequested || connection == null || !running.get() || open.turn != turnNumber))
+    }
+    if (refused) {
       // Stop was pressed, or the turn the request came in is over: nothing is sent and nothing is recorded as
       // given. The request is shown as dismissed; the agent hears of it through the cancel of its turn.
       markResolved(permissionKey, null, automatic = false)
       workingIfNothingIsOpen()
-      return null
+      return
     }
     // An accepted plan: the thread's mode is the one the chosen answer stands for, written before the agent hears
     // of the answer, so that whatever the agent then says about its mode is measured against it. A plan that is
     // rejected or dismissed changes nothing: the thread stays as it is.
     val accepted = if (isPlanReview(open.request.toolKind)) open.request.choices.firstOrNull { it.id == choiceId }?.takeIf { it.allows } else null
-    val before = store.get(threadId)
-    if (accepted != null) planAccepted(accepted, open.turn)
-    // Recorded as given only when the agent's request was still waiting for it: one the agent took back, or whose
-    // turn ended in this moment, is shown as dismissed.
-    val delivered = try {
-      connection?.deliverPermission(open.requestId, choiceId) ?: false
+    var provisional: ProvisionalMode? = null
+    var given: String? = null
+    try {
+      if (accepted != null) provisional = planAccepted(accepted, open.turn)
+      // Writing the mode can wait for others. A Stop pressed meanwhile is the last word: nothing is sent.
+      // Recorded as given only when the agent's request was still waiting for it: one the agent took back, or whose
+      // turn ended in this moment, is shown as dismissed.
+      val delivered = if (choiceId != null && tooLate(open.turn)) false else try {
+        connection?.deliverPermission(open.requestId, choiceId) ?: false
+      }
+      catch (e: CancellationException) {
+        throw e
+      }
+      catch (_: Exception) {
+        false
+      }
+      given = choiceId.takeIf { delivered }
     }
-    catch (e: CancellationException) {
-      markResolved(permissionKey, null, automatic = false)
-      throw e
-    }
-    catch (_: Exception) {
-      false
-    }
-    val given = choiceId.takeIf { delivered }
-    if (accepted != null && given == null && before != null) {
-      // The plan was not accepted after all: the thread is as it was.
-      modeLock.withLock {
-        planAcceptedIn = -1L
-        store.update(threadId) { it.copy(permissionMode = before.permissionMode, modeBeforePlan = before.modeBeforePlan) }
+    finally {
+      // Also when the answer was cut off: the card is never left open, and a mode nobody got is never left behind.
+      withContext(NonCancellable) {
+        val written = provisional
+        if (written != null) {
+          // The plan was not accepted after all: the thread is as it was, unless the mode was written again since.
+          if (given == null) takeBack(written)
+          if (connection != null && this@ThreadSession.connection === connection) tellMode(connection)
+        }
+        markResolved(permissionKey, given, automatic = false)
+        workingIfNothingIsOpen()
       }
     }
-    markResolved(permissionKey, given, automatic = false)
-    workingIfNothingIsOpen()
-    return connection.takeIf { accepted != null && given != null }
+  }
+
+  /**
+   * Undoes the mode written for a plan answer the agent never got. Only when that write is still the last one: a
+   * mode picked since then is the user's, and stays.
+   */
+  private suspend fun takeBack(written: ProvisionalMode) = modeLock.withLock {
+    planAcceptedIn = -1L
+    if (modeRevision != written.revision) return@withLock
+    modeRevision++
+    store.update(threadId) { it.copy(permissionMode = written.mode, modeBeforePlan = written.modeBeforePlan) }
   }
 
   /**
@@ -822,9 +869,12 @@ class ThreadSession(
     }
   }
 
-  /** Puts the thread in the mode the accepted plan answer [choice] stands for. An answer nobody listed stands for asking about everything. */
-  private suspend fun planAccepted(choice: PermissionChoice, turn: Long) = modeLock.withLock {
-    val thread = store.get(threadId) ?: return@withLock
+  /**
+   * Puts the thread in the mode the accepted plan answer [choice] stands for. An answer nobody listed stands for
+   * asking about everything. Returns what to undo if the agent does not get the answer.
+   */
+  private suspend fun planAccepted(choice: PermissionChoice, turn: Long): ProvisionalMode? = modeLock.withLock {
+    val thread = store.get(threadId) ?: return@withLock null
     planAcceptedIn = turn
     val mode = when (choice.id) {
       in agent.planOptionModes -> agent.planOptionModes.getValue(choice.id)
@@ -841,7 +891,9 @@ class ThreadSession(
         PermissionMode.SUPERVISED
       }
     }
+    val revision = ++modeRevision
     store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = null) }
+    ProvisionalMode(revision, thread.permissionMode, thread.modeBeforePlan)
   }
 
   /** The agent asks the user something. Only the user answers it: no mode does, and no way a turn ends does. */
@@ -905,14 +957,17 @@ class ThreadSession(
    * mode if it has one, and requests that are already waiting are decided again under the new mode.
    */
   suspend fun selectPermissionMode(mode: PermissionMode) {
-    modeLock.withLock { store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) } }
+    modeLock.withLock {
+      modeRevision++
+      store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
+    }
     connection?.let { applyMode(it, atStart = false) }
   }
 
   /**
-   * Brings the agent and the open requests in line with the mode stored on the thread. One at a time, and always from
-   * the stored mode as it is when its turn comes: however mode changes and the agent's start overlap, the last one to
-   * run sees the mode the user ended on, so the agent cannot be left in a looser mode than the thread shows.
+   * Brings the agent and the open requests in line with the mode stored on the thread. One call to the agent at a
+   * time, and each from the stored mode as it is when its turn comes. A mode written while the agent was being told
+   * an older one is told next. So the agent is not left in a looser mode than the thread shows.
    */
   private suspend fun applyMode(connection: AgentConnection, atStart: Boolean): Boolean {
     if (!switchAgentMode(connection, atStart)) return false
@@ -922,11 +977,15 @@ class ThreadSession(
     return true
   }
 
-  private suspend fun switchAgentMode(connection: AgentConnection, atStart: Boolean): Boolean = modeLock.withLock {
-    val thread = store.get(threadId) ?: return@withLock false
-    val mode = thread.permissionMode
-    val agentMode = agent.modeIds[mode]
-    if (agentMode != null) {
+  private suspend fun switchAgentMode(connection: AgentConnection, atStart: Boolean): Boolean = agentModeOrder.withLock { tellAgentTheMode(connection, atStart) }
+
+  /** Call under [agentModeOrder]. False when the agent did not take the mode at the start, or the thread is gone. */
+  private suspend fun tellAgentTheMode(connection: AgentConnection, atStart: Boolean): Boolean {
+    while (true) {
+      // The mode is read under its lock and the agent is called outside it: an agent that takes its time over the
+      // switch, or waits for an answer first, must not keep the mode from being written.
+      val (mode, revision) = modeLock.withLock { store.get(threadId)?.let { it.permissionMode to modeRevision } } ?: return false
+      val agentMode = agent.modeIds[mode] ?: return true
       val switched = try {
         connection.selectMode(agentMode)
       }
@@ -936,16 +995,18 @@ class ThreadSession(
       catch (_: Exception) {
         false
       }
+      // The mode was written again meanwhile: what the agent said about the older one no longer counts.
+      if (modeLock.withLock { modeRevision != revision }) continue
       if (!switched) {
         val text = if (atStart) "The agent could not be switched to its ${mode.label} mode, so nothing was sent to it. " +
                                 "Send the message again to retry, or pick another mode."
                    else "The agent could not be switched to its ${mode.label} mode, so it may act without asking. " +
                         "j3 still applies ${mode.label} to every request the agent sends."
         store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", text, isError = true))
-        if (atStart) return@withLock false
+        if (atStart) return false
       }
+      return true
     }
-    true
   }
 
   /**
@@ -953,8 +1014,9 @@ class ThreadSession(
    * of the user's: after a Stop nothing is approved for them.
    */
   private suspend fun answerWhatTheModeCovers(connection: AgentConnection) = answerGate.withLock {
-    if (stopRequested || !running.get()) return@withLock
     for (key in ArrayList(openPermissions.keys)) {
+      // Looked at before each answer: a Stop pressed while an earlier one went out ends this.
+      if (stopRequested || !running.get()) return@withLock
       val thread = store.get(threadId) ?: return@withLock
       val mode = thread.permissionMode
       // What the tool call is known as is read, and the request taken, in one step with the agent's rows being
@@ -1002,6 +1064,7 @@ class ThreadSession(
         mode == current -> false
         // Not in the turn in which the user accepted a plan: there they chose what comes after planning.
         mode == PermissionMode.PLAN && planAcceptedIn != turn -> {
+          modeRevision++
           store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
           false
         }
