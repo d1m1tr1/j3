@@ -19,6 +19,13 @@ class AgentDefinition(
   val modeIds: Map<PermissionMode, String> = emptyMap(),
   /** What to send the agent to have it print the account's usage and limits; its own command, answered without a model call. */
   val usageCommand: String? = null,
+  /**
+   * What each accepting answer to the agent's plan review stands for: the answer's id to the mode the thread is in
+   * afterwards. The mode after a plan comes from here, from what the user chose, and never from what the agent says.
+   */
+  val planOptionModes: Map<String, PermissionMode> = emptyMap(),
+  /** The accepting answers that mean "go on in the mode the thread had before it went into planning". */
+  val planOptionsAsBefore: Set<String> = emptySet(),
   val connect: (CoroutineScope) -> AgentConnection,
 ) {
   /**
@@ -61,6 +68,8 @@ object AgentDefinitions {
       PermissionMode.PLAN to "plan", PermissionMode.SUPERVISED to "ask", PermissionMode.AUTO_ACCEPT_EDITS to "edits", PermissionMode.AUTO to "auto",
     ),
     usageCommand = "usage",
+    // What its plan scenario does after each answer.
+    planOptionModes = mapOf("exit-plan-default" to PermissionMode.SUPERVISED, "exit-plan-accept-edits" to PermissionMode.AUTO_ACCEPT_EDITS),
   ) { ReplayAgent.connect(it) }
 
   /**
@@ -90,6 +99,13 @@ object AgentDefinitions {
       PermissionMode.FULL_ACCESS to "bypassPermissions",
     ),
     usageCommand = "/usage",
+    // The adapter's answers to "Ready to code?" (read 2026-11-27). The "clear" ones also empty the context.
+    planOptionModes = mapOf(
+      "exit-plan-default" to PermissionMode.SUPERVISED,
+      "exit-plan-accept-edits" to PermissionMode.AUTO_ACCEPT_EDITS, "exit-plan-clear-accept-edits" to PermissionMode.AUTO_ACCEPT_EDITS,
+      "exit-plan-auto" to PermissionMode.AUTO, "exit-plan-clear-auto" to PermissionMode.AUTO,
+      "exit-plan-bypass" to PermissionMode.FULL_ACCESS, "exit-plan-clear-bypass" to PermissionMode.FULL_ACCESS,
+    ),
   ) { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
     ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap()) { _, onStatus ->
@@ -116,6 +132,8 @@ object AgentDefinitions {
       PermissionMode.FULL_ACCESS to "agent-full-access",
     ),
     usageCommand = "/status",
+    // "Implement this plan?" names no mode: Codex goes on as it was before planning.
+    planOptionsAsBefore = setOf("implement_plan"),
   ) { scope ->
     val env = EnvironmentUtil.getEnvironmentMap()
     ProcessAgentConnection(scope, env) { _, onStatus ->

@@ -69,6 +69,8 @@ data class J3Thread(
   val question: Boolean = false,
   /** The branch the thread's worktree starts from; null for where the checkout is when the worktree is made. */
   val baseBranch: String? = null,
+  /** The mode the thread had when it went into [PermissionMode.PLAN], for a plan answer that means "go on as before". */
+  val modeBeforePlan: PermissionMode? = null,
   /** After a turn that a limit ended: when that limit resets, in seconds since 1970. Null when the agent did not say. */
   val limitedUntil: Long? = null,
   /** The user asked for the thread to go on by itself at this time, in seconds since 1970. */

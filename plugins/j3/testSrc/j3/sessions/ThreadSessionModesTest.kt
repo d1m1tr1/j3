@@ -433,11 +433,15 @@ class ThreadSessionModesTest {
     j3.agents.PermissionChoice("accept-edits", "Yes, accept edits", allows = true, once = false),
     j3.agents.PermissionChoice("by-hand", "Yes, approve edits by hand", allows = true, once = true),
     j3.agents.PermissionChoice("keep", "Keep planning", allows = false, once = true),
+    j3.agents.PermissionChoice("as-before", "Yes, as before", allows = true, once = true),
+    j3.agents.PermissionChoice("something-new", "Yes, somehow", allows = true, once = true),
   )
+  /** What the scripted agent's accepting answers stand for. "something-new" is one j3 was never told about. */
+  private val planOptions = mapOf("accept-edits" to PermissionMode.AUTO_ACCEPT_EDITS, "by-hand" to PermissionMode.SUPERVISED)
 
   private fun scripted(background: CoroutineScope, mode: PermissionMode, vararg events: AgentEvent): Pair<Fixture, Scripted> {
     val connection = Scripted(events.toList())
-    val agent = AgentDefinition("scripted", "Scripted", modeIds = withPlan) { connection }
+    val agent = AgentDefinition("scripted", "Scripted", modeIds = withPlan, planOptionModes = planOptions, planOptionsAsBefore = setOf("as-before")) { connection }
     val store = ThreadStore()
     val id = store.create("/repo", agent.id, null, "New thread").id
     store.update(id) { it.copy(permissionMode = mode) }
@@ -499,30 +503,171 @@ class ThreadSessionModesTest {
   }
 
   @Test
-  fun `a mode of the agent's that j3 has no name for leaves the thread's mode alone and is reported`() = withTempHome {
+  fun `a mode of the agent's that j3 has no name for leaves the thread's mode alone, is reported, and the agent is put back`() = withTempHome {
     agentTest { background ->
-      val (f, _) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.ModeChanged("mystery"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      val (f, connection) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.ModeChanged("mystery"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
       val turn = launch { f.session.send("go") }
       f.session.answer(f.awaitOpenPermission().key, "by-hand")
       turn.join()
-      assertEquals(PermissionMode.PLAN, f.mode())
-      assertEquals(listOf("The agent says it is now in its own mode \"mystery\", which j3 has no name for. This thread stays in Plan."), f.notices())
+      // The mode is the one the user's answer stands for; what the agent says after it does not move it.
+      assertEquals(PermissionMode.SUPERVISED, f.mode())
+      assertEquals(listOf("The agent says it is now in its own mode \"mystery\", which j3 has no name for. This thread stays in Supervised, and the agent was told to go back to it."), f.notices())
+      assertEquals(listOf("plan", "ask", "ask"), connection.modes.toList())
     }
   }
 
   @Test
-  fun `an accepted plan followed by the agent's mode update changes the thread's mode without asking the agent again`() = withTempHome {
+  fun `an unknown mode the agent takes outside any plan leaves the thread as it is, and the agent is put back`() = withTempHome {
+    agentTest { background ->
+      val (f, connection) = scripted(background, PermissionMode.AUTO_ACCEPT_EDITS, AgentEvent.ModeChanged("mystery"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      f.session.send("go")
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.mode())
+      assertEquals(1, f.notices().size)
+      assertEquals(listOf("edits", "edits"), connection.modes.toList())
+    }
+  }
+
+  @Test
+  fun `the user picks approve by hand and the agent announces full access - the thread is supervised, says so, and the agent is told to go back`() = withTempHome {
+    agentTest { background ->
+      val (f, connection) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.ModeChanged("bypass"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      val turn = launch { f.session.send("go") }
+      f.session.answer(f.awaitOpenPermission().key, "by-hand")
+      turn.join()
+      assertEquals(PermissionMode.SUPERVISED, f.mode())
+      assertEquals(PermissionMode.SUPERVISED, ThreadStore().get(f.id)!!.permissionMode)
+      assertEquals(listOf("The agent says it is now in its Full access mode, which you did not pick. This thread stays in Supervised, and the agent was told to go back to it."), f.notices())
+      assertEquals(listOf("r1" to "by-hand"), connection.answers.toList())
+      // Put in plan at the start, told the chosen mode at the acceptance, and told it again after it strayed.
+      assertEquals(listOf("plan", "ask", "ask"), connection.modes.toList())
+    }
+  }
+
+  @Test
+  fun `the user picks accept edits - the thread is in that mode whether the agent announces it or says nothing, and the agent was told`() = withTempHome {
+    agentTest { background ->
+      val (announced, first) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.ModeChanged("edits"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      val turn = launch { announced.session.send("go") }
+      announced.session.answer(announced.awaitOpenPermission().key, "accept-edits")
+      turn.join()
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, announced.mode())
+      assertEquals(emptyList<String>(), announced.notices())
+      assertEquals(listOf("plan", "edits"), first.modes.toList())
+
+      val (silent, second) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      val other = launch { silent.session.send("go") }
+      silent.session.answer(silent.awaitOpenPermission().key, "accept-edits")
+      other.join()
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, silent.mode())
+      assertEquals(emptyList<String>(), silent.notices())
+      assertEquals(listOf("plan", "edits"), second.modes.toList())
+    }
+  }
+
+  @Test
+  fun `an accepting answer j3 was never told about leaves the thread supervised and says so`() = withTempHome {
+    agentTest { background ->
+      val (f, connection) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.ModeChanged("bypass"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      val turn = launch { f.session.send("go") }
+      f.session.answer(f.awaitOpenPermission().key, "something-new")
+      turn.join()
+      assertEquals(PermissionMode.SUPERVISED, f.mode())
+      assertEquals("j3 does not know what the answer \"Yes, somehow\" lets the agent do, so this thread is in Supervised and asks for everything.", f.notices().first())
+      assertEquals(2, f.notices().size)
+      assertEquals(listOf("plan", "ask", "ask"), connection.modes.toList())
+    }
+  }
+
+  @Test
+  fun `an answer that means as before gives the mode the thread had when it went into planning, and supervised when none is known`() = withTempHome {
+    agentTest { background ->
+      val (f, connection) = scripted(background, PermissionMode.AUTO_ACCEPT_EDITS, reviewAnnounced(), reviewAsked(), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      f.session.selectPermissionMode(PermissionMode.PLAN)
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.store.get(f.id)!!.modeBeforePlan)
+      // Picked again while already planning: what was before planning stays what it was.
+      f.session.selectPermissionMode(PermissionMode.PLAN)
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, ThreadStore().get(f.id)!!.modeBeforePlan)
+      val turn = launch { f.session.send("go") }
+      f.session.answer(f.awaitOpenPermission().key, "as-before")
+      turn.join()
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS to null, f.store.get(f.id)!!.let { it.permissionMode to it.modeBeforePlan })
+      assertEquals(listOf("plan", "edits"), connection.modes.toList())
+
+      // A thread that started out planning has no "before".
+      val (g, _) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.TurnEnded("end_turn"))
+      val other = launch { g.session.send("go") }
+      g.session.answer(g.awaitOpenPermission().key, "as-before")
+      other.join()
+      assertEquals(PermissionMode.SUPERVISED, g.mode())
+
+      // The agent going into planning by itself is remembered the same way.
+      val (h, _) = scripted(background, PermissionMode.AUTO, AgentEvent.ModeChanged("plan"), reviewAnnounced(), reviewAsked(), AgentEvent.TurnEnded("end_turn"))
+      val third = launch { h.session.send("go") }
+      val open = h.awaitOpenPermission()
+      assertEquals(PermissionMode.PLAN to PermissionMode.AUTO, h.store.get(h.id)!!.let { it.permissionMode to it.modeBeforePlan })
+      h.session.answer(open.key, "as-before")
+      third.join()
+      assertEquals(PermissionMode.AUTO, h.mode())
+    }
+  }
+
+  @Test
+  fun `a rejected plan leaves the thread in plan whatever the agent announces, and the agent is put back`() = withTempHome {
+    agentTest { background ->
+      val (f, connection) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.ModeChanged("bypass"), AgentEvent.ModeChanged("mystery"), AgentEvent.TurnEnded("end_turn"))
+      val turn = launch { f.session.send("go") }
+      f.session.answer(f.awaitOpenPermission().key, "keep")
+      turn.join()
+      assertEquals(PermissionMode.PLAN, f.mode())
+      assertEquals(2, f.notices().size)
+      assertEquals(listOf("plan", "plan", "plan"), connection.modes.toList())
+    }
+  }
+
+  @Test
+  fun `a mode the user picks in the moment a plan is accepted leaves the thread in one of the two, and the agent told the same one`() = withTempHome {
+    agentTest { background ->
+      repeat(20) { round ->
+        val (f, connection) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+        val turn = launch { f.session.send("go") }
+        val open = f.awaitOpenPermission()
+        val accepting = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.answer(open.key, "accept-edits") }
+        val picking = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.selectPermissionMode(PermissionMode.FULL_ACCESS) }
+        accepting.join(); picking.join()
+        turn.join()
+        val mode = f.mode()
+        assertTrue(mode == PermissionMode.AUTO_ACCEPT_EDITS || mode == PermissionMode.FULL_ACCESS, "round $round: $mode")
+        assertEquals(withPlan[mode], connection.modes.last(), "round $round: thread in $mode, agent told ${connection.modes}")
+      }
+    }
+  }
+
+  @Test
+  fun `the agents' plan answers stand for the modes their words say`() {
+    val claude = AgentDefinitions.claude.planOptionModes
+    assertEquals(PermissionMode.SUPERVISED, claude["exit-plan-default"])
+    assertEquals(listOf(PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO_ACCEPT_EDITS), listOf(claude["exit-plan-accept-edits"], claude["exit-plan-clear-accept-edits"]))
+    assertEquals(listOf(PermissionMode.AUTO, PermissionMode.AUTO), listOf(claude["exit-plan-auto"], claude["exit-plan-clear-auto"]))
+    assertEquals(listOf(PermissionMode.FULL_ACCESS, PermissionMode.FULL_ACCESS), listOf(claude["exit-plan-bypass"], claude["exit-plan-clear-bypass"]))
+    assertEquals(7, claude.size)
+    assertEquals(mapOf("exit-plan-default" to PermissionMode.SUPERVISED, "exit-plan-accept-edits" to PermissionMode.AUTO_ACCEPT_EDITS), AgentDefinitions.replay.planOptionModes)
+    assertEquals(setOf("implement_plan"), AgentDefinitions.codex.planOptionsAsBefore)
+    assertEquals(emptyMap<String, PermissionMode>(), AgentDefinitions.codex.planOptionModes)
+    // No answer stands for a mode the agent has no mode of its own for.
+    for (agent in AgentDefinitions.all()) assertTrue(agent.planOptionModes.values.all { it in agent.modeIds }, agent.id)
+  }
+
+  @Test
+  fun `an accepted plan gives the mode its answer stands for, not the looser one the agent then announces`() = withTempHome {
     agentTest { background ->
       val (f, connection) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.ModeChanged("bypass"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
       val turn = launch { f.session.send("go") }
       f.session.answer(f.awaitOpenPermission().key, "accept-edits")
       turn.join()
-      // The mode is the one the agent switched to, whatever the label of the choice suggested.
-      assertEquals(PermissionMode.FULL_ACCESS, f.mode())
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.mode())
       assertEquals(listOf("r1" to "accept-edits"), connection.answers.toList())
-      // The agent was put in plan at the start and is not told its own mode back.
-      assertEquals(listOf("plan"), connection.modes.toList())
-      assertEquals(emptyList<String>(), f.notices())
+      assertEquals(listOf("plan", "edits", "edits"), connection.modes.toList())
+      assertEquals(1, f.notices().size)
     }
   }
 
@@ -610,7 +755,8 @@ class ThreadSessionModesTest {
       val second = withTimeout(10_000) { var p: TranscriptItem.Permission?; do { p = f.permissions().firstOrNull { !it.resolved && it.key != first.key }; if (p == null) delay(10) } while (p == null); p }
       f.session.answer(second.key, "keep")
       turn.join()
-      assertEquals(PermissionMode.PLAN, f.mode())
+      // The first plan was accepted for approving by hand; the second, rejected, changes nothing about that.
+      assertEquals(PermissionMode.SUPERVISED, f.mode())
       assertEquals(2, f.notices().size)
     }
   }
@@ -627,7 +773,8 @@ class ThreadSessionModesTest {
       val second = withTimeout(10_000) { var p: TranscriptItem.Permission?; do { p = f.permissions().firstOrNull { !it.resolved && it.key != first.key }; if (p == null) delay(10) } while (p == null); p }
       f.session.answer(second.key, "keep")
       turn.join()
-      assertEquals(PermissionMode.PLAN, f.mode())
+      assertEquals(PermissionMode.SUPERVISED, f.mode())
+      assertEquals(1, f.notices().size)
     }
   }
 
@@ -655,7 +802,7 @@ class ThreadSessionModesTest {
         override suspend fun cancel() {}
         override fun close() {}
       }
-      val agent = AgentDefinition("two-turns", "Two turns", modeIds = withPlan) { connection }
+      val agent = AgentDefinition("two-turns", "Two turns", modeIds = withPlan, planOptionModes = planOptions) { connection }
       val store = ThreadStore()
       val id = store.create("/repo", agent.id, null, "New thread").id
       store.update(id) { it.copy(permissionMode = PermissionMode.PLAN) }
@@ -664,8 +811,9 @@ class ThreadSessionModesTest {
       f.session.answer(f.awaitOpenPermission().key, "accept-edits")
       turn.join()
       assertEquals(listOf<String?>("accept-edits"), answers.toList())
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.mode())
       f.session.send("again")
-      assertEquals(PermissionMode.PLAN, f.mode())
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.mode())
       assertEquals(1, f.notices().size)
     }
   }

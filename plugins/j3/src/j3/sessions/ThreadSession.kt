@@ -99,12 +99,6 @@ class ThreadSession(
   /** Set when a steered message was written into the running turn: what the agent says next belongs under it. */
   @Volatile private var steered = false
 
-  /**
-   * The number of the turn in which the user accepted a plan, or -1. The agent's next change of mode in that turn is
-   * what the user chose. It is used up by that change, and taken back when a later plan is not accepted.
-   */
-  @Volatile private var planAcceptedIn = -1L
-
   /** Held while a row of the running turn, or a steered message, is written: the two never interleave. */
   private val transcriptOrder = Any()
 
@@ -746,15 +740,34 @@ class ThreadSession(
       return
     }
     val open = openPermissions.remove(permissionKey) ?: return
-    // Before the agent hears of it: its change of mode can come at once.
-    // Bound to the turn the request came in: an answer that lands late cannot open the door in a later turn.
-    // A plan that is rejected or dismissed takes an earlier acceptance back.
-    if (isPlanReview(open.request.toolKind)) {
-      planAcceptedIn = if (open.request.choices.firstOrNull { it.id == choiceId }?.allows == true) open.turn else -1L
-    }
+    // An accepted plan: the thread's mode is the one the chosen answer stands for, written before the agent hears
+    // of the answer, so that whatever the agent then says about its mode is measured against it. A plan that is
+    // rejected or dismissed changes nothing: the thread stays as it is.
+    val accepted = if (isPlanReview(open.request.toolKind)) open.request.choices.firstOrNull { it.id == choiceId }?.takeIf { it.allows } else null
+    if (accepted != null) planAccepted(accepted)
     markResolved(permissionKey, choiceId, automatic = false)
     workingIfNothingIsOpen()
+    val connection = connection
     connection?.answerPermission(open.requestId, choiceId)
+    // And the agent is told the mode j3 decided on, whatever its own idea of the answer is.
+    if (accepted != null && connection != null) applyMode(connection, atStart = false)
+  }
+
+  /** Puts the thread in the mode the accepted plan answer [choice] stands for. An answer nobody listed stands for asking about everything. */
+  private suspend fun planAccepted(choice: PermissionChoice) = modeLock.withLock {
+    val thread = store.get(threadId) ?: return@withLock
+    val mode = when (choice.id) {
+      in agent.planOptionModes -> agent.planOptionModes.getValue(choice.id)
+      in agent.planOptionsAsBefore -> thread.modeBeforePlan?.takeIf { it != PermissionMode.PLAN } ?: PermissionMode.SUPERVISED
+      else -> {
+        store.append(threadId, TranscriptItem.Notice(
+          "mode-${System.nanoTime()}",
+          "j3 does not know what the answer \"${choice.label}\" lets the agent do, so this thread is in ${PermissionMode.SUPERVISED.label} and asks for everything.", isError = false,
+        ))
+        PermissionMode.SUPERVISED
+      }
+    }
+    store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = null) }
   }
 
   /** The agent asks the user something. Only the user answers it: no mode does, and no way a turn ends does. */
@@ -803,7 +816,7 @@ class ThreadSession(
    * mode if it has one, and requests that are already waiting are decided again under the new mode.
    */
   suspend fun selectPermissionMode(mode: PermissionMode) {
-    store.update(threadId) { it.copy(permissionMode = mode) }
+    modeLock.withLock { store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) } }
     connection?.let { applyMode(it, atStart = false) }
   }
 
@@ -845,26 +858,34 @@ class ThreadSession(
     true
   }
 
+  /** What a thread that goes to [mode] remembers as its mode before planning: set on the way in, kept while planning, gone after. */
+  private fun beforePlan(thread: j3.threads.J3Thread, mode: PermissionMode): PermissionMode? = when {
+    mode != PermissionMode.PLAN -> null
+    thread.permissionMode == PermissionMode.PLAN -> thread.modeBeforePlan
+    else -> thread.permissionMode
+  }
+
   /**
-   * The agent says it changed its own mode. The thread takes that mode when the user chose it by accepting a plan,
-   * and when the agent went into planning, where it changes nothing. Any other change is one nobody picked: the
-   * thread keeps its mode and the agent is put back in it, so the agent never acts more freely than the thread shows.
+   * The agent says it changed its own mode. That is only compared with the thread's mode, which the user set: by
+   * picking it, or by the answer they gave to a plan. The same mode: nothing to do. The agent going into planning,
+   * where it changes nothing, is followed. Anything else, a mode j3 has no name for included, is a change nobody
+   * picked: the thread keeps its mode and the agent is put back in it, so it never acts more freely than the thread shows.
    */
   private suspend fun modeChanged(connection: AgentConnection, modeId: String, reducer: TranscriptReducer, turn: Long) {
     val putBack = modeLock.withLock {
       val current = store.get(threadId)?.permissionMode ?: return
       val mode = agent.modeIds.entries.firstOrNull { it.value == modeId }?.key
-      // An accepted plan stands for one change of mode: the next one of its turn, whatever that mode is.
-      val chosen = planAcceptedIn == turn
-      planAcceptedIn = -1L
       when {
         mode == null -> {
-          store.append(threadId, reducer.notice("The agent says it is now in its own mode \"$modeId\", which j3 has no name for. This thread stays in ${current.label}.", isError = false))
-          false
+          store.append(threadId, reducer.notice(
+            "The agent says it is now in its own mode \"$modeId\", which j3 has no name for. This thread stays in ${current.label}, and the agent was told to go back to it.",
+            isError = false,
+          ))
+          true
         }
         mode == current -> false
-        chosen || mode == PermissionMode.PLAN -> {
-          store.update(threadId) { it.copy(permissionMode = mode) }
+        mode == PermissionMode.PLAN -> {
+          store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
           false
         }
         else -> {
