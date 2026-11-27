@@ -41,6 +41,28 @@ class GitCliTest {
   }
 
   @Test
+  fun `a command stopped at its time limit, or by an interruption, is gone with its children when the call is over`() {
+    val dir = Files.createTempDirectory("j3-git")
+    // A parent with a child of its own: both must be gone the moment the caller goes on, not a while later.
+    val script = "sleep 30 & echo $! > child; echo $$ > parent; wait"
+    runProcess(dir.toString(), listOf("/bin/sh", "-c", script), timeoutSeconds = 1)
+    for (name in listOf("parent", "child")) {
+      val pid = Files.readString(dir.resolve(name)).trim().toLong()
+      assertFalse(ProcessHandle.of(pid).map { it.isAlive }.orElse(false), "$name is still running after the time limit")
+    }
+    Files.delete(dir.resolve("parent")); Files.delete(dir.resolve("child"))
+    val caller = Thread { try { runProcess(dir.toString(), listOf("/bin/sh", "-c", script), timeoutSeconds = 60) } catch (_: InterruptedException) {} }
+    caller.start()
+    val waitUntil = System.currentTimeMillis() + 10_000
+    while ((!Files.exists(dir.resolve("parent")) || Files.readString(dir.resolve("parent")).isBlank()) && System.currentTimeMillis() < waitUntil) Thread.sleep(20)
+    val pids = listOf("parent", "child").map { Files.readString(dir.resolve(it)).trim().toLong() }
+    caller.interrupt()
+    caller.join(10_000)
+    assertFalse(caller.isAlive)
+    for (pid in pids) assertFalse(ProcessHandle.of(pid).map { it.isAlive }.orElse(false), "$pid is still running after the interruption")
+  }
+
+  @Test
   fun `output and errors are kept apart`() {
     val dir = Files.createTempDirectory("j3-git").toString()
     val run = runProcess(dir, listOf("/bin/sh", "-c", "echo answer; echo warning 1>&2"), timeoutSeconds = 10)

@@ -87,10 +87,84 @@ class CloneProjectTest {
   fun `the command disables hooks and submodules and passes the address after the end of options`() = withTemp { root ->
     val target = ok("https://example.com/acme/postplan.git", root)
     assertEquals(
-      listOf("-c", "core.hooksPath=/dev/null", "clone", "--no-recurse-submodules", "--", "https://example.com/acme/postplan.git", root.resolve("postplan").toString()),
+      listOf("-c", "core.hooksPath=/dev/null", "clone", "--no-checkout", "--no-recurse-submodules", "--", "https://example.com/acme/postplan.git", root.resolve("postplan").toString()),
       cloneCommand(target),
     )
+    // The external-command transport is never switched on, and only the transports of the accepted forms are let through.
     assertFalse(cloneCommand(target).any { it.contains("protocol.ext") })
+    assertEquals("https:ssh:file", CLONE_ENVIRONMENT["GIT_ALLOW_PROTOCOL"])
+    assertEquals("0", CLONE_ENVIRONMENT["GIT_TERMINAL_PROMPT"])
+  }
+
+  @Test
+  fun `the files are checked out with every filter of the user's configuration switched off`() {
+    assertEquals(setOf("lfs", "my.odd name"), filterNames("filter.lfs.smudge\nfilter.lfs.process\nfilter.lfs.required\nfilter.my.odd name.clean\ncore.editor\nfilter.broken\n\n"))
+    assertEquals(emptySet<String>(), filterNames(""))
+    val command = checkoutCommand(setOf("lfs"))
+    assertEquals(listOf("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"), command.take(4))
+    for (setting in listOf("filter.lfs.smudge=", "filter.lfs.process=", "filter.lfs.clean=", "filter.lfs.required=false")) {
+      val at = command.indexOf(setting)
+      assertTrue(at > 0 && command[at - 1] == "-c", "$setting in $command")
+    }
+    assertEquals(listOf("reset", "--hard", "--quiet"), command.takeLast(3))
+  }
+
+  @Test
+  fun `a filter of the user's own configuration that the repository asks for does not run during the clone`() = withTemp { dir ->
+    val source = gitRepo(dir.resolve("source"))
+    Files.writeString(source.resolve(".gitattributes"), "*.txt filter=evil\n")
+    Files.writeString(source.resolve("data.txt"), "payload\n")
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "attributes")
+    val marker = dir.resolve("filter-ran")
+    // What a user may have in their own git configuration: a filter that runs a command on every file it is named for.
+    val config = dir.resolve("gitconfig")
+    Files.writeString(config, "[filter \"evil\"]\n\tsmudge = \"sh -c 'touch $marker; cat'\"\n\trequired = true\n")
+    val environment = mapOf("GIT_CONFIG_GLOBAL" to config.toString())
+    // The fixture is a real one: an ordinary clone with that configuration runs the filter.
+    val control = ProcessBuilder("git", "clone", "-q", "--", "file://$source", dir.resolve("control").toString()).redirectErrorStream(true)
+    control.environment().putAll(environment)
+    assertEquals(0, control.start().also { it.inputStream.readAllBytes() }.waitFor())
+    assertTrue(Files.exists(marker), "the fixture's filter must run in an ordinary clone")
+    Files.delete(marker)
+
+    val target = ok("file://$source", dir.resolve("projects"))
+    assertEquals(CloneOutcome.Done(target.folder), blocking { cloneProject(target, environment = environment) })
+    assertFalse(Files.exists(marker), "a filter ran during the clone")
+    // The files are there, as they are stored.
+    assertEquals("payload\n", Files.readString(target.folder.resolve("data.txt")))
+    assertEquals("hello\n", Files.readString(target.folder.resolve("README.md")))
+  }
+
+  @Test
+  fun `a repository without a commit is cloned as it is`() = withTemp { dir ->
+    val source = dir.resolve("empty")
+    Files.createDirectories(source)
+    git(source, "init", "-q", "-b", "main")
+    val target = ok("file://$source", dir.resolve("projects"))
+    assertEquals(CloneOutcome.Done(target.folder), blocking { cloneProject(target) })
+    assertTrue(Files.isDirectory(target.folder.resolve(".git")))
+  }
+
+  @Test
+  fun `a folder that took the place of the one j3 made is not removed`() = withTemp { dir ->
+    val root = dir.resolve("projects")
+    Files.createDirectories(root)
+    val target = CloneTarget.Ok("file:///unused", root.resolve("swapped"))
+    // Stands in for a git that fails after somebody moved j3's folder away and put their own there.
+    val swap = "mv '${target.folder}' '${root.resolve("moved")}'; mkdir '${target.folder}'; echo theirs > '${target.folder}/theirs.txt'; exit 1"
+    val outcome = blocking { cloneProject(target, command = listOf("/bin/sh", "-c", swap)) }
+    assertTrue(outcome is CloneOutcome.Failed, outcome.toString())
+    assertEquals("theirs\n", Files.readString(target.folder.resolve("theirs.txt")))
+  }
+
+  @Test
+  fun `a root that was there before the clone, even empty, stays when the clone fails`() = withTemp { dir ->
+    val root = dir.resolve("projects")
+    Files.createDirectories(root)
+    val target = ok("file://${dir.resolve("no-such-repository")}", root)
+    assertTrue(blocking { cloneProject(target) } is CloneOutcome.Failed)
+    assertTrue(Files.isDirectory(root))
   }
 
   /** A local repository, and a template whose hook would leave a marker in whatever is cloned with it. */
@@ -177,6 +251,107 @@ class CloneProjectTest {
     assertEquals("repository 'https://example.com/x.git/' not found", cloneFailure("Cloning into 'x'...\nfatal: repository 'https://example.com/x.git/' not found\n"))
     assertEquals("'x' does not appear to be a git repository", cloneFailure("fatal: 'x' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists."))
     assertEquals(null, cloneFailure("warning: something\n"))
+  }
+
+  // --- one clone at a time, with its line ------------------------------------------------------------------------------
+
+  private val target = CloneTarget.Ok("https://example.com/acme/postplan.git", Path.of("/projects/postplan"))
+
+  private suspend fun ProjectCloner.awaitNotice(wanted: (CloneNotice?) -> Boolean) = withTimeout(10_000) { while (!wanted(notice.value)) delay(5) }
+
+  @Test
+  fun `a clone shows its line while it runs, registers the folder when it is done, and then the line goes`() = blocking {
+    val background = kotlinx.coroutines.CoroutineScope(Dispatchers.Default + kotlinx.coroutines.SupervisorJob())
+    try {
+      val cloner = ProjectCloner(background)
+      val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val registered = java.util.concurrent.CopyOnWriteArrayList<Path>()
+      assertTrue(cloner.start(target, clone = { go.await(); CloneOutcome.Done(target.folder) }, onDone = { registered.add(it) }))
+      assertEquals(CloneNotice("postplan"), cloner.notice.value)
+      // One at a time.
+      assertFalse(cloner.start(target, clone = { error("must not run") }, onDone = {}))
+      go.complete(Unit)
+      cloner.awaitNotice { it == null }
+      assertEquals(listOf(target.folder), registered.toList())
+    }
+    finally {
+      background.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+  }
+
+  @Test
+  fun `a clone that fails, or whose folder cannot be made a project, leaves a line that says why until it is dismissed`() = blocking {
+    val background = kotlinx.coroutines.CoroutineScope(Dispatchers.Default + kotlinx.coroutines.SupervisorJob())
+    try {
+      val cloner = ProjectCloner(background)
+      cloner.start(target, clone = { CloneOutcome.Failed("repository not found") }, onDone = {})
+      cloner.awaitNotice { it?.problem != null }
+      assertEquals(CloneNotice("postplan", "repository not found"), cloner.notice.value)
+      cloner.cancel()
+      assertEquals(null, cloner.notice.value)
+      // Something breaks while the clone runs or after it: not "Cloning…" for ever.
+      cloner.start(target, clone = { throw java.io.IOException("disk full") }, onDone = {})
+      cloner.awaitNotice { it?.problem != null }
+      assertEquals("disk full", cloner.notice.value!!.problem)
+      cloner.cancel()
+      cloner.start(target, clone = { CloneOutcome.Done(target.folder) }, onDone = { throw java.io.IOException("projects.json cannot be written") })
+      cloner.awaitNotice { it?.problem != null }
+      assertTrue(cloner.notice.value!!.problem!!.contains("projects.json cannot be written"), cloner.notice.value.toString())
+    }
+    finally {
+      background.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+  }
+
+  @Test
+  fun `a cancelled clone keeps its place until it has cleaned up, and never takes away the line of the next one`() = blocking {
+    val background = kotlinx.coroutines.CoroutineScope(Dispatchers.Default + kotlinx.coroutines.SupervisorJob())
+    try {
+      repeat(20) { round ->
+        val cloner = ProjectCloner(background)
+        val cleaned = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val cleaning = kotlinx.coroutines.CompletableDeferred<Unit>()
+        cloner.start(target, onDone = {}, clone = {
+          try { kotlinx.coroutines.awaitCancellation() }
+          finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cleaning.complete(Unit); cleaned.await() } }
+        })
+        cloner.cancel()
+        withTimeout(10_000) { cleaning.await() }
+        // Still removing its folder: a second clone into the same place must wait.
+        val second = CloneTarget.Ok(target.url, Path.of("/projects/second"))
+        assertFalse(cloner.start(second, clone = { CloneOutcome.Done(second.folder) }, onDone = {}), "round $round")
+        cleaned.complete(Unit)
+        withTimeout(10_000) { while (!cloner.start(second, clone = { kotlinx.coroutines.awaitCancellation() }, onDone = {})) delay(2) }
+        delay(20)
+        assertEquals(CloneNotice("second"), cloner.notice.value, "round $round")
+        cloner.cancel()
+        cloner.awaitNotice { it == null }
+      }
+    }
+    finally {
+      background.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+  }
+
+  @Test
+  fun `a cancel that comes when the clone is done is too late - the folder becomes a project`() = blocking {
+    val background = kotlinx.coroutines.CoroutineScope(Dispatchers.Default + kotlinx.coroutines.SupervisorJob())
+    try {
+      val cloner = ProjectCloner(background)
+      val registering = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val registered = java.util.concurrent.CopyOnWriteArrayList<Path>()
+      cloner.start(target, clone = { CloneOutcome.Done(target.folder) }, onDone = { registering.complete(Unit); go.await(); registered.add(it) })
+      withTimeout(10_000) { registering.await() }
+      cloner.cancel()
+      go.complete(Unit)
+      cloner.awaitNotice { it == null }
+      withTimeout(10_000) { while (registered.isEmpty()) delay(5) }
+      assertEquals(listOf(target.folder), registered.toList())
+    }
+    finally {
+      background.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
   }
 
   @Test

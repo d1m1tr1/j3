@@ -58,13 +58,11 @@ internal fun runProcess(dir: String, command: List<String>, timeoutSeconds: Long
     }
     catch (e: InterruptedException) {
       // Whoever asked was told to stop: the command is not left running behind them.
-      process.descendants().forEach { it.destroyForcibly() }
-      process.destroyForcibly()
+      killAndWait(process)
       throw e
     }
     if (!finished) {
-      process.descendants().forEach { it.destroyForcibly() }
-      process.destroyForcibly()
+      killAndWait(process)
       reader.join(2_000)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} did not finish within $timeoutSeconds seconds.")
     }
@@ -76,6 +74,34 @@ internal fun runProcess(dir: String, command: List<String>, timeoutSeconds: Long
     Files.deleteIfExists(errorFile)
   }
 }
+
+/**
+ * Kills [process] and everything it started, and waits until they are gone, for a few seconds at most. Whoever
+ * goes on after this may remove the files the command was writing. An interruption of the caller is kept for it.
+ */
+internal fun killAndWait(process: Process) {
+  val handles = process.descendants().toList() + process.toHandle()
+  for (handle in handles) handle.destroyForcibly()
+  var interrupted = Thread.interrupted()
+  val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(KILL_WAIT_SECONDS)
+  for (handle in handles) {
+    while (handle.isAlive && System.nanoTime() < until) {
+      try {
+        handle.onExit().get(maxOf(1, until - System.nanoTime()), TimeUnit.NANOSECONDS)
+      }
+      catch (_: InterruptedException) {
+        interrupted = true
+      }
+      catch (_: java.util.concurrent.TimeoutException) {
+      }
+      catch (_: java.util.concurrent.ExecutionException) {
+      }
+    }
+  }
+  if (interrupted) Thread.currentThread().interrupt()
+}
+
+private const val KILL_WAIT_SECONDS = 5L
 
 /**
  * The first [limit] entries of a NUL-separated git list (the `-z` forms). The output is read entry by entry and git is

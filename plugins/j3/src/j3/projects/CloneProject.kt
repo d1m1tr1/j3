@@ -3,6 +3,7 @@ package j3.projects
 import j3.git.GitUnavailable
 import j3.git.runProcess
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import java.net.URI
 import java.net.URISyntaxException
@@ -81,15 +82,37 @@ private fun freeFolder(root: Path, name: String): Path {
 
 /**
  * git's arguments for the clone. Hooks are off for the run, so nothing a template or the repository brings is run;
- * submodules are not fetched; the address comes after `--`, so nothing in it is read as an option.
+ * submodules are not fetched; the address comes after `--`, so nothing in it is read as an option. No file is
+ * checked out by it: that is done by [checkoutCommand], with the user's filters off.
  */
 fun cloneCommand(target: CloneTarget.Ok): List<String> =
-  listOf("-c", "core.hooksPath=/dev/null", "clone", "--no-recurse-submodules", "--", target.url, target.folder.toString())
+  listOf("-c", "core.hooksPath=/dev/null", "clone", "--no-checkout", "--no-recurse-submodules", "--", target.url, target.folder.toString())
+
+/**
+ * What every git command of a clone runs with: no question on a terminal, and no transport but those of the accepted
+ * forms, whatever the address leads to.
+ */
+val CLONE_ENVIRONMENT: Map<String, String> = mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_ALLOW_PROTOCOL" to "https:ssh:file")
+
+/** The names of the filters in a list of git configuration keys, one key on a line: `filter.<name>.<setting>`. */
+fun filterNames(configKeys: String): Set<String> =
+  configKeys.lines().mapNotNull { key -> key.removePrefix("filter.").takeIf { it != key && '.' in it }?.substringBeforeLast('.')?.takeIf { it.isNotEmpty() } }.toSet()
+
+/**
+ * git's arguments for putting the files of a fresh clone in place. A repository can ask, in its `.gitattributes`,
+ * for any filter the user has configured (git-lfs is one), and a filter is a command. For this one checkout every
+ * filter in [filters] is switched off, and so are hooks and the file-system monitor: the files come out as they are
+ * stored.
+ */
+fun checkoutCommand(filters: Set<String>): List<String> =
+  listOf("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false") +
+  filters.sorted().flatMap { name -> listOf("smudge=", "process=", "clean=", "required=false").flatMap { listOf("-c", "filter.$name.$it") } } +
+  listOf("reset", "--hard", "--quiet")
 
 sealed interface CloneOutcome {
   data class Done(val folder: Path) : CloneOutcome
 
-  /** [reason] is the last line of what git said. */
+  /** [reason] is what git said was wrong. */
   data class Failed(val reason: String) : CloneOutcome
 }
 
@@ -101,47 +124,102 @@ private const val CLONE_TIMEOUT_SECONDS = 600L
  */
 fun cloneFailure(errors: String): String? = errors.lines().firstOrNull { it.startsWith("fatal: ") }?.removePrefix("fatal: ")?.trim()?.takeIf { it.isNotEmpty() }
 
+/** A folder j3 made for a clone, and what tells it from a folder somebody put in its place. */
+private class MadeFolder(val path: Path, val key: Any?) {
+  /** Whether [path] is still the folder that was made: a directory, not a link, with the same identity. */
+  fun isStillThere(): Boolean = try {
+    val now = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    now.isDirectory && key != null && now.fileKey() == key
+  }
+  catch (_: java.io.IOException) {
+    false
+  }
+}
+
+/** Makes [path] as a new folder; null when something is there already. The folder is then this caller's, and nobody else's. */
+private fun make(path: Path): MadeFolder? = try {
+  Files.createDirectory(path)
+  MadeFolder(path, Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey())
+}
+catch (_: FileAlreadyExistsException) {
+  null
+}
+
+/** The folders a clone made, to be removed when it does not end well. */
+private class CloneFolders {
+  @Volatile var root: MadeFolder? = null
+  @Volatile var folder: MadeFolder? = null
+  @Volatile var outcome: CloneOutcome? = null
+
+  /** Removes what was made, as far as it is still what was made. */
+  fun remove() {
+    folder?.takeIf { it.isStillThere() }?.let { removeTree(it.path) }
+    root?.takeIf { it.isStillThere() }?.let { removeIfEmpty(it.path) }
+  }
+}
+
 /**
  * Clones [target]. j3 makes the folder itself, so the folder is j3's to remove: when the clone fails, takes longer
  * than [timeoutSeconds], or is cancelled, git is stopped and the half-made folder removed. A folder that was there
- * already is never cloned into and never removed. Nothing from the repository is run. [command] and [environment]
- * are for tests.
+ * already is never cloned into and never removed, and neither is one that took the place of j3's. Nothing from the
+ * repository is run, and no filter of the user's configuration is run on its files. [command] and [environment] are
+ * for tests.
  */
-@OptIn(ExperimentalPathApi::class)
 suspend fun cloneProject(
   target: CloneTarget.Ok, environment: Map<String, String> = emptyMap(),
-  command: List<String> = listOf("git") + cloneCommand(target), timeoutSeconds: Long = CLONE_TIMEOUT_SECONDS,
-): CloneOutcome = runInterruptible(Dispatchers.IO) {
-  val root = target.folder.parent
-  val madeRoot = !Files.exists(root)
+  command: List<String>? = null, timeoutSeconds: Long = CLONE_TIMEOUT_SECONDS,
+): CloneOutcome {
+  val folders = CloneFolders()
   try {
-    Files.createDirectories(root)
-    Files.createDirectory(target.folder)
+    return runInterruptible(Dispatchers.IO) { cloneBlocking(target, CLONE_ENVIRONMENT + environment, command, timeoutSeconds, folders).also { folders.outcome = it } }
   }
-  catch (_: FileAlreadyExistsException) {
-    return@runInterruptible CloneOutcome.Failed("${target.folder} is there already.")
+  catch (e: kotlinx.coroutines.CancellationException) {
+    // Cancelled in the moment the clone was done: nobody will get the folder, so it goes like any cancelled clone's.
+    if (folders.outcome is CloneOutcome.Done) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { folders.remove() }
+    throw e
+  }
+}
+
+private fun cloneBlocking(target: CloneTarget.Ok, environment: Map<String, String>, command: List<String>?, timeoutSeconds: Long, folders: CloneFolders): CloneOutcome {
+  val root = target.folder.parent
+  try {
+    // The root is j3's only if this call made it; one that anybody else made, in this moment too, is theirs.
+    if (!Files.exists(root)) {
+      root.parent?.let { Files.createDirectories(it) }
+      folders.root = make(root)
+    }
+    folders.folder = make(target.folder) ?: return CloneOutcome.Failed("${target.folder} is there already.").also { folders.remove() }
   }
   catch (e: java.io.IOException) {
-    if (madeRoot) removeIfEmpty(root)
-    return@runInterruptible CloneOutcome.Failed("${target.folder} could not be made: ${e.message}")
+    folders.remove()
+    return CloneOutcome.Failed("${target.folder} could not be made: ${e.message}")
   }
   var done = false
   try {
-    val run = try {
-      runProcess(root.toString(), command, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0") + environment)
+    fun failed(run: j3.git.GitRun) = CloneOutcome.Failed(cloneFailure(run.errors) ?: run.reason())
+    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(timeoutSeconds)
+    fun left() = ((deadline - System.nanoTime()) / 1_000_000_000).coerceAtLeast(1)
+    val folder = target.folder.toString()
+    val clone = runProcess(root.toString(), command ?: (listOf("git") + cloneCommand(target)), timeoutSeconds, environment)
+    if (!clone.ok) return failed(clone)
+    // A stand-in command (tests, the dev command) has made no repository to check out.
+    if (command == null) {
+      // A repository without a commit has no files to put in place.
+      if (runProcess(folder, listOf("git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"), left(), environment).ok) {
+        val keys = runProcess(folder, listOf("git", "config", "--name-only", "--get-regexp", "^filter\\."), left(), environment)
+        val checkout = runProcess(folder, listOf("git") + checkoutCommand(filterNames(keys.output)), left(), environment)
+        if (!checkout.ok) return failed(checkout)
+      }
     }
-    catch (_: GitUnavailable) {
-      return@runInterruptible CloneOutcome.Failed("git was not found.")
-    }
-    done = run.ok
-    if (run.ok) CloneOutcome.Done(target.folder) else CloneOutcome.Failed(cloneFailure(run.errors) ?: run.reason())
+    done = true
+    return CloneOutcome.Done(target.folder)
+  }
+  catch (_: GitUnavailable) {
+    return CloneOutcome.Failed("git was not found.")
   }
   finally {
-    // Also when this was interrupted: git has been stopped by then.
-    if (!done) {
-      removeTree(target.folder)
-      if (madeRoot) removeIfEmpty(root)
-    }
+    // Also when this was interrupted: git has been stopped, and is gone, by then.
+    if (!done) folders.remove()
   }
 }
 
@@ -183,6 +261,64 @@ private fun removeIfEmpty(folder: Path) {
 data class CloneNotice(val name: String, val problem: String? = null) {
   val text: String get() = if (problem == null) "Cloning $name…" else "$name was not cloned: $problem"
   val button: String get() = if (problem == null) "Cancel" else "Dismiss"
+}
+
+/**
+ * Runs one clone at a time on the side and keeps the line about it. A clone that was cancelled keeps its place
+ * until it has removed its folder: the next one starts after that.
+ */
+class ProjectCloner(private val scope: kotlinx.coroutines.CoroutineScope) {
+  private val _notice = kotlinx.coroutines.flow.MutableStateFlow<CloneNotice?>(null)
+
+  /** The clone that is running, or the one that failed last. */
+  val notice: kotlinx.coroutines.flow.StateFlow<CloneNotice?> = _notice
+  private val lock = Any()
+  private var job: kotlinx.coroutines.Job? = null
+
+  /** Counts the clones, so a clone writes the line only while it is the one the line is about. */
+  private var number = 0L
+
+  /**
+   * Starts [clone] for [target] with its line on show. When it is done, [onDone] makes the folder a project; a
+   * cancel that comes after that point is too late. False, and nothing starts, while another clone is not over.
+   */
+  fun start(target: CloneTarget.Ok, clone: suspend () -> CloneOutcome = { cloneProject(target) }, onDone: suspend (Path) -> Unit): Boolean = synchronized(lock) {
+    if (job?.isCompleted == false) return false
+    val mine = ++number
+    val name = target.folder.fileName.toString()
+    fun say(notice: CloneNotice?) = synchronized(lock) { if (number == mine) _notice.value = notice }
+    _notice.value = CloneNotice(name)
+    // Started even when it is cancelled at once: the line about it is taken away by the clone itself, below.
+    job = scope.launch(Dispatchers.IO, kotlinx.coroutines.CoroutineStart.ATOMIC) {
+      try {
+        when (val outcome = clone()) {
+          // The folder is there and is the user's now: it is made a project whatever is cancelled meanwhile.
+          is CloneOutcome.Done -> kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            onDone(outcome.folder)
+            say(null)
+          }
+          is CloneOutcome.Failed -> say(CloneNotice(name, outcome.reason))
+        }
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        // Cancelled: git was stopped and the folder removed before this.
+        say(null)
+        throw e
+      }
+      catch (e: Exception) {
+        say(CloneNotice(name, e.message ?: e.javaClass.simpleName))
+      }
+    }
+    true
+  }
+
+  /** Stops the clone that is running, or takes away the line about one that failed. */
+  fun cancel() {
+    synchronized(lock) {
+      val running = job?.takeIf { it.isActive }
+      if (running != null) running.cancel() else if (job?.isCompleted != false) _notice.value = null
+    }
+  }
 }
 
 /** The ways "Add Project…" offers, in the order shown. */

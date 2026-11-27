@@ -19,7 +19,6 @@ import com.intellij.openapi.wm.ToolWindowFactory
 import j3.agents.AgentDefinitions
 import j3.projects.ADD_PROJECT_WAYS
 import j3.projects.CloneNotice
-import j3.projects.CloneOutcome
 import j3.projects.CloneTarget
 import j3.projects.cloneProject
 import j3.projects.cloneRoot
@@ -155,12 +154,10 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
   }
 
-  private val _clone = MutableStateFlow<CloneNotice?>(null)
+  private val cloner = j3.projects.ProjectCloner(scope)
 
   /** The clone that is running, or the one that failed last; shown at the foot of the list. */
-  val clone: StateFlow<CloneNotice?> = _clone
-  private val cloneLock = Any()
-  private var cloneJob: kotlinx.coroutines.Job? = null
+  val clone: StateFlow<CloneNotice?> = cloner.notice
 
   /** The three ways to a project: a folder that is there, a repository to clone, or none. Shown at the pointer. */
   fun addProject() {
@@ -179,7 +176,7 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** Asks for a repository's address, says which folder it becomes, and clones it when the user agrees. */
   private fun askForClone() {
-    if (synchronized(cloneLock) { cloneJob?.isActive == true }) {
+    if (cloner.notice.value?.let { it.problem == null } == true) {
       Messages.showInfoMessage(project, "A repository is being cloned. Wait for it, or cancel it at the foot of the thread list.", "Clone a Project")
       return
     }
@@ -207,36 +204,15 @@ internal class ThreadsController(private val project: Project, private val scope
    * Clones [target] on the side, with a line at the foot of the list while it runs. When it is done the folder is a
    * project and the one in front. One clone at a time: false when one is running. [command] is for the dev command.
    */
-  fun startClone(target: CloneTarget.Ok, command: List<String>? = null): Boolean = synchronized(cloneLock) {
-    if (cloneJob?.isActive == true) return false
-    val name = target.folder.fileName.toString()
-    _clone.value = CloneNotice(name)
-    cloneJob = scope.launch(Dispatchers.IO) {
-      try {
-        val outcome = if (command == null) cloneProject(target) else cloneProject(target, command = command)
-        when (outcome) {
-          is CloneOutcome.Done -> {
-            J3Projects().add(outcome.folder.toString())
-            project.service<RootAttacher>().sync()
-            _clone.value = null
-            showProject(outcome.folder.toString())
-          }
-          is CloneOutcome.Failed -> _clone.value = CloneNotice(name, outcome.reason)
-        }
-      }
-      catch (e: kotlinx.coroutines.CancellationException) {
-        // Cancelled: git was stopped and the folder removed before this.
-        _clone.value = null
-        throw e
-      }
+  fun startClone(target: CloneTarget.Ok, command: List<String>? = null): Boolean =
+    cloner.start(target, clone = { cloneProject(target, command = command) }) { folder ->
+      J3Projects().add(folder.toString())
+      project.service<RootAttacher>().sync()
+      showProject(folder.toString())
     }
-    true
-  }
 
   /** Stops the clone that is running, or takes away the line about one that failed. */
-  fun cancelClone() {
-    synchronized(cloneLock) { cloneJob?.takeIf { it.isActive }?.cancel() ?: run { _clone.value = null } }
-  }
+  fun cancelClone() = cloner.cancel()
 
   /** A folder picked here becomes the project in front; its first thread is one click on New away. */
   private fun chooseFolder() {

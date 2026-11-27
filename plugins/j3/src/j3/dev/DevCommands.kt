@@ -404,7 +404,7 @@ internal class DevCommands : ProjectActivity {
         Files.writeString(dir.resolve("README.md"), "cloned by the dev command\n")
         for (args in listOf(listOf("init", "-q", "-b", "main"), listOf("add", "-A"),
                             listOf("-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "commit", "-q", "-m", "initial"))) {
-          ProcessBuilder(listOf("git") + args).directory(dir.toFile()).redirectErrorStream(true).start().waitFor()
+          j3.git.runProcess(dir.toString(), listOf("git") + args, 30)
         }
         dir
       }
