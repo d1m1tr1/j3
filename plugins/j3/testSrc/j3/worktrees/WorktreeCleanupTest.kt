@@ -467,6 +467,24 @@ class WorktreeCleanupTest {
   }
 
   @Test
+  fun `a worktree that goes back to its thread in the running app only stays in j3's notes`() = withFixture {
+    val thread = settledThread("Half back")
+    val blocker = home.resolve("threads").resolve(thread.id).resolve("thread.json.tmp")
+    val failing = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
+      // The thread's file says by now that it has no worktree. git refuses the removal, and the file cannot be written again.
+      Files.writeString(Path.of(thread.worktreePath!!, "late.txt"), "x\n")
+      Files.createDirectories(blocker.resolve("x"))
+    })
+    assertFalse(failing.clean(both).single().removed)
+    assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
+    Files.delete(blocker.resolve("x"))
+    Files.delete(blocker)
+    // After a restart the thread does not name the worktree: the note does.
+    assertNull(ThreadStore().get(thread.id)?.worktreePath)
+    assertEquals(listOf(thread.worktreePath), records.list().map { it.path })
+  }
+
+  @Test
   fun `a session that cannot be closed leaves the worktree with its thread`() = withFixture {
     val thread = settledThread("Stuck session")
     val stuck = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, closeSession = { error("its agent did not stop") })

@@ -281,11 +281,18 @@ class LeftWorktrees(private val file: Path = J3Paths.home().resolve("left-worktr
 }
 
 /**
+ * One at a time in this process: a deletion that notes a thread's worktree, and the steps of a clean-up in which a
+ * thread lets go of its worktree or gets it back. Each reads the thread and writes the note as one step, so that a
+ * worktree on disk is always named by its thread or by a note.
+ */
+private val NOTES = Any()
+
+/**
  * Deletes the thread [id] and, when it had a worktree, leaves a note of it in [records]. The note is written first:
  * a thread whose worktree cannot be noted is not deleted, and the failure says why. A note counts for nothing while
  * its thread is there, and it is taken back when the deletion fails.
  */
-fun deleteRecording(store: ThreadStore, records: LeftWorktrees, id: String) {
+fun deleteRecording(store: ThreadStore, records: LeftWorktrees, id: String) = synchronized(NOTES) {
   val thread = store.get(id)
   val path = thread?.worktreePath
   val noted = path != null && try {
@@ -378,15 +385,20 @@ class WorktreeCleaner(
     // A settled thread lets go of its worktree first, in one step with the check that it is still settled. From
     // then on whoever brings the thread back works in the project folder, and never in a folder that goes away.
     var before: J3Thread? = null
-    var noted = false
+    // The thread's file says that it has no worktree.
+    var written = false
     val problem = try {
       if (worktree.cause == CleanupCause.SETTLED) {
-        // Noted before the thread lets go: a worktree that no thread names and that is still on disk is in the notes.
-        noted = records.add(LeftWorktree(worktree.threadId, worktree.title, worktree.repository, worktree.path, worktree.branch))
-        if (!claim(worktree) { before = it }) {
-          if (noted) try { records.remove(worktree.path) } catch (_: Exception) {}
-          return CleanupResult(item, false, IN_USE)
+        val taken = synchronized(NOTES) {
+          // Noted before the thread lets go: a worktree that no thread names and that is still on disk is in the notes.
+          val noted = records.add(LeftWorktree(worktree.threadId, worktree.title, worktree.repository, worktree.path, worktree.branch))
+          val took = claim(worktree) { before = it }
+          // A thread that is in use keeps its worktree and needs no note. One that is gone left the note for its worktree.
+          if (!took && noted && store.get(worktree.threadId) != null) try { records.remove(worktree.path) } catch (_: Exception) {}
+          took
         }
+        if (!taken) return CleanupResult(item, false, IN_USE)
+        written = true
         closeSession(worktree.threadId)
       }
       removeChecked(item)
@@ -399,8 +411,12 @@ class WorktreeCleaner(
       if (worktree.cause == CleanupCause.SETTLED) {
         // The note goes only when the thread names the worktree, again or still. A thread that is in use or gone
         // by now does not: the note is then all that is left of the worktree in j3's records.
-        val named = before?.let { giveBack(worktree, it, problem) } ?: true
-        if (named) try { records.remove(worktree.path) } catch (_: Exception) {}
+        synchronized(NOTES) {
+          val was = before
+          // Named in the thread's file: it never said otherwise, or the give-back was written.
+          val named = was == null || giveBack(worktree, was, problem) || (!written && store.get(worktree.threadId)?.worktreePath == was.worktreePath)
+          if (named) try { records.remove(worktree.path) } catch (_: Exception) {}
+        }
       }
       return CleanupResult(item, false, problem)
     }
@@ -467,7 +483,7 @@ class WorktreeCleaner(
 
   /**
    * The worktree was not removed: its thread names it again, unless the thread is in use by now. That thread is
-   * told. True when the thread names the worktree after this.
+   * told. True when the thread's file names the worktree after this.
    */
   private fun giveBack(worktree: MadeWorktree, before: J3Thread, reason: String): Boolean {
     try {
@@ -489,8 +505,8 @@ class WorktreeCleaner(
     }
     catch (_: Exception) {
       // The thread is gone, and its worktree stays on disk. Or its record could not be written: the running app
-      // has the worktree back by then, and the file never lost it.
-      return store.get(worktree.threadId)?.worktreePath == before.worktreePath
+      // has the worktree back by then, and the file may not.
+      return false
     }
   }
 
