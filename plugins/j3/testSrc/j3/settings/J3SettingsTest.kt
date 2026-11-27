@@ -90,6 +90,61 @@ class J3SettingsTest {
   }
 
   @Test
+  fun `the settings page writes only on Apply and only what changed`() {
+    var stored = NotifySettings()
+    val written = ArrayList<NotifySettings>()
+    val model = NotifySettingsModel(read = { stored }, write = { written += it; stored = it })
+    assertEquals(NotifySettings(), model.edited)
+    assertFalse(model.isModified)
+    // Nothing to write.
+    model.apply()
+    assertEquals(emptyList<NotifySettings>(), written)
+    model.edited = model.edited.copy(finished = false, sound = true)
+    assertTrue(model.isModified)
+    assertEquals(NotifySettings(), stored)
+    model.apply()
+    assertEquals(listOf(NotifySettings(finished = false, sound = true)), written)
+    assertFalse(model.isModified)
+    // Changed back by hand: nothing is modified, whatever the path there.
+    model.edited = model.edited.copy(sound = false)
+    model.edited = model.edited.copy(sound = true)
+    assertFalse(model.isModified)
+  }
+
+  @Test
+  fun `Reset on the settings page takes what is stored, also when it changed elsewhere`() {
+    var stored = NotifySettings()
+    val model = NotifySettingsModel(read = { stored }, write = { stored = it })
+    model.edited = model.edited.copy(approval = false)
+    model.reset()
+    assertEquals(NotifySettings(), model.edited)
+    assertFalse(model.isModified)
+    stored = NotifySettings(whileActive = true)
+    assertTrue(model.isModified)
+    model.reset()
+    assertEquals(NotifySettings(whileActive = true), model.edited)
+  }
+
+  @Test
+  fun `the settings page has the six choices, each on its own setting`() {
+    assertEquals(
+      listOf("Needs an approval or asks a question", "Finishes", "Fails", "Reaches a usage limit", "Play a sound", "Also for the thread in front while j3 is active"),
+      NOTIFY_CHOICES.map { it.label },
+    )
+    val allOff = NotifySettings(false, false, false, false, false, false)
+    val one = NOTIFY_CHOICES.map { it.set(allOff, true) }
+    assertEquals(
+      listOf(allOff.copy(approval = true), allOff.copy(finished = true), allOff.copy(failed = true), allOff.copy(limited = true), allOff.copy(sound = true), allOff.copy(whileActive = true)),
+      one,
+    )
+    for ((choice, settings) in NOTIFY_CHOICES.zip(one)) {
+      assertTrue(choice.get(settings))
+      assertFalse(choice.get(allOff))
+      assertEquals(allOff, choice.set(settings, false))
+    }
+  }
+
+  @Test
   fun `a change made before the file was read is kept`() = withTempHome { home ->
     Files.writeString(home.resolve("settings.json"), """{"notify":{"finished":false}}""")
     val settings = J3Settings()

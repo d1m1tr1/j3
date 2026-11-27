@@ -78,6 +78,19 @@ internal class DevCommands : ProjectActivity {
           "ask" -> ask(project)
           "question" -> question(project)
           "notify" -> notify(project)
+          "settings-page" -> {
+            // The page is in a modal window, which `frame` does not draw: it is built here and what it holds is logged.
+            val seen = withContext(Dispatchers.EDT) {
+              val page = com.intellij.openapi.options.Configurable.APPLICATION_CONFIGURABLE.extensionList.firstOrNull { it.id == "j3.settings" }?.createConfigurable()
+              val component = page?.createComponent()
+              page?.reset()
+              val boxes = component?.let { com.intellij.util.ui.UIUtil.findComponentsOfType(it, javax.swing.JCheckBox::class.java) }.orEmpty().map { "${it.text}=${it.isSelected}" }
+              val modified = page?.isModified
+              page?.disposeUIResources()
+              "page=${page?.displayName} modified=$modified boxes=$boxes"
+            }
+            LOG.info("j3 dev settings-page: $seen stored=${j3.settings.J3SettingsService.getInstance().notify.value}")
+          }
           "plan" -> plan(project)
           "usage-bar" -> {
             // A Replay thread reports Claude-shaped limits; Codex is asked only if the user has a Codex thread.
