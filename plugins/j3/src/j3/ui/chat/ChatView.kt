@@ -292,7 +292,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
 private fun QuestionView(item: TranscriptItem.Question, model: ChatViewModel) {
   val state by model.state.collectAsState()
   Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-    for (line in questionLines(item, state.running)) Text(line, color = JewelTheme.globalColors.text.info)
+    for (line in questionLines(item, inRunningTurn(state.items, item.key, state.running))) Text(line, color = JewelTheme.globalColors.text.info)
   }
 }
 

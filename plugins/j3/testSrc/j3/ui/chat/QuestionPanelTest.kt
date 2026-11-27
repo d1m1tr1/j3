@@ -168,4 +168,22 @@ class QuestionPanelTest {
     assertEquals("Codex will go on without an answer in 0:00", autoAnswerLine("Codex", autoAnswerAt = 100_000, now = 160_000))
     assertEquals(null, autoAnswerLine("Codex", autoAnswerAt = null, now = 0))
   }
+
+  @Test
+  fun `a question left open by an earlier turn does not come back when a later turn runs`() {
+    val stale = question().copy(key = "question-old")
+    val before = listOf(TranscriptItem.UserMessage("t1-u", "go"), stale, TranscriptItem.UserMessage("t2-u", "again"))
+    assertEquals(null, openQuestion(before, turnRunning = true))
+    assertFalse(inRunningTurn(before, stale.key, turnRunning = true))
+    // A newer question of the running turn is the one shown, not the stale one before it.
+    val fresh = question()
+    val items = before + fresh
+    assertEquals(fresh, openQuestion(items, turnRunning = true))
+    assertTrue(inRunningTurn(items, fresh.key, turnRunning = true))
+    assertFalse(inRunningTurn(items, fresh.key, turnRunning = false))
+    // A message steered into the turn does not start a new one.
+    val steered = items + TranscriptItem.UserMessage("t2-s1", "also this", steer = true)
+    assertEquals(fresh, openQuestion(steered, turnRunning = true))
+    assertEquals(listOf("Please answer the following questions. → Dismissed"), questionLines(stale, inRunningTurn(steered, stale.key, turnRunning = true)))
+  }
 }

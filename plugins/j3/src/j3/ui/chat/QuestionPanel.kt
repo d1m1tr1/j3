@@ -114,9 +114,20 @@ fun questionLines(item: TranscriptItem.Question, turnRunning: Boolean): List<Str
   else -> item.fields.map { answeredLine(it, item.answers) }
 }
 
-/** The question the panel above the composer shows: the first open one, and only while its turn runs. */
+/** Where the newest turn starts: after the last message that started one. A steered message starts none. */
+private fun newestTurn(items: List<TranscriptItem>): List<TranscriptItem> =
+  items.drop(items.indexOfLast { it is TranscriptItem.UserMessage && !it.steer } + 1)
+
+/** True when the item with [key] belongs to the turn that runs now. Only such a question can still be answered. */
+fun inRunningTurn(items: List<TranscriptItem>, key: String, turnRunning: Boolean): Boolean =
+  turnRunning && newestTurn(items).any { it.key == key }
+
+/**
+ * The question the panel above the composer shows: the first open one of the turn that runs now. A question left
+ * open by an earlier turn (the app was closed on it) is never shown again: nobody waits for its answer.
+ */
 fun openQuestion(items: List<TranscriptItem>, turnRunning: Boolean): TranscriptItem.Question? =
-  if (!turnRunning) null else items.firstOrNull { it is TranscriptItem.Question && !it.resolved } as? TranscriptItem.Question
+  if (!turnRunning) null else newestTurn(items).firstOrNull { it is TranscriptItem.Question && !it.resolved } as? TranscriptItem.Question
 
 /** `Codex will go on without an answer in 0:42`, for an agent that answers its own question after a time. */
 fun autoAnswerLine(agentName: String, autoAnswerAt: Long?, now: Long): String? {
@@ -152,7 +163,7 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, onAnswer
   }
   Column(
     Modifier.fillMaxWidth().background(amber.copy(alpha = 0.07f), RoundedCornerShape(10.dp)).border(1.dp, amber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-      .focusRequester(focus).focusable()
+      // Before the focus target, so that it also gets the keys pressed while the panel itself has the focus.
       .onKeyEvent { event ->
         // Number keys pick an option. Not while the user types an answer: there a digit is a digit.
         if (typing || field == null || event.type != KeyEventType.KeyDown || event.isCtrlPressed || event.isMetaPressed || event.isAltPressed) return@onKeyEvent false
@@ -160,6 +171,7 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, onAnswer
         draft = draft.pick(field, value)
         true
       }
+      .focusRequester(focus).focusable()
       .padding(12.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
