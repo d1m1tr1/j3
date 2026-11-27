@@ -531,7 +531,8 @@ internal class DevCommands : ProjectActivity {
 
   /**
    * For each j3 action with a key: the key, the other actions the keymap in use binds to it, which of those can run
-   * in the j3 window now, and what a press of the key would run after j3's ordering. One log line per action.
+   * in the j3 window now, and for each place the focus can be what a press of the key would try, in order, after
+   * j3's ordering. One log line per action.
    */
   private suspend fun keys(project: Project) = withContext(Dispatchers.EDT) {
     val actions = com.intellij.openapi.actionSystem.ActionManager.getInstance()
@@ -552,14 +553,23 @@ internal class DevCommands : ProjectActivity {
         return event.presentation.isEnabled
       }
       val others = bound.filter { it !== action }
-      val suppressed = promoter.suppress(bound, context).orEmpty()
-      val left = (promoter.promote(bound, context).orEmpty() + bound).distinct().filter { it !in suppressed }
       if (others.isNotEmpty()) collisions++
-      // A collision is resolved when the key can only run j3 actions.
-      val resolved = left.all { actions.getId(it)?.startsWith("j3.") == true }
+      // For each place the focus can be: the actions of the key in the order a press tries them. The first that is
+      // enabled there runs. Whether a platform action is enabled depends on the focused component, so only the
+      // state in the window as it is now is given, in brackets.
+      val perFocus = j3.ui.FocusKind.entries.joinToString(" ") { focus ->
+        val order = promoter.order(bound, context, focus)
+        val first = order?.first.orEmpty().map { bound[it] }
+        val suppressed = order?.suppressed.orEmpty().map { bound[it] }
+        val left = (first + bound).distinct().filter { it !in suppressed }
+        "$focus=${left.map { actions.getId(it) }}"
+      }
+      val here = promoter.order(bound, context)
+      // A collision is resolved when j3 decided the order of the key in the window as it is now.
+      val resolved = others.isEmpty() || here != null || enabled(action) == false
       if (!resolved) unresolved++
-      LOG.info("j3 dev keys: $id ${com.intellij.openapi.keymap.KeymapUtil.getShortcutText(shortcut)} others=${others.map { "${actions.getId(it)}(${enabled(it) ?: "?"})" }} " +
-               "runs=${left.map { actions.getId(it) }} resolved=$resolved")
+      LOG.info("j3 dev keys: $id ${com.intellij.openapi.keymap.KeymapUtil.getShortcutText(shortcut)} enabled=${enabled(action)} focusNow=${j3.ui.focusKind(context)} " +
+               "others=${others.map { "${actions.getId(it)}(${enabled(it) ?: "?"})" }} $perFocus resolved=$resolved")
     }
     LOG.info("j3 dev keys: done keymap=${keymap.name} collisions=$collisions unresolved=$unresolved")
   }

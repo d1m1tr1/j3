@@ -107,4 +107,51 @@ class J3ActionsTest {
     assertEquals(KeyOrder(listOf(1), listOf(0)), keyOrder(listOf("FileChooser.NewFolder", "j3.NewThread"), inModalWindow = false))
     assertTrue(ownsItsKey("j3.StopTurn"))
   }
+
+  private val everywhere = setOf(J3Key.PALETTE, J3Key.TOGGLE_THREADS, J3Key.TOGGLE_THREAD_PANEL, J3Key.TOGGLE_TERMINAL)
+
+  @Test
+  fun `a j3 key is promoted only while its action can run, and in an editor, a terminal or a diff only the palette and layout keys`() {
+    assertEquals(12, J3Key.entries.size)
+    for (key in J3Key.entries) {
+      for (focus in FocusKind.entries) {
+        // A j3 action that cannot run now never takes the key from the platform.
+        assertFalse(promote(j3ActionEnabled = false, key, focus), "$key $focus disabled")
+        val expected = when (focus) {
+          FocusKind.CHAT, FocusKind.OTHER -> true
+          FocusKind.TEXT_EDITOR, FocusKind.TERMINAL, FocusKind.DIFF -> key in everywhere
+        }
+        assertEquals(expected, promote(j3ActionEnabled = true, key, focus), "$key $focus enabled")
+      }
+    }
+    assertEquals(J3Key.FOCUS_COMPOSER, J3Key.of("j3.FocusComposer"))
+    assertNull(J3Key.of("j3.FindInThread"))
+    assertNull(J3Key.of(null))
+  }
+
+  @Test
+  fun `a disabled j3 action leaves the key to the platform`() {
+    // ⌘L with no thread in front: Go to Line stays.
+    assertNull(keyOrder(listOf("GotoLine", "j3.FocusComposer"), focus = FocusKind.OTHER) { false })
+    assertNull(keyOrder(listOf("GotoLine", "j3.FocusComposer"), focus = FocusKind.CHAT) { false })
+    assertEquals(KeyOrder(listOf(1), listOf(0)), keyOrder(listOf("GotoLine", "j3.FocusComposer"), focus = FocusKind.CHAT) { true })
+    // Asked only about the j3 action.
+    val asked = mutableListOf<String>()
+    keyOrder(listOf("GotoLine", "j3.FocusComposer", null), focus = FocusKind.OTHER) { asked += it; true }
+    assertEquals(listOf("j3.FocusComposer"), asked)
+  }
+
+  @Test
+  fun `in an editor, a terminal and a diff the platform's actions for a key go before the j3 action`() {
+    for (focus in listOf(FocusKind.TEXT_EDITOR, FocusKind.TERMINAL, FocusKind.DIFF)) {
+      // ⌘L in a file: Go to Line first; the j3 action is left as what runs when nothing of the platform can.
+      assertEquals(KeyOrder(first = listOf(0, 2), suppressed = emptyList()), keyOrder(listOf("GotoLine", "j3.FocusComposer", "Other"), focus = focus) { true }, "$focus")
+      assertEquals(KeyOrder(listOf(1), emptyList()), keyOrder(listOf("j3.NewThread", "Generate"), focus = focus) { false }, "$focus")
+      // The palette and the layout keys are j3's there too, while they can run.
+      assertEquals(KeyOrder(listOf(1), listOf(0)), keyOrder(listOf("CheckinProject", "j3.Palette"), focus = focus) { true }, "$focus")
+      assertEquals(KeyOrder(listOf(0), listOf(1)), keyOrder(listOf("j3.ToggleTerminal", "EditorJoinLines"), focus = focus) { true }, "$focus")
+      assertEquals(KeyOrder(listOf(0), emptyList()), keyOrder(listOf("CheckinProject", "j3.Palette"), focus = focus) { false }, "$focus")
+      assertNull(keyOrder(listOf("CheckinProject", "j3.Palette"), inModalWindow = true, focus = focus) { true })
+    }
+  }
 }

@@ -64,40 +64,125 @@ fun neighbourThread(rows: List<String>, currentId: String?, forward: Boolean): S
 }
 
 /**
- * The actions whose key means the j3 action everywhere in the j3 window. `j3.FindInThread` and `j3.CommentForAgent`
+ * The keys that j3 gives a meaning in its window, each with its action. `j3.FindInThread` and `j3.CommentForAgent`
  * are not among them: they exist only in their own places, and elsewhere their key is the platform's.
  */
-private val KEY_OWNERS = setOf(
-  "j3.Palette", "j3.NewThread", "j3.NewThreadInProject", "j3.SettleThread", "j3.NextThread", "j3.PreviousThread", "j3.FocusComposer", "j3.StopTurn",
-  "j3.ToggleThreads", "j3.ToggleThreadPanel", "j3.ToggleTerminal", "j3.PinThread",
-)
+enum class J3Key(val actionId: String) {
+  PALETTE("j3.Palette"),
+  NEW_THREAD("j3.NewThread"),
+  NEW_THREAD_IN_PROJECT("j3.NewThreadInProject"),
+  SETTLE("j3.SettleThread"),
+  NEXT_THREAD("j3.NextThread"),
+  PREVIOUS_THREAD("j3.PreviousThread"),
+  FOCUS_COMPOSER("j3.FocusComposer"),
+  STOP("j3.StopTurn"),
+  TOGGLE_THREADS("j3.ToggleThreads"),
+  TOGGLE_THREAD_PANEL("j3.ToggleThreadPanel"),
+  TOGGLE_TERMINAL("j3.ToggleTerminal"),
+  PIN("j3.PinThread");
 
-fun ownsItsKey(actionId: String?): Boolean = actionId in KEY_OWNERS
+  companion object {
+    fun of(actionId: String?): J3Key? = entries.firstOrNull { it.actionId == actionId }
+  }
+}
+
+/** Where the keyboard focus is when a key is pressed. */
+enum class FocusKind {
+  /** A thread's conversation. */
+  CHAT,
+  /** A text editor that is not a thread's conversation: a file, a preview, a console. */
+  TEXT_EDITOR,
+  TERMINAL,
+  DIFF,
+  /** The thread list, a tool window, the window itself. */
+  OTHER;
+
+  /** The platform has actions of its own for most keys here. */
+  val platformFirst: Boolean get() = this == TEXT_EDITOR || this == TERMINAL || this == DIFF
+}
+
+/** The keys that are j3's in an editor, a terminal and a diff too: the palette and the layout. */
+private val KEYS_EVERYWHERE = setOf(J3Key.PALETTE, J3Key.TOGGLE_THREADS, J3Key.TOGGLE_THREAD_PANEL, J3Key.TOGGLE_TERMINAL)
+
+/**
+ * Whether the j3 action of [key] takes the key from every other action bound to it. It does so only while it can
+ * run, and with the focus in an editor, a terminal or a diff only for the palette and the layout keys.
+ */
+fun promote(j3ActionEnabled: Boolean, key: J3Key, focus: FocusKind): Boolean =
+  j3ActionEnabled && (!focus.platformFirst || key in KEYS_EVERYWHERE)
+
+fun ownsItsKey(actionId: String?): Boolean = J3Key.of(actionId) != null
 
 /** Of the actions bound to one key: the positions of those that go [first], and of those that do not run at all. */
 data class KeyOrder(val first: List<Int>, val suppressed: List<Int>)
 
 /**
  * What a key press in the j3 window runs when the key belongs to several actions, given their ids. A j3 action that
- * owns its key goes first and the others are taken out, so the key never runs a platform action as well, or instead
- * when the j3 action cannot run now. Null leaves the platform's order as it is. That is so in a modal window: the j3
- * actions do not run there, and its keys stay its own.
+ * [promote] accepts goes first and the others are taken out, so the key never runs a platform action as well.
+ * [enabled] says whether a j3 action can run now. With the focus in an editor, a terminal or a diff, the other
+ * actions go before a j3 action that is not promoted. Null leaves the platform's order as it is. That is so in a
+ * modal window: the j3 actions do not run there, and its keys stay its own.
  */
-fun keyOrder(actionIds: List<String?>, inModalWindow: Boolean = false): KeyOrder? {
+fun keyOrder(
+  actionIds: List<String?>, inModalWindow: Boolean = false, focus: FocusKind = FocusKind.OTHER, enabled: (String) -> Boolean = { true },
+): KeyOrder? {
   if (inModalWindow) return null
   val (owners, others) = actionIds.indices.partition { ownsItsKey(actionIds[it]) }
   if (owners.isEmpty() || others.isEmpty()) return null
-  return KeyOrder(owners, others)
+  val promoted = owners.filter { at -> val id = actionIds[at]!!; promote(enabled(id), J3Key.of(id)!!, focus) }
+  if (promoted.isNotEmpty()) return KeyOrder(promoted, others)
+  return if (focus.platformFirst) KeyOrder(others, emptyList()) else null
+}
+
+/** Where the focus is, from what the focused component says about itself. Reads only the context. */
+internal fun focusKind(context: DataContext): FocusKind {
+  val component = com.intellij.openapi.actionSystem.PlatformCoreDataKeys.CONTEXT_COMPONENT.getData(context)
+  val editor = CommonDataKeys.EDITOR.getData(context)
+  // The classic terminal draws itself: its panel is the focused component, or holds it.
+  if (generateSequence(component) { it.parent }.any { com.intellij.terminal.JBTerminalPanel::class.java.isInstance(it) }) return FocusKind.TERMINAL
+  val terminalEditor = with(org.jetbrains.plugins.terminal.block.util.TerminalDataContextUtils) { context.terminalEditor }
+  if (terminalEditor != null && isTerminalEditor(terminalEditor)) return FocusKind.TERMINAL
+  if (com.intellij.diff.tools.util.DiffDataKeys.DIFF_VIEWER.getData(context) != null || editor?.editorKind == com.intellij.openapi.editor.EditorKind.DIFF) return FocusKind.DIFF
+  if (editor != null) return FocusKind.TEXT_EDITOR
+  if (CommonDataKeys.VIRTUAL_FILE.getData(context) is j3.ui.chat.ThreadVirtualFile) return FocusKind.CHAT
+  return FocusKind.OTHER
+}
+
+private fun isTerminalEditor(editor: com.intellij.openapi.editor.Editor): Boolean = with(org.jetbrains.plugins.terminal.block.util.TerminalDataContextUtils) {
+  editor.isReworkedTerminalEditor || editor.isPromptEditor || editor.isOutputEditor || editor.isAlternateBufferEditor
 }
 
 /** Applies [keyOrder] in the j3 window. */
 internal class J3KeyPromoter : ActionPromoter {
-  private fun order(actions: List<AnAction>, context: DataContext): KeyOrder? {
+  /** [focus] is given by the dev command that lists the keys; a key press reads it from [context]. */
+  internal fun order(actions: List<AnAction>, context: DataContext, focus: FocusKind? = null): KeyOrder? {
     val project = CommonDataKeys.PROJECT.getData(context) ?: return null
     if (!J3Workspace.isWorkspace(project)) return null
     val manager = ActionManager.getInstance()
+    val ids = actions.map { manager.getId(it) }
+    if (ids.none { ownsItsKey(it) }) return null
     val window = com.intellij.openapi.actionSystem.PlatformCoreDataKeys.CONTEXT_COMPONENT.getData(context)?.let { javax.swing.SwingUtilities.getWindowAncestor(it) ?: it as? java.awt.Window }
-    return keyOrder(actions.map { manager.getId(it) }, inModalWindow = window is java.awt.Dialog && window.isModal)
+    return keyOrder(ids, inModalWindow = window is java.awt.Dialog && window.isModal, focus = focus ?: focusKind(context)) { id ->
+      canRun(actions[ids.indexOf(id)], context)
+    }
+  }
+
+  /**
+   * Whether [action] is enabled in [context]: its `update` on a copy of its presentation, on the thread this runs
+   * on. The j3 actions with a key read only what is kept in memory.
+   */
+  private fun canRun(action: AnAction, context: DataContext): Boolean {
+    val event = AnActionEvent.createEvent(action, context, action.templatePresentation.clone(), "j3.keys", com.intellij.openapi.actionSystem.ActionUiKind.NONE, null)
+    return try {
+      action.update(event)
+      event.presentation.isEnabled
+    }
+    catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+      throw e
+    }
+    catch (_: Exception) {
+      false
+    }
   }
 
   override fun promote(actions: List<AnAction>, context: DataContext): List<AnAction>? = order(actions, context)?.first?.map { actions[it] }
