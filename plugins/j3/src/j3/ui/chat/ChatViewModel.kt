@@ -592,20 +592,21 @@ class ChatViewModel(
    * offer: a turn runs, or the message is not one to go back to. Asks git how many files would change, off the UI thread.
    */
   suspend fun rewindOffer(messageKey: String): RewindOffer? {
-    val changed = session.changedSince(messageKey)
+    // All of it off the UI thread: whether a thread has a project is asked of the file system.
     return withContext(Dispatchers.IO) {
+      val changed = session.changedSince(messageKey)
       val thread = store.get(threadId) ?: return@withContext null
       rewindOffer(thread, store.transcript(threadId), messageKey, changed)
     }
   }
 
   /** Cuts the conversation back to before [messageKey], with the files when [restoreFiles], and puts the message in the box. */
-  fun rewind(messageKey: String, restoreFiles: Boolean): Job = scope.launch {
+  fun rewind(messageKey: String, restoreFiles: Boolean): Job = scope.launch(Dispatchers.IO) {
     session.rewind(messageKey, restoreFiles)?.let { ComposerRequests.type(threadId, it) }
   }
 
   /** Takes the cut [cutKey] back, while it still can be. */
-  fun undoRewind(cutKey: String): Job = scope.launch { session.undoRewind(cutKey) }
+  fun undoRewind(cutKey: String): Job = scope.launch(Dispatchers.IO) { session.undoRewind(cutKey) }
 
   fun selectEffort(id: String) {
     scope.launch { session.selectEffort(id) }

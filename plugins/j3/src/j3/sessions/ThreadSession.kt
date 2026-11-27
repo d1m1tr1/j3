@@ -891,19 +891,26 @@ class ThreadSession(
    * being deleted.
    */
   private suspend fun <T> whileIdle(block: suspend () -> T): T? {
+    var waited = 0
     val token = synchronized(gate) {
       if (retired || workerActive) return null
-      claim()
+      // Not as a worker claims the session: messages that a Stop left waiting are not sent on because of this.
+      workerActive = true
+      stopRequested = false
+      waited = pending.size
+      ++workerToken
     }
     try {
-      return block()
+      // Off the UI thread, and as a whole: a caller that goes away in the middle must not leave the files put back
+      // and the thread not saying so.
+      return withContext(Dispatchers.IO + NonCancellable) { block() }
     }
     finally {
-      // What was sent meanwhile waits behind this claim: it is handed to a worker of its own, in one step with
-      // giving the claim up.
       val goOn = synchronized(gate) {
         if (!workerActive || workerToken != token) false
-        else if (pending.isEmpty() || retired) {
+        // What was sent meanwhile goes out now, as it would have without this. Not when messages waited before:
+        // those are held until the user says so, and what arrived waits with them, where it is seen. Not after a Stop.
+        else if (retired || pending.isEmpty() || waited > 0 || stopRequested) {
           workerActive = false
           preempt = false
           false
@@ -1023,7 +1030,10 @@ class ThreadSession(
   /** Ends the agent's session for good: the next message starts a new one and is given the conversation as text. */
   private fun endAgentSession() {
     dropConnection()
-    store.update(threadId) { it.copy(sessionId = null, handoffDue = true) }
+    // What that session cost and how full its context was is over with it. The account's limits are not.
+    store.update(threadId) {
+      it.copy(sessionId = null, handoffDue = true, usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) })
+    }
   }
 
   /** The snapshots that the transcript refers to: they are kept however old they are. */

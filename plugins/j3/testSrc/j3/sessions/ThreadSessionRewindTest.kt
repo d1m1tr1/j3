@@ -239,4 +239,70 @@ class ThreadSessionRewindTest {
       assertTrue("did not finish" in said.text && "#${safety.index}" in said.text, said.text)
     }
   }
+
+  @Test
+  fun `messages that wait after a stop are not sent because the user looked at going back, or went back`() = checkpointTest { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      f.session.send("pwd")
+      val turn = launch { f.session.send("two-asks") }
+      while (f.store.transcript(f.id).none { it is TranscriptItem.Permission && !it.resolved }) delay(10)
+      f.session.queue("count")
+      f.session.stop()
+      turn.join()
+      f.session.awaitSnapshots()
+      assertEquals(listOf("count"), f.session.queued.value.map { it.text })
+      f.session.changedSince("t1-u")
+      delay(300)
+      assertEquals(listOf("count"), f.session.queued.value.map { it.text })
+      assertEquals("two-asks", f.session.rewind("t2-u", restoreFiles = false))
+      delay(300)
+      assertEquals(listOf("count"), f.session.queued.value.map { it.text })
+      assertTrue(f.store.transcript(f.id).none { it is TranscriptItem.UserMessage && it.text == "count" })
+      f.session.awaitSnapshots()
+    }
+  }
+
+  @Test
+  fun `a caller that goes away while the files are put back still leaves the cut that says so`() = checkpointTest { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = real.resolve("src").resolve("postplan")
+      j3.worktrees.gitRepo(project)
+      val store = j3.threads.ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread", true).id
+      val caller = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job>()
+      val session = ThreadSession(id, store, j3.agents.AgentDefinitions.replay, background, j3.worktrees.WorktreeManager(real.resolve("worktrees")),
+                                  checkpoints = { folder -> j3.checkpoints.Checkpoints(id, java.nio.file.Path.of(folder)).also { made -> made.beforeChange = { caller.get()?.cancel() } } })
+      val f = ThreadSessionCheckpointsTest.Fixture(store, id, session, project)
+      f.twoTurns(this)
+      // The tab that asked is closed in the middle of the restore.
+      caller.set(launch(kotlinx.coroutines.Dispatchers.Default, start = kotlinx.coroutines.CoroutineStart.LAZY) { session.rewind("t2-u", restoreFiles = true) })
+      caller.get().start()
+      caller.get().join()
+      assertTrue(caller.get().isCancelled)
+      assertFalse(f.folder().resolve("b.txt").exists())
+      val cut = f.cut()
+      assertTrue(cut.filesRestored)
+      assertNotNull(cut.safetyCheckpoint)
+      assertNull(f.thread().sessionId)
+    }
+  }
+
+  @Test
+  fun `what the ended session used is no longer shown after going back, and the account's limits are`() = checkpointTest { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      f.session.send("pwd")
+      f.session.send("usage")
+      val before = f.thread().usage!!
+      assertTrue(before.cost != null && before.used > 0 && before.limits.isNotEmpty())
+      f.session.rewind("t2-u", restoreFiles = false)
+      val after = f.thread().usage!!
+      assertNull(after.cost)
+      assertEquals(0L, after.used)
+      assertEquals(before.limits, after.limits)
+      f.session.awaitSnapshots()
+    }
+  }
 }
