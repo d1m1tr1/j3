@@ -325,6 +325,13 @@ class J3SettingsTest {
     assertEquals("7", (written["worktrees"] as kotlinx.serialization.json.JsonObject)["keepDays"].toString())
     assertEquals("true", (written["worktrees"] as kotlinx.serialization.json.JsonObject)["cleanDeleted"].toString())
     assertEquals("""{"on":false}""", written["telemetry"].toString())
+    // An agent keeps the fields of its own that this version does not know, while it is on the list.
+    val agents = written["customAgents"] as kotlinx.serialization.json.JsonArray
+    assertEquals("\"x.svg\"", (agents.single() as kotlinx.serialization.json.JsonObject)["icon"].toString())
+    settings.updateAll { it.copy(customAgents = listOf(CustomAgent("custom:y", "Y", listOf("y")), CustomAgent("custom:x", "X2", listOf("x")))) }
+    val later = (kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(home.resolve("settings.json"))) as kotlinx.serialization.json.JsonObject)["customAgents"] as kotlinx.serialization.json.JsonArray
+    assertEquals(listOf(null, "\"x.svg\""), later.map { (it as kotlinx.serialization.json.JsonObject)["icon"]?.toString() })
+    assertEquals("\"X2\"", (later[1] as kotlinx.serialization.json.JsonObject)["name"].toString())
   }
 
   @Test

@@ -252,6 +252,10 @@ class WorktreeManagerTest {
       WorktreeRoot.configured = home.resolve("elsewhere").toString()
       val worktree = WorktreeManager().create(repo.toString(), "Add share links")
       assertEquals(home.resolve("elsewhere/postplan/add-share-links").toString(), worktree.path)
+      // A manager made before the settings were read, or changed, makes the next worktree where they say now.
+      val early = WorktreeManager()
+      WorktreeRoot.configured = home.resolve("later").toString()
+      assertEquals(home.resolve("later/postplan/fix-the-test").toString(), early.create(repo.toString(), "Fix the test").path)
       WorktreeRoot.configured = null
       assertEquals(home.resolve("worktrees/postplan/add-share-links-2").toString(), WorktreeManager().create(repo.toString(), "Add share links").path)
     }

@@ -57,7 +57,12 @@ fun worktreesRoot(setting: String?): Path {
  *
  * Plain git on the command line, so it works the same with or without a window open.
  */
-class WorktreeManager(private val root: Path = WorktreeRoot.current()) {
+class WorktreeManager(
+  /** Asked each time a worktree is made: the settings can be read, or changed, after this was made. */
+  private val rootNow: () -> Path = WorktreeRoot::current,
+) {
+  constructor(root: Path) : this({ root })
+
   /**
    * True when [folder] is the top folder of a git checkout. A folder that merely lies somewhere inside a repository does
    * not count: git would answer for the repository around it, and a worktree made "from this folder" would really be a
@@ -109,7 +114,7 @@ class WorktreeManager(private val root: Path = WorktreeRoot.current()) {
     val base = if (baseBranch == null) headCommit(repository) ?: throw WorktreeException("$repository has no commits yet, so a worktree cannot be made from it.")
                else branchCommit(repository, baseBranch)
                     ?: throw WorktreeException("The branch $baseBranch was not found in $repository, so a worktree cannot start from it.")
-    val parent = root.resolve(Path.of(repository).fileName.toString())
+    val parent = rootNow().resolve(Path.of(repository).fileName.toString())
     val name = slug(title)
     for (attempt in 1..MAX_ATTEMPTS) {
       val candidate = if (attempt == 1) name else "$name-$attempt"

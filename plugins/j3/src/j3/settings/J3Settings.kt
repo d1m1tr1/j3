@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.nio.file.Files
@@ -179,8 +180,18 @@ class J3Settings(
       Files.createDirectories(file.parent)
       val before = read.orEmpty()
       val now = json.encodeToJsonElement(SettingsValues.serializer(), _values.value) as JsonObject
-      // A group of settings keeps the fields of its own that this version does not know. A list is written as it is.
-      val known = now.mapValues { (key, value) -> if (value is JsonObject) JsonObject((before[key] as? JsonObject).orEmpty() + value) else value }
+      // A group of settings keeps the fields of its own that this version does not know. So does each agent of
+      // the list, found again by its id, while it is on the list.
+      val known = now.mapValues { (key, value) ->
+        when (value) {
+          is JsonObject -> JsonObject((before[key] as? JsonObject).orEmpty() + value)
+          is JsonArray -> {
+            val was = (before[key] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().filter { it["id"] is JsonPrimitive }.associateBy { it["id"] }
+            JsonArray(value.map { entry -> if (entry is JsonObject && entry["id"] in was) JsonObject(was.getValue(entry["id"]) + entry) else entry })
+          }
+          else -> value
+        }
+      }
       val whole = JsonObject(mapOf("version" to JsonPrimitive(VERSION)) + before.filterKeys { it != "version" } + known)
       val temp = Files.createTempFile(file.parent, "settings", ".tmp")
       try {
