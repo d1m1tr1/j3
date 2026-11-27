@@ -398,8 +398,9 @@ class CustomAgentsTest {
   @Test
   fun `a wrapper does not find a program in the thread's folder through a PATH entry that is not whole`(@TempDir folder: Path) = agentTest { background ->
     val ran = folder.resolve("ran")
-    Files.writeString(folder.resolve("my-agent-j3"), "#!/bin/sh\ntouch '$ran'\n").toFile().setExecutable(true)
-    for (path in listOf(".:/usr/bin:/bin", ":/usr/bin:/bin", "/usr/bin::/bin", "/usr/bin:/bin:", "bin/..:/usr/bin:/bin")) {
+    Files.writeString(folder.resolve("my-agent-j3"), "#!/bin/sh\n/usr/bin/touch '$ran'\n").toFile().setExecutable(true)
+    // The last three leave no whole folder: an empty PATH would mean the thread's folder again.
+    for (path in listOf(".:/usr/bin:/bin", ":/usr/bin:/bin", "/usr/bin::/bin", "/usr/bin:/bin:", "bin/..:/usr/bin:/bin", ".", ":", "")) {
       val definition = customDefinition(CustomAgent("custom:w", "Wrapped", listOf("/usr/bin/env", "my-agent-j3")), { mapOf("PATH" to path) }, 10_000)
       val connection = definition.connect(background)
       val said = try { connection.start(folder); null } catch (e: IllegalStateException) { e.message } finally { connection.close() }
@@ -412,11 +413,12 @@ class CustomAgentsTest {
   @Test
   fun `the PATH an agent of the user gets has whole folders only`() {
     assertEquals(mapOf("PATH" to "/usr/bin:/bin", "HOME" to "/h"), withWholePath(mapOf("PATH" to ".:/usr/bin::bin:/bin:", "HOME" to "/h")))
-    assertEquals(mapOf("PATH" to ""), withWholePath(mapOf("PATH" to ".")))
+    // Never an empty PATH: that one names the folder the program is started in.
+    for (none in listOf(".", ":", "", "bin:./tools")) assertEquals(mapOf("PATH" to "/usr/bin:/bin"), withWholePath(mapOf("PATH" to none)), none)
     // Without a PATH of its own the program would get j3's: that one is given, with whole folders only.
     val given = withWholePath(emptyMap())["PATH"]
     assertNotNull(given)
-    assertTrue(given!!.split(":").all { it.startsWith("/") || it.isEmpty() && given.isEmpty() }, given)
+    assertTrue(given!!.split(":").all { it.startsWith("/") }, given)
   }
 
   @Test

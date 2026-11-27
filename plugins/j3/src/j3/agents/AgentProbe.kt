@@ -101,8 +101,10 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   private suspend fun ask(command: List<String>, env: Map<String, String>, folder: Path, until: Long): AgentState {
     // What the program says beside the protocol is not read.
     val program = command.first()
-    // Asked first: the launcher below starts in any case, and a program that is not there would look like one that exited.
-    if ('/' in program && !Files.exists(Path.of(program))) return AgentState(false, null, null, "Could not start the agent: $program was not found.")
+    // Asked first: the launcher below starts in any case, and a program that cannot be started would look like one that exited.
+    val file = if ('/' in program) program else resolveCommand(program, env["PATH"] ?: System.getenv("PATH"))
+    if (file == null || !Files.exists(Path.of(file))) return AgentState(false, null, null, "Could not start the agent: $program was not found.")
+    if (!Files.isRegularFile(Path.of(file)) || !Files.isExecutable(Path.of(file))) return AgentState(false, null, null, "Could not start the agent: the system did not start it.")
     // In a process group of its own: the group holds what the program started, also a helper that is no longer its descendant.
     val (launch, grouped) = j3.git.inOwnGroup(command)
     val builder = ProcessBuilder(launch).directory(folder.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
@@ -117,6 +119,20 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     // Asked now: a process that has ended does not say when it began.
     val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
     var reader: Thread? = null
+    // What the program starts is noted while it runs: once it has ended, nothing says whose a process is.
+    val watching = java.util.concurrent.atomic.AtomicBoolean(true)
+    val watcher = thread(isDaemon = true, name = "j3-probe-family") {
+      var pause = FIRST_LOOK_MS
+      try {
+        while (watching.get() && process.isAlive) {
+          family.members()
+          Thread.sleep(pause)
+          pause = minOf(pause * 2, LOOK_MAX_MS)
+        }
+      }
+      catch (_: InterruptedException) {
+      }
+    }
     try {
       val answer = CompletableDeferred<JsonObject?>()
       val status = CompletableDeferred<JsonObject?>()
@@ -156,6 +172,9 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       return stateOf(message, signIn)
     }
     finally {
+      watching.set(false)
+      watcher.interrupt()
+      watcher.join(EXIT_NOTICED_MS)
       stop(family)
       // Its pipe is closed now: the read ends.
       reader?.join(EXIT_NOTICED_MS)
@@ -167,24 +186,32 @@ class AgentProbe(private val limitMs: Long = 20_000) {
    *
    * The program is killed and not asked to stop: a program that is asked can start a helper on its way out, and
    * once the program has ended nothing says whose such a helper is. What it started goes first, while the program
-   * still leads its group and the group can be listed. A helper that left the group is not found.
+   * still leads its group and the group can be listed. A helper that left the group is not found, and neither is
+   * one of a program that ended before it was looked at once.
    */
   private fun stop(family: j3.git.Family) {
     val process = family.process
     val leader = process.toHandle()
-    for (round in 1..STOP_ROUNDS) {
+    // One limit for all of it: a helper that is killed and that nobody waits for stays on the list until the program ends.
+    val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_LIMIT_MS)
+    rounds@ for (round in 1..STOP_ROUNDS) {
+      if (!process.isAlive) break
       val started = family.members().filter { it != leader && it.isAlive }
       if (started.isEmpty()) break
       for (handle in started) handle.destroyForcibly()
-      for (handle in started) try {
-        handle.onExit().get(EXIT_NOTICED_MS, TimeUnit.MILLISECONDS)
-      }
-      catch (_: InterruptedException) {
-        // Kept for the caller. The program is stopped all the same.
-        Thread.currentThread().interrupt()
-        break
-      }
-      catch (_: Exception) {
+      for (handle in started) {
+        val left = until - System.nanoTime()
+        if (left <= 0) break@rounds
+        try {
+          handle.onExit().get(left, TimeUnit.NANOSECONDS)
+        }
+        catch (_: InterruptedException) {
+          // Kept for the caller. The program is stopped all the same.
+          Thread.currentThread().interrupt()
+          break@rounds
+        }
+        catch (_: Exception) {
+        }
       }
     }
     j3.git.killAndWait(family)
@@ -225,6 +252,11 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   private companion object {
     /** How often what the program started is looked for and stopped before the program itself is. */
     const val STOP_ROUNDS = 3
+
+    /** How long what the program started is waited for before the program itself is stopped. */
+    const val STOP_LIMIT_MS = 1_500L
+    const val FIRST_LOOK_MS = 5L
+    const val LOOK_MAX_MS = 200L
     const val EXIT_NOTICED_MS = 1_000L
     const val MAX_LINE_BYTES = 1_000_000
     const val MAX_BYTES = 4_000_000L

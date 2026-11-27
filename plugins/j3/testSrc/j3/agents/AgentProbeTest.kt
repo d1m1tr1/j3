@@ -189,10 +189,44 @@ class AgentProbeTest {
   @Test
   fun `a program that starts a helper when it is told to stop leaves no helper`(@TempDir folder: Path) {
     val helper = folder.resolve("helper")
-    val command = script(folder, "trap 'sleep 60 & echo ${'$'}! > \"$helper\"; exit 0' TERM\n" + answers + "while :; do sleep 0.1; done\n")
-    assertTrue(probe(agent { command }).found)
+    val leader = folder.resolve("leader")
+    val command = script(folder, "echo ${'$'}${'$'} > '$leader'\ntrap 'sleep 60 & echo ${'$'}! > \"$helper\"; exit 0' TERM\n" + answers + "while :; do sleep 0.1; done\n")
+    assertEquals(AgentState(true, null, null, SIGN_IN_NOT_CHECKED), probe(agent { command }))
+    // The program itself is gone: a helper file that is missing then means that no helper was started.
+    assertGone(leader, "the program still runs")
     Thread.sleep(500)
     assertGone(helper, "the helper started at the stop still runs")
+  }
+
+  @Test
+  fun `a helper of a program that ended before the probe did is stopped`(@TempDir folder: Path) {
+    val helper = folder.resolve("helper")
+    // The program starts a helper, lives for a moment, and ends without an answer.
+    val command = script(folder, "sleep 60 > /dev/null 2>&1 &\necho ${'$'}! > '$helper'\nread line\nsleep 0.5\n")
+    assertEquals("exited before it answered (code 0)", probe(agent { command }).detail)
+    assertTrue(Files.exists(helper))
+    assertGone(helper, "the helper of a program that ended first still runs")
+  }
+
+  @Test
+  fun `stopping a program with many helpers that it does not wait for has one time limit`(@TempDir folder: Path) {
+    val pids = folder.resolve("pids")
+    val command = script(folder, "for i in 1 2 3 4 5 6 7 8; do sleep 60 & echo ${'$'}! >> '$pids'; done\n" + answers + "exec sleep 60\n")
+    val started = System.nanoTime()
+    assertTrue(probe(agent { command }).found)
+    val took = (System.nanoTime() - started) / 1_000_000
+    assertTrue(took < 6_000, "the stop took $took ms")
+    assertEquals(8, pids(pids))
+    assertEquals(emptyList<Long>(), alive(pids))
+  }
+
+  @Test
+  fun `a program that cannot be started is not there`(@TempDir folder: Path) {
+    val file = folder.resolve("not-a-program")
+    Files.writeString(file, "#!/bin/sh\nexit 0\n")
+    assertEquals(AgentState(false, null, null, "Could not start the agent: the system did not start it."), probe(agent { listOf(file.toString()) }))
+    assertEquals(AgentState(false, null, null, "Could not start the agent: no-such-agent-j3 was not found."), probe(agent { listOf("no-such-agent-j3") }))
+    assertEquals(AgentState(false, null, null, "Could not start the agent: /nonexistent/agent was not found."), probe(agent { listOf("/nonexistent/agent") }))
   }
 
   @Test
