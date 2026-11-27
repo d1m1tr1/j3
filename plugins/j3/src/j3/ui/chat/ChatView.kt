@@ -51,6 +51,8 @@ import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.text.selection.DisableSelection
+import com.intellij.openapi.fileChooser.FileChooser
+import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.project.Project
 import j3.agents.FileDiff
 import j3.agents.ToolStatus
@@ -64,11 +66,17 @@ import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 
 /** The chat as a Swing component, for hosting in an editor tab. */
-fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JComponent = JewelComposePanel { ChatView(model) { openDiff(project, it, threadId) } }
+fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JComponent = JewelComposePanel {
+  ChatView(model, chooseFiles = {
+    // The user picks; any file on the disk may be attached, also one outside the thread's folder.
+    val descriptor = FileChooserDescriptor(true, false, false, false, false, true).withTitle("Attach Files")
+    FileChooser.chooseFiles(descriptor, project, null).mapNotNull { runCatching { it.toNioPath() }.getOrNull() }
+  }) { openDiff(project, it, threadId) }
+}
 
 /** A thread's conversation with the composer under it. */
 @Composable
-fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
+fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)? = null, onOpenDiff: (FileDiff) -> Unit = {}) {
   val state by model.state.collectAsState()
   // One readable column in the middle, however wide the window is.
   ProvideChatMarkdown {
@@ -216,7 +224,7 @@ fun ChatView(model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit = {}) {
         )
       }
     }
-    Composer(state, model)
+    Composer(state, model, chooseFiles)
   }
   }
   }
@@ -244,8 +252,17 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
   val colors = JewelTheme.globalColors
   when (item) {
     is TranscriptItem.UserMessage -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Text(item.text, modifier = Modifier.widthIn(max = 640.dp).border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp))
-      CopyLink(item.text)
+      if (item.text.isNotEmpty()) Text(item.text, modifier = Modifier.widthIn(max = 640.dp).border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp))
+      if (item.attachments.isNotEmpty()) {
+        // What went with the message, by name. The files themselves stay where they are on disk.
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          for (attachment in item.attachments) {
+            Text(attachment.name, color = colors.text.info, maxLines = 1,
+                 modifier = Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
+          }
+        }
+      }
+      if (item.text.isNotEmpty()) CopyLink(item.text)
     }
     is TranscriptItem.AgentMessage -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
       MarkdownMessage(item.text)

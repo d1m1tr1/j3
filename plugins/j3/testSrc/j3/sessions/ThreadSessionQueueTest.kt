@@ -573,4 +573,43 @@ class ThreadSessionQueueTest {
       assertEquals(listOf("long"), f.userMessages())
     }
   }
+
+  @Test
+  fun `a stop that reaches the agent before the message does is repeated once the agent shows it is working`() = withTempHome {
+    agentTest { background ->
+      val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val cancels = java.util.concurrent.atomic.AtomicInteger()
+      val agent = AgentDefinition("early", "Early") {
+        object : AgentConnection {
+          @Volatile var arrived = false
+          @Volatile var cancelled = false
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow {
+            asked.complete(Unit)
+            // The message is on its way; like a real agent, this one ignores a cancel for a turn it has not got yet.
+            delay(300)
+            arrived = true
+            while (!cancelled) {
+              emit(AgentEvent.MessageChunk("x"))
+              delay(20)
+            }
+            emit(AgentEvent.TurnEnded("cancelled"))
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() { cancels.incrementAndGet(); if (arrived) cancelled = true }
+          override fun close() {}
+        }
+      }
+      val f = fixture(background, agent, slow = false)
+      f.session.start("go")
+      asked.await()
+      f.session.stop()
+      withTimeout(5_000) { while (f.state() != ThreadState.IDLE) delay(20) }
+      assertEquals(listOf("Stopped."), f.notices())
+      assertEquals(2, cancels.get())
+    }
+  }
 }

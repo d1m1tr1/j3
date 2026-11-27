@@ -4,6 +4,7 @@ import com.agentclientprotocol.transport.StdioTransport
 import com.agentclientprotocol.transport.Transport
 import j3.agents.AgentConnection
 import j3.agents.AgentEvent
+import j3.agents.Message
 import j3.agents.SessionInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -127,13 +128,15 @@ class ProcessAgentConnection(
     }
   }
 
-  override fun prompt(text: String): Flow<AgentEvent> = channelFlow {
+  override fun prompt(text: String): Flow<AgentEvent> = prompt(Message(text))
+
+  override fun prompt(message: Message): Flow<AgentEvent> = channelFlow {
     val connection = delegate
     if (connection == null) {
       send(AgentEvent.Failed("The agent is not connected."))
       return@channelFlow
     }
-    val turn = launch { connection.prompt(text).collect { send(it) } }
+    val turn = launch { connection.prompt(message).collect { send(it) } }
     val died = launch {
       val code = exit.await()
       turn.cancelAndJoin()

@@ -1,6 +1,7 @@
 package j3.ui.chat
 
 import j3.J3Paths
+import j3.agents.Attachment
 import j3.threads.TranscriptItem
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -9,37 +10,46 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
+/** What is in a thread's box and not yet sent: the text and the files attached to it. */
 @Serializable
-private data class DraftFile(val text: String = "")
+data class Draft(val text: String = "", val attachments: List<Attachment> = emptyList()) {
+  val isEmpty: Boolean get() = text.isBlank() && attachments.isEmpty()
+}
 
 /** What is typed and not yet sent, per thread, in `<root>/<threadId>/draft.json`. */
 class Drafts(private val root: Path = J3Paths.threads()) {
   private val json = Json { ignoreUnknownKeys = true }
 
+  /** The text of the draft; empty when there is none. */
+  fun read(threadId: String): String = readDraft(threadId).text
+
   /** Empty when there is no draft, when it cannot be read, and when the thread's folder is gone. */
-  fun read(threadId: String): String = try {
+  fun readDraft(threadId: String): Draft = try {
     val file = root.resolve(threadId).resolve(DRAFT)
-    if (Files.isRegularFile(file)) json.decodeFromString(DraftFile.serializer(), Files.readString(file)).text else ""
+    if (Files.isRegularFile(file)) json.decodeFromString(Draft.serializer(), Files.readString(file)) else Draft()
   }
   catch (_: Exception) {
-    ""
+    Draft()
   }
 
+  /** Where files made for a thread's messages are kept: a pasted image, a long paste turned into a file. */
+  fun attachmentsFolder(threadId: String): Path = root.resolve(threadId).resolve("attachments")
+
   /**
-   * Blank [text] removes the draft. Nothing is written for a thread whose folder does not exist: a draft must not
-   * bring a deleted thread's folder back. A disk that refuses is not an error for whoever is typing.
+   * Blank [text] with no [attachments] removes the draft. Nothing is written for a thread whose folder does not exist:
+   * a draft must not bring a deleted thread's folder back. A disk that refuses is not an error for whoever is typing.
    */
-  fun write(threadId: String, text: String) {
+  fun write(threadId: String, text: String, attachments: List<Attachment> = emptyList()) {
     val dir = root.resolve(threadId)
     try {
-      if (text.isBlank()) {
+      if (text.isBlank() && attachments.isEmpty()) {
         Files.deleteIfExists(dir.resolve(DRAFT))
         return
       }
       if (!Files.isDirectory(dir)) return
       // Written beside the file and moved into place, so a crash never leaves half a draft.
       val temp = dir.resolve("$DRAFT.tmp")
-      Files.writeString(temp, json.encodeToString(DraftFile.serializer(), DraftFile(text)))
+      Files.writeString(temp, json.encodeToString(Draft.serializer(), Draft(text, attachments)))
       Files.move(temp, dir.resolve(DRAFT), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
     catch (_: IOException) {

@@ -95,6 +95,7 @@ internal class DevCommands : ProjectActivity {
           }
           "markdown-cut" -> say(project, "markdown-cut")
           "draft" -> draft(project)
+          "attach" -> attach(project)
           "at" -> at(project)
           "picker" -> {
             // One turn, so the agent has listed its models; then the picker is opened.
@@ -434,6 +435,31 @@ internal class DevCommands : ProjectActivity {
     }
     delay(1500)
     LOG.info("j3 dev draft: onDisk='${withContext(Dispatchers.IO) { drafts.read(thread.id) }.lineSequence().first()}'")
+  }
+
+  /** A Replay thread whose draft has a small picture and a text file attached: the box must show a chip for each. */
+  private suspend fun attach(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    val drafts = j3.ui.chat.Drafts()
+    val attached = withContext(Dispatchers.IO) {
+      // Made in the thread's own folder, so they go when the thread does.
+      val folder = Files.createDirectories(drafts.attachmentsFolder(thread.id))
+      val picture = folder.resolve("screenshot.png")
+      ImageIO.write(BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", picture.toFile())
+      val log = folder.resolve("error.log")
+      Files.writeString(log, "NullPointerException at ShareLink.kt:41\n".repeat(350))
+      val checks = listOf(picture, log).map { j3.ui.chat.checkAttachment(it, emptyList(), j3.agents.PromptCapabilities(images = true)) }
+      val attachments = checks.mapNotNull { (it as? j3.ui.chat.AttachCheck.Ok)?.attachment }
+      drafts.write(thread.id, "attached", attachments)
+      attachments
+    }
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    delay(1500)
+    LOG.info("j3 dev attach: draft=${withContext(Dispatchers.IO) { drafts.readDraft(thread.id) }.attachments.map { it.name to it.kind }} made=${attached.size}")
   }
 
   /** A Replay thread that is sent [prompt] and left open in front, for looking at how its answer is drawn. */

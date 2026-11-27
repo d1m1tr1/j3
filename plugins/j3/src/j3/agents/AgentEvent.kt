@@ -1,7 +1,9 @@
 package j3.agents
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -56,6 +58,47 @@ data class ModelChoice(val id: String, val label: String)
 /** A command of the agent's own, typed as `/name`. [hint] says what to type after it, when the agent says so. */
 data class AgentCommand(val name: String, val description: String, val hint: String? = null)
 
+enum class AttachmentKind {
+  @SerialName("image") IMAGE,
+  @SerialName("file") FILE,
+}
+
+/** A file the user attached to a message. [path] is where it is on disk; its bytes are read when the message is sent. */
+@Serializable
+data class Attachment(val path: String, val name: String, val kind: AttachmentKind, val mimeType: String? = null)
+
+/** What the user sends: text and the files attached to it. */
+data class Message(val text: String, val attachments: List<Attachment> = emptyList())
+
+/** What an agent takes in a message beside text. A link to a file is part of the protocol's base; images are not. */
+data class PromptCapabilities(val images: Boolean = false, val files: Boolean = true)
+
+const val MAX_IMAGE_BYTES = 5L * 1024 * 1024
+const val MAX_IMAGES = 10
+
+/** `14 KB`, `7.2 MB`: a file's size for a person. */
+fun sizeText(bytes: Long): String = when {
+  bytes < 1024 -> "$bytes B"
+  bytes < 1024 * 1024 -> "${(bytes + 512) / 1024} KB"
+  else -> "%.1f MB".format(java.util.Locale.ROOT, bytes / (1024.0 * 1024.0))
+}
+
+/**
+ * Why [attachment] cannot be sent as it is on disk now, as a sentence for the user; null when it can. Reads the
+ * file's attributes: not for the UI thread.
+ */
+fun attachmentProblem(attachment: Attachment): String? {
+  val file = try { Path.of(attachment.path) } catch (_: Exception) { return "${attachment.name} has a path that cannot be read." }
+  return when {
+    !Files.exists(file) -> "${attachment.name} is no longer there."
+    !Files.isRegularFile(file) -> "${attachment.name} is not a file any more."
+    !Files.isReadable(file) -> "${attachment.name} cannot be read."
+    attachment.kind == AttachmentKind.IMAGE && runCatching { Files.size(file) }.getOrDefault(0) > MAX_IMAGE_BYTES ->
+      "${attachment.name} is now ${sizeText(Files.size(file))}; an image can be at most 5 MB."
+    else -> null
+  }
+}
+
 /** [efforts] are the reasoning-effort levels the agent offers, in its own words; empty when it offers none. */
 data class SessionInfo(
   val sessionId: String,
@@ -65,6 +108,8 @@ data class SessionInfo(
   val currentEffortId: String? = null,
   /** True when this is an earlier session picked up again, so the agent still has the conversation. */
   val resumed: Boolean = false,
+  /** What the agent takes in a message beside text. */
+  val prompt: PromptCapabilities = PromptCapabilities(),
 )
 
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
@@ -80,6 +125,9 @@ interface AgentConnection {
 
   /** The flow completes after [AgentEvent.TurnEnded] or [AgentEvent.Failed]. It never throws for agent or transport errors. */
   fun prompt(text: String): Flow<AgentEvent>
+
+  /** [prompt] with attachments. An implementation that does not override it sends the text alone. */
+  fun prompt(message: Message): Flow<AgentEvent> = prompt(message.text)
 
   /** Answers a [AgentEvent.PermissionAsked]. A null [choiceId] means the user dismissed it. */
   suspend fun answerPermission(requestId: String, choiceId: String?)

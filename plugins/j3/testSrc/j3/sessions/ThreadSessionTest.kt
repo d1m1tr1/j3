@@ -365,4 +365,83 @@ class ThreadSessionTest {
       turn.join()
     }
   }
+
+  private fun attachments(dir: Path): List<j3.agents.Attachment> {
+    val image = dir.resolve("shot.png").also { java.nio.file.Files.write(it, byteArrayOf(1, 2, 3, 4)) }
+    val log = dir.resolve("error.log").also { java.nio.file.Files.writeString(it, "boom") }
+    return listOf(
+      j3.agents.Attachment(image.toString(), "shot.png", j3.agents.AttachmentKind.IMAGE, "image/png"),
+      j3.agents.Attachment(log.toString(), "error.log", j3.agents.AttachmentKind.FILE),
+    )
+  }
+
+  @Test
+  fun `attachments reach the agent after the text, an image as an image and a file as a link, and the transcript names them after a reload`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background)
+      val attached = attachments(home)
+      f.session.send(j3.agents.Message("attached", attached))
+      val transcript = f.store.transcript(f.id)
+      assertEquals("text, image image/png 4 bytes, file error.log ${java.nio.file.Path.of(attached[1].path).toUri()}",
+                   transcript.filterIsInstance<TranscriptItem.AgentMessage>().single().text)
+      assertEquals(attached, transcript.filterIsInstance<TranscriptItem.UserMessage>().single().attachments)
+      assertEquals(j3.agents.PromptCapabilities(images = true, files = true), f.session.promptCapabilities.value)
+      // A restart shows the message with what was attached to it, and the file holds names and places, not the bytes.
+      assertEquals(attached, ThreadStore().transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().single().attachments)
+      val onDisk = java.nio.file.Files.readString(home.resolve("threads").resolve(f.id).resolve("transcript.jsonl"))
+      assertTrue(onDisk.contains("\"kind\":\"image\"") && onDisk.contains("shot.png"), onDisk)
+      assertFalse(onDisk.contains("AQIDBA"), "the image's bytes are in the transcript")
+    }
+  }
+
+  @Test
+  fun `a message whose attachment vanished is not sent and not lost, and the user is told which one`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background)
+      val attached = attachments(home)
+      java.nio.file.Files.delete(java.nio.file.Path.of(attached[1].path))
+      f.session.send(j3.agents.Message("attached", attached))
+      val transcript = f.store.transcript(f.id)
+      assertEquals(
+        listOf(TranscriptItem.Notice("", "Not sent: error.log is no longer there. The message is in the queue: edit it or remove it.", true)),
+        transcript.map { (it as TranscriptItem.Notice).copy(key = "") },
+      )
+      val waiting = f.session.queued.value.single()
+      assertEquals("attached" to attached, waiting.text to waiting.attachments)
+      assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
+      // Put right, it goes out when asked to, once.
+      java.nio.file.Files.writeString(java.nio.file.Path.of(attached[1].path), "boom")
+      f.session.sendNow(waiting.id).join()
+      assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+      assertTrue(f.session.queued.value.isEmpty())
+    }
+  }
+
+  @Test
+  fun `an image for an agent that turns out to take none is not sent, and the turn says why`() = withTempHome { home ->
+    agentTest { background ->
+      val prompts = CopyOnWriteArrayList<String>()
+      val agent = AgentDefinition("fake", "Fake") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow { prompts += text; emit(AgentEvent.TurnEnded("end_turn")) }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val f = fixture(background, agent)
+      val attached = attachments(home)
+      f.session.send(j3.agents.Message("look", attached))
+      assertEquals(emptyList<String>(), prompts.toList())
+      assertEquals("This agent does not take images. Nothing was sent to it: send the message again without them.",
+                   f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().single().text)
+      // A file alone goes to any agent: a link to a file is part of the protocol's base.
+      f.session.send(j3.agents.Message("read", attached.drop(1)))
+      assertEquals(listOf("read"), prompts.toList())
+    }
+  }
 }

@@ -255,4 +255,40 @@ class DraftsTest {
       assertEquals("", f.model.draft())
     }
   }
+
+  private val shot = j3.agents.Attachment("/x/shot.png", "shot.png", j3.agents.AttachmentKind.IMAGE, "image/png")
+  private val log = j3.agents.Attachment("/x/error.log", "error.log", j3.agents.AttachmentKind.FILE)
+
+  @Test
+  fun `a draft keeps its attachments, and attachments alone are a draft`() = withTempHome { home ->
+    val root = home.resolve("threads")
+    Files.createDirectories(root.resolve("t1"))
+    val drafts = Drafts(root)
+    drafts.write("t1", "look at this", listOf(shot, log))
+    assertEquals(Draft("look at this", listOf(shot, log)), Drafts(root).readDraft("t1"))
+    assertEquals("look at this", drafts.read("t1"))
+    // The form the design gives: kinds in lower case.
+    assertTrue(Files.readString(root.resolve("t1").resolve("draft.json")).contains("\"kind\":\"image\""))
+    drafts.write("t1", "", listOf(log))
+    assertEquals(Draft("", listOf(log)), drafts.readDraft("t1"))
+    drafts.write("t1", " ")
+    assertFalse(Files.exists(root.resolve("t1").resolve("draft.json")))
+    assertEquals(Draft(), drafts.readDraft("t1"))
+  }
+
+  @Test
+  fun `the view saves attachments with the text, and closing a box whose attachments changed writes them`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(Draft(), f.model.fullDraft())
+      f.model.saveDraft("look", listOf(shot))
+      until { f.drafts.readDraft(f.id) == Draft("look", listOf(shot)) }
+      assertNull(f.model.closeDraft("look", listOf(shot)))
+      f.model.closeDraft("look", listOf(shot, log))!!.join()
+      assertEquals(Draft("look", listOf(shot, log)), f.drafts.readDraft(f.id))
+      // Sent: nothing is left of the draft.
+      f.model.flushDraft("").join()
+      assertEquals(Draft(), f.drafts.readDraft(f.id))
+    }
+  }
 }

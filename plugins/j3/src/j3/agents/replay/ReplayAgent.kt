@@ -18,6 +18,7 @@ import com.agentclientprotocol.model.ModelInfo
 import com.agentclientprotocol.model.PermissionOption
 import com.agentclientprotocol.model.PermissionOptionId
 import com.agentclientprotocol.model.PermissionOptionKind
+import com.agentclientprotocol.model.PromptCapabilities
 import com.agentclientprotocol.model.PromptResponse
 import com.agentclientprotocol.model.RequestPermissionOutcome
 import com.agentclientprotocol.model.SessionCapabilities
@@ -90,7 +91,7 @@ object ReplayAgent {
 private class ReplaySupport(private val modelsAsConfigOption: Boolean) : AgentSupport {
   @OptIn(UnstableApi::class)
   override suspend fun initialize(clientInfo: ClientInfo): AgentInfo =
-    AgentInfo(capabilities = AgentCapabilities(sessionCapabilities = SessionCapabilities(resume = SessionResumeCapabilities())))
+    AgentInfo(capabilities = AgentCapabilities(promptCapabilities = PromptCapabilities(image = true, embeddedContext = true), sessionCapabilities = SessionCapabilities(resume = SessionResumeCapabilities())))
 
   override suspend fun createSession(sessionParameters: SessionCreationParameters): AgentSession {
     val id = "replay-" + UUID.randomUUID()
@@ -193,6 +194,20 @@ private class ReplaySession(override val sessionId: SessionId, private val model
     if (prompt.trim() == "count") {
       // Says how many prompts this session has seen, so a test can tell a resumed session from a new one.
       emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(seen.toString()))))
+      emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
+      return@flow
+    }
+    if (prompt.trim() == "attached") {
+      // Says what the message was made of, block by block, so a test can see what reached the agent.
+      val parts = content.joinToString(", ") { block ->
+        when (block) {
+          is ContentBlock.Text -> "text"
+          is ContentBlock.Image -> "image ${block.mimeType} ${java.util.Base64.getDecoder().decode(block.data).size} bytes"
+          is ContentBlock.ResourceLink -> "file ${block.name} ${block.uri}"
+          else -> "other"
+        }
+      }
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(parts))))
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
     }

@@ -1,6 +1,10 @@
 package j3.ui.chat
 
 import j3.agents.AgentCommand
+import j3.agents.Attachment
+import j3.agents.AttachmentKind
+import j3.agents.Message
+import j3.agents.PromptCapabilities
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
 import j3.review.ReviewComment
@@ -20,6 +24,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.nio.file.Files
 import java.nio.file.Path
 
 /** Everything the chat tab shows, as one value. */
@@ -51,7 +57,12 @@ data class ChatState(
   val filesRevision: Int = 0,
   /** Every agent j3 knows by name, for the picker; the thread's own is [agentName]. */
   val agentNames: List<String> = emptyList(),
+  /** What the agent takes beside text. Before the agent has started nobody knows: images are let through until it says. */
+  val takes: PromptCapabilities = PromptCapabilities(images = true),
 )
+
+/** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
+class Attached(val attachments: List<Attachment>, val sizes: Map<String, Long>, val refusal: String?)
 
 /**
  * The chat tab without its drawing: turns the store and the session into one [ChatState] and passes the user's
@@ -89,10 +100,11 @@ class ChatViewModel(
   private val draftWriteLock = Any()
   private var draftNumber = 0L
   private var draftWritten = 0L
-  private var unsavedDraft: Pair<Long, String>? = null
+  private var unsavedDraft: Pair<Long, Draft>? = null
   private var draftWriteWaiting = false
-  /** The text this view last read from the disk or handed over to be written; null before either. */
-  private var draftSeen: String? = null
+  /** The draft this view last read from the disk or handed over to be written; null before either. */
+  private var draftSeen: Draft? = null
+  private val pasteNumber = java.util.concurrent.atomic.AtomicInteger()
 
   private val _state = MutableStateFlow(read())
   private fun refresh() = synchronized(refreshLock) { _state.value = read() }
@@ -106,23 +118,24 @@ class ChatViewModel(
     scope.launch { comments.revision.collect { refresh() } }
     scope.launch { session.queued.collect { refresh() } }
     scope.launch { session.commands.collect { refresh() } }
+    scope.launch { session.promptCapabilities.collect { refresh() } }
   }
 
   /**
    * Sends [text] together with the review comments collected so far; comments alone are enough to send. While a turn
    * is running the message waits behind it.
    */
-  fun send(text: String) {
+  fun send(text: String, attachments: List<Attachment> = emptyList()) {
     // Comments already promised to a message that is on its way are not offered to this one.
     val pending = comments.pending(threadId)
-    if (text.isBlank() && pending.isEmpty()) return
+    if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return
     val ids = pending.map { it.id }
     comments.reserve(ids)
     // The session says whether the message is waiting or going out; this view's own idea of "running" can be a moment
     // old. Comments are deleted when the agent gets them, or at once when they are part of a waiting message, and
     // handed back if the turn ends before the agent got anything.
     val submitted = session.submit(
-      formatReview(pending, text),
+      Message(formatReview(pending, text), attachments),
       // Whatever happens to the file, the promise ends here: a comment that could not be deleted shows up again
       // instead of staying hidden for good.
       onAccepted = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } },
@@ -141,16 +154,20 @@ class ChatViewModel(
   }
 
   /** The text left in this thread's box the last time; empty when there is none. Reads a file: not for the UI thread. */
-  fun draft(): String = drafts.read(threadId).also { synchronized(draftLock) { draftSeen = it } }
+  fun draft(): String = fullDraft().text
+
+  /** What was left in this thread's box the last time, attachments included. Reads a file: not for the UI thread. */
+  fun fullDraft(): Draft = drafts.readDraft(threadId).also { synchronized(draftLock) { draftSeen = it } }
 
   /**
-   * Notes [text] as the draft. It reaches the disk within half a second, however fast the user types: one write
-   * carries the newest text, not one write per key.
+   * Notes [text] and [attachments] as the draft. It reaches the disk within half a second, however fast the user
+   * types: one write carries the newest draft, not one write per key.
    */
-  fun saveDraft(text: String) {
+  fun saveDraft(text: String, attachments: List<Attachment> = emptyList()) {
+    val draft = Draft(text, attachments)
     synchronized(draftLock) {
-      unsavedDraft = ++draftNumber to text
-      draftSeen = text
+      unsavedDraft = ++draftNumber to draft
+      draftSeen = draft
       if (draftWriteWaiting) return
       draftWriteWaiting = true
     }
@@ -165,38 +182,92 @@ class ChatViewModel(
   }
 
   /**
-   * Writes [text] as the draft now, off the caller's thread. For the moments that cannot wait: the tab closing, a
-   * message sent. It does not run in this view's scope, which is over by the time a closing tab asks.
+   * Writes the draft now, off the caller's thread. For the moments that cannot wait: the tab closing, a message
+   * sent. It does not run in this view's scope, which is over by the time a closing tab asks.
    */
   @OptIn(DelicateCoroutinesApi::class)
-  fun flushDraft(text: String): Job {
+  fun flushDraft(text: String, attachments: List<Attachment> = emptyList()): Job {
+    val draft = Draft(text, attachments)
     val number = synchronized(draftLock) {
       unsavedDraft = null
-      draftSeen = text
+      draftSeen = draft
       ++draftNumber
     }
-    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, text) }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, draft) }
   }
 
   /**
-   * The box that shows [text] is going away. Writes the text if this box has something the disk does not: a write
-   * still waiting, or text it never noted. A box that only shows what it read or already saved writes nothing, so a
+   * The box that shows this draft is going away. Writes it if this box has something the disk does not: a write
+   * still waiting, or a draft it never noted. A box that only shows what it read or already saved writes nothing, so a
    * second tab on the same thread cannot bring back a draft the first tab sent or replaced. Null when nothing is written.
    */
-  fun closeDraft(text: String): Job? {
+  fun closeDraft(text: String, attachments: List<Attachment> = emptyList()): Job? {
+    val draft = Draft(text, attachments)
     val needed = synchronized(draftLock) {
-      unsavedDraft != null || (text != draftSeen && (draftSeen != null || text.isNotEmpty()))
+      unsavedDraft != null || (draft != draftSeen && (draftSeen != null || text.isNotEmpty() || attachments.isNotEmpty()))
     }
-    return if (needed) flushDraft(text) else null
+    return if (needed) flushDraft(text, attachments) else null
+  }
+
+  /**
+   * Checks [files] one by one against what is [already] attached and what the agent takes. The ones that pass are
+   * returned in order; of the ones refused, the first one's reason. Only ever called for files the user picked,
+   * pasted or dropped: nothing an agent says leads here.
+   */
+  suspend fun attach(files: List<Path>, already: List<Attachment>): Attached = withContext(Dispatchers.IO) {
+    val takes = _state.value.takes
+    val added = ArrayList<Attachment>()
+    val sizes = HashMap<String, Long>()
+    var refusal: String? = null
+    for (file in files) {
+      when (val check = try { checkAttachment(file, already + added, takes) } catch (e: Exception) { AttachCheck.Refused("${file.fileName} cannot be read.") }) {
+        is AttachCheck.Ok -> {
+          added += check.attachment
+          if (check.attachment.kind == AttachmentKind.FILE) runCatching { Files.size(file) }.getOrNull()?.let { sizes[check.attachment.path] = it }
+        }
+        is AttachCheck.Refused -> if (refusal == null) refusal = check.reason
+      }
+    }
+    Attached(added, sizes, refusal)
+  }
+
+  /** The sizes of the plain files among [attachments], by path, for their chips. */
+  suspend fun sizes(attachments: List<Attachment>): Map<String, Long> = withContext(Dispatchers.IO) {
+    attachments.filter { it.kind == AttachmentKind.FILE }.mapNotNull { a -> runCatching { a.path to Files.size(Path.of(a.path)) }.getOrNull() }.toMap()
+  }
+
+  /** Why [attachments] cannot go out as they are on disk now; null when they can. */
+  suspend fun sendProblem(attachments: List<Attachment>): String? =
+    if (attachments.isEmpty()) null else withContext(Dispatchers.IO) { firstProblem(attachments) }
+
+  /** Keeps an image pasted from the clipboard as a PNG in the thread's folder. Null when it could not be written. */
+  suspend fun savePastedImage(image: java.awt.image.RenderedImage): Path? = savePasted("png") { file -> javax.imageio.ImageIO.write(image, "png", file.toFile()) }
+
+  /** Keeps a long paste as a text file in the thread's folder. Null when it could not be written. */
+  suspend fun savePastedText(text: String): Path? = savePasted("txt") { file -> Files.writeString(file, text); true }
+
+  private suspend fun savePasted(ending: String, write: (Path) -> Boolean): Path? = withContext(Dispatchers.IO) {
+    var saved: Path? = null
+    // A thread deleted meanwhile gets no folder back, and cannot be deleted in the middle of the write.
+    store.ifExists(threadId) {
+      try {
+        val folder = Files.createDirectories(drafts.attachmentsFolder(threadId))
+        val file = folder.resolve("pasted-${System.currentTimeMillis()}-${pasteNumber.incrementAndGet()}.$ending")
+        if (write(file)) saved = file
+      }
+      catch (_: java.io.IOException) {
+      }
+    }
+    saved
   }
 
   /** Writes happen one at a time and never go back in time: an older text that comes late is dropped. */
-  private fun writeDraft(number: Long, text: String) {
+  private fun writeDraft(number: Long, draft: Draft) {
     synchronized(draftWriteLock) {
       if (number < draftWritten) return
       draftWritten = number
       // A thread deleted meanwhile gets nothing written, and cannot be deleted in the middle of the write.
-      store.ifExists(threadId) { drafts.write(threadId, text) }
+      store.ifExists(threadId) { drafts.write(threadId, draft.text, draft.attachments) }
     }
   }
 
@@ -296,6 +367,7 @@ class ChatViewModel(
       turnStartedAt = thread?.turnStartedAt,
       commands = session.commands.value,
       agentNames = agentNames,
+      takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },
     )

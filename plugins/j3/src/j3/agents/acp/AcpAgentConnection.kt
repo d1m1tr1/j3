@@ -33,6 +33,9 @@ import com.agentclientprotocol.transport.Transport
 import j3.agents.AgentCommand
 import j3.agents.AgentConnection
 import j3.agents.AgentEvent
+import j3.agents.AttachmentKind
+import j3.agents.Message
+import j3.agents.PromptCapabilities
 import j3.agents.FileDiff
 import j3.agents.ModelChoice
 import j3.agents.PermissionChoice
@@ -42,6 +45,8 @@ import j3.agents.ToolStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.SendChannel
@@ -59,7 +64,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
+import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
@@ -104,6 +111,7 @@ class AcpAgentConnection(
     val client = Client(protocol)
     protocol.start()
     val agent = client.initialize(ClientInfo())
+    val takes = PromptCapabilities(images = agent.capabilities.promptCapabilities.image, files = true)
     val parameters = SessionCreationParameters(cwd.toString(), emptyList())
     var resumed = false
     val session = if (resumeSessionId != null && agent.capabilities.sessionCapabilities.resume != null) {
@@ -135,12 +143,12 @@ class AcpAgentConnection(
                       else selectOption(session, SessionConfigOptionCategory.MODEL, "model")
     if (modelOption == null && hasModelList) {
       val models = session.availableModels.map { ModelChoice(it.modelId.value, it.name) }
-      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed)
+      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed, takes)
     }
     // Some agents (Claude's adapter among them) offer their models as a "model" config option instead of a model list.
     val model = modelOption
     modelConfigId = model?.id
-    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed)
+    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed, takes)
   }
 
   private fun choices(option: SessionConfigOption.Select?): List<ModelChoice> = when (val options = option?.options) {
@@ -149,17 +157,51 @@ class AcpAgentConnection(
     null -> emptyList()
   }.map { ModelChoice(it.value.value, it.name) }
 
-  override fun prompt(text: String): Flow<AgentEvent> = channelFlow {
+  override fun prompt(text: String): Flow<AgentEvent> = prompt(Message(text))
+
+  /**
+   * The message as the protocol's content blocks: the text, then each attachment in order. An image goes with its
+   * bytes; any other file as a link to where it is on disk, which the agent opens itself. Reads files.
+   */
+  private fun blocks(message: Message): List<ContentBlock> {
+    val blocks = ArrayList<ContentBlock>()
+    if (message.text.isNotEmpty() || message.attachments.isEmpty()) blocks += ContentBlock.Text(message.text)
+    for (attachment in message.attachments) {
+      val file = Path.of(attachment.path)
+      blocks += when (attachment.kind) {
+        AttachmentKind.IMAGE -> ContentBlock.Image(
+          data = Base64.getEncoder().encodeToString(Files.readAllBytes(file)), mimeType = attachment.mimeType ?: "image/png",
+        )
+        AttachmentKind.FILE -> ContentBlock.ResourceLink(
+          name = attachment.name, uri = file.toUri().toString(), mimeType = attachment.mimeType, size = Files.size(file),
+        )
+      }
+    }
+    return blocks
+  }
+
+  override fun prompt(message: Message): Flow<AgentEvent> = channelFlow {
     val session = session
     if (session == null) {
       send(AgentEvent.Failed("The agent is not connected."))
+      return@channelFlow
+    }
+    val content = try {
+      withContext(Dispatchers.IO) { blocks(message) }
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      // Nothing has been sent: the turn ends here with the reason.
+      send(AgentEvent.Failed("An attachment could not be read, so nothing was sent: ${e.message ?: e.javaClass.simpleName}"))
       return@channelFlow
     }
     announcedToolCalls.value = emptySet()
     turn = this
     try {
       commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
-      session.prompt(listOf(ContentBlock.Text(text))).collect { event ->
+      session.prompt(content).collect { event ->
         when (event) {
           is Event.SessionUpdateEvent -> for (mapped in map(event.update)) {
             send(mapped)

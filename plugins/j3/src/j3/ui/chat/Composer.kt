@@ -16,6 +16,23 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.awtTransferable
+import com.intellij.openapi.ide.CopyPasteManager
+import j3.agents.Attachment
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.awt.Image
+import java.awt.datatransfer.DataFlavor
+import java.awt.image.BufferedImage
+import java.io.File
+import java.nio.file.Path
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +82,47 @@ fun commentChip(comment: ReviewComment): String {
 /** A waiting follow-up as one line. */
 fun queuedLabel(message: QueuedMessage): String {
   val first = message.text.lineSequence().first()
-  return "Queued: “" + (if (first.length > 80) first.take(80) + "…" else first) + "”"
+  val files = message.attachments.size
+  return "Queued: “" + (if (first.length > 80) first.take(80) + "…" else first) + "”" +
+         (if (files == 0) "" else if (files == 1) " · ${message.attachments[0].name}" else " · $files attachments")
+}
+
+/** What a paste holds that is not for the text: files copied in a file manager, or a picture. Null when it is text. */
+private sealed interface Pasted {
+  class Files(val files: List<Path>) : Pasted
+  class Picture(val image: Image) : Pasted
+  class LongText(val text: String) : Pasted
+}
+
+/** Reads the clipboard for [Pasted]. Text wins over a picture: programs that copy text often add a picture of it. */
+private fun pasted(): Pasted? {
+  val contents = try { CopyPasteManager.getInstance().contents } catch (_: Exception) { null } ?: return null
+  return try {
+    when {
+      contents.isDataFlavorSupported(DataFlavor.javaFileListFlavor) ->
+        (contents.getTransferData(DataFlavor.javaFileListFlavor) as? List<*>)?.filterIsInstance<File>()?.map { it.toPath() }?.takeIf { it.isNotEmpty() }?.let { Pasted.Files(it) }
+      contents.isDataFlavorSupported(DataFlavor.stringFlavor) ->
+        (contents.getTransferData(DataFlavor.stringFlavor) as? String)?.takeIf(::offeredAsFile)?.let { Pasted.LongText(it) }
+      contents.isDataFlavorSupported(DataFlavor.imageFlavor) -> (contents.getTransferData(DataFlavor.imageFlavor) as? Image)?.let { Pasted.Picture(it) }
+      else -> null
+    }
+  }
+  catch (_: Exception) {
+    null
+  }
+}
+
+/** A clipboard picture as one that can be written to a file. */
+private fun buffered(image: Image): BufferedImage? {
+  if (image is BufferedImage) return image
+  val width = image.getWidth(null)
+  val height = image.getHeight(null)
+  if (width <= 0 || height <= 0) return null
+  val copy = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+  val graphics = copy.createGraphics()
+  graphics.drawImage(image, 0, 0, null)
+  graphics.dispose()
+  return copy
 }
 
 /**
@@ -73,40 +130,119 @@ fun queuedLabel(message: QueuedMessage): String {
  * under it who answers and how much they may do. Enter sends, Shift+Enter starts a new line. While a turn runs the
  * same action queues the message, and Stop sits beside it.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
-fun Composer(state: ChatState, model: ChatViewModel) {
+fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Path>)? = null) {
   val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
   var recall by remember { mutableStateOf(Recall()) }
+  val scope = rememberCoroutineScope()
+  var attachments by remember { mutableStateOf(emptyList<Attachment>()) }
+  /** Sizes of the attached plain files, by path, for their chips. */
+  var sizes by remember { mutableStateOf(emptyMap<String, Long>()) }
+  /** Why something was not attached or not sent; shown for a few seconds. */
+  var refusal by remember { mutableStateOf<String?>(null) }
+  /** A long text that was just pasted, while it is still in the box: it is offered as a file. */
+  var longPaste by remember { mutableStateOf<String?>(null) }
+  var sending by remember { mutableStateOf(false) }
+  LaunchedEffect(refusal) {
+    if (refusal != null) {
+      delay(REFUSAL_SHOWN_MS)
+      refusal = null
+    }
+  }
+  /** Attaches files the user picked, pasted or dropped. The ones that cannot be attached are refused with the reason. */
+  fun attach(files: List<Path>) {
+    if (files.isEmpty()) return
+    scope.launch {
+      val result = model.attach(files, attachments)
+      // Checked against what was attached when this started; a file added twice meanwhile is kept once.
+      attachments = (attachments + result.attachments).distinctBy { it.path }
+      sizes = sizes + result.sizes
+      result.refusal?.let { refusal = it }
+    }
+  }
+  fun paste(pasted: Pasted) {
+    when (pasted) {
+      is Pasted.Files -> attach(pasted.files)
+      is Pasted.LongText -> longPaste = pasted.text
+      is Pasted.Picture -> scope.launch {
+        val file = withContext(Dispatchers.Default) { buffered(pasted.image) }?.let { model.savePastedImage(it) }
+        if (file == null) refusal = "The picture on the clipboard could not be saved, so it was not attached." else attach(listOf(file))
+      }
+    }
+  }
+  val onDrop by rememberUpdatedState<(List<Path>) -> Unit> { attach(it) }
+  val dropTarget = remember {
+    object : DragAndDropTarget {
+      override fun onDrop(event: DragAndDropEvent): Boolean {
+        val files = droppedFiles(event)
+        if (files.isEmpty()) return false
+        onDrop(files)
+        return true
+      }
+    }
+  }
   fun show(text: String) = input.edit {
     replace(0, length, text)
     selection = TextRange(length)
   }
   fun send() {
     val text = input.text.toString()
-    if (text.isBlank() && state.comments.isEmpty()) return
-    model.send(text)
-    input.clearText()
-    recall = Recall()
+    if (text.isBlank() && state.comments.isEmpty() && attachments.isEmpty()) return
+    if (attachments.isEmpty()) {
+      model.send(text)
+      input.clearText()
+      recall = Recall()
+      return
+    }
+    // The files are looked at once more, off this thread, before the message goes: one may have gone or grown.
+    if (sending) return
+    sending = true
+    scope.launch {
+      try {
+        val going = attachments
+        val problem = model.sendProblem(going)
+        if (problem != null) {
+          // Nothing is sent and nothing leaves the box.
+          refusal = "Not sent: $problem Remove it from the message, or put the file back."
+          return@launch
+        }
+        model.send(input.text.toString(), going)
+        input.clearText()
+        attachments = attachments - going.toSet()
+        recall = Recall()
+      }
+      finally {
+        sending = false
+      }
+    }
   }
   // The draft: read once when the box appears, then written as the text changes and when the box goes away.
   // An empty new box writes nothing before the read is over, or it would erase the draft it is about to show.
   LaunchedEffect(model.threadId) {
-    val draft = withContext(Dispatchers.IO) { model.draft() }
+    val draft = withContext(Dispatchers.IO) { model.fullDraft() }
     val typed = input.text.toString()
-    // Typed while the draft was being read: that is the draft now.
-    if (typed.isNotEmpty()) model.saveDraft(typed) else if (draft.isNotEmpty()) show(draft)
-    snapshotFlow { input.text.toString() }.drop(1).collect { model.saveDraft(it) }
+    // Typed or attached while the draft was being read: that is the draft now.
+    if (typed.isNotEmpty() || attachments.isNotEmpty()) model.saveDraft(typed, attachments)
+    else if (!draft.isEmpty) {
+      show(draft.text)
+      attachments = draft.attachments
+      sizes = model.sizes(draft.attachments)
+    }
+    snapshotFlow { input.text.toString() to attachments }.drop(1).collect { (text, files) -> model.saveDraft(text, files) }
   }
+  // Read when the box goes away, not when this was composed.
+  val attachedNow by rememberUpdatedState(attachments)
   DisposableEffect(model.threadId) {
-    onDispose { model.closeDraft(input.text.toString()) }
+    onDispose { model.closeDraft(input.text.toString(), attachedNow) }
   }
   var pickerOpen by remember { mutableStateOf(false) }
   LaunchedEffect(model.threadId) {
     ComposerRequests.requests.collect { request ->
       if (request.threadId != model.threadId) return@collect
       request.text?.let { show(it) }
+      if (request.attach.isNotEmpty()) attach(request.attach)
       if (request.openPicker) pickerOpen = true
     }
   }
@@ -163,7 +299,8 @@ fun Composer(state: ChatState, model: ChatViewModel) {
     return true
   }
   Column(
-    Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(10.dp),
+    Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp))
+      .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget).padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     for (message in state.queued) {
@@ -193,6 +330,38 @@ fun Composer(state: ChatState, model: ChatViewModel) {
       val count = state.comments.size
       Text("$count ${if (count == 1) "comment goes" else "comments go"} with your next message", color = colors.text.info)
     }
+    if (attachments.isNotEmpty()) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (attachment in attachments) {
+          Row(
+            Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(attachmentChip(attachment, sizes[attachment.path]), maxLines = 1)
+            Text("  ✕", color = colors.text.info, modifier = Modifier.clickable { attachments = attachments - attachment })
+          }
+        }
+      }
+    }
+    refusal?.let { Text(it, color = colors.text.warning) }
+    longPaste?.takeIf { text.contains(it) }?.let { pastedText ->
+      Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("You pasted ${pastedText.length} characters.", color = colors.text.info)
+        Text("Attach as a file instead", color = colors.outlines.focused, modifier = Modifier.clickable {
+          longPaste = null
+          scope.launch {
+            val file = model.savePastedText(pastedText)
+            val at = input.text.toString().indexOf(pastedText)
+            if (file == null || at < 0) {
+              refusal = "The pasted text could not be made into a file, so it stays in the message."
+              return@launch
+            }
+            input.edit { replace(at, at + pastedText.length, "") }
+            attach(listOf(file))
+          }
+        })
+      }
+    }
     if (menu) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
     TextArea(
       state = input,
@@ -202,6 +371,12 @@ fun Composer(state: ChatState, model: ChatViewModel) {
         // A key held down after it picked from a menu repeats; the repeats are not for the box.
         if (heldKey.swallows(event.key, released = event.type == KeyEventType.KeyUp)) return@onPreviewKeyEvent true
         if (menuKey(event)) return@onPreviewKeyEvent true
+        if (event.type == KeyEventType.KeyDown && event.key == Key.V && (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed) {
+          // Files and pictures become attachments; text goes into the box as usual, a long one with an offer under it.
+          val pasted = pasted()
+          if (pasted != null) paste(pasted)
+          if (pasted != null && pasted !is Pasted.LongText) return@onPreviewKeyEvent true
+        }
         val plain = !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
         when {
           event.key == Key.Enter && !event.isShiftPressed -> {
@@ -222,6 +397,7 @@ fun Composer(state: ChatState, model: ChatViewModel) {
         onSelectedItemChange = { index -> model.selectPermissionMode(state.permissionModes[index]) },
         modifier = Modifier.widthIn(min = 150.dp, max = 200.dp),
       )
+      if (chooseFiles != null) OutlinedButton(onClick = { attach(chooseFiles()) }) { Text("Attach") }
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
         if (state.running) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -245,7 +421,21 @@ fun Composer(state: ChatState, model: ChatViewModel) {
  * Asks the composer of a thread to do something, from outside its composable. [text] replaces what is in the box;
  * [openPicker] opens the agent, model and effort picker.
  */
-class ComposerRequest(val threadId: String, val text: String? = null, val openPicker: Boolean = false)
+class ComposerRequest(val threadId: String, val text: String? = null, val openPicker: Boolean = false, val attach: List<Path> = emptyList())
+
+private const val REFUSAL_SHOWN_MS = 6_000L
+
+@OptIn(ExperimentalComposeUiApi::class)
+private fun hasFiles(event: DragAndDropEvent): Boolean =
+  try { event.awtTransferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) } catch (_: Exception) { false }
+
+@OptIn(ExperimentalComposeUiApi::class)
+private fun droppedFiles(event: DragAndDropEvent): List<Path> = try {
+  (event.awtTransferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<*>).orEmpty().filterIsInstance<File>().map { it.toPath() }
+}
+catch (_: Exception) {
+  emptyList()
+}
 
 object ComposerRequests {
   private val _requests = MutableSharedFlow<ComposerRequest>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -254,6 +444,11 @@ object ComposerRequests {
   /** Puts [text] in the box as if it had been typed, the caret after it. */
   fun type(threadId: String, text: String) {
     _requests.tryEmit(ComposerRequest(threadId, text))
+  }
+
+  /** Attaches [files] as if the user had picked them. */
+  fun attach(threadId: String, files: List<Path>) {
+    _requests.tryEmit(ComposerRequest(threadId, attach = files))
   }
 
   /** Opens the agent, model and effort picker. */

@@ -1,6 +1,11 @@
 package j3.sessions
 
 import j3.agents.AgentCommand
+import j3.agents.Attachment
+import j3.agents.AttachmentKind
+import j3.agents.Message
+import j3.agents.PromptCapabilities
+import j3.agents.attachmentProblem
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
@@ -41,7 +46,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** A follow-up message typed while the agent was working. */
-data class QueuedMessage(val id: String, val text: String)
+data class QueuedMessage(val id: String, val text: String, val attachments: List<Attachment> = emptyList())
 
 /**
  * The live side of one thread: it owns the connection to the agent, runs turns, and writes everything that
@@ -72,6 +77,11 @@ class ThreadSession(
 
   /** The agent's own commands, as it last listed them. Empty until the agent has been started, and for agents that list none. */
   val commands: StateFlow<List<AgentCommand>> = _commands
+
+  private val _promptCapabilities = MutableStateFlow<PromptCapabilities?>(null)
+
+  /** What the agent takes in a message beside text. Null until the agent has been started: not known yet. */
+  val promptCapabilities: StateFlow<PromptCapabilities?> = _promptCapabilities
 
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
@@ -157,9 +167,12 @@ class ThreadSession(
    * Gives the session a message to send. With nothing running it starts at once, ahead of anything left waiting from
    * before; otherwise it waits behind the running turn. Never loses a message. Null for blank text.
    */
-  fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? {
-    if (text.isBlank()) return null
-    val message = QueuedMessage(UUID.randomUUID().toString(), text)
+  fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? = submit(Message(text), onAccepted, onDropped)
+
+  /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
+  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? {
+    if (message.text.isBlank() && message.attachments.isEmpty()) return null
+    @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments)
     val token = synchronized(gate) {
       val token = if (workerActive) null else claim()
       if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true)) else pending.addLast(Pending(message, onAccepted, onDropped))
@@ -174,8 +187,10 @@ class ThreadSession(
    * Starts a turn that belongs to this session, not to whoever asked for it. The chat tab uses this: closing the tab
    * must not cut a running turn short or leave the agent working unrecorded. The job ends when the session is idle again.
    */
-  fun start(text: String, onAccepted: () -> Unit = {}): Job {
-    submit(text, onAccepted)
+  fun start(text: String, onAccepted: () -> Unit = {}): Job = start(Message(text), onAccepted)
+
+  fun start(message: Message, onAccepted: () -> Unit = {}): Job {
+    submit(message, onAccepted)
     return scope.launch { while (synchronized(gate) { workerActive }) delay(20) }
   }
 
@@ -184,11 +199,13 @@ class ThreadSession(
    * are over. [onAccepted] is called once, at the moment the message is handed to the agent, and not at all if the
    * turn ends before that. Refused while a turn is running: use [queue] or [submit] for that.
    */
-  suspend fun send(text: String, onAccepted: () -> Unit = {}) {
-    if (text.isBlank()) return
+  suspend fun send(text: String, onAccepted: () -> Unit = {}) = send(Message(text), onAccepted)
+
+  suspend fun send(message: Message, onAccepted: () -> Unit = {}) {
+    if (message.text.isBlank() && message.attachments.isEmpty()) return
     val token = synchronized(gate) {
       check(!workerActive) { "A turn is already running." }
-      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted, immediate = true))
+      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments), onAccepted, immediate = true))
       publishQueued()
       claim()
     }
@@ -196,7 +213,9 @@ class ThreadSession(
   }
 
   /** Adds a follow-up to send when the running turn is over. With nothing running it is sent straight away. */
-  fun queue(text: String): QueuedMessage = submit(text)?.message ?: QueuedMessage("", text)
+  fun queue(text: String): QueuedMessage = queue(Message(text))
+
+  fun queue(message: Message): QueuedMessage = submit(message)?.message ?: QueuedMessage("", message.text, message.attachments)
 
   fun removeQueued(id: String) {
     val removed = synchronized(gate) {
@@ -267,9 +286,24 @@ class ThreadSession(
           }
           picked
         } } ?: return
+        // An attachment can vanish or grow while its message waits. Such a message is not sent and not dropped: it
+        // goes back to the head of the queue, where the user can edit or remove it, and the rest wait behind it.
+        val problem = if (next.message.attachments.isEmpty()) null
+                      else withContext(Dispatchers.IO) { next.message.attachments.firstNotNullOfOrNull(::attachmentProblem) }
+        if (problem != null) {
+          synchronized(gate) {
+            next.immediate = false
+            pending.addFirst(next)
+            publishQueued()
+          }
+          store.append(threadId, TranscriptItem.Notice("attach-${System.nanoTime()}", "Not sent: $problem The message is in the queue: edit it or remove it.", isError = true))
+          store.flush(threadId)
+          lastEndedNormally = false
+          continue
+        }
         var accepted = false
         try {
-          lastEndedNormally = runTurn(next.message.text) { accepted = true; next.onAccepted() }
+          lastEndedNormally = runTurn(next.message) { accepted = true; next.onAccepted() }
         }
         finally {
           // The turn ended before the agent got the message: whoever sent it gets back what it was holding for it.
@@ -287,7 +321,8 @@ class ThreadSession(
   }
 
   /** One turn. True when it ended the ordinary way: the agent finished, nothing failed and nobody stopped it. */
-  private suspend fun runTurn(text: String, onAccepted: () -> Unit): Boolean {
+  private suspend fun runTurn(message: QueuedMessage, onAccepted: () -> Unit): Boolean {
+    val text = message.text
     // Whether to stop is decided where the turn was picked, under the gate; resetting it here could erase a Stop
     // pressed in the moment between picking the turn and starting it.
     running.set(true)
@@ -300,11 +335,11 @@ class ThreadSession(
       // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
       store.update(threadId) {
         it.copy(
-          state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().take(TITLE_LENGTH) else it.title,
+          state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
         )
       }
-      store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text))
+      store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
       if (!prepareWorkspace(text, turn, reducer)) return false
       if (stopRequested) {
         // Stopped while the worktree was being set up: the agent is not even started.
@@ -321,10 +356,25 @@ class ThreadSession(
       if (!hadConnection && turn > 1 && !resumed) {
         store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
       }
+      if (message.attachments.any { it.kind == AttachmentKind.IMAGE } && _promptCapabilities.value?.images == false) {
+        // Only now is it known what this agent takes: the first message of a thread is written before the agent starts.
+        store.append(threadId, reducer.notice("This agent does not take images. Nothing was sent to it: send the message again without them.", isError = true))
+        return false
+      }
       // From here the message is on its way to the agent: whoever sent it may let go of what it was built from.
       // Not earlier: a turn that ends before this point (no worktree, agent would not start, stopped) delivered nothing.
       onAccepted()
-      connection.prompt(text).collect { event ->
+      val number = synchronized(gate) { turnNumber }
+      var stopRepeated = false
+      connection.prompt(Message(text, message.attachments)).collect { event ->
+        // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
+        // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
+        // is sent once more, for this turn only.
+        if (stopRequested && !stopRepeated && (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk ||
+                                                event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked)) {
+          stopRepeated = true
+          scope.launch { cancelTurn(number) }
+        }
         val item = reducer.apply(event)
         if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
           asked(connection, item, event)
@@ -658,6 +708,7 @@ class ThreadSession(
       // What a session cost and how full its context was belongs to that session. Account limits do not.
       if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) }) }
       _models.value = info.models
+      _promptCapabilities.value = info.prompt
       val wanted = thread.modelId
       if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)
       val model = if (wanted != null && info.models.any { it.id == wanted }) wanted else info.currentModelId

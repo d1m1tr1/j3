@@ -1,5 +1,6 @@
 package j3.threads
 
+import j3.agents.Attachment
 import j3.agents.FileDiff
 import j3.agents.PermissionChoice
 import j3.agents.PlanEntry
@@ -75,7 +76,11 @@ sealed interface TranscriptItem {
 
   @Serializable @SerialName("UserMessage")
   /** [seconds] is how long the turn this message started took; filled in when the turn ends. */
-  data class UserMessage(override val key: String, val text: String, val seconds: Long? = null) : TranscriptItem
+  data class UserMessage(
+    override val key: String, val text: String, val seconds: Long? = null,
+    /** What was attached, by name and place. The files' bytes are not kept here. */
+    val attachments: List<Attachment> = emptyList(),
+  ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
   data class AgentMessage(override val key: String, val text: String) : TranscriptItem

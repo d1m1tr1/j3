@@ -339,4 +339,52 @@ class ChatViewModelTest {
       assertEquals(TranscriptItem.Notice("t1-n1", "Stopped.", false), stopped.items.last())
     }
   }
+
+  @Test
+  fun `files are attached one by one, a refused one is named and the rest stay, and they go out with the message`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background)
+      val image = home.resolve("shot.png").also { java.nio.file.Files.write(it, byteArrayOf(1, 2, 3)) }
+      val log = home.resolve("error.log").also { java.nio.file.Files.writeString(it, "boom") }
+      // Before the agent has started nobody knows what it takes: an image is let through and judged when it is sent.
+      assertEquals(j3.agents.PromptCapabilities(images = true, files = true), f.model.state.value.takes)
+      val added = f.model.attach(listOf(image, home.resolve("gone.txt"), log, image), emptyList())
+      assertEquals(listOf("shot.png", "error.log"), added.attachments.map { it.name })
+      assertEquals("gone.txt was not found.", added.refusal)
+      assertEquals(mapOf(log.toString() to 4L), added.sizes)
+      assertEquals(null, f.model.sendProblem(added.attachments))
+      f.model.send("attached", added.attachments)
+      val done = f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      assertEquals("text, image image/png 3 bytes, file error.log ${log.toUri()}", done.items.filterIsInstance<TranscriptItem.AgentMessage>().single().text)
+      assertEquals(added.attachments, done.items.filterIsInstance<TranscriptItem.UserMessage>().single().attachments)
+      // Attachments alone are a message.
+      f.model.send("", added.attachments.take(1))
+      f.model.await { s -> s.items.count { it is TranscriptItem.UserMessage } == 2 }
+      f.model.stop()
+      f.model.await { !it.running }
+      java.nio.file.Files.delete(log)
+      assertEquals("error.log is no longer there.", f.model.sendProblem(added.attachments))
+    }
+  }
+
+  @Test
+  fun `a pasted image and a long pasted text are kept as files in the thread's own folder`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background)
+      val image = java.awt.image.BufferedImage(4, 3, java.awt.image.BufferedImage.TYPE_INT_RGB)
+      val saved = f.model.savePastedImage(image)!!
+      assertEquals(home.resolve("threads").resolve(f.id).resolve("attachments"), saved.parent)
+      assertEquals(4, javax.imageio.ImageIO.read(saved.toFile()).width)
+      val text = f.model.savePastedText("line\n".repeat(2000))!!
+      assertEquals(saved.parent, text.parent)
+      assertTrue(text.fileName.toString().endsWith(".txt"))
+      assertEquals(10_000L, java.nio.file.Files.size(text))
+      // A second paste in the same instant gets a file of its own.
+      assertTrue(f.model.savePastedImage(image) != saved)
+      // A thread that was deleted gets no folder back.
+      f.store.delete(f.id)
+      assertEquals(null, f.model.savePastedImage(image))
+      assertFalse(java.nio.file.Files.exists(home.resolve("threads").resolve(f.id)))
+    }
+  }
 }
