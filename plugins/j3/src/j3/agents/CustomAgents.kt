@@ -266,7 +266,8 @@ fun customDefinition(agent: CustomAgent, env: () -> Map<String, String> = { Envi
       customAgentProblem(agent.name, agent.command) ?: try { programOf(agent.command, env()).let { null } } catch (e: IllegalStateException) { e.message }
     },
   ) { scope ->
-    val now = env()
+    // The program is looked for, and started, with whole folders only on its PATH: never from the thread's folder.
+    val now = withWholePath(env())
     StartLimit(ProcessAgentConnection(scope, now) { _, _ -> command(now) }, startLimitMs, agent.name)
   }
 }

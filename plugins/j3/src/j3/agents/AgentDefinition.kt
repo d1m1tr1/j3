@@ -62,6 +62,17 @@ fun resolveCommand(name: String, path: String?): String? {
   return null
 }
 
+/**
+ * [env] with a `PATH` of whole folders only. An empty or relative entry means the folder a program is started in.
+ * An agent is started in the thread's folder, and a wrapper such as `env` would look there for the program it is
+ * given. An [env] without a `PATH` gets this process's, treated the same: the program would get that one otherwise.
+ */
+fun withWholePath(env: Map<String, String>): Map<String, String> {
+  val path = env["PATH"] ?: System.getenv("PATH") ?: return env
+  val whole = path.split(File.pathSeparator).filter { folder -> folder.isNotEmpty() && runCatching { Path.of(folder).isAbsolute }.getOrDefault(false) }
+  return env + ("PATH" to whole.joinToString(File.pathSeparator))
+}
+
 const val CODEX_ADAPTER = "@agentclientprotocol/codex-acp@2.12.1"
 
 /** How the Codex adapter is started in the environment [env]. Fails with what to do when Node.js is not there. */

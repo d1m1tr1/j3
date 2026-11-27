@@ -100,16 +100,22 @@ class AgentProbe(private val limitMs: Long = 20_000) {
 
   private suspend fun ask(command: List<String>, env: Map<String, String>, folder: Path, until: Long): AgentState {
     // What the program says beside the protocol is not read.
-    val builder = ProcessBuilder(command).directory(folder.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
+    val program = command.first()
+    // Asked first: the launcher below starts in any case, and a program that is not there would look like one that exited.
+    if ('/' in program && !Files.exists(Path.of(program))) return AgentState(false, null, null, "Could not start the agent: $program was not found.")
+    // In a process group of its own: the group holds what the program started, also a helper that is no longer its descendant.
+    val (launch, grouped) = j3.git.inOwnGroup(command)
+    val builder = ProcessBuilder(launch).directory(folder.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
     builder.environment().putAll(env)
     val process = try {
       builder.start()
     }
     catch (e: IOException) {
-      val program = command.first()
       val why = if (!Files.exists(Path.of(program))) "$program was not found." else "the system did not start it."
       return AgentState(false, null, null, "Could not start the agent: $why")
     }
+    // Asked now: a process that has ended does not say when it began.
+    val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
     var reader: Thread? = null
     try {
       val answer = CompletableDeferred<JsonObject?>()
@@ -150,25 +156,39 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       return stateOf(message, signIn)
     }
     finally {
-      stop(process)
+      stop(family)
       // Its pipe is closed now: the read ends.
       reader?.join(EXIT_NOTICED_MS)
     }
   }
 
-  /** Stops the program and what it started, and waits until they are gone, for a few seconds at most. */
-  private fun stop(process: Process) {
-    val children = LinkedHashSet(process.descendants().toList())
+  /**
+   * Stops the program and what it started, and waits until they are gone, for a few seconds at most.
+   *
+   * The program is killed and not asked to stop: a program that is asked can start a helper on its way out, and
+   * once the program has ended nothing says whose such a helper is. What it started goes first, while the program
+   * still leads its group and the group can be listed. A helper that left the group is not found.
+   */
+  private fun stop(family: j3.git.Family) {
+    val process = family.process
+    val leader = process.toHandle()
+    for (round in 1..STOP_ROUNDS) {
+      val started = family.members().filter { it != leader && it.isAlive }
+      if (started.isEmpty()) break
+      for (handle in started) handle.destroyForcibly()
+      for (handle in started) try {
+        handle.onExit().get(EXIT_NOTICED_MS, TimeUnit.MILLISECONDS)
+      }
+      catch (_: InterruptedException) {
+        // Kept for the caller. The program is stopped all the same.
+        Thread.currentThread().interrupt()
+        break
+      }
+      catch (_: Exception) {
+      }
+    }
+    j3.git.killAndWait(family)
     try { process.outputStream.close() } catch (_: IOException) {}
-    for (child in children) child.destroy()
-    process.destroy()
-    val gone = process.waitFor(STOP_GRACE_MS, TimeUnit.MILLISECONDS)
-    // What it started while it was being stopped.
-    if (!gone) children += process.descendants().toList()
-    if (!gone) process.destroyForcibly()
-    for (child in children) if (child.isAlive) child.destroyForcibly()
-    process.waitFor(STOP_GRACE_MS, TimeUnit.MILLISECONDS)
-    for (child in children) try { child.onExit().get(EXIT_NOTICED_MS, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
   }
 
   /**
@@ -203,7 +223,8 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   }
 
   private companion object {
-    const val STOP_GRACE_MS = 2_000L
+    /** How often what the program started is looked for and stopped before the program itself is. */
+    const val STOP_ROUNDS = 3
     const val EXIT_NOTICED_MS = 1_000L
     const val MAX_LINE_BYTES = 1_000_000
     const val MAX_BYTES = 4_000_000L

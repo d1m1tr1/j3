@@ -281,6 +281,9 @@ private const val LOOK_MAX_MS = 200L
  */
 private val GROUP_LAUNCHER: List<String>? = groupLauncher(Path.of("/usr/bin/perl"), Path.of(PS))
 
+/** [command] as it is started to lead a process group of its own, and whether it does: see [Family]. */
+internal fun inOwnGroup(command: List<String>): Pair<List<String>, Boolean> = GROUP_LAUNCHER?.let { (it + command) to true } ?: (command to false)
+
 internal fun groupLauncher(perl: Path, ps: Path): List<String>? =
   if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || !Files.isExecutable(perl) || !Files.isExecutable(ps)) null
   else listOf(perl.toString(), "-e", "setpgrp(0,0); exec { \$ARGV[0] } @ARGV; print STDERR \"$NOT_STARTED\"; exit $NOT_STARTED_EXIT;", "--")

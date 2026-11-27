@@ -174,6 +174,37 @@ class AgentProbeTest {
     }
   }
 
+  private val answers = "read line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\n"
+
+  /** The process a script noted in [file] is gone, or goes within a moment. It is stopped here when it does not. */
+  private fun assertGone(file: Path, what: String) {
+    if (!Files.exists(file)) return
+    val pid = Files.readString(file).trim().toLongOrNull() ?: return
+    val handle = ProcessHandle.of(pid).orElse(null) ?: return
+    val gone = try { handle.onExit().get(1_500, java.util.concurrent.TimeUnit.MILLISECONDS); true } catch (_: java.util.concurrent.TimeoutException) { false }
+    if (!gone) handle.destroyForcibly()
+    assertTrue(gone, what)
+  }
+
+  @Test
+  fun `a program that starts a helper when it is told to stop leaves no helper`(@TempDir folder: Path) {
+    val helper = folder.resolve("helper")
+    val command = script(folder, "trap 'sleep 60 & echo ${'$'}! > \"$helper\"; exit 0' TERM\n" + answers + "while :; do sleep 0.1; done\n")
+    assertTrue(probe(agent { command }).found)
+    Thread.sleep(500)
+    assertGone(helper, "the helper started at the stop still runs")
+  }
+
+  @Test
+  fun `a helper that left the program's family while it ran is stopped with it`(@TempDir folder: Path) {
+    val helper = folder.resolve("helper")
+    // Started by a shell that ends at once: the helper is no descendant of the program any more.
+    val command = script(folder, "(sleep 60 & echo ${'$'}! > '$helper')\n" + answers + "sleep 60\n")
+    assertTrue(probe(agent { command }).found)
+    assertTrue(Files.exists(helper))
+    assertGone(helper, "the helper outside the program's family still runs")
+  }
+
   @Test
   fun `a version is taken only when it looks like one`(@TempDir folder: Path) {
     fun versionOf(text: String) = stateOf(kotlinx.serialization.json.Json.parseToJsonElement(
