@@ -178,4 +178,9 @@ internal class J3EmptyStateProvider : EditorEmptyStateComponentProvider {
       JewelComposePanel { EmptyArea(project) }
     }
   }
+
+  // The area is taken away when a thread opens: a page that was asked for from the settings was left by then.
+  override fun disposeComponent(component: JComponent) {
+    WelcomeService.getInstance().forced.value = false
+  }
 }

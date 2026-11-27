@@ -41,6 +41,7 @@ class WorktreeCleanupService(private val scope: CoroutineScope) {
       if (!result.removed && (result.problem ?: result.item.keep) != null) {
         LOG.info("j3 worktree clean-up: kept ${result.item.worktree.path}: ${result.problem ?: result.item.keep}")
       }
+      if (result.removed && result.problem != null) LOG.warn("j3 worktree clean-up: ${result.item.worktree.path}: ${result.problem}")
     }
     results
   }

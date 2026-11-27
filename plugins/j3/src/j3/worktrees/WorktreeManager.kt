@@ -145,6 +145,21 @@ class WorktreeManager(
     return WorktreeStatus(true, uncommitted, unsaved, ignored)
   }
 
+  /**
+   * The branch the checkout in [folder] is on, empty for none, and the folder of the repository it belongs to. A
+   * repository and its worktrees have that folder in common. Null when git cannot say.
+   */
+  fun checkout(folder: String): Pair<String, Path>? {
+    val branch = read(folder, "branch", "--show-current").takeIf { it.ok }?.output ?: return null
+    val common = read(folder, "rev-parse", "--git-common-dir").takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() } ?: return null
+    return try {
+      branch to Path.of(folder).resolve(common).toRealPath()
+    }
+    catch (_: IOException) {
+      null
+    }
+  }
+
   /** Removes the worktree's folder, leaving its branch. Refuses when work would be lost, unless [evenWithWork]. */
   fun remove(repository: String, worktree: String, evenWithWork: Boolean = false) {
     val status = status(worktree)

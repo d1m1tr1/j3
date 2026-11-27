@@ -15,7 +15,11 @@ import kotlin.io.path.exists
 
 class WorktreeCleanupTest {
   private val both = setOf(CleanupCause.SETTLED, CleanupCause.DELETED)
-  private val clean = WorktreeLook(exists = true, link = false, linked = true, status = WorktreeStatus(true, 0, 0))
+  private val clean = WorktreeLook(exists = true, link = false, linked = true, status = WorktreeStatus(true, 0, 0), ofRepository = true)
+
+  /** [look] by path, on the branch the records name unless the look says another. */
+  private fun onOwnBranch(look: (String) -> WorktreeLook): (MadeWorktree) -> WorktreeLook =
+    { worktree -> look(worktree.path).let { if (it.exists && it.branch == null) it.copy(branch = worktree.branch) else it } }
 
   private fun thread(id: String, state: ThreadState, worktree: String?, project: String = "/src/app", turnStartedAt: Long? = null) =
     J3Thread(id, "Thread $id", project, "replay", null, state, null, 1, 1, worktreePath = worktree, branch = worktree?.let { "j3/$id" }, turnStartedAt = turnStartedAt)
@@ -23,7 +27,7 @@ class WorktreeCleanupTest {
   private fun left(id: String, path: String, project: String = "/src/app") = LeftWorktree(id, "Thread $id", project, path, "j3/$id")
 
   private fun plan(threads: List<J3Thread>, left: List<LeftWorktree>, projects: List<String> = listOf("/src/app"), look: (String) -> WorktreeLook = { clean }) =
-    WorktreeCleanup.plan(threads, left, projects, both, look)
+    WorktreeCleanup.plan(threads, left, projects, both, onOwnBranch(look))
 
   // --- what is never removed --------------------------------------------------------------------------------------
 
@@ -42,7 +46,7 @@ class WorktreeCleanupTest {
     // A worktree the user made by hand in the folder j3 makes its worktrees in, and the project itself.
     val threads = listOf(thread("a", ThreadState.SETTLED, null))
     val looked = ArrayList<String>()
-    assertEquals(emptyList<CleanupItem>(), WorktreeCleanup.plan(threads, emptyList(), listOf("/src/app", "/w/by-hand"), both) { looked += it; clean })
+    assertEquals(emptyList<CleanupItem>(), WorktreeCleanup.plan(threads, emptyList(), listOf("/src/app", "/w/by-hand"), both, { looked += it.path; clean }))
     // Nothing was even looked at: the plan goes by the records, never by what lies in a folder.
     assertEquals(emptyList<String>(), looked)
   }
@@ -73,7 +77,7 @@ class WorktreeCleanupTest {
   @Test
   fun `a path that is a project's folder, holds one, or lies in one is kept`() {
     fun keep(path: String, projects: List<String>, threads: List<J3Thread> = emptyList()) =
-      WorktreeCleanup.plan(threads, listOf(left("d", path)), projects, both) { clean }.single().keep
+      WorktreeCleanup.plan(threads, listOf(left("d", path)), projects, both, onOwnBranch { clean }).single().keep
     assertEquals("It is the folder of the project /src/app.", keep("/src/app", listOf("/src/app")))
     assertEquals("It is the folder of the project /src/app.", keep("/src/app/", listOf("/src/app")))
     assertEquals("The project /src/app lies in it.", keep("/src", listOf("/src/app")))
@@ -97,6 +101,37 @@ class WorktreeCleanupTest {
   fun `a link, and a folder that is no worktree beside a repository, are kept`() {
     assertEquals("It is a link to another place.", plan(emptyList(), listOf(left("d", "/w/d"))) { clean.copy(link = true) }.single().keep)
     assertEquals("It is not a worktree of a repository: it may be the repository itself.", plan(emptyList(), listOf(left("d", "/w/d"))) { clean.copy(linked = false) }.single().keep)
+  }
+
+  @Test
+  fun `a project that is the same folder under another name is still that folder`() {
+    // The project is listed by a path through a link: /alias leads to /real.
+    val real = { path: String -> path.replace("/alias", "/real") }
+    val item = WorktreeCleanup.plan(emptyList(), listOf(left("d", "/real/trees/a")), listOf("/alias/trees/a"), both, onOwnBranch { clean }, real).single()
+    assertEquals("It is the folder of the project /real/trees/a.", item.keep)
+    val inProject = WorktreeCleanup.plan(emptyList(), listOf(left("d", "/alias/app/trees/a", project = "/src/app")), listOf("/real/app"), both, onOwnBranch { clean }, real).single()
+    assertEquals("It lies in the project /real/app.", inProject.keep)
+    // A path with `..` is the folder it leads to.
+    assertEquals("/w/d", WorktreeCleanup.candidates(emptyList(), listOf(left("d", "/w/x/../d")), both).single().path)
+    assertEquals("It is the folder of the project /src/app.", plan(emptyList(), listOf(left("d", "/src/x/../app"))).single().keep)
+  }
+
+  @Test
+  fun `a note with a path that is not whole removes nothing`() {
+    val looked = ArrayList<String>()
+    val item = WorktreeCleanup.plan(emptyList(), listOf(left("d", "trees/a")), listOf("/src/app"), both, { looked += it.path; clean }).single()
+    assertEquals("Its path is not a whole path.", item.keep)
+    assertEquals(emptyList<String>(), looked)
+  }
+
+  @Test
+  fun `a folder that is not the checkout j3 made is kept - another branch, no branch, another repository`() {
+    assertEquals("It is on the branch other. j3 made it on j3/d.", plan(emptyList(), listOf(left("d", "/w/d"))) { clean.copy(branch = "other") }.single().keep)
+    assertEquals("It is on no branch. j3 made it on j3/d.", plan(emptyList(), listOf(left("d", "/w/d"))) { clean.copy(branch = "") }.single().keep)
+    assertEquals("It is not a worktree of /src/app.", plan(emptyList(), listOf(left("d", "/w/d"))) { clean.copy(ofRepository = false) }.single().keep)
+    // A note without a branch names no checkout.
+    val noBranch = WorktreeCleanup.plan(emptyList(), listOf(LeftWorktree("d", "T", "/src/app", "/w/d", null)), emptyList(), both, { clean.copy(branch = "main") }).single()
+    assertEquals("j3 has no note of the branch it made it on.", noBranch.keep)
   }
 
   @Test
@@ -149,6 +184,9 @@ class WorktreeCleanupTest {
     assertEquals("No worktree can be removed.", cleanupQuestion(CleanupLines(emptyList(), emptyList())))
     val results = listOf(CleanupResult(items[0], true), CleanupResult(items[1], false, "The thread is in use again."))
     assertEquals("Removed 1 worktree. The branches are kept.\n\nNot removed:\n/w/d: The thread is in use again.", cleanupSummary(results))
+    // A removal that j3 could not note is said, not hidden behind the count.
+    val half = cleanupSummary(listOf(CleanupResult(items[0], true, "It was removed, and j3 could not note that: disk full")))
+    assertEquals("Removed 1 worktree. The branches are kept.\n\n/w/a: It was removed, and j3 could not note that: disk full", half)
   }
 
   // --- with git ---------------------------------------------------------------------------------------------------
@@ -177,8 +215,6 @@ class WorktreeCleanupTest {
     val untracked = settledThread("Untracked")
     Files.writeString(Path.of(untracked.worktreePath!!, "notes.txt"), "mine\n")
     val committed = settledThread("Committed")
-    // On a detached head: the commit is on no branch at all.
-    git(Path.of(committed.worktreePath!!), "checkout", "-q", "--detach")
     Files.writeString(Path.of(committed.worktreePath!!, "more.txt"), "x\n")
     git(Path.of(committed.worktreePath!!), "add", "-A")
     git(Path.of(committed.worktreePath!!), "commit", "-q", "-m", "only here")
@@ -188,6 +224,11 @@ class WorktreeCleanupTest {
     assertTrue(Path.of(committed.worktreePath!!, "more.txt").exists())
     assertEquals(untracked.worktreePath, store.get(untracked.id)?.worktreePath)
     assertEquals(setOf("1 uncommitted or untracked file", "1 commit that exists nowhere else"), results.mapNotNull { it.item.keep }.toSet())
+    // A worktree that was put on no branch is not the checkout j3 made.
+    val detached = settledThread("Detached")
+    git(Path.of(detached.worktreePath!!), "checkout", "-q", "--detach")
+    assertEquals("It is on no branch. j3 made it on j3/detached.", cleaner.clean(both).single { it.item.worktree.threadId == detached.id }.item.keep)
+    assertTrue(Path.of(detached.worktreePath!!).exists())
   }
 
   @Test
@@ -255,5 +296,70 @@ class WorktreeCleanupTest {
     Files.writeString(home.resolve("left-worktrees.json"), "{ not a list")
     records.add(LeftWorktree("y", "New", repo.toString(), "/w/new", null))
     assertEquals("{ not a list", Files.readString(home.resolve("left-worktrees.json")))
+  }
+
+  @Test
+  fun `another worktree that was made where a deleted thread's worktree lay is not removed`() = withFixture {
+    val thread = settledThread("Old one")
+    store.update(thread.id) { it.copy(state = ThreadState.IDLE) }
+    deleteRecording(store, records, thread.id)
+    // The user removed the worktree by hand and made another one in its place, for work of their own.
+    git(repo, "worktree", "remove", thread.worktreePath!!)
+    git(repo, "worktree", "add", "-q", "-b", "my-own", thread.worktreePath!!)
+    val results = cleaner.clean(both)
+    assertEquals(emptyList<String>(), results.filter { it.removed }.map { it.item.worktree.path })
+    assertEquals("It is on the branch my-own. j3 made it on j3/old-one.", results.single().item.keep)
+    assertTrue(Path.of(thread.worktreePath!!, "README.md").exists())
+    // And a worktree of another repository at a path that a note names.
+    val other = gitRepo(home.resolve("src").resolve("other"))
+    val elsewhere = home.resolve("worktrees/elsewhere")
+    git(other, "worktree", "add", "-q", "-b", "j3/x", elsewhere.toString())
+    records.add(LeftWorktree("gone", "Forged", repo.toString(), elsewhere.toString(), "j3/x"))
+    val kept = cleaner.clean(both).single { it.item.worktree.path == elsewhere.toString() }
+    assertEquals("It is not a worktree of $repo.", kept.item.keep)
+    assertTrue(elsewhere.resolve("README.md").exists())
+  }
+
+  @Test
+  fun `a worktree that is a project under a linked name is kept`() = withFixture {
+    val thread = settledThread("Aliased")
+    // The user works in the worktree as a project, and reached it through a link to the folder above it.
+    val alias = Files.createSymbolicLink(home.resolve("alias"), Path.of(thread.worktreePath!!).parent)
+    val aliased = WorktreeCleaner(store, records, { listOf(alias.resolve(Path.of(thread.worktreePath!!).fileName).toString()) }, manager)
+    val result = aliased.clean(both).single()
+    assertFalse(result.removed)
+    assertEquals("It is the folder of the project ${thread.worktreePath}.", result.item.keep)
+    assertTrue(Path.of(thread.worktreePath!!).exists())
+  }
+
+  @Test
+  fun `a thread brought back while git removes its worktree works in the project, not in a folder that goes away`() = withFixture {
+    val thread = settledThread("Raced")
+    var seen: J3Thread? = null
+    val racing = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
+      // By now the thread no longer names the worktree: whoever brings it back gets the project folder.
+      seen = store.get(thread.id)
+      store.update(thread.id) { it.copy(state = ThreadState.IDLE) }
+    })
+    val result = racing.clean(both).single()
+    assertNull(seen?.worktreePath)
+    assertTrue(result.removed)
+    assertFalse(Path.of(thread.worktreePath!!).exists())
+    assertNull(store.get(thread.id)?.worktreePath)
+    assertEquals(repo.toString(), store.get(thread.id)?.workDir)
+  }
+
+  @Test
+  fun `a worktree that git refuses at the last moment goes back to its thread`() = withFixture {
+    val thread = settledThread("Refused")
+    val refusing = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
+      Files.writeString(Path.of(thread.worktreePath!!, "late.txt"), "written after the look\n")
+    })
+    val result = refusing.clean(both).single()
+    assertFalse(result.removed)
+    assertTrue(result.problem.orEmpty().contains("uncommitted"), result.problem)
+    assertTrue(Path.of(thread.worktreePath!!, "late.txt").exists())
+    assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
+    assertTrue(store.get(thread.id)!!.wantsWorktree)
   }
 }
