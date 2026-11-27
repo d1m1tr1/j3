@@ -78,6 +78,7 @@ internal class DevCommands : ProjectActivity {
           "ask" -> ask(project)
           "question" -> question(project)
           "notify" -> notify(project)
+          "palette" -> palette(project)
           "settings-page" -> {
             // The page is in a modal window, which `frame` does not draw: it is built here and what it holds is logged.
             val seen = withContext(Dispatchers.EDT) {
@@ -446,6 +447,45 @@ internal class DevCommands : ProjectActivity {
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
     LOG.info("j3 dev ask: waiting=${sessions.store.transcript(thread.id).count { it is TranscriptItem.Permission && !it.resolved }}")
+  }
+
+  /**
+   * Two Replay threads, one with `share` in its title and one in a message, and the palette open with `share` typed.
+   * The palette is a window of its own, which `frame` may not draw: its panel is drawn to `dev-popup.png` and what
+   * it shows is logged.
+   */
+  private suspend fun palette(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val titled = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Add share links")
+    rememberDevThread(titled.id)
+    // No turn is played: the messages are written as a turn would have left them.
+    val said = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Drafts and reviewers")
+    rememberDevThread(said.id)
+    sessions.store.append(said.id, TranscriptItem.UserMessage("t1-u", "How does a reviewer open a draft?"))
+    sessions.store.append(said.id, TranscriptItem.AgentMessage("t1-a", "The author can share the draft with a link. The link is made in ShareLink.kt and stops working after seven days."))
+    sessions.store.flush(said.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(titled.id), true)
+    }
+    delay(1000)
+    val model = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.show(project, "share") }
+    // The message index is built on first use, then the search runs.
+    withTimeout(15_000) { while (model.searched.value != "share" || model.results.value.messages.isEmpty()) { delay(200); model.query.value = "share " ; delay(200); model.query.value = "share" } }
+    delay(1500)
+    val (image, seen) = withContext(Dispatchers.EDT) {
+      val panel = j3.palette.PalettePopup.lastPanel
+      val drawn = if (panel != null && panel.width > 0 && panel.height > 0) BufferedImage(panel.width, panel.height, BufferedImage.TYPE_INT_RGB).also {
+        val graphics = it.createGraphics()
+        panel.paint(graphics)
+        graphics.dispose()
+      } else null
+      val focus = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+      drawn to "showing=${panel?.isShowing} size=${panel?.width}x${panel?.height} focusInPalette=${focus != null && panel != null && javax.swing.SwingUtilities.isDescendingFrom(focus, panel)}"
+    }
+    if (image != null) withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("dev-popup.png").toFile()) }
+    val results = model.results.value
+    LOG.info("j3 dev palette: $seen threads=${results.threads.map { it.title to it.detail }} messages=${results.messages.map { it.snippet to it.threadTitle }} " +
+             "commands=${results.commands.map { it.name to it.shortcut }} selected=${model.current()?.key?.substringBefore(':')}")
   }
 
   /**

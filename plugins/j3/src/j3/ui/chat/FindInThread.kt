@@ -64,8 +64,28 @@ object FindRequests {
   private val _requests = MutableSharedFlow<FindRequest>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
   val requests: SharedFlow<FindRequest> = _requests
 
-  fun open(threadId: String, query: String? = null) {
-    _requests.tryEmit(FindRequest(threadId, query))
+  /** How long a request waits for a chat that is not there yet. */
+  const val PENDING_MS = 10_000L
+
+  /** Per thread, the last request and when it was made, until a chat has taken it. */
+  private val pending = java.util.concurrent.ConcurrentHashMap<String, Pair<FindRequest, Long>>()
+
+  fun open(threadId: String, query: String? = null, nowMs: Long = System.currentTimeMillis()) {
+    val request = FindRequest(threadId, query)
+    // A thread that is being opened has no chat to hear the request yet. The chat asks for it when it is there.
+    pending[threadId] = request to nowMs
+    _requests.tryEmit(request)
+  }
+
+  /** The request made for the thread before its chat was there, if it is not too old. It is given once. */
+  fun takePending(threadId: String, nowMs: Long = System.currentTimeMillis()): FindRequest? {
+    val (request, at) = pending.remove(threadId) ?: return null
+    return request.takeIf { nowMs - at <= PENDING_MS }
+  }
+
+  /** The chat of the thread took a request as it came. */
+  fun handled(threadId: String) {
+    pending.remove(threadId)
   }
 }
 

@@ -116,6 +116,16 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   fun transcript(id: String): List<TranscriptItem> = synchronized(lock) { loaded(id).values.toList() }
 
   /**
+   * The transcript for one look at it. Unlike [transcript] it does not keep in memory a transcript that was not
+   * there already: a reader that goes through every thread must not leave them all in memory.
+   */
+  fun peekTranscript(id: String): List<TranscriptItem> {
+    synchronized(lock) { transcripts[id]?.let { return it.values.toList() } }
+    // Outside the lock: the file is only ever added to, and a line that is being written is skipped.
+    return readTranscript(id).values.toList()
+  }
+
+  /**
    * Adds or replaces an item. Readers of this store see it at once. It reaches the disk when a different item
    * follows it or on [flush]: a streamed message is rewritten for every chunk, and writing each version would make
    * the transcript file grow with the square of the message length.
@@ -248,10 +258,12 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     _changes.tryEmit(id)
   }
 
-  private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) {
+  private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) { readTranscript(id) }
+
+  private fun readTranscript(id: String): LinkedHashMap<String, TranscriptItem> {
     val file = root.resolve(id).resolve(TRANSCRIPT)
     val items = LinkedHashMap<String, TranscriptItem>()
-    if (!file.exists()) return@getOrPut items
+    if (!file.exists()) return items
     // Decoded leniently: a crash can cut the file in the middle of a character, and that must not make it unreadable.
     val text = String(Files.readAllBytes(file), Charsets.UTF_8)
     for (line in text.lineSequence()) {
@@ -264,7 +276,7 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
       }
       items[item.key] = item
     }
-    items
+    return items
   }
 
   private fun writeLine(id: String, item: TranscriptItem) {

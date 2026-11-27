@@ -137,8 +137,14 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
     LaunchedEffect(closeFind) { if (closeFind > 0) findOpen = false }
     LaunchedEffect(model.threadId) {
+      // A request made while this thread was being opened came before anybody listened here.
+      FindRequests.takePending(model.threadId)?.let { request ->
+        findOpen = true
+        request.query?.let { findQuery.edit { replace(0, length, it) } }
+      }
       FindRequests.requests.collect { request ->
         if (request.threadId != model.threadId) return@collect
+        FindRequests.handled(request.threadId)
         findOpen = true
         request.query?.let { findQuery.edit { replace(0, length, it) } }
       }

@@ -314,4 +314,25 @@ class ThreadStoreTest {
     assertEquals(0, store.get(done)!!.readAt)
     assertEquals(50L, store.get(done)!!.finishedAt)
   }
+
+  @Test
+  fun `a transcript that is only peeked at is not kept in memory, and one that is in memory is peeked at as it is`() = j3.withTempHome { home ->
+    val id = ThreadStore().let { store ->
+      val id = store.create("/x", "replay", null, "T").id
+      store.append(id, TranscriptItem.UserMessage("t1-u", "first"))
+      store.flush(id)
+      id
+    }
+    val store = ThreadStore()
+    assertEquals(listOf("t1-u"), store.peekTranscript(id).map { it.key })
+    // Read from the file each time: a line added to the file is seen by the next peek.
+    val file = home.resolve("threads").resolve(id).resolve("transcript.jsonl")
+    java.nio.file.Files.writeString(file, java.nio.file.Files.readString(file) + """{"type":"AgentMessage","key":"t1-a","text":"second"}""" + "\n")
+    assertEquals(listOf("t1-u", "t1-a"), store.peekTranscript(id).map { it.key })
+    // What the store holds in memory, written or not yet, is what a peek gives.
+    store.append(id, TranscriptItem.AgentMessage("t2-a", "third, not yet on disk"))
+    assertEquals(listOf("t1-u", "t1-a", "t2-a"), store.peekTranscript(id).map { it.key })
+    assertEquals(store.transcript(id), store.peekTranscript(id))
+    assertEquals(emptyList<TranscriptItem>(), store.peekTranscript("no-such-thread"))
+  }
 }

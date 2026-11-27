@@ -1,0 +1,125 @@
+package j3.palette
+
+import j3.agents.ToolStatus
+import j3.threads.TranscriptItem
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class MessageIndexTest {
+  private fun user(key: String, text: String) = TranscriptItem.UserMessage(key, text)
+  private fun agent(key: String, text: String) = TranscriptItem.AgentMessage(key, text)
+
+  @Test
+  fun `messages of the user and of the agent are found, whatever the case`() {
+    val index = MessageIndex()
+    index.put("A", "Share links", listOf(user("t1-u", "Add expiring share links"), agent("t1-a", "I added the ShareLink class.")))
+    assertEquals(
+      listOf(PaletteItem.MessageItem("A", "t1-a", "I added the ShareLink class.", "Share links"), PaletteItem.MessageItem("A", "t1-u", "Add expiring share links", "Share links")),
+      index.search("SHARE"),
+    )
+    assertEquals(emptyList<PaletteItem.MessageItem>(), index.search("nothing like this"))
+  }
+
+  @Test
+  fun `thoughts, tool calls, output and notices are not searched`() {
+    val index = MessageIndex()
+    index.put("A", "T", listOf(
+      TranscriptItem.Thought("t1-t", "needle in a thought"),
+      TranscriptItem.ToolCall("t1-tool", "needle tool", "execute", ToolStatus.DONE, output = "needle output"),
+      TranscriptItem.Notice("t1-n", "needle notice", false),
+    ))
+    assertEquals(emptyList<PaletteItem.MessageItem>(), index.search("needle"))
+  }
+
+  @Test
+  fun `a query of fewer than two characters searches no messages`() {
+    val index = MessageIndex()
+    index.put("A", "T", listOf(user("t1-u", "a b c")))
+    assertEquals(0, index.search("").size)
+    assertEquals(0, index.search("a").size)
+    assertEquals(0, index.search(" a ").size)
+    assertEquals(1, index.search("a b").size)
+  }
+
+  @Test
+  fun `the snippet is about 80 characters around the first match, on one line`() {
+    val index = MessageIndex()
+    val before = "word ".repeat(40)
+    val after = " tail".repeat(40)
+    index.put("A", "T", listOf(agent("t1-a", "${before}the NEEDLE is here\nand a second needle$after")))
+    val snippet = index.search("needle").single().snippet
+    assertTrue(snippet.contains("NEEDLE"), snippet)
+    assertTrue(snippet.startsWith("…") && snippet.endsWith("…"), snippet)
+    assertFalse(snippet.contains("\n"), snippet)
+    assertTrue(snippet.length in 60..82, "${snippet.length}: $snippet")
+    // The match is near the start of what is shown, with some of what comes before it.
+    assertTrue(snippet.indexOf("NEEDLE") in 10..40, snippet)
+    // A short message is shown whole, and a match at the very start or end has no dots on that side.
+    index.put("B", "T", listOf(user("t1-u", "needle"), agent("t1-a", "needle first, " + "then much more text ".repeat(10)), agent("t2-a", "much text first ".repeat(10) + "last needle")))
+    val byKey = index.search("needle", limit = 10).filter { it.threadId == "B" }.associate { it.itemKey to it.snippet }
+    assertEquals("needle", byKey["t1-u"])
+    assertTrue(byKey["t1-a"]!!.startsWith("needle first") && byKey["t1-a"]!!.endsWith("…"), byKey["t1-a"])
+    assertTrue(byKey["t2-a"]!!.startsWith("…") && byKey["t2-a"]!!.endsWith("last needle"), byKey["t2-a"])
+  }
+
+  @Test
+  fun `results are capped, the thread put last first and its newest message first`() {
+    val index = MessageIndex()
+    index.put("A", "Old", (1..5).map { agent("t$it-a", "needle $it") })
+    index.put("B", "New", (1..5).map { agent("t$it-a", "needle $it") })
+    assertEquals(listOf("B" to "t5-a", "B" to "t4-a", "B" to "t3-a"), index.search("needle", limit = 3).map { it.threadId to it.itemKey })
+    assertEquals(8, index.search("needle").size)
+    assertEquals(listOf("B", "B", "B", "B", "B", "A", "A", "A"), index.search("needle").map { it.threadId })
+  }
+
+  @Test
+  fun `putting a thread again replaces its messages and its title`() {
+    val index = MessageIndex()
+    index.put("A", "Before", listOf(user("t1-u", "the old words"), agent("t1-a", "an answer")))
+    index.put("A", "After", listOf(user("t1-u", "the new words"), agent("t1-a", "an answer")))
+    assertEquals(emptyList<PaletteItem.MessageItem>(), index.search("old words"))
+    assertEquals(listOf(PaletteItem.MessageItem("A", "t1-u", "the new words", "After")), index.search("new words"))
+    assertEquals("After", index.search("answer").single().threadTitle)
+  }
+
+  @Test
+  fun `a removed thread is not found`() {
+    val index = MessageIndex()
+    index.put("A", "T", listOf(user("t1-u", "needle")))
+    index.put("B", "T", listOf(user("t1-u", "needle")))
+    index.remove("A")
+    assertEquals(listOf("B"), index.search("needle").map { it.threadId })
+    index.remove("unknown")
+    assertEquals(1, index.size)
+  }
+
+  @Test
+  fun `the index keeps a limited number of threads, the ones put last`() {
+    val index = MessageIndex(maxThreads = 3)
+    for (id in listOf("A", "B", "C", "D")) index.put(id, id, listOf(user("t1-u", "needle")))
+    assertEquals(listOf("D", "C", "B"), index.search("needle").map { it.threadId })
+    // Put again, a thread counts as put last.
+    index.put("B", "B", listOf(user("t1-u", "needle")))
+    index.put("E", "E", listOf(user("t1-u", "needle")))
+    assertEquals(listOf("E", "B", "D"), index.search("needle").map { it.threadId })
+    assertEquals(3, index.size)
+  }
+
+  @Test
+  fun `a search can be given up between two threads`() {
+    val index = MessageIndex()
+    for (n in 1..50) index.put("T$n", "T", listOf(user("t1-u", "needle")))
+    var asked = 0
+    val found = index.search("needle", limit = 100) { ++asked <= 10 }
+    assertTrue(found.size <= 10, "${found.size}")
+  }
+
+  @Test
+  fun `text whose lower case has another length is still found and shown`() {
+    val index = MessageIndex()
+    index.put("A", "T", listOf(user("t1-u", "İİİİİİİİ then the needle")))
+    assertTrue(index.search("needle").single().snippet.contains("needle"))
+  }
+}

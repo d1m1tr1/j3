@@ -63,4 +63,22 @@ class FindInThreadTest {
     assertEquals(0, nextMatch(2, 3, forward = true))
     assertEquals(1, nextMatch(2, 5, forward = false))
   }
+
+  @Test
+  fun `a request made before the chat is there waits for it, once and not for long`() {
+    FindRequests.open("T1", "share", nowMs = 1_000)
+    assertEquals("share", FindRequests.takePending("T1", nowMs = 2_000)?.query)
+    assertEquals(null, FindRequests.takePending("T1", nowMs = 2_000))
+    // Too late: the find bar must not open by itself a minute after it was asked for.
+    FindRequests.open("T2", "x", nowMs = 1_000)
+    assertEquals(null, FindRequests.takePending("T2", nowMs = 1_000 + FindRequests.PENDING_MS + 1))
+    // A chat that was there took the request as it came.
+    FindRequests.open("T3", "x", nowMs = 1_000)
+    FindRequests.handled("T3")
+    assertEquals(null, FindRequests.takePending("T3", nowMs = 1_001))
+    // Another thread's request is not this one's.
+    FindRequests.open("T4", "x", nowMs = 1_000)
+    assertEquals(null, FindRequests.takePending("T5", nowMs = 1_001))
+    assertEquals("x", FindRequests.takePending("T4", nowMs = 1_001)?.query)
+  }
 }
