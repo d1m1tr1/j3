@@ -1,5 +1,6 @@
 package j3.ui.chat
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,10 +10,12 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -27,6 +30,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,6 +115,7 @@ private class LogContext(
  * model looks at a bounded piece of each text, and reads no file. While the turn runs they are worked out once a
  * second as well, for the clocks.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WorkLogView(
   block: ChatBlock.Activity, open: Boolean, onToggle: () -> Unit, elapsed: Long?, workDir: String?,
@@ -123,13 +128,17 @@ internal fun WorkLogView(
   val dim = JewelTheme.globalColors.text.info
   val context = LogContext(block, toggled, onOpenDiff, item)
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-    Row(Modifier.height(26.dp).clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      Text(if (open) "▾" else "▸", color = dim)
-      Text(activityLabel(block, elapsed), color = dim, maxLines = 1)
-      Spacer(Modifier.size(4.dp))
+    // The counts go to a second line when the column is too narrow for them: none is cut off at the right.
+    FlowRow(Modifier.heightIn(min = 26.dp).clickable(onClick = onToggle), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.Center) {
+      Row(Modifier.height(26.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (open) "▾" else "▸", color = dim)
+        Text(activityLabel(block, elapsed), color = dim, maxLines = 1)
+      }
       for ((kind, count) in log.first.counts) {
-        Mark(kind, StepEnd.DONE)
-        Text("$count", color = dim, fontSize = 12.sp)
+        Row(Modifier.height(26.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Mark(kind, StepEnd.DONE)
+          Text("$count", color = dim, fontSize = 12.sp, maxLines = 1)
+        }
       }
     }
     for (row in if (open) log.second else outsideFold(log.second)) WorkRowView(row, context)
@@ -282,8 +291,24 @@ private fun Mark(kind: StepKind, end: StepEnd) {
     kind == StepKind.AGENT -> "⑂"
     else -> "✳"
   }
+  // One square for every kind. The fonts at hand draw `⌕` and `⑂` at half the size of the others, so these two are drawn as shapes.
   Box(Modifier.size(18.dp).background(tint.copy(alpha = 0.16f), RoundedCornerShape(5.dp)), contentAlignment = Alignment.Center) {
-    if (end == StepEnd.RUNNING) Box(Modifier.size(7.dp).background(tint, CircleShape))
-    else Text(glyph, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    when {
+      end == StepEnd.RUNNING -> Box(Modifier.size(7.dp).background(tint, CircleShape))
+      !bad && kind == StepKind.SEARCH -> Canvas(Modifier.size(12.dp)) {
+        val w = size.width
+        drawCircle(tint, radius = w * 0.30f, center = Offset(w * 0.42f, w * 0.42f), style = Stroke(width = w * 0.13f))
+        drawLine(tint, Offset(w * 0.65f, w * 0.65f), Offset(w * 0.92f, w * 0.92f), strokeWidth = w * 0.15f)
+      }
+      !bad && kind == StepKind.AGENT -> Canvas(Modifier.size(12.dp)) {
+        val w = size.width
+        val line = w * 0.12f
+        drawLine(tint, Offset(w * 0.5f, w * 0.92f), Offset(w * 0.5f, w * 0.55f), strokeWidth = line)
+        drawLine(tint, Offset(w * 0.5f, w * 0.55f), Offset(w * 0.2f, w * 0.2f), strokeWidth = line)
+        drawLine(tint, Offset(w * 0.5f, w * 0.55f), Offset(w * 0.8f, w * 0.2f), strokeWidth = line)
+        for (tip in listOf(Offset(w * 0.2f, w * 0.16f), Offset(w * 0.8f, w * 0.16f), Offset(w * 0.5f, w * 0.9f))) drawCircle(tint, radius = w * 0.11f, center = tip)
+      }
+      else -> Text(glyph, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+    }
   }
 }

@@ -127,6 +127,8 @@ fun workLog(
       review -> if (permission != null && !open) StepEnd.DONE else if (running) StepEnd.RUNNING else StepEnd.INTERRUPTED
       // Said first: a call the user refused is not shown as one that simply ran, whatever the agent calls it afterwards.
       chosen != null && !chosen.allows -> StepEnd.REJECTED
+      // A command the agent calls completed that says itself it went wrong.
+      tool.status == ToolStatus.DONE && tool.exitCode != null && tool.exitCode != 0 -> StepEnd.FAILED
       tool.status == ToolStatus.DONE -> StepEnd.DONE
       tool.status == ToolStatus.FAILED -> if (tool.interrupted) StepEnd.INTERRUPTED else StepEnd.FAILED
       running -> StepEnd.RUNNING
@@ -468,6 +470,17 @@ internal fun plain(text: String, limit: Int, oneLine: Boolean): String {
   return out.toString()
 }
 
+/** Where the last [lines] lines of [text] before [end] begin. Nothing before [from] is looked at: the answer is [from] when the lines begin before it. */
+internal fun tailStart(text: CharSequence, from: Int, end: Int, lines: Int): Int {
+  var found = 0
+  var at = end - 1
+  while (at >= from) {
+    if (text[at] == '\n' && ++found == lines) return at + 1
+    at--
+  }
+  return from
+}
+
 /**
  * A step opened in place: the whole command, the last lines of its output, and one line that says how it ended and
  * who allowed it. [permission] is the answered request for this call, when there was one.
@@ -483,14 +496,7 @@ fun stepDetail(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permiss
     var end = text.length
     while (end > from && (text[end - 1] == '\n' || text[end - 1] == '\r')) end--
     if (end > from) {
-      var start = end
-      var lines = 0
-      while (lines < TAIL_LINES) {
-        val breakAt = text.lastIndexOf('\n', start - 1)
-        lines++
-        if (breakAt < from) { start = from; break }
-        start = if (lines == TAIL_LINES) breakAt + 1 else breakAt
-      }
+      val start = tailStart(text, from, end, TAIL_LINES)
       if (from > 0) more = -1 else for (i in 0 until start) if (text[i] == '\n') more++
       val tail = text.substring(start, end)
       // A tail too long to draw keeps its end, which is where a command says how it went.

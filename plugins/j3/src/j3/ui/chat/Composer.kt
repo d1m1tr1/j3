@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -450,7 +451,8 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
         }
       },
     )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    // In a narrow column the row wraps as a whole: no button is squeezed until its label breaks.
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       ModelPicker(state, model, pickerOpen) { pickerOpen = it }
       ListComboBox(
         items = state.permissionModes.map { it.label },
@@ -459,9 +461,9 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
         modifier = Modifier.widthIn(min = 150.dp, max = 200.dp),
       )
       // Nothing before the agent's first report: never a zero nobody measured.
-      contextMeter(state.usage)?.let { ContextRing(it) }
-      if (chooseFiles != null) OutlinedButton(onClick = { attach(chooseFiles()) }) { Text("Attach") }
-      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
+      contextMeter(state.usage)?.let { Box(Modifier.align(Alignment.CenterVertically)) { ContextRing(it) } }
+      if (chooseFiles != null) OutlinedButton(onClick = { attach(chooseFiles()) }) { Text("Attach", maxLines = 1, softWrap = false) }
+      Row(Modifier.weight(1f).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.End) {
         if (state.running) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { model.stop() }) { Text("Stop") }

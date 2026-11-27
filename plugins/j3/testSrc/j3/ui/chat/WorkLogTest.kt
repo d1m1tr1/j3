@@ -326,6 +326,39 @@ class WorkLogTest {
   }
 
   @Test
+  fun `a command that completed with an exit code that is not zero failed`() {
+    val bad = tool("2", "make test", "execute", exit = 2)
+    assertEquals(Triple(StepEnd.FAILED, "Failed", "exit 2 · 0.3s"), line(bad).let { Triple(it.end, it.verb, it.meta) })
+    assertEquals(StepEnd.DONE, line(tool("2", "make test", "execute", exit = 0)).end)
+    // A refusal is still said first.
+    assertEquals(StepEnd.REJECTED, line(bad, perm("2", "reject")).end)
+    // It joins no group, a fold does not hide it, and its subagent counts it.
+    val rows = rows(tool("1", "ls", "execute"), bad, tool("3", "pwd", "execute"))
+    assertEquals(listOf("Ran ls", "Failed make test", "Ran pwd"), shape(rows))
+    assertEquals(listOf("Failed make test"), shape(outsideFold(rows)))
+    val agent = rows(tool("a", "Rebuild", "other", toolName = "Task"), tool("a1", "make", "execute", exit = 1, parent = "a"), tool("a2", "ls", "execute", parent = "a")).single() as WorkRow.Agent
+    assertEquals("1 failed", agent.line.note)
+  }
+
+  @Test
+  fun `the last lines of an output are looked for in its end only`() {
+    class Watched(val text: String) : CharSequence by text {
+      var lowest = Int.MAX_VALUE
+      override fun get(index: Int): Char {
+        lowest = minOf(lowest, index)
+        return text[index]
+      }
+    }
+    val one = Watched("x".repeat(1_000))
+    assertEquals(900, tailStart(one, 900, 1_000, 12))
+    assertTrue(one.lowest >= 900, "looked at ${one.lowest}")
+    val lines = Watched("a\nb\nc\nd")
+    assertEquals(4, tailStart(lines, 0, 7, 2))
+    assertEquals(0, tailStart(lines, 0, 7, 12))
+    assertEquals(3, tailStart(lines, 3, 7, 12))
+  }
+
+  @Test
   fun `a huge command and a huge output are cut before they are drawn`() {
     val detail = stepDetail(tool("1", "x".repeat(2_000_000), "execute", output = "y".repeat(2_000_000) + "\n‮end\u0007"), null)
     assertEquals(8_001, detail.command.length)
