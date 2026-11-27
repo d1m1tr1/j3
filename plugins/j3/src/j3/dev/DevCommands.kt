@@ -144,6 +144,7 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev usage-popup: $seen " +
                      "model=${j3.usage.usagePanels(j3.usage.AccountUsageService.getInstance().usage.value, j3.ui.UsagePopup.AGENTS, now)}")
           }
+          "rewind" -> rewind(project)
           "markdown" -> say(project, "markdown")
           "find" -> {
             say(project, "markdown")
@@ -950,6 +951,33 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     LOG.info("j3 dev say $prompt: items=${sessions.store.transcript(thread.id).size}")
     return thread.id
+  }
+
+  /**
+   * A Replay thread with three turns that is taken back to before its second message, left open in front: the cut's
+   * line with Undo, the notice, and the message in the box. The dialog is not opened: what it would say is logged.
+   */
+  private suspend fun rewind(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val session = sessions.get(thread.id)
+    session.send("pwd")
+    session.send("Also rename the column to expires_at and update every caller")
+    session.send("count")
+    delay(500)
+    val changed = session.changedSince("t2-u")
+    val offer = withContext(Dispatchers.IO) { j3.ui.chat.rewindOffer(sessions.store.get(thread.id)!!, sessions.store.transcript(thread.id), "t2-u", changed) }
+    LOG.info("j3 dev rewind: offer=$offer dialog=${offer?.let { j3.ui.chat.rewindDialog(it) }}")
+    val text = session.rewind("t2-u", restoreFiles = false)
+    if (text != null) j3.ui.chat.ComposerRequests.type(thread.id, text)
+    delay(1500)
+    val all = sessions.store.transcript(thread.id)
+    val cut = all.filterIsInstance<TranscriptItem.Cut>().lastOrNull()
+    LOG.info("j3 dev rewind: text=$text items=${all.size} shown=${j3.threads.visibleItems(all).map { it.key }} line=${cut?.let { j3.ui.chat.cutLine(all, it, false) }} sessionId=${sessions.store.get(thread.id)?.sessionId} handoffDue=${sessions.store.get(thread.id)?.handoffDue}")
   }
 
   private fun settleLast() {

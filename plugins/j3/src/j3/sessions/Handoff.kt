@@ -1,0 +1,53 @@
+package j3.sessions
+
+import j3.threads.TranscriptItem
+
+/** The line that begins the conversation handed to a new agent session, and the line that ends it. */
+const val HANDOFF_START = "[j3: the conversation so far]"
+const val HANDOFF_END = "[j3: end of the conversation so far]"
+
+/** What the thread says where its agent starts a new session with the conversation handed over. */
+const val NEW_SESSION_NOTICE = "The agent starts a new session from here; it is given the conversation above as text."
+
+/** The most characters of conversation a handoff carries. */
+const val HANDOFF_MAX_CHARS = 20_000
+
+/**
+ * The conversation in [shown], as text for an agent session that has not seen it: the user's messages and the
+ * agent's answers, in order, between [HANDOFF_START] and [HANDOFF_END]. Over [maxChars] the oldest go and the text
+ * says so. Null when [shown] has no message: there is nothing to hand over.
+ *
+ * [shown] is the transcript as the thread shows it: without what a cut hides.
+ */
+fun handoffText(shown: List<TranscriptItem>, maxChars: Int = HANDOFF_MAX_CHARS): String? {
+  val said = shown.mapNotNull { item ->
+    when (item) {
+      is TranscriptItem.UserMessage -> if (item.text.isBlank()) null else "User: ${item.text.trim()}"
+      is TranscriptItem.AgentMessage -> if (item.text.isBlank()) null else "Agent: ${item.text.trim()}"
+      else -> null
+    }
+  }
+  if (said.isEmpty()) return null
+  // The newest are kept: they say where the work stands.
+  val kept = ArrayDeque<String>()
+  var length = 0
+  var cut = false
+  for (entry in said.asReversed()) {
+    val room = maxChars - length
+    if (entry.length + 2 <= room) {
+      kept.addFirst(entry)
+      length += entry.length + 2
+      continue
+    }
+    cut = true
+    // The newest entry alone is too long: its end is kept.
+    if (kept.isEmpty() && room > 0) kept.addFirst("…" + entry.takeLast(room))
+    break
+  }
+  val head = "You are in a new session and have not seen this conversation. j3 gives it to you as text. " +
+             "The files of the folder may have changed since: read them before you rely on what is said here."
+  return (listOf(HANDOFF_START, head) + (if (cut) listOf("(The start of the conversation is left out.)") else emptyList()) + kept + HANDOFF_END).joinToString("\n\n")
+}
+
+/** [text] as it goes to an agent that is handed [handoff] with it; [text] alone when there is nothing to hand over. */
+fun withHandoff(handoff: String?, text: String): String = if (handoff == null) text else "$handoff\n\n$text"

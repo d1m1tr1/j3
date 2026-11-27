@@ -50,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import com.intellij.openapi.application.EDT
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -276,6 +277,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
         // Given to the agent in the middle of its turn, not at the start of one.
         if (item.steer) Text("Steer", color = colors.text.info, fontSize = 12.sp)
         if (item.text.isNotEmpty()) CopyLink(item.text)
+        if (!item.steer) EditFromHereLink(item, model)
       }
     }
     is TranscriptItem.AgentMessage -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -292,6 +294,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Permission -> PermissionView(item, model)
     is TranscriptItem.Question -> QuestionView(item, model)
     is TranscriptItem.Notice -> Text(item.text, color = if (item.isError) colors.text.error else colors.text.info)
+    is TranscriptItem.Cut -> CutView(item, model)
   }
 }
 
@@ -301,6 +304,40 @@ private fun QuestionView(item: TranscriptItem.Question, model: ChatViewModel) {
   val state by model.state.collectAsState()
   Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
     for (line in questionLines(item, inRunningTurn(state.items, item.key, state.running))) Text(line, color = JewelTheme.globalColors.text.info)
+  }
+}
+
+/** Where the conversation was cut back: one line, with Undo for as long as nothing came after it. */
+@Composable
+private fun CutView(item: TranscriptItem.Cut, model: ChatViewModel) {
+  val state by model.state.collectAsState()
+  val dim = JewelTheme.globalColors.text.info
+  // The message it names is hidden: the line was worked out from the whole transcript, with the state.
+  val line = state.cuts[item.key] ?: return
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Text("↶", color = dim)
+    Text(line.text, color = dim, modifier = Modifier.weight(1f, fill = false))
+    if (line.canUndo) DisableSelection {
+      Text("Undo", color = JewelTheme.globalColors.text.normal, fontSize = 12.sp, modifier = Modifier.clickable { model.undoRewind(item.key) })
+    }
+  }
+}
+
+/** Under the user's own message, while no turn runs: goes back to before it, after asking. */
+@Composable
+private fun EditFromHereLink(item: TranscriptItem.UserMessage, model: ChatViewModel) {
+  val state by model.state.collectAsState()
+  if (state.running) return
+  val scope = rememberCoroutineScope()
+  DisableSelection {
+    Text("Edit from here", color = JewelTheme.globalColors.text.info, fontSize = 12.sp, modifier = Modifier.clickable {
+      scope.launch {
+        // Worked out off the UI thread; the dialog is the platform's own, on it.
+        val offer = model.rewindOffer(item.key) ?: return@launch
+        val restore = withContext(Dispatchers.EDT) { askRewind(rewindDialog(offer)) } ?: return@launch
+        model.rewind(item.key, restore)
+      }
+    })
   }
 }
 

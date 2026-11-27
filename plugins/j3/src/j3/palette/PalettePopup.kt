@@ -94,7 +94,7 @@ internal class PaletteService(private val scope: CoroutineScope) {
   /** A project's name by its folder. Working it out asks the file system. */
   private val projectNames = ConcurrentHashMap<String, String>()
 
-  private val feeder = MessageIndexFeeder(index, { sessions.store.list() }, { sessions.store.get(it) }, { sessions.store.peekTranscript(it) }, MAX_THREADS)
+  private val feeder = MessageIndexFeeder(index, { sessions.store.list() }, { sessions.store.get(it) }, { j3.threads.visibleItems(sessions.store.peekTranscript(it)) }, MAX_THREADS)
 
   /** Starts building the message index, once. */
   fun ensureIndex() {

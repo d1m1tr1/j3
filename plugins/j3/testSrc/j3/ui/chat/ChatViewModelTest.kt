@@ -50,6 +50,32 @@ class ChatViewModelTest {
   private suspend fun ChatViewModel.await(what: (ChatState) -> Boolean): ChatState = withTimeout(10_000) { state.first(what) }
 
   @Test
+  fun `what a cut hides is not in the state, the cut has its line, and undo brings it back`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.send("pwd")
+      f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      f.model.send("count")
+      f.model.await { s -> !s.running && s.items.count { it is TranscriptItem.UserMessage } == 2 && s.items.count { it is TranscriptItem.AgentMessage } == 2 }
+      // Not a repository: the conversation can go back, the files cannot, and the offer says why.
+      val offer = f.model.rewindOffer("t2-u")!!
+      assertEquals(0, offer.laterTurns)
+      assertFalse(offer.canRestoreFiles)
+      f.model.rewind("t2-u", restoreFiles = false).join()
+      val cut = f.model.await { s -> s.items.any { it is TranscriptItem.Cut } }
+      assertEquals(listOf("pwd"), cut.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+      assertEquals(listOf("pwd"), f.model.recall())
+      val key = cut.items.filterIsInstance<TranscriptItem.Cut>().single().key
+      assertEquals(CutLine("Went back to before “count”. Files kept as they are.", true), cut.cuts[key])
+      // Still a thread that has had messages: where it works and who answers stay as they are.
+      assertTrue(f.store.transcript(f.id).any { it.key == "t2-u" })
+      f.model.undoRewind(key).join()
+      val back = f.model.await { s -> s.items.none { it is TranscriptItem.Cut } }
+      assertEquals(listOf("pwd", "count"), back.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+    }
+  }
+
+  @Test
   fun `state follows the store`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

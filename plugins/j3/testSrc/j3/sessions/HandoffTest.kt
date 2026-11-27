@@ -1,0 +1,53 @@
+package j3.sessions
+
+import j3.threads.TranscriptItem
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** The conversation as text for an agent session that has not seen it. */
+class HandoffTest {
+  private fun user(n: Int, text: String) = TranscriptItem.UserMessage("t$n-u", text)
+  private fun agent(n: Int, text: String) = TranscriptItem.AgentMessage("t$n-m0", text)
+
+  @Test
+  fun `the handoff has the user's messages and the agent's answers in order, between its two lines`() {
+    val text = handoffText(listOf(
+      user(1, "Add the column"), TranscriptItem.Thought("t1-th", "thinking"), agent(1, "Done: it is in migration 0042."),
+      TranscriptItem.Notice("t1-n", "Stopped.", false), user(2, "  Rename it  "), agent(2, ""),
+    ))!!
+    assertTrue(text.startsWith(HANDOFF_START + "\n\n"))
+    assertTrue(text.endsWith("\n\n" + HANDOFF_END))
+    val body = text.substringAfter("rely on what is said here.\n\n").substringBefore("\n\n$HANDOFF_END")
+    assertEquals("User: Add the column\n\nAgent: Done: it is in migration 0042.\n\nUser: Rename it", body)
+    assertFalse("thinking" in text || "Stopped." in text)
+  }
+
+  @Test
+  fun `nothing said is nothing to hand over`() {
+    assertNull(handoffText(emptyList()))
+    assertNull(handoffText(listOf(TranscriptItem.Notice("n", "Working in a new worktree.", false), user(1, " "))))
+    assertEquals("go on", withHandoff(null, "go on"))
+    assertEquals("$HANDOFF_START\n\nx\n\n$HANDOFF_END\n\ngo on", withHandoff("$HANDOFF_START\n\nx\n\n$HANDOFF_END", "go on"))
+  }
+
+  @Test
+  fun `over the cap the newest are kept and the text says the start is left out`() {
+    val items = (1..40).flatMap { n -> listOf(user(n, "question $n " + "q".repeat(100)), agent(n, "answer $n " + "a".repeat(100))) }
+    val text = handoffText(items, maxChars = 1_000)!!
+    assertTrue("(The start of the conversation is left out.)" in text)
+    assertTrue("answer 40 " in text && "question 40 " in text)
+    assertFalse("question 1 " in text)
+    val body = text.substringAfter("left out.)\n\n").substringBefore("\n\n$HANDOFF_END")
+    assertTrue(body.length <= 1_000, body.length.toString())
+    // Whole entries, oldest first.
+    assertTrue(body.startsWith("User: ") || body.startsWith("Agent: "))
+    // One entry that is longer than the cap by itself keeps its end.
+    val long = handoffText(listOf(user(1, "start " + "x".repeat(5_000) + " end")), maxChars = 200)!!
+    assertTrue(" end" in long && "start x" !in long && "…x" in long, long)
+    // Under the cap nothing is said about a cut.
+    assertFalse("left out" in handoffText(items.take(2))!!)
+  }
+}

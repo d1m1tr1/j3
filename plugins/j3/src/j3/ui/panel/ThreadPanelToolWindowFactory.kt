@@ -269,7 +269,7 @@ internal class ThreadPanelController(private val project: Project, private val s
   private suspend fun readFolder(threadId: String?, reads: Long): FolderFacts? {
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     return withContext(Dispatchers.IO) {
-      val turns = sessions.store.peekTranscript(thread.id).count { it is j3.threads.TranscriptItem.UserMessage && !it.steer }
+      val turns = j3.threads.visibleItems(sessions.store.peekTranscript(thread.id)).count { it is j3.threads.TranscriptItem.UserMessage && !it.steer }
       if (Scratch.isScratch(thread.projectPath)) return@withContext FolderFacts(thread.id, null, null, null, null, turns, reads)
       val actions = ProjectActions.load(thread.projectPath)
       val status = thread.worktreePath?.let { path -> runCatching { WorktreeManager().status(path) }.getOrNull() }

@@ -94,6 +94,11 @@ data class J3Thread(
    * does not wait, and when the newest request was answered and an older one is still open.
    */
   val waitingOn: String? = null,
+  /**
+   * The conversation was cut back and the agent's session ended with it: the next message starts a new agent session
+   * and carries the conversation that is kept, as text. Cleared when that message went to the agent.
+   */
+  val handoffDue: Boolean = false,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
@@ -178,4 +183,42 @@ sealed interface TranscriptItem {
 
   @Serializable @SerialName("Notice")
   data class Notice(override val key: String, val text: String, val isError: Boolean) : TranscriptItem
+
+  /**
+   * Marks where the conversation was cut back: every item from the one with [fromKey] up to this marker is hidden.
+   * The hidden items stay in the transcript; taking the marker out shows them again. [filesRestored] says the files
+   * of the folder were put back as well, and [safetyCheckpoint] is the snapshot of the folder as it was just before.
+   */
+  @Serializable @SerialName("Cut")
+  data class Cut(
+    override val key: String, val fromKey: String, val at: Long, val filesRestored: Boolean = false, val safetyCheckpoint: Int? = null,
+  ) : TranscriptItem
+}
+
+/**
+ * [items] as the thread shows them: without what a [TranscriptItem.Cut] hides. The cut itself stays, as one line.
+ * A cut whose message is not there hides nothing. The very list when there is no cut.
+ */
+fun visibleItems(items: List<TranscriptItem>): List<TranscriptItem> {
+  if (items.none { it is TranscriptItem.Cut }) return items
+  val shown = ArrayList<TranscriptItem>(items.size)
+  for (item in items) {
+    if (item is TranscriptItem.Cut) {
+      val from = shown.indexOfFirst { it.key == item.fromKey }
+      // An earlier cut that lies in what this one hides goes with it.
+      if (from >= 0) shown.subList(from, shown.size).clear()
+    }
+    shown += item
+  }
+  return shown
+}
+
+/**
+ * Whether the cut [cutKey] is the last thing that happened in [items]: nothing follows it but what was written with
+ * it, whose keys begin with the cut's own. Only then can it be undone.
+ */
+fun cutIsLast(items: List<TranscriptItem>, cutKey: String): Boolean {
+  val at = items.indexOfFirst { it.key == cutKey }
+  if (at < 0 || items[at] !is TranscriptItem.Cut) return false
+  return (at + 1 until items.size).all { items[it].key.startsWith("$cutKey-") }
 }

@@ -22,6 +22,7 @@ import j3.sessions.ThreadSession
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
+import j3.threads.visibleItems
 import j3.usage.ThreadUsage
 import j3.usage.LimitBanner
 import j3.usage.continueLabel
@@ -57,6 +58,8 @@ data class ChatState(
   val effortId: String?,
   /** Review comments waiting to go out with the next message. */
   val comments: List<ReviewComment> = emptyList(),
+  /** The line of each cut that is shown, by the cut's key. */
+  val cuts: Map<String, CutLine> = emptyMap(),
   /** Follow-ups waiting for the running turn to end. */
   val queued: List<QueuedMessage> = emptyList(),
   /** When the running turn started, for the clock on it; null when nothing runs. */
@@ -584,6 +587,26 @@ class ChatViewModel(
     scope.launch { session.selectPermissionMode(mode) }
   }
 
+  /**
+   * What going back to before the message [messageKey] would do, for the dialog that asks. Null when it is not on
+   * offer: a turn runs, or the message is not one to go back to. Asks git how many files would change, off the UI thread.
+   */
+  suspend fun rewindOffer(messageKey: String): RewindOffer? {
+    val changed = session.changedSince(messageKey)
+    return withContext(Dispatchers.IO) {
+      val thread = store.get(threadId) ?: return@withContext null
+      rewindOffer(thread, store.transcript(threadId), messageKey, changed)
+    }
+  }
+
+  /** Cuts the conversation back to before [messageKey], with the files when [restoreFiles], and puts the message in the box. */
+  fun rewind(messageKey: String, restoreFiles: Boolean): Job = scope.launch {
+    session.rewind(messageKey, restoreFiles)?.let { ComposerRequests.type(threadId, it) }
+  }
+
+  /** Takes the cut [cutKey] back, while it still can be. */
+  fun undoRewind(cutKey: String): Job = scope.launch { session.undoRewind(cutKey) }
+
   fun selectEffort(id: String) {
     scope.launch { session.selectEffort(id) }
   }
@@ -596,7 +619,9 @@ class ChatViewModel(
   private fun read(): ChatState {
     val thread = store.get(threadId)
     val running = thread?.state == ThreadState.WORKING || thread?.state == ThreadState.WAITING
-    val items = if (thread == null) emptyList() else store.transcript(threadId)
+    val all = if (thread == null) emptyList() else store.transcript(threadId)
+    // What a cut hides is in the file and nowhere on show: not drawn, not found, not recalled.
+    val items = visibleItems(all)
     val agent = agents.firstOrNull { it.id == thread?.agentId }
     val facts = rowFacts?.takeIf { it.path == thread?.projectPath }
     return ChatState(
@@ -613,6 +638,7 @@ class ChatViewModel(
       efforts = session.efforts.value,
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),
+      cuts = items.filterIsInstance<TranscriptItem.Cut>().associate { it.key to cutLine(all, it, running) },
       queued = session.queued.value,
       turnStartedAt = thread?.turnStartedAt,
       commands = session.commands.value,
@@ -623,7 +649,7 @@ class ChatViewModel(
       continueLabel = thread?.let { continueLabel(it) },
       agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
       newThread = if (thread == null || facts == null) null else newThreadChoices(
-        thread, hasMessages(thread, items), projects(), facts.isRepository, facts.branches, facts.scratch,
+        thread, hasMessages(thread, all), projects(), facts.isRepository, facts.branches, facts.scratch,
         if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
       ),
       takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),

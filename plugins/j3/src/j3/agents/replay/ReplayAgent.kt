@@ -257,11 +257,19 @@ private class ReplaySession(override val sessionId: SessionId, private val model
 
   override suspend fun prompt(content: List<ContentBlock>, _meta: JsonElement?): Flow<Event> = flow {
     cancelled = false
-    val prompt = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
+    val heard = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
+    // A conversation handed over by j3 comes before the message itself: the message is what picks the scenario.
+    val prompt = heard.substringAfterLast(j3.sessions.HANDOFF_END)
     val seen = ReplayAgent.remembered.getOrPut(sessionId.value) { AtomicInteger() }.incrementAndGet()
     if (prompt.trim() == "count") {
       // Says how many prompts this session has seen, so a test can tell a resumed session from a new one.
       emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(seen.toString()))))
+      emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
+      return@flow
+    }
+    if (prompt.trim() == "echo") {
+      // Says back everything it was sent, so a test can see what reached the agent beside the message.
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text(heard))))
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
     }

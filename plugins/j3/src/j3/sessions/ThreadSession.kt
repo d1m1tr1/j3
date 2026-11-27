@@ -3,6 +3,7 @@ package j3.sessions
 import j3.agents.AgentCommand
 import j3.checkpoints.Checkpoint
 import j3.checkpoints.Checkpoints
+import j3.checkpoints.RestoreResult
 import j3.agents.Attachment
 import j3.agents.AttachmentKind
 import j3.agents.Message
@@ -27,6 +28,8 @@ import j3.usage.after
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.threads.TranscriptReducer
+import j3.threads.cutIsLast
+import j3.threads.visibleItems
 import j3.agents.PermissionChoice
 import j3.worktrees.SetupApprovals
 import j3.worktrees.SetupRunner
@@ -676,10 +679,16 @@ class ThreadSession(
         store.append(threadId, reducer.notice("Stopped.", isError = false))
         return false
       }
-      if (!hadConnection && !first && !resumed) {
+      // After a cut the agent starts anew, and the thread said so where it was cut. The conversation that is kept
+      // goes with this message as text, once. Not with a command of the agent's own, which must stand at the start:
+      // then it goes with the message after.
+      val handoffDue = store.get(threadId)?.handoffDue == true
+      val handsOver = handoffDue && !text.trimStart().startsWith("/")
+      if (!hadConnection && !first && !resumed && !handoffDue) {
         store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
       }
-      val outgoing = Message(text, message.attachments)
+      // What the agent is sent. The message is kept and shown as the user wrote it.
+      val outgoing = Message(if (handsOver) withHandoff(handoffText(visibleItems(before)), text) else text, message.attachments)
       // Only now is it known what this agent takes: the first message of a thread is written before the agent starts.
       // And only now are the files read: what is read here is what is sent, so nothing can change in between.
       val refusal = when {
@@ -698,6 +707,7 @@ class ThreadSession(
       // From here the message is on its way to the agent: whoever sent it may let go of what it was built from.
       // Not earlier: a turn that ends before this point (no worktree, agent would not start, stopped) delivered nothing.
       onAccepted()
+      if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
       val number = synchronized(gate) { turnNumber }
       var stopRepeated = false
       connection.prompt(outgoing).collect { event ->
@@ -844,35 +854,186 @@ class ThreadSession(
 
   /**
    * Takes the snapshot after turn [turn], on the side: the turn is over and recorded, and nothing of it waits for
-   * this. Old snapshots are dropped then, never one a message that is shown refers to. It does not end with the
-   * session's scope: a turn that was cut off because the scope ended still gets its snapshot. It has the time limit
+   * this. Old snapshots are dropped then, never one a message refers to. It is not cut short when the
+   * session's scope ends: a turn that was cut off because the scope ended still gets its snapshot. It has the time limit
    * of every snapshot instead.
    */
   private fun snapshotAfter(turn: Int) {
     val folder = snapshotFolder() ?: return
     val earlier = afterSnapshot
-    afterSnapshot = scope.launch(Dispatchers.IO + NonCancellable) {
-      earlier?.join()
-      // A thread that is being deleted, or is gone, gets no more snapshots.
-      if (synchronized(gate) { retired } || store.get(threadId) == null) return@launch
-      try {
-        val taken = withTimeoutOrNull(snapshotLimitMs) {
-          kotlinx.coroutines.runInterruptible {
-            val snapshots = checkpoints(folder)
-            snapshots.snapshot("after turn $turn")
-            snapshots.prune(referredCheckpoints())
+    // A job of the session's scope, so whoever waits for the scope to end waits for this too. It starts although
+    // the scope is over, and is not cut short.
+    afterSnapshot = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
+      withContext(NonCancellable) {
+        earlier?.join()
+        // A thread that is being deleted, or is gone, gets no more snapshots.
+        if (synchronized(gate) { retired } || store.get(threadId) == null) return@withContext
+        try {
+          val taken = withTimeoutOrNull(snapshotLimitMs) {
+            kotlinx.coroutines.runInterruptible {
+              val snapshots = checkpoints(folder)
+              snapshots.snapshot("after turn $turn")
+              snapshots.prune(referredCheckpoints())
+            }
           }
+          if (taken == null) LOG.warn("j3: the snapshot after turn $turn of thread $threadId took longer than $snapshotLimitMs ms and was stopped")
         }
-        if (taken == null) LOG.warn("j3: the snapshot after turn $turn of thread $threadId took longer than $snapshotLimitMs ms and was stopped")
-      }
-      catch (e: Exception) {
-        LOG.warn("j3: no snapshot after turn $turn of thread $threadId", e)
+        catch (e: Exception) {
+          LOG.warn("j3: no snapshot after turn $turn of thread $threadId", e)
+        }
       }
     }
   }
 
+  /**
+   * Runs [block] while nothing else of the session runs: no turn, and none can start until it is over. A message
+   * sent meanwhile waits and goes out afterwards. Null, and [block] does not run, while a turn runs or the thread is
+   * being deleted.
+   */
+  private suspend fun <T> whileIdle(block: suspend () -> T): T? {
+    val token = synchronized(gate) {
+      if (retired || workerActive) return null
+      claim()
+    }
+    try {
+      return block()
+    }
+    finally {
+      // What was sent meanwhile waits behind this claim: it is handed to a worker of its own, in one step with
+      // giving the claim up.
+      val goOn = synchronized(gate) {
+        if (!workerActive || workerToken != token) false
+        else if (pending.isEmpty() || retired) {
+          workerActive = false
+          preempt = false
+          false
+        }
+        else true
+      }
+      if (goOn) launchWorker(token)
+    }
+  }
+
+  /** The thread's folder when its files may be put back to a snapshot: only a worktree of the thread's own. */
+  private fun restorableFolder(thread: j3.threads.J3Thread): String? =
+    thread.worktreePath?.takeIf { !Scratch.isScratch(thread.projectPath) }
+
+  /** Puts the files of [folder] back to snapshot [number]. Null when there is no such snapshot or nothing could be done. Runs git: off the UI thread, and not cut short. */
+  private suspend fun restoreTo(folder: String, number: Int): RestoreResult? = withContext(Dispatchers.IO + NonCancellable) {
+    afterSnapshot?.join()
+    val snapshots = checkpoints(folder)
+    val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
+    snapshots.restore(target)
+  }
+
+  private fun restoreProblem(result: RestoreResult): String =
+    "Putting the files back did not finish: ${result.problem}. The folder as it was before is kept as snapshot #${result.safety.index} (${result.safety.label})."
+
+  /**
+   * How many files of the thread's folder differ from the snapshot taken before the message [messageKey]: what
+   * putting the files back would change. Null when that cannot be told: a turn runs, the thread does not work in a
+   * worktree of its own, or the snapshot is not kept. The folder as it is now is snapshotted for the comparison.
+   */
+  suspend fun changedSince(messageKey: String): Int? = whileIdle {
+    val thread = store.get(threadId) ?: return@whileIdle null
+    val number = (store.transcript(threadId).firstOrNull { it.key == messageKey } as? TranscriptItem.UserMessage)?.checkpoint ?: return@whileIdle null
+    val folder = restorableFolder(thread) ?: return@whileIdle null
+    withContext(Dispatchers.IO) {
+      afterSnapshot?.join()
+      val snapshots = checkpoints(folder)
+      val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
+      val now = snapshots.snapshot("before going back") ?: return@withContext null
+      snapshots.changedPaths(now, target).size
+    }
+  }
+
+  /**
+   * Cuts the conversation back to before the user's message [messageKey] and gives that message's text back, for
+   * the composer. With [restoreFiles] the files of the folder are put back to the snapshot taken before the message;
+   * the folder as it is now is snapshotted first, and the cut notes that snapshot. Nothing is deleted: what is cut
+   * stays in the transcript behind a [TranscriptItem.Cut]. The agent's session ends here: the next message starts a
+   * new one and carries the conversation that is kept, as text.
+   *
+   * Null, and nothing changes, when a turn runs; when the message is not one of the user's that is shown and started
+   * a turn; and, with [restoreFiles], when the thread does not work in a worktree of its own, the message has no
+   * snapshot, or the files could not be put back. A restore that stopped half way is said in the thread.
+   */
+  suspend fun rewind(messageKey: String, restoreFiles: Boolean): String? = whileIdle {
+    val thread = store.get(threadId) ?: return@whileIdle null
+    if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) return@whileIdle null
+    val items = store.transcript(threadId)
+    val message = visibleItems(items).firstOrNull { it.key == messageKey } as? TranscriptItem.UserMessage ?: return@whileIdle null
+    if (message.steer) return@whileIdle null
+    var safety: Int? = null
+    if (restoreFiles) {
+      val folder = restorableFolder(thread) ?: return@whileIdle null
+      val number = message.checkpoint ?: return@whileIdle null
+      val result = restoreTo(folder, number) ?: return@whileIdle null
+      if (result.problem != null) {
+        store.append(threadId, TranscriptItem.Notice("restore-${System.nanoTime()}", restoreProblem(result), isError = true))
+        store.flush(threadId)
+        return@whileIdle null
+      }
+      safety = result.safety.index
+    }
+    var at = System.currentTimeMillis()
+    while (items.any { it.key == "cut-$at" }) at++
+    val key = "cut-$at"
+    // The agent cannot take its conversation back: its session ends here, before the thread says so.
+    endAgentSession()
+    store.append(threadId, TranscriptItem.Cut(key, messageKey, at, filesRestored = restoreFiles, safetyCheckpoint = safety))
+    store.append(threadId, TranscriptItem.Notice("$key-n", NEW_SESSION_NOTICE, isError = false))
+    store.flush(threadId)
+    message.text
+  }
+
+  /**
+   * Takes the cut [cutKey] back: the conversation it hid is shown again, and when the files had been put back they
+   * return to the snapshot taken just before that. Only while the cut is the last thing that happened in the thread
+   * and no turn runs. The agent's session does not come back: the next message still starts a new one, with the
+   * whole conversation as text. False, and the cut stays, when it cannot be taken back.
+   */
+  suspend fun undoRewind(cutKey: String): Boolean = whileIdle {
+    val thread = store.get(threadId) ?: return@whileIdle false
+    if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) return@whileIdle false
+    val items = store.transcript(threadId)
+    val cut = items.firstOrNull { it.key == cutKey } as? TranscriptItem.Cut ?: return@whileIdle false
+    if (!cutIsLast(items, cutKey)) return@whileIdle false
+    if (cut.filesRestored) {
+      val result = cut.safetyCheckpoint?.let { number -> restorableFolder(thread)?.let { restoreTo(it, number) } }
+      if (result == null) {
+        store.append(threadId, TranscriptItem.Notice("$cutKey-undo", "Not undone: the snapshot of the files as they were is no longer there.", isError = true))
+        store.flush(threadId)
+        return@whileIdle false
+      }
+      if (result.problem != null) {
+        store.append(threadId, TranscriptItem.Notice("$cutKey-undo", restoreProblem(result), isError = true))
+        store.flush(threadId)
+        return@whileIdle false
+      }
+    }
+    // Still so: the session the agent had is over, whatever the thread shows again.
+    endAgentSession()
+    store.remove(threadId, cutKey)
+    store.remove(threadId, "$cutKey-undo")
+    store.flush(threadId)
+    true
+  } ?: false
+
+  /** Ends the agent's session for good: the next message starts a new one and is given the conversation as text. */
+  private fun endAgentSession() {
+    dropConnection()
+    store.update(threadId) { it.copy(sessionId = null, handoffDue = true) }
+  }
+
   /** The snapshots that the transcript refers to: they are kept however old they are. */
-  private fun referredCheckpoints(): Set<Int> = store.transcript(threadId).mapNotNullTo(HashSet()) { (it as? TranscriptItem.UserMessage)?.checkpoint }
+  private fun referredCheckpoints(): Set<Int> {
+    val items = store.transcript(threadId)
+    val referred = items.mapNotNullTo(HashSet()) { (it as? TranscriptItem.UserMessage)?.checkpoint }
+    // The way back from a cut, for as long as the cut can be undone.
+    for (item in items) if (item is TranscriptItem.Cut && item.safetyCheckpoint != null && cutIsLast(items, item.key)) referred += item.safetyCheckpoint
+    return referred
+  }
 
   /** For tests: waits until the snapshot after the last turn is taken. */
   internal suspend fun awaitSnapshots() {
