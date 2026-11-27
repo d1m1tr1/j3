@@ -1,0 +1,197 @@
+package j3.settings
+
+import j3.agents.AgentState
+import j3.agents.agentStateLine
+import j3.agents.customAgentId
+import j3.agents.customAgentProblem
+import j3.agents.parseCommandLine
+import j3.permissions.PermissionMode
+import j3.permissions.label
+import j3.threads.J3Thread
+import j3.worktrees.worktreesRoot
+
+/**
+ * What a settings page shows and edits. Nothing is stored until [apply]. [read] gives what is stored and [write]
+ * stores it.
+ *
+ * A change is a difference from what the page showed, not from what is stored now. The settings file can be read
+ * after the page opened, and a page that still shows the defaults must not write them over the file.
+ */
+class PageModel<T>(private val read: () -> T, private val write: (T) -> Unit) {
+  /** What the page showed before the user changed anything. */
+  private var shown: T = read()
+
+  var edited: T = shown
+
+  val isModified: Boolean get() = edited != shown
+
+  fun apply() {
+    if (isModified) write(edited)
+    shown = edited
+  }
+
+  fun reset() {
+    shown = read()
+    edited = shown
+  }
+
+  /** Takes what is stored now, unless the user changed something on the page. True when the page changed. */
+  fun follow(): Boolean {
+    if (isModified) return false
+    val stored = read()
+    if (stored == shown) return false
+    shown = stored
+    edited = stored
+    return true
+  }
+}
+
+/** One entry of a list to pick from. */
+data class Choice<T>(val value: T, val label: String) {
+  override fun toString(): String = label
+}
+
+const val AS_LAST_THREAD = "As the last thread"
+const val AGENTS_OWN = "The agent's own"
+
+/** The agents a new thread can start with: no choice first. An agent that is chosen and no longer set up stays in the list, and says so. */
+fun agentChoices(agents: List<Pair<String, String>>, chosen: String?): List<Choice<String?>> {
+  val known = agents.map { Choice<String?>(it.first, it.second) }
+  val gone = if (chosen != null && agents.none { it.first == chosen }) listOf(Choice<String?>(chosen, "$chosen (not set up)")) else emptyList()
+  return listOf(Choice<String?>(null, AS_LAST_THREAD)) + known + gone
+}
+
+/**
+ * What can be chosen for a setting of the agent [agentId] that only a session of the agent lists: its models or its
+ * effort levels. j3 knows the ones that [threads] of the agent used ([used]), newest first. [chosen] stays in the list.
+ */
+fun usedChoices(threads: List<J3Thread>, agentId: String?, chosen: String?, used: (J3Thread) -> String?): List<Choice<String?>> {
+  val own = Choice<String?>(null, AGENTS_OWN)
+  if (agentId == null) return listOf(own)
+  val ids = threads.filter { it.agentId == agentId }.sortedByDescending { it.createdAt }.mapNotNull(used)
+  return listOf(own) + (listOfNotNull(chosen) + ids).distinct().map { Choice<String?>(it, it) }
+}
+
+/** The modes on offer: those of the chosen agent, and every mode while no agent is chosen. [chosen] stays in the list. */
+fun modeChoices(agentModes: List<PermissionMode>?, chosen: PermissionMode): List<Choice<PermissionMode>> {
+  val modes = agentModes ?: PermissionMode.entries
+  return PermissionMode.entries.filter { it in modes || it == chosen }.map { Choice(it, it.label) }
+}
+
+val WORKTREE_CHOICES: List<Choice<Boolean?>> = listOf(
+  Choice(null, "As the last thread of the project"), Choice(true, "New worktree"), Choice(false, "The project's checkout"),
+)
+
+/**
+ * [defaults] with another agent. The model and the effort are the agent's own ids and do not go to another agent.
+ * A mode the new agent does not have ([modes]; null for no agent chosen) gives Supervised.
+ */
+fun withAgent(defaults: NewThreadDefaults, agentId: String?, modes: List<PermissionMode>?): NewThreadDefaults {
+  if (agentId == defaults.agentId) return defaults
+  val mode = defaults.permissionMode.takeIf { modes == null || it in modes } ?: PermissionMode.SUPERVISED
+  return defaults.copy(agentId = agentId, modelId = null, effortId = null, permissionMode = mode)
+}
+
+/** Why [text] cannot be the folder worktrees are made in; null when it can, and for no text: the folder in j3's home. */
+fun rootProblem(text: String): String? {
+  val trimmed = text.trim()
+  if (trimmed.isEmpty()) return null
+  if (!trimmed.startsWith("/") && !trimmed.startsWith("~/")) return "Give the whole path of a folder, or one that starts with ~/."
+  return try {
+    java.nio.file.Path.of(trimmed)
+    null
+  }
+  catch (_: java.nio.file.InvalidPathException) {
+    "This is not a path."
+  }
+}
+
+fun rootSetting(text: String): String? = text.trim().ifEmpty { null }
+
+/** Where worktrees are made for what the field holds, as one line under the field. */
+fun rootNote(text: String): String =
+  if (rootProblem(text) != null) "New worktrees are made in ${worktreesRoot(null)} until this is a path."
+  else "New worktrees are made in ${worktreesRoot(rootSetting(text))}. A worktree that exists stays where it is."
+
+/** What j3 knows of an agent at this moment. */
+sealed interface AgentCheck {
+  data object Checking : AgentCheck
+  data class Known(val state: AgentState) : AgentCheck
+}
+
+enum class AgentDot(val meaning: String) { READY("Ready"), ATTENTION("Needs sign-in"), OFF("Not found") }
+
+/** An agent as a row of the Agents page and of the welcome page. [note] says more about an agent that was not found. */
+data class AgentRowView(val id: String, val name: String, val dot: AgentDot, val line: String, val note: String? = null)
+
+fun agentRow(id: String, name: String, check: AgentCheck?): AgentRowView = when (check) {
+  null, AgentCheck.Checking -> AgentRowView(id, name, AgentDot.OFF, "Checking…")
+  is AgentCheck.Known -> {
+    val state = check.state
+    val dot = when {
+      !state.found -> AgentDot.OFF
+      state.signedIn == false -> AgentDot.ATTENTION
+      else -> AgentDot.READY
+    }
+    AgentRowView(id, name, dot, agentStateLine(state), state.detail.takeIf { !state.found && it.isNotBlank() })
+  }
+}
+
+/** What the form of a custom agent gives: the agent, or why it is not kept. */
+sealed interface AgentEntry {
+  data class Ok(val agent: CustomAgent) : AgentEntry
+  data class Problem(val text: String) : AgentEntry
+}
+
+const val UNCLOSED_QUOTE = "The command line has a quote that is not closed."
+
+/**
+ * The agent for a [name] and a [commandLine] as the user typed them. [id] is the agent's own id when it is edited;
+ * a new agent gets an id that none of [taken] has. Nothing is run and nothing is looked for.
+ */
+fun customAgentEntry(name: String, commandLine: String, taken: Set<String>, id: String? = null): AgentEntry {
+  val command = parseCommandLine(commandLine) ?: return AgentEntry.Problem(UNCLOSED_QUOTE)
+  customAgentProblem(name, command)?.let { return AgentEntry.Problem(it) }
+  return AgentEntry.Ok(CustomAgent(id ?: customAgentId(name.trim(), taken), name.trim(), command))
+}
+
+/** [command] as a line that [parseCommandLine] reads back as the same words. */
+fun commandLineText(command: List<String>): String = command.joinToString(" ") { word ->
+  if (word.isNotEmpty() && word.none { it.isWhitespace() || it in "'\"\\" }) word
+  else "'" + word.replace("'", "'\\''") + "'"
+}
+
+/** The words of [commandLine] as they are handed to the system, one per line and numbered; null when it cannot be read. */
+fun argumentLines(commandLine: String): List<String>? =
+  parseCommandLine(commandLine)?.mapIndexed { n, word -> "${if (n == 0) "program" else "argument $n"}: $word" }
+
+const val COMMAND_NOTE = "j3 stores this command as written. Do not put keys in it. The agent runs with the environment j3 was started with."
+
+/** The warning for an agent that was taken out of the settings when they were read. */
+fun droppedAgentWarning(name: String): String = "“$name” was removed: its command contained a key."
+
+/** The custom agents as the page edits them. Nothing is stored until the page is applied. */
+fun editedAgents(agents: List<CustomAgent>, entry: CustomAgent): List<CustomAgent> =
+  if (agents.any { it.id == entry.id }) agents.map { if (it.id == entry.id) entry else it } else agents + entry
+
+/** The lines of the About page. */
+fun aboutLines(version: String, build: String, home: String): List<Pair<String, String>> = listOf(
+  // A build that was not packaged has no version, only the places where one is filled in.
+  "Version" to if ("__" in version) build else "$version ($build)",
+  "Data" to home,
+  "Built on" to "IntelliJ Platform, Compose Multiplatform and Jewel (Apache License 2.0), Agent Client Protocol Kotlin SDK (Apache License 2.0).",
+  "Agents" to "Claude Code and Codex are their makers' programs under their makers' terms. j3 starts them on this machine and is not part of them.",
+)
+
+/** The ids of the pages, in the order of the list. */
+enum class SettingsPage(val id: String, val title: String) {
+  GENERAL("j3.settings", "General"), AGENTS("j3.settings.agents", "Agents"), WORKTREES("j3.settings.worktrees", "Worktrees"),
+  NOTIFICATIONS("j3.settings.notifications", "Notifications"), KEYS("preferences.keymap", "Keymap"), APPEARANCE("preferences.lookFeel", "Appearance"),
+  ABOUT("j3.settings.about", "About");
+
+  companion object {
+    /** The page a dev command or a link names: by its title, in any case. `keys` is the keymap. */
+    fun named(name: String): SettingsPage? =
+      entries.firstOrNull { it.title.equals(name.trim(), ignoreCase = true) } ?: KEYS.takeIf { name.trim().equals("keys", ignoreCase = true) }
+  }
+}

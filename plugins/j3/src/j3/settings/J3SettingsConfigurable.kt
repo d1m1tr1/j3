@@ -57,8 +57,10 @@ class NotifySettingsModel(private val read: () -> NotifySettings, private val wr
   }
 }
 
-/** The settings page "j3". */
-internal class J3SettingsConfigurable : BoundConfigurable("j3") {
+/** The page "Notifications". */
+internal class J3SettingsConfigurable : BoundConfigurable(SettingsPage.NOTIFICATIONS.title), com.intellij.openapi.options.SearchableConfigurable {
+  override fun getId(): String = SettingsPage.NOTIFICATIONS.id
+
   private val service = J3SettingsService.getInstance()
   private val model = NotifySettingsModel({ service.notify.value }, service::setNotify)
 
@@ -69,7 +71,7 @@ internal class J3SettingsConfigurable : BoundConfigurable("j3") {
     // The file may be read after the page opened. The page then shows what was read, if the user changed nothing.
     if (!watching) {
       watching = true
-      service.whenLoaded { if (watching && !super.isModified() && model.follow()) super.reset() }
+      service.whenLoaded { if (watching && !super<BoundConfigurable>.isModified() && model.follow()) super<BoundConfigurable>.reset() }
     }
     return build()
   }
@@ -88,19 +90,19 @@ internal class J3SettingsConfigurable : BoundConfigurable("j3") {
 
   override fun disposeUIResources() {
     watching = false
-    super.disposeUIResources()
+    super<BoundConfigurable>.disposeUIResources()
   }
 
   // The checkboxes are bound to the model, and the model to what is stored.
-  override fun isModified(): Boolean = super.isModified() || model.isModified
+  override fun isModified(): Boolean = super<BoundConfigurable>.isModified() || model.isModified
 
   override fun apply() {
-    super.apply()
+    super<BoundConfigurable>.apply()
     model.apply()
   }
 
   override fun reset() {
     model.reset()
-    super.reset()
+    super<BoundConfigurable>.reset()
   }
 }

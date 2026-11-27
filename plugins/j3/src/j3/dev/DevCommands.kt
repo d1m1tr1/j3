@@ -64,6 +64,9 @@ internal class DevCommands : ProjectActivity {
       val command = file.readText().trim()
       Files.delete(file)
       watched(this, command, 60_000, { message, error -> LOG.warn(message, error) }) {
+        if (command.startsWith("settings ")) return@watched settings(project, command.removePrefix("settings ").trim())
+        // `frame <name>` writes `dev-frame-<name>.png`, so one run can keep several pictures.
+        if (command.startsWith("frame ")) return@watched frame(project, command.removePrefix("frame ").trim().filter { it.isLetterOrDigit() || it == '-' })
         when (command) {
           "smoke" -> smoke(project)
           "claude-handshake" -> claudeHandshake()
@@ -98,7 +101,7 @@ internal class DevCommands : ProjectActivity {
           "settings-page" -> {
             // The page is in a modal window, which `frame` does not draw: it is built here and what it holds is logged.
             val seen = withContext(Dispatchers.EDT) {
-              val page = com.intellij.openapi.options.Configurable.APPLICATION_CONFIGURABLE.extensionList.firstOrNull { it.id == "j3.settings" }?.createConfigurable()
+              val page = com.intellij.openapi.options.Configurable.APPLICATION_CONFIGURABLE.extensionList.firstOrNull { it.id == "j3.settings.notifications" }?.createConfigurable()
               val component = page?.createComponent()
               page?.reset()
               val boxes = component?.let { com.intellij.util.ui.UIUtil.findComponentsOfType(it, javax.swing.JCheckBox::class.java) }.orEmpty().map { "${it.text}=${it.isSelected}" }
@@ -280,23 +283,74 @@ internal class DevCommands : ProjectActivity {
     }
   }
 
+  /**
+   * `settings <page>` opens the settings window on a page of j3 (`general`, `agents`, …), and `frame` then draws
+   * that window. `settings close` closes it. `settings agent-form` draws the form for a custom agent to the frame
+   * file: the form is a modal window, which is not opened here.
+   */
+  private suspend fun settings(project: Project, what: String) {
+    if (what == "close") {
+      val closed = withContext(Dispatchers.EDT) {
+        java.awt.Window.getWindows().filter { it.isShowing && com.intellij.openapi.options.newEditor.SettingsNonModalDialog.isSettingsWindow(it) }.onEach { it.dispose() }.size
+      }
+      LOG.info("j3 dev settings: closed $closed")
+      return
+    }
+    if (what == "agent-form") {
+      withContext(Dispatchers.EDT) {
+        val dialog = j3.settings.CustomAgentDialog(null, setOf("claude", "codex"), j3.settings.CustomAgent("custom:my-agent", "My agent", listOf("my-agent", "--acp", "two words")))
+        val form = dialog.contentPane
+        form.size = form.preferredSize
+        com.intellij.util.ui.UIUtil.uiTraverser(form).forEach { it.doLayout() }
+        val image = BufferedImage(form.width.coerceAtLeast(1), form.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+        val graphics = image.createGraphics()
+        form.paint(graphics)
+        graphics.dispose()
+        ImageIO.write(image, "png", J3Paths.home().resolve("dev-frame.png").toFile())
+        val texts = com.intellij.util.ui.UIUtil.uiTraverser(form).filter(javax.swing.text.JTextComponent::class.java).map { it.text }.toList()
+        dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+        LOG.info("j3 dev settings: agent form ${form.width}x${form.height} texts=$texts")
+      }
+      return
+    }
+    val page = j3.settings.SettingsPage.named(what)
+    if (page == null) {
+      LOG.info("j3 dev settings: no page \"$what\"; pages=${j3.settings.SettingsPage.entries.map { it.title }}")
+      return
+    }
+    var listed = emptyList<String>()
+    withContext(Dispatchers.EDT) {
+      (com.intellij.openapi.options.ShowSettingsUtil.getInstance() as com.intellij.ide.actions.ShowSettingsUtilImpl).showSettingsDialogLazily(project, null) { groups ->
+        listed = groups.flatMap { it.configurables.asList() }.map { it.displayName }
+        j3.settings.pageIn(groups, page)
+      }
+    }
+    // The page draws itself after it was chosen, and an agent is asked on the side.
+    delay(4000)
+    val window = withContext(Dispatchers.EDT) { java.awt.Window.getWindows().count { it.isShowing && com.intellij.openapi.options.newEditor.SettingsNonModalDialog.isSettingsWindow(it) } }
+    LOG.info("j3 dev settings: page=${page.title} pages=$listed windows=$window util=${com.intellij.openapi.options.ShowSettingsUtil.getInstance().javaClass.simpleName}")
+  }
+
   /** Renders the j3 window (only that window) to `~/.j3/dev-frame.png` and logs the state of the Threads tool window. */
-  private suspend fun frame(project: Project) = withContext(Dispatchers.EDT) {
+  private suspend fun frame(project: Project, name: String = "") = withContext(Dispatchers.EDT) {
     val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Threads")
     val component = toolWindow?.component
     LOG.info("j3 dev frame: threads toolWindow=${toolWindow != null} available=${toolWindow?.isAvailable} visible=${toolWindow?.isVisible} " +
              "anchor=${toolWindow?.anchor} type=${toolWindow?.type} size=${component?.width}x${component?.height} showing=${component?.isShowing} " +
              "openProjects=${ProjectManager.getInstance().openProjects.map { it.basePath }}")
-    val frame = WindowManager.getInstance().getFrame(project)
+    // A window of j3 that is open over the main window, such as the settings, is what is drawn: it is what is in front.
+    val over = java.awt.Window.getWindows().lastOrNull { it.isShowing && it !== WindowManager.getInstance().getFrame(project) && (it is java.awt.Dialog || it is java.awt.Frame) && it.width > 200 }
+    val frame = over ?: WindowManager.getInstance().getFrame(project)
     if (frame == null) {
       LOG.info("j3 dev frame: no frame")
       return@withContext
     }
+    if (over != null) LOG.info("j3 dev frame: drawing the window over the main one: ${(over as? java.awt.Dialog)?.title ?: (over as? java.awt.Frame)?.title}")
     val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
     val graphics = image.createGraphics()
     frame.paint(graphics)
     graphics.dispose()
-    val file = J3Paths.home().resolve("dev-frame.png")
+    val file = J3Paths.home().resolve(if (name.isEmpty()) "dev-frame.png" else "dev-frame-$name.png")
     ImageIO.write(image, "png", file.toFile())
     LOG.info("j3 dev frame: wrote $file ${frame.width}x${frame.height}")
   }

@@ -52,7 +52,14 @@
     <statusBarWidgetFactory id="j3.Usage" implementation="j3.ui.UsageWidgetFactory" order="first"/>
     <notificationGroup displayType="BALLOON" id="j3.threads"/>
     <actionPromoter implementation="j3.ui.J3KeyPromoter" order="last"/>
-    <applicationConfigurable id="j3.settings" displayName="j3" instance="j3.settings.J3SettingsConfigurable" groupId="root"/>
+    <!-- The j3 window shows these pages through j3.settings.J3ShowSettingsUtil. Declared here for any other project. -->
+    <applicationConfigurable id="j3.settings" displayName="j3" instance="j3.settings.J3GeneralConfigurable" groupId="root"/>
+    <applicationConfigurable id="j3.settings.agents" displayName="Agents" instance="j3.settings.J3AgentsConfigurable" parentId="j3.settings"/>
+    <applicationConfigurable id="j3.settings.worktrees" displayName="Worktrees" instance="j3.settings.J3WorktreesConfigurable" parentId="j3.settings"/>
+    <applicationConfigurable id="j3.settings.notifications" displayName="Notifications" instance="j3.settings.J3SettingsConfigurable" parentId="j3.settings"/>
+    <applicationConfigurable id="j3.settings.about" displayName="About" instance="j3.settings.J3AboutConfigurable" parentId="j3.settings"/>
+    <applicationService serviceInterface="com.intellij.openapi.options.ShowSettingsUtil" serviceImplementation="j3.settings.J3ShowSettingsUtil"
+                        overrides="true"/>
     <diff.DiffExtension implementation="j3.ui.right.J3DiffExtension"/>
     <toolWindow id="Thread" anchor="right" secondary="false" factoryClass="j3.ui.panel.ThreadPanelToolWindowFactory"/>
     <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
