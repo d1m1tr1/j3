@@ -56,8 +56,10 @@ internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
       j3.ui.right.ChangesTabActions(commit = controller.actions.commit, gitLog = controller.actions.gitLog, refresh = controller::refresh),
       comments = { ThreadSessions.getInstance().comments },
     )
-    val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.CHANGES to changes, RightTab.DETAILS to details))
+    val files = j3.ui.right.FilesTab(project, controller.state, controller.right) { controller.visible.value }
+    val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.CHANGES to changes, RightTab.FILES to files, RightTab.DETAILS to details))
     com.intellij.openapi.util.Disposer.register(panel, changes)
+    com.intellij.openapi.util.Disposer.register(panel, files)
     val content = toolWindow.contentManager.factory.createContent(panel, "", false)
     // The panel ends with its content, also when the content goes before the tool window does.
     content.setDisposer(panel)

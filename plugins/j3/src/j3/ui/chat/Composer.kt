@@ -265,6 +265,13 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
     ComposerRequests.requests.collect { request ->
       if (request.threadId != model.threadId) return@collect
       request.text?.let { show(it) }
+      request.insert?.let { text ->
+        input.edit {
+          val (next, caret) = j3.ui.right.insertIntoDraft(toString(), selection.end, text)
+          replace(0, length, next)
+          selection = TextRange(caret)
+        }
+      }
       if (request.attach.isNotEmpty()) attach(request.attach)
       if (request.openPicker) pickerOpen = true
       if (request.focus) runCatching { boxFocus.requestFocus() }
@@ -474,7 +481,11 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
  * Asks the composer of a thread to do something, from outside its composable. [text] replaces what is in the box;
  * [openPicker] opens the agent, model and effort picker.
  */
-class ComposerRequest(val threadId: String, val text: String? = null, val openPicker: Boolean = false, val attach: List<Path> = emptyList(), val focus: Boolean = false)
+class ComposerRequest(
+  val threadId: String, val text: String? = null, val openPicker: Boolean = false, val attach: List<Path> = emptyList(), val focus: Boolean = false,
+  /** Put into the box at the caret; what is in the box stays. */
+  val insert: String? = null,
+)
 
 private const val REFUSAL_SHOWN_MS = 6_000L
 
@@ -497,6 +508,11 @@ object ComposerRequests {
   /** Puts [text] in the box as if it had been typed, the caret after it. */
   fun type(threadId: String, text: String) {
     _requests.tryEmit(ComposerRequest(threadId, text))
+  }
+
+  /** Puts [text] into the box at the caret and keeps what is there. Nothing is sent. */
+  fun insert(threadId: String, text: String) {
+    _requests.tryEmit(ComposerRequest(threadId, insert = text))
   }
 
   /** Attaches [files] as if the user had picked them. */

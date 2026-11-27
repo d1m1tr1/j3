@@ -12,13 +12,11 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.editor.event.SelectionEvent
 import com.intellij.openapi.editor.event.SelectionListener
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.UserDataHolderBase
-import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.ui.CollectionListModel
 import com.intellij.ui.JBColor
 import com.intellij.ui.SimpleColoredComponent
@@ -472,16 +470,8 @@ internal class ChangesTab(
     val now = thread ?: return
     val path = state?.selected ?: return
     scope.launch {
-      val file = withContext(Dispatchers.IO) {
-        val inside = insideFolder(Path.of(now.folder), path)
-        val found = inside?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
-        // Looked at again after the file was found: a link put on the way in the meantime is refused.
-        found?.takeIf { insideFolder(Path.of(now.folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) }
-      }
-      if (file == null) {
-        if (thread?.threadId == now.threadId) status.text = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
-      }
-      else if (!project.isDisposed) FileEditorManager.getInstance(project).openFile(file, true)
+      val opened = openInEditor(project, now.folder, path)
+      if (!opened && thread?.threadId == now.threadId) status.text = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
     }
   }
 

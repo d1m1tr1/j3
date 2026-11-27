@@ -61,7 +61,7 @@ const val MAX_SHOWN_BYTES = 1_000_000L
 fun readText(file: Path, maxBytes: Long = MAX_SHOWN_BYTES, betweenLooks: () -> Unit = {}): FileText {
   try {
     if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return FileText.Missing
-    if (Files.size(file) > maxBytes) return FileText.TooLarge
+    if (previewKind(Files.size(file), false, maxBytes) == PreviewKind.TOO_LARGE) return FileText.TooLarge
     betweenLooks()
     // The file can grow between the two looks: the read has its own limit.
     val bytes = Files.newByteChannel(file, java.nio.file.StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->

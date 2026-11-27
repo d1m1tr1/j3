@@ -57,8 +57,18 @@ class RightPanelController {
     select(threadId, RightTab.CHANGES)
   }
 
+  private val _files = MutableStateFlow<Map<String, String>>(emptyMap())
+
+  /** The file picked in the Files tab of each thread that had one picked, as a path from the top of the thread's folder. */
+  val files: StateFlow<Map<String, String>> = _files
+
+  fun fileOf(threadId: String): String? = _files.value[threadId]
+
+  fun pickFile(threadId: String, path: String) = _files.update { it + (threadId to path) }
+
   /** Forgets every thread that is not among [threadIds]. */
   fun retain(threadIds: Set<String>) {
+    _files.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
     _selection.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
     _changes.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
   }

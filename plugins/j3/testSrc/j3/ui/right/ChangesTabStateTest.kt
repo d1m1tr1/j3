@@ -93,7 +93,12 @@ class ChangesTabStateTest {
     controller.choose("B") { it.copy(selected = "b.kt") }
     assertEquals(ChangesChoice(ChangeScope.UNCOMMITTED, "a.kt"), controller.choiceOf("A"))
     assertEquals(ChangesChoice(ChangeScope.SINCE_START, "b.kt"), controller.choiceOf("B"))
+    controller.pickFile("A", "src/a.kt")
+    controller.pickFile("B", "src/b.kt")
+    assertEquals("src/a.kt", controller.fileOf("A"))
     controller.retain(setOf("B"))
+    assertEquals(null, controller.fileOf("A"))
+    assertEquals("src/b.kt", controller.fileOf("B"))
     assertEquals(ChangesChoice(), controller.choiceOf("A"))
     assertEquals("b.kt", controller.choiceOf("B").selected)
   }

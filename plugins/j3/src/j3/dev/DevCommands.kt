@@ -89,6 +89,7 @@ internal class DevCommands : ProjectActivity {
             delay(1000)
             LOG.info("j3 dev $command: thread=${id?.take(4)} tab=${id?.let { controller.right.tabOf(it) }}")
           }
+          "files" -> files(project)
           "settings-page" -> {
             // The page is in a modal window, which `frame` does not draw: it is built here and what it holds is logged.
             val seen = withContext(Dispatchers.EDT) {
@@ -444,6 +445,51 @@ internal class DevCommands : ProjectActivity {
       withContext(Dispatchers.IO) { temp.toFile().deleteRecursively() }
       LOG.info("j3 dev clone-clean: temp removed=${!Files.exists(temp)} j3-projects exists=${Files.exists(j3.projects.cloneRoot())}")
     }
+  }
+
+  /**
+   * A thread on the dev repository with a changed file, a new one, a picture and a link that leads out of the folder.
+   * The Files tab is shown, a file is picked, and what the tab holds is logged, also for the link and after "Add to message".
+   */
+  private suspend fun files(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(java.nio.file.Path.of(repository, "src", "share"))
+      Files.writeString(java.nio.file.Path.of(repository, "src", "share", "ShareLink.kt"), "package share\n\nclass ShareLink(val token: String)\n")
+      Files.writeString(java.nio.file.Path.of(repository, "README.md"), "j3 dev repository\nchanged by the dev command\n")
+      Files.write(java.nio.file.Path.of(repository, "picture.bin"), byteArrayOf(1, 0, 2))
+      runCatching { Files.createSymbolicLink(java.nio.file.Path.of(repository, "leak"), java.nio.file.Path.of("/etc/hosts")) }
+    }
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    delay(1500)
+    controller.right.select(thread.id, j3.ui.right.RightTab.FILES)
+    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Thread")?.show() }
+    delay(3000)
+    val tab = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }
+    }
+    suspend fun pick(path: String): String? {
+      controller.right.pickFile(thread.id, path)
+      delay(2000)
+      return withContext(Dispatchers.EDT) { tab?.describe() }
+    }
+    val link = pick("leak")
+    val binary = pick("picture.bin")
+    val text = pick("src/share/ShareLink.kt")
+    withContext(Dispatchers.EDT) {
+      com.intellij.util.ui.UIUtil.findComponentsOfType(tab, javax.swing.JButton::class.java).firstOrNull { it.text == "Add to message" }?.doClick()
+    }
+    delay(1500)
+    val after = withContext(Dispatchers.EDT) { tab?.describe() }
+    LOG.info("j3 dev files: link=[$link] binary=[$binary] text=[$text] afterAdd=[$after]")
   }
 
   private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")
