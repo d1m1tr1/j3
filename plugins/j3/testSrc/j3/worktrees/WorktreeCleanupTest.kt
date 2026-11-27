@@ -15,7 +15,7 @@ import kotlin.io.path.exists
 
 class WorktreeCleanupTest {
   private val both = setOf(CleanupCause.SETTLED, CleanupCause.DELETED)
-  private val clean = WorktreeLook(exists = true, link = false, linked = true, status = WorktreeStatus(true, 0, 0), ofRepository = true)
+  private val clean = WorktreeLook(exists = true, link = false, linked = true, status = WorktreeStatus(true, 0, 0), ofRepository = true, head = "c1")
 
   /** [look] by path, on the branch the records name unless the look says another. */
   private fun onOwnBranch(look: (String) -> WorktreeLook): (MadeWorktree) -> WorktreeLook =
@@ -245,6 +245,7 @@ class WorktreeCleanupTest {
     assertFalse(now.wantsWorktree)
     assertTrue(store.transcript(thread.id).any { it is j3.threads.TranscriptItem.Notice && "worktree folder was removed" in it.text })
     assertTrue(log.single().contains(thread.worktreePath!!), log.toString())
+    assertEquals(emptyList<LeftWorktree>(), records.list())
     assertTrue(repo.resolve("README.md").exists())
   }
 
@@ -294,7 +295,8 @@ class WorktreeCleanupTest {
     cleaner.clean(both)
     assertEquals(emptyList<LeftWorktree>(), records.list())
     Files.writeString(home.resolve("left-worktrees.json"), "{ not a list")
-    records.add(LeftWorktree("y", "New", repo.toString(), "/w/new", null))
+    // Whoever wanted the note is told that it was not written.
+    org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) { records.add(LeftWorktree("y", "New", repo.toString(), "/w/new", null)) }
     assertEquals("{ not a list", Files.readString(home.resolve("left-worktrees.json")))
   }
 
@@ -361,6 +363,8 @@ class WorktreeCleanupTest {
     assertTrue(Path.of(thread.worktreePath!!, "late.txt").exists())
     assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
     assertTrue(store.get(thread.id)!!.wantsWorktree)
+    // The thread names the worktree again: no note of it is left.
+    assertEquals(emptyList<LeftWorktree>(), records.list())
   }
 
   @Test
@@ -385,6 +389,150 @@ class WorktreeCleanupTest {
     assertFalse(Path.of(asked.worktreePath!!).exists())
     assertTrue(Path.of(other.worktreePath!!).exists())
     assertEquals(other.worktreePath, store.get(other.id)?.worktreePath)
+  }
+
+  @Test
+  fun `a worktree whose branch was moved to another commit between the look and the removal stays`() = withFixture {
+    val thread = settledThread("Moved")
+    val folder = Path.of(thread.worktreePath!!)
+    Files.writeString(folder.resolve("more.txt"), "x\n")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "second")
+    // Another branch has the commit too: it does not exist only here, and the worktree can go.
+    git(repo, "branch", "also", "j3/moved")
+    val moving = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
+      // Clean, on the branch j3 made, with no commit of its own: and not the commit that was looked at.
+      git(folder, "reset", "-q", "--hard", "HEAD~1")
+    })
+    val result = moving.clean(both).single()
+    assertFalse(result.removed)
+    assertEquals("It changed since j3 looked at it.", result.problem)
+    assertTrue(folder.exists())
+    assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
+  }
+
+  @Test
+  fun `the last look and the removal are one turn of the folder - no other git of j3 runs in it between them`() = withFixture {
+    val thread = settledThread("Gated")
+    val entered = java.util.concurrent.atomic.AtomicBoolean()
+    var during: Boolean? = null
+    var other: Thread? = null
+    val gated = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
+      other = Thread { j3.git.oneGitAtATime(thread.worktreePath!!) { entered.set(true) } }.also { it.start() }
+      other!!.join(300)
+      during = entered.get()
+    })
+    assertTrue(gated.clean(both).single().removed)
+    other!!.join(5_000)
+    assertEquals(false, during)
+    assertTrue(entered.get())
+  }
+
+  @Test
+  fun `a path is the folder it leads to - a link is followed before the step up after it`() = withFixture {
+    val target = Files.createDirectories(home.resolve("elsewhere/deep"))
+    Files.createDirectories(home.resolve("a"))
+    Files.createSymbolicLink(home.resolve("a/link"), target)
+    // Up from the link's target, not from the link.
+    assertEquals(home.resolve("elsewhere/x").toString(), realFolder(home.resolve("a/link/../x").toString()))
+    assertEquals(home.resolve("elsewhere").toString(), realFolder(home.resolve("a/link/..").toString()))
+    // What is not there has no links: its steps up are taken as written.
+    assertEquals(home.resolve("a/y").toString(), realFolder(home.resolve("a/missing/../y").toString()))
+    val note = left("d", home.resolve("a/link/../x").toString())
+    assertEquals(home.resolve("elsewhere/x").toString(), WorktreeCleanup.candidates(emptyList(), listOf(note), both, ::realFolder).single().path)
+    // A plain path stays as the records have it.
+    assertEquals(home.resolve("a/link").toString(), WorktreeCleanup.candidates(emptyList(), listOf(left("d", home.resolve("a/link/").toString())), both, ::realFolder).single().path)
+    // A path that is not whole is not made whole: the rule keeps it for that.
+    assertEquals("a", WorktreeCleanup.candidates(emptyList(), listOf(left("d", "trees/../a")), both, ::realFolder).single().path)
+  }
+
+  @Test
+  fun `a thread whose record cannot be written when its worktree is taken keeps the worktree`() = withFixture {
+    val thread = settledThread("Disk full")
+    val blocker = home.resolve("threads").resolve(thread.id).resolve("thread.json.tmp")
+    val failing = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeRemove = { Files.createDirectories(blocker.resolve("x")) })
+    val result = failing.clean(both).single()
+    assertFalse(result.removed)
+    assertTrue(result.problem != null)
+    assertTrue(Path.of(thread.worktreePath!!).exists())
+    assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
+    assertTrue(store.get(thread.id)!!.wantsWorktree)
+    Files.delete(blocker.resolve("x"))
+    Files.delete(blocker)
+    assertEquals(thread.worktreePath, ThreadStore().get(thread.id)?.worktreePath)
+    assertEquals(emptyList<LeftWorktree>(), records.list())
+  }
+
+  @Test
+  fun `a session that cannot be closed leaves the worktree with its thread`() = withFixture {
+    val thread = settledThread("Stuck session")
+    val stuck = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, closeSession = { error("its agent did not stop") })
+    val result = stuck.clean(both).single()
+    assertFalse(result.removed)
+    assertTrue(result.problem.orEmpty().contains("its agent did not stop"), result.problem)
+    assertTrue(Path.of(thread.worktreePath!!).exists())
+    assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
+  }
+
+  @Test
+  fun `a worktree that was not removed and whose thread is in use or gone by then stays in j3's notes`() = withFixture {
+    val reopened = settledThread("Reopened")
+    val reopening = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
+      Files.writeString(Path.of(reopened.worktreePath!!, "late.txt"), "x\n")
+      store.update(reopened.id) { it.copy(state = ThreadState.IDLE) }
+    })
+    assertFalse(reopening.clean(both).single().removed)
+    assertNull(store.get(reopened.id)?.worktreePath)
+    assertEquals(listOf(reopened.worktreePath), records.list().map { it.path })
+    assertEquals(listOf(reopened.id to "j3/reopened"), records.list().map { it.threadId to it.branch })
+    store.delete(reopened.id)
+
+    val deleted = settledThread("Deleted meanwhile")
+    val deleting = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
+      Files.writeString(Path.of(deleted.worktreePath!!, "late.txt"), "x\n")
+      store.delete(deleted.id)
+    })
+    assertFalse(deleting.clean(setOf(CleanupCause.SETTLED)).single().removed)
+    assertEquals(setOf(reopened.worktreePath, deleted.worktreePath), records.list().map { it.path }.toSet())
+    // Both are worktrees of deleted threads now: a clean-up lists them, and keeps them for what is in them.
+    assertEquals(setOf(reopened.worktreePath, deleted.worktreePath), cleaner.plan(both).map { it.worktree.path }.toSet())
+  }
+
+  @Test
+  fun `a worktree is not taken from its thread when j3 cannot note it first`() = withFixture {
+    val thread = settledThread("No note")
+    Files.writeString(home.resolve("left-worktrees.json"), "{ not a list")
+    val result = cleaner.clean(both).single()
+    assertFalse(result.removed)
+    assertTrue(result.problem != null)
+    assertTrue(Path.of(thread.worktreePath!!).exists())
+    assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
+    assertEquals("{ not a list", Files.readString(home.resolve("left-worktrees.json")))
+  }
+
+  @Test
+  fun `a thread with a worktree is not deleted when the note of the worktree cannot be written`() = withFixture {
+    val thread = settledThread("Keep me")
+    Files.writeString(home.resolve("left-worktrees.json"), "{ not a list")
+    val failure = org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) { deleteRecording(store, records, thread.id) }
+    assertTrue(failure.message.orEmpty().contains("worktree"), failure.message)
+    assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
+    assertTrue(home.resolve("threads").resolve(thread.id).resolve("thread.json").exists())
+  }
+
+  @Test
+  fun `the note of a deleted thread's worktree is written before the thread goes, and taken back when the deletion fails`() = withFixture {
+    var atMove: List<String>? = null
+    val failing = ThreadStore(root = home.resolve("threads2"), moveFolder = { _, _ ->
+      atMove = records.list().map { it.path }
+      throw java.io.IOException("the disk refused")
+    })
+    val created = failing.create(repo.toString(), "replay", null, "Stays", wantsWorktree = true)
+    failing.update(created.id) { it.copy(worktreePath = "/w/stays", branch = "j3/stays") }
+    org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) { deleteRecording(failing, records, created.id) }
+    assertEquals(listOf("/w/stays"), atMove)
+    assertEquals("/w/stays", failing.get(created.id)?.worktreePath)
+    assertEquals(emptyList<LeftWorktree>(), records.list())
   }
 
   // --- settling by hand goes by the same rule -------------------------------------------------------------------------

@@ -209,7 +209,7 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
         row { cell(settled) }
         row { cell(deleted) }
         row {
-          comment("A worktree is removed only when j3 made it for a thread, nothing in it is uncommitted or untracked, and no commit exists only there. Its branch is kept. Files that git ignores in it, such as build output or a local .env, are deleted with it.", 80)
+          comment("A worktree is removed only when j3 made it for a thread, nothing in it is uncommitted or untracked, and no commit exists only there. Its branch is kept. Files that git ignores in it, such as build output or a local .env, are deleted with it. j3 looks again just before it removes a worktree. It cannot stop another program that changes the folder at that moment.", 80)
         }
         row {
           button("Clean Up Worktrees…") { j3.worktrees.WorktreeCleanupService.getInstance().byHand(project) }

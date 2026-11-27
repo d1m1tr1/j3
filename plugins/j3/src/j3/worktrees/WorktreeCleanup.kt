@@ -28,17 +28,19 @@ data class LeftWorktree(val threadId: String, val title: String, val repository:
  * a repository, where `.git` is a file; the checkout a repository lives in has a folder there. [status] is null
  * when git could not say what is in it, and [problem] then says why. [branch] is the branch it is on, empty for
  * none and null when git could not say. [ofRepository]: it belongs to the repository that the records name.
+ * [head] is the commit it is on, null when git could not say.
  */
 data class WorktreeLook(
   val exists: Boolean, val link: Boolean, val linked: Boolean, val status: WorktreeStatus?, val problem: String? = null,
-  val branch: String? = null, val ofRepository: Boolean = false,
+  val branch: String? = null, val ofRepository: Boolean = false, val head: String? = null,
 )
 
 /**
  * One worktree of a clean-up. [keep] says why it stays; null for one that is removed. [gone]: the folder is not
- * there any more, so nothing is removed. [ignoredEntries] are deleted with a worktree that is removed.
+ * there any more, so nothing is removed. [ignoredEntries] are deleted with a worktree that is removed. [head] is
+ * the commit the worktree was on when it was looked at: it is removed only while it is still on that commit.
  */
-data class CleanupItem(val worktree: MadeWorktree, val keep: String?, val gone: Boolean = false, val ignoredEntries: Int = 0)
+data class CleanupItem(val worktree: MadeWorktree, val keep: String?, val gone: Boolean = false, val ignoredEntries: Int = 0, val head: String? = null)
 
 /** [path] without `..` and without a slash at its end. A path that is not whole stays as it is. */
 private fun normal(path: String): String {
@@ -47,17 +49,27 @@ private fun normal(path: String): String {
 }
 
 /**
+ * A path of the records as the rule compares it. A whole path with a step in it (`.` or `..`) is the folder that
+ * [real] says it leads to: a step up after a link starts from where the link leads. Any other path is taken as it
+ * is written, and a path that is not whole is never made whole.
+ */
+private fun recorded(path: String, real: (String) -> String): String =
+  if (path.startsWith("/") && path.split('/').any { it == "." || it == ".." }) normal(real(path)) else normal(path)
+
+/**
  * The folder [path] names, whatever name it is reached by: links in it are followed and its letters are as the disk
- * has them. For a path that is not there, the part that is there is resolved.
+ * has them. For a path that is not there, the part that is there is resolved. Links are followed first and `..` is
+ * taken out after that: a step up after a link starts from where the link leads.
  */
 fun realFolder(path: String): String {
-  var known = try { Path.of(path).toAbsolutePath().normalize() } catch (_: Exception) { return path }
+  var known = try { Path.of(path).toAbsolutePath() } catch (_: Exception) { return path }
   val rest = ArrayDeque<String>()
   while (true) {
     try {
       var real = known.toRealPath()
       for (name in rest) real = real.resolve(name)
-      return real.toString()
+      // What is left to take out lies in the part that is not there, which has no links.
+      return real.normalize().toString()
     }
     catch (_: java.io.IOException) {
       val name = known.fileName ?: return path
@@ -85,16 +97,19 @@ fun cleanupCauses(settings: j3.settings.WorktreeSettings): Set<CleanupCause> =
  * The rule goes by the records and never by what lies in a folder.
  */
 object WorktreeCleanup {
-  /** The worktrees of settled threads with no turn running, and of deleted threads ([left]); each path once. */
-  fun candidates(threads: List<J3Thread>, left: List<LeftWorktree>, causes: Set<CleanupCause>): List<MadeWorktree> {
+  /**
+   * The worktrees of settled threads with no turn running, and of deleted threads ([left]); each path once. [real]
+   * gives the folder that a path with a step up in it leads to ([realFolder]).
+   */
+  fun candidates(threads: List<J3Thread>, left: List<LeftWorktree>, causes: Set<CleanupCause>, real: (String) -> String = { it }): List<MadeWorktree> {
     val settled = if (CleanupCause.SETTLED !in causes) emptyList() else threads
       .filter { it.state == ThreadState.SETTLED && it.turnStartedAt == null && it.worktreePath != null }
-      .map { MadeWorktree(it.id, it.title, normal(it.projectPath), normal(it.worktreePath!!), it.branch, CleanupCause.SETTLED) }
+      .map { MadeWorktree(it.id, it.title, recorded(it.projectPath, real), recorded(it.worktreePath!!, real), it.branch, CleanupCause.SETTLED) }
     val ids = threads.map { it.id }.toSet()
     val deleted = if (CleanupCause.DELETED !in causes) emptyList() else left
       // A thread that is there is not deleted, whatever a note says.
       .filter { it.threadId !in ids }
-      .map { MadeWorktree(it.threadId, it.title, normal(it.repository), normal(it.path), it.branch, CleanupCause.DELETED) }
+      .map { MadeWorktree(it.threadId, it.title, recorded(it.repository, real), recorded(it.path, real), it.branch, CleanupCause.DELETED) }
     return (settled + deleted).distinctBy { it.path }
   }
 
@@ -134,7 +149,7 @@ object WorktreeCleanup {
     val made = worktree.branch ?: return "j3 has no note of the branch it made it on."
     return when (look.branch) {
       null -> "git could not say which branch it is on."
-      made -> null
+      made -> if (look.head == null) "git could not say which commit it is on." else null
       "" -> "It is on no branch. j3 made it on $made."
       else -> "It is on the branch ${look.branch}. j3 made it on $made."
     }
@@ -145,11 +160,11 @@ object WorktreeCleanup {
     threads: List<J3Thread>, left: List<LeftWorktree>, projects: List<String>, causes: Set<CleanupCause>, look: (MadeWorktree) -> WorktreeLook,
     real: (String) -> String = { it },
   ): List<CleanupItem> =
-    candidates(threads, left, causes).map { worktree ->
+    candidates(threads, left, causes, real).map { worktree ->
       recordReason(worktree, threads, projects, real)?.let { return@map CleanupItem(worktree, it) }
       val found = look(worktree)
       if (!found.exists) CleanupItem(worktree, null, gone = true)
-      else CleanupItem(worktree, lookReason(worktree, found), ignoredEntries = found.status?.ignoredEntries ?: 0)
+      else CleanupItem(worktree, lookReason(worktree, found), ignoredEntries = found.status?.ignoredEntries ?: 0, head = found.head)
     }
 }
 
@@ -212,7 +227,10 @@ fun cleanupSummary(results: List<CleanupResult>): String {
   return first + if (failed.isEmpty()) "" else "\n\nNot removed:\n" + failed.joinToString("\n") { "${it.item.worktree.path}: ${it.problem ?: it.item.keep ?: "it is no longer there"}" }
 }
 
-/** The notes that deleted threads left about their worktrees, in one file of j3's home. */
+/**
+ * The notes about worktrees that no thread names: the worktree of a deleted thread, and a worktree that a clean-up
+ * took from its thread and has not removed yet. In one file of j3's home.
+ */
 class LeftWorktrees(private val file: Path = J3Paths.home().resolve("left-worktrees.json")) {
   private val json = Json { ignoreUnknownKeys = true }
   private val serializer = ListSerializer(LeftWorktree.serializer())
@@ -237,14 +255,22 @@ class LeftWorktrees(private val file: Path = J3Paths.home().resolve("left-worktr
 
   fun list(): List<LeftWorktree> = synchronized(FILES) { read().orEmpty() }
 
-  fun add(note: LeftWorktree) = synchronized(FILES) {
-    val notes = read() ?: return@synchronized
-    if (notes.none { normal(it.path) == normal(note.path) }) write(notes + note)
+  /**
+   * Notes [note]. True when it was written now; false when its path was noted already. Fails when the note is
+   * not on disk after this: the file cannot be read, or cannot be written.
+   */
+  fun add(note: LeftWorktree): Boolean = synchronized(FILES) {
+    val notes = read() ?: throw java.io.IOException("${file.fileName} cannot be read.")
+    val path = recorded(note.path, ::realFolder)
+    if (notes.any { recorded(it.path, ::realFolder) == path }) return@synchronized false
+    write(notes + note)
+    true
   }
 
   fun remove(path: String) = synchronized(FILES) {
     val notes = read() ?: return@synchronized
-    val rest = notes.filterNot { normal(it.path) == normal(path) }
+    val gone = recorded(path, ::realFolder)
+    val rest = notes.filterNot { recorded(it.path, ::realFolder) == gone }
     if (rest.size != notes.size) write(rest)
   }
 
@@ -255,18 +281,25 @@ class LeftWorktrees(private val file: Path = J3Paths.home().resolve("left-worktr
 }
 
 /**
- * Deletes the thread [id] and, when it had a worktree, leaves a note of it in [records]. The note is written after
- * the deletion: a deletion that fails leaves none.
+ * Deletes the thread [id] and, when it had a worktree, leaves a note of it in [records]. The note is written first:
+ * a thread whose worktree cannot be noted is not deleted, and the failure says why. A note counts for nothing while
+ * its thread is there, and it is taken back when the deletion fails.
  */
 fun deleteRecording(store: ThreadStore, records: LeftWorktrees, id: String) {
   val thread = store.get(id)
-  store.delete(id)
-  val path = thread?.worktreePath ?: return
-  try {
+  val path = thread?.worktreePath
+  val noted = path != null && try {
     records.add(LeftWorktree(thread.id, thread.title, thread.projectPath, path, thread.branch))
   }
-  catch (_: Exception) {
-    // Without the note the worktree stays where it is, as it did before there were notes.
+  catch (e: Exception) {
+    throw java.io.IOException("j3 could not note its worktree: ${e.message ?: e.javaClass.simpleName}", e)
+  }
+  try {
+    store.delete(id)
+  }
+  catch (e: Exception) {
+    if (noted) try { records.remove(path!!) } catch (_: Exception) {}
+    throw e
   }
 }
 
@@ -283,7 +316,10 @@ fun lookAt(worktree: MadeWorktree, manager: WorktreeManager): WorktreeLook {
     val status = manager.status(path)
     val checkout = manager.checkout(path)
     val repository = manager.checkout(worktree.repository)
-    WorktreeLook(true, false, true, status, branch = checkout?.first, ofRepository = checkout != null && repository != null && checkout.second == repository.second)
+    WorktreeLook(
+      true, false, true, status, branch = checkout?.first, ofRepository = checkout != null && repository != null && checkout.second == repository.second,
+      head = manager.headCommit(path),
+    )
   }
   catch (e: WorktreeException) {
     WorktreeLook(true, false, true, null, e.message)
@@ -306,7 +342,7 @@ class WorktreeCleaner(
   private val log: (String) -> Unit = {},
   /** Runs after the look and before a removal. For tests. */
   private val beforeRemove: () -> Unit = {},
-  /** Runs when the thread no longer names the worktree, before git removes it. For tests. */
+  /** Runs when the thread no longer names the worktree, in the folder's turn, before the last look and the removal. For tests. */
   private val beforeGit: () -> Unit = {},
   /** Ends the session of a thread whose worktree was removed. */
   private val closeSession: (threadId: String) -> Unit = {},
@@ -326,7 +362,7 @@ class WorktreeCleaner(
           if (item.worktree.cause == CleanupCause.DELETED) records.remove(item.worktree.path)
           CleanupResult(item, false)
         }
-        item.keep != null || (only != null && item.worktree.path !in only.map(::normal)) -> CleanupResult(item, false)
+        item.keep != null || (only != null && item.worktree.path !in only.map { recorded(it, ::realFolder) }) -> CleanupResult(item, false)
         else -> remove(item)
       }
     }
@@ -341,34 +377,37 @@ class WorktreeCleaner(
     WorktreeCleanup.recordReason(worktree, threads, projects(), ::realFolder)?.let { return CleanupResult(item, false, it) }
     // A settled thread lets go of its worktree first, in one step with the check that it is still settled. From
     // then on whoever brings the thread back works in the project folder, and never in a folder that goes away.
-    val before = if (worktree.cause == CleanupCause.SETTLED) claim(worktree) ?: return CleanupResult(item, false, IN_USE) else null
-    if (before != null) closeSession(worktree.threadId)
-    beforeGit()
-    // Looked at once more, now that the thread has let go of it: the folder may be on another branch, or hold new
-    // work, since the first look. git itself would only refuse the second.
-    val late = try {
-      lookAt(worktree, manager).takeIf { it.exists }?.let { WorktreeCleanup.lookReason(worktree, it) }
+    var before: J3Thread? = null
+    var noted = false
+    val problem = try {
+      if (worktree.cause == CleanupCause.SETTLED) {
+        // Noted before the thread lets go: a worktree that no thread names and that is still on disk is in the notes.
+        noted = records.add(LeftWorktree(worktree.threadId, worktree.title, worktree.repository, worktree.path, worktree.branch))
+        if (!claim(worktree) { before = it }) {
+          if (noted) try { records.remove(worktree.path) } catch (_: Exception) {}
+          return CleanupResult(item, false, IN_USE)
+        }
+        closeSession(worktree.threadId)
+      }
+      removeChecked(item)
     }
     catch (e: Exception) {
-      "git could not say what is in it (${e.message ?: e.javaClass.simpleName})."
+      if (e is InterruptedException) Thread.currentThread().interrupt()
+      (e as? WorktreeException)?.message ?: "j3 could not remove it (${e.message ?: e.javaClass.simpleName})."
     }
-    if (late != null) {
-      if (before != null) giveBack(worktree, before, late)
-      return CleanupResult(item, false, late)
-    }
-    try {
-      // Without force: the manager looks again, and git itself refuses a worktree with changes.
-      manager.remove(worktree.repository, worktree.path)
-    }
-    catch (e: Exception) {
-      val reason = (e as? WorktreeException)?.message ?: "git did not remove it (${e.message ?: e.javaClass.simpleName})."
-      if (before != null) giveBack(worktree, before, reason)
-      return CleanupResult(item, false, reason)
+    if (problem != null) {
+      if (worktree.cause == CleanupCause.SETTLED) {
+        // The note goes only when the thread names the worktree, again or still. A thread that is in use or gone
+        // by now does not: the note is then all that is left of the worktree in j3's records.
+        val named = before?.let { giveBack(worktree, it, problem) } ?: true
+        if (named) try { records.remove(worktree.path) } catch (_: Exception) {}
+      }
+      return CleanupResult(item, false, problem)
     }
     log("removed the worktree ${worktree.path} of the ${worktree.cause.text} \"${worktree.title}\"; branch ${worktree.branch ?: "(none)"} is kept")
     try {
-      if (before == null) records.remove(worktree.path)
-      else {
+      records.remove(worktree.path)
+      if (before != null) {
         store.append(worktree.threadId, TranscriptItem.Notice(
           "worktree-removed-${System.nanoTime()}",
           "The worktree folder was removed. Branch ${worktree.branch} is kept. If this thread is continued, it works in ${worktree.repository}, not on that branch.", false,
@@ -382,26 +421,55 @@ class WorktreeCleaner(
     return CleanupResult(item, true)
   }
 
-  /** Takes the worktree from its settled thread. The thread as it was; null when it is not settled any more, or gone. */
-  private fun claim(worktree: MadeWorktree): J3Thread? {
-    var before: J3Thread? = null
+  /**
+   * The last look and the removal, as one turn of the folder: no other git of j3 runs in it between them. Why the
+   * worktree stays; null when it was removed. Every part of the rule that git answers is asked again here: what
+   * is in the folder, its branch, its repository, and that it is still on the commit of the first look. git that
+   * others run is not held back by this: git itself refuses a worktree with changes.
+   */
+  private fun removeChecked(item: CleanupItem): String? = j3.git.oneGitAtATime(item.worktree.path) {
+    val worktree = item.worktree
+    beforeGit()
+    val look = lookAt(worktree, manager)
+    if (look.exists) {
+      WorktreeCleanup.lookReason(worktree, look)?.let { return@oneGitAtATime it }
+      if (look.head != item.head) return@oneGitAtATime CHANGED
+    }
+    // Without force: the manager looks again, and git itself refuses a worktree with changes.
+    manager.remove(worktree.repository, worktree.path)
+    null
+  }
+
+  /**
+   * Takes the worktree from its settled thread. [taken] gets the thread as it was, in the step that takes it. False
+   * when the thread is not settled any more, or gone. Fails when the thread's record could not be written: [taken]
+   * was called then, and the thread no longer names the worktree in the running app.
+   */
+  private fun claim(worktree: MadeWorktree, taken: (J3Thread) -> Unit): Boolean {
+    var took = false
     try {
       store.update(worktree.threadId) { now ->
-        if (now.state != ThreadState.SETTLED || now.turnStartedAt != null || now.worktreePath?.let(::normal) != worktree.path) now
+        if (now.state != ThreadState.SETTLED || now.turnStartedAt != null || now.worktreePath?.let { recorded(it, ::realFolder) } != worktree.path) now
         else {
-          before = now
+          took = true
+          taken(now)
           now.copy(worktreePath = null, wantsWorktree = false)
         }
       }
     }
-    catch (_: IllegalStateException) {
-      return null
+    catch (e: IllegalStateException) {
+      // The thread is gone.
+      if (took) throw e
+      return false
     }
-    return before
+    return took
   }
 
-  /** The worktree was not removed: its thread names it again, unless the thread is in use by now. That thread is told. */
-  private fun giveBack(worktree: MadeWorktree, before: J3Thread, reason: String) {
+  /**
+   * The worktree was not removed: its thread names it again, unless the thread is in use by now. That thread is
+   * told. True when the thread names the worktree after this.
+   */
+  private fun giveBack(worktree: MadeWorktree, before: J3Thread, reason: String): Boolean {
     try {
       var back = false
       store.update(worktree.threadId) { now ->
@@ -417,13 +485,17 @@ class WorktreeCleaner(
         ))
         store.flush(worktree.threadId)
       }
+      return back
     }
     catch (_: Exception) {
-      // The thread is gone. Its worktree stays on disk.
+      // The thread is gone, and its worktree stays on disk. Or its record could not be written: the running app
+      // has the worktree back by then, and the file never lost it.
+      return store.get(worktree.threadId)?.worktreePath == before.worktreePath
     }
   }
 
   private companion object {
     const val IN_USE = "The thread is in use again."
+    const val CHANGED = "It changed since j3 looked at it."
   }
 }
