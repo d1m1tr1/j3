@@ -74,6 +74,8 @@ internal class J3WorkspaceOpenedMarker : ProjectActivity {
     if (!J3Workspace.isWorkspace(project)) return
     LOG.info("j3 workspace opened")
     project.service<RootAttacher>().start()
+    // From here on the user is told about threads that need them. What happened before the window opened is not told.
+    project.service<j3.attention.AttentionService>()
     // The thread list is the way into everything else, so it is always showing when the window appears.
     val toolWindows = ToolWindowManager.getInstance(project)
     toolWindows.invokeLater {

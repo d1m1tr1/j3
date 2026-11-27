@@ -1,0 +1,150 @@
+package j3.attention
+
+import j3.permissions.isPlanReview
+import j3.settings.NotifySettings
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+import j3.threads.TranscriptItem
+import j3.threads.TurnOutcome
+import j3.ui.elapsed
+import j3.usage.duration
+import j3.usage.isLimited
+
+enum class AttentionKind(val title: String) {
+  APPROVAL("Approval needed"),
+  QUESTION("Question"),
+  FINISHED("Thread finished"),
+  FAILED("Thread failed"),
+  LIMITED("Usage limit reached"),
+}
+
+/** Something that happened to a thread that the user should hear about. [text] is the thread's title and one short detail. */
+data class AttentionEvent(val threadId: String, val kind: AttentionKind, val title: String, val text: String)
+
+private const val TEXT_LIMIT = 80
+
+/** The first line of [text] that is not blank, at most [limit] characters long. */
+fun firstLine(text: String, limit: Int = TEXT_LIMIT): String {
+  val line = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return ""
+  return if (line.length > limit) line.take(limit - 1) + "…" else line
+}
+
+/**
+ * What happened to a thread between two versions of it that the user should hear about.
+ *
+ * A thread seen for the first time ([before] is null) gives nothing. A turn the user stopped gives nothing.
+ * [detail] is what the thread waits for, for a thread that starts to wait. See [attentionDetail].
+ */
+fun attentionEvents(before: J3Thread?, after: J3Thread, detail: String? = null, nowMs: Long = System.currentTimeMillis()): List<AttentionEvent> {
+  if (before == null) return emptyList()
+  fun event(kind: AttentionKind, added: String?): List<AttentionEvent> {
+    val text = listOfNotNull(firstLine(after.title), added?.let(::firstLine)).filter { it.isNotEmpty() }.joinToString(" · ")
+    return listOf(AttentionEvent(after.id, kind, kind.title, text))
+  }
+  if (after.state == ThreadState.WAITING) {
+    val started = before.state != ThreadState.WAITING
+    return when {
+      started -> event(if (after.question) AttentionKind.QUESTION else AttentionKind.APPROVAL, detail)
+      // A question that opens while an approval is open is a second thing to answer.
+      after.question && !before.question -> event(AttentionKind.QUESTION, detail)
+      else -> emptyList()
+    }
+  }
+  // A turn ended: the thread is idle and the time of its last end is a new one.
+  val finishedAt = after.finishedAt
+  if (after.state != ThreadState.IDLE || finishedAt == null || finishedAt == before.finishedAt) return emptyList()
+  return when (after.outcome) {
+    TurnOutcome.DONE -> event(AttentionKind.FINISHED, before.turnStartedAt?.let { elapsed((finishedAt - it) / 1000) })
+    TurnOutcome.FAILED -> event(AttentionKind.FAILED, after.problem)
+    TurnOutcome.LIMITED -> event(AttentionKind.LIMITED, after.limitedUntil?.let { "resets in ${duration(it - nowMs / 1000)}" })
+    TurnOutcome.STOPPED, null -> emptyList()
+  }
+}
+
+/**
+ * What a waiting thread waits for, in a few words that are safe to show outside the app: the first line of a
+ * command, the first line of the open question, or what kind of thing is asked. Never a file's name or content,
+ * a plan, or command output.
+ */
+fun attentionDetail(thread: J3Thread, items: List<TranscriptItem>): String? {
+  if (thread.question) {
+    val open = items.lastOrNull { (it is TranscriptItem.Question && !it.resolved) || (it is TranscriptItem.Permission && !it.resolved && it.toolCallKey.isEmpty()) }
+    return when (open) {
+      is TranscriptItem.Question -> firstLine(open.message)
+      is TranscriptItem.Permission -> firstLine(open.title)
+      else -> null
+    }?.ifEmpty { null }
+  }
+  val open = items.lastOrNull { it is TranscriptItem.Permission && !it.resolved } as? TranscriptItem.Permission ?: return null
+  val tool = items.firstOrNull { it.key == open.toolCallKey } as? TranscriptItem.ToolCall
+  if (isPlanReview(open.kind) || isPlanReview(tool?.kind)) return "Plan ready for review"
+  // What j3 judged the request to be. A request that does not match its tool call has the kind "other".
+  return when (open.kind ?: tool?.kind) {
+    "execute" -> tool?.takeIf { it.kind == "execute" && !open.kindMismatch }?.let { firstLine(it.title) }?.ifEmpty { null } ?: "Run a command"
+    "edit" -> "Edit a file"
+    "delete" -> "Delete a file"
+    "move" -> "Move a file"
+    "read" -> "Read a file"
+    else -> null
+  }
+}
+
+/** Whether an event is shown, given what is in front and the settings. */
+fun shouldNotify(event: AttentionEvent, visibleThreadId: String?, appActive: Boolean, settings: NotifySettings): Boolean {
+  val wanted = when (event.kind) {
+    AttentionKind.APPROVAL, AttentionKind.QUESTION -> settings.approval
+    AttentionKind.FINISHED -> settings.finished
+    AttentionKind.FAILED -> settings.failed
+    AttentionKind.LIMITED -> settings.limited
+  }
+  if (!wanted) return false
+  // The user is looking at this thread right now.
+  if (appActive && event.threadId == visibleThreadId) return settings.whileActive
+  return true
+}
+
+enum class AttentionChannel {
+  /** A notification of the operating system. */
+  SYSTEM,
+
+  /** A balloon in the j3 window. */
+  BALLOON,
+}
+
+/** The operating system shows a notification only for an application that is not active. */
+fun attentionChannel(appActive: Boolean): AttentionChannel = if (appActive) AttentionChannel.BALLOON else AttentionChannel.SYSTEM
+
+/**
+ * The threads that need the user: an open approval or question, and a failure or a limit they have not looked at.
+ * The thread in front ([visibleThreadId]) is seen as it happens.
+ */
+fun needsYou(threads: List<J3Thread>, visibleThreadId: String?, nowMs: Long = System.currentTimeMillis()): List<J3Thread> = threads.filter {
+  it.state == ThreadState.WAITING ||
+  (it.state == ThreadState.IDLE && (it.outcome == TurnOutcome.FAILED || isLimited(it, nowMs / 1000)) && it.id != visibleThreadId && (it.finishedAt ?: 0) > it.readAt)
+}
+
+fun needsYouCount(threads: List<J3Thread>, visibleThreadId: String?, nowMs: Long = System.currentTimeMillis()): Int = needsYou(threads, visibleThreadId, nowMs).size
+
+/**
+ * Remembers each thread as it was last seen and tells what changed since. It starts from the threads as they are
+ * ([initial]), so nothing that happened before is told.
+ */
+class AttentionTracker(initial: List<J3Thread>) {
+  private val seen = HashMap<String, J3Thread>().apply { for (thread in initial) put(thread.id, thread) }
+
+  /** The events between the last call and [threads] as they are now. [detail] is asked only for a thread that starts to wait. */
+  @Synchronized
+  fun changed(threads: List<J3Thread>, detail: (J3Thread) -> String?, nowMs: Long = System.currentTimeMillis()): List<AttentionEvent> {
+    val events = ArrayList<AttentionEvent>()
+    for (after in threads) {
+      val before = seen.put(after.id, after)
+      if (before == null || before === after) continue
+      // Decided without the detail first: reading it costs a look through the transcript.
+      if (attentionEvents(before, after, null, nowMs).isEmpty()) continue
+      events += attentionEvents(before, after, if (after.state == ThreadState.WAITING) detail(after) else null, nowMs)
+    }
+    val ids = threads.mapTo(HashSet()) { it.id }
+    seen.keys.retainAll(ids)
+    return events
+  }
+}

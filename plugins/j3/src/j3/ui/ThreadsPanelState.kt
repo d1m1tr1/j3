@@ -1,6 +1,7 @@
 package j3.ui
 
 import j3.agents.AgentDefinitions
+import j3.attention.needsYou
 import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.threads.ThreadState
@@ -206,11 +207,7 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
   if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, withProject = false) })
   val settled = threads.filter { it.state == ThreadState.SETTLED }
   if (settled.isNotEmpty()) groups += ThreadGroup("Settled", settled.map { row(it, withProject = true) })
-  // Needing the user: an open approval or question, and a failure or a limit they have not looked at yet.
-  val needsYou = threads.filter {
-    it.state == ThreadState.WAITING ||
-    (it.state == ThreadState.IDLE && (it.outcome == TurnOutcome.FAILED || isLimited(it, nowMs / 1000)) && it.id != selectedId && (it.finishedAt ?: 0) > it.readAt)
-  }
+  val needsYou = needsYou(threads, selectedId, nowMs)
   val workingCount = threads.count { it.state == ThreadState.WORKING }
   val summary = listOfNotNull(
     workingCount.takeIf { it > 0 }?.let { "$it working" },

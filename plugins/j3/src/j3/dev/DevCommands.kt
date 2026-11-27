@@ -77,6 +77,7 @@ internal class DevCommands : ProjectActivity {
           "queue" -> queue(project)
           "ask" -> ask(project)
           "question" -> question(project)
+          "notify" -> notify(project)
           "plan" -> plan(project)
           "usage-bar" -> {
             // A Replay thread reports Claude-shaped limits; Codex is asked only if the user has a Codex thread.
@@ -432,6 +433,24 @@ internal class DevCommands : ProjectActivity {
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
     LOG.info("j3 dev ask: waiting=${sessions.store.transcript(thread.id).count { it is TranscriptItem.Permission && !it.resolved }}")
+  }
+
+  /**
+   * A Replay thread that is NOT in front goes to an approval: says which events came of it, where each went, and
+   * the count for the Dock icon. A notification of the system and the Dock icon are not seen by `frame`.
+   */
+  private suspend fun notify(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val attention = project.service<j3.attention.AttentionService>()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).start("showcase")
+    while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+    delay(1500)
+    val mine = attention.delivered.value.filter { it.event.threadId == thread.id }
+    LOG.info("j3 dev notify: events=${mine.map { it.event.kind }} badge=${attention.badge.value} " +
+             "sent=${mine.map { "${it.channel}: ${it.event.title} | ${it.event.text}" }} active=${ApplicationManager.getApplication().isActive} " +
+             "visible=${project.service<j3.ui.panel.ThreadPanelController>().visible.value}")
   }
 
   /** A Replay thread in Plan mode left waiting at its plan review, so the plan card can be looked at. `dev-clean` stops and removes it. */

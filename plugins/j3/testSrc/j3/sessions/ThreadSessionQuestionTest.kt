@@ -94,6 +94,22 @@ class ThreadSessionQuestionTest {
   }
 
   @Test
+  fun `a thread that starts to wait for a question is never seen waiting for an approval`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      // Every version of the thread, as whoever watches the store for changes sees it.
+      val seen = CopyOnWriteArrayList<Pair<ThreadState, Boolean>>()
+      background.launch(kotlinx.coroutines.Dispatchers.Unconfined) { f.store.changes.collect { f.store.get(f.id)?.let { thread -> seen += thread.state to thread.question } } }
+      val turn = launch { f.session.send("question") }
+      val open = f.awaitOpenQuestion()
+      withTimeout(10_000) { while (!f.thread().question) delay(10) }
+      f.session.answerQuestion(open.key, mapOf("question_0" to listOf("joda")))
+      turn.join()
+      assertEquals(ThreadState.WAITING to true, seen.first { it.first == ThreadState.WAITING }, "a question must not look like an approval first: $seen")
+    }
+  }
+
+  @Test
   fun `an answer in the user's own words goes to the field the agent has for it`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

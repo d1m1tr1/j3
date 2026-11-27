@@ -856,8 +856,8 @@ class ThreadSession(
     openQuestions[item.key] = event.requestId
     event.autoAnswerSeconds?.let { store.append(threadId, item.copy(autoAnswerAt = System.currentTimeMillis() + it * 1000)) }
     store.flush(threadId)
-    setState(ThreadState.WAITING)
-    if (store.get(threadId) != null) store.update(threadId) { it.copy(question = true) }
+    // In one step: whoever watches the store must never see a question as an approval first.
+    if (store.get(threadId) != null) store.update(threadId) { it.copy(state = ThreadState.WAITING, question = true) }
   }
 
   /** The agent took its question back: it is shown as dismissed, and the agent is told nothing. */
@@ -1154,8 +1154,7 @@ class ThreadSession(
     pendingSetup = key to answer
     store.append(threadId, TranscriptItem.Permission(key, "", title, listOf(PermissionChoice("run", "Run", true), PermissionChoice("skip", "Skip", false))))
     store.flush(threadId)
-    setState(ThreadState.WAITING)
-    store.update(threadId) { it.copy(question = true) }
+    store.update(threadId) { it.copy(state = ThreadState.WAITING, question = true) }
     // A Stop that came before the question existed found nothing to dismiss. The question is registered first and
     // the flag read second, and Stop sets the flag first and looks for the question second: one of the two sees the other.
     if (stopRequested && !answer.isCompleted) {
