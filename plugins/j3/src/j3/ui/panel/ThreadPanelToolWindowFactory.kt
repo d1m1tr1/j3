@@ -34,7 +34,10 @@ import kotlinx.coroutines.launch
 import j3.usage.usageLines
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.jetbrains.jewel.bridge.addComposeTab
+import org.jetbrains.jewel.bridge.JewelComposePanel
+import j3.ui.right.RightPanel
+import j3.ui.right.RightPanelController
+import j3.ui.right.RightTab
 
 /** The panel for the selected thread, docked on the right of the j3 window. */
 internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
@@ -42,10 +45,16 @@ internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val controller = project.service<ThreadPanelController>()
-    toolWindow.addComposeTab("") {
+    // Before Compose is attached, as a Compose tab of a tool window does it.
+    org.jetbrains.jewel.foundation.enableNewSwingCompositing()
+    val details = JewelComposePanel {
       val state by controller.state.collectAsState()
       ThreadPanel(state, controller.actions)
     }
+    val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.DETAILS to details), toolWindow.disposable)
+    val content = toolWindow.contentManager.factory.createContent(panel, "", false)
+    content.isCloseable = false
+    toolWindow.contentManager.addContent(content)
   }
 }
 
@@ -60,6 +69,9 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
   private val _title = MutableStateFlow(j3.ui.toolbarTitle(null))
   private val _state = MutableStateFlow<ThreadPanelState?>(null)
   val state: StateFlow<ThreadPanelState?> = _state
+
+  /** The tab of the right panel that each thread shows. Declared before `init`, whose coroutines use it. */
+  val right = RightPanelController()
 
   init {
     selected.value = (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId
@@ -89,7 +101,11 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
     }
     scope.launch(Dispatchers.IO) {
       combine(_visible, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }
-        .collect { id -> _title.value = j3.ui.toolbarTitle(id?.let { sessions.store.get(it) }) }
+        .collect { id ->
+          _title.value = j3.ui.toolbarTitle(id?.let { sessions.store.get(it) })
+          // A thread that was deleted has no tab to remember.
+          if (right.selection.value.isNotEmpty()) right.retain(sessions.store.list().mapTo(HashSet()) { it.id })
+        }
     }
     scope.launch {
       // Limits count down and then expire with nothing changing in the store, so the usage lines alone are worked

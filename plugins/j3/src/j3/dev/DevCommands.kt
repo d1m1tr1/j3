@@ -80,6 +80,15 @@ internal class DevCommands : ProjectActivity {
           "notify" -> notify(project)
           "palette" -> palette(project)
           "keys" -> keys(project)
+          "tab-changes", "tab-files", "tab-terminal", "tab-details" -> {
+            // Picks a tab of the right panel for the thread in front, as a click on the strip does.
+            val controller = project.service<j3.ui.panel.ThreadPanelController>()
+            val tab = j3.ui.right.RightTab.valueOf(command.removePrefix("tab-").uppercase())
+            val id = controller.selectedThreadId()
+            if (id != null) controller.right.select(id, tab)
+            delay(1000)
+            LOG.info("j3 dev $command: thread=${id?.take(4)} tab=${id?.let { controller.right.tabOf(it) }}")
+          }
           "settings-page" -> {
             // The page is in a modal window, which `frame` does not draw: it is built here and what it holds is logged.
             val seen = withContext(Dispatchers.EDT) {
