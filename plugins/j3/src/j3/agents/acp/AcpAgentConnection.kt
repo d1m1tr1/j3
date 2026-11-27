@@ -528,7 +528,7 @@ class AcpAgentConnection(
   }
 
   private fun dismissPendingPermissions() {
-    val ids = pendingPermissions.keys.toList()
+    val ids = ArrayList(pendingPermissions.keys)
     for (id in ids) pendingPermissions.remove(id)?.answer?.complete(null)
   }
 
@@ -600,7 +600,7 @@ class AcpAgentConnection(
 
   /** Every open question is cancelled at the agent. Nothing is ever answered here on the user's behalf. */
   private fun cancelPendingQuestions() {
-    val ids = pendingQuestions.keys.toList()
+    val ids = ArrayList(pendingQuestions.keys)
     for (id in ids) pendingQuestions.remove(id)?.answer?.complete(null)
   }
 

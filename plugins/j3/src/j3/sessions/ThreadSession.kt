@@ -912,7 +912,9 @@ class ThreadSession(
     // One step with the writing of an answer ([markResolved]): the card is relabelled while it is open, or not at
     // all. A card answered in this moment is never written back as open.
     synchronized(transcriptOrder) {
-      for ((key, open) in openPermissions.entries.toList()) {
+      // Iterated directly: copying a concurrent map first (toList) can fail when an entry goes away between the
+      // size check and the read.
+      for ((key, open) in openPermissions) {
         if (isPlanReview(open.request.toolKind)) continue
         val shown = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Permission ?: continue
         if (shown.toolCallKey != toolKey || shown.resolved) continue

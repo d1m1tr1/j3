@@ -106,7 +106,7 @@ internal class PaletteService(private val scope: CoroutineScope) {
       // An agent that writes changes its thread many times a second. The index looks once a second.
       while (true) {
         delay(FOLLOW_MS)
-        val ids = dirty.toList()
+        val ids = ArrayList(dirty)
         dirty.removeAll(ids.toSet())
         attempt { feeder.changed(ids) }
       }
