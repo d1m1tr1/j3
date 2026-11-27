@@ -118,8 +118,10 @@ class ThreadPanelStateTest {
     assertEquals(emptyList<String>(), state.usage)
     assertEquals(j3.ui.chat.ContextMeter(12, j3.ui.chat.MeterLevel.NORMAL, "24k of 200k tokens"), state.context)
     val full = threadPanelState(t.copy(usage = j3.usage.ThreadUsage(24_300, 200_000, cost = 0.42, currency = "USD")), null, null)!!
-    assertEquals(emptyList<String>(), full.usage)
-    assertEquals("24k of 200k tokens · $0.42 this session", full.context!!.tooltip)
+    // The cost keeps a line of its own: beside the bar it would be the first thing a narrow panel cuts off.
+    assertEquals(listOf("Cost of this session: $0.42"), full.usage)
+    assertEquals("24k of 200k tokens", full.context!!.tokens)
+    assertEquals("12% · 24k of 200k tokens", j3.ui.chat.barText(full.context!!))
     // A session with a cost and no context reading yet still says what it cost.
     assertEquals(listOf("Cost of this session: $0.42"), threadPanelState(t.copy(usage = j3.usage.ThreadUsage(0, 0, cost = 0.42)), null, null)!!.usage)
     assertEquals(null, threadPanelState(thread(), null, null)!!.context)

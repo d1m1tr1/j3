@@ -38,6 +38,9 @@ class ContextMeterTest {
     assertEquals("68k of 200k tokens · $0.42 this session", contextMeter(ThreadUsage(68_000, 200_000, cost = 0.4249, currency = "USD"))!!.tooltip)
     assertEquals("850 of 1.5M tokens · 1.50 EUR this session", contextMeter(ThreadUsage(850, 1_500_000, cost = 1.5, currency = "EUR"))!!.tooltip)
     assertEquals(34, contextMeter(ThreadUsage(68_000, 200_000))!!.percent)
+    // Beside the bar in the thread panel: the tokens without the cost, which has its own line there.
+    assertEquals("34% · 68k of 200k tokens", barText(contextMeter(ThreadUsage(68_000, 200_000, cost = 0.4249, currency = "USD"))!!))
+    assertEquals("96% · almost full · 960 of 1k tokens", barText(meter(960)))
   }
 
   @Test

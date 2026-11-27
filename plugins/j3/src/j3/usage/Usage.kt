@@ -29,17 +29,17 @@ data class ThreadUsage(
 data class UsageLimit(val kind: String?, val status: String?, val usedPercent: Double?, val resetsAt: Long?)
 
 /**
- * The lines the Thread panel shows for [usage]. [nowSeconds] is the current time, for "resets in". Without [session]
- * the lines about the session itself, its context and cost, are left out: for where those are drawn as a meter.
+ * The lines the Thread panel shows for [usage]. [nowSeconds] is the current time, for "resets in". Without [context]
+ * the line about the context is left out: for where that is drawn as a meter.
  */
-fun usageLines(usage: ThreadUsage?, nowSeconds: Long, session: Boolean = true): List<String> {
+fun usageLines(usage: ThreadUsage?, nowSeconds: Long, context: Boolean = true): List<String> {
   if (usage == null) return emptyList()
   val lines = mutableListOf<String>()
-  if (session && usage.size > 0) {
+  if (context && usage.size > 0) {
     val percent = (usage.used * 100.0 / usage.size).roundToInt()
     lines += "Context: $percent% used (${tokens(usage.used)} of ${tokens(usage.size)})"
   }
-  if (session) costText(usage)?.let { lines += "Cost of this session: $it" }
+  costText(usage)?.let { lines += "Cost of this session: $it" }
   for (limit in usage.limits) limitLine(limit, nowSeconds)?.let { lines += it }
   return lines
 }

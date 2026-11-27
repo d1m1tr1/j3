@@ -38,7 +38,13 @@ fun meterLevel(percent: Int): MeterLevel = when {
 }
 
 /** The share of its context a thread's session has used: `68k of 200k tokens · $0.42 this session` is the [tooltip]. */
-data class ContextMeter(val percent: Int, val level: MeterLevel, val tooltip: String)
+data class ContextMeter(val percent: Int, val level: MeterLevel, val tooltip: String) {
+  /** `68k of 200k tokens`: the tooltip without the cost. */
+  val tokens: String get() = tooltip.substringBefore(" · ")
+}
+
+/** The words beside the bar in the thread panel. The cost is not among them: there it has a line of its own. */
+fun barText(meter: ContextMeter): String = "${meterText(meter)} · ${meter.tokens}"
 
 /** Null when the agent has reported no context size yet: nothing is shown, never a zero nobody measured. */
 fun contextMeter(usage: ThreadUsage?): ContextMeter? {
@@ -76,12 +82,15 @@ fun ContextRing(meter: ContextMeter) {
 fun ContextBar(meter: ContextMeter) {
   val ink = meterColor(meter.level)
   val shape = RoundedCornerShape(3.dp)
+  // Everything is in the tooltip as well, for a panel too narrow for the words.
+  Tooltip(tooltip = { Text("${meterText(meter)} · ${meter.tooltip}") }) {
   Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
     Text("Context")
     Box(Modifier.width(72.dp).height(6.dp).background(JewelTheme.globalColors.borders.normal, shape)) {
       if (meter.percent > 0) Box(Modifier.fillMaxWidth(meter.percent / 100f).fillMaxHeight().background(ink, shape))
     }
-    Text("${meterText(meter)} · ${meter.tooltip}", color = if (meter.level == MeterLevel.NORMAL) JewelTheme.globalColors.text.info else ink,
+    Text(barText(meter), color = if (meter.level == MeterLevel.NORMAL) JewelTheme.globalColors.text.info else ink,
          maxLines = 1, overflow = TextOverflow.Ellipsis)
+  }
   }
 }
