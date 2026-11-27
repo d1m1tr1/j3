@@ -514,4 +514,15 @@ class ThreadStoreTest {
     java.nio.file.Files.createDirectories(home.resolve("threads").resolve(id).resolve("transcript.jsonl"))
     assertEquals(emptyList<TranscriptItem>(), store.peekTranscript(id))
   }
+
+  @Test
+  fun `a thread found waiting at start-up waits on nothing`() = withTempHome {
+    val id = ThreadStore().let { store ->
+      val id = store.create("/tmp", "replay", null, "T").id
+      store.update(id) { it.copy(state = ThreadState.WAITING, waitingOn = "t1-p1", question = true) }
+      id
+    }
+    val loaded = ThreadStore().get(id)!!
+    assertEquals(listOf<Any?>(ThreadState.IDLE, null, false), listOf(loaded.state, loaded.waitingOn, loaded.question))
+  }
 }

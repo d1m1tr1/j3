@@ -146,7 +146,7 @@ class MessageIndexTest {
 
   @Test
   fun `a thread keeps a limited amount of text, its newest messages`() {
-    val index = MessageIndex(maxThreadChars = 100)
+    val index = MessageIndex(maxThreadBytes = 200)
     index.put("A", "T", listOf(user("t1-u", "oldest needle " + "x".repeat(30)), user("t2-u", "middle needle " + "y".repeat(30)), agent("t2-a", "newest needle " + "z".repeat(30))))
     assertEquals(listOf("t2-a", "t2-u"), index.search("needle").map { it.itemKey })
     assertTrue(index.chars <= 100, "${index.chars}")
@@ -159,7 +159,7 @@ class MessageIndexTest {
 
   @Test
   fun `the index keeps a limited amount of text in all, dropping whole threads, the ones put first`() {
-    val index = MessageIndex(maxChars = 250, maxThreadChars = 100)
+    val index = MessageIndex(maxBytes = 500, maxThreadBytes = 200)
     for (id in listOf("A", "B", "C")) index.put(id, id, listOf(user("t1-u", "needle $id " + "x".repeat(80))))
     assertEquals(listOf("C", "B"), index.search("needle").map { it.threadId })
     assertEquals(2, index.size)
@@ -182,9 +182,28 @@ class MessageIndexTest {
   fun `the limits are 2 MB of text in all and 64 KB for a thread`() {
     val index = MessageIndex()
     index.put("A", "T", listOf(user("t1-u", "b".repeat(1000)), user("t2-u", "a".repeat(70_000))))
-    assertEquals(65_536, index.chars)
-    for (n in 1..40) index.put("T$n", "T", listOf(user("t1-u", "c".repeat(65_536))))
-    assertTrue(index.chars <= 2 * 1024 * 1024, "${index.chars}")
+    // Counted as it is kept in memory, at two bytes a character.
+    assertEquals(32_768, index.chars)
+    for (n in 1..40) index.put("T$n", "T", listOf(user("t1-u", "c".repeat(32_768))))
+    assertTrue(index.chars * 2 <= 2 * 1024 * 1024, "${index.chars}")
     assertEquals(32, index.size)
+  }
+
+  @Test
+  fun `over the limit, the thread that was updated longest ago goes, in whatever order the threads were put`() {
+    val index = MessageIndex(maxBytes = 500, maxThreadBytes = 200)
+    index.put("A", "A", listOf(user("t1-u", "needle A " + "x".repeat(80))), updatedAt = 30)
+    index.put("B", "B", listOf(user("t1-u", "needle B " + "x".repeat(80))), updatedAt = 10)
+    index.put("C", "C", listOf(user("t1-u", "needle C " + "x".repeat(80))), updatedAt = 20)
+    assertEquals(listOf("C", "A"), index.search("needle").map { it.threadId })
+    // The thread just put stays, even when it is the oldest: it is the one that changed.
+    index.put("D", "D", listOf(user("t1-u", "needle D " + "x".repeat(80))), updatedAt = 5)
+    assertEquals(listOf("D", "A"), index.search("needle").map { it.threadId })
+    // The same for the number of threads.
+    val few = MessageIndex(maxThreads = 2)
+    few.put("A", "A", listOf(user("t1-u", "needle")), updatedAt = 30)
+    few.put("B", "B", listOf(user("t1-u", "needle")), updatedAt = 10)
+    few.put("C", "C", listOf(user("t1-u", "needle")), updatedAt = 20)
+    assertEquals(listOf("C", "A"), few.search("needle").map { it.threadId })
   }
 }

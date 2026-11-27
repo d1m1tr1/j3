@@ -37,10 +37,7 @@ fun firstLine(text: String, limit: Int = TEXT_LIMIT): String {
  */
 fun attentionEvents(before: J3Thread?, after: J3Thread, detail: String? = null, nowMs: Long = System.currentTimeMillis()): List<AttentionEvent> {
   if (before == null) return emptyList()
-  fun event(kind: AttentionKind, added: String?): List<AttentionEvent> {
-    val text = listOfNotNull(firstLine(after.title), added?.let(::firstLine)).filter { it.isNotEmpty() }.joinToString(" · ")
-    return listOf(AttentionEvent(after.id, kind, kind.title, text))
-  }
+  fun event(kind: AttentionKind, added: String?): List<AttentionEvent> = listOf(attentionEvent(after, kind, added))
   if (after.state == ThreadState.WAITING) {
     val started = before.state != ThreadState.WAITING
     return when {
@@ -64,8 +61,44 @@ fun attentionEvents(before: J3Thread?, after: J3Thread, detail: String? = null, 
   }
 }
 
-/** What a waiting thread waits for: the [key] of the open item and what a notification may say about it. */
-data class OpenAsk(val key: String, val detail: String?)
+private fun attentionEvent(thread: J3Thread, kind: AttentionKind, added: String?): AttentionEvent {
+  val text = listOfNotNull(firstLine(thread.title), added?.let(::firstLine)).filter { it.isNotEmpty() }.joinToString(" · ")
+  return AttentionEvent(thread.id, kind, kind.title, text)
+}
+
+/**
+ * What a waiting thread waits for: the [key] of the open item, what a notification may say about it, and whether
+ * it is a [question] and not an approval.
+ */
+data class OpenAsk(val key: String, val detail: String?, val question: Boolean = false)
+
+/** The setup-scripts question is j3's own, written as a permission item with this key. */
+private fun isSetupQuestion(item: TranscriptItem.Permission): Boolean = item.toolCallKey.isEmpty() && item.key.startsWith("setup-")
+
+/** What a notification may say about an open approval. Never a file's name or content, a plan, or command output. */
+private fun approvalDetail(open: TranscriptItem.Permission, items: List<TranscriptItem>): String? {
+  val tool = items.firstOrNull { it.key == open.toolCallKey } as? TranscriptItem.ToolCall
+  if (isPlanReview(open.kind) || isPlanReview(tool?.kind)) return "Plan ready for review"
+  // What j3 judged the request to be. A request that does not match its tool call has the kind "other".
+  return when (open.kind ?: tool?.kind) {
+    "execute" -> tool?.takeIf { it.kind == "execute" && !open.kindMismatch }?.let { firstLine(it.title) }?.ifEmpty { null } ?: "Run a command"
+    "edit" -> "Edit a file"
+    "delete" -> "Delete a file"
+    "move" -> "Move a file"
+    "read" -> "Read a file"
+    else -> null
+  }
+}
+
+/** Everything of a thread that is open, oldest first: each question and each approval, as what it is. */
+fun openAsks(items: List<TranscriptItem>): List<OpenAsk> = items.mapNotNull { item ->
+  when {
+    item is TranscriptItem.Question && !item.resolved -> OpenAsk(item.key, firstLine(item.message).ifEmpty { null }, question = true)
+    item is TranscriptItem.Permission && !item.resolved ->
+      if (isSetupQuestion(item)) OpenAsk(item.key, firstLine(item.title).ifEmpty { null }, question = true) else OpenAsk(item.key, approvalDetail(item, items))
+    else -> null
+  }
+}
 
 /**
  * The newest open item of a waiting thread. Its detail is safe to show outside the app: the first line of a
@@ -80,21 +113,10 @@ fun openAsk(thread: J3Thread, items: List<TranscriptItem>): OpenAsk? {
       is TranscriptItem.Permission -> open.title
       else -> return null
     }
-    return OpenAsk(open.key, firstLine(text).ifEmpty { null })
+    return OpenAsk(open.key, firstLine(text).ifEmpty { null }, question = true)
   }
   val open = items.lastOrNull { it is TranscriptItem.Permission && !it.resolved } as? TranscriptItem.Permission ?: return null
-  val tool = items.firstOrNull { it.key == open.toolCallKey } as? TranscriptItem.ToolCall
-  if (isPlanReview(open.kind) || isPlanReview(tool?.kind)) return OpenAsk(open.key, "Plan ready for review")
-  // What j3 judged the request to be. A request that does not match its tool call has the kind "other".
-  val detail = when (open.kind ?: tool?.kind) {
-    "execute" -> tool?.takeIf { it.kind == "execute" && !open.kindMismatch }?.let { firstLine(it.title) }?.ifEmpty { null } ?: "Run a command"
-    "edit" -> "Edit a file"
-    "delete" -> "Delete a file"
-    "move" -> "Move a file"
-    "read" -> "Read a file"
-    else -> null
-  }
-  return OpenAsk(open.key, detail)
+  return OpenAsk(open.key, approvalDetail(open, items))
 }
 
 /** The detail of [openAsk]. */
@@ -151,9 +173,9 @@ class AttentionTracker(initial: List<J3Thread>) {
   /** Per waiting thread, the keys of the open items that were told. Two looks can miss the time between two requests. */
   private val told = HashMap<String, MutableSet<String>>()
 
-  /** The events between the last call and [threads] as they are now. [open] is asked only for a thread that waits. */
+  /** The events between the last call and [threads] as they are now. [open] is asked only for a thread that waits: see [openAsks]. */
   @Synchronized
-  fun changed(threads: List<J3Thread>, open: (J3Thread) -> OpenAsk?, nowMs: Long = System.currentTimeMillis()): List<AttentionEvent> {
+  fun changed(threads: List<J3Thread>, open: (J3Thread) -> List<OpenAsk>, nowMs: Long = System.currentTimeMillis()): List<AttentionEvent> {
     val events = ArrayList<AttentionEvent>()
     for (after in threads) {
       val known = seen.put(after.id, after)
@@ -164,13 +186,13 @@ class AttentionTracker(initial: List<J3Thread>) {
         events += attentionEvents(before, after, null, nowMs)
         continue
       }
-      val ask = open(after)
+      val asks = open(after)
       val keys = told.getOrPut(after.id) { HashSet() }
-      var found = attentionEvents(before, after, ask?.detail, nowMs)
-      // Still waiting, for something that was not told yet: the thread went on and asked again between two looks.
-      if (found.isEmpty() && ask != null && ask.key !in keys) found = attentionEvents(before.copy(state = ThreadState.WORKING), after, ask.detail, nowMs)
-      if (ask != null) keys += ask.key
-      events += found
+      // Each open request is told once, as what it is: two that came between two looks are two events.
+      val fresh = asks.filter { keys.add(it.key) }
+      // Nothing open that can be named: what the thread itself says.
+      events += if (asks.isEmpty()) attentionEvents(before, after, null, nowMs)
+                else fresh.map { attentionEvent(after, if (it.question) AttentionKind.QUESTION else AttentionKind.APPROVAL, it.detail) }
     }
     val ids = threads.mapTo(HashSet()) { it.id }
     seen.keys.retainAll(ids)

@@ -62,7 +62,7 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
         // A thread found "working" when a store starts was interrupted by the app closing or crashing: nothing is running it now.
         val interrupted = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
         val settled = if (interrupted) thread.copy(
-          state = ThreadState.IDLE, turnStartedAt = null, question = false,
+          state = ThreadState.IDLE, turnStartedAt = null, question = false, waitingOn = null,
           // Not "done": whatever the agent was doing was cut off.
           outcome = TurnOutcome.FAILED, problem = "j3 was closed while this turn was running.",
         ) else thread

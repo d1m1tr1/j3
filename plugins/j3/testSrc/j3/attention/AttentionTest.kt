@@ -224,13 +224,13 @@ class AttentionTest {
     assertEquals("Second?", attentionDetail(waiting(question = true), listOf(question, question.copy(key = "t1-q2", message = "Second?"))))
   }
 
-  private fun ask(key: String, detail: String? = "detail") = OpenAsk(key, detail)
+  private fun ask(key: String, detail: String? = "detail") = OpenAsk(key, detail, question = key.startsWith("q"))
 
   @Test
   fun `the tracker tells each change once and nothing that was there when it started`() {
     val failedBefore = ended(TurnOutcome.FAILED, "old")
     val tracker = AttentionTracker(listOf(failedBefore, working("A")))
-    fun look(vararg threads: J3Thread) = tracker.changed(threads.toList(), { ask("p1") }, now).map { it.threadId to it.kind }
+    fun look(vararg threads: J3Thread) = tracker.changed(threads.toList(), { listOf(ask("p1")) }, now).map { it.threadId to it.kind }
     assertEquals(emptyList<Any>(), look(failedBefore, working("A")))
     assertEquals(listOf("A" to AttentionKind.APPROVAL), look(failedBefore, waiting("A")))
     // The same state again, and a change that says nothing new.
@@ -246,7 +246,7 @@ class AttentionTest {
   @Test
   fun `a thread made after the start is told about from its first turn, however late it is first seen`() {
     val tracker = AttentionTracker(listOf(thread("old")))
-    fun look(vararg threads: J3Thread) = tracker.changed(threads.toList(), { ask("p1") }, now).map { it.threadId to it.kind }
+    fun look(vararg threads: J3Thread) = tracker.changed(threads.toList(), { listOf(ask("p1")) }, now).map { it.threadId to it.kind }
     // Made and already waiting before anybody looked: it did not exist when the app started, so this is news.
     assertEquals(listOf("N" to AttentionKind.APPROVAL), look(thread("old"), waiting("N")))
     assertEquals(emptyList<Any>(), look(thread("old"), waiting("N")))
@@ -259,7 +259,7 @@ class AttentionTest {
   fun `a second approval is told even when the thread was never seen working in between`() {
     val tracker = AttentionTracker(listOf(working("A")))
     var open: OpenAsk? = ask("p1", "first")
-    fun look(thread: J3Thread) = tracker.changed(listOf(thread), { open }, now).map { it.kind to it.text }
+    fun look(thread: J3Thread) = tracker.changed(listOf(thread), { listOfNotNull(open) }, now).map { it.kind to it.text }
     assertEquals(listOf(AttentionKind.APPROVAL to "Title A · first"), look(waiting()))
     assertEquals(emptyList<Any>(), look(waiting().copy(updatedAt = 1)))
     // Answered, and the next one asked, between two looks.
@@ -283,16 +283,16 @@ class AttentionTest {
   fun `a restart tells nothing about what happened before it`() {
     val threads = listOf(ended(TurnOutcome.FAILED, "F"), ended(TurnOutcome.DONE, "D"), ended(TurnOutcome.LIMITED, "L"))
     val tracker = AttentionTracker(threads)
-    assertEquals(emptyList<AttentionEvent>(), tracker.changed(threads, { null }, now))
+    assertEquals(emptyList<AttentionEvent>(), tracker.changed(threads, { emptyList() }, now))
     // Read back from disk the threads are equal, not the same objects.
-    assertEquals(emptyList<AttentionEvent>(), tracker.changed(threads.map { it.copy() }, { null }, now))
+    assertEquals(emptyList<AttentionEvent>(), tracker.changed(threads.map { it.copy() }, { emptyList() }, now))
   }
 
   @Test
   fun `what is open is looked up only for a thread that waits`() {
     val tracker = AttentionTracker(listOf(working("A"), working("B"), working("C")))
     val asked = ArrayList<String>()
-    tracker.changed(listOf(waiting("A"), ended(TurnOutcome.DONE, "B"), working("C").copy(updatedAt = 4)), { asked += it.id; null }, now)
+    tracker.changed(listOf(waiting("A"), ended(TurnOutcome.DONE, "B"), working("C").copy(updatedAt = 4)), { asked += it.id; emptyList() }, now)
     assertEquals(listOf("A"), asked)
   }
 
@@ -313,7 +313,7 @@ class AttentionTest {
     assertEquals(OpenAsk("t1-p1", null), openAsk(waiting(), listOf(permission.copy(kind = "fetch"))))
     assertNull(openAsk(waiting(), emptyList()))
     val question = TranscriptItem.Question("t1-q1", "Which?", listOf(QuestionField("db", "Database")))
-    assertEquals(OpenAsk("t1-q1", "Which?"), openAsk(waiting(question = true), listOf(command, permission, question)))
+    assertEquals(OpenAsk("t1-q1", "Which?", question = true), openAsk(waiting(question = true), listOf(command, permission, question)))
   }
 
   @Test
@@ -340,12 +340,46 @@ class AttentionTest {
   fun `the tracker tells two approvals back to back as two events`() {
     val tracker = AttentionTracker(listOf(working("A")))
     var open: OpenAsk? = ask("p1", "first")
-    fun look(thread: J3Thread) = tracker.changed(listOf(thread), { open }, now).map { it.kind to it.text }
+    fun look(thread: J3Thread) = tracker.changed(listOf(thread), { listOfNotNull(open) }, now).map { it.kind to it.text }
     assertEquals(listOf(AttentionKind.APPROVAL to "Title A · first"), look(waiting().copy(waitingOn = "p1")))
     open = ask("p2", "second")
     assertEquals(listOf(AttentionKind.APPROVAL to "Title A · second"), look(waiting().copy(waitingOn = "p2")))
     // The second one answered: the first is open still and was told.
     open = ask("p1", "first")
     assertEquals(emptyList<Any>(), look(waiting().copy(waitingOn = null)))
+  }
+
+  @Test
+  fun `two approvals that both came between two looks are two events, each with its own detail`() {
+    val tracker = AttentionTracker(listOf(working("A")))
+    val seen = tracker.changed(listOf(waiting().copy(waitingOn = "p2")), { listOf(ask("p1", "first"), ask("p2", "second")) }, now)
+    assertEquals(listOf(AttentionKind.APPROVAL to "Title A · first", AttentionKind.APPROVAL to "Title A · second"), seen.map { it.kind to it.text })
+    assertEquals(emptyList<Any>(), tracker.changed(listOf(waiting().copy(waitingOn = "p2", updatedAt = 1)), { listOf(ask("p1", "first"), ask("p2", "second")) }, now))
+  }
+
+  @Test
+  fun `an approval that joins an open question is told as an approval, with its own detail`() {
+    val tracker = AttentionTracker(listOf(working("A")))
+    fun look(thread: J3Thread, open: List<OpenAsk>) = tracker.changed(listOf(thread), { open }, now).map { it.kind to it.text }
+    assertEquals(listOf(AttentionKind.QUESTION to "Title A · why?"), look(waiting(question = true).copy(waitingOn = "q1"), listOf(ask("q1", "why?"))))
+    assertEquals(listOf(AttentionKind.APPROVAL to "Title A · make test"),
+                 look(waiting(question = true).copy(waitingOn = "p1"), listOf(ask("q1", "why?"), ask("p1", "make test"))))
+  }
+
+  @Test
+  fun `everything open is listed, oldest first, each as what it is`() {
+    val command = TranscriptItem.ToolCall("t1-tool-1", "npm test", "execute", ToolStatus.PENDING)
+    val permission = TranscriptItem.Permission("t1-p1", "t1-tool-1", "Run?", allow, kind = "execute")
+    val answered = TranscriptItem.Permission("t1-p0", "t1-tool-1", "Run?", allow, kind = "execute", resolved = true)
+    val question = TranscriptItem.Question("t1-q1", "Which?", listOf(QuestionField("db", "Database")))
+    val setup = TranscriptItem.Permission("setup-t1", "", "Run this repository's setup scripts in the new worktree?\n`make`", allow)
+    // A request about a tool call nobody announced can name anything: only what kind of thing it is, never its title.
+    val unannounced = TranscriptItem.Permission("t1-p2", "", "Edit `secret.txt`?", allow, kind = "edit")
+    assertEquals(
+      listOf(OpenAsk("t1-p1", "npm test"), OpenAsk("t1-q1", "Which?", question = true),
+             OpenAsk("setup-t1", "Run this repository's setup scripts in the new worktree?", question = true), OpenAsk("t1-p2", "Edit a file")),
+      openAsks(listOf(command, answered, permission, question, setup, unannounced)),
+    )
+    assertEquals(emptyList<OpenAsk>(), openAsks(listOf(command, answered)))
   }
 }

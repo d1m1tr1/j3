@@ -8,7 +8,6 @@ import j3.agents.SessionInfo
 import j3.agents.agentTest
 import j3.attention.AttentionKind
 import j3.attention.AttentionTracker
-import j3.attention.openAsk
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
@@ -94,7 +93,7 @@ class ThreadSessionWaitingOnTest {
     agentTest { background ->
       val f = fixture(background, Asker(afterCancel = false))
       val tracker = AttentionTracker(listOf(f.thread()))
-      fun look() = tracker.changed(listOf(f.thread()), { openAsk(it, f.store.transcript(f.id)) }).map { it.kind }
+      fun look() = tracker.changed(listOf(f.thread()), { j3.attention.openAsks(f.store.transcript(f.id)) }).map { it.kind }
       val turn = launch { f.session.send("go") }
       withTimeout(10_000) { while (f.permissions().size < 2 || f.thread().waitingOn != f.permissions().last().key) delay(10) }
       val (first, second) = f.permissions()
@@ -103,8 +102,8 @@ class ThreadSessionWaitingOnTest {
       // Whoever looked after the first request and looks again now is told about the second.
       val afterFirst = f.thread().copy(waitingOn = first.key)
       assertEquals(listOf(AttentionKind.APPROVAL), j3.attention.attentionEvents(afterFirst, f.thread()).map { it.kind })
-      assertEquals(listOf(AttentionKind.APPROVAL), tracker.changed(listOf(afterFirst), { j3.attention.OpenAsk(first.key, null) }).map { it.kind })
-      assertEquals(listOf(AttentionKind.APPROVAL), look())
+      // Both came before anybody looked: each is told.
+      assertEquals(listOf(AttentionKind.APPROVAL, AttentionKind.APPROVAL), look())
       f.session.answer(second.key, "allow")
       // The first is open still: the thread waits, on nothing new.
       assertEquals(ThreadState.WAITING to null, f.thread().let { it.state to it.waitingOn })
@@ -151,7 +150,7 @@ class ThreadSessionWaitingOnTest {
         f.store.changes.collect {
           f.store.get(f.id)?.let { now ->
             seen += now
-            told += tracker.changed(listOf(now), { openAsk(it, f.store.transcript(f.id)) }).map { it.kind }
+            told += tracker.changed(listOf(now), { j3.attention.openAsks(f.store.transcript(f.id)) }).map { it.kind }
           }
         }
       }

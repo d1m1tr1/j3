@@ -117,7 +117,7 @@ internal class AttentionService(private val project: Project, private val scope:
     val threads = store.list()
     val visible = project.service<ThreadPanelController>().visible.value
     val now = System.currentTimeMillis()
-    val events = tracker.changed(threads, { openAsk(it, store.transcript(it.id)) }, now)
+    val events = tracker.changed(threads, { openAsks(store.transcript(it.id)) }, now)
     for (event in events) deliver(event, visible)
     showBadge(badgeCount(threads, visible, ApplicationManager.getApplication().isActive, now))
   }

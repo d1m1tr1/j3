@@ -5,14 +5,18 @@ import kotlinx.coroutines.flow.update
 
 /**
  * The text of the messages of the user and of the agent, per thread, in memory. It keeps at most [maxThreads]
- * threads, the ones put last. It keeps at most [maxThreadChars] characters of a thread, its newest messages, and
- * [maxChars] characters in all: over that, whole threads go, the ones put first. It is safe to use from several
- * threads at once.
+ * threads. It keeps at most `maxThreadBytes` of text of a thread, its newest messages, and `maxBytes` in all, at
+ * two bytes a character: over that, whole threads go, the ones updated longest ago. It is safe to use from
+ * several threads at once.
  */
-class MessageIndex(private val maxThreads: Int = 500, private val maxChars: Int = MAX_CHARS, private val maxThreadChars: Int = MAX_THREAD_CHARS) {
+class MessageIndex(private val maxThreads: Int = 500, maxBytes: Int = MAX_BYTES, maxThreadBytes: Int = MAX_THREAD_BYTES) {
+  // Text is counted as it is kept in memory: two bytes a character.
+  private val maxChars = maxBytes / BYTES_PER_CHAR
+  private val maxThreadChars = maxThreadBytes / BYTES_PER_CHAR
+
   private class Message(val key: String, val text: String)
 
-  private class Entry(val title: String, val messages: List<Message>) {
+  private class Entry(val title: String, val messages: List<Message>, val updatedAt: Long) {
     val chars: Int = messages.sumOf { it.text.length }
   }
 
@@ -32,8 +36,11 @@ class MessageIndex(private val maxThreads: Int = 500, private val maxChars: Int 
   /** Goes up when what can be found changed. */
   val revision: kotlinx.coroutines.flow.StateFlow<Long> = _revision
 
-  /** Adds a thread or replaces what is known about it. The thread then counts as put last. */
-  fun put(threadId: String, title: String, items: List<TranscriptItem>) {
+  /**
+   * Adds a thread or replaces what is known about it. The thread then counts as put last. [updatedAt] is when the
+   * thread last changed: over a limit, the thread that changed longest ago goes.
+   */
+  fun put(threadId: String, title: String, items: List<TranscriptItem>, updatedAt: Long = Long.MAX_VALUE) {
     val before = synchronized(this) { threads[threadId] }
     val known = before?.messages?.associateBy { it.key }.orEmpty()
     // Newest first, until the thread's share is used up. A newest message that is over it by itself is cut.
@@ -58,11 +65,15 @@ class MessageIndex(private val maxThreads: Int = 500, private val maxChars: Int 
     val same = before != null && before.title == title && before.messages.size == messages.size && before.messages.indices.all { before.messages[it] === messages[it] }
     synchronized(this) {
       threads.remove(threadId)?.let { total -= it.chars }
-      val entry = Entry(title, messages)
+      val entry = Entry(title, messages, updatedAt)
       threads[threadId] = entry
       total += entry.chars
-      // The thread just put is the last one and stays.
-      while (threads.size > 1 && (threads.size > maxThreads || total > maxChars)) threads.remove(threads.keys.first())?.let { total -= it.chars }
+      // The thread just put stays. Of the others, the one updated longest ago goes; of two alike, the one put first.
+      while (threads.size > 1 && (threads.size > maxThreads || total > maxChars)) {
+        var oldest: String? = null
+        for ((id, other) in threads) if (id != threadId && (oldest == null || other.updatedAt < threads.getValue(oldest).updatedAt)) oldest = id
+        threads.remove(oldest ?: break)?.let { total -= it.chars }
+      }
     }
     if (!same) _revision.update { it + 1 }
   }
@@ -125,8 +136,9 @@ class MessageIndex(private val maxThreads: Int = 500, private val maxChars: Int 
   }
 
   companion object {
-    const val MAX_CHARS = 2 * 1024 * 1024
-    const val MAX_THREAD_CHARS = 64 * 1024
+    const val MAX_BYTES = 2 * 1024 * 1024
+    const val MAX_THREAD_BYTES = 64 * 1024
+    private const val BYTES_PER_CHAR = 2
     private const val SNIPPET = 80
     private const val BEFORE = 30
     private val BLANKS = Regex("\\s+")
@@ -157,7 +169,7 @@ class MessageIndexFeeder(
 
   private fun put(thread: j3.threads.J3Thread) {
     try {
-      index.put(thread.id, thread.title, transcript(thread.id))
+      index.put(thread.id, thread.title, transcript(thread.id), thread.updatedAt)
     }
     catch (_: java.io.IOException) {
       // Deleted at this moment, or a disk that refuses. The next change of the thread tries again.
