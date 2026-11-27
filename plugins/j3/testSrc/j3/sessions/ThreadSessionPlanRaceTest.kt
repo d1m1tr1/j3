@@ -43,20 +43,32 @@ class ThreadSessionPlanRaceTest {
     val delivers: Boolean = true,
     /** A mode switch after the first one completes only when the plan was answered. */
     val switchWaitsForAnswer: Boolean = false,
+    /** A mode switch after the first one waits for this before the agent is in the mode. */
+    val holdSwitch: CompletableDeferred<Unit>? = null,
+    /** False: asks about a command, not about a plan. */
+    val planReview: Boolean = true,
   ) : AgentConnection {
     val told = CopyOnWriteArrayList<String>()
     val modes = CopyOnWriteArrayList<String>()
+    /** The modes the agent really went into: a switch that was cut off is not among them. */
+    val applied = CopyOnWriteArrayList<String>()
     val deliveryStarted = CompletableDeferred<Unit>()
     val switchWaiting = CompletableDeferred<Unit>()
     val answered = CompletableDeferred<Unit>()
     private val over = CompletableDeferred<Unit>()
     override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
     override fun prompt(text: String): Flow<AgentEvent> = flow {
-      emit(AgentEvent.ToolCallStarted("p1", "Ready to code?", "switch_mode"))
-      emit(AgentEvent.PermissionAsked("r1", "p1", "Ready to code?", listOf(
-        PermissionChoice("accept-edits", "Yes, accept edits", allows = true, once = false),
-        PermissionChoice("keep", "Keep planning", allows = false, once = true),
-      ), toolKind = "switch_mode"))
+      if (planReview) {
+        emit(AgentEvent.ToolCallStarted("p1", "Ready to code?", "switch_mode"))
+        emit(AgentEvent.PermissionAsked("r1", "p1", "Ready to code?", listOf(
+          PermissionChoice("accept-edits", "Yes, accept edits", allows = true, once = false),
+          PermissionChoice("keep", "Keep planning", allows = false, once = true),
+        ), toolKind = "switch_mode"))
+      }
+      else {
+        emit(AgentEvent.ToolCallStarted("p1", "Run make", "execute"))
+        emit(AgentEvent.PermissionAsked("r1", "p1", "Run it?", listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))))
+      }
       over.await()
       emit(AgentEvent.TurnEnded(if ("cancel" in told) "cancelled" else "end_turn"))
     }
@@ -78,6 +90,11 @@ class ThreadSessionPlanRaceTest {
         switchWaiting.complete(Unit)
         answered.await()
       }
+      if (holdSwitch != null && modes.size > 1) {
+        switchWaiting.complete(Unit)
+        holdSwitch.await()
+      }
+      applied += modeId
       return true
     }
     override suspend fun cancel() { told += "cancel"; over.complete(Unit) }
@@ -210,25 +227,73 @@ class ThreadSessionPlanRaceTest {
   }
 
   @Test
-  fun `Stop pressed while an acceptance waits to write the mode - nothing is delivered and the plan is shown as dismissed`() = withTempHome {
+  fun `Stop pressed after an acceptance took its request and before it wrote the mode - nothing is delivered, no mode is written, the plan is dismissed`() = withTempHome {
     agentTest { background ->
       val f = fixture(background, PermissionMode.PLAN, Reviews())
+      // Every mode the thread is ever seen in.
+      val seen = CopyOnWriteArrayList<PermissionMode>()
+      background.launch(Dispatchers.Unconfined) { f.store.changes.collect { f.store.get(f.id)?.let { seen += it.permissionMode } } }
       val turn = launch { f.session.send("go") }
       val open = f.awaitOpen()
-      // Somebody else is writing the mode: the acceptance passes its first look at Stop and then waits here.
-      f.session.modeLock.lock()
+      // The acceptance has passed its first look at Stop and has its request. It waits here until Stop is asked for.
+      val claimed = CompletableDeferred<Unit>()
+      val goOn = CompletableDeferred<Unit>()
+      f.session.afterClaim = { claimed.complete(Unit); goOn.await() }
       val accepting = launch(Dispatchers.Default) { f.session.answer(open.key, "accept-edits") }
-      val stopping = launch(Dispatchers.Default) { delay(150); f.session.stop() }
       try {
+        withTimeout(10_000) { claimed.await() }
+        val stopping = launch(Dispatchers.Default) { f.session.stop() }
         withTimeout(10_000) { while (!f.session.stopIsRequested) delay(5) }
+        goOn.complete(Unit)
+        withTimeout(10_000) { accepting.join(); stopping.join(); turn.join() }
       }
       finally {
-        f.session.modeLock.unlock()
+        goOn.complete(Unit)
       }
-      withTimeout(10_000) { accepting.join(); stopping.join(); turn.join() }
       assertEquals(listOf("cancel"), f.connection.told.toList())
       assertEquals(listOf<Any?>(true, null), f.card().let { listOf(it.resolved, it.chosenId) })
       assertEquals(PermissionMode.PLAN, f.mode())
+      assertTrue(PermissionMode.AUTO_ACCEPT_EDITS !in seen, "the mode of a plan nobody accepted was written: $seen")
+    }
+  }
+
+  @Test
+  fun `the agent is told the accepted mode also when whoever answered is cut off while the agent switches`() = withTempHome {
+    agentTest { background ->
+      val hold = CompletableDeferred<Unit>()
+      val f = fixture(background, PermissionMode.PLAN, Reviews(holdSwitch = hold))
+      val turn = launch { f.session.send("go") }
+      val open = f.awaitOpen()
+      val accepting = launch(Dispatchers.Default) { f.session.answer(open.key, "accept-edits") }
+      try {
+        withTimeout(10_000) { f.connection.switchWaiting.await() }
+        assertEquals(listOf("answer:accept-edits"), f.connection.told.toList())
+        withTimeout(10_000) { accepting.cancelAndJoin() }
+        hold.complete(Unit)
+        // The switch belongs to the session: it goes on without the one who answered.
+        withTimeout(10_000) { while (f.connection.applied.lastOrNull() != "edits") delay(5) }
+      }
+      finally {
+        hold.complete(Unit)
+      }
+      withTimeout(10_000) { turn.join() }
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.mode())
+    }
+  }
+
+  @Test
+  fun `a request the new mode covers is shown as dismissed when its answer is cut off on the way - never left open`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, PermissionMode.SUPERVISED, Reviews(holdDelivery = CompletableDeferred(), planReview = false))
+      val turn = launch { f.session.send("go") }
+      f.awaitOpen()
+      val picking = launch(Dispatchers.Default) { f.session.selectPermissionMode(PermissionMode.FULL_ACCESS) }
+      withTimeout(10_000) { f.connection.deliveryStarted.await() }
+      withTimeout(10_000) { picking.cancelAndJoin() }
+      assertEquals(listOf<Any?>(true, null, false), f.card().let { listOf(it.resolved, it.chosenId, it.automatic) })
+      f.session.stop()
+      withTimeout(10_000) { turn.join() }
+      assertEquals(emptyList<String>(), f.connection.told.filter { it.startsWith("answer") })
     }
   }
 

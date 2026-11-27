@@ -130,7 +130,7 @@ class ThreadSession(
   private val answerGate = Mutex()
 
   /** Held while the thread's mode is read to decide on it, or written. Never held across a call to the agent. */
-  internal val modeLock = Mutex()
+  private val modeLock = Mutex()
 
   /** Counts the writes of the thread's mode. Read and changed under [modeLock]. */
   private var modeRevision = 0L
@@ -197,6 +197,9 @@ class ThreadSession(
 
   /** How long a cancel may take before the agent is given up on. */
   internal var cancelTimeoutMs = 5_000L
+
+  /** A seam for tests: runs in an answer after it took its request, and before it writes a mode or calls the agent. */
+  internal var afterClaim: (suspend () -> Unit)? = null
 
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
@@ -762,17 +765,17 @@ class ThreadSession(
   suspend fun answer(permissionKey: String, choiceId: String?) {
     // The connection to tell the thread's mode to: a plan was accepted, or its acceptance was taken back.
     var tell: AgentConnection? = null
+    var telling: Job? = null
     try {
       answerGate.withLock { answerUnderGate(permissionKey, choiceId) { tell = it } }
     }
-    catch (e: CancellationException) {
-      // Whoever answered is gone. The agent is still told, by the session itself.
-      tell?.let { connection -> scope.launch { applyMode(connection, atStart = false) } }
-      throw e
+    finally {
+      // The agent is told the mode j3 decided on, whatever its own idea of the answer is. The session does that
+      // itself: it goes on when whoever answered is cut off, so the agent is not left in another mode.
+      telling = tell?.let { connection -> scope.launch { applyMode(connection, atStart = false) } }
     }
-    // The agent is told the mode j3 decided on, whatever its own idea of the answer is. Outside the gate: an agent
-    // that is slow to switch must not hold up a Stop.
-    tell?.let { applyMode(it, atStart = false) }
+    // Outside the gate: an agent that is slow to switch must not hold up a Stop.
+    telling?.join()
   }
 
   /** Whether an answer for turn [turn] comes too late: Stop was pressed, or that turn is over. */
@@ -809,8 +812,11 @@ class ThreadSession(
     var provisional: ProvisionalMode? = null
     var given: String? = null
     try {
+      afterClaim?.invoke()
       if (accepted != null) provisional = planAccepted(accepted, open.turn)
       // Writing the mode can wait for others. A Stop pressed meanwhile is the last word: nothing is sent.
+      // This look at Stop, under the lock Stop sets its flag under, is where the answer is decided on. A Stop that
+      // comes after it waits for the gate this answer holds: the agent gets the answer first and the cancel second.
       // Recorded as given only when the agent's request was still waiting for it: one the agent took back, or whose
       // turn ended in this moment, is shown as dismissed.
       val delivered = if (choiceId != null && tooLate(open.turn)) false else try {
@@ -874,6 +880,8 @@ class ThreadSession(
    * asking about everything. Returns what to undo if the agent does not get the answer.
    */
   private suspend fun planAccepted(choice: PermissionChoice, turn: Long): ProvisionalMode? = modeLock.withLock {
+    // Stop was pressed while this waited for the lock: the plan is not accepted, and no mode is written for it.
+    if (tooLate(turn)) return@withLock null
     val thread = store.get(threadId) ?: return@withLock null
     planAcceptedIn = turn
     val mode = when (choice.id) {
@@ -1030,8 +1038,14 @@ class ThreadSession(
         val decision = decide(mode, open.request, thread.workDir) as? PermissionDecision.Answer ?: return@synchronized null
         if (openPermissions.remove(key) == null) null else open to decision.choiceId
       } ?: continue
-      val delivered = try { connection.deliverPermission(open.requestId, choiceId) } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
-      markResolved(key, choiceId.takeIf { delivered }, automatic = delivered, mode = mode.takeIf { delivered })
+      var delivered = false
+      try {
+        delivered = try { connection.deliverPermission(open.requestId, choiceId) } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+      }
+      finally {
+        // Also when this was cut off: the request was taken, so nothing else will close its card.
+        withContext(NonCancellable) { markResolved(key, choiceId.takeIf { delivered }, automatic = delivered, mode = mode.takeIf { delivered }) }
+      }
     }
     if (store.get(threadId)?.state == ThreadState.WAITING) workingIfNothingIsOpen()
   }
