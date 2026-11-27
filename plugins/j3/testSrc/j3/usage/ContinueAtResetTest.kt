@@ -235,10 +235,10 @@ class ContinueAtResetTest {
 
   @Test
   fun `a thread file written before limits were known loads, with nothing about them`() = withTempHome { home ->
-    val dir = java.nio.file.Files.createDirectories(home.resolve("threads").resolve("old"))
+    val dir = java.nio.file.Files.createDirectories(home.resolve("threads").resolve("00000000-0000-4000-8000-000000000001"))
     java.nio.file.Files.writeString(dir.resolve("thread.json"),
-      """{"id":"old","title":"Old","projectPath":"/x","agentId":"claude","modelId":null,"state":"IDLE","sessionId":"s","createdAt":1,"updatedAt":2,"outcome":"FAILED","finishedAt":2}""")
-    val thread = ThreadStore().get("old")!!
+      """{"id":"00000000-0000-4000-8000-000000000001","title":"Old","projectPath":"/x","agentId":"claude","modelId":null,"state":"IDLE","sessionId":"s","createdAt":1,"updatedAt":2,"outcome":"FAILED","finishedAt":2}""")
+    val thread = ThreadStore().get("00000000-0000-4000-8000-000000000001")!!
     assertEquals(listOf(TurnOutcome.FAILED, null, null, null, false), thread.let { listOf(it.outcome, it.limitedUntil, it.continueAt, it.continueAskedAt, it.limitDismissed) })
     assertEquals(ContinueStep.None, continueStep(thread, now))
     assertNull(limitBanner(thread, "Claude", now))

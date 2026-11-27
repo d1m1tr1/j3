@@ -66,10 +66,14 @@ class ThreadStore(
   /** Every thread, by id. Read from disk once, when the store is created. */
   private val threads = HashMap<String, J3Thread>()
 
+  /** The folders whose record is not the thread of that folder. They are not loaded and stay on disk. */
+  val notLoaded: List<String>
+
   init {
     emptyTrash()
+    val refused = ArrayList<String>()
     synchronized(lock) {
-      for (thread in readAll()) {
+      for (thread in readAll(refused)) {
         // A thread found "working" when a store starts was interrupted by the app closing or crashing: nothing is running it now.
         val interrupted = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
         val settled = if (interrupted) thread.copy(
@@ -84,6 +88,7 @@ class ThreadStore(
         threads[loaded.id] = loaded
       }
     }
+    notLoaded = refused
   }
 
   /** Newest first by last update. */
@@ -192,7 +197,7 @@ class ThreadStore(
 
   /** Writes the whole transcript as it is in memory, in one move. What was waiting to be written is in it. */
   private fun rewrite(id: String) {
-    val dir = root.resolve(id)
+    val dir = folder(id)
     if (dir.isDirectory()) {
       val temp = dir.resolve("$TRANSCRIPT.tmp")
       Files.writeString(temp, loaded(id).values.joinToString("") { json.encodeToString(TranscriptItem.serializer(), it) + "\n" })
@@ -361,7 +366,7 @@ class ThreadStore(
   private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) { readTranscript(id) }
 
   private fun readTranscript(id: String): LinkedHashMap<String, TranscriptItem> {
-    val file = root.resolve(id).resolve(TRANSCRIPT)
+    val file = folder(id).resolve(TRANSCRIPT)
     val items = LinkedHashMap<String, TranscriptItem>()
     if (!file.exists()) return items
     // Decoded leniently: a crash can cut the file in the middle of a character, and that must not make it unreadable.
@@ -380,7 +385,7 @@ class ThreadStore(
   }
 
   private fun writeLine(id: String, item: TranscriptItem) {
-    val dir = root.resolve(id)
+    val dir = folder(id)
     if (!dir.isDirectory()) return
     val file = dir.resolve(TRANSCRIPT)
     val line = json.encodeToString(TranscriptItem.serializer(), item) + "\n"
@@ -410,7 +415,8 @@ class ThreadStore(
   /**
    * Deletes the thread [id]. Its folder is moved out of the store in one step: that move is the deletion. It fails
    * as a whole, and the thread is then as it was, with every file. The files are removed after it. What cannot be
-   * removed stays in [trash], which nothing reads, and is removed when a store starts.
+   * removed stays in [trash], which nothing reads, and is removed when a store starts. Only the folder of that name
+   * in the store is taken: an [id] that names another place is refused.
    */
   fun delete(id: String) {
     val thread = get(id)
@@ -424,7 +430,7 @@ class ThreadStore(
   /** Takes the thread out of the store. The folder its files were moved to; null when it had none. */
   private fun deleteFiles(id: String): Path? {
     val moved = synchronized(lock) {
-      val folder = root.resolve(id)
+      val folder = folder(id)
       // The files first: when they cannot be moved, the thread is still known here. Only a folder that is not
       // there counts as none: one that cannot be reached fails the deletion.
       val moved = try {
@@ -512,25 +518,47 @@ class ThreadStore(
     }
   }
 
-  private fun readAll(): List<J3Thread> {
+  /** The thread of every folder. The name of a folder whose record is not its thread is added to [refused]. */
+  private fun readAll(refused: MutableList<String>): List<J3Thread> {
     if (!root.isDirectory()) return emptyList()
-    return root.listDirectoryEntries().filter { it.isDirectory() }.mapNotNull { read(it.fileName.toString()) }
+    return root.listDirectoryEntries().filter { it.isDirectory() }.mapNotNull { read(it.fileName.toString(), refused) }
   }
 
-  private fun read(id: String): J3Thread? {
-    val file = root.resolve(id).resolve(THREAD)
+  /**
+   * The thread whose folder is named [name]. A thread's id is the name of its folder, and both are an id that
+   * [create] makes. A record that says otherwise is not that thread: its id would lead every later write and the
+   * deletion to another place.
+   */
+  private fun read(name: String, refused: MutableList<String>): J3Thread? {
+    val file = root.resolve(name).resolve(THREAD)
     if (!file.exists()) return null
-    return try {
+    val thread = try {
       json.decodeFromString(J3Thread.serializer(), file.readText())
     }
     catch (_: Exception) {
+      return null
+    }
+    if (thread.id == name && GENERATED_ID.matches(name)) return thread
+    refused += name
+    LOG.warn("j3: the thread in the folder '$name' was not loaded: its record does not match its folder")
+    return null
+  }
+
+  /** The folder of the thread [id]: the one of that name in [root]. An id that names any other place is refused. */
+  private fun folder(id: String): Path {
+    val folder = try {
+      root.resolve(id)
+    }
+    catch (_: java.nio.file.InvalidPathException) {
       null
     }
+    require(folder != null && id != "." && id != ".." && folder.parent == root && folder.fileName?.toString() == id) { "Not the id of a thread: '$id'." }
+    return folder
   }
 
   /** Written to a temporary file and moved into place, so a crash never leaves half a thread file. */
   private fun write(thread: J3Thread) {
-    val dir = root.resolve(thread.id)
+    val dir = folder(thread.id)
     Files.createDirectories(dir)
     val temp = dir.resolve("$THREAD.tmp")
     Files.writeString(temp, json.encodeToString(J3Thread.serializer(), thread))
@@ -543,7 +571,18 @@ class ThreadStore(
     const val TRASHED = "thread-"
     const val DELETED = ".j3-deleted"
     val TRASHED_NAME = Regex("thread-.+-[0-9a-f]{32}")
+
+    /** An id as [create] makes it. */
+    val GENERATED_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    val LOG = com.intellij.openapi.diagnostic.logger<ThreadStore>()
   }
+}
+
+/** What the user is told about [count] threads in [folder] that were not loaded; null when there is none. */
+internal fun notLoadedNotice(count: Int, folder: Path): String? = when (count) {
+  0 -> null
+  1 -> "1 thread was not loaded: its record does not match its folder. It is kept in $folder."
+  else -> "$count threads were not loaded: their records do not match their folders. They are kept in $folder."
 }
 
 @OptIn(ExperimentalPathApi::class)

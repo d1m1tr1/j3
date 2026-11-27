@@ -235,21 +235,22 @@ class ThreadStoreTest {
 
   @Test
   fun `threads and transcripts saved before permission modes still load`() = withTempHome { home ->
-    val dir = home.resolve("threads").resolve("old")
+    val old = "00000000-0000-4000-8000-000000000001"
+    val dir = home.resolve("threads").resolve(old)
     Files.createDirectories(dir)
     Files.writeString(dir.resolve("thread.json"),
-      """{"id":"old","title":"Old","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2}""")
+      """{"id":"$old","title":"Old","projectPath":"/repo","agentId":"replay","modelId":null,"state":"IDLE","sessionId":null,"createdAt":1,"updatedAt":2}""")
     Files.writeString(dir.resolve("transcript.jsonl"),
       """{"type":"ToolCall","key":"t1-tool-1","title":"Edit a","kind":"edit","status":"DONE"}""" + "\n" +
       """{"type":"Permission","key":"perm-1","toolCallKey":"t1-tool-1","title":"Edit?","choices":[{"id":"allow","label":"Allow","allows":true}],"chosenId":"allow","resolved":true}""" + "\n")
     val store = ThreadStore()
-    assertEquals(j3.permissions.PermissionMode.SUPERVISED, store.get("old")!!.permissionMode)
-    assertEquals(false, store.get("old")!!.wantsWorktree)
-    assertEquals(null, store.get("old")!!.worktreePath)
-    assertEquals("/repo", store.get("old")!!.workDir)
-    assertEquals(emptyList<SubagentInfo>(), store.get("old")!!.subagents)
-    assertEquals(0, store.get("old")!!.subagentsRan)
-    val items = store.transcript("old")
+    assertEquals(j3.permissions.PermissionMode.SUPERVISED, store.get(old)!!.permissionMode)
+    assertEquals(false, store.get(old)!!.wantsWorktree)
+    assertEquals(null, store.get(old)!!.worktreePath)
+    assertEquals("/repo", store.get(old)!!.workDir)
+    assertEquals(emptyList<SubagentInfo>(), store.get(old)!!.subagents)
+    assertEquals(0, store.get(old)!!.subagentsRan)
+    val items = store.transcript(old)
     assertEquals(emptyList<String>(), (items[0] as TranscriptItem.ToolCall).paths)
     val permission = items[1] as TranscriptItem.Permission
     assertEquals(true, permission.choices.single().once)
@@ -673,5 +674,59 @@ class ThreadStoreTest {
     store.delete(id)
     assertNull(store.get(id))
     assertEquals(listOf(id), snapshotsRemoved)
+  }
+
+  private fun record(home: java.nio.file.Path, folder: String, id: String, title: String = "Planted", state: String = "IDLE"): java.nio.file.Path {
+    val dir = Files.createDirectories(home.resolve("threads").resolve(folder))
+    val quoted = kotlinx.serialization.json.JsonPrimitive(id).toString()
+    Files.writeString(dir.resolve("thread.json"),
+      """{"id":$quoted,"title":"$title","projectPath":"/repo","agentId":"replay","modelId":null,"state":"$state","sessionId":null,"createdAt":1,"updatedAt":2}""")
+    return dir
+  }
+
+  @Test
+  fun `a record whose id is not the name of its folder is not loaded, and stays on disk`() = withTempHome { home ->
+    val real = ThreadStore().create("/repo", "replay", null, "Real").id
+    val other = "00000000-0000-4000-8000-000000000002"
+    // Each claims to be another thread, no thread, or a place outside its folder.
+    val planted = listOf(record(home, other, real), record(home, "00000000-0000-4000-8000-000000000003", ""),
+                         record(home, "00000000-0000-4000-8000-000000000004", ".."), record(home, "00000000-0000-4000-8000-000000000005", "a/b"),
+                         record(home, "not-generated", "not-generated"))
+    val store = ThreadStore()
+    assertEquals(listOf("Real"), store.list().map { it.title })
+    assertEquals("Real", store.get(real)!!.title)
+    assertEquals(planted.map { it.fileName.toString() }.sorted(), store.notLoaded.sorted())
+    for (folder in planted) assertTrue(folder.resolve("thread.json").exists(), "$folder")
+  }
+
+  @Test
+  fun `a record that names a place outside its folder is not written there when the store starts`() = withTempHome { home ->
+    // A thread found working is written again as interrupted: to the place its id names.
+    record(home, "00000000-0000-4000-8000-000000000004", "..", state = "WORKING")
+    record(home, "00000000-0000-4000-8000-000000000003", "", state = "WORKING")
+    ThreadStore()
+    assertFalse(home.resolve("thread.json").exists())
+    assertFalse(home.resolve("threads").resolve("thread.json").exists())
+  }
+
+  @Test
+  fun `a deletion takes only a folder of that name in the store - an id that names another place is refused`() = withTempHome { home ->
+    val store = ThreadStore()
+    val kept = store.create("/repo", "replay", null, "Kept").id
+    Files.createDirectories(home.resolve("worktrees"))
+    for (id in listOf("", ".", "..", "../worktrees", "$kept/", "$kept/..", "/", home.resolve("worktrees").toString())) {
+      org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java, { store.delete(id) }, "'$id'")
+    }
+    assertEquals(listOf("Kept"), store.list().map { it.title })
+    assertTrue(home.resolve("threads").resolve(kept).resolve("thread.json").exists())
+    assertTrue(home.resolve("worktrees").exists())
+    assertFalse(home.resolve("trash").exists())
+  }
+
+  @Test
+  fun `the notice about threads that were not loaded counts them, and there is none without any`() {
+    assertNull(notLoadedNotice(0, java.nio.file.Path.of("/h/threads")))
+    assertEquals("1 thread was not loaded: its record does not match its folder. It is kept in /h/threads.", notLoadedNotice(1, java.nio.file.Path.of("/h/threads")))
+    assertEquals("3 threads were not loaded: their records do not match their folders. They are kept in /h/threads.", notLoadedNotice(3, java.nio.file.Path.of("/h/threads")))
   }
 }

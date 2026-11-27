@@ -19,6 +19,12 @@ internal class J3Startup : ProjectActivity {
       j3.settings.J3SettingsService.getInstance()
       // Worktrees that the settings say are removed without a question. It waits for the settings and runs on the side.
       j3.worktrees.WorktreeCleanupService.getInstance().auto()
+      // Threads whose record does not match its folder are not loaded. The user is told once, and the folders stay.
+      val notLoaded = com.intellij.openapi.components.service<j3.sessions.ThreadSessions>().store.notLoaded
+      j3.threads.notLoadedNotice(notLoaded.size, J3Paths.threads())?.let {
+        com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("j3.threads")
+          .createNotification(it, com.intellij.notification.NotificationType.WARNING).notify(project)
+      }
       // What a snapshot that was cut off by the last end of the app left behind. Off the UI thread: it reads a folder.
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         try { j3.checkpoints.Checkpoints.sweepLeftovers() } catch (e: Exception) { LOG.warn("j3: leftovers of snapshots were not removed", e) }
