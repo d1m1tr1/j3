@@ -2,6 +2,7 @@ package j3.ui.panel
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -95,7 +96,24 @@ internal class ThreadPanelController(private val project: Project, private val s
     val threadId: String, val actions: ProjectActions?, val status: j3.worktrees.WorktreeStatus?,
     val changes: j3.changes.ThreadChanges?, val uncommitted: j3.changes.ThreadChanges?, val turns: Int, val reads: Long,
     val branch: j3.git.BranchState? = null,
+    val snapshots: List<SnapshotFacts>? = null, val repository: Boolean = true,
   )
+
+  /** How many files differ between two snapshots, by their commits: a commit never changes. */
+  private val snapshotCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+  /** The snapshots of [thread], oldest first, with what changed up to each of the ones that are listed. Runs git. */
+  private fun snapshotFacts(thread: j3.threads.J3Thread): List<SnapshotFacts> {
+    val snapshots = j3.checkpoints.Checkpoints(thread.id, java.nio.file.Path.of(thread.workDir))
+    val all = snapshots.list()
+    if (snapshotCounts.size > 2_000) snapshotCounts.clear()
+    val listedFrom = all.size - SNAPSHOT_ROWS
+    return all.mapIndexed { at, snapshot ->
+      val before = all.getOrNull(at - 1)
+      val changed = if (before == null || at < listedFrom) null else snapshotCounts.getOrPut("${before.commit}..${snapshot.commit}") { snapshots.changedPaths(before, snapshot).size }
+      SnapshotFacts(snapshot.index, snapshot.label, snapshot.takenAt, changed)
+    }
+  }
 
   /** The pushes of the threads. Declared before `init`, whose coroutines use it. */
   val pushes = j3.git.Pushes({ workDir, branch -> j3.git.pushPlan(workDir, branch) }, { workDir, branch, address -> j3.git.pushBranch(workDir, branch, address) })
@@ -190,6 +208,8 @@ internal class ThreadPanelController(private val project: Project, private val s
     // Committing is the user's act, done in the platform's own commit window; j3 only brings it up.
     commit = { showToolWindow("Commit") },
     gitLog = { showToolWindow("Version Control") },
+    compareSnapshot = { number -> shown()?.let { compareSnapshot(it, number) } },
+    restoreSnapshot = { number -> shown()?.let { restoreSnapshot(it, number) } },
     askUsage = {
       shown()?.let { thread ->
         AgentDefinitions.byId(thread.agentId)?.usageCommand?.let { command -> ThreadSessions.getInstance().get(thread.id).submit(command) }
@@ -244,6 +264,80 @@ internal class ThreadPanelController(private val project: Project, private val s
 
   fun dismissPush(threadId: String) = pushes.dismiss(threadId)
 
+  /**
+   * Shows what differs between snapshot [number] of [thread] and its folder now, file by file, in the platform's
+   * diff window. Everything is read off the UI thread; only the window is opened on it.
+   */
+  private fun compareSnapshot(thread: j3.threads.J3Thread, number: Int) {
+    scope.launch(Dispatchers.IO) {
+      val compared = ThreadSessions.getInstance().get(thread.id).compareWithNow(number)
+      val title = _state.value?.snapshots?.rows?.firstOrNull { it.index == number }?.title ?: "Snapshot #$number"
+      val sides = compared?.paths?.sorted()?.take(MAX_COMPARED)?.map { path -> path to snapshotSides(thread.workDir, compared.commit, path) }
+      refresh()
+      withContext(Dispatchers.EDT) {
+        when {
+          compared == null -> com.intellij.openapi.ui.Messages.showInfoMessage(project, "The snapshot cannot be compared now: a turn runs, or it is no longer kept.", "Compare with Now")
+          sides.isNullOrEmpty() -> com.intellij.openapi.ui.Messages.showInfoMessage(project, "The folder is as it was at “$title”.", "Compare with Now")
+          else -> {
+            val contents = com.intellij.diff.DiffContentFactory.getInstance()
+            val types = com.intellij.openapi.fileTypes.FileTypeManager.getInstance()
+            val requests = sides.map { (path, texts) ->
+              val type = types.getFileTypeByFileName(path.substringAfterLast('/'))
+              if (texts == null) com.intellij.diff.requests.MessageDiffRequest("$path is binary, too large, or outside the folder, so it is not shown as text.")
+              else com.intellij.diff.requests.SimpleDiffRequest(path, contents.create(project, texts.first, type), contents.create(project, texts.second, type), title, "Now")
+            }
+            com.intellij.diff.DiffManager.getInstance().showDiff(project, com.intellij.diff.chains.SimpleDiffRequestChain(requests), com.intellij.diff.DiffDialogHints.DEFAULT)
+          }
+        }
+      }
+    }
+  }
+
+  /** The file [path] as the snapshot [commit] has it and as it is now; a side is empty where the file is not there. Null when it cannot be shown as text. */
+  private fun snapshotSides(workDir: String, commit: String, path: String): Pair<String, String>? {
+    val before = ChangesReader().before(workDir, commit, path)
+    val file = j3.ui.right.insideFolder(java.nio.file.Path.of(workDir), path)
+    val now = if (file == null) j3.ui.right.FileText.Missing else j3.ui.right.readText(file.file)
+    return when (now) {
+      is j3.ui.right.FileText.Text -> (before ?: "") to now.text
+      // Gone since: what the snapshot has against nothing. Not there on either side as text: nothing to show.
+      j3.ui.right.FileText.Missing -> before?.let { it to "" }
+      else -> null
+    }
+  }
+
+  /**
+   * The user asked for the files of [thread] to go back to snapshot [number]: counts what would change, asks with
+   * that number, and only on a yes puts the files back. What was done is said in the thread; a refusal is shown here.
+   */
+  private fun restoreSnapshot(thread: j3.threads.J3Thread, number: Int) {
+    scope.launch(Dispatchers.IO) {
+      val session = ThreadSessions.getInstance().get(thread.id)
+      val title = _state.value?.snapshots?.rows?.firstOrNull { it.index == number }?.title ?: "Snapshot #$number"
+      val why = _state.value?.snapshots?.whyNotRestore
+      val changed = if (why != null) null else session.changedFromSnapshot(number)
+      val question = changed?.let { restoreQuestion(title, it) }
+      val go = withContext(Dispatchers.EDT) {
+        when {
+          changed == null -> {
+            com.intellij.openapi.ui.Messages.showInfoMessage(project, why ?: "The files cannot be put back now: a turn runs, or the snapshot is no longer kept.", "Restore Files")
+            false
+          }
+          question == null -> {
+            com.intellij.openapi.ui.Messages.showInfoMessage(project, "The files are already as they were at “$title”.", "Restore Files")
+            false
+          }
+          else -> com.intellij.openapi.ui.Messages.showOkCancelDialog(project, question, "Restore Files to “$title”?", "Restore", "Cancel", com.intellij.openapi.ui.Messages.getQuestionIcon()) == com.intellij.openapi.ui.Messages.OK
+        }
+      }
+      if (go) {
+        val refused = session.restoreSnapshot(number)
+        if (refused != null) withContext(Dispatchers.EDT) { com.intellij.openapi.ui.Messages.showErrorDialog(project, refused, "Restore Files") }
+      }
+      refresh()
+    }
+  }
+
   /** Asks for the folder of the thread in front to be read again now. */
   fun refresh() = refreshes.update { it + 1 }
 
@@ -279,7 +373,11 @@ internal class ThreadPanelController(private val project: Project, private val s
       // The second list costs as much as the first: it is read only while the thread's Changes tab asks for it.
       val uncommitted = if (right.choiceOf(thread.id).scope != j3.ui.right.ChangeScope.UNCOMMITTED) null else runCatching { reader.readUncommitted(thread.workDir) }.getOrNull()
       val branch = if (thread.baseCommit == null) null else runCatching { j3.git.readBranchState(thread.workDir, thread.baseBranch, thread.baseCommit) }.getOrNull()
-      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch)
+      // Read only while the Details tab shows them: a list and a comparison per snapshot.
+      val details = right.tabOf(thread.id) == RightTab.DETAILS
+      val repository = !details || runCatching { WorktreeManager().isRepository(thread.workDir) }.getOrDefault(false)
+      val snapshots = if (!details) null else if (!repository) emptyList() else runCatching { snapshotFacts(thread) }.getOrNull()
+      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository)
     }
   }
 
@@ -287,7 +385,8 @@ internal class ThreadPanelController(private val project: Project, private val s
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     // Whether a thread has a project is asked of the file system.
     return withContext(Dispatchers.IO) {
-      threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch)
+      threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch,
+                       snapshots = read?.snapshots, repository = read?.repository ?: true)
     }
   }
 
@@ -296,5 +395,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     const val FOLDER_EVERY_MS = 2_000L
     const val SLOW_READ_MS = 1_000L
     const val USAGE_EVERY_MS = 30_000L
+    /** The most files a comparison opens. */
+    const val MAX_COMPARED = 200
   }
 }

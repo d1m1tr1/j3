@@ -145,6 +145,7 @@ internal class DevCommands : ProjectActivity {
                      "model=${j3.usage.usagePanels(j3.usage.AccountUsageService.getInstance().usage.value, j3.ui.UsagePopup.AGENTS, now)}")
           }
           "rewind" -> rewind(project)
+          "snapshots" -> snapshots(project)
           "markdown" -> say(project, "markdown")
           "find" -> {
             say(project, "markdown")
@@ -978,6 +979,38 @@ internal class DevCommands : ProjectActivity {
     val all = sessions.store.transcript(thread.id)
     val cut = all.filterIsInstance<TranscriptItem.Cut>().lastOrNull()
     LOG.info("j3 dev rewind: text=$text items=${all.size} shown=${j3.threads.visibleItems(all).map { it.key }} line=${cut?.let { j3.ui.chat.cutLine(all, it, false) }} sessionId=${sessions.store.get(thread.id)?.sessionId} handoffDue=${sessions.store.get(thread.id)?.handoffDue}")
+  }
+
+  /**
+   * A Replay thread in its own worktree of the dev repository, with two turns and a file made between them, and
+   * the Details tab in front: the Snapshots section. No window is opened: what the restore would ask is logged.
+   */
+  private suspend fun snapshots(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val session = sessions.get(thread.id)
+    session.send("pwd")
+    val folder = java.nio.file.Path.of(sessions.store.get(thread.id)!!.workDir)
+    withContext(Dispatchers.IO) { Files.writeString(folder.resolve("notes.txt"), "made between the turns\n") }
+    session.send("count")
+    session.awaitSnapshots()
+    withContext(Dispatchers.IO) { Files.writeString(folder.resolve("README.md"), "j3 dev repository\nchanged after the last turn\n") }
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.right.select(thread.id, j3.ui.right.RightTab.DETAILS)
+    controller.refresh()
+    delay(3000)
+    val section = controller.state.value?.snapshots
+    val first = section?.rows?.lastOrNull()
+    val changed = first?.let { session.changedFromSnapshot(it.index) }
+    val compared = first?.let { session.compareWithNow(it.index) }
+    LOG.info("j3 dev snapshots: section=$section restoreQuestion=${changed?.let { j3.ui.panel.restoreQuestion(first.title, it) }} compared=${compared?.paths}")
+    controller.refresh()
+    delay(3000)
   }
 
   private fun settleLast() {

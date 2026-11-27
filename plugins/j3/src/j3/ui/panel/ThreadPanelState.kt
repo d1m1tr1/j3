@@ -49,6 +49,8 @@ data class ThreadPanelState(
   val branchState: j3.git.BranchState? = null,
   /** Goes up each time the folder is read again: what is shown from the files may be out of date although nothing here changed. */
   val folderReads: Long = 0,
+  /** The thread's snapshots; null while they are not read. */
+  val snapshots: SnapshotsSection? = null,
 )
 
 /** When a thread started, as the panel says it: `today 13:40 · 6 turns`. Turns are left out when there were none. */
@@ -95,6 +97,8 @@ fun threadPanelState(
   nowSeconds: Long = System.currentTimeMillis() / 1000,
   uncommitted: ThreadChanges? = null, turns: Int = 0, zone: java.time.ZoneId = java.time.ZoneId.systemDefault(), folderReads: Long = 0,
   branchState: j3.git.BranchState? = null,
+  /** The thread's snapshots as read, oldest first, and whether its folder is the top of a git checkout. */
+  snapshots: List<SnapshotFacts>? = null, repository: Boolean = true,
 ): ThreadPanelState? {
   if (thread == null) return null
   val scratch = Scratch.isScratch(thread.projectPath)
@@ -141,5 +145,6 @@ fun threadPanelState(
     started = startedText(thread.createdAt, nowSeconds * 1000, turns, zone),
     folderReads = folderReads,
     branchState = if (scratch) null else branchState,
+    snapshots = snapshotsSection(thread, snapshots, nowSeconds * 1000, scratch, repository),
   )
 }

@@ -59,6 +59,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** A follow-up message typed while the agent was working. */
 data class QueuedMessage(val id: String, val text: String, val attachments: List<Attachment> = emptyList())
 
+/** What differs between a snapshot and the folder now: the snapshot's [commit] and the [paths] that are not the same. */
+class SnapshotComparison(val commit: String, val paths: List<String>)
+
 /**
  * The live side of one thread: it owns the connection to the agent, runs turns, and writes everything that
  * happens into the [ThreadStore]. The UI never talks to an agent directly; it reads the store and calls this.
@@ -942,16 +945,8 @@ class ThreadSession(
    * worktree of its own, or the snapshot is not kept. The folder as it is now is snapshotted for the comparison.
    */
   suspend fun changedSince(messageKey: String): Int? = whileIdle {
-    val thread = store.get(threadId) ?: return@whileIdle null
     val number = (store.transcript(threadId).firstOrNull { it.key == messageKey } as? TranscriptItem.UserMessage)?.checkpoint ?: return@whileIdle null
-    val folder = restorableFolder(thread) ?: return@whileIdle null
-    withContext(Dispatchers.IO) {
-      afterSnapshot?.join()
-      val snapshots = checkpoints(folder)
-      val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
-      val now = snapshots.snapshot("before going back") ?: return@withContext null
-      snapshots.changedPaths(now, target).size
-    }
+    changedFrom(number, "before going back")
   }
 
   /**
@@ -1026,6 +1021,86 @@ class ThreadSession(
     store.flush(threadId)
     true
   } ?: false
+
+  /**
+   * What differs between snapshot [number] and the thread's folder as it is now, for looking at. The folder is
+   * snapshotted for it, which changes nothing the user sees. Null while a turn runs, for a thread without
+   * snapshots, and when the snapshot is not kept.
+   */
+  suspend fun compareWithNow(number: Int): SnapshotComparison? = whileIdle {
+    val thread = store.get(threadId) ?: return@whileIdle null
+    if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) return@whileIdle null
+    val folder = snapshotFolder() ?: return@whileIdle null
+    withContext(Dispatchers.IO) {
+      afterSnapshot?.join()
+      val snapshots = checkpoints(folder)
+      val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
+      val now = snapshots.snapshot("when compared") ?: return@withContext null
+      SnapshotComparison(target.commit, snapshots.changedPaths(target, now))
+    }
+  }
+
+  /**
+   * How many files of the thread's folder differ from snapshot [number]: what putting the files back to it would
+   * change. Null when that cannot be told: a turn runs, the thread does not work in a worktree of its own, or the
+   * snapshot is not kept. The folder as it is now is snapshotted for the comparison.
+   */
+  suspend fun changedFromSnapshot(number: Int): Int? = whileIdle { changedFrom(number, "before restore") }
+
+  private suspend fun changedFrom(number: Int, label: String): Int? {
+    val thread = store.get(threadId) ?: return null
+    if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) return null
+    val folder = restorableFolder(thread) ?: return null
+    return withContext(Dispatchers.IO) {
+      afterSnapshot?.join()
+      val snapshots = checkpoints(folder)
+      val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
+      val now = snapshots.snapshot(label) ?: return@withContext null
+      snapshots.changedPaths(now, target).size
+    }
+  }
+
+  /**
+   * Puts the files of the thread's folder back to snapshot [number], on the user's word in the Details tab. The
+   * folder as it is now is snapshotted first, and the thread says what was done and where that snapshot is. The
+   * conversation and the agent's session stay as they are. Null when the files went back; otherwise why not, for
+   * the user: a turn runs, the thread does not work in a worktree of its own, the snapshot is not kept, or the
+   * restore stopped half way.
+   */
+  suspend fun restoreSnapshot(number: Int): String? {
+    val refused = whileIdle {
+      val thread = store.get(threadId) ?: return@whileIdle "The thread is no longer there."
+      if (thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING) return@whileIdle NOT_WHILE_A_TURN_RUNS
+      val folder = restorableFolder(thread) ?: return@whileIdle "Restoring is only for threads that work in their own worktree."
+      val done = withContext(Dispatchers.IO + NonCancellable) {
+        afterSnapshot?.join()
+        val snapshots = checkpoints(folder)
+        val target = snapshots.list().firstOrNull { it.index == number } ?: return@withContext null
+        target to snapshots.restore(target)
+      } ?: return@whileIdle "Snapshot #$number is no longer kept."
+      val (target, result) = done
+      if (result == null) return@whileIdle "The files were not put back: the folder could not be snapshotted first."
+      if (result.problem != null) {
+        store.append(threadId, TranscriptItem.Notice("restore-${System.nanoTime()}", restoreProblem(result), isError = true))
+        store.flush(threadId)
+        return@whileIdle restoreProblem(result)
+      }
+      val what = listOfNotNull(
+        result.restored.takeIf { it > 0 }?.let { "$it written" }, result.deleted.takeIf { it > 0 }?.let { "$it removed" },
+        result.skipped.size.takeIf { it > 0 }?.let { "$it left as ${if (it == 1) "it is" else "they are"}" },
+      ).joinToString(", ").ifEmpty { "nothing had to change" }
+      store.append(threadId, TranscriptItem.Notice(
+        "restore-${System.nanoTime()}",
+        "Files put back to snapshot #${target.index} (${target.label}): $what. The folder as it was before is kept as snapshot #${result.safety.index}.", isError = false))
+      store.flush(threadId)
+      ""
+    }
+    return when (refused) {
+      null -> NOT_WHILE_A_TURN_RUNS
+      "" -> null
+      else -> refused
+    }
+  }
 
   /** Ends the agent's session for good: the next message starts a new one and is given the conversation as text. */
   private fun endAgentSession() {
@@ -1809,6 +1884,7 @@ class ThreadSession(
     const val REJECTED = "rejected"
     const val CLOSE_WAIT_MS = 500L
     const val RETIRE_WAIT_MS = 15_000L
+    const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
     val TURN_KEY = Regex("^(?:setup-)?t(\\d+)(?:-|$)")
   }
 }

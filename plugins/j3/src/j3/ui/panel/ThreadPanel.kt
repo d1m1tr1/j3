@@ -10,6 +10,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -29,6 +37,10 @@ class ThreadPanelActions(
   val commit: () -> Unit = {},
   val gitLog: () -> Unit = {},
   val askUsage: () -> Unit = {},
+  /** Shows what differs between the snapshot with this number and the folder now. */
+  val compareSnapshot: (Int) -> Unit = {},
+  /** Asks, and then puts the files back to the snapshot with this number. */
+  val restoreSnapshot: (Int) -> Unit = {},
 )
 
 /** One fact as a row: what it is at the left, its value dim at the right. */
@@ -82,10 +94,47 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
         }
       }
     }
+    state.snapshots?.let { SnapshotsView(state.threadId, it, actions) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
       SectionLabel("Thread")
       Fact("Agent", state.agent)
       Fact("Started", state.started)
+    }
+  }
+}
+
+/** The thread's snapshots, newest first, and what can be done with the one that is picked. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SnapshotsView(threadId: String, section: SnapshotsSection, actions: ThreadPanelActions) {
+  val colors = JewelTheme.globalColors
+  // What the user picked, for this thread; the newest until then.
+  var picked by remember(threadId) { mutableStateOf<Int?>(null) }
+  val selected = selectedSnapshot(section, picked)
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    SectionLabel("Snapshots")
+    section.note?.let { Text(it, color = colors.text.info) }
+    Column {
+      for (row in section.rows) {
+        val mine = row.index == selected
+        Row(
+          Modifier.fillMaxWidth().background(if (mine) colors.borders.normal.copy(alpha = 0.35f) else Color.Transparent, RoundedCornerShape(4.dp))
+            .clickable { picked = row.index }.padding(horizontal = 6.dp, vertical = 3.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+          Text(row.detail, color = colors.text.info, maxLines = 1)
+        }
+      }
+    }
+    if (section.older > 0) Text("${section.older} older ${if (section.older == 1) "snapshot is" else "snapshots are"} kept and not listed.", color = colors.text.info)
+    if (selected != null) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(onClick = { actions.compareSnapshot(selected) }, enabled = section.whyNotCompare == null) { Text("Compare with now") }
+        OutlinedButton(onClick = { actions.restoreSnapshot(selected) }, enabled = section.whyNotRestore == null) { Text("Restore files to this snapshot…") }
+      }
+      // One reason when both are off for the same one.
+      for (why in listOfNotNull(section.whyNotCompare, section.whyNotRestore).distinct()) Text(why, color = colors.text.info)
     }
   }
 }
