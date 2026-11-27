@@ -239,6 +239,8 @@ class CheckpointsRestoreTest {
     val repo = repo(home)
     val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
     val checkpoints = Checkpoints(id, repo)
+    // The way of a system without the calls: the folder that is open is where the new one is moved to.
+    checkpoints.onlyJdk = true
     val target = folderAndLinkToMake(repo, checkpoints)
     val aside = home.toRealPath().resolve("aside")
     var swapped = false
@@ -261,6 +263,8 @@ class CheckpointsRestoreTest {
     val repo = repo(home)
     val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
     val checkpoints = Checkpoints(id, repo)
+    // The way of a system without the calls: the folder that is open is where the new one is moved to.
+    checkpoints.onlyJdk = true
     Files.createDirectories(repo.resolve("src/links"))
     Files.createSymbolicLink(repo.resolve("src/links/ln"), Path.of("../deep/a.txt"))
     val target = checkpoints.snapshot("before turn 1")!!
@@ -285,6 +289,7 @@ class CheckpointsRestoreTest {
     val repo = repo(home)
     val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
     val checkpoints = Checkpoints(id, repo)
+    checkpoints.onlyJdk = true
     checkpoints.otherVolume = true
     val target = folderAndLinkToMake(repo, checkpoints)
     val aside = home.toRealPath().resolve("aside")
@@ -306,12 +311,159 @@ class CheckpointsRestoreTest {
   fun `with the folder on another volume, folders and links are still put back`() = checkpointTest { home ->
     val repo = repo(home)
     val checkpoints = Checkpoints(id, repo)
+    checkpoints.onlyJdk = true
     checkpoints.otherVolume = true
     val then = files(repo) + ("src/links/ln" to "-> ../deep/a.txt")
     val target = folderAndLinkToMake(repo, checkpoints)
     val result = checkpoints.restore(target)!!
     assertNull(result.problem)
     assertEquals(then, files(repo))
+  }
+
+  @Test
+  fun `a folder that is given to a link before the system opens it is not gone through`() = checkpointTest { home ->
+    val repo = repo(home)
+    val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+    val checkpoints = Checkpoints(id, repo)
+    val target = folderAndLinkToMake(repo, checkpoints)
+    val aside = home.toRealPath().resolve("aside")
+    var swapped = false
+    checkpoints.beforeMake = {
+      if (!swapped) {
+        swapped = true
+        Files.move(repo.resolve("src"), aside)
+        Files.createSymbolicLink(repo.resolve("src"), outside)
+      }
+    }
+    val result = checkpoints.restore(target)!!
+    assertTrue(swapped)
+    assertEquals(emptySet<String>(), names(outside))
+    assertTrue(result.problem != null)
+  }
+
+  @Test
+  fun `this system makes folders and links through the folder it holds open`() {
+    val os = System.getProperty("os.name")
+    if (os.startsWith("Mac") || os.startsWith("Linux")) assertTrue(NativeFolders.supported)
+  }
+
+  @Test
+  fun `without the system's own calls, folders and links are still put back, and not where a path leads by then`() = checkpointTest { home ->
+    val repo = repo(home)
+    val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+    val checkpoints = Checkpoints(id, repo)
+    checkpoints.onlyJdk = true
+    val then = files(repo) + ("src/links/ln" to "-> ../deep/a.txt")
+    val target = folderAndLinkToMake(repo, checkpoints)
+    assertNull(checkpoints.restore(target)!!.problem)
+    assertEquals(then, files(repo))
+    // Again, and the folder that the new folder goes into is given to a link before the folder is made.
+    Files.delete(repo.resolve("src/links/ln"))
+    Files.delete(repo.resolve("src/links"))
+    val aside = home.toRealPath().resolve("aside")
+    var swapped = false
+    checkpoints.beforeMake = {
+      if (!swapped) {
+        swapped = true
+        Files.move(repo.resolve("src"), aside)
+        Files.createSymbolicLink(repo.resolve("src"), outside)
+      }
+    }
+    checkpoints.restore(target)
+    assertTrue(swapped)
+    assertEquals(emptySet<String>(), names(outside))
+  }
+
+  @Test
+  fun `a folder whose place is given to a link at the last moment is made in the folder, on either volume`() {
+    for (other in listOf(false, true)) checkpointTest { home ->
+      val repo = repo(home)
+      val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+      val checkpoints = Checkpoints(id, repo)
+      checkpoints.otherVolume = other
+      val target = folderAndLinkToMake(repo, checkpoints)
+      val aside = home.toRealPath().resolve("aside")
+      var swapped = false
+      // After every check, just before the folder is made: the folder it goes into is moved away, and a link to another place lies there.
+      checkpoints.lastMoment = {
+        if (!swapped) {
+          swapped = true
+          Files.move(repo.resolve("src"), aside)
+          Files.createSymbolicLink(repo.resolve("src"), outside)
+        }
+      }
+      checkpoints.restore(target)
+      assertTrue(swapped)
+      assertEquals(emptySet<String>(), names(outside), "other volume: $other")
+      // Made in the folder that was open, which lies elsewhere by now.
+      assertTrue(Files.isDirectory(aside.resolve("deep"), LinkOption.NOFOLLOW_LINKS))
+    }
+  }
+
+  @Test
+  fun `a link whose place is given to a link at the last moment is made in the folder, on either volume`() {
+    for (other in listOf(false, true)) checkpointTest { home ->
+      val repo = repo(home)
+      val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+      val checkpoints = Checkpoints(id, repo)
+      checkpoints.otherVolume = other
+      Files.createDirectories(repo.resolve("src/links"))
+      Files.createSymbolicLink(repo.resolve("src/links/ln"), Path.of("../deep/a.txt"))
+      val target = checkpoints.snapshot("before turn 1")!!
+      Files.delete(repo.resolve("src/links/ln"))
+      val aside = home.toRealPath().resolve("aside")
+      var swapped = false
+      checkpoints.lastMoment = {
+        if (!swapped) {
+          swapped = true
+          Files.move(repo.resolve("src/links"), aside)
+          Files.createSymbolicLink(repo.resolve("src/links"), outside)
+        }
+      }
+      checkpoints.restore(target)
+      assertTrue(swapped)
+      assertEquals(emptySet<String>(), names(outside), "other volume: $other")
+      assertEquals("../deep/a.txt", Files.readSymbolicLink(aside.resolve("ln")).toString())
+    }
+  }
+
+  @Test
+  fun `a file that comes to lie where a link or a folder is made at the last moment is not replaced`() {
+    for (other in listOf(false, true)) checkpointTest { home ->
+      val repo = repo(home)
+      val checkpoints = Checkpoints(id, repo)
+      checkpoints.otherVolume = other
+      Files.createDirectories(repo.resolve("src/links"))
+      Files.createSymbolicLink(repo.resolve("src/links/ln"), Path.of("../deep/a.txt"))
+      val target = checkpoints.snapshot("before turn 1")!!
+      // The link is taken away, and its folder with it: the restore makes the folder, then the link.
+      Files.delete(repo.resolve("src/links/ln"))
+      var appeared = false
+      checkpoints.lastMoment = {
+        if (Files.isDirectory(repo.resolve("src/links")) && !appeared) {
+          appeared = true
+          Files.writeString(repo.resolve("src/links/ln"), "the user's own\n")
+        }
+      }
+      val result = checkpoints.restore(target)!!
+      assertTrue(appeared)
+      assertEquals("the user's own\n", Files.readString(repo.resolve("src/links/ln")), "other volume: $other")
+      assertTrue(!Files.isSymbolicLink(repo.resolve("src/links/ln")))
+      assertTrue(result.problem != null)
+      // The same for a folder.
+      Files.delete(repo.resolve("src/links/ln"))
+      Files.delete(repo.resolve("src/links"))
+      appeared = false
+      checkpoints.lastMoment = {
+        if (!appeared) {
+          appeared = true
+          Files.writeString(repo.resolve("src/links"), "a file of the user's\n")
+        }
+      }
+      assertTrue(checkpoints.restore(target)!!.problem != null)
+      assertTrue(appeared)
+      assertEquals("a file of the user's\n", Files.readString(repo.resolve("src/links")), "other volume: $other")
+    }
   }
 
   @Test

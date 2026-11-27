@@ -90,6 +90,7 @@ jvm_library(
         "//libraries/acp-kotlin-sdk",
         "//libraries/io",
         "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable",
+        "//libraries/jna",
     ],
 )
 
@@ -140,6 +141,7 @@ jvm_library(
         "//libraries/acp-kotlin-sdk:acp-kotlin-sdk_test_lib",
         "//libraries/io:io_test_lib",
         "//libraries/kotlinx/collections-immutable:libraries-kotlinx-collections-immutable_test_lib",
+        "//libraries/jna:jna_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3` end

@@ -85,6 +85,12 @@ class Checkpoints(
   /** A seam for tests: the restore works as it does when j3's own folder and the thread's folder lie on two volumes. */
   internal var otherVolume = false
 
+  /** A seam for tests: runs in a restore at the last moment before a folder or link is made, after every check. */
+  internal var lastMoment: (() -> Unit)? = null
+
+  /** A seam for tests: the restore makes folders and links as it does on a system without [NativeFolders]. */
+  internal var onlyJdk = false
+
   /** Whether snapshots can be kept for this thread here: the id is safe in a ref name and the folder is the top of a checkout. */
   private fun usable(): Boolean = SAFE_ID.matches(threadId) && try { worktrees.isRepository(dir) } catch (_: Exception) { false }
 
@@ -256,13 +262,30 @@ class Checkpoints(
     withScratch { scratch ->
       val top = openRoot(root, rootKey) ?: return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
       top.use {
-        secure(Files.newDirectoryStream(scratch)).use { own -> change(settings, Hands(root, top, scratch, own, otherVolume), safety, deletions, writes, skipped) }
+        val native = try {
+          if (onlyJdk) null else NativeFolders.open(root, rootKey)
+        }
+        catch (_: IOException) {
+          return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
+        }
+        try {
+          secure(Files.newDirectoryStream(scratch)).use { own -> change(settings, Hands(root, top, scratch, own, otherVolume, native), safety, deletions, writes, skipped) }
+        }
+        finally {
+          native?.close()
+        }
       }
     }
   }
 
-  /** The thread's folder as a restore holds it: [top] is the folder itself, opened once and kept. New folders and links are made in [scratch], which [own] is, and moved in. */
-  private class Hands(val root: Path, val top: SecureDirectoryStream<Path>, val scratch: Path, val own: SecureDirectoryStream<Path>, var byPath: Boolean) {
+  /**
+   * The thread's folder as a restore holds it: [top] is the folder itself, opened once and kept. New folders and
+   * links are made through [native], which holds the same folder. Without it they are made in [scratch], which [own]
+   * is, and moved in.
+   */
+  private class Hands(
+    val root: Path, val top: SecureDirectoryStream<Path>, val scratch: Path, val own: SecureDirectoryStream<Path>, var byPath: Boolean, val native: FolderOps?,
+  ) {
     var made = 0
   }
 
@@ -401,7 +424,7 @@ class Checkpoints(
         }
         catch (e: java.nio.file.NoSuchFileException) {
           if (!make) throw e
-          make(hands, opened, at) { Files.createDirectory(it) }
+          make(hands, opened, at, link = null)
           opened.newDirectoryStream(part, LinkOption.NOFOLLOW_LINKS)
         }
         if (opened !== hands.top) opened.close()
@@ -415,24 +438,36 @@ class Checkpoints(
   }
 
   /**
-   * Makes a folder or a link at [at], which lies in the opened [parent]. The system can make neither in an opened
-   * folder. So [create] makes it in j3's own folder, and it is moved into [parent] from there: no path of the
-   * thread's folder is used.
+   * Makes a folder at [at], which lies in the opened [parent], or the link [link] when one is given.
    *
-   * A file that comes to lie at [at] between the last look and the move is replaced by the move.
+   * On macOS and Linux the system makes it in a folder that [FolderOps] opened itself from the thread's folder down,
+   * after a check that this is the folder [parent] is. No path is used, and what lies at [at] is not replaced.
    *
-   * A move does not cross volumes. With j3's own folder on another volume, [create] makes it at its path, after a
+   * On another system the JDK can make neither in an opened folder. It is made in j3's own folder and moved into
+   * [parent] from there. A file that comes to lie at [at] between the last look and the move is replaced by the
+   * move. A move does not cross volumes: with j3's own folder on another volume it is made at its path, after a
    * check that the path of [parent] still names the folder that is open. A path that is given to something else
-   * between that check and [create] is not noticed before the folder or link is made.
+   * between that check and the making is not noticed before the folder or link is made.
    */
-  private fun make(hands: Hands, parent: SecureDirectoryStream<Path>, at: Path, create: (Path) -> Unit) {
+  private fun make(hands: Hands, parent: SecureDirectoryStream<Path>, at: Path, link: Path?) {
     beforeMake?.invoke()
+    val native = hands.native
+    if (native != null) {
+      val folders = if (at.parent == hands.root) emptyList() else hands.root.relativize(at.parent).map { it.toString() }
+      if (link == null) native.makeFolder(folders, at.fileName.toString(), keyOf(parent), lastMoment)
+      else native.makeLink(folders, at.fileName.toString(), link.toString(), keyOf(parent), lastMoment)
+      return
+    }
+    fun create(place: Path) {
+      if (link == null) Files.createDirectory(place) else Files.createSymbolicLink(place, link)
+    }
     if (!hands.byPath) {
       val name = Path.of("made-${hands.made++}")
       create(hands.scratch.resolve(name))
       try {
-        // A move puts itself in the place of a file that came to lie there. Looked at as late as can be: the system has no move that refuses.
+        // A move puts itself in the place of a file that came to lie there. Looked at as late as can be: the JDK has no move that refuses.
         if (kind(parent, at.fileName) != null) throw java.nio.file.FileAlreadyExistsException(at.toString())
+        lastMoment?.invoke()
         hands.own.move(name, parent, at.fileName)
         return
       }
@@ -443,6 +478,7 @@ class Checkpoints(
     }
     val key = folderKey(at.parent)
     if (key == null || key != keyOf(parent)) throw IOException("${hands.root.relativize(at.parent).toString().ifEmpty { "the folder" }} is not the folder it was")
+    lastMoment?.invoke()
     create(at)
   }
 
@@ -490,7 +526,7 @@ class Checkpoints(
         }
       }
       if (place != null) {
-        make(hands, folder, file) { Files.createSymbolicLink(it, place) }
+        make(hands, folder, file, link = place)
         if (kind(folder, name)?.isSymbolicLink != true) throw IOException("${write.path} no longer lies in the folder")
         return@inFolder
       }

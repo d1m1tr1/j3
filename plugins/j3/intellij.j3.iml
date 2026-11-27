@@ -67,5 +67,6 @@
     <orderEntry type="module" module-name="intellij.libraries.acp.kotlin.sdk" />
     <orderEntry type="module" module-name="intellij.libraries.kotlinx.io" />
     <orderEntry type="module" module-name="intellij.libraries.kotlinx.collections.immutable" />
+    <orderEntry type="module" module-name="intellij.libraries.jna" />
   </component>
 </module>
