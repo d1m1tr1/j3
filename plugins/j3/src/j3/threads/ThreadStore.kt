@@ -432,6 +432,9 @@ class ThreadStore(
         val to = trash.resolve("$TRASHED$id-${java.util.UUID.randomUUID().toString().replace("-", "")}")
         // Says that a deletion moved the folder: only a folder that has it is removed when a store starts.
         val mark = folder.resolve(DELETED)
+        // A folder that is a link leads to another place: the mark would be made there, and the move would take
+        // the link and leave that place marked as deleted.
+        if (Files.isSymbolicLink(folder)) throw java.io.IOException("The thread was not deleted: its folder is a link to another place.")
         val marked = makeMark(mark)
         try {
           moveFolder(folder, to)

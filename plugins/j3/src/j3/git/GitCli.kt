@@ -336,8 +336,9 @@ private fun pidsInGroup(group: Long, ps: List<String>): Set<Long>? {
 /**
  * A command and what it was seen to start. A process counts as started by the command only when that was seen while
  * the command ran: it was a descendant of the command, or in the group the command leads ([grouped]). A handle
- * taken then names that one process for good. After the command has ended nothing is looked for: a number of a
- * process or of a group can by then belong to another program.
+ * taken then is of that one process: it knows when the process began, and a later process with the same number
+ * is not it. After the command has ended nothing is looked for: a number of a process or of a group can by then
+ * belong to another program.
  */
 internal class Family(
   val process: Process, private val grouped: Boolean = false, private val began: java.time.Instant? = null,
@@ -346,13 +347,19 @@ internal class Family(
 ) {
   private val seen = LinkedHashSet<ProcessHandle>()
 
+  /**
+   * The command still runs. Asked of the process and of the system: the process can say "running" for a moment
+   * after the command has ended, and the system then says that the process of that number began at another time.
+   */
+  private fun runs(): Boolean = process.isAlive && process.toHandle().isAlive
+
   /** Notes what the command has started by now. Nothing is noted once the command has ended. */
   fun look() {
-    if (!process.isAlive) return
+    if (!runs()) return
     val found = ArrayList<ProcessHandle>()
     process.descendants().forEach { found += it }
     // The list was taken while the command ran: only then is it a list of what this command started.
-    if (!process.isAlive) return
+    if (!runs()) return
     synchronized(seen) { seen += found }
   }
 
@@ -363,15 +370,15 @@ internal class Family(
    * list does not have that one.
    */
   private fun inGroup(): List<ProcessHandle> {
-    if (!grouped || began == null || !process.isAlive) return emptyList()
+    if (!grouped || began == null || !runs()) return emptyList()
     val leader = process.pid()
     val first = pidsInGroup(leader, ps) ?: return emptyList()
     val handles = first.filter { it != leader }.mapNotNull { pid ->
       ProcessHandle.of(pid).orElse(null)?.takeIf { member -> member.info().startInstant().map { !it.isBefore(began) }.orElse(false) }
     }
-    if (handles.isEmpty() || !process.isAlive) return emptyList()
+    if (handles.isEmpty() || !runs()) return emptyList()
     val second = pidsInGroup(leader, ps) ?: return emptyList()
-    if (!process.isAlive) return emptyList()
+    if (!runs()) return emptyList()
     return handles.filter { it.pid() in second }
   }
 

@@ -184,8 +184,8 @@ class GitCliTest {
     val started = System.currentTimeMillis()
     // The command ends, and something it started keeps its output open: the end of the output never comes.
     // The command runs for a while after it started the other: j3 sees what it started.
-    val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child; echo partial; sleep 1"), timeoutSeconds = 30, readerWaitMs = 300)
-    assertTrue(System.currentTimeMillis() - started < 5_000)
+    val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child; echo partial; sleep 2"), timeoutSeconds = 30, readerWaitMs = 300)
+    assertTrue(System.currentTimeMillis() - started < 6_000)
     assertFalse(run.ok)
     assertEquals(0, run.stdout.size)
     assertTrue(run.errors.contains("could not be read to its end"), run.errors)
@@ -208,8 +208,9 @@ class GitCliTest {
     val dir = Files.createTempDirectory("j3-git")
     // The command is over before j3 looks at what it started. What holds its output is then a process like any other:
     // its number, and the number of its group, say nothing about who started it.
+    // It prints nothing: the reader of its output waits from the start, and is not between two reads when it ends.
     val run = runProcess(
-      dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child; echo partial"), timeoutSeconds = 30, readerWaitMs = 300, firstLookMs = 60_000,
+      dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child"), timeoutSeconds = 30, readerWaitMs = 300, firstLookMs = 60_000,
     )
     val child = ProcessHandle.of(Files.readString(dir.resolve("child")).trim().toLong())
     try {

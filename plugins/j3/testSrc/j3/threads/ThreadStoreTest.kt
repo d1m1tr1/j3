@@ -621,10 +621,28 @@ class ThreadStoreTest {
   fun `a mark that an earlier deletion left behind does not stop the next deletion`() = withTempHome { home ->
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "First").id
-    Files.writeString(home.resolve("threads").resolve(id).resolve(".j3-deleted"), "")
+    // The mark that was left is a second name of a file elsewhere: what is written to it changes that file.
+    val elsewhere = Files.writeString(home.resolve("elsewhere.txt"), "kept as it is")
+    Files.createLink(home.resolve("threads").resolve(id).resolve(".j3-deleted"), elsewhere)
     store.delete(id)
     assertNull(store.get(id))
     assertFalse(home.resolve("threads").resolve(id).exists())
+    assertEquals("kept as it is", Files.readString(elsewhere))
+  }
+
+  @Test
+  fun `a thread whose folder is a link to another place is not deleted, and nothing is made in that place`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val folder = home.resolve("threads").resolve(id)
+    val outside = home.resolve("outside")
+    Files.move(folder, outside)
+    Files.createSymbolicLink(folder, outside)
+    val failure = org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) { store.delete(id) }
+    assertTrue(failure.message.orEmpty().contains("is a link"), failure.message)
+    assertEquals(listOf("thread.json"), filesUnder(outside))
+    assertTrue(Files.isSymbolicLink(folder))
+    assertEquals("First", store.get(id)?.title)
   }
 
   @Test
