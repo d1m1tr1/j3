@@ -56,6 +56,75 @@ class AccountUsageTest {
     assertEquals("", usageBarText(emptyList(), now))
   }
 
+  // --- the detail popup ----------------------------------------------------------------------------------------------
+
+  private val both = listOf("Claude", "Codex")
+  private fun panel(vararg limits: UsageLimit, asOf: Long = now) =
+    usagePanels(listOf(AgentLimits("Claude", limits.toList(), asOf)), listOf("Claude"), now, java.time.ZoneOffset.UTC).single()
+
+  @Test
+  fun `the popup has a row per window with its share, its level and its reset`() {
+    val claude = panel(UsageLimit("five_hour", "allowed", 91.4, now + 38 * 60), UsageLimit("seven_day", null, 18.0, now + 2 * 86_400 + 3_600))
+    assertEquals(
+      listOf(UsageRow("5-hour limit", 91, MeterLevel.HIGH, "resets in 38m"), UsageRow("Weekly limit", 18, MeterLevel.NORMAL, "resets in 2d 1h")),
+      claude.rows,
+    )
+    assertEquals(listOf("Claude", null), listOf(claude.agent, claude.note))
+  }
+
+  @Test
+  fun `the popup's levels are the meter's, and a reached or warned window says so whatever its number`() {
+    fun level(percent: Double?, status: String? = null) = panel(UsageLimit("five_hour", status, percent, now + 600)).rows.single()
+    assertEquals(listOf(MeterLevel.NORMAL, MeterLevel.HIGH, MeterLevel.HIGH, MeterLevel.FULL, MeterLevel.FULL),
+                 listOf(79.0, 80.0, 94.0, 95.0, 100.0).map { level(it).level })
+    assertEquals(UsageRow("5-hour limit", 100, MeterLevel.FULL, "reached · resets in 10m"), level(100.0, "rejected"))
+    // Reached without a number: no number is made up for it.
+    assertEquals(UsageRow("5-hour limit", null, MeterLevel.FULL, "reached · resets in 10m"), level(null, "rejected"))
+    assertEquals(MeterLevel.HIGH, level(40.0, "allowed_warning").level)
+    assertEquals(MeterLevel.FULL, level(97.0, "allowed_warning").level)
+    // A window with a reset and no share: said as it is.
+    assertEquals(UsageRow("5-hour limit", null, MeterLevel.NORMAL, "resets in 10m"), level(null))
+    assertEquals(UsageRow("Weekly Opus limit", 7, MeterLevel.NORMAL, ""), panel(UsageLimit("seven_day_opus", null, 7.0, null)).rows.single())
+    assertEquals("1d limit", panel(UsageLimit("minutes_1440", null, 7.0, null)).rows.single().label)
+  }
+
+  @Test
+  fun `the popup leaves out a window that has reset, and says so when none is left`() {
+    val claude = panel(UsageLimit("five_hour", "rejected", 100.0, now - 5), UsageLimit("seven_day", null, 61.0, now + 600))
+    assertEquals(listOf("Weekly limit"), claude.rows.map { it.label })
+    val over = panel(UsageLimit("five_hour", "rejected", 100.0, now - 5), UsageLimit("seven_day", null, 61.0, now))
+    assertEquals(emptyList<UsageRow>() to "The windows last reported have reset. Nothing newer is known.", over.rows to over.note)
+  }
+
+  @Test
+  fun `every agent has a panel in the popup, and one with nothing known says why instead of showing numbers`() {
+    val nothing = usagePanels(emptyList(), both, now, java.time.ZoneOffset.UTC)
+    assertEquals(
+      listOf(UsagePanel("Claude", "", emptyList(), "Reported with Claude's next turn"), UsagePanel("Codex", "", emptyList(), "Codex did not answer. Is it signed in?")),
+      nothing,
+    )
+    val codexOnly = usagePanels(listOf(AgentLimits("Codex", listOf(UsageLimit("seven_day", null, 10.0, now + 600)), now)), both, now, java.time.ZoneOffset.UTC)
+    assertEquals(listOf("Claude" to 0, "Codex" to 1), codexOnly.map { it.agent to it.rows.size })
+    assertEquals(listOf("Reported with Claude's next turn", null), codexOnly.map { it.note })
+    // An agent known about with no windows at all is an agent nothing is known about.
+    assertEquals("Codex did not answer. Is it signed in?", usagePanels(listOf(AgentLimits("Codex", emptyList(), now)), both, now)[1].note)
+    // An agent nobody listed is not hidden, and one j3 has no words for gets plain ones.
+    val other = usagePanels(listOf(AgentLimits("Replay", listOf(UsageLimit("five_hour", null, 5.0, null)), now)), listOf("Other"), now)
+    assertEquals(listOf("Other" to "Nothing reported yet", "Replay" to null), other.map { it.agent to it.note })
+  }
+
+  @Test
+  fun `the popup says how old an agent's numbers are`() {
+    val limit = UsageLimit("seven_day", null, 10.0, now + 90_000)
+    assertEquals("as of now", panel(limit, asOf = now - 59).asOf)
+    // 1_800_000_000 is 2027-01-15 08:00:00 UTC.
+    assertEquals("as of 07:58", panel(limit, asOf = now - 120).asOf)
+    assertEquals("as of 07:00", panel(limit, asOf = now - 3_600).asOf)
+    // Read on an earlier day: the time alone would mislead.
+    assertEquals("as of 14 Jan 07:00", panel(limit, asOf = now - 3_600 - 86_400).asOf)
+    assertEquals("as of now", panel(limit, asOf = now + 30).asOf)
+  }
+
   @Test
   fun `other windows are named by their length`() {
     val usage = listOf(AgentLimits("Codex", listOf(UsageLimit("minutes_1440", null, 5.0, now + 60), UsageLimit("seven_day_opus", null, 7.0, now + 60)), now))

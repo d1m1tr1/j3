@@ -9,6 +9,7 @@ import j3.sessions.ThreadSessions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -156,9 +157,8 @@ class AccountUsageService(private val scope: CoroutineScope) {
     publish()
   }
 
-  fun refresh() {
-    scope.launch { refreshCodex() }
-  }
+  /** Asks again, off the caller's thread. The job is over when the answer, or its absence, is on show. */
+  fun refresh(): Job = scope.launch { refreshCodex() }
 
   // One at a time: two publishers reading at different moments must not leave the older reading on show.
   @Synchronized

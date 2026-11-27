@@ -22,20 +22,14 @@ import androidx.compose.ui.unit.dp
 import j3.ui.meterColor
 import j3.usage.ThreadUsage
 import j3.usage.costText
+import j3.usage.meterLevel
 import j3.usage.tokens
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 import kotlin.math.roundToInt
 
-/** How full something is: normal under 80%, high from 80%, full from 95%. */
-enum class MeterLevel { NORMAL, HIGH, FULL }
-
-fun meterLevel(percent: Int): MeterLevel = when {
-  percent >= 95 -> MeterLevel.FULL
-  percent >= 80 -> MeterLevel.HIGH
-  else -> MeterLevel.NORMAL
-}
+typealias MeterLevel = j3.usage.MeterLevel
 
 /** The share of its context a thread's session has used: `68k of 200k tokens · $0.42 this session` is the [tooltip]. */
 data class ContextMeter(val percent: Int, val level: MeterLevel, val tooltip: String) {

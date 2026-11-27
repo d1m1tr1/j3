@@ -28,6 +28,15 @@ data class ThreadUsage(
 @Serializable
 data class UsageLimit(val kind: String?, val status: String?, val usedPercent: Double?, val resetsAt: Long?)
 
+/** How full something is: normal under 80%, high from 80%, full from 95%. */
+enum class MeterLevel { NORMAL, HIGH, FULL }
+
+fun meterLevel(percent: Int): MeterLevel = when {
+  percent >= 95 -> MeterLevel.FULL
+  percent >= 80 -> MeterLevel.HIGH
+  else -> MeterLevel.NORMAL
+}
+
 /**
  * The lines the Thread panel shows for [usage]. [nowSeconds] is the current time, for "resets in". Without [context]
  * the line about the context is left out: for where that is drawn as a meter.

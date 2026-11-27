@@ -95,6 +95,27 @@ internal class DevCommands : ProjectActivity {
             val now = System.currentTimeMillis() / 1000
             LOG.info("j3 dev limit: outcome=${thread?.outcome} resetsIn=${thread?.limitedUntil?.minus(now)}s banner=${thread?.let { j3.usage.limitBanner(it, "Replay", now) }}")
           }
+          "usage-popup" -> {
+            // The detail popup over the bottom bar. A popup is a window of its own, which `frame` does not draw: its
+            // panel is drawn to a picture of its own, and what it shows is logged.
+            val watching = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val panel = withContext(Dispatchers.EDT) {
+              WindowManager.getInstance().getStatusBar(project)?.component?.let { j3.ui.UsagePopup.show(it, watching) }
+            }
+            delay(1500)
+            val now = System.currentTimeMillis() / 1000
+            withContext(Dispatchers.EDT) {
+              if (panel != null && panel.width > 0 && panel.height > 0) {
+                val image = BufferedImage(panel.width, panel.height, BufferedImage.TYPE_INT_RGB)
+                val graphics = image.createGraphics()
+                panel.paint(graphics)
+                graphics.dispose()
+                ImageIO.write(image, "png", J3Paths.home().resolve("dev-popup.png").toFile())
+              }
+            }
+            LOG.info("j3 dev usage-popup: showing=${panel?.isShowing} size=${panel?.width}x${panel?.height} " +
+                     "model=${j3.usage.usagePanels(j3.usage.AccountUsageService.getInstance().usage.value, j3.ui.UsagePopup.AGENTS, now)}")
+          }
           "markdown" -> say(project, "markdown")
           "find" -> {
             say(project, "markdown")

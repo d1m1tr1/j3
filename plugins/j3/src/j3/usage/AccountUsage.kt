@@ -7,6 +7,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlin.math.roundToInt
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** What is known about one agent's account limits, and when it was learned ([asOf], seconds since 1970). */
 data class AgentLimits(val agent: String, val limits: List<UsageLimit>, val asOf: Long)
@@ -63,6 +67,57 @@ fun afterFailedRead(known: AgentLimits?, now: Long, keepSeconds: Long = 20 * 60)
  */
 fun afterCodexRead(known: AgentLimits?, limits: List<UsageLimit>?, now: Long): AgentLimits? =
   if (limits != null) AgentLimits("Codex", limits, now) else afterFailedRead(known, now)
+
+/** One window in the detail popup: `5-hour limit`, 91, FULL, `resets in 38m`. [percent] is null when the agent gave none. */
+data class UsageRow(val label: String, val percent: Int?, val level: MeterLevel, val detail: String)
+
+/** One agent in the detail popup. [asOf] says how old the numbers are; [note] stands in for rows when there are none. */
+data class UsagePanel(val agent: String, val asOf: String, val rows: List<UsageRow>, val note: String?)
+
+/**
+ * The detail popup: a panel for every agent in [agents], in that order, whether or not anything is known about it,
+ * then any other agent that reported something. [now] is in seconds since 1970.
+ */
+fun usagePanels(usage: List<AgentLimits>, agents: List<String>, now: Long, zone: ZoneId = ZoneId.systemDefault()): List<UsagePanel> {
+  val names = agents + usage.map { it.agent }.filter { it !in agents }.distinct()
+  return names.map { name ->
+    // An agent with no window at all is one nothing is known about: no rows, no age, and the reason in words.
+    val known = usage.firstOrNull { it.agent == name }?.takeIf { it.limits.isNotEmpty() }
+      ?: return@map UsagePanel(name, "", emptyList(), nothingKnown(name))
+    val rows = live(known.limits, now).map { limit ->
+      val percent = limit.usedPercent?.roundToInt()?.coerceIn(0, 100)
+      val reached = limit.status == "rejected"
+      val level = when {
+        reached -> MeterLevel.FULL
+        // The agent's own warning counts whatever the number is; it never makes a full window look less full.
+        limit.status?.contains("warning") == true -> maxOf(MeterLevel.HIGH, meterLevel(percent ?: 0))
+        else -> meterLevel(percent ?: 0)
+      }
+      val reset = limit.resetsAt?.let { "resets in ${duration(it - now)}" }
+      val label = if (limit.kind?.startsWith("minutes_") == true) "${shortName(limit.kind)} limit" else limitLabel(limit.kind)
+      UsageRow(label, percent, level, listOfNotNull("reached".takeIf { reached }, reset).joinToString(" · "))
+    }
+    UsagePanel(name, asOf(known.asOf, now, zone), rows, if (rows.isEmpty()) "The windows last reported have reset. Nothing newer is known." else null)
+  }
+}
+
+private fun nothingKnown(agent: String) = when (agent) {
+  // Claude tells its limits only with a turn; Codex is asked, so no numbers means no answer.
+  "Claude" -> "Reported with Claude's next turn"
+  "Codex" -> "Codex did not answer. Is it signed in?"
+  else -> "Nothing reported yet"
+}
+
+/** `as of now` under a minute, then the time of day, with the date when that was another day. */
+private fun asOf(at: Long, now: Long, zone: ZoneId): String {
+  if (now - at < 60) return "as of now"
+  val then = Instant.ofEpochSecond(at).atZone(zone)
+  val sameDay = then.toLocalDate() == Instant.ofEpochSecond(now).atZone(zone).toLocalDate()
+  return "as of " + (if (sameDay) TIME else DAY_TIME).format(then)
+}
+
+private val TIME = DateTimeFormatter.ofPattern("HH:mm")
+private val DAY_TIME = DateTimeFormatter.ofPattern("d MMM HH:mm", Locale.ENGLISH)
 
 /** A window in two or three characters, for the bottom bar. */
 private fun shortName(kind: String?): String = when {

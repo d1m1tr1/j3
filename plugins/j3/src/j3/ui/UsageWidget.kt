@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 import java.awt.Component
 import java.awt.event.MouseEvent
 
-/** The agents' account limits, in the bottom bar: `Claude 5h 42% · week 18%     Codex week 10%`. A click asks again. */
+/** The agents' account limits, in the bottom bar: `Claude 5h 42% · week 18%     Codex week 10%`. A click opens the detail. */
 internal class UsageWidgetFactory : StatusBarWidgetFactory {
   override fun getId(): String = ID
   override fun getDisplayName(): String = "Agent Usage"
@@ -52,9 +52,9 @@ private class UsageWidget(private val scope: CoroutineScope) : StatusBarWidget, 
   override fun getText(): String = usageBarText(service.usage.value, now()).ifEmpty { "Usage: nothing reported yet" }
 
   override fun getTooltipText(): String =
-    usageTooltip(service.usage.value, now()).ifEmpty { "Agents report their limits as they work. Click to ask Codex now." }
+    usageTooltip(service.usage.value, now()).ifEmpty { "Agents report their limits as they work. Click for details." }
 
   override fun getAlignment(): Float = Component.RIGHT_ALIGNMENT
 
-  override fun getClickConsumer(): Consumer<MouseEvent> = Consumer { service.refresh() }
+  override fun getClickConsumer(): Consumer<MouseEvent> = Consumer { event -> UsagePopup.show(event.component, scope, service) }
 }
