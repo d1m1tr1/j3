@@ -94,7 +94,15 @@ class BackgroundSettings(
   fun change(how: (SettingsValues) -> SettingsValues) {
     settings.change(how)
     tell()
-    onDisk("written") { settings.save() }
+    lastWrite = onDisk("written") { settings.save() }
+  }
+
+  @Volatile
+  private var lastWrite: kotlinx.coroutines.Job? = null
+
+  /** For tests: waits until the change made last is in the file. */
+  internal suspend fun awaitWritten() {
+    lastWrite?.join()
   }
 
   private fun onDisk(what: String, work: () -> Unit) = scope.launch(disk) {

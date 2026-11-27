@@ -373,6 +373,8 @@ class J3SettingsTest {
       service.change { it.copy(worktrees = WorktreeSettings(root = null)) }
       assertEquals(listOf("/trees", null), ArrayList(told))
       assertEquals(null, service.values.value.worktrees.root)
+      // The write is over before the home goes.
+      kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { service.awaitWritten() } }
     }
     finally {
       scope.cancel()
