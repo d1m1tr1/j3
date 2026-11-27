@@ -314,4 +314,24 @@ class ThreadSessionWorktreeTest {
       assertFalse(f.session.useAgent(AgentDefinitions.claude))
     }
   }
+
+  @Test
+  fun `an answer to the setup question that comes after Stop is not recorded, and nothing runs`() = withTempHome { home ->
+    agentTest { background ->
+      repeat(25) { round ->
+        val f = fixture(background, home.resolve("r$round").also { Files.createDirectories(it) }, wantsWorktree = true, setup = listOf("touch setup-ran"))
+        val turn = launch { f.session.send("pwd") }
+        val ask = f.awaitOpenPermission()
+        f.session.stop()
+        // At once: the turn may not have taken its question back yet.
+        f.session.answer(ask.key, "run")
+        turn.join()
+        val shown = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Permission>().single()
+        assertEquals(listOf(true, null), listOf(shown.resolved, shown.chosenId), "round $round")
+        assertFalse(Path.of(f.thread().worktreePath!!, "setup-ran").exists(), "round $round")
+        assertFalse(SetupApprovals(f.home.resolve("approved-setup.json")).isApproved(f.repo.toString(), listOf("touch setup-ran")), "round $round")
+        assertTrue(f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage }, "round $round")
+      }
+    }
+  }
 }

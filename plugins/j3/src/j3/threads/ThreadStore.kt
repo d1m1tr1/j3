@@ -99,7 +99,9 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
       // A change that hands the thread back as it is, is none: nothing is written and the thread is not touched.
       if (changed === current) return current
       // The line counts are about one folder measured from one commit: they do not outlive either.
-      val wanted = if (changed.workDir != current.workDir || changed.baseCommit != current.baseCommit) changed.copy(linesAdded = null, linesRemoved = null) else changed
+      val counted = if (changed.workDir != current.workDir || changed.baseCommit != current.baseCommit) changed.copy(linesAdded = null, linesRemoved = null) else changed
+      // Only a thread that waits, waits on something.
+      val wanted = if (counted.state != ThreadState.WAITING && counted.waitingOn != null) counted.copy(waitingOn = null) else counted
       wanted.copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also {
         // In memory first: if the disk refuses, the running app still shows what happened, and the error goes to
         // the caller. The file catches up with the next update that can be written.

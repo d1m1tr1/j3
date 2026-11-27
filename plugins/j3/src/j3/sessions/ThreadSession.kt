@@ -800,11 +800,18 @@ class ThreadSession(
           chosenId = decision.choiceId.takeIf { delivered }, resolved = true, automatic = delivered, mode = thread.permissionMode.takeIf { delivered },
         ))
       }
-      PermissionDecision.Ask -> {
+      // In one step with a Stop, like an answer: a request that comes after it is never waited on.
+      PermissionDecision.Ask -> answerGate.withLock {
+        if (stopRequested) {
+          // Shown as dismissed. The agent hears of it through the cancel of its turn.
+          store.append(threadId, item.copy(resolved = true))
+          store.flush(threadId)
+          return@withLock
+        }
         openPermissions[item.key] = OpenPermission(event.requestId, request, turn)
         store.append(threadId, item)
         store.flush(threadId)
-        setState(ThreadState.WAITING)
+        if (store.get(threadId) != null) store.update(threadId) { it.copy(state = ThreadState.WAITING, waitingOn = item.key) }
       }
     }
   }
@@ -836,8 +843,10 @@ class ThreadSession(
    */
   private suspend fun answerUnderGate(permissionKey: String, choiceId: String?, tellMode: (AgentConnection) -> Unit) {
     pendingSetup?.takeIf { it.first == permissionKey }?.let { (key, answer) ->
-      markResolved(key, choiceId, automatic = false)
-      answer.complete(choiceId)
+      // After a Stop an answer is refused. It is recorded only when the question took it: one that Stop or an
+      // earlier answer closed already stays as it was closed.
+      val given = choiceId.takeIf { !stopRequested }
+      if (answer.complete(given)) markResolved(key, given, automatic = false)
       return
     }
     val connection = connection
@@ -967,7 +976,7 @@ class ThreadSession(
     event.autoAnswerSeconds?.let { store.append(threadId, item.copy(autoAnswerAt = System.currentTimeMillis() + it * 1000)) }
     store.flush(threadId)
     // In one step: whoever watches the store must never see a question as an approval first.
-    if (store.get(threadId) != null) store.update(threadId) { it.copy(state = ThreadState.WAITING, question = true) }
+    if (store.get(threadId) != null) store.update(threadId) { it.copy(state = ThreadState.WAITING, question = true, waitingOn = item.key) }
   }
 
   /** The agent took its question back: it is shown as dismissed, and the agent is told nothing. */
@@ -1008,6 +1017,9 @@ class ThreadSession(
   private fun workingIfNothingIsOpen() {
     if (openQuestions.isEmpty() && pendingSetup == null && store.get(threadId)?.question == true) store.update(threadId) { it.copy(question = false) }
     if (openPermissions.isEmpty() && openQuestions.isEmpty() && running.get()) setState(ThreadState.WORKING)
+    // The newest request was answered and an older one is open still: the thread waits on nothing new.
+    val on = store.get(threadId)?.waitingOn
+    if (on != null && !openPermissions.containsKey(on) && !openQuestions.containsKey(on) && pendingSetup?.first != on) store.update(threadId) { it.copy(waitingOn = null) }
   }
 
   /**
@@ -1200,9 +1212,9 @@ class ThreadSession(
   private suspend fun cancelTurn(turn: Long) {
     transition.withLock {
       if (synchronized(gate) { turnNumber } != turn) return
-      pendingSetup?.let { (key, answer) ->
-        markResolved(key, null, automatic = false)
-        answer.complete(null)
+      // Under the gate answers are given under: an answer is wholly before this, or refused.
+      answerGate.withLock {
+        pendingSetup?.let { (key, answer) -> if (answer.complete(null)) markResolved(key, null, automatic = false) }
       }
       if (running.get()) {
         val connection = connection ?: return
@@ -1309,13 +1321,10 @@ class ThreadSession(
     pendingSetup = key to answer
     store.append(threadId, TranscriptItem.Permission(key, "", title, listOf(PermissionChoice("run", "Run", true), PermissionChoice("skip", "Skip", false))))
     store.flush(threadId)
-    store.update(threadId) { it.copy(state = ThreadState.WAITING, question = true) }
+    store.update(threadId) { it.copy(state = ThreadState.WAITING, question = true, waitingOn = key) }
     // A Stop that came before the question existed found nothing to dismiss. The question is registered first and
     // the flag read second, and Stop sets the flag first and looks for the question second: one of the two sees the other.
-    if (stopRequested && !answer.isCompleted) {
-      markResolved(key, null, automatic = false)
-      answer.complete(null)
-    }
+    if (stopRequested && answer.complete(null)) markResolved(key, null, automatic = false)
     val choice = try {
       answer.await()
     }

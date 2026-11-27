@@ -18,7 +18,7 @@ private val LOG = logger<J3SettingsService>()
 /** The app's one [J3Settings]. */
 @Service(Service.Level.APP)
 class J3SettingsService(private val scope: CoroutineScope) {
-  private val settings = BackgroundSettings(scope, J3Settings())
+  private val settings = BackgroundSettings(scope, J3Settings(notice = { LOG.warn("j3 settings: $it") }))
 
   val notify: StateFlow<NotifySettings> get() = settings.notify
 

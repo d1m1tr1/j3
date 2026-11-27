@@ -198,4 +198,76 @@ class J3SettingsTest {
     settings.load()
     assertEquals(NotifySettings(sound = true), settings.notify.value)
   }
+
+  private fun names(home: java.nio.file.Path) = Files.list(home).use { all -> all.map { it.fileName.toString() }.sorted().toList() }
+
+  @Test
+  fun `the file says which version wrote it`() = withTempHome { home ->
+    J3Settings().also { it.load() }.update { it.copy(sound = true) }
+    val written = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(home.resolve("settings.json"))) as kotlinx.serialization.json.JsonObject
+    assertEquals("1", written["version"].toString())
+  }
+
+  @Test
+  fun `a file of a newer version is not read and not written over - it is kept beside the new one`() = withTempHome { home ->
+    val newer = """{"version":2,"notify":{"finished":false},"panels":{"right":"wide"}}"""
+    Files.writeString(home.resolve("settings.json"), newer)
+    val notices = ArrayList<String>()
+    val settings = J3Settings(notice = { notices += it }).also { it.load() }
+    assertEquals(NotifySettings(), settings.notify.value)
+    assertEquals(1, notices.size, notices.toString())
+    assertTrue(notices.single().contains("version 2"), notices.single())
+    settings.update { it.copy(sound = true) }
+    assertEquals(newer, Files.readString(home.resolve("settings.json.bad")))
+    assertEquals(NotifySettings(sound = true), J3Settings().also { it.load() }.notify.value)
+    // A version that is not a number is no version j3 knows.
+    Files.writeString(home.resolve("settings.json"), """{"version":"next","notify":{"finished":false}}""")
+    assertEquals(NotifySettings(), J3Settings().also { it.load() }.notify.value)
+    assertEquals("""{"version":"next","notify":{"finished":false}}""", Files.readString(home.resolve("settings.json.bad.1")))
+  }
+
+  @Test
+  fun `fields this version does not know are still in the file after a write`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"notify":{"finished":false,"later":1},"theme":"dark","more":{"a":[1,2]}}""")
+    val settings = J3Settings().also { it.load() }
+    settings.update { it.copy(sound = true) }
+    val written = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(home.resolve("settings.json"))) as kotlinx.serialization.json.JsonObject
+    assertEquals("\"dark\"", written["theme"].toString())
+    assertEquals("""{"a":[1,2]}""", written["more"].toString())
+    val notify = written["notify"] as kotlinx.serialization.json.JsonObject
+    assertEquals("1", notify["later"].toString())
+    assertEquals("true", notify["sound"].toString())
+    assertEquals("false", notify["finished"].toString())
+    assertEquals(NotifySettings(finished = false, sound = true), J3Settings().also { it.load() }.notify.value)
+    // A file without a version is one of the first version.
+    Files.writeString(home.resolve("settings.json"), """{"notify":{"failed":false},"old":true}""")
+    J3Settings().also { it.load() }.update { it.copy(sound = true) }
+    val again = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(home.resolve("settings.json"))) as kotlinx.serialization.json.JsonObject
+    assertEquals(listOf("true", "1"), listOf(again["old"].toString(), again["version"].toString()))
+    assertFalse(Files.exists(home.resolve("settings.json.bad")))
+  }
+
+  @Test
+  fun `a write uses a temporary file of its own, so another writer's is left alone`() = withTempHome { home ->
+    // What the fixed name of before would have been: someone else's file now.
+    Files.writeString(home.resolve("settings.json.tmp"), "another writer's")
+    J3Settings().also { it.load() }.update { it.copy(sound = true) }
+    assertEquals("another writer's", Files.readString(home.resolve("settings.json.tmp")))
+    assertEquals(listOf("settings.json", "settings.json.tmp"), names(home))
+  }
+
+  @Test
+  fun `several writers at once leave one whole file and nothing beside it`() = withTempHome { home ->
+    val writers = (1..8).map { n ->
+      Thread {
+        val settings = J3Settings(home.resolve("settings.json")).also { it.load() }
+        repeat(25) { round -> settings.update { it.copy(sound = (n + round) % 2 == 0) } }
+      }
+    }
+    writers.forEach { it.start() }
+    writers.forEach { it.join() }
+    assertEquals(listOf("settings.json"), names(home))
+    val written = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(home.resolve("settings.json"))) as kotlinx.serialization.json.JsonObject
+    assertEquals("1", written["version"].toString())
+  }
 }

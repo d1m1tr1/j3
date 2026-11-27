@@ -5,20 +5,27 @@ import kotlinx.coroutines.flow.update
 
 /**
  * The text of the messages of the user and of the agent, per thread, in memory. It keeps at most [maxThreads]
- * threads, the ones put last. It is safe to use from several threads at once.
+ * threads, the ones put last. It keeps at most [maxThreadChars] characters of a thread, its newest messages, and
+ * [maxChars] characters in all: over that, whole threads go, the ones put first. It is safe to use from several
+ * threads at once.
  */
-class MessageIndex(private val maxThreads: Int = 500) {
-  private class Message(val key: String, val text: String) {
-    /** For searching whatever the case. Its length can differ from that of [text] for a few letters. */
-    val lower: String = text.lowercase()
-  }
+class MessageIndex(private val maxThreads: Int = 500, private val maxChars: Int = MAX_CHARS, private val maxThreadChars: Int = MAX_THREAD_CHARS) {
+  private class Message(val key: String, val text: String)
 
-  private class Entry(val title: String, val messages: List<Message>)
+  private class Entry(val title: String, val messages: List<Message>) {
+    val chars: Int = messages.sumOf { it.text.length }
+  }
 
   /** In the order they were put, oldest first. */
   private val threads = LinkedHashMap<String, Entry>()
 
+  /** The characters of all the threads kept. Used under the lock. */
+  private var total = 0
+
   val size: Int get() = synchronized(this) { threads.size }
+
+  /** How many characters of text are kept. */
+  val chars: Int get() = synchronized(this) { total }
 
   private val _revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
@@ -29,26 +36,39 @@ class MessageIndex(private val maxThreads: Int = 500) {
   fun put(threadId: String, title: String, items: List<TranscriptItem>) {
     val before = synchronized(this) { threads[threadId] }
     val known = before?.messages?.associateBy { it.key }.orEmpty()
-    val messages = items.mapNotNull { item ->
-      val text = when (item) {
+    // Newest first, until the thread's share is used up. A newest message that is over it by itself is cut.
+    val kept = ArrayList<Message>()
+    var left = maxThreadChars
+    for (item in items.asReversed()) {
+      val whole = when (item) {
         is TranscriptItem.UserMessage -> item.text
         is TranscriptItem.AgentMessage -> item.text
-        else -> return@mapNotNull null
+        else -> continue
       }
-      // A message that did not change keeps its lower-case copy: a thread is put again for every change to it.
-      known[item.key]?.takeIf { it.text == text } ?: Message(item.key, text)
+      if (whole.length > left && kept.isNotEmpty()) break
+      // A message that did not change stays the object it was: a thread is put again for every change to it.
+      val same = known[item.key]?.takeIf { it.text.length == minOf(whole.length, left) && whole.startsWith(it.text) }
+      // A copy, so that the cut text does not hold on to the whole one.
+      val message = same ?: Message(item.key, if (whole.length > left) String(whole.toCharArray(0, left)) else whole)
+      kept += message
+      left -= message.text.length
+      if (left <= 0) break
     }
+    val messages = kept.asReversed().toList()
     val same = before != null && before.title == title && before.messages.size == messages.size && before.messages.indices.all { before.messages[it] === messages[it] }
     synchronized(this) {
-      threads.remove(threadId)
-      threads[threadId] = Entry(title, messages)
-      while (threads.size > maxThreads) threads.remove(threads.keys.first())
+      threads.remove(threadId)?.let { total -= it.chars }
+      val entry = Entry(title, messages)
+      threads[threadId] = entry
+      total += entry.chars
+      // The thread just put is the last one and stays.
+      while (threads.size > 1 && (threads.size > maxThreads || total > maxChars)) threads.remove(threads.keys.first())?.let { total -= it.chars }
     }
     if (!same) _revision.update { it + 1 }
   }
 
   fun remove(threadId: String) {
-    if (synchronized(this) { threads.remove(threadId) } != null) _revision.update { it + 1 }
+    if (synchronized(this) { threads.remove(threadId)?.also { total -= it.chars } } != null) _revision.update { it + 1 }
   }
 
   /**
@@ -58,15 +78,14 @@ class MessageIndex(private val maxThreads: Int = 500) {
   fun search(query: String, limit: Int = 8, goOn: () -> Boolean = { true }): List<PaletteItem.MessageItem> {
     val wanted = query.trim()
     if (wanted.length < 2) return emptyList()
-    val lower = wanted.lowercase()
     val snapshot = synchronized(this) { threads.entries.map { it.key to it.value } }
     val found = ArrayList<PaletteItem.MessageItem>()
     for ((threadId, entry) in snapshot.asReversed()) {
       for (message in entry.messages.asReversed()) {
         if (!goOn()) return found
-        val at = message.lower.indexOf(lower)
+        val at = message.text.indexOf(wanted, ignoreCase = true)
         if (at < 0) continue
-        found += PaletteItem.MessageItem(threadId, message.key, snippet(message, at, wanted), entry.title)
+        found += PaletteItem.MessageItem(threadId, message.key, snippet(message.text, at), entry.title)
         if (found.size >= limit) return found
       }
     }
@@ -81,16 +100,15 @@ class MessageIndex(private val maxThreads: Int = 500) {
   fun searchThreads(query: String, limit: Int, only: Set<String>? = null, goOn: () -> Boolean = { true }): List<PaletteItem.MessageItem> {
     val wanted = query.trim()
     if (wanted.length < 2) return emptyList()
-    val lower = wanted.lowercase()
     val snapshot = synchronized(this) { threads.entries.map { it.key to it.value } }
     val found = ArrayList<PaletteItem.MessageItem>()
     for ((threadId, entry) in snapshot.asReversed()) {
       if (only != null && threadId !in only) continue
       for (message in entry.messages.asReversed()) {
         if (!goOn()) return found
-        val at = message.lower.indexOf(lower)
+        val at = message.text.indexOf(wanted, ignoreCase = true)
         if (at < 0) continue
-        found += PaletteItem.MessageItem(threadId, message.key, snippet(message, at, wanted), entry.title)
+        found += PaletteItem.MessageItem(threadId, message.key, snippet(message.text, at), entry.title)
         break
       }
       if (found.size >= limit) return found
@@ -99,19 +117,19 @@ class MessageIndex(private val maxThreads: Int = 500) {
   }
 
   /** About [SNIPPET] characters of the message around the match, on one line, with `…` where text was left out. */
-  private fun snippet(message: Message, lowerAt: Int, wanted: String): String {
-    val text = message.text
-    val at = if (message.lower.length == text.length) lowerAt else text.indexOf(wanted, ignoreCase = true).coerceAtLeast(0)
+  private fun snippet(text: String, at: Int): String {
     val start = if (at <= BEFORE) 0 else at - BEFORE
     val end = (start + SNIPPET).coerceAtMost(text.length)
     val shown = text.substring(start, end).replace(BLANKS, " ").trim()
     return (if (start > 0) "…" else "") + shown + (if (end < text.length) "…" else "")
   }
 
-  private companion object {
-    const val SNIPPET = 80
-    const val BEFORE = 30
-    val BLANKS = Regex("\\s+")
+  companion object {
+    const val MAX_CHARS = 2 * 1024 * 1024
+    const val MAX_THREAD_CHARS = 64 * 1024
+    private const val SNIPPET = 80
+    private const val BEFORE = 30
+    private val BLANKS = Regex("\\s+")
   }
 }
 

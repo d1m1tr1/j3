@@ -143,4 +143,48 @@ class MessageIndexTest {
     index.put("A", "T", listOf(user("t1-u", "İİİİİİİİ then the needle")))
     assertTrue(index.search("needle").single().snippet.contains("needle"))
   }
+
+  @Test
+  fun `a thread keeps a limited amount of text, its newest messages`() {
+    val index = MessageIndex(maxThreadChars = 100)
+    index.put("A", "T", listOf(user("t1-u", "oldest needle " + "x".repeat(30)), user("t2-u", "middle needle " + "y".repeat(30)), agent("t2-a", "newest needle " + "z".repeat(30))))
+    assertEquals(listOf("t2-a", "t2-u"), index.search("needle").map { it.itemKey })
+    assertTrue(index.chars <= 100, "${index.chars}")
+    // One message that is over the limit by itself is cut, and what is kept of it is found.
+    index.put("B", "T", listOf(user("t1-u", "start needle " + "x".repeat(500) + " the end")))
+    assertEquals(listOf("B"), index.search("start needle").map { it.threadId })
+    assertEquals(emptyList<String>(), index.search("the end").map { it.threadId })
+    assertTrue(index.chars <= 200, "${index.chars}")
+  }
+
+  @Test
+  fun `the index keeps a limited amount of text in all, dropping whole threads, the ones put first`() {
+    val index = MessageIndex(maxChars = 250, maxThreadChars = 100)
+    for (id in listOf("A", "B", "C")) index.put(id, id, listOf(user("t1-u", "needle $id " + "x".repeat(80))))
+    assertEquals(listOf("C", "B"), index.search("needle").map { it.threadId })
+    assertEquals(2, index.size)
+    assertTrue(index.chars <= 250, "${index.chars}")
+    // Put again, a thread counts as put last, and its text is counted once.
+    index.put("B", "B", listOf(user("t1-u", "needle B " + "x".repeat(80))))
+    index.put("D", "D", listOf(user("t1-u", "needle D " + "x".repeat(80))))
+    assertEquals(listOf("D", "B"), index.search("needle").map { it.threadId })
+    assertTrue(index.chars <= 250, "${index.chars}")
+    index.remove("B")
+    index.remove("D")
+    assertEquals(0, index.chars)
+    // A search still finds text in a kept thread, whatever the case.
+    index.put("E", "E", listOf(agent("t1-a", "The Link expires after seven days")))
+    assertEquals("The Link expires after seven days", index.search("the link").single().snippet)
+    assertEquals(listOf("E"), index.searchThreads("EXPIRES", 5).map { it.threadId })
+  }
+
+  @Test
+  fun `the limits are 2 MB of text in all and 64 KB for a thread`() {
+    val index = MessageIndex()
+    index.put("A", "T", listOf(user("t1-u", "b".repeat(1000)), user("t2-u", "a".repeat(70_000))))
+    assertEquals(65_536, index.chars)
+    for (n in 1..40) index.put("T$n", "T", listOf(user("t1-u", "c".repeat(65_536))))
+    assertTrue(index.chars <= 2 * 1024 * 1024, "${index.chars}")
+    assertEquals(32, index.size)
+  }
 }

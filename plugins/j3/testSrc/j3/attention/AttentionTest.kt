@@ -321,4 +321,31 @@ class AttentionTest {
     assertEquals(AttentionChannel.SYSTEM, attentionChannel(appActive = false))
     assertEquals(AttentionChannel.BALLOON, attentionChannel(appActive = true))
   }
+
+  @Test
+  fun `a second request while the thread already waits is told, and going back to an older one is not`() {
+    val first = waiting().copy(waitingOn = "p1")
+    assertEquals(listOf(AttentionKind.APPROVAL), kinds(first, waiting().copy(waitingOn = "p2")))
+    assertEquals(listOf(AttentionKind.QUESTION), kinds(waiting(question = true).copy(waitingOn = "q1"), waiting(question = true).copy(waitingOn = "q2")))
+    assertEquals("Title A · make test", attentionEvents(first, waiting().copy(waitingOn = "p2"), "make test", now).single().text)
+    // The same request, or the newest one answered and an older one still open: nothing new.
+    assertEquals(emptyList<AttentionKind>(), kinds(first, first.copy(updatedAt = 9)))
+    assertEquals(emptyList<AttentionKind>(), kinds(first, waiting().copy(waitingOn = null)))
+    // A thread that starts to wait is one event, not two.
+    assertEquals(listOf(AttentionKind.APPROVAL), kinds(working(), first))
+    assertEquals(listOf(AttentionKind.QUESTION), kinds(first, waiting(question = true).copy(waitingOn = "q1")))
+  }
+
+  @Test
+  fun `the tracker tells two approvals back to back as two events`() {
+    val tracker = AttentionTracker(listOf(working("A")))
+    var open: OpenAsk? = ask("p1", "first")
+    fun look(thread: J3Thread) = tracker.changed(listOf(thread), { open }, now).map { it.kind to it.text }
+    assertEquals(listOf(AttentionKind.APPROVAL to "Title A · first"), look(waiting().copy(waitingOn = "p1")))
+    open = ask("p2", "second")
+    assertEquals(listOf(AttentionKind.APPROVAL to "Title A · second"), look(waiting().copy(waitingOn = "p2")))
+    // The second one answered: the first is open still and was told.
+    open = ask("p1", "first")
+    assertEquals(emptyList<Any>(), look(waiting().copy(waitingOn = null)))
+  }
 }

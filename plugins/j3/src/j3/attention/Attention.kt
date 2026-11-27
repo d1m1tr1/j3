@@ -47,6 +47,8 @@ fun attentionEvents(before: J3Thread?, after: J3Thread, detail: String? = null, 
       started -> event(if (after.question) AttentionKind.QUESTION else AttentionKind.APPROVAL, detail)
       // A question that opens while an approval is open is a second thing to answer.
       after.question && !before.question -> event(AttentionKind.QUESTION, detail)
+      // Another request while the thread already waits. Null is no new request: the newest was answered.
+      after.waitingOn != null && after.waitingOn != before.waitingOn -> event(if (after.question) AttentionKind.QUESTION else AttentionKind.APPROVAL, detail)
       else -> emptyList()
     }
   }

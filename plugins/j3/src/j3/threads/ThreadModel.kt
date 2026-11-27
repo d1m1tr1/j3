@@ -89,6 +89,11 @@ data class J3Thread(
   val unreadWhenLeft: Boolean = false,
   /** The user pinned the thread: while it is idle it is shown at the top of the list. */
   val pinned: Boolean = false,
+  /**
+   * While waiting: the key of the transcript item of the newest request the thread waits on. Null when the thread
+   * does not wait, and when the newest request was answered and an older one is still open.
+   */
+  val waitingOn: String? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
