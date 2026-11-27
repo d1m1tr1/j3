@@ -4,6 +4,7 @@ import j3.agents.Attachment
 import j3.agents.FileDiff
 import j3.agents.PermissionChoice
 import j3.agents.PlanEntry
+import j3.agents.QuestionField
 import j3.agents.ToolStatus
 import j3.permissions.PermissionMode
 import kotlinx.serialization.SerialName
@@ -59,7 +60,7 @@ data class J3Thread(
   val finishedAt: Long? = null,
   val outcome: TurnOutcome? = null,
   val problem: String? = null,
-  /** While waiting: it is a question of j3's own (setup scripts), not an approval of something the agent wants to do. */
+  /** While waiting: a question is open (the agent's, or j3's own about setup scripts), not only an approval. */
   val question: Boolean = false,
   /** The branch the thread's worktree starts from; null for where the checkout is when the worktree is made. */
   val baseBranch: String? = null,
@@ -126,6 +127,21 @@ sealed interface TranscriptItem {
     val kindMismatch: Boolean = false,
     /** The mode an automatic answer was given in. */
     val mode: PermissionMode? = null,
+  ) : TranscriptItem
+
+  /**
+   * A question of the agent's. [answers] is what the user answered, as it went to the agent. [dismissed] means it
+   * ended without an answer. [autoAnswerAt] is when the agent goes on by itself, in epoch milliseconds.
+   */
+  @Serializable @SerialName("Question")
+  data class Question(
+    override val key: String,
+    val message: String,
+    val fields: List<QuestionField>,
+    val answers: Map<String, List<String>>? = null,
+    val resolved: Boolean = false,
+    val dismissed: Boolean = false,
+    val autoAnswerAt: Long? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("Notice")

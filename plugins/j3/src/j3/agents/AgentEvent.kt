@@ -32,6 +32,21 @@ sealed interface AgentEvent {
     val toolKind: String? = null, val paths: List<String> = emptyList(),
   ) : AgentEvent
 
+  /**
+   * The agent asks the user something and waits. [toolCallId] is the tool call the question belongs to, when the agent
+   * says so. After [autoAnswerSeconds] the agent goes on without an answer; null when it waits for as long as it takes.
+   */
+  data class QuestionAsked(
+    val requestId: String, val toolCallId: String?, val message: String, val fields: List<QuestionField>,
+    val autoAnswerSeconds: Long? = null,
+  ) : AgentEvent
+
+  /** The agent took a question back before it was answered. It can no longer be answered. */
+  data class QuestionWithdrawn(val requestId: String) : AgentEvent
+
+  /** A line for the user about something the connection did by itself. The turn goes on. */
+  data class Notice(val text: String) : AgentEvent
+
   /** [reason] is the protocol's stop reason in lower case: `end_turn`, `cancelled`, `max_tokens`, `refusal`. */
   /** The agent's own report of context use, cost and limits. Not part of the transcript. */
   data class Usage(val usage: j3.usage.ThreadUsage) : AgentEvent
@@ -52,6 +67,21 @@ data class FileDiff(val path: String, val before: String?, val after: String)
 /** [once] is false for an answer that also changes what the agent does from now on ("always allow"). */
 @Serializable
 data class PermissionChoice(val id: String, val label: String, val allows: Boolean, val once: Boolean = true)
+
+/** One answer the agent offers to a question. [value] is what the agent gets back; [label] is what the user reads. */
+@Serializable
+data class QuestionOption(val value: String, val label: String, val description: String? = null)
+
+/**
+ * One question of the agent's. With [options] the user picks one, or several when [multiple]. With [freeText] the user
+ * may also answer in words: under [freeTextId] when the agent has a field of its own for that, else under [id].
+ */
+@Serializable
+data class QuestionField(
+  val id: String, val title: String, val description: String? = null,
+  val options: List<QuestionOption> = emptyList(), val multiple: Boolean = false,
+  val freeText: Boolean = false, val required: Boolean = false, val freeTextId: String? = null,
+)
 
 data class ModelChoice(val id: String, val label: String)
 
@@ -161,6 +191,12 @@ interface AgentConnection {
 
   /** Answers a [AgentEvent.PermissionAsked]. A null [choiceId] means the user dismissed it. */
   suspend fun answerPermission(requestId: String, choiceId: String?)
+
+  /**
+   * Answers a [AgentEvent.QuestionAsked]. [answers] holds the picked option values by field id, and the user's own
+   * words by [QuestionField.freeTextId]. Null cancels the question: the agent is told that nobody answered.
+   */
+  suspend fun answerQuestion(requestId: String, answers: Map<String, List<String>>?) {}
   suspend fun selectModel(modelId: String)
 
   suspend fun selectEffort(effortId: String)

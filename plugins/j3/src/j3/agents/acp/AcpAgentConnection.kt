@@ -9,7 +9,15 @@ import com.agentclientprotocol.common.ClientSessionOperations
 import com.agentclientprotocol.common.Event
 import com.agentclientprotocol.common.SessionCreationParameters
 import com.agentclientprotocol.model.AvailableCommandInput
+import com.agentclientprotocol.model.ClientCapabilities
 import com.agentclientprotocol.model.ContentBlock
+import com.agentclientprotocol.model.CreateElicitationRequest
+import com.agentclientprotocol.model.CreateElicitationResponse
+import com.agentclientprotocol.model.ElicitationAction
+import com.agentclientprotocol.model.ElicitationCapabilities
+import com.agentclientprotocol.model.ElicitationFormCapabilities
+import com.agentclientprotocol.model.ElicitationMode
+import com.agentclientprotocol.model.ElicitationScope
 import com.agentclientprotocol.model.ModelId
 import com.agentclientprotocol.model.PermissionOption
 import com.agentclientprotocol.model.PermissionOptionId
@@ -182,6 +190,9 @@ class AcpAgentConnection(
   private var turn: SendChannel<AgentEvent>? = null
   private val pendingPermissions = ConcurrentHashMap<String, CompletableDeferred<String?>>()
 
+  /** Questions waiting for the user, by request id. Completed with the answers, or with null to cancel. */
+  private val pendingQuestions = ConcurrentHashMap<String, CompletableDeferred<Map<String, List<String>>?>>()
+
   /**
    * The newest command list that arrived outside a turn and has not been passed on yet. Agents send their commands
    * right after the session is made, before any prompt; the list is handed to the next turn that can take it.
@@ -198,7 +209,8 @@ class AcpAgentConnection(
     this.protocol = protocol
     val client = Client(protocol)
     protocol.start()
-    val agent = client.initialize(ClientInfo())
+    // Without this the agents do not ask: Claude switches its question tool off, Codex answers itself with nothing.
+    val agent = client.initialize(ClientInfo(capabilities = ClientCapabilities(elicitation = ElicitationCapabilities(form = ElicitationFormCapabilities()))))
     canSteer = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
     val takes = PromptCapabilities(images = agent.capabilities.promptCapabilities.image, files = true)
     val parameters = SessionCreationParameters(cwd.toString(), emptyList())
@@ -329,6 +341,7 @@ class AcpAgentConnection(
     finally {
       turn = null
       dismissPendingPermissions()
+      cancelPendingQuestions()
     }
   }
 
@@ -352,6 +365,10 @@ class AcpAgentConnection(
 
   override suspend fun answerPermission(requestId: String, choiceId: String?) {
     pendingPermissions.remove(requestId)?.complete(choiceId)
+  }
+
+  override suspend fun answerQuestion(requestId: String, answers: Map<String, List<String>>?) {
+    pendingQuestions.remove(requestId)?.complete(answers)
   }
 
   override suspend fun selectModel(modelId: String) {
@@ -412,11 +429,13 @@ class AcpAgentConnection(
 
   override suspend fun cancel() {
     dismissPendingPermissions()
+    cancelPendingQuestions()
     session?.cancel()
   }
 
   override fun close() {
     dismissPendingPermissions()
+    cancelPendingQuestions()
     protocol?.close()
     scope.cancel()
   }
@@ -424,6 +443,43 @@ class AcpAgentConnection(
   private fun dismissPendingPermissions() {
     val ids = pendingPermissions.keys.toList()
     for (id in ids) pendingPermissions.remove(id)?.complete(null)
+  }
+
+  /**
+   * A question from the agent. Suspends until the user answers or dismisses it, or the turn ends. Only the user
+   * answers: every other way out is a cancel. A question that is a web page to open is declined with a notice.
+   */
+  @OptIn(UnstableApi::class)
+  internal suspend fun elicit(request: CreateElicitationRequest): CreateElicitationResponse {
+    val sink = turn ?: return CreateElicitationResponse(ElicitationAction.Cancel)
+    val form = request.mode as? ElicitationMode.Form
+    if (form == null) {
+      sink.send(AgentEvent.Notice(URL_DECLINED))
+      return CreateElicitationResponse(ElicitationAction.Decline)
+    }
+    val fields = questionFields(form.requestedSchema)
+    val requestId = UUID.randomUUID().toString()
+    val answer = CompletableDeferred<Map<String, List<String>>?>()
+    pendingQuestions[requestId] = answer
+    try {
+      sink.send(AgentEvent.QuestionAsked(
+        requestId, (request.scope as? ElicitationScope.Session)?.toolCallId?.value, request.message, fields, autoAnswerSeconds(request._meta),
+      ))
+      val given = answer.await()
+      return CreateElicitationResponse(
+        if (given == null) ElicitationAction.Cancel else ElicitationAction.Accept(questionAnswer(fields, given, form.requestedSchema))
+      )
+    }
+    finally {
+      // Still pending here means the agent took the question back (Codex does after its time limit).
+      if (pendingQuestions.remove(requestId) != null) sink.trySend(AgentEvent.QuestionWithdrawn(requestId))
+    }
+  }
+
+  /** Every open question is cancelled at the agent. Nothing is ever answered here on the user's behalf. */
+  private fun cancelPendingQuestions() {
+    val ids = pendingQuestions.keys.toList()
+    for (id in ids) pendingQuestions.remove(id)?.complete(null)
   }
 
   private fun map(update: SessionUpdate): List<AgentEvent> = when (update) {
@@ -460,6 +516,7 @@ class AcpAgentConnection(
     const val STEERING = "_session/steering"
     const val ANNOUNCE_WAIT_MS = 2_000L
     const val MODE_CONFIRM_MS = 3_000L
+    const val URL_DECLINED = "The agent asked to open a web page for an answer. j3 does not do that, so the request was declined."
     val LOG: java.util.logging.Logger = java.util.logging.Logger.getLogger("j3.agents.acp")
   }
 
@@ -485,7 +542,7 @@ class AcpAgentConnection(
   private fun diff(content: List<ToolCallContent>?): FileDiff? =
     content.orEmpty().filterIsInstance<ToolCallContent.Diff>().firstOrNull()?.let { FileDiff(it.path, it.oldText, it.newText) }
 
-  /** What the agent may ask of j3. Only permission requests are supported so far; j3 advertises no other capability. */
+  /** What the agent may ask of j3: permission for a tool call, and an answer to a question. j3 advertises nothing else. */
   private inner class Operations : ClientSessionOperations {
     override suspend fun requestPermissions(
       toolCall: SessionUpdate.ToolCallUpdate,
@@ -519,6 +576,9 @@ class AcpAgentConnection(
         if (chosen == null) RequestPermissionOutcome.Cancelled else RequestPermissionOutcome.Selected(PermissionOptionId(chosen))
       )
     }
+
+    @OptIn(UnstableApi::class)
+    override suspend fun createElicitation(request: CreateElicitationRequest): CreateElicitationResponse = elicit(request)
 
     override suspend fun notify(notification: SessionUpdate, _meta: JsonElement?) {
       // Updates that belong to a turn arrive through the prompt flow. Outside a turn only the command list is kept.

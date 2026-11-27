@@ -29,6 +29,7 @@ import j3.worktrees.SetupRunner
 import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
@@ -109,6 +110,9 @@ class ThreadSession(
 
   /** Open permission requests of the running turn, by transcript key. */
   private val openPermissions = ConcurrentHashMap<String, OpenPermission>()
+
+  /** Open questions of the running turn: transcript key to the agent's request id. */
+  private val openQuestions = ConcurrentHashMap<String, String>()
 
   private val modeLock = Mutex()
 
@@ -474,6 +478,8 @@ class ThreadSession(
     val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage && !it.steer } + 1
     val reducer = TranscriptReducer(turn)
     steered = false
+    // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
+    var turnConnection: AgentConnection? = null
     try {
       // Marked as working before the message is written: the other way round there is a moment in which the
       // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
@@ -492,6 +498,7 @@ class ThreadSession(
       }
       val hadConnection = connection != null
       val connection = connect(reducer) ?: return false
+      turnConnection = connection
       if (stopRequested) {
         // Stopped while the agent was still starting (or being downloaded): nothing has been sent to it yet.
         store.append(threadId, reducer.notice("Stopped.", isError = false))
@@ -523,7 +530,8 @@ class ThreadSession(
         // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
         // is sent once more, for this turn only.
         if (stopRequested && !stopRepeated && (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk ||
-                                                event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked)) {
+                                                event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
+                                                event is AgentEvent.QuestionAsked)) {
           stopRepeated = true
           scope.launch { cancelTurn(number) }
         }
@@ -540,7 +548,12 @@ class ThreadSession(
           asked(connection, item, event)
           return@collect
         }
+        if (item is TranscriptItem.Question && event is AgentEvent.QuestionAsked) {
+          questionAsked(item, event)
+          return@collect
+        }
         when (event) {
+          is AgentEvent.QuestionWithdrawn -> questionWithdrawn(event.requestId)
           // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
           is AgentEvent.Usage -> {
             val merged = event.usage.after(store.get(threadId)?.usage)
@@ -567,7 +580,9 @@ class ThreadSession(
       // Each step on its own: a disk that refuses one write must not leave the thread marked as working for good.
       try {
         closeOpenPermissions()
+        val unanswered = closeOpenQuestions()
         store.flush(threadId)
+        cancelQuestions(turnConnection, unanswered)
       }
       finally {
         running.set(false)
@@ -653,8 +668,42 @@ class ThreadSession(
     }
     val open = openPermissions.remove(permissionKey) ?: return
     markResolved(permissionKey, choiceId, automatic = false)
-    if (openPermissions.isEmpty() && running.get()) setState(ThreadState.WORKING)
+    workingIfNothingIsOpen()
     connection?.answerPermission(open.requestId, choiceId)
+  }
+
+  /** The agent asks the user something. Only the user answers it: no mode does, and no way a turn ends does. */
+  private fun questionAsked(item: TranscriptItem.Question, event: AgentEvent.QuestionAsked) {
+    openQuestions[item.key] = event.requestId
+    event.autoAnswerSeconds?.let { store.append(threadId, item.copy(autoAnswerAt = System.currentTimeMillis() + it * 1000)) }
+    store.flush(threadId)
+    setState(ThreadState.WAITING)
+    if (store.get(threadId) != null) store.update(threadId) { it.copy(question = true) }
+  }
+
+  /** The agent took its question back: it is shown as dismissed, and the agent is told nothing. */
+  private fun questionWithdrawn(requestId: String) {
+    val key = openQuestions.entries.firstOrNull { it.value == requestId }?.key ?: return
+    if (openQuestions.remove(key) == null) return
+    markQuestion(key, null)
+    workingIfNothingIsOpen()
+  }
+
+  /**
+   * Answers an open question of the agent's. Null [answers] dismiss it: the agent is told that nobody answered.
+   * Does nothing for a question that is no longer open, so it is answered once and never after its turn.
+   */
+  suspend fun answerQuestion(key: String, answers: Map<String, List<String>>?) {
+    val requestId = openQuestions.remove(key) ?: return
+    markQuestion(key, answers)
+    workingIfNothingIsOpen()
+    connection?.answerQuestion(requestId, answers)
+  }
+
+  /** After an answer: the thread counts as a question only while one is open, and works again when nothing is. */
+  private fun workingIfNothingIsOpen() {
+    if (openQuestions.isEmpty() && pendingSetup == null && store.get(threadId)?.question == true) store.update(threadId) { it.copy(question = false) }
+    if (openPermissions.isEmpty() && openQuestions.isEmpty() && running.get()) setState(ThreadState.WORKING)
   }
 
   /**
@@ -700,7 +749,7 @@ class ThreadSession(
       markResolved(key, decision.choiceId, automatic = true, mode = mode)
       connection.answerPermission(open.requestId, decision.choiceId)
     }
-    if (openPermissions.isEmpty() && running.get() && store.get(threadId)?.state == ThreadState.WAITING) setState(ThreadState.WORKING)
+    if (store.get(threadId)?.state == ThreadState.WAITING) workingIfNothingIsOpen()
     true
   }
 
@@ -746,7 +795,13 @@ class ThreadSession(
     }
   }
 
+  /**
+   * Ends the session's conversation with the agent. An open question is shown as dismissed at once. Closing the
+   * connection cancels it at the agent, as it dismisses an open permission request.
+   */
   fun close() {
+    closeOpenQuestions()
+    workingIfNothingIsOpen()
     dropConnection()
   }
 
@@ -907,6 +962,37 @@ class ThreadSession(
     val keys = openPermissions.keys.toList()
     openPermissions.clear()
     for (key in keys) markResolved(key, null, automatic = false)
+  }
+
+  /**
+   * Questions still open when a turn ends can no longer be answered: they are shown as dismissed.
+   * Returns the agent's request ids, for [cancelQuestions].
+   */
+  private fun closeOpenQuestions(): List<String> {
+    val unanswered = ArrayList<String>()
+    for (key in openQuestions.keys.toList()) {
+      val requestId = openQuestions.remove(key) ?: continue
+      unanswered += requestId
+      markQuestion(key, null)
+    }
+    return unanswered
+  }
+
+  /**
+   * Tells the agent that nobody answered. Always a cancel, never an answer. It also runs when the turn was cut off
+   * from outside, and a connection that fails here must not keep the turn from being closed.
+   */
+  private suspend fun cancelQuestions(connection: AgentConnection?, requestIds: List<String>) {
+    if (connection == null || requestIds.isEmpty()) return
+    withContext(NonCancellable) {
+      for (requestId in requestIds) try { connection.answerQuestion(requestId, null) } catch (_: Exception) {}
+    }
+  }
+
+  /** Writes how a question ended: with [answers], or dismissed when they are null. */
+  private fun markQuestion(key: String, answers: Map<String, List<String>>?) {
+    val item = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Question ?: return
+    store.append(threadId, item.copy(answers = answers, resolved = true, dismissed = answers == null))
   }
 
   private fun markResolved(permissionKey: String, choiceId: String?, automatic: Boolean, mode: PermissionMode? = null) {

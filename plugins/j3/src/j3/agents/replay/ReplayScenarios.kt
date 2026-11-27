@@ -1,6 +1,12 @@
 package j3.agents.replay
 
+import com.agentclientprotocol.annotations.UnstableApi
 import com.agentclientprotocol.model.ContentBlock
+import com.agentclientprotocol.model.ElicitationPropertySchema
+import com.agentclientprotocol.model.ElicitationSchema
+import com.agentclientprotocol.model.EnumOption
+import com.agentclientprotocol.model.MultiSelectItems
+import com.agentclientprotocol.model.TitledMultiSelectItems
 import com.agentclientprotocol.model.PlanEntry
 import com.agentclientprotocol.model.PlanEntryPriority
 import com.agentclientprotocol.model.PlanEntryStatus
@@ -23,6 +29,10 @@ internal sealed interface ReplayStep {
     val toolCallId: String, val title: String, val allowed: List<ReplayStep>, val refused: List<ReplayStep>,
     val kind: ToolKind? = null, val locations: List<String> = emptyList(),
   ) : ReplayStep
+
+  /** Asks the user a question and waits. Then says what it was told, or plays [unanswered]. */
+  @OptIn(UnstableApi::class)
+  data class Question(val message: String, val schema: ElicitationSchema, val unanswered: List<ReplayStep>) : ReplayStep
 }
 
 /** Recorded turns. A scenario is picked by the text of the prompt; anything unknown plays [showcase]. */
@@ -33,6 +43,8 @@ internal object ReplayScenarios {
     "two-asks" -> twoAsks
     "bait-kind" -> baitKind
     "bait-path" -> baitPath
+    "question" -> question
+    "two-questions" -> twoQuestions
     "markdown" -> message(MARKDOWN, 6)
     "markdown-cut" -> message(MARKDOWN.substringBefore("  links.find"), 3)
     else -> showcase
@@ -149,6 +161,50 @@ internal object ReplayScenarios {
     ReplayStep.Ask("bait-2", "Edit `src/notes.txt`?", allowed = listOf(done("bait-2")) + message("Edited.", 1),
                    refused = listOf(failed("bait-2")) + message("Refused.", 1), locations = listOf("/etc/hosts")),
   )
+
+  @OptIn(UnstableApi::class)
+  private fun choice(title: String, description: String?, vararg options: EnumOption) =
+    ElicitationPropertySchema.StringProperty(title = title, description = description, oneOf = options.toList())
+
+  @OptIn(UnstableApi::class)
+  private val dateLibrary = choice(
+    "Date library", "Which date library should the new code use?",
+    EnumOption("java.time.Instant", "java.time.Instant", "In the standard library; nothing to add"),
+    EnumOption("kotlinx-datetime", "kotlinx-datetime", "Multiplatform; one more dependency"),
+    EnumOption("joda", "Joda-Time", "What the old module uses"),
+  )
+
+  /** One question in the form Claude's adapter sends: a single choice, and a field for an answer in one's own words. */
+  @OptIn(UnstableApi::class)
+  val question: List<ReplayStep> = listOf(ReplayStep.Question(
+    "Which date library should the new code use?",
+    ElicitationSchema(
+      properties = mapOf("question_0" to dateLibrary, "question_0_custom" to ElicitationPropertySchema.StringProperty(title = "Other")),
+      required = listOf("question_0"),
+    ),
+    unanswered = message("No answer, so nothing was changed.", 1),
+  ))
+
+  /** Two questions at once: one single choice, one with several answers. */
+  @OptIn(UnstableApi::class)
+  val twoQuestions: List<ReplayStep> = listOf(ReplayStep.Question(
+    "Please answer the following questions.",
+    ElicitationSchema(
+      properties = mapOf(
+        "question_0" to dateLibrary,
+        "question_0_custom" to ElicitationPropertySchema.StringProperty(title = "Other"),
+        "question_1" to ElicitationPropertySchema.ArrayProperty(
+          title = "Targets", description = "Which targets must keep building?",
+          items = MultiSelectItems.Titled(TitledMultiSelectItems(listOf(
+            EnumOption("jvm", "JVM", "The server"), EnumOption("js", "JavaScript", "The web client"), EnumOption("native", "Native"),
+          ))),
+        ),
+        "question_1_custom" to ElicitationPropertySchema.StringProperty(title = "Other"),
+      ),
+      required = listOf("question_0"),
+    ),
+    unanswered = message("No answer, so nothing was changed.", 1),
+  ))
 
   /** A long answer in many small pieces, for testing stop and scrolling. */
   val long: List<ReplayStep> = List(200) { ReplayStep.Send(SessionUpdate.AgentMessageChunk(ContentBlock.Text("word "))) }

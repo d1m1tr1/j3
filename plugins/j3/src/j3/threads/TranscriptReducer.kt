@@ -54,6 +54,12 @@ class TranscriptReducer(private val turn: Int) {
       run = Run.NONE
       TranscriptItem.Permission("perm-${event.requestId}", toolKey(event.toolCallId), event.title, event.choices)
     }
+    is AgentEvent.QuestionAsked -> {
+      run = Run.NONE
+      TranscriptItem.Question("question-${event.requestId}", event.message, event.fields)
+    }
+    is AgentEvent.QuestionWithdrawn -> null
+    is AgentEvent.Notice -> notice(event.text, isError = false)
     is AgentEvent.Failed -> notice(event.message, isError = true)
     is AgentEvent.TurnEnded -> null
     is AgentEvent.Usage -> null

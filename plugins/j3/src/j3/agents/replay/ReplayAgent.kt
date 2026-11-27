@@ -21,6 +21,11 @@ import kotlinx.serialization.json.putJsonObject
 import com.agentclientprotocol.model.AvailableCommand
 import com.agentclientprotocol.model.AvailableCommandInput
 import com.agentclientprotocol.model.ContentBlock
+import com.agentclientprotocol.model.CreateElicitationRequest
+import com.agentclientprotocol.model.ElicitationAction
+import com.agentclientprotocol.model.ElicitationContentValue
+import com.agentclientprotocol.model.ElicitationMode
+import com.agentclientprotocol.model.ElicitationScope
 import com.agentclientprotocol.model.ModelId
 import com.agentclientprotocol.model.ModelInfo
 import com.agentclientprotocol.model.PermissionOption
@@ -80,6 +85,9 @@ object ReplayAgent {
   fun forget(sessionId: String) {
     remembered.remove(sessionId)
   }
+
+  /** What the user's side last answered to a question of a session: `accept`, `decline` or `cancel`. For tests. */
+  internal val questionOutcomes = ConcurrentHashMap<String, String>()
 
   private const val STEERING = "_session/steering"
   const val FAST = "replay-fast"
@@ -290,6 +298,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   }
 
   /** Returns false when the turn was cancelled part-way. */
+  @OptIn(UnstableApi::class)
   private suspend fun FlowCollector<Event>.play(steps: List<ReplayStep>): Boolean {
     for (step in steps) {
       if (cancelled) return false
@@ -313,6 +322,27 @@ private class ReplaySession(override val sessionId: SessionId, private val model
           val outcome = response.outcome
           val allowed = outcome is RequestPermissionOutcome.Selected && outcome.optionId.value in setOf("allow", "always")
           if (!play(if (allowed) step.allowed else step.refused)) return false
+        }
+        is ReplayStep.Question -> {
+          val request = CreateElicitationRequest(ElicitationScope.Session(sessionId), ElicitationMode.Form(step.schema), step.message)
+          val action = currentCoroutineContext().client.createElicitation(request).action
+          ReplayAgent.questionOutcomes[sessionId.value] = when (action) {
+            is ElicitationAction.Accept -> "accept"
+            ElicitationAction.Decline -> "decline"
+            ElicitationAction.Cancel -> "cancel"
+          }
+          // Repeats what it was told, field by field, so a test and a person can see what reached the agent.
+          val told = (action as? ElicitationAction.Accept)?.content.orEmpty().entries.joinToString("; ") { (id, value) ->
+            "$id = " + when (value) {
+              is ElicitationContentValue.StringValue -> value.value
+              is ElicitationContentValue.StringArrayValue -> value.value.joinToString(", ")
+              is ElicitationContentValue.IntegerValue -> value.value.toString()
+              is ElicitationContentValue.NumberValue -> value.value.toString()
+              is ElicitationContentValue.BooleanValue -> value.value.toString()
+            }
+          }
+          val next = if (action is ElicitationAction.Accept) listOf(ReplayStep.Send(SessionUpdate.AgentMessageChunk(ContentBlock.Text("You answered: $told")))) else step.unanswered
+          if (!play(next)) return false
         }
       }
     }

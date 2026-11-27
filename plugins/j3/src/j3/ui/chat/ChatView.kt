@@ -280,6 +280,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     }
     is TranscriptItem.ToolCall -> ToolCallView(item, onOpenDiff)
     is TranscriptItem.Permission -> PermissionView(item, model)
+    is TranscriptItem.Question -> Text(item.message, color = colors.text.info)
     is TranscriptItem.Notice -> Text(item.text, color = if (item.isError) colors.text.error else colors.text.info)
   }
 }

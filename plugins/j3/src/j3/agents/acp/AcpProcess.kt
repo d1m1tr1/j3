@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -126,7 +127,9 @@ class ProcessAgentConnection(
           Result.success(connection.start(cwd, resumeSessionId))
         }
         catch (e: kotlinx.coroutines.CancellationException) {
-          throw e
+          // The protocol library reports a closed conversation as a cancellation. Only a cancel of this start is one.
+          if (!isActive) throw e
+          Result.failure(IllegalStateException(e.message ?: "The agent closed the conversation.", e))
         }
         catch (e: Exception) {
           Result.failure(e)
@@ -173,6 +176,10 @@ class ProcessAgentConnection(
 
   override suspend fun answerPermission(requestId: String, choiceId: String?) {
     delegate?.answerPermission(requestId, choiceId)
+  }
+
+  override suspend fun answerQuestion(requestId: String, answers: Map<String, List<String>>?) {
+    delegate?.answerQuestion(requestId, answers)
   }
 
   override suspend fun selectModel(modelId: String) {

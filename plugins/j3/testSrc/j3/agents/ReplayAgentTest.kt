@@ -269,4 +269,24 @@ class ReplayAgentTest {
     assertEquals(false, j3.agents.acp.steeringAnnounced(kotlinx.serialization.json.Json.parseToJsonElement("""{"steering":{"supported":"yes"}}""")))
     assertEquals(false, j3.agents.acp.steeringAnnounced(null))
   }
+
+  @Test
+  fun `a question arrives with its fields and the answer reaches the agent`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = c.prompt("question").onEach {
+      if (it is AgentEvent.QuestionAsked) c.answerQuestion(it.requestId, mapOf("question_0" to listOf("kotlinx-datetime"), "question_0_custom" to listOf("the newest")))
+    }.toList()
+    val asked = events.filterIsInstance<AgentEvent.QuestionAsked>().single()
+    assertEquals("Which date library should the new code use?", asked.message)
+    assertEquals(null, asked.autoAnswerSeconds)
+    assertEquals(listOf("question_0"), asked.fields.map { it.id })
+    assertEquals("In the standard library; nothing to add", asked.fields.single().options.first().description)
+    assertEquals(
+      "You answered: question_0 = kotlinx-datetime; question_0_custom = the newest",
+      events.filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text },
+    )
+    assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
+    c.close()
+  }
 }

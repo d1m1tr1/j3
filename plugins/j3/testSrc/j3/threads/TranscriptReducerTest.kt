@@ -79,4 +79,13 @@ class TranscriptReducerTest {
     assertEquals(TranscriptItem.Notice("t3-n1", "Agent process exited (code 1)", true), r.apply(AgentEvent.Failed("Agent process exited (code 1)")))
     assertNull(r.apply(AgentEvent.TurnEnded("end_turn")))
   }
+
+  @Test
+  fun `a question is an item of its own, and a notice from the connection is a quiet line`() {
+    val r = TranscriptReducer(2)
+    val fields = listOf(j3.agents.QuestionField("q", "Which?", freeText = true))
+    assertEquals(TranscriptItem.Question("question-r1", "Pick one", fields), r.apply(AgentEvent.QuestionAsked("r1", null, "Pick one", fields)))
+    assertNull(r.apply(AgentEvent.QuestionWithdrawn("r1")))
+    assertEquals(TranscriptItem.Notice("t2-n1", "Declined.", isError = false), r.apply(AgentEvent.Notice("Declined.")))
+  }
 }
