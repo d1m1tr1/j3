@@ -462,9 +462,10 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       ModelPicker(state, model, pickerOpen) { pickerOpen = it }
       ListComboBox(
-        items = state.permissionModes.map { it.label },
-        selectedIndex = state.permissionModes.indexOf(state.permissionMode).coerceAtLeast(0),
-        onSelectedItemChange = { index -> model.selectPermissionMode(state.permissionModes[index]) },
+        items = state.shownModes.entries.map { it.label },
+        selectedIndex = state.shownModes.selected,
+        // The line that only says where the agent is has no mode: picking it changes nothing.
+        onSelectedItemChange = { index -> state.shownModes.entries.getOrNull(index)?.mode?.let { model.selectPermissionMode(it) } },
         modifier = Modifier.widthIn(min = 150.dp, max = 200.dp),
       )
       // Nothing before the agent's first report: never a zero nobody measured.

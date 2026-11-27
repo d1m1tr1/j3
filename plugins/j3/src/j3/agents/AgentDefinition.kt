@@ -15,8 +15,8 @@ import java.nio.file.Path
 class AgentDefinition(
   val id: String,
   val name: String,
-  /** The agent's own mode for each j3 permission mode it has an equivalent of, as j3 knows them of the agent. */
-  modeIds: Map<PermissionMode, String> = emptyMap(),
+  /** The agent's own mode for each j3 permission mode it has an equivalent of. Empty for an agent with [learnsModes]. */
+  val modeIds: Map<PermissionMode, String> = emptyMap(),
   /** What to send the agent to have it print the account's usage and limits; its own command, answered without a model call. */
   val usageCommand: String? = null,
   /**
@@ -29,31 +29,21 @@ class AgentDefinition(
   /** How j3 finds out whether the agent is on this machine. */
   val probe: ProbeWay = ProbeWay.BuiltIn,
   /**
-   * j3 knows the modes of this agent only from what a session of it reports: an agent the user added. Until then,
-   * and for modes j3 does not know by their name, the thread has j3's Supervised mode alone.
+   * j3 knows the modes of this agent only from what a session of it reports: an agent the user added. The modes
+   * belong to that session and its thread. They are never kept here: the threads of an agent share this object.
    */
   val learnsModes: Boolean = false,
   /** The entry of the settings this agent was made of; null for a built-in agent. */
   val custom: j3.settings.CustomAgent? = null,
   val connect: (CoroutineScope) -> AgentConnection,
 ) {
-  @Volatile
-  private var known: Map<PermissionMode, String> = modeIds
-
-  /** The agent's own mode for each j3 permission mode it has an equivalent of. */
-  val modeIds: Map<PermissionMode, String> get() = known
-
-  /** Told the ids of the modes a session of this agent offers. Only an agent with [learnsModes] takes them. */
-  fun modesReported(ids: List<String>) {
-    if (learnsModes) known = customModeIds(ids)
-  }
-
   /**
    * The permission modes a thread with this agent can use, in the order of the menu. "Auto" needs an automatic review
-   * of the agent's own, and "Plan" a planning mode of the agent's own.
+   * of the agent's own, and "Plan" a planning mode of the agent's own. For an agent with [learnsModes] this is what a
+   * new thread can be given ahead of a session: Supervised alone.
    */
   val modes: List<PermissionMode>
-    get() = if (learnsModes) PermissionMode.entries.filter { it == PermissionMode.SUPERVISED || (it != PermissionMode.PLAN && it in modeIds) }
+    get() = if (learnsModes) listOf(PermissionMode.SUPERVISED)
             else PermissionMode.entries.filter { (it != PermissionMode.AUTO && it != PermissionMode.PLAN) || it in modeIds }
 }
 

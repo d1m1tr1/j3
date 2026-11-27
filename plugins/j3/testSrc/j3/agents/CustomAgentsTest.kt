@@ -101,37 +101,29 @@ class CustomAgentsTest {
   }
 
   @Test
-  fun `an agent of the user that did not change is the same agent after the settings changed, with the modes it reported`() {
+  fun `an agent of the user that did not change is the same agent after the settings changed`() {
     val gemini = CustomAgent("custom:gemini", "Gemini", listOf("gemini", "--acp"))
     val first = mergedAgents(builtIn, listOf(gemini), emptyList()) { emptyMap() }
     val definition = first.last()
-    definition.modesReported(listOf("default", "acceptEdits"))
     val second = mergedAgents(builtIn, listOf(gemini, CustomAgent("custom:other", "Other", listOf("other"))), first) { emptyMap() }
     assertSame(definition, second[3])
-    // With another command it is another agent: nothing is known of it.
+    // With another command it is another agent.
     val changed = mergedAgents(builtIn, listOf(gemini.copy(command = listOf("gemini", "--experimental-acp"))), second) { emptyMap() }
-    assertEquals(listOf(PermissionMode.SUPERVISED), changed.last().modes)
+    assertFalse(changed.last() === definition)
   }
 
   @Test
-  fun `an agent of the user is Supervised only until its session reports modes, then has the modes that match j3's by name`() {
+  fun `the definition of an agent of the user holds no modes, and the modes a session reports are matched to j3's by name`() {
     val definition = mergedAgents(emptyList(), listOf(CustomAgent("custom:x", "X", listOf("x"))), emptyList()) { emptyMap() }.single()
+    // What a new thread can be given ahead of a session.
     assertEquals(listOf(PermissionMode.SUPERVISED), definition.modes)
     assertEquals(emptyMap<PermissionMode, String>(), definition.modeIds)
-    definition.modesReported(listOf("plan", "default", "acceptEdits", "auto", "bypassPermissions", "yolo"))
-    assertEquals(listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS), definition.modes)
     assertEquals(
       mapOf(PermissionMode.SUPERVISED to "default", PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits", PermissionMode.AUTO to "auto", PermissionMode.FULL_ACCESS to "bypassPermissions"),
-      definition.modeIds,
+      customModeIds(listOf("plan", "default", "acceptEdits", "auto", "bypassPermissions", "yolo")),
     )
     assertEquals(mapOf(PermissionMode.SUPERVISED to "ask", PermissionMode.FULL_ACCESS to "full"), customModeIds(listOf("ask", "full", "edits")))
-    // Names j3 does not know: Supervised only.
-    definition.modesReported(listOf("careful", "fast"))
-    assertEquals(listOf(PermissionMode.SUPERVISED), definition.modes)
-    // A built-in agent keeps the modes j3 knows of it, whatever a session reports.
-    val before = AgentDefinitions.replay.modeIds
-    AgentDefinitions.replay.modesReported(listOf("default"))
-    assertEquals(before, AgentDefinitions.replay.modeIds)
+    assertEquals(emptyMap<PermissionMode, String>(), customModeIds(listOf("careful", "fast")))
   }
 
   private class Reporting(private val modes: List<String>) : AgentConnection {
@@ -146,13 +138,15 @@ class CustomAgentsTest {
   }
 
   @Test
-  fun `the modes a session reports reach the thread's agent`() = withTempHome {
+  fun `the modes a session reports reach its thread and not the agent's definition`() = withTempHome {
     agentTest { background ->
       val definition = AgentDefinition("custom:x", "X", learnsModes = true) { Reporting(listOf("default", "acceptEdits")) }
       val store = ThreadStore()
       val id = store.create("/tmp", definition.id, null, "New thread").id
-      ThreadSession(id, store, definition, background).send("hello")
-      assertEquals(listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS), definition.modes)
+      val session = ThreadSession(id, store, definition, background)
+      session.send("hello")
+      assertEquals(mapOf(PermissionMode.SUPERVISED to "default", PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits"), session.reportedModes.value!!.ids)
+      assertEquals(listOf(PermissionMode.SUPERVISED), definition.modes)
     }
   }
 
@@ -327,9 +321,6 @@ class CustomAgentsTest {
       val kept = store.create("/tmp", definition.id, null, "Thread", permissionMode = PermissionMode.AUTO_ACCEPT_EDITS).id
       ThreadSession(kept, store, definition, background).send("hello")
       assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, store.get(kept)!!.permissionMode)
-      // A session that reports no modes takes away what an earlier one reported.
-      definition.modesReported(emptyList())
-      assertEquals(listOf(PermissionMode.SUPERVISED), definition.modes)
     }
   }
 

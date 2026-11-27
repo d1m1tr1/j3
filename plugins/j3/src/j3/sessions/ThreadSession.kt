@@ -123,6 +123,14 @@ class ThreadSession(
   /** Whether the agent says it takes a message in the middle of a turn. False until the agent has been started. */
   val canSteer: StateFlow<Boolean> = _canSteer
 
+  private val _reportedModes = MutableStateFlow<ReportedModes?>(null)
+
+  /**
+   * What the session of an agent the user added says about its modes. Null without a session, and for an agent j3
+   * knows ahead of one. It is this thread's own: another thread of the same agent has its own session.
+   */
+  val reportedModes: StateFlow<ReportedModes?> = _reportedModes
+
   /** Set when a steered message was written into the running turn: what the agent says next belongs under it. */
   @Volatile private var steered = false
 
@@ -280,6 +288,7 @@ class ThreadSession(
     if (thread == null || thread.sessionId != null || store.transcript(threadId).any { it is TranscriptItem.UserMessage }) false
     else {
       agent = definition
+      _reportedModes.value = null
       _models.value = emptyList()
       _efforts.value = emptyList()
       _commands.value = emptyList()
@@ -1492,6 +1501,11 @@ class ThreadSession(
    */
   suspend fun selectPermissionMode(mode: PermissionMode) {
     modeLock.withLock {
+      // An agent the user added takes only a mode its session has. Ahead of a session only a mode is taken back.
+      if (agent.learnsModes) {
+        val reported = _reportedModes.value
+        if (if (reported == null) mode != PermissionMode.SUPERVISED else mode !in reported.ids) return
+      }
       modeRevision++
       store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
     }
@@ -1519,7 +1533,7 @@ class ThreadSession(
       // The mode is read under its lock and the agent is called outside it: an agent that takes its time over the
       // switch, or waits for an answer first, must not keep the mode from being written.
       val (mode, revision) = modeLock.withLock { store.get(threadId)?.let { it.permissionMode to modeRevision } } ?: return false
-      val agentMode = agent.modeIds[mode] ?: return true
+      val agentMode = modeIdsNow()[mode] ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else true
       val switched = try {
         connection.selectMode(agentMode)
       }
@@ -1531,6 +1545,24 @@ class ThreadSession(
       }
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
       if (modeLock.withLock { modeRevision != revision }) continue
+      if (switched) agentIsIn(agentMode)
+      // Not for Supervised itself: there is no stricter mode to fall back to, and the notice below says what holds.
+      if (!switched && agent.learnsModes && !atStart && mode != PermissionMode.SUPERVISED) {
+        // Nothing but its session says which mode this agent is in. The thread does not keep a mode the agent
+        // refused: j3 would answer its requests under a mode the menu does not show.
+        modeLock.withLock {
+          if (modeRevision != revision) return@withLock
+          modeRevision++
+          store.update(threadId) { it.copy(permissionMode = PermissionMode.SUPERVISED, modeBeforePlan = null) }
+        }
+        val reported = _reportedModes.value
+        store.append(threadId, TranscriptItem.Notice(
+          "mode-${System.nanoTime()}",
+          "${agent.name} could not be switched to its ${mode.label} mode. ${whereTheAgentIs(reported)} j3 asks you about each request the agent sends.",
+          isError = true,
+        ))
+        continue
+      }
       if (!switched) {
         val text = if (atStart) "The agent could not be switched to its ${mode.label} mode, so nothing was sent to it. " +
                                 "Send the message again to retry, or pick another mode."
@@ -1541,6 +1573,54 @@ class ThreadSession(
       }
       return true
     }
+  }
+
+  /** The agent's own mode for each j3 mode, as this thread knows it now: of the session for an agent the user added. */
+  private fun modeIdsNow(): Map<PermissionMode, String> = if (agent.learnsModes) _reportedModes.value?.ids.orEmpty() else agent.modeIds
+
+  /** Notes that the agent is in the mode [modeId] of its own now. Only kept for an agent the user added. */
+  private fun agentIsIn(modeId: String) {
+    while (true) {
+      val before = _reportedModes.value ?: return
+      if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId))) return
+    }
+  }
+
+  /** A sentence on the mode the agent is in by its own account. */
+  private fun whereTheAgentIs(reported: ReportedModes?): String =
+    if (reported?.current == null) "It goes by its own permissions." else "It is in its own mode \"${reported.names[reported.current]?.takeIf { it.isNotBlank() } ?: reported.current}\"."
+
+  /**
+   * The thread of an agent the user added holds [mode], and the session has no mode of that meaning. Call under
+   * [agentModeOrder]. Null when the mode was written again meanwhile.
+   *
+   * Supervised stays on the thread as j3's own rule: j3 asks about each request the agent sends. The menu names the
+   * agent's own mode. A looser mode does not stay, and at the start nothing is sent: the user picked it for an agent
+   * that had it.
+   */
+  private suspend fun withoutAMatchingMode(mode: PermissionMode, revision: Long, atStart: Boolean): Boolean? {
+    val reported = _reportedModes.value
+    if (mode == PermissionMode.SUPERVISED) {
+      // Said once for a session, and only by an agent that has modes: one without any is shown as such in the menu.
+      if (atStart && reported?.current != null) store.append(threadId, TranscriptItem.Notice(
+        "mode-${System.nanoTime()}",
+        "${agent.name} has no mode that j3 knows as ${mode.label}. ${whereTheAgentIs(reported)} j3 asks you about each request the agent sends.",
+        isError = false,
+      ))
+      return true
+    }
+    val written = modeLock.withLock {
+      if (modeRevision != revision) return@withLock false
+      modeRevision++
+      store.update(threadId) { it.copy(permissionMode = PermissionMode.SUPERVISED, modeBeforePlan = null) }
+      true
+    }
+    if (!written) return null
+    val sent = if (atStart) " Nothing was sent to it. Send the message again to go on." else ""
+    store.append(threadId, TranscriptItem.Notice(
+      "mode-${System.nanoTime()}", "${agent.name} has no ${mode.label} mode in this session. ${whereTheAgentIs(reported)}$sent", isError = true,
+    ))
+    return !atStart
   }
 
   /**
@@ -1590,10 +1670,17 @@ class ThreadSession(
    * picked: the thread keeps its mode and the agent is put back in it, so it never acts more freely than the thread shows.
    */
   private suspend fun modeChanged(connection: AgentConnection, modeId: String, reducer: TranscriptReducer, turn: Long) {
+    agentIsIn(modeId)
     val putBack = modeLock.withLock {
       val current = store.get(threadId)?.permissionMode ?: return
-      val mode = agent.modeIds.entries.firstOrNull { it.value == modeId }?.key
+      val ids = modeIdsNow()
+      val mode = ids.entries.firstOrNull { it.value == modeId }?.key
       when {
+        // j3 did not put this agent in a mode, so there is none to put it back in. The menu follows the agent.
+        agent.learnsModes && current !in ids -> {
+          store.append(threadId, reducer.notice("The agent says it is now in its own mode \"$modeId\".", isError = false))
+          false
+        }
         mode == null -> {
           store.append(threadId, reducer.notice(
             "The agent says it is now in its own mode \"$modeId\", which j3 has no name for. This thread stays in ${current.label}, and the agent was told to go back to it.",
@@ -1626,17 +1713,20 @@ class ThreadSession(
    * not one for each time the agent says it again.
    */
   private suspend fun modeAnnouncedBetweenTurns(connection: AgentConnection, modeId: String) {
+    if (this.connection === connection) agentIsIn(modeId)
     val notice = modeLock.withLock {
       val current = store.get(threadId)?.permissionMode ?: return
-      if (agent.modeIds[current] == modeId) {
+      val ids = modeIdsNow()
+      if (ids[current] == modeId) {
         lastMismatch = null
         return
       }
       val said = lastMismatch == modeId
       lastMismatch = modeId
-      val mode = agent.modeIds.entries.firstOrNull { it.value == modeId }?.key
+      val mode = ids.entries.firstOrNull { it.value == modeId }?.key
       when {
         said -> null
+        agent.learnsModes && current !in ids -> "The agent says it is now in its own mode \"$modeId\"."
         mode == null -> "The agent says it is now in its own mode \"$modeId\", which j3 has no name for. This thread stays in ${current.label}, and the agent was told to go back to it."
         else -> "The agent says it is now in its ${mode.label} mode, which you did not pick. This thread stays in ${current.label}, and the agent was told to go back to it."
       }
@@ -1842,15 +1932,10 @@ class ThreadSession(
       _models.value = info.models
       _promptCapabilities.value = info.prompt
       _canSteer.value = info.canSteer
-      // An agent the user added is known by the modes its session offers.
-      agent.modesReported(info.modeIds)
-      // A mode the agent does not have is not left on the thread: j3 would let through what the thread shows as asked for.
-      if (agent.learnsModes) modeLock.withLock {
-        if (store.get(threadId)?.permissionMode?.let { it !in agent.modes } == true) {
-          store.update(threadId) { it.copy(permissionMode = PermissionMode.SUPERVISED, modeBeforePlan = null) }
-          modeRevision++
-        }
-      }
+      // An agent the user added is known by the modes this session offers. They are kept with the session.
+      _reportedModes.value = if (!agent.learnsModes) null else ReportedModes(
+        j3.agents.customModeIds(info.modeIds), info.modeNames, info.currentModeId?.takeIf { info.modeIds.isNotEmpty() },
+      )
       val wanted = thread.modelId
       if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)
       val model = if (wanted != null && info.models.any { it.id == wanted }) wanted else info.currentModelId
@@ -1887,6 +1972,7 @@ class ThreadSession(
     lastMismatch = null
     connection?.close()
     connection = null
+    _reportedModes.value = null
   }
 
   /** Requests still open when a turn ends can no longer be answered; show them as dismissed. */

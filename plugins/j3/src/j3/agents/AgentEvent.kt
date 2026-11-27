@@ -184,6 +184,10 @@ data class SessionInfo(
   val canSteer: Boolean = false,
   /** The ids of the modes the agent offers, in its own words; empty when it offers none. */
   val modeIds: List<String> = emptyList(),
+  /** The mode the session is in, by its id; null when the agent offers no modes. */
+  val currentModeId: String? = null,
+  /** The agent's own name for each mode it offers, by the mode's id. */
+  val modeNames: Map<String, String> = emptyMap(),
 )
 
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */

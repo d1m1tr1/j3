@@ -14,6 +14,7 @@ import j3.agents.Message
 import j3.agents.PromptCapabilities
 import j3.agents.ModelChoice
 import j3.permissions.PermissionMode
+import j3.permissions.label
 import j3.review.ReviewComment
 import j3.review.ReviewComments
 import j3.review.formatReview
@@ -90,6 +91,8 @@ data class ChatState(
   val limit: LimitBanner? = null,
   /** `Will continue at 14:30`, once the user asked for that. */
   val continueLabel: String? = null,
+  /** The mode menu as it is drawn: for an agent the user added it follows what the agent's session says. */
+  val shownModes: j3.sessions.ShownModes = j3.sessions.ShownModes(permissionModes.map { j3.sessions.ModeEntry(it.label, it) }, permissionModes.indexOf(permissionMode).coerceAtLeast(0)),
 )
 
 /** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
@@ -163,6 +166,7 @@ class ChatViewModel(
     scope.launch { store.revision.collect { refresh() } }
     scope.launch { session.models.collect { refresh() } }
     scope.launch { session.efforts.collect { refresh() } }
+    scope.launch { session.reportedModes.collect { refresh() } }
     scope.launch { comments.revision.collect { refresh() } }
     scope.launch { session.queued.collect { refresh() } }
     scope.launch { session.commands.collect { refresh() } }
@@ -656,6 +660,7 @@ class ChatViewModel(
       agentName = agent?.name ?: if (missing != null) thread!!.agentId else agentName,
       permissionMode = thread?.permissionMode ?: PermissionMode.SUPERVISED,
       permissionModes = agent?.modes ?: modes,
+      shownModes = j3.sessions.shownModes(agent, modes, session.reportedModes.value, thread?.permissionMode ?: PermissionMode.SUPERVISED),
       efforts = session.efforts.value,
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),

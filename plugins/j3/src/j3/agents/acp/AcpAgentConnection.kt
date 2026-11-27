@@ -334,17 +334,24 @@ class AcpAgentConnection(
                       else selectOption(session, SessionConfigOptionCategory.MODEL, "model")
     if (modelOption == null && hasModelList) {
       val models = session.availableModels.map { ModelChoice(it.modelId.value, it.name) }
-      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer, modeIds(session))
+      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer, modeIds(session), currentModeId(session), modeNames(session))
     }
     // Some agents (Claude's adapter among them) offer their models as a "model" config option instead of a model list.
     val model = modelOption
     modelConfigId = model?.id
-    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer, modeIds(session))
+    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer, modeIds(session), currentModeId(session), modeNames(session))
   }
 
   /** The ids of the modes the session offers in its mode list: the ones [selectMode] can switch to. */
   @OptIn(UnstableApi::class)
   private fun modeIds(session: ClientSession): List<String> = if (session.modesSupported) session.availableModes.map { it.id.value } else emptyList()
+
+  @OptIn(UnstableApi::class)
+  private fun currentModeId(session: ClientSession): String? = if (session.modesSupported) session.currentMode.value.value else null
+
+  @OptIn(UnstableApi::class)
+  private fun modeNames(session: ClientSession): Map<String, String> =
+    if (session.modesSupported) session.availableModes.associate { it.id.value to it.name } else emptyMap()
 
   private fun choices(option: SessionConfigOption.Select?): List<ModelChoice> = when (val options = option?.options) {
     is SessionConfigSelectOptions.Flat -> options.options

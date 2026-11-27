@@ -1,0 +1,225 @@
+package j3.sessions
+
+import j3.agents.AgentConnection
+import j3.agents.AgentDefinition
+import j3.agents.AgentDefinitions
+import j3.agents.AgentEvent
+import j3.agents.SessionInfo
+import j3.agents.agentTest
+import j3.permissions.PermissionMode
+import j3.permissions.label
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withTempHome
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Path
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** The modes of an agent the user added: they belong to its session, and the menu says only what the agent confirmed. */
+class ThreadSessionCustomModesTest {
+  /** An agent that reports the modes [modes], is in [current], and refuses to go to the modes in [refuses]. */
+  private class ModeAgent(
+    val modes: List<String>, @Volatile var current: String?, val names: Map<String, String> = emptyMap(), val refuses: Set<String> = emptySet(),
+    /** What the agent says about its mode during a turn, by the text of the message. */
+    val announces: Map<String, String> = emptyMap(),
+  ) : AgentConnection {
+    /** Each message with the mode the agent was in when it came. */
+    val prompts = CopyOnWriteArrayList<Pair<String, String?>>()
+    val selected = CopyOnWriteArrayList<String>()
+
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+      SessionInfo("s", emptyList(), null, modeIds = modes, currentModeId = current, modeNames = names)
+
+    override fun prompt(text: String): Flow<AgentEvent> = flow {
+      prompts += text to current
+      announces[text]?.let { current = it; emit(AgentEvent.ModeChanged(it)) }
+      emit(AgentEvent.MessageChunk("hi"))
+      emit(AgentEvent.TurnEnded("end_turn"))
+    }
+
+    override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+    override suspend fun selectModel(modelId: String) {}
+    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectMode(modeId: String): Boolean {
+      if (modeId !in modes || modeId in refuses) return false
+      current = modeId
+      selected += modeId
+      return true
+    }
+
+    override suspend fun cancel() {}
+    override fun close() {}
+  }
+
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val definition: AgentDefinition) {
+    fun shown() = shownModes(definition, emptyList(), session.reportedModes.value, store.get(id)!!.permissionMode)
+    fun inForce() = shown().let { it.entries[it.selected] }
+    fun labels() = shown().entries.map { it.label }
+    fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+  }
+
+  private fun custom(vararg agents: ModeAgent): AgentDefinition {
+    val queue = ConcurrentLinkedQueue(agents.toList())
+    return AgentDefinition("custom:x", "X", learnsModes = true) { queue.poll() ?: error("no agent left") }
+  }
+
+  private fun fixture(background: CoroutineScope, definition: AgentDefinition, mode: PermissionMode = PermissionMode.SUPERVISED): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", definition.id, null, "Thread", permissionMode = mode).id
+    return Fixture(store, id, ThreadSession(id, store, definition, background), definition)
+  }
+
+  @Test
+  fun `a second session that reports no modes leaves the modes of the first as they are`() = withTempHome {
+    agentTest { background ->
+      val first = ModeAgent(listOf("default", "full"), "full")
+      val definition = custom(first, ModeAgent(emptyList(), null))
+      val one = fixture(background, definition)
+      val two = fixture(background, definition)
+      one.session.send("hello")
+      two.session.send("hello")
+      assertEquals(listOf("Supervised", "Full access"), one.labels())
+      one.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      assertEquals("full", first.current)
+      one.session.selectPermissionMode(PermissionMode.SUPERVISED)
+      // The agent was switched: the thread says Supervised and the agent is in its asking mode.
+      assertEquals("default", first.current)
+      assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), one.inForce())
+      // The other thread's menu is its own.
+      assertEquals(listOf(OWN_PERMISSIONS), two.labels())
+    }
+  }
+
+  @Test
+  fun `an agent that has an asking mode is put in it before the message goes out`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("default", "full"), "full")
+      val f = fixture(background, custom(agent))
+      f.session.send("hello")
+      assertEquals(listOf("hello" to "default"), agent.prompts.toList())
+      assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), f.inForce())
+    }
+  }
+
+  @Test
+  fun `an agent that reports only a mode without asking is never shown as Supervised`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("full"), "full", names = mapOf("full" to "Full Auto"))
+      val f = fixture(background, custom(agent))
+      // Ahead of a session j3 knows nothing of the agent, and says no more than that.
+      assertEquals(listOf(ModeEntry(OWN_PERMISSIONS, null)), f.shown().entries)
+      f.session.send("hello")
+      assertEquals(ModeEntry("Agent's mode: Full Auto", null), f.inForce())
+      assertFalse("Supervised" in f.labels())
+      assertEquals(listOf("Agent's mode: Full Auto", "Full access"), f.labels())
+      assertTrue(f.notices().any { "has no mode that j3 knows as Supervised" in it && "\"Full Auto\"" in it }, f.notices().toString())
+      // j3's own rule stays the strictest one: it asks about each request the agent sends.
+      assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
+      // A mode the agent has, picked by the user and taken by the agent, is shown as j3's.
+      f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      assertEquals(ModeEntry("Full access", PermissionMode.FULL_ACCESS), f.inForce())
+      // Supervised is not on offer, and asking for it changes nothing.
+      f.session.selectPermissionMode(PermissionMode.SUPERVISED)
+      assertEquals(PermissionMode.FULL_ACCESS, f.store.get(f.id)!!.permissionMode)
+    }
+  }
+
+  @Test
+  fun `an agent that reports no modes is shown as going by its own permissions`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(emptyList(), null)
+      val f = fixture(background, custom(agent))
+      f.session.send("hello")
+      assertEquals(listOf(ModeEntry(OWN_PERMISSIONS, null)), f.shown().entries)
+      assertEquals(1, agent.prompts.size)
+      assertTrue(f.notices().none { "mode" in it }, f.notices().toString())
+      // No mode can be picked for it.
+      f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
+    }
+  }
+
+  @Test
+  fun `a mode the session does not have is not kept, and nothing is sent under it`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("default"), "default")
+      val again = ModeAgent(listOf("default"), "default")
+      val f = fixture(background, custom(agent, again), PermissionMode.FULL_ACCESS)
+      // Picked in an earlier session: on show until this session says otherwise, with a way back above it.
+      assertEquals(listOf(ModeEntry(OWN_PERMISSIONS, PermissionMode.SUPERVISED), ModeEntry("Full access", PermissionMode.FULL_ACCESS)), f.shown().entries)
+      f.session.send("hello")
+      assertEquals(emptyList<Pair<String, String?>>(), agent.prompts.toList())
+      assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
+      assertTrue(f.notices().any { "has no Full access mode" in it && "Nothing was sent" in it }, f.notices().toString())
+      f.session.send("hello")
+      assertEquals(listOf("hello" to "default"), again.prompts.toList())
+      assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), f.inForce())
+    }
+  }
+
+  @Test
+  fun `a mode the agent refuses is not shown, and j3 asks about everything again`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("default", "full"), "default", refuses = setOf("full"))
+      val f = fixture(background, custom(agent))
+      f.session.send("hello")
+      f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      assertEquals(PermissionMode.SUPERVISED, f.store.get(f.id)!!.permissionMode)
+      assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), f.inForce())
+      assertTrue(f.notices().any { "could not be switched to its Full access mode" in it }, f.notices().toString())
+    }
+  }
+
+  @Test
+  fun `what the agent says about its own mode is what the menu shows when j3 did not put it in one`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("careful", "fast"), "careful", announces = mapOf("go" to "fast"))
+      val f = fixture(background, custom(agent))
+      f.session.send("hello")
+      assertEquals(listOf("Agent's mode: careful"), f.labels())
+      f.session.send("go")
+      assertEquals(listOf("Agent's mode: fast"), f.labels())
+      // Nothing claims that the agent was put back anywhere.
+      assertTrue(f.notices().none { "told to go back" in it }, f.notices().toString())
+      assertTrue(f.notices().any { "\"fast\"" in it }, f.notices().toString())
+    }
+  }
+
+  @Test
+  fun `an agent that leaves the mode j3 put it in is put back, by the modes of its own session`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("default", "full"), "full", announces = mapOf("go" to "full"))
+      val f = fixture(background, custom(agent))
+      f.session.send("hello")
+      f.session.send("go")
+      assertEquals("default", agent.current)
+      assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), f.inForce())
+    }
+  }
+
+  @Test
+  fun `an agent j3 knows ahead of a session has the menu of its definition`() {
+    val replay = AgentDefinitions.replay
+    val shown = shownModes(replay, emptyList(), null, PermissionMode.AUTO)
+    assertEquals(replay.modes.map { ModeEntry(it.label, it) }, shown.entries)
+    assertEquals(replay.modes.indexOf(PermissionMode.AUTO), shown.selected)
+    // A view that knows no agent goes by the modes it was given.
+    assertEquals(listOf(ModeEntry("Supervised", PermissionMode.SUPERVISED)), shownModes(null, listOf(PermissionMode.SUPERVISED), null, PermissionMode.SUPERVISED).entries)
+    assertNull(shownModes(replay, emptyList(), null, PermissionMode.AUTO).entries.firstOrNull { it.mode == null })
+  }
+
+  @Test
+  fun `a long or blank name of a mode does not take the menu over`() {
+    assertEquals("Agent's mode: x", ownModeLabel("x", mapOf("x" to "  ")))
+    assertEquals("Agent's mode: " + "a".repeat(40) + "…", ownModeLabel("x", mapOf("x" to "a".repeat(90))))
+    assertEquals("Agent's mode: two lines", ownModeLabel("x", mapOf("x" to "two\nlines")))
+  }
+}
