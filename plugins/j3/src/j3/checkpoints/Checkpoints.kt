@@ -6,7 +6,9 @@ import j3.git.GitUnavailable
 import j3.git.oneGitAtATime
 import j3.git.runGit
 import j3.worktrees.WorktreeManager
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.UUID
 import kotlin.io.path.ExperimentalPathApi
@@ -14,6 +16,13 @@ import kotlin.io.path.deleteRecursively
 
 /** One snapshot of a thread's folder: the ref `refs/j3/<thread>/<index>` and the commit it names. */
 data class Checkpoint(val index: Int, val commit: String, val label: String, val takenAt: Long)
+
+/**
+ * What a restore did. [restored] files were written and [deleted] files removed. [safety] is the snapshot of the folder
+ * as it was before. [skipped] paths were left as they are: a file git ignores lies there, or a repository of its own.
+ * [problem] says why the restore stopped before its end; null when it did not.
+ */
+data class RestoreResult(val restored: Int, val deleted: Int, val safety: Checkpoint, val skipped: List<String> = emptyList(), val problem: String? = null)
 
 /**
  * Snapshots of the folder [workDir] of the thread [threadId], kept as commits under `refs/j3/<threadId>/`.
@@ -69,10 +78,12 @@ class Checkpoints(
    * Takes a snapshot named [label]. Null when the folder is not the top of a checkout, or git failed. When the folder
    * is as the newest snapshot has it, no snapshot is made and that one is returned.
    */
-  fun snapshot(label: String): Checkpoint? = guarded(null) { settings ->
-    val tree = writeTree(settings) ?: return@guarded null
+  fun snapshot(label: String): Checkpoint? = guarded(null) { snapshot(it, label) }
+
+  private fun snapshot(settings: Map<String, String>, label: String): Checkpoint? {
+    val tree = writeTree(settings) ?: return null
     val newest = list(settings).lastOrNull()
-    if (newest != null && treeOf(settings, newest.commit) == tree) return@guarded newest
+    if (newest != null && treeOf(settings, newest.commit) == tree) return newest
     val head = git(settings, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").takeIf { it.ok }?.output
     val seconds = System.currentTimeMillis() / 1000
     val who = mapOf(
@@ -82,11 +93,11 @@ class Checkpoints(
     val subject = label.replace(Regex("\\s+"), " ").trim().ifEmpty { "snapshot" }
     // The parent is the user's commit, never an older snapshot: a snapshot that is dropped then takes its files with it.
     val parent = if (head == null) emptyArray() else arrayOf("-p", head)
-    val commit = git(settings + who, "commit-tree", tree, *parent, "-m", subject).takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) } ?: return@guarded null
+    val commit = git(settings + who, "commit-tree", tree, *parent, "-m", subject).takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) } ?: return null
     val index = (newest?.index ?: -1) + 1
     // The empty old value: the ref must not exist yet.
-    if (!git(settings, "update-ref", "$refs$index", commit, "").ok) return@guarded null
-    Checkpoint(index, commit, subject, seconds * 1000)
+    if (!git(settings, "update-ref", "$refs$index", commit, "").ok) return null
+    return Checkpoint(index, commit, subject, seconds * 1000)
   }
 
   /** The thread's snapshots, oldest first. */
@@ -124,6 +135,138 @@ class Checkpoints(
       // The newest is never dropped: the next snapshot is numbered after it and compared with it.
       val droppable = all.dropLast(1).filter { it.index !in keep }
       for (checkpoint in droppable.take((all.size - cap).coerceAtLeast(0))) git(settings, "update-ref", "-d", "$refs${checkpoint.index}", checkpoint.commit)
+    }
+  }
+
+  /**
+   * Puts the files of the folder back to how [target] has them. First a snapshot of the folder as it is now is
+   * taken ("before restore") and handed to [onSafety]: restoring that one undoes this. Only then is a file written.
+   *
+   * A file is written or deleted only when the two snapshots differ in it. So a file that git ignores is not
+   * touched. Where such a file lies in the way of a file of [target], it stays and the path is in
+   * [RestoreResult.skipped]. A repository inside the folder is skipped too. Every path is checked to lie inside the
+   * folder, with no link on the way to it. A link is put back as a link. The files are written by
+   * `git checkout-index` from an index of j3's own that holds the tree of [target], with every filter off.
+   * The repository's index and `HEAD` are not written.
+   *
+   * Null when nothing was done: [target] is not a snapshot of this thread, or the folder could not be snapshotted.
+   * The caller makes sure that no turn runs.
+   */
+  fun restore(target: Checkpoint, onSafety: (Checkpoint) -> Unit = {}): RestoreResult? = guarded(null) { settings ->
+    if (list(settings).none { it == target }) return@guarded null
+    val safety = snapshot(settings, "before restore") ?: return@guarded null
+    onSafety(safety)
+    val raw = git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", safety.commit, target.commit)
+    if (!raw.ok) return@guarded RestoreResult(0, 0, safety, problem = raw.reason())
+    val root = workDir.toRealPath()
+    val skipped = ArrayList<String>()
+    val deletions = ArrayList<Pair<String, Path>>()
+    val writes = ArrayList<Triple<String, Path, Boolean>>()
+    val fields = raw.fields()
+    for (n in 0 until fields.size - 1 step 2) {
+      // ":<mode before> <mode after> <id before> <id after> <status>", then the path.
+      val facts = fields[n].removePrefix(":").split(' ')
+      val path = fields[n + 1]
+      if (facts.size < 5) return@guarded RestoreResult(0, 0, safety, problem = "git listed the changes in a form j3 does not know.")
+      val file = inside(root, path)
+      when {
+        // A repository inside the folder is not j3's to change, and a path that leaves the folder is nobody's.
+        file == null || facts[0] == GITLINK || facts[1] == GITLINK -> skipped += path
+        facts[4] == "D" -> deletions += path to file
+        else -> writes += Triple(path, file, facts[4] == "A")
+      }
+    }
+    var deleted = 0
+    for ((path, file) in deletions) {
+      try {
+        when {
+          !leadsThroughFolders(root, file) -> skipped += path
+          Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS) -> skipped += path
+          Files.deleteIfExists(file) -> {
+            deleted++
+            removeEmptyFolders(root, file.parent)
+          }
+        }
+      }
+      catch (_: IOException) {
+        skipped += path
+      }
+    }
+    val clear = ArrayList<String>()
+    for ((path, file, added) in writes) {
+      val free = try {
+        when {
+          !leadsThroughFolders(root, file) -> false
+          // An empty folder where a file goes makes way. One that still holds something holds files git ignores.
+          Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS) -> Files.list(file).use { it.findAny().isEmpty } && Files.deleteIfExists(file)
+          // The snapshot of the folder as it is does not have this file, and it is there: git ignores it. It stays.
+          added -> !Files.exists(file, LinkOption.NOFOLLOW_LINKS)
+          else -> true
+        }
+      }
+      catch (_: IOException) {
+        false
+      }
+      if (free) clear += path else skipped += path
+    }
+    var restored = 0
+    var problem: String? = null
+    if (clear.isNotEmpty()) withIndex { index ->
+      val own = settings + index
+      val read = git(own, "read-tree", target.commit)
+      if (!read.ok) {
+        problem = read.reason()
+        return@withIndex
+      }
+      // The paths go on the command line, a part at a time: a command line has a longest length.
+      var from = 0
+      while (from < clear.size) {
+        var to = from
+        var length = 0
+        while (to < clear.size && to - from < PATHS_AT_ONCE && length < PATH_BYTES_AT_ONCE) length += clear[to++].length * 3
+        val out = git(own, "checkout-index", "--force", "--", *clear.subList(from, to).toTypedArray())
+        if (!out.ok) {
+          problem = out.reason()
+          return@withIndex
+        }
+        restored += to - from
+        from = to
+      }
+    }
+    RestoreResult(restored, deleted, safety, skipped, problem)
+  }
+
+  /** [path] of a snapshot as a file inside [root]; null when it is not a plain path that stays inside the folder. */
+  private fun inside(root: Path, path: String): Path? {
+    val parts = path.split('/')
+    if (path.isEmpty() || path.startsWith("/") || parts.any { it.isEmpty() || it == "." || it == ".." || it.equals(".git", ignoreCase = true) }) return null
+    val file = try { root.resolve(path).normalize() } catch (_: java.nio.file.InvalidPathException) { return null }
+    return file.takeIf { it.startsWith(root) && it != root }
+  }
+
+  /** Whether every folder between [root] and [file] that exists is a real folder: not a link, which leads elsewhere, and not a file. */
+  private fun leadsThroughFolders(root: Path, file: Path): Boolean {
+    var folder = file.parent
+    while (folder != null && folder != root) {
+      if (!folder.startsWith(root)) return false
+      if (Files.exists(folder, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return false
+      folder = folder.parent
+    }
+    return folder == root
+  }
+
+  /** Removes [folder] and the folders above it, below [root], for as long as they are empty. */
+  private fun removeEmptyFolders(root: Path, folder: Path?) {
+    var current = folder
+    while (current != null && current != root && current.startsWith(root)) {
+      try {
+        if (!Files.isDirectory(current, LinkOption.NOFOLLOW_LINKS) || Files.list(current).use { it.findAny().isPresent }) return
+        Files.delete(current)
+      }
+      catch (_: IOException) {
+        return
+      }
+      current = current.parent
     }
   }
 
@@ -209,6 +352,9 @@ class Checkpoints(
   companion object {
     /** How many snapshots a thread keeps. */
     const val MAX_CHECKPOINTS = 50
+    private const val GITLINK = "160000"
+    private const val PATHS_AT_ONCE = 200
+    private const val PATH_BYTES_AT_ONCE = 60_000
     private val SAFE_ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
     private val OBJECT_ID = Regex("[0-9a-f]{40,64}")
   }

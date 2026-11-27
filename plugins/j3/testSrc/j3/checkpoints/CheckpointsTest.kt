@@ -197,9 +197,16 @@ class CheckpointsTest {
   }
 }
 
-/** What the user sees of their repository: status, HEAD, stash, branches, the commits on branches, and the index file itself. */
-internal fun userView(repo: Path): List<String> = listOf(
-  git(repo, "status", "--porcelain", "--untracked-files=all"), git(repo, "rev-parse", "HEAD"), git(repo, "stash", "list"),
-  git(repo, "branch", "--list"), git(repo, "log", "--branches", "--oneline"), git(repo, "diff", "--cached", "--name-only"),
-  java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(repo.resolve(".git/index")))),
-)
+/**
+ * What the user sees of their repository: the index file itself, status, HEAD, stash, branches, the commits on branches
+ * and what is staged. The index file is read first and no command here may write it: `git status` otherwise
+ * refreshes it, and the look itself would change what is looked at.
+ */
+internal fun userView(repo: Path): List<String> {
+  fun look(vararg args: String) = git(repo, "--no-optional-locks", *args)
+  return listOf(
+    java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(repo.resolve(".git/index")))),
+    look("status", "--porcelain", "--untracked-files=all"), look("rev-parse", "HEAD"), look("stash", "list"),
+    look("branch", "--list"), look("log", "--branches", "--oneline"), look("diff", "--cached", "--name-only"),
+  )
+}

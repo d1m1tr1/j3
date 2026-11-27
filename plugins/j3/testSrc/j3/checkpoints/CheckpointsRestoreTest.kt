@@ -1,0 +1,242 @@
+package j3.checkpoints
+
+import j3.withTempHome
+import j3.worktrees.git
+import j3.worktrees.gitRepo
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
+import kotlin.io.path.exists
+
+/** Putting a thread's folder back to a snapshot. Every repository here is a temporary one. */
+@OptIn(ExperimentalPathApi::class)
+class CheckpointsRestoreTest {
+  private val id = "0b7f0c7e-thread"
+
+  /** A repository with staged and unstaged edits, a new file with a space and one with a line break in its name, a link, a program, and ignored files. */
+  private fun repo(home: Path): Path {
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    Files.writeString(repo.resolve(".gitignore"), "build/\n.env\n")
+    Files.writeString(repo.resolve("tracked.txt"), "committed\n")
+    Files.createDirectories(repo.resolve("src/deep"))
+    Files.writeString(repo.resolve("src/deep/a.txt"), "a\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "second")
+    Files.writeString(repo.resolve("tracked.txt"), "staged\n")
+    git(repo, "add", "tracked.txt")
+    Files.writeString(repo.resolve("tracked.txt"), "staged, then edited\n")
+    Files.writeString(repo.resolve("new file.txt"), "untracked\n")
+    Files.writeString(repo.resolve("two\nlines.txt"), "odd name\n")
+    Files.createSymbolicLink(repo.resolve("link"), Path.of("README.md"))
+    Files.writeString(repo.resolve("run.sh"), "#!/bin/sh\n")
+    Files.setPosixFilePermissions(repo.resolve("run.sh"), PosixFilePermissions.fromString("rwxr-xr-x"))
+    Files.createDirectories(repo.resolve("build"))
+    Files.writeString(repo.resolve("build/out.bin"), "ignored\n")
+    Files.writeString(repo.resolve(".env"), "SECRET=1\n")
+    return repo
+  }
+
+  /** Every file and link of the folder outside `.git`, with what it holds: `x` marks a program, `->` a link. */
+  private fun files(repo: Path): Map<String, String> = Files.walk(repo).use { all ->
+    all.filter { it != repo && !repo.relativize(it).startsWith(".git") && !Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.toList().associate { file ->
+      repo.relativize(file).toString() to when {
+        Files.isSymbolicLink(file) -> "-> ${Files.readSymbolicLink(file)}"
+        else -> (if (Files.isExecutable(file)) "x " else "") + Files.readString(file)
+      }
+    }
+  }
+
+  @Test
+  fun `a restore brings back every file the snapshot has and leaves what git ignores alone`() = withTempHome { home ->
+    val repo = repo(home)
+    val checkpoints = Checkpoints(id, repo)
+    val view = userView(repo)
+    val then = files(repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    // What an agent may do in a turn: edit, delete, add, and change what is ignored.
+    Files.writeString(repo.resolve("tracked.txt"), "rewritten\n")
+    Files.delete(repo.resolve("new file.txt"))
+    Files.delete(repo.resolve("two\nlines.txt"))
+    repo.resolve("src").deleteRecursively()
+    Files.createDirectories(repo.resolve("made/by/agent"))
+    Files.writeString(repo.resolve("made/by/agent/x.txt"), "new\n")
+    Files.writeString(repo.resolve("build/out.bin"), "rebuilt\n")
+    Files.writeString(repo.resolve(".env"), "SECRET=2\n")
+    Files.setPosixFilePermissions(repo.resolve("run.sh"), PosixFilePermissions.fromString("rw-r--r--"))
+    Files.delete(repo.resolve("link"))
+    Files.writeString(repo.resolve("link"), "a file now\n")
+    val result = checkpoints.restore(target)!!
+    assertEquals(then + mapOf("build/out.bin" to "rebuilt\n", ".env" to "SECRET=2\n"), files(repo))
+    assertFalse(repo.resolve("made").exists(), "a folder left empty goes with its files")
+    assertEquals(6, result.restored)
+    assertEquals(1, result.deleted)
+    assertTrue(result.skipped.isEmpty())
+    assertNull(result.problem)
+    // The index, the branch and the stash are as they were, so git says of the folder what it said before the turn.
+    assertEquals(view, userView(repo))
+    assertEquals("before restore", result.safety.label)
+    assertEquals(listOf(target, result.safety), checkpoints.list())
+  }
+
+  @Test
+  fun `restoring the snapshot taken before a restore undoes it`() = withTempHome { home ->
+    val repo = repo(home)
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("tracked.txt"), "rewritten\n")
+    Files.delete(repo.resolve("new file.txt"))
+    Files.writeString(repo.resolve("made.txt"), "new\n")
+    val left = files(repo)
+    val result = checkpoints.restore(target)!!
+    assertFalse(repo.resolve("made.txt").exists())
+    checkpoints.restore(result.safety)
+    assertEquals(left, files(repo))
+  }
+
+  @Test
+  fun `a file that became a folder, and a folder that became a file, go back`() = withTempHome { home ->
+    val repo = repo(home)
+    val checkpoints = Checkpoints(id, repo)
+    val then = files(repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    Files.delete(repo.resolve("tracked.txt"))
+    Files.createDirectories(repo.resolve("tracked.txt/inner"))
+    Files.writeString(repo.resolve("tracked.txt/inner/x"), "x\n")
+    repo.resolve("src").deleteRecursively()
+    Files.writeString(repo.resolve("src"), "a file now\n")
+    val result = checkpoints.restore(target)!!
+    assertEquals(then, files(repo))
+    assertTrue(result.skipped.isEmpty())
+  }
+
+  @Test
+  fun `links are put back as links and never written through`() = withTempHome { home ->
+    val repo = repo(home)
+    val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+    Files.writeString(outside.resolve("tracked.txt"), "not the thread's\n")
+    Files.writeString(outside.resolve("a.txt"), "not the thread's\n")
+    val checkpoints = Checkpoints(id, repo)
+    val then = files(repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    // A file replaced by a link to a file outside, and a folder replaced by a link to a folder outside.
+    Files.delete(repo.resolve("tracked.txt"))
+    Files.createSymbolicLink(repo.resolve("tracked.txt"), outside.resolve("tracked.txt"))
+    repo.resolve("src/deep").deleteRecursively()
+    Files.createSymbolicLink(repo.resolve("src/deep"), outside)
+    checkpoints.restore(target)!!
+    assertEquals(then, files(repo))
+    assertFalse(Files.isSymbolicLink(repo.resolve("src/deep")))
+    assertEquals("not the thread's\n", Files.readString(outside.resolve("tracked.txt")))
+    assertEquals("not the thread's\n", Files.readString(outside.resolve("a.txt")))
+    assertEquals(setOf("tracked.txt", "a.txt"), Files.list(outside).use { all -> all.map { it.fileName.toString() }.toList().toSet() })
+  }
+
+  @Test
+  fun `a file git ignores that lies where a snapshot's file goes is kept, and the restore says so`() = withTempHome { home ->
+    val repo = repo(home)
+    val checkpoints = Checkpoints(id, repo)
+    Files.writeString(repo.resolve("notes.log"), "as snapshotted\n")
+    Files.createDirectories(repo.resolve("cache"))
+    Files.writeString(repo.resolve("cache/kept.txt"), "as snapshotted\n")
+    val target = checkpoints.snapshot("before turn 1")!!
+    // Ignored from here on, without a change to a file of the folder: the snapshot no longer knows these files.
+    Files.writeString(repo.resolve(".git/info/exclude"), "*.log\ncache\n")
+    Files.writeString(repo.resolve("notes.log"), "the user's own now\n")
+    repo.resolve("cache").deleteRecursively()
+    Files.writeString(repo.resolve("cache"), "an ignored file where a folder was\n")
+    Files.writeString(repo.resolve("tracked.txt"), "rewritten\n")
+    val result = checkpoints.restore(target)!!
+    assertEquals("the user's own now\n", Files.readString(repo.resolve("notes.log")))
+    assertEquals("an ignored file where a folder was\n", Files.readString(repo.resolve("cache")))
+    assertEquals("staged, then edited\n", Files.readString(repo.resolve("tracked.txt")))
+    assertEquals(listOf("cache/kept.txt", "notes.log"), result.skipped.sorted())
+    assertEquals(1, result.restored)
+  }
+
+  @Test
+  fun `a restore starts no program the repository names and puts back the bytes that were on disk`() = withTempHome { home ->
+    val repo = repo(home)
+    val real = home.toRealPath()
+    val trap = real.resolve("trap.sh")
+    val ran = real.resolve("ran")
+    Files.writeString(trap, "#!/bin/sh\necho \"$1\" >> '$ran'\ncat\n")
+    Files.setPosixFilePermissions(trap, PosixFilePermissions.fromString("rwxr-xr-x"))
+    val hooks = Files.createDirectories(real.resolve("hooks"))
+    for (hook in listOf("post-checkout", "reference-transaction", "post-index-change")) {
+      Files.writeString(hooks.resolve(hook), "#!/bin/sh\necho $hook >> '$ran'\n")
+      Files.setPosixFilePermissions(hooks.resolve(hook), PosixFilePermissions.fromString("rwxr-xr-x"))
+    }
+    git(repo, "config", "core.hooksPath", hooks.toString())
+    git(repo, "config", "filter.big.clean", "$trap clean")
+    git(repo, "config", "filter.big.smudge", "$trap smudge")
+    git(repo, "config", "filter.big.process", "$trap process")
+    git(repo, "config", "filter.big.required", "true")
+    Files.writeString(repo.resolve(".gitattributes"), "*.big filter=big\n")
+    Files.writeString(repo.resolve("data.big"), "the bytes on disk\n")
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("data.big"), "changed\n")
+    checkpoints.restore(target)!!
+    assertEquals("the bytes on disk\n", Files.readString(repo.resolve("data.big")))
+    assertFalse(ran.exists(), "a program of the repository's ran: " + (if (ran.exists()) Files.readString(ran) else ""))
+  }
+
+  @Test
+  fun `a snapshot that is not the thread's is not restored`() = withTempHome { home ->
+    val repo = repo(home)
+    val other = Checkpoints("another-thread", repo).snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("tracked.txt"), "rewritten\n")
+    val checkpoints = Checkpoints(id, repo)
+    val head = Checkpoint(0, git(repo, "rev-parse", "HEAD"), "not a snapshot", 0)
+    assertNull(checkpoints.restore(other))
+    assertNull(checkpoints.restore(head))
+    assertEquals("rewritten\n", Files.readString(repo.resolve("tracked.txt")))
+    assertTrue(checkpoints.list().isEmpty())
+  }
+
+  @Test
+  fun `the folder is snapshotted before the first file is written, so a restore that is cut off can be undone`() = withTempHome { home ->
+    val repo = repo(home)
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("tracked.txt"), "rewritten\n")
+    val left = files(repo)
+    var safety: Checkpoint? = null
+    assertThrows(IllegalStateException::class.java) {
+      checkpoints.restore(target) {
+        safety = it
+        // Nothing is written yet when the snapshot of what is being left exists.
+        assertEquals(left, files(repo))
+        error("cut off")
+      }
+    }
+    assertEquals(left, files(repo))
+    assertEquals(listOf(target, safety), checkpoints.list())
+    assertEquals("rewritten", git(repo, "cat-file", "blob", "${safety!!.commit}:tracked.txt"))
+  }
+
+  @Test
+  fun `a repository inside the folder is left as it is`() = withTempHome { home ->
+    val repo = repo(home)
+    val nested = gitRepo(repo.resolve("vendor/lib"))
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    Files.writeString(nested.resolve("README.md"), "changed and committed\n")
+    git(nested, "commit", "-q", "-am", "more")
+    Files.writeString(repo.resolve("tracked.txt"), "rewritten\n")
+    val result = checkpoints.restore(target)!!
+    assertEquals("changed and committed\n", Files.readString(nested.resolve("README.md")))
+    assertTrue(nested.resolve(".git").exists())
+    assertEquals("staged, then edited\n", Files.readString(repo.resolve("tracked.txt")))
+    assertEquals(listOf("vendor/lib"), result.skipped)
+  }
+}
