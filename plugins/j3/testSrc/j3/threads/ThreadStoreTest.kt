@@ -546,8 +546,16 @@ class ThreadStoreTest {
     // Nothing of the thread is left where threads are read from: no half of a thread comes back.
     assertFalse(home.resolve("threads").resolve(id).exists())
     assertEquals(emptyList<J3Thread>(), ThreadStore().list())
-    // What could not be removed was j3's own to remove, and is gone after the next start.
-    assertEquals(emptyList<String>(), filesUnder(home.resolve("trash")))
+    // What could not be removed was j3's own to remove, and is gone soon after the next start.
+    val until = System.currentTimeMillis() + 10_000
+    // The folder is being removed while it is looked at: a look that fails is taken again.
+    fun left() = try { filesUnder(home.resolve("trash")) } catch (_: Exception) { listOf("being removed") }
+    var last = left()
+    while (last.isNotEmpty() && System.currentTimeMillis() < until) {
+      Thread.sleep(20)
+      last = left()
+    }
+    assertEquals(emptyList<String>(), last)
   }
 
   @Test
@@ -570,11 +578,18 @@ class ThreadStoreTest {
     val trash = Files.createDirectories(home.resolve("trash"))
     val left = Files.createDirectories(trash.resolve("thread-abc-0123456789abcdef0123456789abcdef"))
     Files.writeString(left.resolve("transcript.jsonl"), "x")
+    Files.writeString(left.resolve(".j3-deleted"), "")
+    // Named as a deletion names a folder, and not marked as one that a deletion moved: it is not j3's to remove.
+    val unmarked = Files.createDirectories(trash.resolve("thread-abc-fedcba9876543210fedcba9876543210"))
+    Files.writeString(unmarked.resolve("transcript.jsonl"), "x")
     val foreign = Files.createDirectories(trash.resolve("something else"))
     Files.writeString(foreign.resolve("keep.txt"), "x")
     Files.writeString(trash.resolve("note.txt"), "x")
     val kept = ThreadStore().create("/repo", "replay", null, "Kept").id
+    val until = System.currentTimeMillis() + 10_000
+    while (left.exists() && System.currentTimeMillis() < until) Thread.sleep(20)
     assertFalse(left.exists())
+    assertTrue(unmarked.resolve("transcript.jsonl").exists())
     assertTrue(foreign.resolve("keep.txt").exists())
     assertTrue(trash.resolve("note.txt").exists())
     assertEquals("Kept", ThreadStore().get(kept)?.title)

@@ -250,15 +250,20 @@ public abstract class AbstractTerminalRunner<T extends Process> {
                   durationBetweenStartupAndConnectorCreated
                 );
               }
+              // j3: a connector that no widget takes is closed. Without this its shell ran on with no terminal.
+              // The handoff runs also when the project is disposed, so that it can close the connector.
               ApplicationManager.getApplication().invokeLater(() -> {
-                if (widgetDisposable.isDisposed()) return;
+                if (myProject.isDisposed() || widgetDisposable.isDisposed()) {
+                  connector.close();
+                  return;
+                }
                 try {
                   terminalWidget.connectToTty(connector, resultInitialTermSize);
                 }
                 catch (Exception e) {
                   printError(terminalWidget, "Cannot create terminal session for " + terminalWidget.getTerminalTitle().buildTitle(), e);
                 }
-              }, modalityState, myProject.getDisposed());
+              }, modalityState);
             }
             catch (Throwable e) {
               printError(terminalWidget, "Cannot open " + terminalWidget.getTerminalTitle().buildTitle(), e);

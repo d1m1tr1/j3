@@ -420,12 +420,25 @@ class ThreadStore(
   private fun deleteFiles(id: String): Path? {
     val moved = synchronized(lock) {
       val folder = root.resolve(id)
-      // The files first: when they cannot be moved, the thread is still known here.
-      val moved = if (!Files.exists(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null else {
+      // The files first: when they cannot be moved, the thread is still known here. Only a folder that is not
+      // there counts as none: one that cannot be reached fails the deletion.
+      val moved = try {
         Files.createDirectories(trash)
         val to = trash.resolve("$TRASHED$id-${java.util.UUID.randomUUID().toString().replace("-", "")}")
-        Files.move(folder, to, StandardCopyOption.ATOMIC_MOVE)
+        // Says that a deletion moved the folder: only a folder that has it is removed when a store starts.
+        val mark = folder.resolve(DELETED)
+        Files.writeString(mark, "")
+        try {
+          Files.move(folder, to, StandardCopyOption.ATOMIC_MOVE)
+        }
+        catch (e: Exception) {
+          try { Files.deleteIfExists(mark) } catch (_: Exception) {}
+          throw e
+        }
         to
+      }
+      catch (_: java.nio.file.NoSuchFileException) {
+        null
       }
       unwritten.remove(id)
       stale.remove(id)
@@ -438,12 +451,23 @@ class ThreadStore(
     return moved
   }
 
-  /** Removes what earlier deletions moved to [trash] and could not remove. Nothing else that lies there is touched. */
+  /**
+   * Removes what earlier deletions moved to [trash] and could not remove: a folder with the name and the mark that
+   * a deletion gives. Nothing else that lies there is touched. On a thread of its own: it can take long.
+   */
   private fun emptyTrash() {
+    val none = java.nio.file.LinkOption.NOFOLLOW_LINKS
+    if (!Files.isDirectory(trash, none)) return
+    val sweep = Thread({ removeTrashed() }, "j3-trash")
+    sweep.isDaemon = true
+    sweep.start()
+  }
+
+  private fun removeTrashed() {
+    val none = java.nio.file.LinkOption.NOFOLLOW_LINKS
     try {
-      if (!Files.isDirectory(trash, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
       for (entry in trash.listDirectoryEntries()) {
-        if (!TRASHED_NAME.matches(entry.fileName.toString()) || !Files.isDirectory(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+        if (!TRASHED_NAME.matches(entry.fileName.toString()) || !Files.isDirectory(entry, none) || !Files.isRegularFile(entry.resolve(DELETED), none)) continue
         try { removeFolder(entry) } catch (_: Exception) {}
       }
     }
@@ -480,6 +504,7 @@ class ThreadStore(
     const val THREAD = "thread.json"
     const val TRANSCRIPT = "transcript.jsonl"
     const val TRASHED = "thread-"
+    const val DELETED = ".j3-deleted"
     val TRASHED_NAME = Regex("thread-.+-[0-9a-f]{32}")
   }
 }

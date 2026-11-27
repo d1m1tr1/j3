@@ -21,6 +21,7 @@ Every change j3 makes to files it does not own. Check this list when merging a n
 | `build/src/org/jetbrains/intellij/build/RebasedProperties.kt` | macOS: bundle id `dev.j3.app`, URL scheme `j3`, app folder `j3.app`; settings selector `J3App<major>.<minor>` | A packaged j3 no longer collides with an installed Rebased |
 | `build/idea-community-images/mac/product.icns`, `product_EAP.icns` | Replaced with the j3 icon (source: `docs/assets/j3-icon.png` in the docs repository) | App icon |
 | `platform/build-scripts/src/org/jetbrains/intellij/build/impl/BuildTasksImpl.kt` | `ideaPropertiesSettingsDir` removes the version at the end of the selector, not the first digits it finds | With the selector `J3App263.7307` the first digits are the `3` of the name, and the path examples in `idea.properties` came out as `JApp263.7307` |
+| `plugins/terminal/src/org/jetbrains/plugins/terminal/AbstractTerminalRunner.java` | The handoff of a new `TtyConnector` to its widget closes the connector when the widget or the project is disposed, and runs also for a disposed project | The shell is made off the UI thread before the handoff. A terminal that was ended meanwhile dropped the connector unclosed, and the shell ran on. j3 ends terminals with their threads, so it meets this |
 
 Note on `dev_dist_content_sets.bzl`: regenerating also removed `intellij.grid.plugin` from the bundled set. That is not a j3 change. Rebased had already commented it out of the bundle (`ProductModulesLayout.kt:97`) and its committed generated file was stale.
 

@@ -267,13 +267,18 @@ class ThreadDeletionTest {
       val deletion = background.async(Dispatchers.IO) {
         f.delete { id -> reached.complete(Unit); kotlinx.coroutines.runBlocking { go.await() }; f.store.delete(id) }
       }
-      withTimeout(10_000) { reached.await() }
-      closeEvery(f.registry)
-      // The session is still the thread's: the deletion finds it, and nobody gets a second one behind its back.
-      assertSame(session, f.registry.existing(f.id))
-      assertNull(f.registry.get(f.id))
-      assertTrue(f.registry.isDeleting(f.id))
-      go.complete(Unit)
+      try {
+        withTimeout(10_000) { reached.await() }
+        closeEvery(f.registry)
+        // The session is still the thread's: the deletion finds it, and nobody gets a second one behind its back.
+        assertSame(session, f.registry.existing(f.id))
+        assertNull(f.registry.get(f.id))
+        assertTrue(f.registry.isDeleting(f.id))
+      }
+      finally {
+        // Also when something above failed: the deletion is not left waiting.
+        go.complete(Unit)
+      }
       assertTrue(withTimeout(10_000) { deletion.await() })
       assertNull(f.store.get(f.id))
       assertNull(f.registry.existing(f.id))
