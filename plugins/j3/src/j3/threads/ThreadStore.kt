@@ -35,6 +35,8 @@ class ThreadStore(
   private val removeFolder: (Path) -> Unit = ::removeWhole,
   /** Where the folder of a deleted thread is moved to, on the volume of [root]. Only folders that a deletion moved there are ever removed from it. */
   private val trash: Path = root.resolveSibling("trash"),
+  /** Moves a thread's folder to its place in [trash], in one step. */
+  private val moveFolder: (Path, Path) -> Unit = { from, to -> Files.move(from, to, StandardCopyOption.ATOMIC_MOVE) },
 ) {
   private val json = Json { ignoreUnknownKeys = true }
   private val lock = Any()
@@ -430,17 +432,20 @@ class ThreadStore(
         val to = trash.resolve("$TRASHED$id-${java.util.UUID.randomUUID().toString().replace("-", "")}")
         // Says that a deletion moved the folder: only a folder that has it is removed when a store starts.
         val mark = folder.resolve(DELETED)
-        Files.writeString(mark, "")
+        val marked = makeMark(mark)
         try {
-          Files.move(folder, to, StandardCopyOption.ATOMIC_MOVE)
+          moveFolder(folder, to)
         }
         catch (e: Exception) {
-          try { Files.deleteIfExists(mark) } catch (_: Exception) {}
+          if (marked) try { Files.deleteIfExists(mark) } catch (_: Exception) {}
           throw e
         }
         to
       }
-      catch (_: java.nio.file.NoSuchFileException) {
+      catch (e: java.nio.file.NoSuchFileException) {
+        // Something was not there. Only when that was the thread's folder is there nothing to delete: with the
+        // folder in place the deletion failed, and the thread stays with its records and its snapshots.
+        if (isThere(folder)) throw e
         null
       }
       unwritten.remove(id)
@@ -452,6 +457,32 @@ class ThreadStore(
     }
     changed(id)
     return moved
+  }
+
+  /**
+   * Makes the file that says a deletion moved the folder. True when it was made now; false when an earlier deletion
+   * left one. A link or anything else of that name is not written to and fails the deletion: writing there would
+   * change a file outside the thread.
+   */
+  private fun makeMark(mark: Path): Boolean {
+    val none = java.nio.file.LinkOption.NOFOLLOW_LINKS
+    try {
+      Files.newByteChannel(mark, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, none)).close()
+      return true
+    }
+    catch (e: java.nio.file.FileAlreadyExistsException) {
+      if (Files.isRegularFile(mark, none)) return false
+      throw java.io.IOException("The thread was not deleted: ${mark.fileName} in its folder is not a file that j3 made.", e)
+    }
+  }
+
+  /** Whether [path] is there, itself and not what a link at it leads to. A path that cannot be asked about fails. */
+  private fun isThere(path: Path): Boolean = try {
+    Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    true
+  }
+  catch (_: java.nio.file.NoSuchFileException) {
+    false
   }
 
   /**

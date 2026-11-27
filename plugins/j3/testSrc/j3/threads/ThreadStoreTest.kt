@@ -603,4 +603,57 @@ class ThreadStoreTest {
     assertTrue(trash.resolve("note.txt").exists())
     assertEquals("Kept", ThreadStore().get(kept)?.title)
   }
+
+  @Test
+  fun `a deletion does not write through a link that lies where its mark goes`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val outside = Files.writeString(home.resolve("outside.txt"), "the user's own file")
+    Files.createSymbolicLink(home.resolve("threads").resolve(id).resolve(".j3-deleted"), outside)
+    val failure = org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) { store.delete(id) }
+    assertTrue(failure.message.orEmpty().contains("not a file that j3 made"), failure.message)
+    assertEquals("the user's own file", Files.readString(outside))
+    assertEquals("First", store.get(id)?.title)
+    assertTrue(home.resolve("threads").resolve(id).resolve("thread.json").exists())
+  }
+
+  @Test
+  fun `a mark that an earlier deletion left behind does not stop the next deletion`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    Files.writeString(home.resolve("threads").resolve(id).resolve(".j3-deleted"), "")
+    store.delete(id)
+    assertNull(store.get(id))
+    assertFalse(home.resolve("threads").resolve(id).exists())
+  }
+
+  @Test
+  fun `a move that fails while the thread's folder is there is a failed deletion - the thread and its snapshots stay`() = withTempHome { home ->
+    val snapshotsRemoved = ArrayList<String>()
+    val trash = home.resolve("trash")
+    // The place deleted threads are moved to goes away between its making and the move.
+    val store = ThreadStore(deleteCheckpoints = { snapshotsRemoved += it.id }, moveFolder = { from, to ->
+      Files.delete(trash)
+      Files.move(from, to, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    })
+    val id = store.create("/repo", "replay", null, "First").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hello"))
+    store.flushAll()
+    org.junit.jupiter.api.Assertions.assertThrows(java.nio.file.NoSuchFileException::class.java) { store.delete(id) }
+    assertEquals("First", store.get(id)?.title)
+    assertEquals(emptyList<String>(), snapshotsRemoved)
+    assertEquals(listOf("thread.json", "transcript.jsonl"), filesUnder(home.resolve("threads").resolve(id)))
+    assertEquals(listOf("hello"), ThreadStore().transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+  }
+
+  @Test
+  fun `a thread whose folder is gone is deleted from the records`() = withTempHome { home ->
+    val snapshotsRemoved = ArrayList<String>()
+    val store = ThreadStore(deleteCheckpoints = { snapshotsRemoved += it.id })
+    val id = store.create("/repo", "replay", null, "First").id
+    removeWhole(home.resolve("threads").resolve(id))
+    store.delete(id)
+    assertNull(store.get(id))
+    assertEquals(listOf(id), snapshotsRemoved)
+  }
 }
