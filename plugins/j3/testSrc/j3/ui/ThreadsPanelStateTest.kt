@@ -259,6 +259,18 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `news of an earlier settling does not take the bar of a later one`() {
+    val a = settleBar("A", "First", worktreeRemoved = false)
+    val b = settleBar("B", "Second", worktreeRemoved = false)
+    val kept = settleBar("A", "First", worktreeRemoved = false, kept = "It is a link to another place.")
+    assertEquals(kept, barAfter(a, kept))
+    // The bar went by itself meanwhile: the news is still told.
+    assertEquals(kept, barAfter(null, kept))
+    // Another thread was settled meanwhile: its Undo stays.
+    assertEquals(b, barAfter(b, kept))
+  }
+
+  @Test
   fun `a long title is cut so the undo stays reachable`() {
     val bar = settleBar("A", "x".repeat(200), worktreeRemoved = false)
     assertTrue(bar.text.length < 70, bar.text)

@@ -344,6 +344,18 @@ class WorktreeCleaner(
     val before = if (worktree.cause == CleanupCause.SETTLED) claim(worktree) ?: return CleanupResult(item, false, IN_USE) else null
     if (before != null) closeSession(worktree.threadId)
     beforeGit()
+    // Looked at once more, now that the thread has let go of it: the folder may be on another branch, or hold new
+    // work, since the first look. git itself would only refuse the second.
+    val late = try {
+      lookAt(worktree, manager).takeIf { it.exists }?.let { WorktreeCleanup.lookReason(worktree, it) }
+    }
+    catch (e: Exception) {
+      "git could not say what is in it (${e.message ?: e.javaClass.simpleName})."
+    }
+    if (late != null) {
+      if (before != null) giveBack(worktree, before, late)
+      return CleanupResult(item, false, late)
+    }
     try {
       // Without force: the manager looks again, and git itself refuses a worktree with changes.
       manager.remove(worktree.repository, worktree.path)

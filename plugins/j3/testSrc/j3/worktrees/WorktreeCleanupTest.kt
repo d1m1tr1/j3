@@ -363,6 +363,30 @@ class WorktreeCleanupTest {
     assertTrue(store.get(thread.id)!!.wantsWorktree)
   }
 
+  @Test
+  fun `a worktree that was put on another branch between the look and the removal stays with its thread`() = withFixture {
+    val thread = settledThread("Switched")
+    val switching = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
+      git(Path.of(thread.worktreePath!!), "checkout", "-q", "-b", "late-branch")
+    })
+    val result = switching.clean(both).single()
+    assertFalse(result.removed)
+    assertTrue(result.problem.orEmpty().contains("It is on the branch late-branch"), result.problem)
+    assertTrue(Path.of(thread.worktreePath!!).exists())
+    assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
+  }
+
+  @Test
+  fun `of two worktrees that could go, only the one that was asked about is removed`() = withFixture {
+    val asked = settledThread("Asked about")
+    val other = settledThread("Not asked about")
+    val results = cleaner.clean(setOf(CleanupCause.SETTLED), only = setOf(asked.worktreePath!! + "/"))
+    assertEquals(listOf(asked.worktreePath), results.filter { it.removed }.map { it.item.worktree.path })
+    assertFalse(Path.of(asked.worktreePath!!).exists())
+    assertTrue(Path.of(other.worktreePath!!).exists())
+    assertEquals(other.worktreePath, store.get(other.id)?.worktreePath)
+  }
+
   // --- settling by hand goes by the same rule -------------------------------------------------------------------------
 
   @Test

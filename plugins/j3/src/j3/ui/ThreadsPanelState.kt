@@ -241,6 +241,12 @@ fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean, kept: S
 }
 
 /**
+ * The bar after news of a settling that came some time after it, [update]. The news is shown while the bar is still
+ * of that thread, or gone. A bar of a thread that was settled meanwhile stays: its Undo is the newer offer.
+ */
+fun barAfter(current: SettleBar?, update: SettleBar): SettleBar? = if (current == null || current.threadId == update.threadId) update else current
+
+/**
  * Whether the worktree asked about when [asked] was settled may still be removed, given the thread as it is [now].
  * The question stays open for as long as the user likes; in that time the thread may have been brought back.
  */
