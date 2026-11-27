@@ -242,4 +242,38 @@ class ChangesReaderTest {
     assertNull(reader.before(repo.toString(), base, "big.txt", maxBytes = 1_000))
     assertEquals(5_000, reader.before(repo.toString(), base, "big.txt")!!.length)
   }
+
+  @Test
+  fun `the uncommitted scope lists what differs from the last commit, and says which commit that is`() = withRepo { repo, base ->
+    // Committed since the thread started: part of "since start", not of "uncommitted".
+    Files.writeString(repo.resolve("README.md"), "hello\nworld\n")
+    commit(repo, "readme")
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\n")
+    Files.writeString(repo.resolve("new.txt"), "a\nb\n")
+    val head = git(repo, "rev-parse", "HEAD")
+    val uncommitted = reader.readUncommitted(repo.toString())
+    assertNull(uncommitted.problem)
+    assertEquals(listOf("new.txt", "other.txt"), uncommitted.files.map { it.path })
+    assertEquals(listOf(ChangeKind.ADDED, ChangeKind.MODIFIED), uncommitted.files.map { it.kind })
+    assertTrue(uncommitted.files.none { it.committed })
+    assertEquals(head, uncommitted.base)
+    assertEquals("one\ntwo\nthree\n", reader.before(repo.toString(), uncommitted.base!!, "other.txt"))
+    // Since start has all three, measured from the thread's own commit.
+    val sinceStart = reader.read(repo.toString(), base)
+    assertEquals(listOf("README.md", "new.txt", "other.txt"), sinceStart.files.map { it.path })
+    assertEquals(base, sinceStart.base)
+    // Nothing uncommitted is an empty list, not a problem.
+    commit(repo, "all")
+    assertEquals(ThreadChanges(emptyList(), null, base = git(repo, "rev-parse", "HEAD")), reader.readUncommitted(repo.toString()))
+  }
+
+  @Test
+  fun `the uncommitted scope of a repository with no commit, or of a folder that is none, is a stated problem`() = withTempHome { home ->
+    val empty = Files.createDirectories(home.toRealPath().resolve("empty"))
+    git(empty, "init", "-q", "-b", "main")
+    Files.writeString(empty.resolve("a.txt"), "a\n")
+    assertEquals("This repository has no commit yet, so there is nothing to compare with.", reader.readUncommitted(empty.toString()).problem)
+    val plain = Files.createDirectories(home.toRealPath().resolve("plain"))
+    assertEquals("$plain is not a git repository.", reader.readUncommitted(plain.toString()).problem)
+  }
 }

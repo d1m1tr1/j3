@@ -21,6 +21,37 @@ internal class GitUnavailable : Exception("git was not found.")
 
 private const val GIT_TIMEOUT_SECONDS = 60L
 
+/** The most a git command may print. A command that prints more is stopped, and counts as failed. */
+internal const val GIT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024
+
+private class Gate {
+  val lock = java.util.concurrent.locks.ReentrantLock()
+  var users = 0
+}
+
+private val gates = HashMap<String, Gate>()
+
+/**
+ * Runs [block] while no other [block] given for the same [dir] runs. Whoever reads a thread's folder with git goes
+ * through here, so the panel, the counts and the diff never run git on one folder at the same time. The same caller
+ * may ask again inside its turn. A caller that is interrupted while it waits does not run.
+ */
+internal fun <T> oneGitAtATime(dir: String, block: () -> T): T {
+  val gate = synchronized(gates) { gates.getOrPut(dir) { Gate() }.also { it.users++ } }
+  try {
+    gate.lock.lockInterruptibly()
+    try {
+      return block()
+    }
+    finally {
+      gate.lock.unlock()
+    }
+  }
+  finally {
+    synchronized(gates) { if (--gate.users == 0) gates.remove(dir) }
+  }
+}
+
 /**
  * Runs a git command in [dir]. The caller must already know that [dir] is the top of a checkout: git happily answers
  * for whatever repository surrounds a folder, which is how a command meant for one repository ends up acting on another.
@@ -36,7 +67,9 @@ internal fun runGit(dir: String, vararg args: String): GitRun =
  * Runs [command] and waits at most [timeoutSeconds]; a command that is still going then is killed and reported as
  * failed. When the calling thread is interrupted the command is killed and the interruption is passed on.
  */
-internal fun runProcess(dir: String, command: List<String>, timeoutSeconds: Long, environment: Map<String, String> = emptyMap()): GitRun {
+internal fun runProcess(
+  dir: String, command: List<String>, timeoutSeconds: Long, environment: Map<String, String> = emptyMap(), maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
+): GitRun {
   val errorFile = Files.createTempFile("j3-git", ".err")
   try {
     val builder = ProcessBuilder(command).directory(Path.of(dir).toFile()).redirectError(errorFile.toFile())
@@ -49,8 +82,27 @@ internal fun runProcess(dir: String, command: List<String>, timeoutSeconds: Long
     }
     process.outputStream.close()
     // Read on the side: reading here would block until the process ends, and the time limit below would never apply.
-    var stdout = ByteArray(0)
-    val reader = Thread({ stdout = try { process.inputStream.readAllBytes() } catch (_: IOException) { ByteArray(0) } }, "j3-git-output")
+    // No more than the cap is kept: a command that prints more is stopped where it is.
+    val kept = java.io.ByteArrayOutputStream()
+    val overflow = java.util.concurrent.atomic.AtomicBoolean()
+    val reader = Thread({
+      try {
+        val chunk = ByteArray(64 * 1024)
+        while (true) {
+          val read = process.inputStream.read(chunk)
+          if (read < 0) break
+          if (kept.size() + read > maxOutputBytes) {
+            overflow.set(true)
+            process.descendants().forEach { it.destroyForcibly() }
+            process.destroyForcibly()
+            break
+          }
+          kept.write(chunk, 0, read)
+        }
+      }
+      catch (_: IOException) {
+      }
+    }, "j3-git-output")
     reader.isDaemon = true
     reader.start()
     val finished = try {
@@ -67,6 +119,12 @@ internal fun runProcess(dir: String, command: List<String>, timeoutSeconds: Long
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} did not finish within $timeoutSeconds seconds.")
     }
     reader.join(10_000)
+    if (overflow.get()) {
+      killAndWait(process)
+      return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} printed more than ${maxOutputBytes / 1024} KB.")
+    }
+    // A reader that is still going after the wait may be writing: what it kept is not looked at.
+    val stdout = if (reader.isAlive) ByteArray(0) else kept.toByteArray()
     val errors = try { Files.readString(errorFile).trim() } catch (_: IOException) { "" }
     return GitRun(process.exitValue() == 0, stdout, errors)
   }

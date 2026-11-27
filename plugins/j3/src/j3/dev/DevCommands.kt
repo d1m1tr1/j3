@@ -378,13 +378,27 @@ internal class DevCommands : ProjectActivity {
     }
     val read = withContext(Dispatchers.IO) { ChangesReader().read(after.workDir, after.baseCommit) }
     val summary = threadPanelState(after, null, null, read)?.changesSummary
-    read.files.firstOrNull { it.path == "README.md" }?.let { openChange(project, after.id, after.workDir, after.baseCommit!!, it) }
-    delay(2500)
+    read.files.firstOrNull { it.path == "README.md" }?.let { openChange(project, after.id, it) }
+    delay(4000)
+    // The Changes tab as it stands, then a comment made through it on the whole diff, as its button does.
+    val tab = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+    }
+    val seen = withContext(Dispatchers.EDT) { tab?.describe() }
+    withContext(Dispatchers.EDT) { tab?.commentOnAll("Say who changed it and why.") }
+    delay(1500)
+    val comments = withContext(Dispatchers.IO) { sessions.comments.list(after.id).map { "${it.path}:${it.startLine}-${it.endLine} '${it.quote.lines().first()}'" } }
+    // A path of an agent that leaves the thread's folder: refused, with a line in the tab.
+    openDiff(project, j3.agents.FileDiff("/etc/hosts", null, "x"), after.id)
+    delay(1500)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    val refused = controller.right.choiceOf(after.id)
     // A second turn: the changes above are counted when it ends, and the row in the list shows them.
     sessions.get(thread.id).send("pwd")
     delay(1500)
     val counted = sessions.store.get(thread.id)
-    LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem} lines=+${counted?.linesAdded} -${counted?.linesRemoved}")
+    LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem} lines=+${counted?.linesAdded} -${counted?.linesRemoved} " +
+             "tab=[$seen] comments=$comments refused=[selected=${refused.selected} notice=${refused.notice}] details=${controller.state.value?.let { it.agent + " | " + it.started }}")
   }
 
   /**

@@ -14,7 +14,6 @@ import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowManager
 import j3.actions.ProjectActions
 import j3.changes.ChangesReader
-import j3.ui.chat.openChange
 import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
 import j3.threads.Scratch
@@ -28,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
@@ -51,7 +51,13 @@ internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
       val state by controller.state.collectAsState()
       ThreadPanel(state, controller.actions)
     }
-    val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.DETAILS to details))
+    val changes = j3.ui.right.ChangesTab(
+      project, controller.state, controller.right, controller.refreshing,
+      j3.ui.right.ChangesTabActions(commit = controller.actions.commit, gitLog = controller.actions.gitLog, refresh = controller::refresh),
+      comments = { ThreadSessions.getInstance().comments },
+    )
+    val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.CHANGES to changes, RightTab.DETAILS to details))
+    com.intellij.openapi.util.Disposer.register(panel, changes)
     val content = toolWindow.contentManager.factory.createContent(panel, "", false)
     // The panel ends with its content, also when the content goes before the tool window does.
     content.setDisposer(panel)
@@ -63,7 +69,7 @@ internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
 /** Follows the selected thread tab and keeps the panel's facts about it (scripts, what is unsaved) up to date. */
 @OptIn(FlowPreview::class)
 @Service(Service.Level.PROJECT)
-internal class ThreadPanelController(private val project: Project, scope: CoroutineScope) {
+internal class ThreadPanelController(private val project: Project, private val scope: CoroutineScope) {
   private val sessions get() = ThreadSessions.getInstance()
   private val selected = MutableStateFlow<String?>(null)
   // Declared up here because the listeners started below use it straight away.
@@ -74,6 +80,19 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
 
   /** The tab of the right panel that each thread shows. Declared before `init`, whose coroutines use it. */
   val right = RightPanelController()
+
+  /** What git and the disk said about the folder of one thread. */
+  private class FolderFacts(
+    val threadId: String, val actions: ProjectActions?, val status: j3.worktrees.WorktreeStatus?,
+    val changes: j3.changes.ThreadChanges?, val uncommitted: j3.changes.ThreadChanges?, val turns: Int, val reads: Long,
+  )
+
+  private val facts = MutableStateFlow<FolderFacts?>(null)
+  private val refreshes = MutableStateFlow(0L)
+  private val _refreshing = MutableStateFlow(false)
+
+  /** True while a read of the folder of the thread in front has been going on for a while: what is shown is the last known state. */
+  val refreshing: StateFlow<Boolean> = _refreshing
 
   init {
     selected.value = (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId
@@ -96,11 +115,35 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
       }
     })
     scope.launch {
-      // Reading the scripts and asking git what is unsaved costs a few process starts, so not on every streamed chunk.
-      // A change of thread shows at once. Store changes are sampled, not debounced: while an agent streams, the store
-      // changes many times a second and a debounce would never fire, leaving the panel showing an old thread.
-      combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }.collect { id -> _state.value = read(id) }
+      // Reading the scripts and asking git what changed costs several process starts. While an agent streams, the
+      // store changes many times a second: the folder is read again every few seconds at most, one read at a time,
+      // and what piles up while a read runs becomes one more read. Sampled, not debounced: a debounce would never
+      // fire during a stream. A change of thread, of tab or of scope is read at once.
+      var reads = 0L
+      combine(selected, sessions.store.revision.sample(FOLDER_EVERY_MS).onStart { emit(0L) }, refreshes) { id, _, _ -> id }.conflate().collect { id ->
+        kotlinx.coroutines.coroutineScope {
+          val slow = launch {
+            delay(SLOW_READ_MS)
+            _refreshing.value = true
+          }
+          try {
+            facts.value = readFolder(id, ++reads)
+          }
+          finally {
+            slow.cancel()
+            _refreshing.value = false
+          }
+        }
+      }
     }
+    scope.launch {
+      // The thread's own record is cheap and is followed closely. A change of thread shows at once, with the folder's
+      // facts following when they are read: facts of another thread are never shown for this one.
+      combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }, facts) { id, _, read -> id to read }
+        .collect { (id, read) -> _state.value = state(id, read?.takeIf { it.threadId == id }) }
+    }
+    // A tab that comes to the front shows the folder as it is now.
+    scope.launch { right.selection.collect { refresh() } }
     scope.launch(Dispatchers.IO) {
       combine(_visible, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }
         .collect { id ->
@@ -126,7 +169,6 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
   val actions = ThreadPanelActions(
     openTerminal = { shown()?.let { ThreadTerminals.open(project, it) } },
     runScript = { script -> shown()?.let { ThreadTerminals.open(project, it, script.command, "${script.name} · ${it.title}") } },
-    openChange = { change -> shown()?.let { thread -> thread.baseCommit?.let { base -> openChange(project, thread.id, thread.workDir, base, change) } } },
     // Committing is the user's act, done in the platform's own commit window; j3 only brings it up.
     commit = { showToolWindow("Commit") },
     gitLog = { showToolWindow("Version Control") },
@@ -157,20 +199,56 @@ internal class ThreadPanelController(private val project: Project, scope: Corout
   /** The thread the panel is showing right now. Buttons act on this one, never on a selection the panel has not caught up with. */
   private fun shown() = _state.value?.threadId?.let { sessions.store.get(it) }
 
-  private suspend fun read(threadId: String?): ThreadPanelState? {
+  /** Asks for the folder of the thread in front to be read again now. */
+  fun refresh() = refreshes.update { it + 1 }
+
+  /**
+   * Shows the file [path] of the thread [threadId], or of the thread in front, in the Changes tab, and brings the
+   * panel up. [path] may come from an agent: it is resolved inside the thread's folder, off the UI thread, and a
+   * path that leaves the folder is refused with a line in the tab. For a thread with no project [otherwise] runs.
+   */
+  fun showChange(threadId: String?, path: String, otherwise: () -> Unit) {
+    scope.launch(Dispatchers.IO) {
+      val thread = (threadId ?: selected.value)?.let { sessions.store.get(it) } ?: return@launch
+      if (Scratch.isScratch(thread.projectPath)) {
+        otherwise()
+        return@launch
+      }
+      val inside = j3.ui.right.insideFolder(java.nio.file.Path.of(thread.workDir), path)
+      right.showFile(thread.id, inside?.relative, if (inside == null) "$path is not inside the thread's folder, so it is not shown." else null)
+      refresh()
+      showToolWindow("Thread")
+    }
+  }
+
+  private suspend fun readFolder(threadId: String?, reads: Long): FolderFacts? {
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     return withContext(Dispatchers.IO) {
-      if (Scratch.isScratch(thread.projectPath)) return@withContext threadPanelState(thread, null, null, null)
+      val turns = sessions.store.peekTranscript(thread.id).count { it is j3.threads.TranscriptItem.UserMessage && !it.steer }
+      if (Scratch.isScratch(thread.projectPath)) return@withContext FolderFacts(thread.id, null, null, null, null, turns, reads)
       val actions = ProjectActions.load(thread.projectPath)
       val status = thread.worktreePath?.let { path -> runCatching { WorktreeManager().status(path) }.getOrNull() }
       // A thread that has not had its first message yet has no starting point, and nothing to list.
-      val changes = if (thread.baseCommit == null && thread.sessionId == null) null else runCatching { ChangesReader().read(thread.workDir, thread.baseCommit) }.getOrNull()
-      threadPanelState(thread, actions, status, changes)
+      val reader = ChangesReader()
+      val changes = if (thread.baseCommit == null && thread.sessionId == null) null else runCatching { reader.read(thread.workDir, thread.baseCommit) }.getOrNull()
+      // The second list costs as much as the first: it is read only while the thread's Changes tab asks for it.
+      val uncommitted = if (right.choiceOf(thread.id).scope != j3.ui.right.ChangeScope.UNCOMMITTED) null else runCatching { reader.readUncommitted(thread.workDir) }.getOrNull()
+      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads)
+    }
+  }
+
+  private suspend fun state(threadId: String?, read: FolderFacts?): ThreadPanelState? {
+    val thread = threadId?.let { sessions.store.get(it) } ?: return null
+    // Whether a thread has a project is asked of the file system.
+    return withContext(Dispatchers.IO) {
+      threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0)
     }
   }
 
   private companion object {
     const val REFRESH_EVERY_MS = 500L
+    const val FOLDER_EVERY_MS = 2_000L
+    const val SLOW_READ_MS = 1_000L
     const val USAGE_EVERY_MS = 30_000L
   }
 }

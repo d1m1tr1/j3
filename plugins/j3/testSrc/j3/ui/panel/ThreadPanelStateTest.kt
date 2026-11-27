@@ -163,4 +163,30 @@ class ThreadPanelStateTest {
     assertEquals("index.ts" to "test/unit", changeName("test/unit/index.ts"))
     assertEquals("README.md" to "", changeName("README.md"))
   }
+
+  @Test
+  fun `the thread's agent, start and turns are told in words`() {
+    val zone = java.time.ZoneId.of("UTC")
+    val now = java.time.ZonedDateTime.of(2026, 11, 27, 15, 0, 0, 0, zone).toInstant().toEpochMilli()
+    fun at(day: Int, hour: Int, minute: Int) = java.time.ZonedDateTime.of(2026, 11, day, hour, minute, 0, 0, zone).toInstant().toEpochMilli()
+    assertEquals("today 13:40 · 6 turns", startedText(at(27, 13, 40), now, 6, zone))
+    assertEquals("today 09:05 · 1 turn", startedText(at(27, 9, 5), now, 1, zone))
+    assertEquals("yesterday 23:59", startedText(at(26, 23, 59), now, 0, zone))
+    assertEquals("20 Nov 08:00 · 12 turns", startedText(at(20, 8, 0), now, 12, zone))
+    val started = thread().copy(agentId = "replay", modelId = "opus", effortId = "high", createdAt = at(27, 13, 40))
+    val state = threadPanelState(started, null, null, turns = 6, nowSeconds = now / 1000, zone = zone)!!
+    assertEquals("Replay · opus · high", state.agent)
+    assertEquals("today 13:40 · 6 turns", state.started)
+    // An agent j3 no longer knows is named by its id; a thread with no model picked names none.
+    assertEquals("gone-agent", threadPanelState(thread().copy(agentId = "gone-agent"), null, null)!!.agent)
+  }
+
+  @Test
+  fun `both scopes of the changes are kept for the Changes tab, and none for a thread with no project`() {
+    val since = j3.changes.ThreadChanges(listOf(change("a", 1, 0)), null, base = "abc")
+    val uncommitted = j3.changes.ThreadChanges(emptyList(), null, base = "def")
+    val state = threadPanelState(thread(), null, null, since, uncommitted = uncommitted)!!
+    assertEquals(since, state.sinceStart)
+    assertEquals(uncommitted, state.uncommitted)
+  }
 }

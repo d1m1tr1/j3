@@ -39,8 +39,29 @@ class RightPanelController {
     }
   }
 
+  private val _changes = MutableStateFlow<Map<String, ChangesChoice>>(emptyMap())
+
+  /** What was picked in the Changes tab of each thread that had something picked. */
+  val changes: StateFlow<Map<String, ChangesChoice>> = _changes
+
+  fun choiceOf(threadId: String): ChangesChoice = _changes.value[threadId] ?: ChangesChoice()
+
+  fun choose(threadId: String, change: (ChangesChoice) -> ChangesChoice) = _changes.update { all -> all + (threadId to change(all[threadId] ?: ChangesChoice())) }
+
+  /**
+   * Brings [threadId]'s Changes tab up for a file asked for from elsewhere: [path] relative to the thread's folder,
+   * measured since the thread started. With no [path], [notice] says why the file is not shown.
+   */
+  fun showFile(threadId: String, path: String?, notice: String?) {
+    choose(threadId) { ChangesChoice(ChangeScope.SINCE_START, path ?: it.selected, notice) }
+    select(threadId, RightTab.CHANGES)
+  }
+
   /** Forgets every thread that is not among [threadIds]. */
-  fun retain(threadIds: Set<String>) = _selection.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
+  fun retain(threadIds: Set<String>) {
+    _selection.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
+    _changes.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
+  }
 }
 
 /** The panel's state for the thread in front, with [changes] files changed. */

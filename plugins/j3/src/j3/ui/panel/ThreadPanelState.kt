@@ -38,7 +38,29 @@ data class ThreadPanelState(
   val usageCommand: String? = null,
   /** How full the session's context is, drawn as a bar. Null before the agent has reported it. */
   val context: ContextMeter? = null,
+  /** The changes since the thread started and the uncommitted ones, as read; each null while it is not read. */
+  val sinceStart: ThreadChanges? = null,
+  val uncommitted: ThreadChanges? = null,
+  /** The agent with the model and effort picked for the thread. */
+  val agent: String = "",
+  /** When the thread was made and how many turns it has had. */
+  val started: String = "",
+  /** Goes up each time the folder is read again: what is shown from the files may be out of date although nothing here changed. */
+  val folderReads: Long = 0,
 )
+
+/** When a thread started, as the panel says it: `today 13:40 · 6 turns`. Turns are left out when there were none. */
+fun startedText(createdAtMillis: Long, nowMillis: Long, turns: Int, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+  val made = java.time.Instant.ofEpochMilli(createdAtMillis).atZone(zone)
+  val today = java.time.Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+  val day = when (made.toLocalDate()) {
+    today -> "today"
+    today.minusDays(1) -> "yesterday"
+    else -> made.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH))
+  }
+  val time = made.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+  return "$day $time" + if (turns > 0) " · $turns ${if (turns == 1) "turn" else "turns"}" else ""
+}
 
 /**
  * A folder as the panel shows it: the home folder as `~`, and a path longer than [max] cut at the front, where it
@@ -69,6 +91,7 @@ fun changeName(path: String): Pair<String, String> = path.substringAfterLast('/'
 fun threadPanelState(
   thread: J3Thread?, actions: ProjectActions?, status: WorktreeStatus?, changes: ThreadChanges? = null,
   nowSeconds: Long = System.currentTimeMillis() / 1000,
+  uncommitted: ThreadChanges? = null, turns: Int = 0, zone: java.time.ZoneId = java.time.ZoneId.systemDefault(), folderReads: Long = 0,
 ): ThreadPanelState? {
   if (thread == null) return null
   val scratch = Scratch.isScratch(thread.projectPath)
@@ -109,5 +132,10 @@ fun threadPanelState(
     usage = usageLines(thread.usage, nowSeconds, context = false),
     context = contextMeter(thread.usage),
     usageCommand = AgentDefinitions.byId(thread.agentId)?.usageCommand,
+    sinceStart = if (scratch) null else changes,
+    uncommitted = if (scratch) null else uncommitted,
+    agent = listOfNotNull(AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, thread.modelId, thread.effortId).joinToString(" · "),
+    started = startedText(thread.createdAt, nowSeconds * 1000, turns, zone),
+    folderReads = folderReads,
   )
 }

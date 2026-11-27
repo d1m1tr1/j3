@@ -90,4 +90,49 @@ class GitCliTest {
     assertEquals(null, runFields(dir, listOf("/bin/sh", "-c", "printf 'a\\0'; sleep 30"), limit = 10, timeoutSeconds = 1))
     assertTrue(System.currentTimeMillis() - started < 6_000)
   }
+
+  @Test
+  fun `a command that prints more than the cap is stopped and counts as failed`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val started = System.currentTimeMillis()
+    // Stands in for a git that lists a folder with no end of files.
+    val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "echo $$ > pid; exec yes line"), timeoutSeconds = 30, maxOutputBytes = 100_000)
+    assertTrue(System.currentTimeMillis() - started < 10_000)
+    assertFalse(run.ok)
+    assertEquals(0, run.stdout.size)
+    assertTrue(run.errors.contains("printed more than"), run.errors)
+    val process = ProcessHandle.of(Files.readString(dir.resolve("pid")).trim().toLong())
+    assertFalse(process.isPresent && process.get().isAlive)
+    // Output up to the cap is an answer like any other.
+    assertEquals("ok", runProcess(dir.toString(), listOf("/bin/sh", "-c", "echo ok"), timeoutSeconds = 10, maxOutputBytes = 3).output)
+  }
+
+  @Test
+  fun `git work for one folder runs one at a time, and other folders do not wait for it`() {
+    val inside = java.util.concurrent.atomic.AtomicInteger()
+    val most = java.util.concurrent.atomic.AtomicInteger()
+    val workers = List(6) {
+      Thread {
+        repeat(20) {
+          oneGitAtATime("/one/folder") {
+            most.accumulateAndGet(inside.incrementAndGet(), ::maxOf)
+            Thread.sleep(1)
+            inside.decrementAndGet()
+          }
+        }
+      }
+    }
+    workers.forEach { it.start() }
+    workers.forEach { it.join(20_000) }
+    assertEquals(1, most.get())
+    // The same caller may ask again inside its turn, and another folder is not held up.
+    val other = java.util.concurrent.CompletableFuture<String>()
+    val answer = oneGitAtATime("/one/folder") {
+      oneGitAtATime("/one/folder") {
+        Thread { other.complete(oneGitAtATime("/another/folder") { "free" }) }.start()
+        other.get(5, java.util.concurrent.TimeUnit.SECONDS)
+      }
+    }
+    assertEquals("free", answer)
+  }
 }

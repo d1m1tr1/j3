@@ -14,6 +14,7 @@
     <module name="intellij.platform.vcs.log.impl"/>
     <module name="intellij.platform.diff"/>
     <module name="intellij.platform.diff.impl"/>
+    <module name="intellij.platform.util.diff"/>
     <module name="intellij.libraries.kotlinx.io"/>
     <module name="intellij.libraries.kotlinx.collections.immutable"/>
     <module name="intellij.platform.compose"/>
@@ -49,6 +50,7 @@
     <notificationGroup displayType="BALLOON" id="j3.threads"/>
     <actionPromoter implementation="j3.ui.J3KeyPromoter" order="last"/>
     <applicationConfigurable id="j3.settings" displayName="j3" instance="j3.settings.J3SettingsConfigurable" groupId="root"/>
+    <diff.DiffExtension implementation="j3.ui.right.J3DiffExtension"/>
     <toolWindow id="Thread" anchor="right" secondary="false" factoryClass="j3.ui.panel.ThreadPanelToolWindowFactory"/>
     <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
   </extensions>

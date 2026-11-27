@@ -26,8 +26,8 @@ import javax.swing.JPanel
 import javax.swing.SwingConstants
 import javax.swing.plaf.basic.BasicButtonUI
 
-/** A tab of the strip: plain text, and an outline round the one that is shown. */
-private class TabButton(val tab: RightTab) : JButton() {
+/** A button of a strip of choices: plain text, and an outline round the one that is shown. */
+internal class StripButton(text: String) : JButton(text) {
   var shown: Boolean = false
     set(value) {
       field = value
@@ -72,6 +72,7 @@ internal class RightPanel(
   private val layout = CardLayout()
   private val body = JPanel(layout)
   private var shown: RightPanelState? = null
+  private val buttons = LinkedHashMap<RightTab, StripButton>()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT + ModalityState.any().asContextElement())
 
   init {
@@ -89,6 +90,7 @@ internal class RightPanel(
     scope.cancel()
     // Nothing of the panel is reachable from a listener or a card after this.
     strip.removeAll()
+    buttons.clear()
     body.removeAll()
   }
 
@@ -96,14 +98,17 @@ internal class RightPanel(
 
   private fun show(state: RightPanelState) {
     val wanted = tabsFor(state)
-    val buttons = strip.components.filterIsInstance<TabButton>()
-    if (buttons.map { it.tab } != wanted) {
+    if (buttons.keys.toList() != wanted) {
       strip.removeAll()
-      for (tab in wanted) strip.add(TabButton(tab).also { button -> button.addActionListener { pick(tab) } })
+      buttons.clear()
+      for (tab in wanted) buttons[tab] = StripButton(tab.title).also { button ->
+        button.addActionListener { pick(tab) }
+        strip.add(button)
+      }
     }
-    for (button in strip.components.filterIsInstance<TabButton>()) {
-      button.text = tabTitle(button.tab, state)
-      button.shown = button.tab == state.tab
+    for ((tab, button) in buttons) {
+      button.text = tabTitle(tab, state)
+      button.shown = tab == state.tab
     }
     if (shown?.tab != state.tab || shown == null) layout.show(body, state.tab.name)
     shown = state

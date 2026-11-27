@@ -1,6 +1,7 @@
 package j3.changes
 
 import j3.git.GitUnavailable
+import j3.git.oneGitAtATime
 import j3.git.runGit
 import j3.worktrees.WorktreeManager
 import java.nio.file.Files
@@ -20,6 +21,8 @@ data class ThreadChanges(
   val files: List<FileChange>, val problem: String?, val notListed: Int = 0,
   /** Listed new files that are text, as far as can be told, whose lines could not be counted: too large, or unreadable. */
   val uncounted: Int = 0,
+  /** The commit the files were measured from. Null when the changes could not be read. */
+  val base: String? = null,
 ) {
   val added: Int get() = files.sumOf { it.added }
   val removed: Int get() = files.sumOf { it.removed }
@@ -40,7 +43,25 @@ fun lineTotals(changes: ThreadChanges): Pair<Int, Int>? =
  * Reading only: nothing here stages, commits or otherwise changes the repository.
  */
 class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) {
-  fun read(workDir: String, baseCommit: String?): ThreadChanges {
+  fun read(workDir: String, baseCommit: String?): ThreadChanges = oneGitAtATime(workDir) { readNow(workDir, baseCommit) }
+
+  /**
+   * What is not committed: the last commit to the working tree, with the files git does not track yet. The answer's
+   * [ThreadChanges.base] is that commit.
+   */
+  fun readUncommitted(workDir: String): ThreadChanges = oneGitAtATime(workDir) {
+    try {
+      if (!worktrees.isRepository(workDir)) return@oneGitAtATime ThreadChanges(emptyList(), "$workDir is not a git repository.")
+      val head = runGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+      if (!head.ok) return@oneGitAtATime ThreadChanges(emptyList(), "This repository has no commit yet, so there is nothing to compare with.")
+      readNow(workDir, head.output)
+    }
+    catch (_: GitUnavailable) {
+      ThreadChanges(emptyList(), "git was not found, so changes cannot be listed.")
+    }
+  }
+
+  private fun readNow(workDir: String, baseCommit: String?): ThreadChanges {
     fun problem(text: String) = ThreadChanges(emptyList(), text)
     try {
       // First, because it explains the other two: a folder that is not a repository has no starting commit either.
@@ -107,7 +128,7 @@ class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) 
           FileChange(path, ChangeKind.ADDED, lines ?: 0, 0, binary = lines == null, committed = false)
         }
       }
-      return ThreadChanges(files, null, notListed = paths.size - listed.size, uncounted = uncounted)
+      return ThreadChanges(files, null, notListed = paths.size - listed.size, uncounted = uncounted, base = baseCommit)
     }
     catch (_: GitUnavailable) {
       return problem("git was not found, so changes cannot be listed.")
@@ -115,7 +136,11 @@ class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) 
   }
 
   /** The file as it was at [baseCommit]. Null when it did not exist then, is binary, or is larger than [maxBytes]. */
-  fun before(workDir: String, baseCommit: String, path: String, maxBytes: Int = MAX_TEXT_BYTES): String? {
+  fun before(workDir: String, baseCommit: String, path: String, maxBytes: Int = MAX_TEXT_BYTES): String? = oneGitAtATime(workDir) {
+    beforeNow(workDir, baseCommit, path, maxBytes)
+  }
+
+  private fun beforeNow(workDir: String, baseCommit: String, path: String, maxBytes: Int): String? {
     try {
       if (!worktrees.isRepository(workDir)) return null
       val size = runGit(workDir, "cat-file", "-s", "$baseCommit:$path").takeIf { it.ok }?.output?.toLongOrNull() ?: return null
