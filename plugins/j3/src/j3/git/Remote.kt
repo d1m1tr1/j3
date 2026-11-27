@@ -239,10 +239,10 @@ internal fun readBranchState(workDir: String, baseBranch: String?, baseCommit: S
     // Only commit ids go onto the command line: a branch is looked up as a ref first.
     val branchCommit = baseBranch?.takeIf { it.isNotBlank() }?.let { name ->
       // show-ref --verify takes a full ref name and nothing else: `main~1` is no branch.
-      runGit(workDir, "show-ref", "--verify", "--hash", "refs/heads/$name").takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
+      showGit(workDir, "show-ref", "--verify", "--hash", "refs/heads/$name").takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
     }
     val base = branchCommit ?: baseCommit?.takeIf { COMMIT_ID.matches(it) } ?: return null
-    val counted = runGit(workDir, "rev-list", "--left-right", "--count", "$base...HEAD", "--")
+    val counted = showGit(workDir, "rev-list", "--left-right", "--count", "$base...HEAD", "--")
     if (!counted.ok) return null
     val (behind, ahead) = counted.output.split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }.takeIf { it.size == 2 } ?: return null
     return BranchState(ahead, behind, if (branchCommit != null) baseBranch!! else "the start (${base.take(8)})")

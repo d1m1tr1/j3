@@ -135,8 +135,7 @@ fun helpersOf(listed: String): List<String> {
 }
 
 /** The names of the filters in a list of git configuration keys, one key on a line: `filter.<name>.<setting>`. */
-fun filterNames(configKeys: String): Set<String> =
-  configKeys.lines().mapNotNull { key -> key.removePrefix("filter.").takeIf { it != key && '.' in it }?.substringBeforeLast('.')?.takeIf { it.isNotEmpty() } }.toSet()
+fun filterNames(configKeys: String): Set<String> = j3.git.filterNamesIn(configKeys.lines())
 
 /**
  * git's arguments for putting the files of a fresh clone in place. A repository can ask, in its `.gitattributes`,
@@ -146,7 +145,7 @@ fun filterNames(configKeys: String): Set<String> =
  */
 fun checkoutCommand(filters: Set<String>): List<String> =
   listOf("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never", "-c", "submodule.recurse=false") +
-  filters.sorted().flatMap { name -> listOf("smudge=", "process=", "clean=", "required=false").flatMap { listOf("-c", "filter.$name.$it") } } +
+  j3.git.filtersOff(filters).flatMap { (key, value) -> listOf("-c", "$key=$value") } +
   listOf("reset", "--hard", "--quiet")
 
 sealed interface CloneOutcome {

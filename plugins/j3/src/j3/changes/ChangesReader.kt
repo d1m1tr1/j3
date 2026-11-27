@@ -2,7 +2,7 @@ package j3.changes
 
 import j3.git.GitUnavailable
 import j3.git.oneGitAtATime
-import j3.git.runGit
+import j3.git.showGit
 import j3.worktrees.WorktreeManager
 import java.nio.file.Files
 import java.nio.file.Path
@@ -40,7 +40,10 @@ fun lineTotals(changes: ThreadChanges): Pair<Int, Int>? =
  * Reads what changed in a thread's folder since its starting commit, committed or not. Agents often commit on their
  * own, so "uncommitted changes" alone would show nothing to review; this is base-to-working-tree in one list.
  *
- * Reading only: nothing here stages, commits or otherwise changes the repository.
+ * Reading only: nothing here stages, commits or otherwise changes the repository. Nothing the repository or the user
+ * set git up to run is run ([showGit]): no file-system monitor, no filter, no program that compares or converts.
+ * A file that a filter would convert is compared as it is in the folder. A submodule is listed when it is at another
+ * commit; what is changed inside it is not looked at, because that would run git with the submodule's own settings.
  */
 class ChangesReader(
   private val worktrees: WorktreeManager = WorktreeManager(),
@@ -56,7 +59,7 @@ class ChangesReader(
   fun readUncommitted(workDir: String): ThreadChanges = oneGitAtATime(workDir) {
     try {
       if (!worktrees.isRepository(workDir)) return@oneGitAtATime ThreadChanges(emptyList(), "$workDir is not a git repository.")
-      val head = runGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+      val head = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
       if (!head.ok) return@oneGitAtATime ThreadChanges(emptyList(), "This repository has no commit yet, so there is nothing to compare with.")
       readNow(workDir, head.output)
     }
@@ -73,7 +76,7 @@ class ChangesReader(
       if (baseCommit == null) return problem("This thread has no starting point recorded, so its changes cannot be listed.")
       // A commit id and nothing else: this value goes onto git's command line.
       if (!COMMIT_ID.matches(baseCommit)) return problem("This thread's starting point is not a commit id, so its changes cannot be listed.")
-      if (!runGit(workDir, "cat-file", "-e", "$baseCommit^{commit}").ok) {
+      if (!showGit(workDir, "cat-file", "-e", "$baseCommit^{commit}").ok) {
         return problem("The commit this thread started from (${baseCommit.take(8)}) is no longer in the repository.")
       }
       // A git command that fails must not look like "nothing changed".
@@ -81,7 +84,7 @@ class ChangesReader(
 
       // What is uncommitted, and which files git does not track yet. Renames are reported as a delete and an add
       // everywhere here, so every entry is exactly one path.
-      val status = runGit(workDir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", maxOutputBytes = maxOutputBytes)
+      val status = showGit(workDir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", SUBMODULES, maxOutputBytes = maxOutputBytes)
       if (!status.ok) return failed(status)
       val dirty = HashSet<String>()
       val untracked = ArrayList<String>()
@@ -93,14 +96,14 @@ class ChangesReader(
       }
 
       // The trailing "--" tells git the id is a revision even if a file happens to have the same name.
-      val names = runGit(workDir, "diff", "--name-status", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
+      val names = showGit(workDir, "diff", *QUIET_DIFF, "--name-status", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
       if (!names.ok) return failed(names)
       val kinds = HashMap<String, ChangeKind>()
       for (pair in names.fields().chunked(2)) {
         if (pair.size < 2) continue
         kinds[pair[1]] = when (pair[0].firstOrNull()) { 'A' -> ChangeKind.ADDED; 'D' -> ChangeKind.DELETED; else -> ChangeKind.MODIFIED }
       }
-      val counts = runGit(workDir, "diff", "--numstat", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
+      val counts = showGit(workDir, "diff", *QUIET_DIFF, "--numstat", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
       if (!counts.ok) return failed(counts)
 
       val byPath = HashMap<String, FileChange>()
@@ -147,9 +150,9 @@ class ChangesReader(
   private fun beforeNow(workDir: String, baseCommit: String, path: String, maxBytes: Int): String? {
     try {
       if (!worktrees.isRepository(workDir)) return null
-      val size = runGit(workDir, "cat-file", "-s", "$baseCommit:$path").takeIf { it.ok }?.output?.toLongOrNull() ?: return null
+      val size = showGit(workDir, "cat-file", "-s", "$baseCommit:$path").takeIf { it.ok }?.output?.toLongOrNull() ?: return null
       if (size > maxBytes) return null
-      val content = runGit(workDir, "show", "$baseCommit:$path").takeIf { it.ok }?.stdout ?: return null
+      val content = showGit(workDir, "show", "--no-ext-diff", "--no-textconv", "$baseCommit:$path").takeIf { it.ok }?.stdout ?: return null
       if (looksBinary(content)) return null
       return content.decodeToString()
     }
@@ -190,5 +193,7 @@ class ChangesReader(
     const val BINARY_SNIFF_BYTES = 8_000
     const val MAX_LISTED = 200
     val COMMIT_ID = Regex("[0-9a-fA-F]{7,64}")
+    const val SUBMODULES = "--ignore-submodules=dirty"
+    val QUIET_DIFF = arrayOf("--no-ext-diff", "--no-textconv", SUBMODULES)
   }
 }

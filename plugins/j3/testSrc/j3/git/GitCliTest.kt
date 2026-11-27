@@ -180,13 +180,25 @@ class GitCliTest {
 
   @Test
   fun `a command whose output cannot be read to its end counts as failed, not as an empty answer`() {
-    val dir = Files.createTempDirectory("j3-git").toString()
+    val dir = Files.createTempDirectory("j3-git")
     val started = System.currentTimeMillis()
     // The command ends, and something it started keeps its output open: the end of the output never comes.
-    val run = runProcess(dir, listOf("/bin/sh", "-c", "sleep 4 & echo partial"), timeoutSeconds = 30, readerWaitMs = 300)
+    val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child; echo partial"), timeoutSeconds = 30, readerWaitMs = 300)
     assertTrue(System.currentTimeMillis() - started < 3_000)
     assertFalse(run.ok)
     assertEquals(0, run.stdout.size)
     assertTrue(run.errors.contains("could not be read to its end"), run.errors)
+    // What held the output open is gone too, although the command that started it had ended already.
+    val child = Files.readString(dir.resolve("child")).trim().toLong()
+    assertFalse(ProcessHandle.of(child).map { it.isAlive }.orElse(false), "the child is still running")
+  }
+
+  @Test
+  fun `a command that cannot be started is told apart from one that failed`() {
+    val dir = Files.createTempDirectory("j3-git").toString()
+    org.junit.jupiter.api.Assertions.assertThrows(GitUnavailable::class.java) { runProcess(dir, listOf("j3-no-such-program", "x"), timeoutSeconds = 10) }
+    val failed = runProcess(dir, listOf("/bin/sh", "-c", "echo no >&2; exit 127"), timeoutSeconds = 10)
+    assertFalse(failed.ok)
+    assertEquals("no", failed.errors)
   }
 }

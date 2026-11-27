@@ -81,6 +81,52 @@ internal fun runGit(
   )
 }
 
+/** The names of the filters in a list of git configuration keys: `filter.<name>.<setting>`. */
+internal fun filterNamesIn(keys: List<String>): Set<String> =
+  keys.mapNotNull { key -> key.removePrefix("filter.").takeIf { it != key && '.' in it }?.substringBeforeLast('.')?.takeIf { it.isNotEmpty() } }.toSet()
+
+/** The settings that switch every filter in [names] off: a file is then taken as it is, and no command converts it. */
+internal fun filtersOff(names: Set<String>): List<Pair<String, String>> =
+  names.sorted().flatMap { name -> listOf("smudge" to "", "process" to "", "clean" to "", "required" to "false").map { (setting, value) -> "filter.$name.$setting" to value } }
+
+/** Variables a command that only shows something does not get: they bring settings or a program of their own. */
+private val SHOW_UNSET = setOf("GIT_CONFIG_PARAMETERS", "GIT_EXTERNAL_DIFF")
+
+/**
+ * The settings, as environment, for a git command in [dir] that only shows something: no file-system monitor, no
+ * hooks, and every filter that is configured switched off. A repository or the user's configuration can name a
+ * program for each of these, and looking at a folder must not run it. Null when git could not list the filters:
+ * the command is then not run.
+ *
+ * The filters are listed and then switched off by name. git has no setting that switches off a filter it was not
+ * told the name of.
+ */
+private fun showSettings(dir: String, environment: Map<String, String>): Map<String, String>? {
+  val keys = runGit(dir, "config", "--name-only", "--list", "-z", extraEnvironment = environment - "GIT_CONFIG_COUNT", unset = SHOW_UNSET)
+  if (!keys.ok) return null
+  val pairs = listOf("core.fsmonitor" to "false", "core.hooksPath" to "/dev/null") + filtersOff(filterNamesIn(keys.fields()))
+  val settings = HashMap<String, String>()
+  settings["GIT_CONFIG_COUNT"] = pairs.size.toString()
+  pairs.forEachIndexed { index, (key, value) ->
+    settings["GIT_CONFIG_KEY_$index"] = key
+    settings["GIT_CONFIG_VALUE_$index"] = value
+  }
+  return settings
+}
+
+/**
+ * Runs a git command in [dir] that only reads, to show something or to decide something. Unlike [runGit] it runs
+ * nothing that the repository or the user's configuration names ([showSettings]). A `diff` or a `show` among
+ * these also needs `--no-ext-diff` and `--no-textconv` from its caller. What the user asks git to do (a worktree, a
+ * push) goes through [runGit] or [runProcess], with the user's configuration.
+ */
+internal fun showGit(
+  dir: String, vararg args: String, extraEnvironment: Map<String, String> = emptyMap(), maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
+): GitRun = oneGitAtATime(dir) {
+  val settings = showSettings(dir, extraEnvironment) ?: return@oneGitAtATime GitRun(false, ByteArray(0), "git could not list its settings.")
+  runGit(dir, *args, extraEnvironment = extraEnvironment + settings, maxOutputBytes = maxOutputBytes, unset = SHOW_UNSET)
+}
+
 /**
  * Runs [command] and waits at most [timeoutSeconds]; a command that is still going then is killed and reported as
  * failed. When the calling thread is interrupted the command is killed and the interruption is passed on.
@@ -97,7 +143,8 @@ internal fun runProcess(
   stdoutTo: Path? = null,
 ): GitRun {
   run {
-    val builder = ProcessBuilder(command).directory(Path.of(dir).toFile())
+    val builder = ProcessBuilder((GROUP_LAUNCHER ?: emptyList()) + command).directory(Path.of(dir).toFile())
+    val grouped = GROUP_LAUNCHER != null
     if (stdoutTo != null) builder.redirectOutput(stdoutTo.toFile())
     builder.environment().putAll(environment)
     for (name in unset) builder.environment().remove(name)
@@ -132,8 +179,7 @@ internal fun runProcess(
           if (read < 0) break
           if (kept.size() + read > maxOutputBytes) {
             overflow.set(true)
-            process.descendants().forEach { it.destroyForcibly() }
-            process.destroyForcibly()
+            for (handle in family(process, grouped)) handle.destroyForcibly()
             break
           }
           kept.write(chunk, 0, read)
@@ -167,23 +213,24 @@ internal fun runProcess(
     }
     catch (e: InterruptedException) {
       // Whoever asked was told to stop: the command is not left running behind them.
-      killAndWait(process)
+      killAndWait(process, grouped)
       throw e
     }
     if (!finished) {
-      killAndWait(process)
+      killAndWait(process, grouped)
       reader.join(2_000)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} did not finish within $timeoutSeconds seconds.")
     }
     reader.join(readerWaitMs)
     if (overflow.get()) {
-      killAndWait(process)
+      killAndWait(process, grouped)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} printed more than ${maxOutputBytes / 1024} KB.")
     }
     // The command is over and the end of its output did not come: something it started holds the output open. What
-    // was read may be a part of the answer, and a part is never given out as an answer.
+    // was read may be a part of the answer, and a part is never given out as an answer. The command is its parent
+    // no more, so it is found by the process group that the command led.
     if (reader.isAlive) {
-      killAndWait(process)
+      killAndWait(process, grouped)
       try { process.inputStream.close() } catch (_: IOException) {}
       try { process.errorStream.close() } catch (_: IOException) {}
       return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end.")
@@ -191,18 +238,69 @@ internal fun runProcess(
     val stdout = kept.toByteArray()
     errorReader.join(10_000)
     val errors = if (errorReader.isAlive) "" else keptErrors.toString(Charsets.UTF_8).trim()
+    if (grouped && process.exitValue() == NOT_STARTED_EXIT && errors.endsWith(NOT_STARTED)) throw GitUnavailable()
     return GitRun(process.exitValue() == 0, stdout, errors)
   }
 }
 
 private const val MAX_ERROR_BYTES = 64 * 1024
 
+private const val NOT_STARTED = "j3: the command could not be started"
+private const val NOT_STARTED_EXIT = 127
+
+/**
+ * What a command is started through, so that it leads a process group of its own; null where that cannot be done.
+ * A process that the command started stays in that group when the command ends, and can be found there. Without a
+ * group, a process whose parent ended cannot be told from any other process of the machine.
+ */
+private val GROUP_LAUNCHER: List<String>? = run {
+  val perl = Path.of("/usr/bin/perl")
+  if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || !Files.isExecutable(perl) || !Files.isExecutable(Path.of(PS))) null
+  else listOf(perl.toString(), "-e", "setpgrp(0,0); exec { \$ARGV[0] } @ARGV; print STDERR \"$NOT_STARTED\"; exit $NOT_STARTED_EXIT;", "--")
+}
+
+private const val PS = "/bin/ps"
+
+/**
+ * The processes of the group that [leader] leads or led, itself left out. A process that began before [leader] is
+ * not one of them: it is in a group that got the number of the old one.
+ */
+private fun groupOf(leader: ProcessHandle): List<ProcessHandle> {
+  val listed = try {
+    val ps = ProcessBuilder(PS, "-A", "-o", "pid=,pgid=").redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    ps.outputStream.close()
+    val text = ps.inputStream.bufferedReader().readText()
+    ps.waitFor()
+    text
+  }
+  catch (_: IOException) {
+    return emptyList()
+  }
+  val began = leader.info().startInstant().orElse(null)
+  return listed.lines().mapNotNull { line ->
+    val (pid, group) = line.trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }.takeIf { it.size == 2 } ?: return@mapNotNull null
+    if (group != leader.pid() || pid == leader.pid()) return@mapNotNull null
+    ProcessHandle.of(pid).orElse(null)?.takeIf { member -> began == null || member.info().startInstant().map { !it.isBefore(began) }.orElse(true) }
+  }
+}
+
+/** [process] and everything it started: what it is the ancestor of and, when it is [grouped], what is in its group. */
+private fun family(process: Process, grouped: Boolean): List<ProcessHandle> {
+  val found = LinkedHashSet<ProcessHandle>()
+  // A collected stream, not a concurrent collection.
+  process.descendants().forEach { found += it }
+  if (grouped) found += groupOf(process.toHandle())
+  found += process.toHandle()
+  return found.toList()
+}
+
 /**
  * Kills [process] and everything it started, and waits until they are gone, for a few seconds at most. Whoever
  * goes on after this may remove the files the command was writing. An interruption of the caller is kept for it.
+ * [grouped]: the command was started through [GROUP_LAUNCHER], so what it started is also found after it ended.
  */
-internal fun killAndWait(process: Process) {
-  val handles = process.descendants().toList() + process.toHandle()
+internal fun killAndWait(process: Process, grouped: Boolean = false) {
+  val handles = family(process, grouped)
   for (handle in handles) handle.destroyForcibly()
   var interrupted = Thread.interrupted()
   val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(KILL_WAIT_SECONDS)
@@ -228,16 +326,20 @@ private const val KILL_WAIT_SECONDS = 5L
 /**
  * The first [limit] entries of a NUL-separated git list (the `-z` forms). The output is read entry by entry and git is
  * stopped once the limit is reached, so a checkout of any size costs no more than the limit. Null when git failed.
- * As for [runGit], [dir] must be the top of a checkout.
+ * As for [runGit], [dir] must be the top of a checkout. The command only shows something: it runs as [showGit] does.
  */
 internal fun gitFields(dir: String, limit: Int, vararg args: String): List<String>? = oneGitAtATime(dir) {
-  runFields(dir, listOf("git") + args, limit, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0"))
+  val settings = showSettings(dir, emptyMap()) ?: return@oneGitAtATime null
+  runFields(dir, listOf("git") + args, limit, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + settings, SHOW_UNSET)
 }
 
 /** Runs [command] and returns the first [limit] NUL-separated fields it prints; null when it failed or took longer than [timeoutSeconds]. */
-internal fun runFields(dir: String, command: List<String>, limit: Int, timeoutSeconds: Long, environment: Map<String, String> = emptyMap()): List<String>? {
+internal fun runFields(
+  dir: String, command: List<String>, limit: Int, timeoutSeconds: Long, environment: Map<String, String> = emptyMap(), unset: Set<String> = emptySet(),
+): List<String>? {
   val builder = ProcessBuilder(command).directory(Path.of(dir).toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
   builder.environment().putAll(environment)
+  for (name in unset) builder.environment().remove(name)
   val process = try {
     builder.start()
   }

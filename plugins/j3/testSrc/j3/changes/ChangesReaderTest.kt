@@ -276,4 +276,67 @@ class ChangesReaderTest {
     val plain = Files.createDirectories(home.toRealPath().resolve("plain"))
     assertEquals("$plain is not a git repository.", reader.readUncommitted(plain.toString()).problem)
   }
+
+  /** A program that leaves a file named [name] in [dir] when it runs, and the file it leaves. */
+  private fun spy(dir: Path, name: String): Pair<Path, Path> {
+    val marker = dir.resolve("$name.ran")
+    val program = dir.resolve("$name.sh")
+    Files.writeString(program, "#!/bin/sh\ntouch '$marker'\ncat\n")
+    program.toFile().setExecutable(true)
+    return program to marker
+  }
+
+  @Test
+  fun `showing changes runs no program that the repository is set up to run`() = withRepo { repo, base ->
+    val outside = repo.parent
+    val spies = listOf("fsmonitor", "clean", "smudge", "process", "textconv", "external", "hook").associateWith { spy(outside, it) }
+    fun program(name: String) = spies.getValue(name).first.toString()
+    git(repo, "config", "core.fsmonitor", program("fsmonitor"))
+    git(repo, "config", "filter.spy.clean", program("clean"))
+    git(repo, "config", "filter.spy.smudge", program("smudge"))
+    git(repo, "config", "filter.other.process", program("process"))
+    git(repo, "config", "filter.other.required", "true")
+    git(repo, "config", "diff.spy.textconv", program("textconv"))
+    git(repo, "config", "diff.external", program("external"))
+    val hooks = Files.createDirectories(outside.resolve("hooks"))
+    for (hook in listOf("post-index-change", "pre-auto-gc", "post-checkout")) {
+      Files.writeString(hooks.resolve(hook), "#!/bin/sh\ntouch '${spies.getValue("hook").second}'\n")
+      hooks.resolve(hook).toFile().setExecutable(true)
+    }
+    git(repo, "config", "core.hooksPath", hooks.toString())
+    Files.writeString(repo.resolve(".git/info/attributes"), "*.txt filter=spy diff=spy\n*.md filter=other\n")
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\n")
+    Files.writeString(repo.resolve("README.md"), "hello\nagain\n")
+    Files.writeString(repo.resolve("new.txt"), "n\n")
+    // Setting this up ran some of them.
+    for ((_, marker) in spies.values) Files.deleteIfExists(marker)
+
+    val changes = reader.read(repo.toString(), base)
+    assertNull(changes.problem)
+    assertEquals(listOf("README.md", "new.txt", "other.txt"), changes.files.map { it.path })
+    assertEquals(listOf(1 to 0, 1 to 0, 0 to 1), changes.files.map { it.added to it.removed })
+    assertNull(reader.readUncommitted(repo.toString()).problem)
+    assertEquals("one\ntwo\nthree\n", reader.before(repo.toString(), base, "other.txt"))
+    assertEquals(listOf("README.md", "new.txt", "other.txt"), j3.ui.chat.listFiles(repo))
+    assertEquals(0, j3.git.readBranchState(repo.toString(), "main", base)?.behind)
+    assertTrue(j3.worktrees.WorktreeManager(outside.resolve("worktrees")).status(repo.toString()).uncommittedFiles == 3)
+    assertEquals(emptyList<String>(), spies.filter { Files.exists(it.value.second) }.keys.toList())
+  }
+
+  @Test
+  fun `showing changes runs nothing in a submodule, and a submodule that moved is still listed`() = withRepo { repo, base ->
+    val outside = repo.parent
+    val (program, marker) = spy(outside, "fsmonitor")
+    val seed = gitRepo(outside.resolve("sub-seed"))
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", seed.toString(), "sub")
+    commit(repo, "with a submodule")
+    val sub = repo.resolve("sub")
+    git(sub, "config", "core.fsmonitor", program.toString())
+    Files.writeString(sub.resolve("README.md"), "changed\n")
+    Files.deleteIfExists(marker)
+    val changes = reader.read(repo.toString(), base)
+    assertNull(changes.problem)
+    assertEquals(listOf(".gitmodules", "sub"), changes.files.map { it.path })
+    assertTrue(!Files.exists(marker), "the submodule's program ran")
+  }
 }

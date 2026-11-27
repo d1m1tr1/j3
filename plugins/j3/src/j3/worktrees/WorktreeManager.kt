@@ -3,6 +3,7 @@ package j3.worktrees
 import j3.J3Paths
 import j3.git.GitUnavailable
 import j3.git.runGit
+import j3.git.showGit
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -38,7 +39,7 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
   fun isRepository(folder: String): Boolean {
     val path = Path.of(folder)
     if (!Files.isDirectory(path)) return false
-    val top = try { git(folder, "rev-parse", "--show-toplevel") } catch (_: WorktreeException) { return false }
+    val top = try { read(folder, "rev-parse", "--show-toplevel") } catch (_: WorktreeException) { return false }
     if (!top.ok || top.output.isEmpty()) return false
     return try {
       Path.of(top.output).toRealPath() == path.toRealPath()
@@ -50,7 +51,7 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
 
   fun headCommit(folder: String): String? {
     if (!isRepository(folder)) return null
-    return git(folder, "rev-parse", "HEAD").takeIf { it.ok }?.output
+    return read(folder, "rev-parse", "HEAD").takeIf { it.ok }?.output
   }
 
   /**
@@ -60,7 +61,7 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
   private fun branchCommit(repository: String, name: String): String? {
     if (name.isEmpty()) return null
     // show-ref --verify takes a full ref name and nothing else; what it prints is "<commit> <ref>".
-    val shown = git(repository, "show-ref", "--verify", "refs/heads/$name")
+    val shown = read(repository, "show-ref", "--verify", "refs/heads/$name")
     val (commit, ref) = shown.takeIf { it.ok }?.output?.lines()?.singleOrNull()?.split(' ', limit = 2)?.takeIf { it.size == 2 } ?: return null
     return commit.takeIf { ref == "refs/heads/$name" && it.matches(Regex("[0-9a-f]{40,64}")) }
   }
@@ -68,7 +69,7 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
   /** The repository's local branches by name, at most [BRANCH_LIMIT] of them. Empty for a folder that is not a repository. */
   fun branches(repository: String): List<String> {
     if (!Files.isDirectory(Path.of(repository)) || !isRepository(repository)) return emptyList()
-    val listed = git(repository, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+    val listed = read(repository, "for-each-ref", "--format=%(refname:short)", "refs/heads")
     return if (listed.ok) listed.output.lines().filter { it.isNotBlank() }.take(BRANCH_LIMIT) else emptyList()
   }
 
@@ -87,7 +88,7 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
       val candidate = if (attempt == 1) name else "$name-$attempt"
       val path = parent.resolve(candidate)
       val branch = "j3/$candidate"
-      if (Files.exists(path) || git(repository, "show-ref", "--verify", "--quiet", "refs/heads/$branch").ok) continue
+      if (Files.exists(path) || read(repository, "show-ref", "--verify", "--quiet", "refs/heads/$branch").ok) continue
       Files.createDirectories(parent)
       git(repository, "worktree", "add", "-b", branch, path.toString(), base).orThrow()
       return Worktree(path.toString(), branch, base)
@@ -99,15 +100,15 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
     if (!Files.isDirectory(Path.of(worktree))) return WorktreeStatus(false, 0, 0)
     if (!isRepository(worktree)) throw WorktreeException("$worktree is not a git worktree, so j3 cannot tell what is in it.")
     // Every untracked file, whatever the user's own git settings hide, and ignored entries marked "!!".
-    val entries = git(worktree, "status", "--porcelain", "--untracked-files=all", "--ignored").orThrow().lines().filter { it.isNotBlank() }
+    val entries = read(worktree, "status", "--porcelain", "--untracked-files=all", "--ignored").orThrow().lines().filter { it.isNotBlank() }
     val ignored = entries.count { it.startsWith("!!") }
     val uncommitted = entries.size - ignored
-    val branch = git(worktree, "branch", "--show-current").output
+    val branch = read(worktree, "branch", "--show-current").output
     // Commits that only this worktree's branch has: gone for practical purposes if the branch is later cleaned up,
     // and the thing a user most regrets losing. A commit that any other branch or any remote has is safe.
     val others = if (branch.isEmpty()) arrayOf("--branches", "--remotes") else arrayOf("--exclude=$branch", "--branches", "--remotes")
     // An answer that is not a number must not be read as "none": that would call a worktree safe that may not be.
-    val unsaved = git(worktree, "rev-list", "--count", "HEAD", "--not", *others).orThrow().toIntOrNull()
+    val unsaved = read(worktree, "rev-list", "--count", "HEAD", "--not", *others).orThrow().toIntOrNull()
                   ?: throw WorktreeException("git could not say which commits in $worktree exist nowhere else.")
     return WorktreeStatus(true, uncommitted, unsaved, ignored)
   }
@@ -141,9 +142,12 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
     }
   }
 
-  private fun git(dir: String, vararg args: String): GitResult {
+  /** A command that only reads: it runs nothing that the repository is set up to run ([showGit]). */
+  private fun read(dir: String, vararg args: String): GitResult = git(dir, *args, reading = true)
+
+  private fun git(dir: String, vararg args: String, reading: Boolean = false): GitResult {
     val run = try {
-      runGit(dir, *args)
+      if (reading) showGit(dir, *args) else runGit(dir, *args)
     }
     catch (_: GitUnavailable) {
       throw WorktreeException("git was not found. Install git to use worktrees.")
