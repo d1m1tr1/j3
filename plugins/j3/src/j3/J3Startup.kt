@@ -15,6 +15,8 @@ internal class J3Startup : ProjectActivity {
       LOG.info("j3 plugin loaded")
       // Threads the user asked to go on at reset are watched from the start of the app, not from their tab.
       j3.usage.ContinueAtResetService.getInstance()
+      // The settings are read from the start: where worktrees are made is one of them.
+      j3.settings.J3SettingsService.getInstance()
       // What a snapshot that was cut off by the last end of the app left behind. Off the UI thread: it reads a folder.
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         try { j3.checkpoints.Checkpoints.sweepLeftovers() } catch (e: Exception) { LOG.warn("j3: leftovers of snapshots were not removed", e) }

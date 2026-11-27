@@ -1,6 +1,7 @@
 package j3.settings
 
 import j3.J3Paths
+import j3.permissions.PermissionMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
@@ -24,15 +25,56 @@ data class NotifySettings(
   val whileActive: Boolean = false,
 )
 
+/**
+ * What a new thread starts with. Null is "no choice": the agent of the last thread, the agent's own model and
+ * effort, and a worktree when the last thread of the project had one.
+ */
+@Serializable
+data class NewThreadDefaults(
+  val agentId: String? = null,
+  /** Of the agent [agentId], in the agent's own ids. Not used for another agent. */
+  val modelId: String? = null,
+  val effortId: String? = null,
+  val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
+  /** True for a worktree of the thread's own, false for the checkout of the project. */
+  val worktree: Boolean? = null,
+)
+
+/** Where worktrees are made and which are removed without a question. */
+@Serializable
+data class WorktreeSettings(
+  /** The folder worktrees are made in; null for `worktrees` in j3's home. */
+  val root: String? = null,
+  /** Remove the worktree of a settled thread when nothing in it would be lost. */
+  val cleanSettled: Boolean = false,
+  /** The same for a deleted thread. */
+  val cleanDeleted: Boolean = false,
+)
+
+/**
+ * An agent the user added: a program that speaks ACP on its standard input and output. [command] is the program and
+ * its arguments as they are handed to the system, with no shell between. It runs in the user's own environment:
+ * j3 keeps no variables for it, so no key or token is stored here.
+ */
+@Serializable
+data class CustomAgent(val id: String, val name: String, val command: List<String>)
+
+/** Everything this version knows of `settings.json`. */
+@Serializable
+data class SettingsValues(
+  val notify: NotifySettings = NotifySettings(),
+  val defaults: NewThreadDefaults = NewThreadDefaults(),
+  val worktrees: WorktreeSettings = WorktreeSettings(),
+  val customAgents: List<CustomAgent> = emptyList(),
+  /** The welcome page was shown and left. */
+  val welcomed: Boolean = false,
+)
+
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */
 private const val VERSION = 1
 
 /** One read or write of a settings file at a time in this process, whoever does it. */
 private val DISK = Any()
-
-/** What this version knows of `settings.json`. */
-@Serializable
-private data class SettingsFile(val notify: NotifySettings = NotifySettings())
 
 /**
  * j3's own settings, in `~/.j3/settings.json`. They are read once with [load] and kept in memory.
@@ -40,7 +82,7 @@ private data class SettingsFile(val notify: NotifySettings = NotifySettings())
  * A file that cannot be read, or that a newer j3 wrote, gives the defaults. It is moved to `settings.json.bad`
  * first, and if that fails nothing is written for the rest of the run: the file is never written over.
  *
- * [load] and [update] work on the disk. [set] does not.
+ * [load], [save], [update] and [updateAll] work on the disk. [set] and [change] do not.
  */
 class J3Settings(
   private val file: Path = J3Paths.home().resolve("settings.json"),
@@ -48,14 +90,16 @@ class J3Settings(
   /** Told what happened to a file that was not used. */
   private val notice: (String) -> Unit = {},
 ) {
-  private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
+  // A value of a newer j3 that this version does not know, such as a permission mode, gives the default of its setting.
+  private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true; coerceInputValues = true }
   /** Guards what is in memory. Never held during work on the disk: the UI thread takes it. */
   private val lock = Any()
 
+  private val _values = MutableStateFlow(SettingsValues())
   private val _notify = MutableStateFlow(NotifySettings())
 
-  /** A change was made in this run: the file read later does not replace it. */
-  private var changed = false
+  /** The changes made before the file was read, in their order: they are made again to what the file holds. Used under [lock]. */
+  private var early: ArrayList<(SettingsValues) -> SettingsValues>? = ArrayList()
 
   /** The file could not be read and could not be moved aside. */
   @Volatile
@@ -64,46 +108,65 @@ class J3Settings(
   /** The file as it was read, with the fields this version does not know. Used under [DISK]. */
   private var read: JsonObject? = null
 
+  val values: StateFlow<SettingsValues> = _values
+
   val notify: StateFlow<NotifySettings> = _notify
 
   fun load() {
     synchronized(DISK) {
-      if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
-      var why = "could not be read"
-      val loaded = try {
-        val whole = Json.parseToJsonElement(Files.readString(file)) as JsonObject
-        val version = whole["version"]
-        if (version != null && ((version as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull() ?: Int.MAX_VALUE) > VERSION) {
-          why = "was written by a newer j3 (version $version)"
-          null
-        }
-        else whole to json.decodeFromJsonElement(SettingsFile.serializer(), whole)
+      val loaded = if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null else readFile()
+      read = loaded?.first
+      synchronized(lock) {
+        val before = early
+        early = null
+        // A second read replaces nothing: what is in memory is newer than the file.
+        if (loaded != null && before != null) put(before.fold(loaded.second) { values, change -> change(values) })
       }
-      catch (_: Exception) {
-        null
-      }
-      if (loaded == null) {
-        try {
-          keepAside(file)
-          notice("${file.fileName} $why. The defaults are used, and the file is kept beside it as ${file.fileName}.bad.")
-        }
-        catch (_: Exception) {
-          blocked = true
-          notice("${file.fileName} $why and could not be moved aside. The defaults are used and nothing is written in this run.")
-        }
-        return
-      }
-      read = loaded.first
-      synchronized(lock) { if (!changed) _notify.value = loaded.second.notify }
     }
   }
 
-  /** Changes the settings in memory only. [save] writes them. */
-  fun set(value: NotifySettings) {
-    synchronized(lock) {
-      changed = true
-      _notify.value = value
+  /** The file and what this version reads in it. Null, with the file moved aside, when it cannot be used. */
+  private fun readFile(): Pair<JsonObject, SettingsValues>? {
+    var why = "could not be read"
+    val loaded = try {
+      val whole = Json.parseToJsonElement(Files.readString(file)) as JsonObject
+      val version = whole["version"]
+      if (version != null && ((version as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull() ?: Int.MAX_VALUE) > VERSION) {
+        why = "was written by a newer j3 (version $version)"
+        null
+      }
+      else whole to json.decodeFromJsonElement(SettingsValues.serializer(), whole)
     }
+    catch (_: Exception) {
+      null
+    }
+    if (loaded != null) return loaded
+    try {
+      keepAside(file)
+      notice("${file.fileName} $why. The defaults are used, and the file is kept beside it as ${file.fileName}.bad.")
+    }
+    catch (_: Exception) {
+      blocked = true
+      notice("${file.fileName} $why and could not be moved aside. The defaults are used and nothing is written in this run.")
+    }
+    return null
+  }
+
+  /** Under [lock]. */
+  private fun put(values: SettingsValues) {
+    _values.value = values
+    _notify.value = values.notify
+  }
+
+  /** Changes the settings in memory only. [save] writes them. Gives the settings as they are afterwards. */
+  fun change(how: (SettingsValues) -> SettingsValues): SettingsValues = synchronized(lock) {
+    early?.add(how)
+    how(_values.value).also { put(it) }
+  }
+
+  /** [change] for the notifications alone. */
+  fun set(value: NotifySettings) {
+    change { it.copy(notify = value) }
   }
 
   /**
@@ -115,8 +178,10 @@ class J3Settings(
       if (blocked) return
       Files.createDirectories(file.parent)
       val before = read.orEmpty()
-      val notify = JsonObject((before["notify"] as? JsonObject).orEmpty() + (json.encodeToJsonElement(NotifySettings.serializer(), _notify.value) as JsonObject))
-      val whole = JsonObject(mapOf("version" to JsonPrimitive(VERSION)) + before.filterKeys { it != "version" } + mapOf("notify" to notify))
+      val now = json.encodeToJsonElement(SettingsValues.serializer(), _values.value) as JsonObject
+      // A group of settings keeps the fields of its own that this version does not know. A list is written as it is.
+      val known = now.mapValues { (key, value) -> if (value is JsonObject) JsonObject((before[key] as? JsonObject).orEmpty() + value) else value }
+      val whole = JsonObject(mapOf("version" to JsonPrimitive(VERSION)) + before.filterKeys { it != "version" } + known)
       val temp = Files.createTempFile(file.parent, "settings", ".tmp")
       try {
         Files.writeString(temp, json.encodeToString(JsonObject.serializer(), whole))
@@ -129,8 +194,11 @@ class J3Settings(
     }
   }
 
-  fun update(change: (NotifySettings) -> NotifySettings) {
-    synchronized(lock) { set(change(_notify.value)) }
+  fun update(change: (NotifySettings) -> NotifySettings) = updateAll { it.copy(notify = change(it.notify)) }
+
+  /** [change], then [save]. */
+  fun updateAll(how: (SettingsValues) -> SettingsValues) {
+    change(how)
     save()
   }
 }

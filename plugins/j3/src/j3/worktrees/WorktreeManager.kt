@@ -23,6 +23,33 @@ data class WorktreeStatus(val exists: Boolean, val uncommittedFiles: Int, val un
 /** Something about a worktree went wrong. The message is written for the user. */
 class WorktreeException(message: String) : Exception(message)
 
+/** The folder worktrees are made in, as the settings name it. Set when the settings are read and when they change. */
+object WorktreeRoot {
+  @Volatile
+  var configured: String? = null
+
+  fun current(): Path = worktreesRoot(configured)
+}
+
+/**
+ * The folder worktrees are made in for the [setting] of the user: an absolute path, or one that starts with `~/`.
+ * Anything else, and no setting, gives `worktrees` in j3's home. A worktree that exists stays where it is: its
+ * thread keeps its path.
+ */
+fun worktreesRoot(setting: String?): Path {
+  val text = setting?.trim().orEmpty()
+  val named = try {
+    when {
+      text.startsWith("~/") -> Path.of(System.getProperty("user.home"), text.removePrefix("~/"))
+      else -> Path.of(text)
+    }
+  }
+  catch (_: java.nio.file.InvalidPathException) {
+    return J3Paths.worktrees()
+  }
+  return if (text.isEmpty() || !named.isAbsolute) J3Paths.worktrees() else named.normalize()
+}
+
 /**
  * Makes and removes git worktrees for threads, under `<root>/<repository folder name>/<slug>`, each on a new branch
  * `j3/<slug>` cut from the repository's current HEAD. The user's main checkout is never changed, nothing is pushed and
@@ -30,7 +57,7 @@ class WorktreeException(message: String) : Exception(message)
  *
  * Plain git on the command line, so it works the same with or without a window open.
  */
-class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
+class WorktreeManager(private val root: Path = WorktreeRoot.current()) {
   /**
    * True when [folder] is the top folder of a git checkout. A folder that merely lies somewhere inside a repository does
    * not count: git would answer for the repository around it, and a worktree made "from this folder" would really be a

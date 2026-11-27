@@ -11,6 +11,7 @@ import j3.agents.AgentDefinitions
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.ListComboBox
 import org.jetbrains.jewel.ui.component.Text
+import j3.permissions.PermissionMode
 import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.ui.ProjectChoice
@@ -80,16 +81,26 @@ fun lockedRowText(row: NewThreadChoices): String = listOfNotNull(
 ).joinToString(" · ")
 
 /** What a thread made with "New" starts with. [project] is null for no project: the thread gets a folder of its own. */
-data class NewThreadDefaults(val project: String?, val agentId: String, val wantsWorktree: Boolean, val baseBranch: String?)
+data class NewThreadStart(
+  val project: String?, val agentId: String, val wantsWorktree: Boolean, val baseBranch: String?,
+  val modelId: String? = null, val effortId: String? = null, val permissionMode: PermissionMode = PermissionMode.SUPERVISED,
+)
 
 /**
  * The project is the one in front in the switcher ([inFront]: a path, [SCRATCH_PROJECT], or null for "All projects"),
- * else the last thread's, else none. The agent is the last thread's. A worktree is asked for when the last thread on
- * the same project asked for one.
+ * else the last thread's, else none. The rest is what the settings choose ([chosen]), and where they choose nothing
+ * what the last thread had: its agent, and a worktree when the last thread on the same project asked for one. The
+ * model and effort of the settings are of the agent of the settings and go with no other. A mode the agent does not
+ * have ([modesOf]) gives Supervised.
  */
-fun newThreadDefaults(threads: List<J3Thread>, inFront: String?, agentIds: Set<String>, isScratch: (String) -> Boolean = Scratch::isScratch): NewThreadDefaults {
+fun newThreadDefaults(
+  threads: List<J3Thread>, inFront: String?, agentIds: Set<String>, isScratch: (String) -> Boolean = Scratch::isScratch,
+  chosen: j3.settings.NewThreadDefaults = j3.settings.NewThreadDefaults(),
+  modesOf: (agentId: String) -> List<PermissionMode> = { AgentDefinitions.byId(it)?.modes.orEmpty() },
+): NewThreadStart {
   val last = threads.maxByOrNull { it.createdAt }
-  val agent = last?.agentId?.takeIf { it in agentIds } ?: AgentDefinitions.all().first { it.id in agentIds }.id
+  val asChosen = chosen.agentId?.takeIf { it in agentIds }
+  val agent = asChosen ?: last?.agentId?.takeIf { it in agentIds } ?: AgentDefinitions.all().first { it.id in agentIds }.id
   val lastProject = last?.projectPath?.trimEnd('/')?.takeIf { !isScratch(it) }
   val project = when (inFront) {
     SCRATCH_PROJECT -> null
@@ -97,7 +108,12 @@ fun newThreadDefaults(threads: List<J3Thread>, inFront: String?, agentIds: Set<S
     else -> inFront.trimEnd('/')
   }
   val same = project != null && project == lastProject && last?.wantsWorktree == true
-  return NewThreadDefaults(project, agent, same, if (same) last?.baseBranch else null)
+  val worktree = project != null && (chosen.worktree ?: same)
+  return NewThreadStart(
+    project, agent, worktree, if (worktree && same) last?.baseBranch else null,
+    modelId = chosen.modelId.takeIf { asChosen != null }, effortId = chosen.effortId.takeIf { asChosen != null },
+    permissionMode = chosen.permissionMode.takeIf { it in modesOf(agent) } ?: PermissionMode.SUPERVISED,
+  )
 }
 
 private const val CURRENT_BRANCH = "where the checkout is"
@@ -146,7 +162,7 @@ fun NewThreadRow(row: NewThreadChoices, model: ChatViewModel) {
  * [defaults] as far as they fit the project folder as it is now: a worktree only for a repository, and a base branch
  * only if the repository still has it. [isRepository] and [branches] are about `defaults.project`.
  */
-fun checkedDefaults(defaults: NewThreadDefaults, isRepository: Boolean, branches: List<String>): NewThreadDefaults {
+fun checkedDefaults(defaults: NewThreadStart, isRepository: Boolean, branches: List<String>): NewThreadStart {
   val worktree = defaults.project != null && defaults.wantsWorktree && isRepository
   return defaults.copy(wantsWorktree = worktree, baseBranch = defaults.baseBranch?.takeIf { worktree && it in branches })
 }

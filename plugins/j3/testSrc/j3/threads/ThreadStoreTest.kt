@@ -29,6 +29,15 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a thread is created with the model, effort, mode, worktree and branch it is to start with`() = withTempHome {
+    ThreadStore().create("/repo", "claude", "opus", "First", wantsWorktree = true, effortId = "high",
+                         permissionMode = j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, baseBranch = "release")
+    val thread = ThreadStore().list().single()
+    assertEquals(listOf("opus", "high", j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, true, "release"),
+                 listOf(thread.modelId, thread.effortId, thread.permissionMode, thread.wantsWorktree, thread.baseBranch))
+  }
+
+  @Test
   fun `list is newest first`() = withTempHome {
     val store = ThreadStore()
     val a = store.create("/repo", "replay", null, "A")

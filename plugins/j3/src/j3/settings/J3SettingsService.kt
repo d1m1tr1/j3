@@ -18,13 +18,25 @@ private val LOG = logger<J3SettingsService>()
 /** The app's one [J3Settings]. */
 @Service(Service.Level.APP)
 class J3SettingsService(private val scope: CoroutineScope) {
-  private val settings = BackgroundSettings(scope, J3Settings(notice = { LOG.warn("j3 settings: $it") }))
+  private val settings = BackgroundSettings(
+    scope, J3Settings(notice = { LOG.warn("j3 settings: $it") }),
+    // Whoever makes a worktree asks no service where: the folder is kept where the worktrees are made.
+    onValues = { j3.worktrees.WorktreeRoot.configured = it.worktrees.root },
+  )
 
   val notify: StateFlow<NotifySettings> get() = settings.notify
 
+  val values: StateFlow<SettingsValues> get() = settings.values
+
   suspend fun loaded(): NotifySettings = settings.loaded()
 
+  /** The settings once the file was read. */
+  suspend fun loadedValues(): SettingsValues = settings.loadedValues()
+
   fun setNotify(value: NotifySettings) = settings.setNotify(value)
+
+  /** In memory at once. The file follows. */
+  fun change(how: (SettingsValues) -> SettingsValues) = settings.change(how)
 
   /** Runs [action] on the UI thread, also in a modal window, once the settings file was read. */
   fun whenLoaded(action: () -> Unit) {
@@ -41,29 +53,47 @@ class J3SettingsService(private val scope: CoroutineScope) {
 
 /**
  * [settings] with its reads and writes off the UI thread, one after the other. The file is read when this is made.
- * [beforeLoad] runs before the file is read.
+ * [beforeLoad] runs before the file is read. [onValues] is told the settings once they are read, and at every
+ * change before the change is written.
  */
-class BackgroundSettings(private val scope: CoroutineScope, private val settings: J3Settings, private val beforeLoad: () -> Unit = {}) {
+class BackgroundSettings(
+  private val scope: CoroutineScope, private val settings: J3Settings, private val beforeLoad: () -> Unit = {},
+  private val onValues: (SettingsValues) -> Unit = {},
+) {
 
   // Declared before `loading`, which starts a coroutine that uses it.
   private val disk = Dispatchers.IO.limitedParallelism(1)
 
+  /** One telling at a time, so the last one told is the newest. */
+  private val telling = Any()
+
   private val loading = onDisk("read") {
     beforeLoad()
     settings.load()
+    tell()
   }
 
+  private fun tell() = synchronized(telling) { onValues(settings.values.value) }
+
   /** The settings once the file was read. For a decision that must not be made on the defaults by accident. */
-  suspend fun loaded(): NotifySettings {
+  suspend fun loaded(): NotifySettings = loadedValues().notify
+
+  suspend fun loadedValues(): SettingsValues {
     loading.join()
-    return settings.notify.value
+    return settings.values.value
   }
 
   val notify: StateFlow<NotifySettings> get() = settings.notify
 
+  val values: StateFlow<SettingsValues> get() = settings.values
+
   /** In memory at once. The file follows. */
-  fun setNotify(value: NotifySettings) {
-    settings.set(value)
+  fun setNotify(value: NotifySettings) = change { it.copy(notify = value) }
+
+  /** In memory at once. The file follows. */
+  fun change(how: (SettingsValues) -> SettingsValues) {
+    settings.change(how)
+    tell()
     onDisk("written") { settings.save() }
   }
 

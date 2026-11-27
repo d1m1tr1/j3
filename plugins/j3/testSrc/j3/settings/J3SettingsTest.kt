@@ -270,4 +270,105 @@ class J3SettingsTest {
     val written = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(home.resolve("settings.json"))) as kotlinx.serialization.json.JsonObject
     assertEquals("1", written["version"].toString())
   }
+
+  private val all = SettingsValues(
+    notify = NotifySettings(sound = true),
+    defaults = NewThreadDefaults(agentId = "codex", modelId = "gpt-5", effortId = "high", permissionMode = j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, worktree = true),
+    worktrees = WorktreeSettings(root = "/Volumes/work/trees", cleanSettled = true, cleanDeleted = true),
+    customAgents = listOf(CustomAgent("custom:gemini", "Gemini", listOf("/opt/bin/gemini", "--acp", "two words"))),
+    welcomed = true,
+  )
+
+  @Test
+  fun `every setting is written and read back by the next start`() = withTempHome { home ->
+    assertEquals(SettingsValues(), J3Settings().also { it.load() }.values.value)
+    assertEquals(
+      SettingsValues(NotifySettings(), NewThreadDefaults(null, null, null, j3.permissions.PermissionMode.SUPERVISED, null), WorktreeSettings(null, false, false), emptyList(), false),
+      SettingsValues(),
+    )
+    J3Settings().also { it.load() }.updateAll { all }
+    val next = J3Settings().also { it.load() }
+    assertEquals(all, next.values.value)
+    assertEquals(NotifySettings(sound = true), next.notify.value)
+    assertEquals(listOf("settings.json"), names(home))
+  }
+
+  @Test
+  fun `a change of one setting leaves the others as they are, in memory and in the file`() = withTempHome { home ->
+    val settings = J3Settings().also { it.load() }
+    settings.updateAll { all }
+    settings.update { it.copy(finished = false) }
+    assertEquals(all.copy(notify = all.notify.copy(finished = false)), settings.values.value)
+    settings.updateAll { it.copy(welcomed = false) }
+    assertEquals(all.copy(notify = all.notify.copy(finished = false), welcomed = false), J3Settings().also { it.load() }.values.value)
+  }
+
+  @Test
+  fun `keys and values of a newer j3 are passed over, kept in the file, and do not make it unreadable`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"version":1,
+      "defaults":{"agentId":"codex","permissionMode":"A_MODE_OF_LATER","worktree":true,"sandbox":"strict"},
+      "worktrees":{"root":"/trees","cleanSettled":true,"keepDays":7},
+      "customAgents":[{"id":"custom:x","name":"X","command":["x","--acp"],"icon":"x.svg"}],
+      "welcomed":true,"telemetry":{"on":false}}""")
+    val notices = ArrayList<String>()
+    val settings = J3Settings(notice = { notices += it }).also { it.load() }
+    assertEquals(emptyList<String>(), notices)
+    // The mode this version does not know gives the default for that one setting.
+    assertEquals(NewThreadDefaults(agentId = "codex", permissionMode = j3.permissions.PermissionMode.SUPERVISED, worktree = true), settings.values.value.defaults)
+    assertEquals(WorktreeSettings(root = "/trees", cleanSettled = true), settings.values.value.worktrees)
+    assertEquals(listOf(CustomAgent("custom:x", "X", listOf("x", "--acp"))), settings.values.value.customAgents)
+    assertTrue(settings.values.value.welcomed)
+    assertEquals(listOf("settings.json"), names(home))
+    settings.updateAll { it.copy(worktrees = it.worktrees.copy(cleanDeleted = true)) }
+    val written = kotlinx.serialization.json.Json.parseToJsonElement(Files.readString(home.resolve("settings.json"))) as kotlinx.serialization.json.JsonObject
+    assertEquals("\"strict\"", (written["defaults"] as kotlinx.serialization.json.JsonObject)["sandbox"].toString())
+    assertEquals("7", (written["worktrees"] as kotlinx.serialization.json.JsonObject)["keepDays"].toString())
+    assertEquals("true", (written["worktrees"] as kotlinx.serialization.json.JsonObject)["cleanDeleted"].toString())
+    assertEquals("""{"on":false}""", written["telemetry"].toString())
+  }
+
+  @Test
+  fun `a file with a setting of the wrong kind gives the defaults for everything and is kept beside the new one`() = withTempHome { home ->
+    val broken = """{"version":1,"notify":{"finished":false},"customAgents":[{"id":"custom:x","name":"X","command":"x --acp"}]}"""
+    Files.writeString(home.resolve("settings.json"), broken)
+    val notices = ArrayList<String>()
+    val settings = J3Settings(notice = { notices += it }).also { it.load() }
+    assertEquals(SettingsValues(), settings.values.value)
+    assertEquals(1, notices.size, notices.toString())
+    assertEquals(broken, Files.readString(home.resolve("settings.json.bad")))
+    assertFalse(Files.exists(home.resolve("settings.json")))
+    settings.updateAll { it.copy(welcomed = true) }
+    assertEquals(broken, Files.readString(home.resolve("settings.json.bad")))
+    assertEquals(SettingsValues(welcomed = true), J3Settings().also { it.load() }.values.value)
+  }
+
+  @Test
+  fun `changes made before the file was read are made to what the file holds`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"notify":{"finished":false},"defaults":{"agentId":"codex"},"welcomed":true}""")
+    val settings = J3Settings()
+    settings.change { it.copy(worktrees = WorktreeSettings(root = "/trees")) }
+    assertEquals(SettingsValues(worktrees = WorktreeSettings(root = "/trees")), settings.values.value)
+    settings.load()
+    assertEquals(SettingsValues(NotifySettings(finished = false), NewThreadDefaults(agentId = "codex"), WorktreeSettings(root = "/trees"), emptyList(), true), settings.values.value)
+    settings.save()
+    assertEquals(settings.values.value, J3Settings().also { it.load() }.values.value)
+  }
+
+  @Test
+  fun `whoever listens is told the settings once they are read and at every change, before the change is on the disk`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"worktrees":{"root":"/trees"}}""")
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val told = java.util.concurrent.CopyOnWriteArrayList<String?>()
+      val service = BackgroundSettings(scope, J3Settings(), onValues = { told += it.worktrees.root })
+      kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { assertEquals(WorktreeSettings(root = "/trees"), service.loadedValues().worktrees) } }
+      assertEquals(listOf<String?>("/trees"), ArrayList(told))
+      service.change { it.copy(worktrees = WorktreeSettings(root = null)) }
+      assertEquals(listOf("/trees", null), ArrayList(told))
+      assertEquals(null, service.values.value.worktrees.root)
+    }
+    finally {
+      scope.cancel()
+    }
+  }
 }

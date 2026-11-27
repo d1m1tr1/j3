@@ -236,4 +236,27 @@ class WorktreeManagerTest {
     assertFalse(home.resolve("worktrees").exists())
     assertEquals(emptyList<String>(), manager.branches(home.resolve("nowhere").toString()))
   }
+
+  @Test
+  fun `worktrees are made under the folder of the settings when it names one, and under the home otherwise`() = withRepo { home, repo ->
+    val standard = home.resolve("worktrees")
+    assertEquals(standard, worktreesRoot(null))
+    assertEquals(standard, worktreesRoot("  "))
+    // Relative to nothing j3 knows: not used.
+    assertEquals(standard, worktreesRoot("trees"))
+    assertEquals(Path.of("/Volumes/work/trees"), worktreesRoot(" /Volumes/work/trees/ "))
+    assertEquals(Path.of(System.getProperty("user.home"), "trees"), worktreesRoot("~/trees"))
+    assertEquals(standard, worktreesRoot("/trees/\u0000"))
+    val before = WorktreeRoot.configured
+    try {
+      WorktreeRoot.configured = home.resolve("elsewhere").toString()
+      val worktree = WorktreeManager().create(repo.toString(), "Add share links")
+      assertEquals(home.resolve("elsewhere/postplan/add-share-links").toString(), worktree.path)
+      WorktreeRoot.configured = null
+      assertEquals(home.resolve("worktrees/postplan/add-share-links-2").toString(), WorktreeManager().create(repo.toString(), "Add share links").path)
+    }
+    finally {
+      WorktreeRoot.configured = before
+    }
+  }
 }

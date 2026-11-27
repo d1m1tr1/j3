@@ -373,11 +373,16 @@ internal class ThreadsController(private val project: Project, private val scope
   /** [newThread] in the project with this folder; null is "where the last thread was". */
   fun newThreadIn(inFront: String?) {
     scope.launch(Dispatchers.IO) {
-      val defaults = newThreadDefaults(sessions.store.list(), inFront, AgentDefinitions.all().map { it.id }.toSet())
+      // Once the settings file was read: a thread must not start on the defaults by accident.
+      val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
+      val defaults = newThreadDefaults(sessions.store.list(), inFront, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
       // A project whose folder is gone cannot hold a new thread; such a thread starts with no project.
       val folder = defaults.project?.takeIf { java.nio.file.Files.isDirectory(java.nio.file.Path.of(it)) && !Scratch.isScratch(it) }
       val created = if (folder == null) {
-        sessions.store.create(Scratch.newFolder(id = java.util.UUID.randomUUID().toString()).toString(), defaults.agentId, null, "New thread")
+        sessions.store.create(
+          Scratch.newFolder(id = java.util.UUID.randomUUID().toString()).toString(), defaults.agentId, defaults.modelId, "New thread",
+          effortId = defaults.effortId, permissionMode = defaults.permissionMode,
+        )
       }
       else {
         J3Projects().add(folder)
@@ -386,8 +391,10 @@ internal class ThreadsController(private val project: Project, private val scope
         val manager = WorktreeManager()
         val repository = defaults.wantsWorktree && runCatching { manager.isRepository(folder) }.getOrDefault(false)
         val checked = checkedDefaults(defaults, repository, if (repository) runCatching { manager.branches(folder) }.getOrDefault(emptyList()) else emptyList())
-        val thread = sessions.store.create(folder, checked.agentId, null, "New thread", wantsWorktree = checked.wantsWorktree)
-        if (checked.baseBranch != null) sessions.store.update(thread.id) { it.copy(baseBranch = checked.baseBranch) } else thread
+        sessions.store.create(
+          folder, checked.agentId, checked.modelId, "New thread", wantsWorktree = checked.wantsWorktree,
+          effortId = checked.effortId, permissionMode = checked.permissionMode, baseBranch = checked.baseBranch,
+        )
       }
       withContext(Dispatchers.EDT) { open(created.id) }
     }

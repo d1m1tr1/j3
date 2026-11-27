@@ -78,13 +78,13 @@ class NewThreadRowTest {
 
   @Test
   fun `what New carries over is checked against the folder as it is now`() {
-    val carried = NewThreadDefaults("/code/site", "replay", true, "release")
+    val carried = NewThreadStart("/code/site", "replay", true, "release")
     assertEquals(carried, checkedDefaults(carried, isRepository = true, branches = listOf("main", "release")))
     // The branch is gone: a worktree still, from where the checkout is.
     assertEquals(carried.copy(baseBranch = null), checkedDefaults(carried, isRepository = true, branches = listOf("main")))
     // No longer a repository: no worktree, and no branch to start one from.
-    assertEquals(NewThreadDefaults("/code/site", "replay", false, null), checkedDefaults(carried, isRepository = false, branches = emptyList()))
-    assertEquals(NewThreadDefaults(null, "replay", false, null), checkedDefaults(carried.copy(project = null), isRepository = true, branches = listOf("release")))
+    assertEquals(NewThreadStart("/code/site", "replay", false, null), checkedDefaults(carried, isRepository = false, branches = emptyList()))
+    assertEquals(NewThreadStart(null, "replay", false, null), checkedDefaults(carried.copy(project = null), isRepository = true, branches = listOf("release")))
   }
 
   @Test
@@ -94,14 +94,72 @@ class NewThreadRowTest {
     val all = listOf(older, last)
     val known = setOf("claude", "replay")
     // The switcher's choice wins; the worktree choice belongs to the project it was made for.
-    assertEquals(NewThreadDefaults("/code/app", "replay", false, null), newThreadDefaults(all, "/code/app", known, isScratch = { false }))
-    assertEquals(NewThreadDefaults("/code/site", "replay", true, "release"), newThreadDefaults(all, null, known, isScratch = { false }))
-    assertEquals(NewThreadDefaults("/code/site", "replay", true, "release"), newThreadDefaults(all, "/code/site/", known, isScratch = { false }))
-    assertEquals(NewThreadDefaults(null, "replay", false, null), newThreadDefaults(all, SCRATCH_PROJECT, known, isScratch = { false }))
+    assertEquals(NewThreadStart("/code/app", "replay", false, null), newThreadDefaults(all, "/code/app", known, isScratch = { false }))
+    assertEquals(NewThreadStart("/code/site", "replay", true, "release"), newThreadDefaults(all, null, known, isScratch = { false }))
+    assertEquals(NewThreadStart("/code/site", "replay", true, "release"), newThreadDefaults(all, "/code/site/", known, isScratch = { false }))
+    assertEquals(NewThreadStart(null, "replay", false, null), newThreadDefaults(all, SCRATCH_PROJECT, known, isScratch = { false }))
     // The last thread had no project: neither has this one, in a folder of its own.
-    assertEquals(NewThreadDefaults(null, "replay", false, null), newThreadDefaults(all, null, known, isScratch = { it == "/code/site" }))
-    assertEquals(NewThreadDefaults(null, "claude", false, null), newThreadDefaults(emptyList(), null, known, isScratch = { false }))
+    assertEquals(NewThreadStart(null, "replay", false, null), newThreadDefaults(all, null, known, isScratch = { it == "/code/site" }))
+    assertEquals(NewThreadStart(null, "claude", false, null), newThreadDefaults(emptyList(), null, known, isScratch = { false }))
     // An agent that no longer exists is not carried over.
     assertEquals("claude", newThreadDefaults(all, null, setOf("claude"), isScratch = { false }).agentId)
+  }
+
+  private val modes = mapOf(
+    "claude" to j3.permissions.PermissionMode.entries.toList(),
+    "replay" to listOf(j3.permissions.PermissionMode.SUPERVISED, j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, j3.permissions.PermissionMode.FULL_ACCESS),
+  )
+
+  private fun started(threads: List<J3Thread>, inFront: String?, chosen: j3.settings.NewThreadDefaults, known: Set<String> = setOf("claude", "replay")) =
+    newThreadDefaults(threads, inFront, known, isScratch = { false }, chosen = chosen, modesOf = { modes[it].orEmpty() })
+
+  @Test
+  fun `a new thread starts with what the settings say`() {
+    val last = thread(project = "/code/app", agent = "replay", worktree = false, createdAt = 5)
+    val chosen = j3.settings.NewThreadDefaults("claude", "opus", "high", j3.permissions.PermissionMode.AUTO, worktree = true)
+    assertEquals(
+      NewThreadStart("/code/app", "claude", true, null, "opus", "high", j3.permissions.PermissionMode.AUTO),
+      started(listOf(last), null, chosen),
+    )
+    // Without a project there is no worktree; the rest holds.
+    assertEquals(NewThreadStart(null, "claude", false, null, "opus", "high", j3.permissions.PermissionMode.AUTO), started(listOf(last), SCRATCH_PROJECT, chosen))
+  }
+
+  @Test
+  fun `with no agent chosen in the settings a new thread has the agent used last, and that agent's own model and effort`() {
+    val last = thread(project = "/code/app", agent = "replay", createdAt = 5)
+    assertEquals(
+      NewThreadStart("/code/app", "replay", false, null, null, null, j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS),
+      started(listOf(last), null, j3.settings.NewThreadDefaults(null, "opus", "high", j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS)),
+    )
+  }
+
+  @Test
+  fun `an agent of the settings that is not there gives the agent used last, without the model and effort chosen for the other`() {
+    val last = thread(project = "/code/app", agent = "replay", createdAt = 5)
+    assertEquals(
+      NewThreadStart("/code/app", "replay", false, null, null, null, j3.permissions.PermissionMode.SUPERVISED),
+      started(listOf(last), null, j3.settings.NewThreadDefaults("custom:gone", "its-model", "high")),
+    )
+  }
+
+  @Test
+  fun `a mode of the settings that the agent does not have gives Supervised`() {
+    val chosen = j3.settings.NewThreadDefaults("replay", permissionMode = j3.permissions.PermissionMode.AUTO)
+    assertEquals(j3.permissions.PermissionMode.SUPERVISED, started(emptyList(), null, chosen).permissionMode)
+    assertEquals(j3.permissions.PermissionMode.FULL_ACCESS, started(emptyList(), null, chosen.copy(permissionMode = j3.permissions.PermissionMode.FULL_ACCESS)).permissionMode)
+  }
+
+  @Test
+  fun `the worktree of the settings is asked for in every project, and the branch of the last thread only in its own`() {
+    val last = thread(project = "/code/site", agent = "claude", worktree = true, base = "release", createdAt = 5)
+    val chosen = j3.settings.NewThreadDefaults(worktree = true)
+    assertEquals(NewThreadStart("/code/site", "claude", true, "release"), started(listOf(last), null, chosen))
+    assertEquals(NewThreadStart("/code/app", "claude", true, null), started(listOf(last), "/code/app", chosen))
+    // This checkout is the choice: the last thread's worktree is not carried over.
+    assertEquals(NewThreadStart("/code/site", "claude", false, null), started(listOf(last), null, j3.settings.NewThreadDefaults(worktree = false)))
+    // No choice: as the last thread of the project.
+    assertEquals(NewThreadStart("/code/site", "claude", true, "release"), started(listOf(last), null, j3.settings.NewThreadDefaults()))
+    assertEquals(NewThreadStart("/code/app", "claude", false, null), started(listOf(last), "/code/app", j3.settings.NewThreadDefaults()))
   }
 }
