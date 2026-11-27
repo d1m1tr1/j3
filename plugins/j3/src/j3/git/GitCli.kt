@@ -76,10 +76,13 @@ internal fun runGit(
  */
 internal fun runProcess(
   dir: String, command: List<String>, timeoutSeconds: Long, environment: Map<String, String> = emptyMap(), maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
+  /** Variables the command must not get, whatever this process has and whatever [environment] says. */
+  unset: Set<String> = emptySet(),
 ): GitRun {
   run {
     val builder = ProcessBuilder(command).directory(Path.of(dir).toFile())
     builder.environment().putAll(environment)
+    for (name in unset) builder.environment().remove(name)
     val process = try {
       builder.start()
     }

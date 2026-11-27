@@ -87,13 +87,71 @@ class CloneProjectTest {
   fun `the command disables hooks and submodules and passes the address after the end of options`() = withTemp { root ->
     val target = ok("https://example.com/acme/postplan.git", root)
     assertEquals(
-      listOf("-c", "core.hooksPath=/dev/null", "clone", "--no-checkout", "--no-recurse-submodules", "--", "https://example.com/acme/postplan.git", root.resolve("postplan").toString()),
+      listOf(
+        "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
+        "clone", "--template=", "--no-checkout", "--no-recurse-submodules", "--", "https://example.com/acme/postplan.git", root.resolve("postplan").toString(),
+      ),
       cloneCommand(target),
     )
-    // The external-command transport is never switched on, and only the transports of the accepted forms are let through.
-    assertFalse(cloneCommand(target).any { it.contains("protocol.ext") })
+    // Submodules are never asked for, and only the transports of the accepted forms are let through.
+    assertFalse(cloneCommand(target).any { it == "--recurse-submodules" })
     assertEquals("https:ssh:file", CLONE_ENVIRONMENT["GIT_ALLOW_PROTOCOL"])
     assertEquals("0", CLONE_ENVIRONMENT["GIT_TERMINAL_PROMPT"])
+    // The configuration of the user and of the machine is not read, and no template folder is taken from outside.
+    assertEquals("/dev/null", CLONE_ENVIRONMENT["GIT_CONFIG_GLOBAL"])
+    assertEquals("/dev/null", CLONE_ENVIRONMENT["GIT_CONFIG_SYSTEM"])
+    assertEquals("1", CLONE_ENVIRONMENT["GIT_CONFIG_NOSYSTEM"])
+    assertEquals(setOf("GIT_TEMPLATE_DIR"), CLONE_UNSET)
+    // The one thing taken from the user's configuration: the credential helpers, each passed by itself after the list is emptied.
+    val withHelpers = cloneCommand(target, listOf("osxkeychain", "!gh auth git-credential"))
+    val at = withHelpers.indexOf("clone")
+    assertEquals(listOf("-c", "credential.helper=", "-c", "credential.helper=osxkeychain", "-c", "credential.helper=!gh auth git-credential"), withHelpers.subList(at - 6, at))
+  }
+
+  @Test
+  fun `the credential helpers are read from the user's configuration, and nothing else is`() = withTemp { dir ->
+    val config = dir.resolve("gitconfig")
+    Files.writeString(config, "[credential]\n\thelper = osxkeychain\n\thelper = \"!gh auth git-credential\"\n[url \"file:///elsewhere\"]\n\tinsteadOf = file:///typed\n")
+    assertEquals(listOf("osxkeychain", "!gh auth git-credential"), credentialHelpers(dir.toString(), mapOf("GIT_CONFIG_GLOBAL" to config.toString())))
+    Files.writeString(config, "[core]\n\teditor = vi\n")
+    assertEquals(emptyList<String>(), credentialHelpers(dir.toString(), mapOf("GIT_CONFIG_GLOBAL" to config.toString())))
+  }
+
+  @Test
+  fun `the user's configuration cannot run a program or send the clone to another address`() = withTemp { dir ->
+    val (source, template, marker) = source(dir)
+    // Another repository, which the user's configuration would send every clone of the source to.
+    val other = gitRepo(dir.resolve("other"))
+    Files.writeString(other.resolve("README.md"), "the other repository\n")
+    git(other, "add", "-A")
+    git(other, "commit", "-q", "-m", "other")
+    val config = dir.resolve("gitconfig")
+    Files.writeString(config, "[init]\n\ttemplateDir = $template\n[url \"file://$other\"]\n\tinsteadOf = file://$source\n")
+    val environment = mapOf("GIT_CONFIG_GLOBAL" to config.toString(), "GIT_TEMPLATE_DIR" to template.toString())
+    // The fixture is a real one: an ordinary clone with that configuration goes to the other repository and runs the hook.
+    val control = ProcessBuilder("git", "clone", "-q", "--", "file://$source", dir.resolve("control").toString()).redirectErrorStream(true)
+    control.environment()["GIT_CONFIG_GLOBAL"] = config.toString()
+    assertEquals(0, control.start().also { it.inputStream.readAllBytes() }.waitFor())
+    assertEquals("the other repository\n", Files.readString(dir.resolve("control/README.md")))
+    assertTrue(Files.exists(marker), "the fixture's hook must run in an ordinary clone")
+    Files.delete(marker)
+
+    val target = ok("file://$source", dir.resolve("projects"))
+    assertEquals(CloneOutcome.Done(target.folder), blocking { cloneProject(target, environment = environment) })
+    assertEquals("hello\n", Files.readString(target.folder.resolve("README.md")))
+    assertFalse(Files.exists(marker), "a hook ran during the clone")
+    assertFalse(Files.exists(target.folder.resolve(".git/hooks/post-checkout")), "a hook of the user's template was copied into the clone")
+    assertEquals("file://$source", git(target.folder, "remote", "get-url", "origin").let { it })
+  }
+
+  @Test
+  fun `when the filters of the clone cannot be listed nothing is checked out and the folder goes`() = withTemp { dir ->
+    val source = gitRepo(dir.resolve("source"))
+    val target = ok("file://$source", dir.resolve("projects"))
+    val outcome = blocking { cloneProject(target, listConfig = listOf("git", "config", "--no-such-option")) }
+    assertTrue(outcome is CloneOutcome.Failed, outcome.toString())
+    assertTrue((outcome as CloneOutcome.Failed).reason.startsWith("The clone's filters could not be listed"), outcome.reason)
+    assertFalse(Files.exists(target.folder))
   }
 
   @Test

@@ -81,18 +81,40 @@ private fun freeFolder(root: Path, name: String): Path {
 }
 
 /**
- * git's arguments for the clone. Hooks are off for the run, so nothing a template or the repository brings is run;
- * submodules are not fetched; the address comes after `--`, so nothing in it is read as an option. No file is
- * checked out by it: that is done by [checkoutCommand], with the user's filters off.
+ * git's arguments for the clone. Hooks are off for the run and no template is copied, so nothing a template or the
+ * repository brings is run; the transports that run a command are off; submodules are not fetched; the address
+ * comes after `--`, so nothing in it is read as an option. No file is checked out by it: that is done by
+ * [checkoutCommand], with every filter off. [credentialHelpers] are the user's own, passed one by one: the clone
+ * reads nothing else of the user's configuration ([CLONE_ENVIRONMENT]).
  */
-fun cloneCommand(target: CloneTarget.Ok): List<String> =
-  listOf("-c", "core.hooksPath=/dev/null", "clone", "--no-checkout", "--no-recurse-submodules", "--", target.url, target.folder.toString())
+fun cloneCommand(target: CloneTarget.Ok, credentialHelpers: List<String> = emptyList()): List<String> =
+  listOf("-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false") +
+  // An empty value first empties the list, so only the helpers named here are asked.
+  (if (credentialHelpers.isEmpty()) emptyList() else (listOf("") + credentialHelpers).flatMap { listOf("-c", "credential.helper=$it") }) +
+  listOf("clone", "--template=", "--no-checkout", "--no-recurse-submodules", "--", target.url, target.folder.toString())
 
 /**
- * What every git command of a clone runs with: no question on a terminal, and no transport but those of the accepted
- * forms, whatever the address leads to.
+ * What every git command of a clone runs with: no question on a terminal, no transport but those of the accepted
+ * forms, whatever the address leads to, and neither the user's configuration nor the machine's. A configuration can
+ * name a program to run and can send an address somewhere else; a clone takes nothing from it.
  */
-val CLONE_ENVIRONMENT: Map<String, String> = mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_ALLOW_PROTOCOL" to "https:ssh:file")
+val CLONE_ENVIRONMENT: Map<String, String> = mapOf(
+  "GIT_TERMINAL_PROMPT" to "0", "GIT_ALLOW_PROTOCOL" to "https:ssh:file",
+  "GIT_CONFIG_GLOBAL" to "/dev/null", "GIT_CONFIG_SYSTEM" to "/dev/null", "GIT_CONFIG_NOSYSTEM" to "1",
+)
+
+/** Variables no git command of a clone gets: a template folder from outside would bring hooks. */
+val CLONE_UNSET: Set<String> = setOf("GIT_TEMPLATE_DIR")
+
+/**
+ * The credential helpers of the user's own git configuration, in its order. They are the one thing a clone takes
+ * from that configuration: without them a private repository could not be cloned over https. Run in [dir] with
+ * [environment], which is not the clone's: this is the one command that reads the user's configuration.
+ */
+internal fun credentialHelpers(dir: String, environment: Map<String, String> = emptyMap()): List<String> {
+  val listed = runProcess(dir, listOf("git", "config", "--global", "--get-all", "credential.helper"), 10, environment + mapOf("GIT_TERMINAL_PROMPT" to "0"))
+  return if (listed.ok) listed.output.lines().map { it.trim() }.filter { it.isNotEmpty() } else emptyList()
+}
 
 /** The names of the filters in a list of git configuration keys, one key on a line: `filter.<name>.<setting>`. */
 fun filterNames(configKeys: String): Set<String> =
@@ -168,10 +190,11 @@ private class CloneFolders {
 suspend fun cloneProject(
   target: CloneTarget.Ok, environment: Map<String, String> = emptyMap(),
   command: List<String>? = null, timeoutSeconds: Long = CLONE_TIMEOUT_SECONDS,
+  listConfig: List<String> = LIST_CONFIG,
 ): CloneOutcome {
   val folders = CloneFolders()
   try {
-    return runInterruptible(Dispatchers.IO) { cloneBlocking(target, CLONE_ENVIRONMENT + environment, command, timeoutSeconds, folders).also { folders.outcome = it } }
+    return runInterruptible(Dispatchers.IO) { cloneBlocking(target, environment, command, timeoutSeconds, folders, listConfig).also { folders.outcome = it } }
   }
   catch (e: kotlinx.coroutines.CancellationException) {
     // Cancelled in the moment the clone was done: nobody will get the folder, so it goes like any cancelled clone's.
@@ -180,7 +203,14 @@ suspend fun cloneProject(
   }
 }
 
-private fun cloneBlocking(target: CloneTarget.Ok, environment: Map<String, String>, command: List<String>?, timeoutSeconds: Long, folders: CloneFolders): CloneOutcome {
+/** What lists the configuration keys of the fresh clone: it never fails because there is nothing to list. */
+private val LIST_CONFIG = listOf("git", "config", "--name-only", "--list")
+
+/** [given] is the environment of the caller. The clone's own settings come after it and win: nothing in [given] can undo them. */
+private fun cloneBlocking(
+  target: CloneTarget.Ok, given: Map<String, String>, command: List<String>?, timeoutSeconds: Long, folders: CloneFolders, listConfig: List<String>,
+): CloneOutcome {
+  val environment = given + CLONE_ENVIRONMENT
   val root = target.folder.parent
   try {
     // The root is j3's only if this call made it; one that anybody else made, in this moment too, is theirs.
@@ -200,14 +230,19 @@ private fun cloneBlocking(target: CloneTarget.Ok, environment: Map<String, Strin
     val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(timeoutSeconds)
     fun left() = ((deadline - System.nanoTime()) / 1_000_000_000).coerceAtLeast(1)
     val folder = target.folder.toString()
-    val clone = runProcess(root.toString(), command ?: (listOf("git") + cloneCommand(target)), timeoutSeconds, environment)
+    // The helpers are read from the user's configuration, with the caller's environment; the clone itself does not see it.
+    val clone = runProcess(
+      root.toString(), command ?: (listOf("git") + cloneCommand(target, credentialHelpers(root.toString(), given))), timeoutSeconds, environment, unset = CLONE_UNSET,
+    )
     if (!clone.ok) return failed(clone)
     // A stand-in command (tests, the dev command) has made no repository to check out.
     if (command == null) {
       // A repository without a commit has no files to put in place.
-      if (runProcess(folder, listOf("git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"), left(), environment).ok) {
-        val keys = runProcess(folder, listOf("git", "config", "--name-only", "--get-regexp", "^filter\\."), left(), environment)
-        val checkout = runProcess(folder, listOf("git") + checkoutCommand(filterNames(keys.output)), left(), environment)
+      if (runProcess(folder, listOf("git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"), left(), environment, unset = CLONE_UNSET).ok) {
+        val keys = runProcess(folder, listConfig, left(), environment, unset = CLONE_UNSET)
+        // Without the list a filter could run on the files: no file is put in place, and the clone goes.
+        if (!keys.ok) return CloneOutcome.Failed("The clone's filters could not be listed, so no file was checked out: ${keys.reason()}")
+        val checkout = runProcess(folder, listOf("git") + checkoutCommand(filterNames(keys.output)), left(), environment, unset = CLONE_UNSET)
         if (!checkout.ok) return failed(checkout)
       }
     }
