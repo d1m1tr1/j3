@@ -101,7 +101,10 @@ class CloneProjectTest {
     assertEquals("/dev/null", CLONE_ENVIRONMENT["GIT_CONFIG_GLOBAL"])
     assertEquals("/dev/null", CLONE_ENVIRONMENT["GIT_CONFIG_SYSTEM"])
     assertEquals("1", CLONE_ENVIRONMENT["GIT_CONFIG_NOSYSTEM"])
-    assertEquals(setOf("GIT_TEMPLATE_DIR"), CLONE_UNSET)
+    // Nor a configuration, a git folder or git's own programs through the environment.
+    for (name in listOf("GIT_TEMPLATE_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXEC_PATH", "GIT_PROXY_COMMAND")) {
+      assertTrue(name in CLONE_UNSET, name)
+    }
     // The one thing taken from the user's configuration: the credential helpers, each passed by itself after the list is emptied.
     val withHelpers = cloneCommand(target, listOf("osxkeychain", "!gh auth git-credential"))
     val at = withHelpers.indexOf("clone")
@@ -115,6 +118,12 @@ class CloneProjectTest {
     assertEquals(listOf("osxkeychain", "!gh auth git-credential"), credentialHelpers(dir.toString(), mapOf("GIT_CONFIG_GLOBAL" to config.toString())))
     Files.writeString(config, "[core]\n\teditor = vi\n")
     assertEquals(emptyList<String>(), credentialHelpers(dir.toString(), mapOf("GIT_CONFIG_GLOBAL" to config.toString())))
+    // An empty value takes back the helpers before it: only what comes after it is the user's choice.
+    Files.writeString(config, "[credential]\n\thelper = old-helper\n\thelper =\n\thelper = current-helper\n")
+    assertEquals(listOf("current-helper"), credentialHelpers(dir.toString(), mapOf("GIT_CONFIG_GLOBAL" to config.toString())))
+    assertEquals(listOf("b", "c d"), helpersOf("a\u0000\u0000b\u0000c d\u0000"))
+    assertEquals(emptyList<String>(), helpersOf("a\u0000\u0000"))
+    assertEquals(emptyList<String>(), helpersOf(""))
   }
 
   @Test
@@ -137,11 +146,26 @@ class CloneProjectTest {
     Files.delete(marker)
 
     val target = ok("file://$source", dir.resolve("projects"))
-    assertEquals(CloneOutcome.Done(target.folder), blocking { cloneProject(target, environment = environment) })
+    // A configuration given through the environment is no way round either.
+    val injected = environment + mapOf("GIT_CONFIG_COUNT" to "1", "GIT_CONFIG_KEY_0" to "url.file://$other.insteadOf", "GIT_CONFIG_VALUE_0" to "file://$source")
+    assertEquals(CloneOutcome.Done(target.folder), blocking { cloneProject(target, environment = injected) })
     assertEquals("hello\n", Files.readString(target.folder.resolve("README.md")))
     assertFalse(Files.exists(marker), "a hook ran during the clone")
     assertFalse(Files.exists(target.folder.resolve(".git/hooks/post-checkout")), "a hook of the user's template was copied into the clone")
     assertEquals("file://$source", git(target.folder, "remote", "get-url", "origin").let { it })
+  }
+
+  @Test
+  fun `the helpers of a clone come from the user's own configuration, never from what the caller passes`() = withTemp { dir ->
+    val source = gitRepo(dir.resolve("source"))
+    val config = dir.resolve("gitconfig")
+    Files.writeString(config, "[credential]\n\thelper = from-the-caller\n")
+    val asked = ArrayList<String>()
+    val target = ok("file://$source", dir.resolve("projects"))
+    val outcome = blocking { cloneProject(target, environment = mapOf("GIT_CONFIG_GLOBAL" to config.toString()), helpers = { where -> asked += where; emptyList() }) }
+    assertEquals(CloneOutcome.Done(target.folder), outcome)
+    // Asked once, for the clone's own folder, and not handed the caller's environment.
+    assertEquals(listOf(target.folder.parent.toString()), asked)
   }
 
   @Test

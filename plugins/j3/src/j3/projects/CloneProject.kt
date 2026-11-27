@@ -103,17 +103,35 @@ val CLONE_ENVIRONMENT: Map<String, String> = mapOf(
   "GIT_CONFIG_GLOBAL" to "/dev/null", "GIT_CONFIG_SYSTEM" to "/dev/null", "GIT_CONFIG_NOSYSTEM" to "1",
 )
 
-/** Variables no git command of a clone gets: a template folder from outside would bring hooks. */
-val CLONE_UNSET: Set<String> = setOf("GIT_TEMPLATE_DIR")
+/**
+ * Variables no git command of a clone gets, whoever set them: a template folder would bring hooks, a configuration
+ * given through the environment would undo [CLONE_ENVIRONMENT], and the rest would point git at another folder or
+ * at other programs. What the user set for signing in (`GIT_SSH_COMMAND`, `GIT_ASKPASS`) stays: it is the user's
+ * own environment, not something a configuration file or a repository can set.
+ */
+val CLONE_UNSET: Set<String> = setOf(
+  "GIT_TEMPLATE_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_EXEC_PATH", "GIT_PROXY_COMMAND", "GIT_EXTERNAL_DIFF",
+)
 
 /**
  * The credential helpers of the user's own git configuration, in its order. They are the one thing a clone takes
  * from that configuration: without them a private repository could not be cloned over https. Run in [dir] with
- * [environment], which is not the clone's: this is the one command that reads the user's configuration.
+ * [environment], which is for tests: this is the one command that reads the user's configuration.
  */
 internal fun credentialHelpers(dir: String, environment: Map<String, String> = emptyMap()): List<String> {
-  val listed = runProcess(dir, listOf("git", "config", "--global", "--get-all", "credential.helper"), 10, environment + mapOf("GIT_TERMINAL_PROMPT" to "0"))
-  return if (listed.ok) listed.output.lines().map { it.trim() }.filter { it.isNotEmpty() } else emptyList()
+  // NUL between the values: a value can hold spaces and line breaks, and an empty one means something.
+  val listed = runProcess(dir, listOf("git", "config", "--global", "-z", "--get-all", "credential.helper"), 10, environment + mapOf("GIT_TERMINAL_PROMPT" to "0"), unset = CLONE_UNSET)
+  return if (listed.ok) helpersOf(listed.stdout.decodeToString()) else emptyList()
+}
+
+/**
+ * The helpers in git's NUL-separated list of `credential.helper` values. An empty value takes back every helper
+ * before it, as it does for git: only the ones after the last empty value count.
+ */
+fun helpersOf(listed: String): List<String> {
+  val values = listed.split('\u0000').let { if (it.lastOrNull() == "") it.dropLast(1) else it }
+  return values.subList(values.lastIndexOf("") + 1, values.size)
 }
 
 /** The names of the filters in a list of git configuration keys, one key on a line: `filter.<name>.<setting>`. */
@@ -127,7 +145,7 @@ fun filterNames(configKeys: String): Set<String> =
  * stored.
  */
 fun checkoutCommand(filters: Set<String>): List<String> =
-  listOf("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false") +
+  listOf("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never", "-c", "submodule.recurse=false") +
   filters.sorted().flatMap { name -> listOf("smudge=", "process=", "clean=", "required=false").flatMap { listOf("-c", "filter.$name.$it") } } +
   listOf("reset", "--hard", "--quiet")
 
@@ -191,10 +209,12 @@ suspend fun cloneProject(
   target: CloneTarget.Ok, environment: Map<String, String> = emptyMap(),
   command: List<String>? = null, timeoutSeconds: Long = CLONE_TIMEOUT_SECONDS,
   listConfig: List<String> = LIST_CONFIG,
+  /** Gives the user's credential helpers, asked in the folder given. It is never handed [environment]. */
+  helpers: (dir: String) -> List<String> = { credentialHelpers(it) },
 ): CloneOutcome {
   val folders = CloneFolders()
   try {
-    return runInterruptible(Dispatchers.IO) { cloneBlocking(target, environment, command, timeoutSeconds, folders, listConfig).also { folders.outcome = it } }
+    return runInterruptible(Dispatchers.IO) { cloneBlocking(target, environment, command, timeoutSeconds, folders, listConfig, helpers).also { folders.outcome = it } }
   }
   catch (e: kotlinx.coroutines.CancellationException) {
     // Cancelled in the moment the clone was done: nobody will get the folder, so it goes like any cancelled clone's.
@@ -209,6 +229,7 @@ private val LIST_CONFIG = listOf("git", "config", "--name-only", "--list")
 /** [given] is the environment of the caller. The clone's own settings come after it and win: nothing in [given] can undo them. */
 private fun cloneBlocking(
   target: CloneTarget.Ok, given: Map<String, String>, command: List<String>?, timeoutSeconds: Long, folders: CloneFolders, listConfig: List<String>,
+  helpers: (String) -> List<String>,
 ): CloneOutcome {
   val environment = given + CLONE_ENVIRONMENT
   val root = target.folder.parent
@@ -230,9 +251,10 @@ private fun cloneBlocking(
     val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(timeoutSeconds)
     fun left() = ((deadline - System.nanoTime()) / 1_000_000_000).coerceAtLeast(1)
     val folder = target.folder.toString()
-    // The helpers are read from the user's configuration, with the caller's environment; the clone itself does not see it.
+    // The helpers are read from the user's own configuration, by a command of its own; the clone does not see that
+    // configuration, and what the caller passed has no say in where it is.
     val clone = runProcess(
-      root.toString(), command ?: (listOf("git") + cloneCommand(target, credentialHelpers(root.toString(), given))), timeoutSeconds, environment, unset = CLONE_UNSET,
+      root.toString(), command ?: (listOf("git") + cloneCommand(target, helpers(root.toString()))), timeoutSeconds, environment, unset = CLONE_UNSET,
     )
     if (!clone.ok) return failed(clone)
     // A stand-in command (tests, the dev command) has made no repository to check out.
