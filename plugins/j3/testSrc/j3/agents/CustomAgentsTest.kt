@@ -1,0 +1,278 @@
+package j3.agents
+
+import j3.permissions.PermissionMode
+import j3.settings.CustomAgent
+import j3.sessions.ThreadSession
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withTempHome
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+
+class CustomAgentsTest {
+  @Test
+  fun `a command line is split as a shell splits it`() {
+    assertEquals(listOf("gemini", "--acp"), parseCommandLine("gemini --acp"))
+    assertEquals(listOf("gemini", "--acp"), parseCommandLine("  gemini \t --acp \n"))
+    assertEquals(listOf("/Applications/My Agent/bin/agent", "--name", "two words"), parseCommandLine("\"/Applications/My Agent/bin/agent\" --name 'two words'"))
+    assertEquals(listOf("/Applications/My Agent/agent"), parseCommandLine("/Applications/My\\ Agent/agent"))
+    assertEquals(listOf("a", "", "b", ""), parseCommandLine("a '' b \"\""))
+    // Quotes join with what stands beside them.
+    assertEquals(listOf("--name=two words", "ab"), parseCommandLine("--name='two words' a\"b\""))
+    assertEquals(listOf("say \"hi\" \\ there"), parseCommandLine("\"say \\\"hi\\\" \\\\ there\""))
+    // In single quotes everything is as it stands; in double quotes a backslash before any other character stays.
+    assertEquals(listOf("a\\b \"c\"", "a\\b"), parseCommandLine("'a\\b \"c\"' \"a\\b\""))
+    assertEquals(emptyList<String>(), parseCommandLine("   "))
+  }
+
+  @Test
+  fun `nothing in a command line is expanded or run`() {
+    assertEquals(listOf("agent", "\$HOME", "~/x", "*.kt", "\$(id)", "`id`", "a;b", "|", "&&", ">", "out"), parseCommandLine("agent \$HOME ~/x *.kt \$(id) `id` a;b | && > out"))
+    assertEquals(listOf("agent", "\$HOME and \$(id)"), parseCommandLine("agent \"\$HOME and \$(id)\""))
+  }
+
+  @Test
+  fun `a command line with a quote that is not closed is no command line`() {
+    assertNull(parseCommandLine("agent 'two words"))
+    assertNull(parseCommandLine("agent \"two words"))
+    assertNull(parseCommandLine("agent two\\"))
+    assertNull(parseCommandLine("agent \"two\\"))
+  }
+
+  @Test
+  fun `what is wrong with an agent is said before it is kept`() {
+    assertNull(customAgentProblem("Gemini", listOf("gemini", "--acp")))
+    assertNull(customAgentProblem("Gemini", listOf("/opt/bin/gemini", "--token-limit", "5", "--key-file=/x")))
+    assertEquals("Give the agent a name.", customAgentProblem(" ", listOf("gemini")))
+    assertEquals("Give the command that starts the agent.", customAgentProblem("Gemini", emptyList()))
+    assertEquals("Give the command that starts the agent.", customAgentProblem("Gemini", listOf(" ")))
+    // Relative to the thread's folder, where a repository could bring a program of that name along.
+    assertEquals("Give the program by its name or with its full path: ./bin/agent would be looked for in each thread's folder.", customAgentProblem("X", listOf("./bin/agent")))
+    assertEquals("Give the program by its name or with its full path: bin/agent would be looked for in each thread's folder.", customAgentProblem("X", listOf("bin/agent")))
+    val secret = "j3 does not keep keys or tokens. Set it in your shell's environment and leave it out of the command."
+    for (command in listOf(
+      listOf("env", "OPENAI_API_KEY=sk-123", "agent"), listOf("agent", "--api-key", "sk-123"), listOf("agent", "--api-key=sk-123"),
+      listOf("agent", "--token", "abc"), listOf("agent", "--auth-token=abc"), listOf("agent", "PASSWORD=x"), listOf("agent", "--client-secret", "x"),
+      listOf("agent", "ANTHROPIC_AUTH_TOKEN=x"),
+    )) assertEquals(secret, customAgentProblem("X", command), command.toString())
+  }
+
+  @Test
+  fun `a new agent gets an id of its own, made of its name`() {
+    assertEquals("custom:gemini-cli", customAgentId("Gemini CLI", emptySet()))
+    assertEquals("custom:gemini-cli-2", customAgentId("Gemini CLI", setOf("custom:gemini-cli")))
+    assertEquals("custom:gemini-cli-3", customAgentId("Gemini CLI", setOf("custom:gemini-cli", "custom:gemini-cli-2")))
+    assertEquals("custom:claude", customAgentId("claude", setOf("claude")))
+    assertEquals("custom:agent", customAgentId("§§", emptySet()))
+  }
+
+  private val builtIn = listOf(AgentDefinitions.claude, AgentDefinitions.codex, AgentDefinitions.replay)
+
+  @Test
+  fun `the agents are the built-in ones and then the user's, and no agent of the user takes the place of a built-in one`() {
+    val custom = listOf(
+      CustomAgent("custom:gemini", "Gemini", listOf("gemini", "--acp")),
+      // An id without the mark of a custom agent gets it: it never is the id of a built-in agent.
+      CustomAgent("claude", "My Claude", listOf("/opt/claude-acp")),
+      CustomAgent("replay", "Replay", listOf("/opt/replay")),
+      // The same id twice: the first is the agent.
+      CustomAgent("custom:gemini", "Gemini again", listOf("other")),
+      // Not an agent: no name, no command, no id.
+      CustomAgent("custom:blank", " ", listOf("x")),
+      CustomAgent("custom:empty", "Empty", emptyList()),
+      CustomAgent(" ", "No id", listOf("x")),
+      CustomAgent("custom:", "No id either", listOf("x")),
+    )
+    val all = mergedAgents(builtIn, custom, emptyList()) { emptyMap() }
+    assertEquals(listOf("claude", "codex", "replay", "custom:gemini", "custom:claude", "custom:replay"), all.map { it.id })
+    assertEquals(listOf("Claude Code", "Codex", "Replay", "Gemini", "My Claude", "Replay"), all.map { it.name })
+    assertSame(AgentDefinitions.claude, all[0])
+    assertSame(AgentDefinitions.replay, all[2])
+  }
+
+  @Test
+  fun `an agent of the user that did not change is the same agent after the settings changed, with the modes it reported`() {
+    val gemini = CustomAgent("custom:gemini", "Gemini", listOf("gemini", "--acp"))
+    val first = mergedAgents(builtIn, listOf(gemini), emptyList()) { emptyMap() }
+    val definition = first.last()
+    definition.modesReported(listOf("default", "acceptEdits"))
+    val second = mergedAgents(builtIn, listOf(gemini, CustomAgent("custom:other", "Other", listOf("other"))), first) { emptyMap() }
+    assertSame(definition, second[3])
+    // With another command it is another agent: nothing is known of it.
+    val changed = mergedAgents(builtIn, listOf(gemini.copy(command = listOf("gemini", "--experimental-acp"))), second) { emptyMap() }
+    assertEquals(listOf(PermissionMode.SUPERVISED), changed.last().modes)
+  }
+
+  @Test
+  fun `an agent of the user is Supervised only until its session reports modes, then has the modes that match j3's by name`() {
+    val definition = mergedAgents(emptyList(), listOf(CustomAgent("custom:x", "X", listOf("x"))), emptyList()) { emptyMap() }.single()
+    assertEquals(listOf(PermissionMode.SUPERVISED), definition.modes)
+    assertEquals(emptyMap<PermissionMode, String>(), definition.modeIds)
+    definition.modesReported(listOf("plan", "default", "acceptEdits", "auto", "bypassPermissions", "yolo"))
+    assertEquals(listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS), definition.modes)
+    assertEquals(
+      mapOf(PermissionMode.SUPERVISED to "default", PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits", PermissionMode.AUTO to "auto", PermissionMode.FULL_ACCESS to "bypassPermissions"),
+      definition.modeIds,
+    )
+    assertEquals(mapOf(PermissionMode.SUPERVISED to "ask", PermissionMode.FULL_ACCESS to "full"), customModeIds(listOf("ask", "full", "edits")))
+    // Names j3 does not know: Supervised only.
+    definition.modesReported(listOf("careful", "fast"))
+    assertEquals(listOf(PermissionMode.SUPERVISED), definition.modes)
+    // A built-in agent keeps the modes j3 knows of it, whatever a session reports.
+    val before = AgentDefinitions.replay.modeIds
+    AgentDefinitions.replay.modesReported(listOf("default"))
+    assertEquals(before, AgentDefinitions.replay.modeIds)
+  }
+
+  private class Reporting(private val modes: List<String>) : AgentConnection {
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null, modeIds = modes)
+    override fun prompt(text: String): Flow<AgentEvent> = flow { emit(AgentEvent.MessageChunk("hi")); emit(AgentEvent.TurnEnded("end_turn")) }
+    override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+    override suspend fun selectModel(modelId: String) {}
+    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectMode(modeId: String): Boolean = true
+    override suspend fun cancel() {}
+    override fun close() {}
+  }
+
+  @Test
+  fun `the modes a session reports reach the thread's agent`() = withTempHome {
+    agentTest { background ->
+      val definition = AgentDefinition("custom:x", "X", learnsModes = true) { Reporting(listOf("default", "acceptEdits")) }
+      val store = ThreadStore()
+      val id = store.create("/tmp", definition.id, null, "New thread").id
+      ThreadSession(id, store, definition, background).send("hello")
+      assertEquals(listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS), definition.modes)
+    }
+  }
+
+  // --- a command that is wrong: the thread is told what, and nothing hangs ------------------------------------------------
+
+  private fun script(folder: Path, text: String): Path {
+    val file = folder.resolve("agent.sh")
+    Files.writeString(file, "#!/bin/sh\n$text")
+    file.toFile().setExecutable(true)
+    return file
+  }
+
+  private val env = mapOf("PATH" to "/usr/bin:/bin")
+
+  private suspend fun startFailure(agent: CustomAgent, background: kotlinx.coroutines.CoroutineScope, folder: Path, limitMs: Long = 60_000): String? {
+    val definition = customDefinition(agent, { env }, limitMs)
+    val connection = definition.connect(background)
+    return try {
+      connection.start(folder)
+      null
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      // As a thread takes it: whatever the start fails with, its message is what the thread says.
+      e.message
+    }
+    finally {
+      connection.close()
+    }
+  }
+
+  @Test
+  fun `a program that is not there is said so, by its name`(@TempDir folder: Path) = agentTest { background ->
+    assertEquals("Could not start Gone: /nonexistent/agent was not found.", startFailure(CustomAgent("custom:gone", "Gone", listOf("/nonexistent/agent", "--acp")), background, folder))
+    assertEquals("Could not start Gone: no-such-agent-j3 was not found on your PATH.", startFailure(CustomAgent("custom:gone", "Gone", listOf("no-such-agent-j3")), background, folder))
+    // A program of that name in the thread's folder is not the agent.
+    Files.writeString(folder.resolve("no-such-agent-j3"), "#!/bin/sh\nexit 0\n").toFile().setExecutable(true)
+    assertEquals("Could not start Gone: no-such-agent-j3 was not found on your PATH.", startFailure(CustomAgent("custom:gone", "Gone", listOf("no-such-agent-j3")), background, folder))
+    assertEquals(
+      "Could not start Gone: Give the program by its name or with its full path: ./no-such-agent-j3 would be looked for in each thread's folder.",
+      startFailure(CustomAgent("custom:gone", "Gone", listOf("./no-such-agent-j3")), background, folder),
+    )
+  }
+
+  @Test
+  fun `a program found by its name on the PATH is started from there`(@TempDir folder: Path) = agentTest { background ->
+    // `false` exits at once with 1: it was found and started.
+    assertEquals("Agent process exited (code 1)", startFailure(CustomAgent("custom:f", "False", listOf("false")), background, folder))
+  }
+
+  @Test
+  fun `a program that exits at once is said so, with its code`(@TempDir folder: Path) = agentTest { background ->
+    val program = script(folder, "exit 3\n")
+    assertEquals("Agent process exited (code 3)", startFailure(CustomAgent("custom:x", "X", listOf(program.toString())), background, folder))
+  }
+
+  @Test
+  fun `a program that speaks the protocol and refuses is said so, in its words`(@TempDir folder: Path) = agentTest { background ->
+    val program = script(folder, "read line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"This build has no ACP mode\"}}'\nsleep 60\n")
+    val said = startFailure(CustomAgent("custom:x", "X", listOf(program.toString())), background, folder)
+    assertNotNull(said)
+    assertTrue(said!!.contains("This build has no ACP mode"), said)
+  }
+
+  @Test
+  fun `a program that speaks nonsense is given up on and stopped`(@TempDir folder: Path) = agentTest { background ->
+    val pid = folder.resolve("pid")
+    val program = script(folder, "echo \$\$ > '$pid'\necho hello\necho 'I am not an agent'\necho '{\"x\":1}'\nexec sleep 60\n")
+    val started = System.nanoTime()
+    val said = startFailure(CustomAgent("custom:x", "Chatty", listOf(program.toString())), background, folder, limitMs = 1_500)
+    assertEquals("Chatty did not answer as an agent does within 1 s. Check its command in Settings.", said)
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 15_000)
+    kotlinx.coroutines.delay(2_500)
+    val id = Files.readString(pid).trim().toLong()
+    assertFalse(ProcessHandle.of(id).map { it.isAlive }.orElse(false), "the program still runs")
+  }
+
+  @Test
+  fun `an agent of the user is looked for and never started by a probe`(@TempDir folder: Path) = agentTest { background ->
+    val ran = folder.resolve("ran")
+    val program = script(folder, "touch '$ran'\n")
+    val there = customDefinition(CustomAgent("custom:x", "X", listOf(program.toString())), { env })
+    assertEquals(AgentState(true, null, null, "not started until a thread uses it"), AgentProbe().probe(there))
+    assertEquals("Found · not started until a thread uses it", agentStateLine(AgentProbe().probe(there)))
+    assertFalse(Files.exists(ran))
+    val byName = customDefinition(CustomAgent("custom:sh", "Sh", listOf("sh")), { env })
+    assertTrue(AgentProbe().probe(byName).found)
+    val gone = customDefinition(CustomAgent("custom:gone", "Gone", listOf("no-such-agent-j3")), { env })
+    assertEquals(AgentState(false, null, null, "no-such-agent-j3 was not found on your PATH."), AgentProbe().probe(gone))
+  }
+
+  // --- a thread whose agent is gone -----------------------------------------------------------------------------------------
+
+  @Test
+  fun `a thread whose agent is not known says so and sends nothing`() = withTempHome {
+    agentTest { background ->
+      assertEquals("This thread's agent \"custom:gone\" is not set up on this machine", missingAgentNotice("custom:gone"))
+      val store = ThreadStore()
+      val id = store.create("/tmp", "custom:gone", null, "Old thread").id
+      val definition = missingAgent("custom:gone") { null }
+      assertEquals("custom:gone", definition.id)
+      ThreadSession(id, store, definition, background).send("hello")
+      val notices = store.transcript(id).filterIsInstance<TranscriptItem.Notice>()
+      assertEquals(listOf("This thread's agent \"custom:gone\" is not set up on this machine"), notices.filter { it.isError }.map { it.text })
+      assertTrue(store.transcript(id).none { it is TranscriptItem.AgentMessage })
+    }
+  }
+
+  @Test
+  fun `an agent that is set up again answers in the thread that missed it`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "custom:back", null, "Old thread").id
+      var known: AgentDefinition? = null
+      val session = ThreadSession(id, store, missingAgent("custom:back") { known }, background)
+      known = AgentDefinition("custom:back", "Back") { Reporting(emptyList()) }
+      session.send("hello")
+      assertEquals(listOf("hi"), store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().map { it.text })
+    }
+  }
+}

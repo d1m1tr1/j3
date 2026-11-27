@@ -25,7 +25,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 
   private val sessions = SessionRegistry { id ->
     val thread = store.get(id) ?: error("Thread $id does not exist.")
-    val agent = AgentDefinitions.byId(thread.agentId) ?: AgentDefinitions.replay
+    val agent = AgentDefinitions.orMissing(thread.agentId)
     ThreadSession(
       id, store, agent, scope,
       setupScripts = { repository -> ProjectActions.load(repository).setupCommands },

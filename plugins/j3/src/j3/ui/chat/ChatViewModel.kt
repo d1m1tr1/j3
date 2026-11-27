@@ -80,6 +80,8 @@ data class ChatState(
   val newThread: NewThreadChoices? = null,
   /** The agent says it takes a message in the middle of a turn. False until it has started. */
   val canSteer: Boolean = false,
+  /** What to tell the user when the thread's agent is not among the agents j3 knows; null when it is. No message is taken then. */
+  val missingAgent: String? = null,
   /** The agent's question that waits for the user, for the panel above the composer. Null when none is open. */
   val question: TranscriptItem.Question? = null,
   /** What the agent last reported about context and cost, for the meter. Null before its first report. */
@@ -111,6 +113,8 @@ class ChatViewModel(
   private val agentNames: List<String> = listOf(agentName),
   /** Every agent a thread can have. The thread's own is looked up here by its id; empty leaves [agentName] and [modes] as given. */
   private val agents: List<AgentDefinition> = emptyList(),
+  /** [agents] as they are now: the user can add and remove agents while a thread is open. */
+  private val allAgents: () -> List<AgentDefinition> = { agents },
   /** The project switcher's list as it is now. Must not touch the file system: it is asked for on any thread. */
   private val projects: () -> List<ProjectChoice> = { emptyList() },
   private val worktrees: WorktreeManager = WorktreeManager(),
@@ -199,6 +203,8 @@ class ChatViewModel(
 
   @OptIn(DelicateCoroutinesApi::class)
   private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean) {
+    // A thread whose agent is gone takes no message: nobody would answer.
+    if (missingAgentNow()) return
     if (steer) {
       // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
       flushDraft("")
@@ -207,6 +213,11 @@ class ChatViewModel(
       GlobalScope.launch(deliveries) { deliverNow(text, attachments, steer = true) }
     }
     else deliverNow(text, attachments, steer = false)
+  }
+
+  private fun missingAgentNow(): Boolean {
+    val agents = allAgents()
+    return agents.isNotEmpty() && store.get(threadId)?.let { thread -> agents.none { it.id == thread.agentId } } == true
   }
 
   private fun deliverNow(text: String, attachments: List<Attachment>, steer: Boolean) {
@@ -517,7 +528,7 @@ class ChatViewModel(
 
   /** Who answers in an empty thread. The model and effort picked for the agent before do not carry over. */
   fun setAgent(agentId: String) = changeRow { thread ->
-    val definition = agents.firstOrNull { it.id == agentId }
+    val definition = allAgents().firstOrNull { it.id == agentId }
     if (definition == null || thread.agentId == agentId) null
     else RowChange({
       // The session changes hands in the same hold in which the thread says so.
@@ -625,17 +636,21 @@ class ChatViewModel(
     val all = if (thread == null) emptyList() else store.transcript(threadId)
     // What a cut hides is in the file and nowhere on show: not drawn, not found, not recalled.
     val items = visibleItems(all)
+    val agents = allAgents()
     val agent = agents.firstOrNull { it.id == thread?.agentId }
+    // Only where the agents are known at all: a view made without them goes by the name it was given.
+    val missing = if (thread != null && agents.isNotEmpty() && agent == null) j3.agents.missingAgentNotice(thread.agentId) else null
     val facts = rowFacts?.takeIf { it.path == thread?.projectPath }
     return ChatState(
       title = thread?.title ?: "",
       items = items,
       blocks = chatBlocks(items, running),
       running = running,
-      canSend = thread != null && !running,
+      canSend = thread != null && !running && missing == null,
+      missingAgent = missing,
       models = session.models.value,
       modelId = thread?.modelId,
-      agentName = agent?.name ?: agentName,
+      agentName = agent?.name ?: if (missing != null) thread!!.agentId else agentName,
       permissionMode = thread?.permissionMode ?: PermissionMode.SUPERVISED,
       permissionModes = agent?.modes ?: modes,
       efforts = session.efforts.value,

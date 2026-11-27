@@ -1826,6 +1826,8 @@ class ThreadSession(
       _models.value = info.models
       _promptCapabilities.value = info.prompt
       _canSteer.value = info.canSteer
+      // An agent the user added is known by the modes its session offers.
+      agent.modesReported(info.modeIds)
       val wanted = thread.modelId
       if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)
       val model = if (wanted != null && info.models.any { it.id == wanted }) wanted else info.currentModelId

@@ -24,9 +24,9 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
   init {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.get(threadFile.threadId)
-    val agent = AgentDefinitions.byId(thread?.agentId ?: "") ?: AgentDefinitions.replay
+    val agent = AgentDefinitions.orMissing(thread?.agentId ?: "")
     val model = ChatViewModel(threadFile.threadId, sessions.store, sessions.get(threadFile.threadId), agent.name, agent.modes, scope, sessions.comments,
-                              agentNames = AgentDefinitions.all().map { it.name }, agents = AgentDefinitions.all(),
+                              agentNames = AgentDefinitions.all().map { it.name }, agents = AgentDefinitions.all(), allAgents = AgentDefinitions::all,
                               // The switcher's own list, kept by the thread list's controller: no file system here.
                               projects = { project.service<j3.ui.ThreadsController>().projectChoices() },
                               projectChanged = { project.service<j3.projects.RootAttacher>().sync() })

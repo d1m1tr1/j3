@@ -182,6 +182,8 @@ data class SessionInfo(
   val prompt: PromptCapabilities = PromptCapabilities(),
   /** The agent says it takes a message in the middle of a turn. */
   val canSteer: Boolean = false,
+  /** The ids of the modes the agent offers, in its own words; empty when it offers none. */
+  val modeIds: List<String> = emptyList(),
 )
 
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */

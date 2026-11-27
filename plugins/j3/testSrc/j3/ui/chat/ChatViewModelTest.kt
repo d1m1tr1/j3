@@ -695,4 +695,40 @@ class ChatViewModelTest {
       assertEquals("No answer, so nothing was changed.", (done.items.last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text)
     }
   }
+
+  @Test
+  fun `a thread whose agent is gone shows what was said, says which agent is missing, and takes no message`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "custom:gone", null, "Old thread").id
+      store.append(id, TranscriptItem.UserMessage("t1-u", "What does ShareLink do?"))
+      store.append(id, TranscriptItem.AgentMessage("t1-a", "It makes a link."))
+      var known = listOf(AgentDefinitions.replay)
+      val session = ThreadSession(id, store, j3.agents.missingAgent("custom:gone") { null }, background)
+      val model = ChatViewModel(id, store, session, "custom:gone", listOf(PermissionMode.SUPERVISED), background, agents = known, allAgents = { known })
+      val state = model.await { it.items.size == 2 }
+      assertEquals("This thread's agent \"custom:gone\" is not set up on this machine", state.missingAgent)
+      assertFalse(state.canSend)
+      assertEquals("custom:gone", state.agentName)
+      model.send("hello?")
+      delay(300)
+      assertEquals(2, store.transcript(id).size)
+      // The agent is added in the settings: the thread takes messages again.
+      known = known + AgentDefinition("custom:gone", "Gone") { error("not started here") }
+      store.update(id) { it.copy(title = "Old thread again") }
+      val back = model.await { it.title == "Old thread again" }
+      assertEquals(null, back.missingAgent)
+      assertTrue(back.canSend)
+      assertEquals("Gone", back.agentName)
+    }
+  }
+
+  @Test
+  fun `a thread whose agent is known misses nothing`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(null, f.model.await { true }.missingAgent)
+      assertTrue(f.model.await { true }.canSend)
+    }
+  }
 }

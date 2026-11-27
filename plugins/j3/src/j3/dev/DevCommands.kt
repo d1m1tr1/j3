@@ -155,6 +155,21 @@ internal class DevCommands : ProjectActivity {
           "worklog-subagents" -> workLogSubagents(project)
           "snapshots" -> snapshots(project)
           "restore" -> restore(project)
+          "missing-agent" -> {
+            // A thread of an agent that is not set up here, with what was said in it, left open in front.
+            val sessions = ThreadSessions.getInstance()
+            val thread = sessions.store.create(J3Paths.workspace().toString(), "custom:gone", null, "Thread of an agent that is gone")
+            rememberDevThread(thread.id)
+            sessions.store.append(thread.id, TranscriptItem.UserMessage("t1-u", "How does a reviewer open a draft?"))
+            sessions.store.append(thread.id, TranscriptItem.AgentMessage("t1-a", "The author can share the draft with a link."))
+            sessions.store.flush(thread.id)
+            withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+            delay(1500)
+            // Sent as the Send button would: nothing may come of it.
+            sessions.get(thread.id).send("hello?")
+            LOG.info("j3 dev missing-agent: agents=${AgentDefinitions.all().map { it.id }} notice=${j3.agents.missingAgentNotice(thread.agentId)} " +
+                     "items=${sessions.store.transcript(thread.id).map { it::class.simpleName }} last=${(sessions.store.transcript(thread.id).last() as? TranscriptItem.Notice)?.text}")
+          }
           "probe" -> {
             // The state of each agent, as Settings will show it. A handshake and a question about the sign-in: no session is opened and no prompt is sent.
             val states = AgentDefinitions.all().map { it to j3.agents.AgentProbe().probe(it) }

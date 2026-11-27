@@ -210,6 +210,8 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
   }
   /** [steer] hands the message to the agent in the turn it is in; otherwise it is sent, or queued behind that turn. */
   fun send(steer: Boolean = false) {
+    // Nobody would answer: what was typed stays in the box.
+    if (state.missingAgent != null) return
     val text = input.text.toString()
     if (text.isBlank() && state.comments.isEmpty() && attachments.isEmpty()) return
     if (attachments.isEmpty()) {
@@ -410,6 +412,9 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
           }
         })
       }
+    }
+    state.missingAgent?.let { missing ->
+      Text("$missing. Add it again in Settings, or go on in a new thread.", color = j3.ui.statusColor(j3.ui.ThreadStatus.FAILED), maxLines = 2)
     }
     state.limit?.let { limit ->
       // Sending is not blocked: a message goes out, or queues, as usual.

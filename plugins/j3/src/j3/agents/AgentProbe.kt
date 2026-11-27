@@ -45,6 +45,12 @@ sealed interface ProbeWay {
    * [missing] is what the user is told then.
    */
   class Handshake(val env: () -> Map<String, String>, val missing: String, val command: suspend (env: Map<String, String>) -> List<String>?) : ProbeWay
+
+  /**
+   * The agent's program is looked for and never started: an agent the user added runs only for a thread.
+   * [problem] says why the program cannot be started, or null when it is there.
+   */
+  class Program(val problem: () -> String?) : ProbeWay
 }
 
 /**
@@ -62,6 +68,10 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   suspend fun probe(definition: AgentDefinition): AgentState = when (val way = definition.probe) {
     ProbeWay.BuiltIn -> AgentState(true, null, null, "part of j3")
     is ProbeWay.Handshake -> handshake(way)
+    is ProbeWay.Program -> withContext(Dispatchers.IO) {
+      val problem = way.problem()
+      if (problem == null) AgentState(true, null, null, "not started until a thread uses it") else AgentState(false, null, null, problem)
+    }
   }
 
   private suspend fun handshake(way: ProbeWay.Handshake): AgentState = withContext(Dispatchers.IO) {

@@ -1,0 +1,201 @@
+package j3.agents
+
+import com.intellij.util.EnvironmentUtil
+import j3.agents.acp.ProcessAgentConnection
+import j3.permissions.PermissionMode
+import j3.settings.CustomAgent
+import kotlinx.coroutines.withTimeoutOrNull
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * [text] split into a program and its arguments, the way a shell splits a line: blanks part the words, single
+ * quotes keep everything as it stands, double quotes keep blanks, and a backslash keeps the next character.
+ * Nothing is expanded and nothing is run: `$HOME`, `~`, `*`, `;` and `|` stay as they are typed.
+ * Null when a quote is not closed or the line ends on a backslash.
+ */
+fun parseCommandLine(text: String): List<String>? {
+  val words = ArrayList<String>()
+  val word = StringBuilder()
+  var inWord = false
+  var i = 0
+  while (i < text.length) {
+    val c = text[i]
+    when {
+      c == '\'' -> {
+        val end = text.indexOf('\'', i + 1)
+        if (end < 0) return null
+        word.append(text, i + 1, end)
+        inWord = true
+        i = end
+      }
+      c == '"' -> {
+        inWord = true
+        i++
+        while (true) {
+          if (i >= text.length) return null
+          val d = text[i]
+          if (d == '"') break
+          if (d == '\\') {
+            if (i + 1 >= text.length) return null
+            val next = text[i + 1]
+            // As in a shell: inside double quotes a backslash only takes the meaning from these.
+            if (next == '"' || next == '\\' || next == '$' || next == '`') word.append(next) else word.append('\\').append(next)
+            i += 2
+            continue
+          }
+          word.append(d)
+          i++
+        }
+      }
+      c == '\\' -> {
+        if (i + 1 >= text.length) return null
+        word.append(text[i + 1])
+        inWord = true
+        i++
+      }
+      c.isWhitespace() -> if (inWord) {
+        words += word.toString()
+        word.setLength(0)
+        inWord = false
+      }
+      else -> {
+        word.append(c)
+        inWord = true
+      }
+    }
+    i++
+  }
+  if (inWord) words += word.toString()
+  return words
+}
+
+/** A name that says its value is a key or a token: `OPENAI_API_KEY`, `--auth-token`, `password`. */
+private val SECRET_NAME = Regex("(?i)(api[_-]?key|token|secret|password|passwd)$")
+
+private const val NO_SECRETS = "j3 does not keep keys or tokens. Set it in your shell's environment and leave it out of the command."
+
+/**
+ * Why an agent with this [name] and [command] is not kept or started, as a sentence for the user; null when
+ * nothing is wrong. A command that carries a key or a token is refused: j3 would write it into its settings.
+ */
+fun customAgentProblem(name: String, command: List<String>): String? {
+  if (name.isBlank()) return "Give the agent a name."
+  val program = command.firstOrNull()?.trim().orEmpty()
+  if (program.isEmpty()) return "Give the command that starts the agent."
+  // A path that is not whole is looked for from the folder the agent starts in: the thread's, where a repository
+  // could bring a program of that name along.
+  if ('/' in program && !program.startsWith("/")) return "Give the program by its name or with its full path: $program would be looked for in each thread's folder."
+  for ((n, word) in command.withIndex()) {
+    val named = word.substringBefore('=')
+    val valueHere = '=' in word && word.substringAfter('=').isNotEmpty()
+    val valueNext = '=' !in word && word.startsWith("-") && n + 1 < command.size
+    if (SECRET_NAME.containsMatchIn(named) && (valueHere || valueNext)) return NO_SECRETS
+  }
+  return null
+}
+
+private const val CUSTOM = "custom:"
+
+/** An id for a new agent called [name] that none of [taken] has. Every id of a custom agent starts with `custom:`. */
+fun customAgentId(name: String, taken: Set<String>): String {
+  val base = CUSTOM + name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(40).trim('-').ifEmpty { "agent" }
+  if (base !in taken) return base
+  var n = 2
+  while ("$base-$n" in taken) n++
+  return "$base-$n"
+}
+
+/**
+ * The agent's own mode for each j3 permission mode, for an agent j3 knows only by the modes its session
+ * [reported]: a mode counts when its id is the one a known agent uses for the same thing.
+ */
+fun customModeIds(reported: List<String>): Map<PermissionMode, String> {
+  val names = listOf(
+    PermissionMode.SUPERVISED to listOf("default", "ask"),
+    PermissionMode.AUTO_ACCEPT_EDITS to listOf("acceptEdits"),
+    PermissionMode.AUTO to listOf("auto"),
+    PermissionMode.FULL_ACCESS to listOf("bypassPermissions", "full"),
+  )
+  return names.mapNotNull { (mode, ids) -> ids.firstOrNull { it in reported }?.let { mode to it } }.toMap()
+}
+
+/** What a thread says when its agent is not among the agents j3 knows. */
+fun missingAgentNotice(agentId: String): String = "This thread's agent \"$agentId\" is not set up on this machine"
+
+/**
+ * Stands in for the agent [id] that j3 does not know: it answers nothing and says so. [find] is asked each time a
+ * thread wants to talk: an agent that was set up meanwhile answers.
+ */
+fun missingAgent(id: String, find: () -> AgentDefinition?): AgentDefinition = AgentDefinition(id, id, learnsModes = true) { scope ->
+  find()?.connect?.invoke(scope) ?: throw IllegalStateException(missingAgentNotice(id))
+}
+
+/** How long an agent the user added may take to open its session. */
+const val CUSTOM_START_MS = 60_000L
+
+/**
+ * The program of [command] as a full path: as given when it is one, else the first program of that name on the
+ * `PATH` of [env]. Never a path from the folder the agent starts in. Fails with why not, for the user.
+ */
+private fun programOf(command: List<String>, env: Map<String, String>): String {
+  val program = command.first().trim()
+  if (program.startsWith("/")) {
+    if (!Files.exists(Path.of(program))) throw IllegalStateException("$program was not found.")
+    return program
+  }
+  return resolveCommand(program, env["PATH"]) ?: throw IllegalStateException("$program was not found on your PATH.")
+}
+
+/**
+ * The agent [agent] of the user. Its program is started only when a thread talks to it, without a shell, in the
+ * environment [env]: the one of the user's login shell. It has j3's Supervised mode alone until a session of it
+ * reports its modes.
+ */
+fun customDefinition(agent: CustomAgent, env: () -> Map<String, String> = { EnvironmentUtil.getEnvironmentMap() }, startLimitMs: Long = CUSTOM_START_MS): AgentDefinition {
+  fun command(env: Map<String, String>): List<String> {
+    try {
+      customAgentProblem(agent.name, agent.command)?.let { throw IllegalStateException(it) }
+      return listOf(programOf(agent.command, env)) + agent.command.drop(1)
+    }
+    catch (e: IllegalStateException) {
+      throw IllegalStateException("Could not start ${agent.name}: ${e.message}")
+    }
+  }
+  return AgentDefinition(
+    agent.id, agent.name, learnsModes = true, custom = agent,
+    // Looked for and never started: the program of the user runs only for a thread.
+    probe = ProbeWay.Program { env().let { now -> try { programOf(agent.command, now).let { null } } catch (e: IllegalStateException) { e.message } } },
+  ) { scope ->
+    val now = env()
+    StartLimit(ProcessAgentConnection(scope, now) { _, _ -> command(now) }, startLimitMs, agent.name)
+  }
+}
+
+/** [delegate] with a limit on its start: a program that is no agent answers nothing, and the thread must not wait for it. */
+private class StartLimit(private val delegate: AgentConnection, private val limitMs: Long, private val name: String) : AgentConnection by delegate {
+  override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo =
+    withTimeoutOrNull(limitMs) { delegate.start(cwd, resumeSessionId, onStatus) } ?: run {
+      delegate.close()
+      throw IllegalStateException("$name did not answer as an agent does within ${limitMs / 1000} s. Check its command in Settings.")
+    }
+}
+
+/**
+ * [builtIn] and then the agents of the user, [custom]. An agent of the user never has the id of a built-in one:
+ * its id starts with `custom:`, given to it here when it has none. Of two with one id the first counts. An entry
+ * without an id, a name or a command is no agent. An agent that is in [before] unchanged stays the one it was,
+ * with the modes it reported.
+ */
+internal fun mergedAgents(builtIn: List<AgentDefinition>, custom: List<CustomAgent>, before: List<AgentDefinition>, env: () -> Map<String, String>): List<AgentDefinition> {
+  val merged = ArrayList(builtIn)
+  val taken = HashSet<String>()
+  for (entry in custom) {
+    val own = entry.id.trim().removePrefix(CUSTOM)
+    if (own.isBlank() || entry.name.isBlank() || entry.command.isEmpty()) continue
+    val agent = entry.copy(id = CUSTOM + own, name = entry.name.trim())
+    if (!taken.add(agent.id)) continue
+    merged += before.firstOrNull { it.custom == agent } ?: customDefinition(agent, env)
+  }
+  return merged
+}

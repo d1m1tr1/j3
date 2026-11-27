@@ -15,8 +15,8 @@ import java.nio.file.Path
 class AgentDefinition(
   val id: String,
   val name: String,
-  /** The agent's own mode for each j3 permission mode it has an equivalent of. */
-  val modeIds: Map<PermissionMode, String> = emptyMap(),
+  /** The agent's own mode for each j3 permission mode it has an equivalent of, as j3 knows them of the agent. */
+  modeIds: Map<PermissionMode, String> = emptyMap(),
   /** What to send the agent to have it print the account's usage and limits; its own command, answered without a model call. */
   val usageCommand: String? = null,
   /**
@@ -28,14 +28,33 @@ class AgentDefinition(
   val planOptionsAsBefore: Set<String> = emptySet(),
   /** How j3 finds out whether the agent is on this machine. */
   val probe: ProbeWay = ProbeWay.BuiltIn,
+  /**
+   * j3 knows the modes of this agent only from what a session of it reports: an agent the user added. Until then,
+   * and for modes j3 does not know by their name, the thread has j3's Supervised mode alone.
+   */
+  val learnsModes: Boolean = false,
+  /** The entry of the settings this agent was made of; null for a built-in agent. */
+  val custom: j3.settings.CustomAgent? = null,
   val connect: (CoroutineScope) -> AgentConnection,
 ) {
+  @Volatile
+  private var known: Map<PermissionMode, String> = modeIds
+
+  /** The agent's own mode for each j3 permission mode it has an equivalent of. */
+  val modeIds: Map<PermissionMode, String> get() = known
+
+  /** Told the ids of the modes a session of this agent offers. Only an agent with [learnsModes] takes them. */
+  fun modesReported(ids: List<String>) {
+    if (learnsModes && ids.isNotEmpty()) known = customModeIds(ids)
+  }
+
   /**
    * The permission modes a thread with this agent can use, in the order of the menu. "Auto" needs an automatic review
    * of the agent's own, and "Plan" a planning mode of the agent's own.
    */
   val modes: List<PermissionMode>
-    get() = PermissionMode.entries.filter { (it != PermissionMode.AUTO && it != PermissionMode.PLAN) || it in modeIds }
+    get() = if (learnsModes) PermissionMode.entries.filter { it == PermissionMode.SUPERVISED || (it != PermissionMode.PLAN && it in modeIds) }
+            else PermissionMode.entries.filter { (it != PermissionMode.AUTO && it != PermissionMode.PLAN) || it in modeIds }
 }
 
 /** The first executable file called [name] in the folders of a `PATH` string, or null. */
@@ -150,7 +169,22 @@ object AgentDefinitions {
     }
   }
 
-  fun all(): List<AgentDefinition> = listOf(claude, codex, replay)
+  private val builtIn = listOf(claude, codex, replay)
+
+  @Volatile
+  private var merged: List<AgentDefinition> = builtIn
+
+  /** Takes the agents the user added, as the settings hold them now. Nothing is started. */
+  @Synchronized
+  fun useCustom(agents: List<j3.settings.CustomAgent>) {
+    merged = mergedAgents(builtIn, agents, merged) { EnvironmentUtil.getEnvironmentMap() }
+  }
+
+  /** The built-in agents and then the ones the user added. */
+  fun all(): List<AgentDefinition> = merged
 
   fun byId(id: String): AgentDefinition? = all().firstOrNull { it.id == id }
+
+  /** The agent [id], or what stands in for an agent j3 does not know: it answers nothing and says so. Never another agent. */
+  fun orMissing(id: String): AgentDefinition = byId(id) ?: missingAgent(id) { byId(id) }
 }

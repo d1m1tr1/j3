@@ -334,13 +334,19 @@ class AcpAgentConnection(
                       else selectOption(session, SessionConfigOptionCategory.MODEL, "model")
     if (modelOption == null && hasModelList) {
       val models = session.availableModels.map { ModelChoice(it.modelId.value, it.name) }
-      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer)
+      return SessionInfo(session.sessionId.value, models, session.currentModel.value.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer, modeIds(session))
     }
     // Some agents (Claude's adapter among them) offer their models as a "model" config option instead of a model list.
     val model = modelOption
     modelConfigId = model?.id
-    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer)
+    return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer, modeIds(session))
   }
+
+  /** The ids of the modes the session offers: its mode list, or else its mode option. */
+  @OptIn(UnstableApi::class)
+  private fun modeIds(session: ClientSession): List<String> =
+    if (session.modesSupported && session.availableModes.isNotEmpty()) session.availableModes.map { it.id.value }
+    else choices(selects(session).firstOrNull { isModeOption(it) }).map { it.id }
 
   private fun choices(option: SessionConfigOption.Select?): List<ModelChoice> = when (val options = option?.options) {
     is SessionConfigSelectOptions.Flat -> options.options
