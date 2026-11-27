@@ -147,7 +147,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
     // A line asked for from outside (a subagent in the thread list). It waits here until the conversation has it.
     var wanted by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(wanted, state.blocks.size) { wanted?.let { if (reveal(it)) wanted = null } }
+    LaunchedEffect(wanted, state.blocks) { wanted?.let { if (reveal(it)) wanted = null } }
     fun take(request: FindRequest) {
       if (request.itemKey != null) {
         wanted = request.itemKey

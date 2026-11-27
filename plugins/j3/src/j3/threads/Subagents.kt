@@ -48,21 +48,20 @@ fun subagentsOf(items: List<TranscriptItem>, turnPrefix: String): List<SubagentI
   val waiting = HashSet<String>()
   for (key in asking) {
     var at: String? = key
-    var depth = 0
-    while (at != null && depth++ < MAX_DEPTH && waiting.add(at)) at = calls[at]?.parent
+    // Ends at a call without a parent, and at one that was reached before: all above that one are in already.
+    while (at != null && waiting.add(at)) at = calls[at]?.parent
   }
   return calls.values.filter { it.key in launchers }.map { call ->
     val state = when {
+      // Said first: a request that is open needs the user, whatever the agent says of the call above it.
+      call.key in waiting -> SubagentState.WAITING
       call.status == ToolStatus.DONE -> SubagentState.DONE
       call.status == ToolStatus.FAILED -> if (call.interrupted) SubagentState.DONE else SubagentState.FAILED
-      call.key in waiting -> SubagentState.WAITING
       else -> SubagentState.RUNNING
     }
     SubagentInfo(call.key, call.title.take(TASK_LIMIT), null, state, call.startedAt, call.endedAt)
   }
 }
-
-private const val MAX_DEPTH = 16
 
 /**
  * What a thread keeps of [subagents] when its turn has ended: the list itself while one of them waits or failed,

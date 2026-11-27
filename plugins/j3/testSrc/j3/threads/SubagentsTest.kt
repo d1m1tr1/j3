@@ -75,4 +75,18 @@ class SubagentsTest {
     assertEquals(waiting to 0, subagentsAfterTurn(waiting))
     assertEquals(emptyList<SubagentInfo>() to 0, subagentsAfterTurn(emptyList()))
   }
+
+  @Test
+  fun `a subagent that is said to be done while a step of it still asks waits`() {
+    assertEquals(listOf("a" to SubagentState.WAITING), states(tool("a", "x", ToolStatus.DONE, toolName = "Task"), tool("a1", "ls", ToolStatus.PENDING, parent = "a"), ask("a1")))
+    assertEquals(listOf("a" to SubagentState.WAITING), states(tool("a", "x", ToolStatus.FAILED, toolName = "Task"), tool("a1", "ls", ToolStatus.PENDING, parent = "a"), ask("a1")))
+  }
+
+  @Test
+  fun `a request reaches every subagent above it, however many there are`() {
+    val chain = (0 until 40).map { n -> tool("s$n", "level $n", ToolStatus.RUNNING, parent = if (n == 0) null else "s${n - 1}", toolName = "Task") }
+    val found = subagentsOf(chain + tool("leaf", "ls", ToolStatus.PENDING, parent = "s39") + ask("leaf"), "t1-")
+    assertEquals(40, found.size)
+    assertEquals(setOf(SubagentState.WAITING), found.map { it.state }.toSet())
+  }
 }
