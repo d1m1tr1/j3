@@ -22,6 +22,7 @@ import j3.sessions.ThreadSession
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
+import j3.usage.ThreadUsage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +73,8 @@ data class ChatState(
   val canSteer: Boolean = false,
   /** The agent's question that waits for the user, for the panel above the composer. Null when none is open. */
   val question: TranscriptItem.Question? = null,
+  /** What the agent last reported about context and cost, for the meter. Null before its first report. */
+  val usage: ThreadUsage? = null,
 )
 
 /** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
@@ -573,6 +576,7 @@ class ChatViewModel(
       commands = session.commands.value,
       canSteer = session.canSteer.value,
       question = openQuestion(items, running),
+      usage = thread?.usage,
       agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
       newThread = if (thread == null || facts == null) null else newThreadChoices(
         thread, hasMessages(thread, items), projects(), facts.isRepository, facts.branches, facts.scratch,

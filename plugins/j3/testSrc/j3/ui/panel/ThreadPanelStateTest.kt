@@ -114,7 +114,15 @@ class ThreadPanelStateTest {
   fun `usage lines and the agent's usage command are part of the panel`() {
     val t = thread().copy(agentId = "claude", usage = j3.usage.ThreadUsage(24_300, 200_000))
     val state = threadPanelState(t, null, null)!!
-    assertEquals(listOf("Context: 12% used (24k of 200k)"), state.usage)
+    // The context is a bar with its numbers beside it; the lines are the rest.
+    assertEquals(emptyList<String>(), state.usage)
+    assertEquals(j3.ui.chat.ContextMeter(12, j3.ui.chat.MeterLevel.NORMAL, "24k of 200k tokens"), state.context)
+    val full = threadPanelState(t.copy(usage = j3.usage.ThreadUsage(24_300, 200_000, cost = 0.42, currency = "USD")), null, null)!!
+    assertEquals(emptyList<String>(), full.usage)
+    assertEquals("24k of 200k tokens · $0.42 this session", full.context!!.tooltip)
+    // A session with a cost and no context reading yet still says what it cost.
+    assertEquals(listOf("Cost of this session: $0.42"), threadPanelState(t.copy(usage = j3.usage.ThreadUsage(0, 0, cost = 0.42)), null, null)!!.usage)
+    assertEquals(null, threadPanelState(thread(), null, null)!!.context)
     assertEquals("/usage", state.usageCommand)
     assertEquals(emptyList<String>(), threadPanelState(thread(), null, null)!!.usage)
   }

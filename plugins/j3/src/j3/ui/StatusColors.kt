@@ -2,7 +2,16 @@ package j3.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import j3.ui.chat.MeterLevel
 import org.jetbrains.jewel.foundation.theme.JewelTheme
+
+/** The colour of a meter: dim while there is room, amber when it gets high, red when it is nearly full. */
+@Composable
+fun meterColor(level: MeterLevel): Color = when (level) {
+  MeterLevel.NORMAL -> JewelTheme.globalColors.text.info
+  MeterLevel.HIGH -> statusColor(ThreadStatus.APPROVAL)
+  MeterLevel.FULL -> statusColor(ThreadStatus.FAILED)
+}
 
 /** The colour of a status word. The only colours j3 defines itself; everything else comes from the theme. */
 @Composable

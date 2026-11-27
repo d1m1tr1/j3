@@ -64,6 +64,17 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `the state carries what the agent reported about the thread's context, and nothing before it has`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(null, f.model.state.value.usage)
+      f.model.send("usage")
+      val state = f.model.await { it.usage != null }
+      assertEquals(ContextMeter(12, MeterLevel.NORMAL, "24k of 200k tokens · $0.42 this session"), contextMeter(state.usage))
+    }
+  }
+
+  @Test
   fun `the state says when the running turn started, and stops saying so when it is over`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

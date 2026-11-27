@@ -28,18 +28,18 @@ data class ThreadUsage(
 @Serializable
 data class UsageLimit(val kind: String?, val status: String?, val usedPercent: Double?, val resetsAt: Long?)
 
-/** The lines the Thread panel shows for [usage]. [nowSeconds] is the current time, for "resets in". */
-fun usageLines(usage: ThreadUsage?, nowSeconds: Long): List<String> {
+/**
+ * The lines the Thread panel shows for [usage]. [nowSeconds] is the current time, for "resets in". Without [session]
+ * the lines about the session itself, its context and cost, are left out: for where those are drawn as a meter.
+ */
+fun usageLines(usage: ThreadUsage?, nowSeconds: Long, session: Boolean = true): List<String> {
   if (usage == null) return emptyList()
   val lines = mutableListOf<String>()
-  if (usage.size > 0) {
+  if (session && usage.size > 0) {
     val percent = (usage.used * 100.0 / usage.size).roundToInt()
     lines += "Context: $percent% used (${tokens(usage.used)} of ${tokens(usage.size)})"
   }
-  if (usage.cost != null) {
-    val amount = String.format(Locale.US, "%.2f", usage.cost)
-    lines += "Cost of this session: " + if (usage.currency == null || usage.currency == "USD") "$$amount" else "$amount ${usage.currency}"
-  }
+  if (session) costText(usage)?.let { lines += "Cost of this session: $it" }
   for (limit in usage.limits) limitLine(limit, nowSeconds)?.let { lines += it }
   return lines
 }
@@ -72,7 +72,14 @@ internal fun duration(seconds: Long): String {
   }
 }
 
-private fun tokens(count: Long): String = when {
+/** What the session has cost, in its currency: `$0.42`, `1.50 EUR`. Null when the agent reports no cost. */
+internal fun costText(usage: ThreadUsage): String? {
+  val amount = String.format(Locale.US, "%.2f", usage.cost ?: return null)
+  return if (usage.currency == null || usage.currency == "USD") "$$amount" else "$amount ${usage.currency}"
+}
+
+/** A number of tokens for a person: `850`, `68k`, `1.5M`. */
+internal fun tokens(count: Long): String = when {
   count < 1_000 -> count.toString()
   count < 1_000_000 -> "${(count / 1000.0).roundToInt()}k"
   else -> String.format(Locale.US, "%.1f", count / 1_000_000.0).removeSuffix(".0") + "M"

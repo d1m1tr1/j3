@@ -8,6 +8,8 @@ import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.agents.AgentDefinitions
 import j3.usage.usageLines
+import j3.ui.chat.ContextMeter
+import j3.ui.chat.contextMeter
 import j3.worktrees.WorktreeStatus
 
 /** What the thread panel shows for the selected thread. */
@@ -30,10 +32,12 @@ data class ThreadPanelState(
   val baseCommit: String? = null,
   /** A thread with no project: nothing about git or project scripts applies to it. */
   val scratch: Boolean = false,
-  /** What the agent last reported about context, cost and limits, ready to show. */
+  /** What the agent last reported about limits, ready to show. Context and cost are in [context]. */
   val usage: List<String> = emptyList(),
   /** The agent's own command that prints the account's usage and limits, if it has one. */
   val usageCommand: String? = null,
+  /** How full the session's context is, drawn as a bar. Null before the agent has reported it. */
+  val context: ContextMeter? = null,
 )
 
 /**
@@ -102,7 +106,9 @@ fun threadPanelState(
     changesProblem = changes?.problem != null,
     baseCommit = thread.baseCommit,
     scratch = scratch,
-    usage = usageLines(thread.usage, nowSeconds),
+    // The meter says the cost too; without a context reading there is no meter, and the cost keeps its line.
+    usage = usageLines(thread.usage, nowSeconds, session = contextMeter(thread.usage) == null),
+    context = contextMeter(thread.usage),
     usageCommand = AgentDefinitions.byId(thread.agentId)?.usageCommand,
   )
 }

@@ -431,6 +431,8 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
         onSelectedItemChange = { index -> model.selectPermissionMode(state.permissionModes[index]) },
         modifier = Modifier.widthIn(min = 150.dp, max = 200.dp),
       )
+      // Nothing before the agent's first report: never a zero nobody measured.
+      contextMeter(state.usage)?.let { ContextRing(it) }
       if (chooseFiles != null) OutlinedButton(onClick = { attach(chooseFiles()) }) { Text("Attach") }
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
         if (state.running) {

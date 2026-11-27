@@ -23,6 +23,7 @@ import j3.changes.FileChange
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import j3.ui.SectionLabel
+import j3.ui.chat.ContextBar
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.Text
 
@@ -102,11 +103,12 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
         OutlinedButton(onClick = actions.gitLog) { Text("Git log") }
       }
     }
-    if (state.usage.isNotEmpty() || state.usageCommand != null) {
+    if (state.usage.isNotEmpty() || state.context != null || state.usageCommand != null) {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SectionLabel("Usage")
+        state.context?.let { ContextBar(it) }
         for (line in state.usage) Text(line)
-        if (state.usage.isEmpty()) Text("Reported by the agent once it has answered a message.", color = colors.text.info)
+        if (state.usage.isEmpty() && state.context == null) Text("Reported by the agent once it has answered a message.", color = colors.text.info)
         state.usageCommand?.let { command ->
           // The account's limits are the agent's to report: this sends its own command into the thread.
           OutlinedButton(onClick = actions.askUsage) { Text("Show account limits ($command)") }
