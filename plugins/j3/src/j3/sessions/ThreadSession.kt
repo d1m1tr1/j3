@@ -954,7 +954,7 @@ class ThreadSession(
    */
   private suspend fun answerWhatTheModeCovers(connection: AgentConnection) = answerGate.withLock {
     if (stopRequested || !running.get()) return@withLock
-    for (key in openPermissions.keys.toList()) {
+    for (key in ArrayList(openPermissions.keys)) {
       val thread = store.get(threadId) ?: return@withLock
       val mode = thread.permissionMode
       // What the tool call is known as is read, and the request taken, in one step with the agent's rows being
@@ -1238,7 +1238,9 @@ class ThreadSession(
 
   /** Requests still open when a turn ends can no longer be answered; show them as dismissed. */
   private fun closeOpenPermissions() {
-    val keys = openPermissions.keys.toList()
+    // Copied with `ArrayList`, not `toList()`: that one reads the size and then the first key, and an answer that
+    // comes in between takes the key away.
+    val keys = ArrayList(openPermissions.keys)
     openPermissions.clear()
     for (key in keys) markResolved(key, null, automatic = false)
   }
@@ -1249,7 +1251,7 @@ class ThreadSession(
    */
   private fun closeOpenQuestions(): List<String> {
     val unanswered = ArrayList<String>()
-    for (key in openQuestions.keys.toList()) {
+    for (key in ArrayList(openQuestions.keys)) {
       val requestId = openQuestions.remove(key) ?: continue
       unanswered += requestId
       markQuestion(key, null)
