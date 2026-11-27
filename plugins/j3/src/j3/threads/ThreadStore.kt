@@ -123,6 +123,23 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     changed(id)
   }
 
+  /** Takes the item with [key] out of the transcript, on disk too. For a row that turned out not to have happened. */
+  fun remove(id: String, key: String) {
+    synchronized(lock) {
+      val items = loaded(id)
+      if (items.remove(key) == null) return
+      // The file is append-only and may hold the item already: it is written again without it, in one move.
+      unwritten.remove(id)
+      val dir = root.resolve(id)
+      if (dir.isDirectory()) {
+        val temp = dir.resolve("$TRANSCRIPT.tmp")
+        Files.writeString(temp, items.values.joinToString("") { json.encodeToString(TranscriptItem.serializer(), it) + "\n" })
+        Files.move(temp, dir.resolve(TRANSCRIPT), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+      }
+    }
+    changed(id)
+  }
+
   /** Writes the latest item to disk if it is not there yet. Call at the points where losing it would matter. */
   fun flush(id: String) {
     synchronized(lock) { unwritten.remove(id)?.let { writeLine(id, it) } }

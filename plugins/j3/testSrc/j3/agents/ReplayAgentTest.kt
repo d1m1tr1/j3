@@ -225,6 +225,26 @@ class ReplayAgentTest {
   }
 
   @Test
+  fun `a message with more images than one message can carry is refused where it is made ready, for a prompt and for steering`() = j3.withTempHome { home ->
+    agentTest { background ->
+      val images = (1..11).map { n ->
+        val file = home.resolve("shot$n.png").also { java.nio.file.Files.write(it, byteArrayOf(1, 2, 3, 4)) }
+        Attachment(file.toString(), "shot$n.png", AttachmentKind.IMAGE, "image/png")
+      }
+      val c = ReplayAgent.connect(background)
+      c.start(Path.of("/tmp"))
+      assertEquals("A message can carry at most 10 images; this one has 11.", c.check(Message("attached", images)))
+      assertEquals(null, c.check(Message("attached", images.take(10))))
+      assertEquals(null, j3.agents.acp.steeringParams("s1", Message("look", images)))
+      assertTrue(j3.agents.acp.steeringParams("s1", Message("look", images.take(10))) != null)
+      // Nobody checked it first: the prompt itself refuses, and nothing reaches the agent.
+      val events = c.prompt(Message("attached", images)).toList()
+      assertEquals(listOf<AgentEvent>(AgentEvent.Failed("Nothing was sent: A message can carry at most 10 images; this one has 11.")), events)
+      c.close()
+    }
+  }
+
+  @Test
   fun `replay says it can be steered, takes a message into a running turn and refuses one when idle`() = agentTest { background ->
     val c = ReplayAgent.connect(background)
     val info = c.start(Path.of("/tmp"))
@@ -263,8 +283,10 @@ class ReplayAgentTest {
     assertEquals(SteerOutcome.NO_RUNNING_TURN, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("""{"outcome":"promptRequired","reason":"idle"}""")))
     // The agent took it, whatever it did with it: it must not be sent a second time.
     assertEquals(SteerOutcome.INJECTED, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("""{"outcome":"startedNewTurn"}""")))
-    assertEquals(SteerOutcome.UNSUPPORTED, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("""{"outcome":"else"}""")))
-    assertEquals(SteerOutcome.UNSUPPORTED, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("[]")))
+    // An answer that says neither: the agent got the message, and what it did with it is not known.
+    assertEquals(SteerOutcome.UNKNOWN, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("""{"outcome":"else"}""")))
+    assertEquals(SteerOutcome.UNKNOWN, j3.agents.acp.steerOutcome(kotlinx.serialization.json.Json.parseToJsonElement("[]")))
+    assertEquals(SteerOutcome.UNKNOWN, j3.agents.acp.steerOutcome(null))
     assertEquals(true, j3.agents.acp.steeringAnnounced(kotlinx.serialization.json.Json.parseToJsonElement("""{"steering":{"supported":true}}""")))
     assertEquals(false, j3.agents.acp.steeringAnnounced(kotlinx.serialization.json.Json.parseToJsonElement("""{"steering":{"supported":"yes"}}""")))
     assertEquals(false, j3.agents.acp.steeringAnnounced(null))

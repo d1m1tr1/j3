@@ -140,14 +140,25 @@ fun attachmentProblem(attachment: Attachment): String? {
   }
 }
 
+/** Why [attachments] are too many for one message, whatever is on disk; null when they are not. */
+fun countProblem(attachments: List<Attachment>): String? {
+  val images = attachments.count { it.kind == AttachmentKind.IMAGE }
+  return if (images > MAX_IMAGES) "A message can carry at most $MAX_IMAGES images; this one has $images." else null
+}
+
+/** Why a message with [attachments] cannot go out as they are now; the first problem found, or null. Not for the UI thread. */
+fun attachmentsProblem(attachments: List<Attachment>): String? = countProblem(attachments) ?: attachments.firstNotNullOfOrNull(::attachmentProblem)
+
 /** What came of handing a message to the agent in the middle of its turn. */
 enum class SteerOutcome {
   /** The agent took the message into the turn it is in. */
   INJECTED,
   /** The agent has no turn running: nothing was taken, and the message is to be sent the ordinary way. */
   NO_RUNNING_TURN,
-  /** The agent cannot be steered, or did not answer in a way that says it took the message. */
+  /** The agent cannot be steered, or the message could not be made ready: nothing went to the agent. */
   UNSUPPORTED,
+  /** The message went to the agent and no usable answer came back. The agent has the message, or does not. */
+  UNKNOWN,
 }
 
 /** [efforts] are the reasoning-effort levels the agent offers, in its own words; empty when it offers none. */
@@ -189,8 +200,9 @@ interface AgentConnection {
   suspend fun check(message: Message): String? = null
 
   /**
-   * Hands [message] to the agent for the turn it is in, without stopping that turn and without starting one. Anything
-   * but [SteerOutcome.INJECTED] means the agent did not take the message.
+   * Hands [message] to the agent for the turn it is in, without stopping that turn and without starting one.
+   * [SteerOutcome.NO_RUNNING_TURN] and [SteerOutcome.UNSUPPORTED] mean the agent does not have the message.
+   * [SteerOutcome.UNKNOWN] means it may have it: the message must not be sent again.
    */
   suspend fun steer(message: Message): SteerOutcome = SteerOutcome.UNSUPPORTED
 

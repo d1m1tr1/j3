@@ -54,6 +54,26 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a removed item is gone from the transcript now and after a restart, and the rest keep their order`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hi"))
+    store.append(id, TranscriptItem.Notice("n1", "note", false))
+    store.append(id, TranscriptItem.AgentMessage("a1", "he"))
+    // Written once already, and its newest version not yet.
+    store.append(id, TranscriptItem.UserMessage("u1", "hi", seconds = 3))
+    store.remove(id, "u1")
+    val expected = listOf<TranscriptItem>(TranscriptItem.Notice("n1", "note", false), TranscriptItem.AgentMessage("a1", "he"))
+    assertEquals(expected, store.transcript(id))
+    assertEquals(expected, ThreadStore().transcript(id))
+    // What follows is written after it as usual, and a key that is not there changes nothing.
+    store.append(id, TranscriptItem.Notice("n2", "later", true))
+    store.remove(id, "no-such-key")
+    store.flush(id)
+    assertEquals(expected + TranscriptItem.Notice("n2", "later", true), ThreadStore().transcript(id))
+  }
+
+  @Test
   fun `delete removes the thread and its files`() = withTempHome { home ->
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "T").id

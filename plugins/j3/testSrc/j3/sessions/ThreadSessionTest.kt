@@ -443,6 +443,9 @@ class ThreadSessionTest {
                    f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().single().text)
       assertEquals("look" to attached, f.session.queued.value.single().let { it.text to it.attachments })
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
+      // Nothing went out, so nothing is recorded as said: the message is in the queue and nowhere else, after a restart too.
+      assertEquals(0, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+      assertEquals(0, ThreadStore().transcript(f.id).count { it is TranscriptItem.UserMessage })
       f.session.removeQueued(f.session.queued.value.single().id)
       // A file alone goes to any agent: a link to a file is part of the protocol's base.
       f.session.send(j3.agents.Message("read", attached.drop(1)))
@@ -476,12 +479,76 @@ class ThreadSessionTest {
       val waiting = f.session.queued.value.single()
       assertEquals("attached" to attached, waiting.text to waiting.attachments)
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
-      // Put back, it goes out on the same connection.
+      assertEquals(0, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+      // Put back, it goes out on the same connection, and is recorded once.
       java.nio.file.Files.write(Path.of(attached[0].path), byteArrayOf(1, 2, 3, 4))
       f.session.sendNow(waiting.id).join()
       assertEquals(1, accepted)
+      assertEquals(listOf("attached"), f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+      assertEquals(listOf("attached"), ThreadStore().transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
       assertTrue(f.store.transcript(f.id).filterIsInstance<TranscriptItem.AgentMessage>().single().text.startsWith("text, image image/png 4 bytes"))
       assertTrue(f.session.queued.value.isEmpty())
+    }
+  }
+
+  @Test
+  fun `what a refused attempt left in the transcript is not written over by the attempt that follows`() = withTempHome { home ->
+    agentTest { background ->
+      val agent = AgentDefinition("fake", "Fake") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+            onStatus("Getting the agent ready.")
+            return SessionInfo("s", emptyList(), null)
+          }
+          override fun prompt(text: String): Flow<AgentEvent> = flow { emit(AgentEvent.Notice("heard $text")); emit(AgentEvent.TurnEnded("end_turn")) }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val f = fixture(background, agent)
+      f.session.send(j3.agents.Message("look", attachments(home)))
+      f.session.removeQueued(f.session.queued.value.single().id)
+      f.session.send("go")
+      assertEquals(
+        listOf("Getting the agent ready.", "Not sent: This agent does not take images. The message is in the queue: edit it or remove it.", "go", "heard go"),
+        f.store.transcript(f.id).map { (it as? TranscriptItem.Notice)?.text ?: (it as TranscriptItem.UserMessage).text },
+      )
+      assertEquals(j3.threads.TurnOutcome.DONE, f.store.get(f.id)!!.outcome)
+    }
+  }
+
+  @Test
+  fun `a message with eleven images is not sent, stays in the queue, and the thread says why`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background)
+      val images = (1..11).map { n ->
+        val file = home.resolve("shot$n.png").also { java.nio.file.Files.write(it, byteArrayOf(1, 2, 3, 4)) }
+        j3.agents.Attachment(file.toString(), "shot$n.png", j3.agents.AttachmentKind.IMAGE, "image/png")
+      }
+      var accepted = 0
+      f.session.send(j3.agents.Message("attached", images)) { accepted++ }
+      assertEquals(0, accepted)
+      assertEquals(listOf("Not sent: A message can carry at most 10 images; this one has 11. The message is in the queue: edit it or remove it."),
+                   f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+      assertEquals(emptyList<TranscriptItem>(), f.store.transcript(f.id).filter { it is TranscriptItem.AgentMessage || it is TranscriptItem.UserMessage })
+      assertEquals(images, f.session.queued.value.single().attachments)
+      assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
+      // Steered into a running turn it is not handed to the agent either: it waits, and is refused when its turn comes.
+      f.session.removeQueued(f.session.queued.value.single().id)
+      f.store.update(f.id) { it.copy(modelId = ReplayAgent.SLOW) }
+      val g = ThreadSession(f.id, f.store, AgentDefinitions.replay, background)
+      val turn = launch { g.send("long") }
+      while (f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage }) delay(10)
+      g.steer(j3.agents.Message("look", images)).join()
+      assertEquals(images, g.queued.value.single().attachments)
+      turn.join()
+      assertEquals(listOf("long"), f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+      assertFalse(f.store.transcript(f.id).filterIsInstance<TranscriptItem.AgentMessage>().any { it.text.contains("[steered") })
+      assertEquals(2, f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().count { it.text.startsWith("Not sent: A message can carry at most 10 images") })
     }
   }
 }

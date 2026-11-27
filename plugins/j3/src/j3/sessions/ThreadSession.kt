@@ -6,7 +6,7 @@ import j3.agents.AttachmentKind
 import j3.agents.Message
 import j3.agents.PromptCapabilities
 import j3.agents.SteerOutcome
-import j3.agents.attachmentProblem
+import j3.agents.attachmentsProblem
 import j3.agents.AgentConnection
 import j3.agents.AgentDefinition
 import j3.agents.AgentEvent
@@ -303,28 +303,31 @@ class ThreadSession(
 
   /**
    * Hands [message] to the agent now, into the turn it is in, without stopping that turn. If the agent takes it, it is
-   * written to the transcript as the user's message, marked as steered, and [onAccepted] is called. In every other
-   * case (no turn running, an agent that cannot be steered, an agent that says its turn is over, a failure on the
-   * way) the message is given to [submit] exactly as Queue would have done: it waits behind the running turn
-   * ([onWaiting] says so), or goes out at once if there is none. One of the two always happens, and never both.
+   * written to the transcript as the user's message, marked as steered, and [onAccepted] is called. When the agent
+   * does not have it (no turn running, an agent that cannot be steered, an agent that says its turn is over) the
+   * message is given to [submit] exactly as Queue would have done: it waits behind the running turn ([onWaiting] says
+   * so), or goes out at once if there is none. When nobody knows whether the agent has it (no answer in time, an
+   * answer j3 cannot read, a failure after the request went out) it is written as steered with a warning and is not
+   * sent again. One of the three always happens, and never two.
    */
   fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job = scope.launch {
     if (message.text.isBlank() && message.attachments.isEmpty()) return@launch
     val connection = connection
     // The turn the message is meant for, counted before the agent is asked: the answer can come after that turn.
-    val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage && !it.steer }
-    // Null: the agent was asked and did not answer in time. Whether it took the message is not known.
-    val outcome: SteerOutcome? = if (connection == null || !running.get() || !_canSteer.value) SteerOutcome.NO_RUNNING_TURN else try {
-      withTimeoutOrNull(steerTimeoutMs) { connection.steer(message) }
+    val turn = nextTurn(store.transcript(threadId)) - 1
+    val outcome = if (connection == null || !running.get() || !_canSteer.value) SteerOutcome.NO_RUNNING_TURN else try {
+      // No answer in time: the agent was asked, and whether it took the message is not known.
+      withTimeoutOrNull(steerTimeoutMs) { connection.steer(message) } ?: SteerOutcome.UNKNOWN
     }
     catch (e: CancellationException) {
       throw e
     }
     catch (_: Exception) {
-      SteerOutcome.UNSUPPORTED
+      // The connection says "nothing was sent" by its answer, not by failing: a failure may have come after the request went out.
+      SteerOutcome.UNKNOWN
     }
-    if (outcome != null && outcome != SteerOutcome.INJECTED) {
-      // The agent said it did not take it: only then is it safe to send it the ordinary way.
+    if (outcome == SteerOutcome.NO_RUNNING_TURN || outcome == SteerOutcome.UNSUPPORTED) {
+      // The agent does not have it: only then is it safe to send it the ordinary way.
       val submitted = submit(message, onAccepted, onDropped, onWaiting)
       if (submitted == null) onDropped() else if (submitted.waiting) onWaiting()
       return@launch
@@ -337,7 +340,7 @@ class ThreadSession(
       val key = "t$turn-s${System.nanoTime()}"
       synchronized(transcriptOrder) {
         store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, steer = true))
-        if (outcome == null) {
+        if (outcome == SteerOutcome.UNKNOWN) {
           store.append(threadId, TranscriptItem.Notice(
             "$key-n", "The agent did not say whether it took the message above. It was not sent again: send it again if the agent does not act on it.", isError = true,
           ))
@@ -442,7 +445,7 @@ class ThreadSession(
         }
         try {
           val problem = if (next.message.attachments.isEmpty()) null else try {
-            withContext(Dispatchers.IO) { next.message.attachments.firstNotNullOfOrNull(::attachmentProblem) }
+            withContext(Dispatchers.IO) { attachmentsProblem(next.message.attachments) }
           }
           catch (e: CancellationException) {
             throw e
@@ -475,11 +478,17 @@ class ThreadSession(
     _queued.value = pending.filter { !it.immediate }.map { it.message }
   }
 
-  /** One turn. True when it ended the ordinary way: the agent finished, nothing failed and nobody stopped it. */
   private fun notSent(problem: String) = "Not sent: $problem The message is in the queue: edit it or remove it."
 
   /**
-   * One turn. [onHeld] is called instead of [onAccepted] when the message turns out not to be sendable as it is (an
+   * The number of the turn that starts next: one more than any turn that left a row. A turn whose message was refused
+   * leaves rows and no message; the next turn must not write over them.
+   */
+  private fun nextTurn(items: List<TranscriptItem>): Int = (items.maxOfOrNull { TURN_KEY.find(it.key)?.groupValues?.get(1)?.toIntOrNull() ?: 0 } ?: 0) + 1
+
+  /**
+   * One turn. True when it ended the ordinary way: the agent finished, nothing failed and nobody stopped it.
+   * [onHeld] is called instead of [onAccepted] when the message turns out not to be sendable as it is (an
    * attachment gone, an agent that takes no images): nothing went to the agent and the message is to be kept.
    */
   private suspend fun runTurn(message: QueuedMessage, onHeld: () -> Unit, onAccepted: () -> Unit): Boolean {
@@ -490,7 +499,10 @@ class ThreadSession(
     var endedNormally = false
     var broken: String? = null
     // Counted by the messages that started a turn: a steered one went into a turn that was already there.
-    val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage && !it.steer } + 1
+    val before = store.transcript(threadId)
+    val turn = nextTurn(before)
+    /** The thread's first message, as far as the transcript goes: one that was refused is not in it. */
+    val first = before.none { it is TranscriptItem.UserMessage && !it.steer }
     val reducer = TranscriptReducer(turn)
     steered = false
     // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
@@ -500,12 +512,12 @@ class ThreadSession(
       // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
       store.update(threadId) {
         it.copy(
-          state = ThreadState.WORKING, title = if (turn == 1) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: "" }.take(TITLE_LENGTH) else it.title,
+          state = ThreadState.WORKING, title = if (first) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
         )
       }
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
-      if (!prepareWorkspace(text, turn, reducer)) return false
+      if (!prepareWorkspace(text, turn, first, reducer)) return false
       if (stopRequested) {
         // Stopped while the worktree was being set up: the agent is not even started.
         store.append(threadId, reducer.notice("Stopped.", isError = false))
@@ -519,7 +531,7 @@ class ThreadSession(
         store.append(threadId, reducer.notice("Stopped.", isError = false))
         return false
       }
-      if (!hadConnection && turn > 1 && !resumed) {
+      if (!hadConnection && !first && !resumed) {
         store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
       }
       val outgoing = Message(text, message.attachments)
@@ -531,8 +543,11 @@ class ThreadSession(
         else -> connection.check(outgoing)
       }
       if (refusal != null) {
+        // Back in the queue first, then out of the transcript: the message is always in one of the two. Nothing
+        // went to the agent, so it is not recorded as said; it is written again when it does go out.
         onHeld()
-        store.append(threadId, reducer.notice(notSent(refusal), isError = true))
+        store.remove(threadId, "t$turn-u")
+        store.append(threadId, TranscriptItem.Notice("attach-${System.nanoTime()}", notSent(refusal), isError = true))
         return false
       }
       // From here the message is on its way to the agent: whoever sent it may let go of what it was built from.
@@ -885,11 +900,11 @@ class ThreadSession(
    * loose there instead is the opposite. The one exception is a folder that is not a repository at all, where there is
    * nothing to keep apart from.
    */
-  private suspend fun prepareWorkspace(text: String, turn: Int, reducer: TranscriptReducer): Boolean {
+  private suspend fun prepareWorkspace(text: String, turn: Int, first: Boolean, reducer: TranscriptReducer): Boolean {
     val thread = store.get(threadId) ?: return false
     if (!thread.wantsWorktree || thread.worktreePath != null) {
       // A thread without a project has no repository to measure changes against, whatever is in its folder.
-      if (turn == 1 && thread.baseCommit == null && !Scratch.isScratch(thread.projectPath)) {
+      if (first && thread.baseCommit == null && !Scratch.isScratch(thread.projectPath)) {
         val head = withContext(Dispatchers.IO) { runCatching { worktrees.headCommit(thread.projectPath) }.getOrNull() }
         if (head != null) store.update(threadId) { it.copy(baseCommit = head) }
       }
@@ -1080,5 +1095,6 @@ class ThreadSession(
 
   private companion object {
     const val TITLE_LENGTH = 60
+    val TURN_KEY = Regex("^(?:setup-)?t(\\d+)(?:-|$)")
   }
 }

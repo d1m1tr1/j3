@@ -87,6 +87,11 @@ fun readCodexLimits(env: Map<String, String>, timeoutMs: Long = 15_000): List<Us
     val line = try {
       answer.get(timeoutMs, TimeUnit.MILLISECONDS)
     }
+    catch (e: InterruptedException) {
+      // Whoever interrupted still has to hear of it; the cleanup below runs all the same and puts the flag back.
+      Thread.currentThread().interrupt()
+      null
+    }
     catch (e: Exception) {
       null
     }

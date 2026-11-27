@@ -756,39 +756,74 @@ class ThreadSessionQueueTest {
     }
   }
 
+  /** A connection whose turn "first" runs until it is cancelled, and whose answer to steering is [steer]. */
+  private fun steered(canSteer: Boolean, prompts: MutableList<String>, steer: suspend () -> j3.agents.SteerOutcome) = AgentDefinition("plain", "Plain") {
+    object : AgentConnection {
+      val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+      override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null, canSteer = canSteer)
+      override fun prompt(text: String): Flow<AgentEvent> = flow {
+        prompts += text
+        emit(AgentEvent.MessageChunk("answer to $text"))
+        if (text == "first") release.await()
+        emit(AgentEvent.TurnEnded("end_turn"))
+      }
+      override suspend fun steer(message: j3.agents.Message): j3.agents.SteerOutcome = steer()
+      override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+      override suspend fun selectModel(modelId: String) {}
+      override suspend fun selectEffort(effortId: String) {}
+      override suspend fun selectMode(modeId: String) = true
+      override suspend fun cancel() { release.complete(Unit) }
+      override fun close() {}
+    }
+  }
+
   @Test
-  fun `an agent without steering gets the message from the queue, and one that fails while being steered does too`() = withTempHome {
+  fun `an agent without steering gets the message from the queue, and so does one that says nothing went to it`() = withTempHome {
     agentTest { background ->
-      for (failing in listOf(false, true)) {
-        val agent = AgentDefinition("plain", "Plain") {
-          object : AgentConnection {
-            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
-            override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null, canSteer = failing)
-            override fun prompt(text: String): Flow<AgentEvent> = flow {
-              emit(AgentEvent.MessageChunk("answer to $text"))
-              if (text == "first") release.await()
-              emit(AgentEvent.TurnEnded("end_turn"))
-            }
-            override suspend fun steer(message: j3.agents.Message): j3.agents.SteerOutcome = error("the wire broke")
-            override suspend fun answerPermission(requestId: String, choiceId: String?) {}
-            override suspend fun selectModel(modelId: String) {}
-            override suspend fun selectEffort(effortId: String) {}
-            override suspend fun selectMode(modeId: String) = true
-            override suspend fun cancel() { release.complete(Unit) }
-            override fun close() {}
-          }
-        }
-        val f = fixture(background, agent, slow = false)
+      for (announced in listOf(false, true)) {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val f = fixture(background, steered(announced, prompts) { asked.incrementAndGet(); j3.agents.SteerOutcome.UNSUPPORTED }, slow = false)
         launch { f.session.send("first") }
         f.awaitRunning()
-        assertEquals(failing, f.session.canSteer.value)
+        assertEquals(announced, f.session.canSteer.value)
         f.session.steer(j3.agents.Message("second")).join()
+        // An agent that does not announce steering is not even asked.
+        assertEquals(if (announced) 1 else 0, asked.get())
         // Waiting like any queued message: shown, editable, sent when the turn is over.
         assertEquals(listOf("second"), f.session.queued.value.map { it.text })
         assertEquals(listOf("first"), f.users().map { it.text })
         f.session.sendNow(f.session.queued.value.single().id).join()
         withTimeout(10_000) { while (f.answers().size < 2 || f.state() != ThreadState.IDLE) delay(10) }
         assertEquals(listOf("first" to false, "second" to false), f.users().map { it.text to it.steer })
+        assertEquals(listOf("first", "second"), prompts.toList())
+      }
+    }
+  }
+
+  @Test
+  fun `a steer whose answer is lost is recorded once with a warning, not queued and never sent again`() = withTempHome {
+    agentTest { background ->
+      // The agent may have the message: the answer was not one j3 knows, or the wire broke after the request went out.
+      val lost = listOf<suspend () -> j3.agents.SteerOutcome>({ j3.agents.SteerOutcome.UNKNOWN }, { error("the wire broke") })
+      for (answer in lost) {
+        val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val f = fixture(background, steered(true, prompts, answer), slow = false)
+        launch { f.session.send("first") }
+        f.awaitRunning()
+        val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+        f.session.steer(j3.agents.Message("second"), onAccepted = { events += "accepted" }, onDropped = { events += "dropped" }, onWaiting = { events += "waiting" }).join()
+        assertEquals(listOf("first" to false, "second" to true), f.users().map { it.text to it.steer })
+        assertTrue(f.session.queued.value.isEmpty(), "queued: ${f.session.queued.value}")
+        assertEquals(listOf("The agent did not say whether it took the message above. It was not sent again: send it again if the agent does not act on it."), f.notices())
+        assertEquals(listOf("accepted"), events.toList())
+        f.session.stop()
+        withTimeout(10_000) { while (f.state() != ThreadState.IDLE) delay(10) }
+        delay(100)
+        // One message of the user's, and the agent was prompted once: nothing went out a second time.
+        assertEquals(listOf("first"), prompts.toList())
+        assertEquals(2, f.users().size)
+        assertTrue(f.session.queued.value.isEmpty())
       }
     }
   }

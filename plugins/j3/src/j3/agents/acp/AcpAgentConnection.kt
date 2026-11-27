@@ -46,6 +46,7 @@ import j3.agents.Attachment
 import j3.agents.AttachmentKind
 import j3.agents.MAX_IMAGE_BYTES
 import j3.agents.attachmentProblem
+import j3.agents.countProblem
 import j3.agents.Message
 import j3.agents.PromptCapabilities
 import j3.agents.FileDiff
@@ -103,7 +104,8 @@ internal fun steerOutcome(answer: JsonElement?): SteerOutcome = when (((answer a
   // Not asked for, and not expected with `promptRequired`; but the agent has the message, and must not get it twice.
   "startedNewTurn" -> SteerOutcome.INJECTED
   "promptRequired" -> SteerOutcome.NO_RUNNING_TURN
-  else -> SteerOutcome.UNSUPPORTED
+  // The agent got the request and said something j3 does not know: it may have the message.
+  else -> SteerOutcome.UNKNOWN
 }
 
 /** The plan in the raw input of a plan review's tool call: both adapters put it under `plan`. */
@@ -130,6 +132,7 @@ private fun imageBytes(attachment: Attachment, file: Path): ByteArray {
  * instead of starting one of its own accord. Reads the attached files; null when one of them cannot be sent.
  */
 internal fun steeringParams(sessionId: String, message: Message): JsonObject? {
+  if (countProblem(message.attachments) != null) return null
   val blocks = try {
     buildJsonArray {
       if (message.text.isNotEmpty() || message.attachments.isEmpty()) addJsonObject { put("type", "text"); put("text", message.text) }
@@ -295,6 +298,7 @@ class AcpAgentConnection(
 
   private fun blocks(message: Message): List<ContentBlock> {
     val blocks = ArrayList<ContentBlock>()
+    countProblem(message.attachments)?.let { throw Unsendable(it) }
     if (message.text.isNotEmpty() || message.attachments.isEmpty()) blocks += ContentBlock.Text(message.text)
     for (attachment in message.attachments) {
       attachmentProblem(attachment)?.let { throw Unsendable(it) }
@@ -367,6 +371,7 @@ class AcpAgentConnection(
     if (!canSteer) return SteerOutcome.UNSUPPORTED
     // A message that cannot be read is not steered; sent the ordinary way, it is refused there with the reason.
     val params = withContext(Dispatchers.IO) { steeringParams(session.sessionId.value, message) } ?: return SteerOutcome.UNSUPPORTED
+    // Up to here nothing went to the agent. From here the request may have reached it, whatever comes back.
     return try {
       steerOutcome(protocol.sendRequestRaw(MethodName(STEERING), params))
     }
@@ -374,8 +379,8 @@ class AcpAgentConnection(
       throw e
     }
     catch (e: Exception) {
-      LOG.info("j3 agent steer: refused: ${e.message}")
-      SteerOutcome.UNSUPPORTED
+      LOG.info("j3 agent steer: no usable answer: ${e.message}")
+      SteerOutcome.UNKNOWN
     }
   }
 
