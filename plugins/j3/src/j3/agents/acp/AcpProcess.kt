@@ -36,7 +36,13 @@ import java.util.concurrent.TimeUnit
  */
 fun startAgentProcess(scope: CoroutineScope, command: List<String>, cwd: Path, env: Map<String, String>, onExit: (Int) -> Unit): Transport {
   if (!Files.isDirectory(cwd)) throw IllegalStateException("Could not start the agent: the folder $cwd does not exist.")
-  val builder = ProcessBuilder(command).directory(cwd.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
+  // In a process group of its own: the group holds what the agent started, also a helper that is no longer its
+  // descendant. Only for a program named by its whole path that the system can start: every other command is
+  // started as it is, and fails as it did.
+  val program = command.firstOrNull()?.let { runCatching { Path.of(it) }.getOrNull() }
+  val whole = program != null && program.isAbsolute && Files.isRegularFile(program) && Files.isExecutable(program)
+  val (launch, grouped) = if (whole) j3.git.inOwnGroup(command) else command to false
+  val builder = ProcessBuilder(launch).directory(cwd.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
   builder.environment().putAll(env)
   val process = try {
     builder.start()
@@ -49,12 +55,14 @@ fun startAgentProcess(scope: CoroutineScope, command: List<String>, cwd: Path, e
   // The exit is reported through the process itself, not from a coroutine in [scope]: a coroutine blocked waiting for
   // the process would keep the scope from ever finishing, and the process would then never be told to stop.
   process.onExit().thenAccept { onExit(it.exitValue()) }
+  // Asked now: a process that has ended does not say when it began.
+  val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
   scope.launch {
     try {
       awaitCancellation()
     }
     finally {
-      stop(process)
+      stop(family)
     }
   }
 
@@ -85,15 +93,16 @@ fun startAgentProcess(scope: CoroutineScope, command: List<String>, cwd: Path, e
   }, "j3-agent-process")
 }
 
-/** Stops an agent and whatever it started. Agents run helper programs of their own, which do not die with their parent. */
-private fun stop(process: Process) {
-  val children = process.descendants().toList()
-  for (child in children) child.destroy()
-  process.destroy()
-  // Anything that ignores a polite request is killed after a short grace period.
-  process.onExit().orTimeout(STOP_GRACE_MS, TimeUnit.MILLISECONDS).whenComplete { _, _ ->
-    for (child in children) if (child.isAlive) child.destroyForcibly()
-    if (process.isAlive) process.destroyForcibly()
+/**
+ * Stops an agent and whatever it started. Agents run helper programs of their own, which do not die with their
+ * parent. What the agent started is asked for while the agent still runs: its descendants, and the processes of the
+ * group it leads. All of them are asked to end and have one time limit for it. What still runs then is killed.
+ */
+private fun stop(family: j3.git.Family) {
+  val members = family.members()
+  for (member in members) member.destroy()
+  java.util.concurrent.CompletableFuture.allOf(*members.map { it.onExit() }.toTypedArray()).orTimeout(STOP_GRACE_MS, TimeUnit.MILLISECONDS).whenComplete { _, _ ->
+    for (member in members) if (member.isAlive) member.destroyForcibly()
   }
 }
 

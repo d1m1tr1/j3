@@ -222,8 +222,8 @@ fun toolbarTitle(thread: J3Thread?): ToolbarTitle {
   return ToolbarTitle(project, thread.title, thread.branch)
 }
 
-/** The bar shown for a few seconds after a thread is settled. */
-data class SettleBar(val threadId: String, val text: String, val canUndo: Boolean)
+/** The bar shown for a few seconds after a thread is settled. [text] is one line; [full] is the same with nothing cut short, for a tooltip. */
+data class SettleBar(val threadId: String, val text: String, val canUndo: Boolean, val full: String = text)
 
 /**
  * Undo is offered only while it really undoes: once the thread's worktree folder has been removed, bringing the
@@ -237,7 +237,7 @@ fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean, kept: S
     kept != null -> " · worktree kept: ${kept.trimEnd('.')}"
     else -> ""
   }
-  return SettleBar(threadId, "Settled \u201c$shown\u201d$worktree", canUndo = !worktreeRemoved)
+  return SettleBar(threadId, "Settled \u201c$shown\u201d$worktree", canUndo = !worktreeRemoved, full = "Settled \u201c$title\u201d$worktree")
 }
 
 /**

@@ -246,6 +246,16 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `the settle bar keeps its whole text for when the line is too short for it`() {
+    val title = "Move the whole of the billing module over to the new ledger and keep the old reports"
+    val bar = settleBar("A", title, worktreeRemoved = false, kept = "2 uncommitted or untracked files")
+    assertEquals("Settled \u201c$title\u201d · worktree kept: 2 uncommitted or untracked files", bar.full)
+    assertTrue(bar.text.length < bar.full.length)
+    // A text that fits is its own whole text.
+    assertEquals(settleBar("A", "Short", worktreeRemoved = true).text, settleBar("A", "Short", worktreeRemoved = true).full)
+  }
+
+  @Test
   fun `a worktree that is kept is said so with the reason, and undo stays`() {
     assertEquals(
       SettleBar("A", "Settled \u201cReserve package name\u201d · worktree kept: 2 uncommitted or untracked files", canUndo = true),

@@ -38,6 +38,28 @@ class AcpProcessTest {
   }
 
   @Test
+  fun `ending the scope stops a helper that is no longer a child of the agent`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val scope = CoroutineScope(background.coroutineContext + SupervisorJob())
+    val exit = CompletableDeferred<Int>()
+    val note = folder.resolve("helper.pid")
+    // The helper is started by a shell that ends at once: the agent is not its parent, and it is still of the agent's group.
+    startAgentProcess(scope, listOf("/bin/sh", "-c", "(/bin/sleep 60 & echo \$! > '$note'); cat"), Path.of("/tmp"), emptyMap()) { exit.complete(it) }
+    withTimeout(5_000) { while (!java.nio.file.Files.exists(note) || java.nio.file.Files.readString(note).isBlank()) delay(20) }
+    val helper = ProcessHandle.of(java.nio.file.Files.readString(note).trim().toLong()).get()
+    try {
+      delay(200)
+      assertEquals(true, helper.isAlive, "the helper must run before the scope ends, or this test proves nothing")
+      scope.cancel()
+      withTimeout(5_000) { exit.await() }
+      delay(500)
+      assertEquals(false, helper.isAlive)
+    }
+    finally {
+      helper.destroyForcibly()
+    }
+  }
+
+  @Test
   fun `a missing command fails with a plain message`() = agentTest { background ->
     val error = runCatching { startAgentProcess(background, listOf("/nonexistent/agent"), Path.of("/tmp"), emptyMap()) {} }.exceptionOrNull()
     assertEquals("Could not start the agent: /nonexistent/agent was not found.", error?.message)

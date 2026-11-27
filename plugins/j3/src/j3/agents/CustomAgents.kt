@@ -284,8 +284,8 @@ private class StartLimit(private val delegate: AgentConnection, private val limi
 /**
  * [builtIn] and then the agents of the user, [custom]. An agent of the user never has the id of a built-in one:
  * its id starts with `custom:`, given to it here when it has none. Of two with one id the first counts. An entry
- * without an id, a name or a command is no agent. An agent that is in [before] unchanged stays the one it was,
- * with the modes it reported.
+ * without an id, a name or a command is no agent. An agent that is in [before] unchanged stays the one it was.
+ * The modes an agent reports belong to its session, and are not kept here.
  */
 internal fun mergedAgents(builtIn: List<AgentDefinition>, custom: List<CustomAgent>, before: List<AgentDefinition>, env: () -> Map<String, String>): List<AgentDefinition> {
   val merged = ArrayList(builtIn)
