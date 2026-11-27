@@ -24,26 +24,57 @@ private const val EVENT_CHOICES = 4
 /**
  * What the settings page shows and edits. Nothing is stored until [apply].
  * [read] gives the stored settings and [write] stores them.
+ *
+ * A change is a difference from what the page showed, not from what is stored now. The settings file can be read
+ * after the page opened, and a page that still shows the defaults must not write them over the file.
  */
 class NotifySettingsModel(private val read: () -> NotifySettings, private val write: (NotifySettings) -> Unit) {
-  var edited: NotifySettings = read()
+  /** What the page showed before the user changed anything. */
+  private var shown: NotifySettings = read()
 
-  val isModified: Boolean get() = edited != read()
+  var edited: NotifySettings = shown
+
+  val isModified: Boolean get() = edited != shown
 
   fun apply() {
     if (isModified) write(edited)
+    shown = edited
   }
 
   fun reset() {
-    edited = read()
+    shown = read()
+    edited = shown
+  }
+
+  /** Takes what is stored now, unless the user changed something on the page. True when the page changed. */
+  fun follow(): Boolean {
+    if (isModified) return false
+    val stored = read()
+    if (stored == shown) return false
+    shown = stored
+    edited = stored
+    return true
   }
 }
 
 /** The settings page "j3". */
 internal class J3SettingsConfigurable : BoundConfigurable("j3") {
-  private val model = J3SettingsService.getInstance().let { service -> NotifySettingsModel({ service.notify.value }, service::setNotify) }
+  private val service = J3SettingsService.getInstance()
+  private val model = NotifySettingsModel({ service.notify.value }, service::setNotify)
 
-  override fun createPanel(): DialogPanel = panel {
+  /** The page is open. Only used on the UI thread. */
+  private var watching = false
+
+  override fun createPanel(): DialogPanel {
+    // The file may be read after the page opened. The page then shows what was read, if the user changed nothing.
+    if (!watching) {
+      watching = true
+      service.whenLoaded { if (watching && !super.isModified() && model.follow()) super.reset() }
+    }
+    return build()
+  }
+
+  private fun build(): DialogPanel = panel {
     fun com.intellij.ui.dsl.builder.Panel.choice(choice: NotifyChoice) = row {
       checkBox(choice.label).bindSelected({ choice.get(model.edited) }, { model.edited = choice.set(model.edited, it) })
     }
@@ -53,6 +84,11 @@ internal class J3SettingsConfigurable : BoundConfigurable("j3") {
     group("Notifications") {
       for (choice in NOTIFY_CHOICES.drop(EVENT_CHOICES)) choice(choice)
     }
+  }
+
+  override fun disposeUIResources() {
+    watching = false
+    super.disposeUIResources()
   }
 
   // The checkboxes are bound to the model, and the model to what is stored.

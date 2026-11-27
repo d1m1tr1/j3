@@ -112,7 +112,7 @@ class J3SettingsTest {
   }
 
   @Test
-  fun `Reset on the settings page takes what is stored, also when it changed elsewhere`() {
+  fun `Reset on the settings page takes what is stored`() {
     var stored = NotifySettings()
     val model = NotifySettingsModel(read = { stored }, write = { stored = it })
     model.edited = model.edited.copy(approval = false)
@@ -120,9 +120,55 @@ class J3SettingsTest {
     assertEquals(NotifySettings(), model.edited)
     assertFalse(model.isModified)
     stored = NotifySettings(whileActive = true)
-    assertTrue(model.isModified)
     model.reset()
     assertEquals(NotifySettings(whileActive = true), model.edited)
+  }
+
+  @Test
+  fun `settings read from the file after the page opened are not written over with the defaults`() {
+    // The page opens before the file was read: it shows the defaults.
+    var stored = NotifySettings()
+    val written = ArrayList<NotifySettings>()
+    val model = NotifySettingsModel(read = { stored }, write = { written += it; stored = it })
+    // The file is read.
+    stored = NotifySettings(finished = false, sound = true)
+    // Nothing was changed on the page, so there is nothing to apply.
+    assertFalse(model.isModified)
+    model.apply()
+    assertEquals(emptyList<NotifySettings>(), written)
+    assertEquals(NotifySettings(finished = false, sound = true), stored)
+    // The page takes what was read, as long as the user changed nothing on it.
+    assertTrue(model.follow())
+    assertEquals(NotifySettings(finished = false, sound = true), model.edited)
+    assertFalse(model.isModified)
+    // After a change of the user's the page is theirs: it is not replaced under them.
+    model.edited = model.edited.copy(failed = false)
+    stored = NotifySettings()
+    assertFalse(model.follow())
+    assertEquals(NotifySettings(finished = false, sound = true, failed = false), model.edited)
+    assertTrue(model.isModified)
+  }
+
+  @Test
+  fun `a change in memory does not wait for the disk`() = withTempHome { home ->
+    val file = home.resolve("settings.json")
+    Files.writeString(file, "not json")
+    val reading = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    // The read is held in the middle of its work on the disk.
+    val settings = J3Settings(file, keepAside = { reading.countDown(); release.await() })
+    val loader = Thread { settings.load() }.also { it.start() }
+    try {
+      assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS))
+      val setter = Thread { settings.set(NotifySettings(sound = true)) }.also { it.start() }
+      setter.join(5_000)
+      assertFalse(setter.isAlive, "set() waited for the disk")
+      assertEquals(NotifySettings(sound = true), settings.notify.value)
+    }
+    finally {
+      release.countDown()
+      loader.join(10_000)
+    }
   }
 
   @Test

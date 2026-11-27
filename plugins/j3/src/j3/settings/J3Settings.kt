@@ -39,19 +39,24 @@ class J3Settings(
   private val keepAside: (Path) -> Unit = ::moveAside,
 ) {
   private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
+  /** Guards what is in memory. Never held during work on the disk: the UI thread takes it. */
   private val lock = Any()
+
+  /** One read or write of the file at a time. */
+  private val diskLock = Any()
   private val _notify = MutableStateFlow(NotifySettings())
 
   /** A change was made in this run: the file read later does not replace it. */
   private var changed = false
 
   /** The file could not be read and could not be moved aside. */
+  @Volatile
   private var blocked = false
 
   val notify: StateFlow<NotifySettings> = _notify
 
   fun load() {
-    synchronized(lock) {
+    synchronized(diskLock) {
       if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
       val read = try {
         json.decodeFromString(SettingsFile.serializer(), Files.readString(file))
@@ -65,7 +70,7 @@ class J3Settings(
         }
         return
       }
-      if (!changed) _notify.value = read.notify
+      synchronized(lock) { if (!changed) _notify.value = read.notify }
     }
   }
 
@@ -79,7 +84,7 @@ class J3Settings(
 
   /** Writes the settings as they are now. The file is written beside its place and moved in. */
   fun save() {
-    synchronized(lock) {
+    synchronized(diskLock) {
       if (blocked) return
       Files.createDirectories(file.parent)
       val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
@@ -89,10 +94,8 @@ class J3Settings(
   }
 
   fun update(change: (NotifySettings) -> NotifySettings) {
-    synchronized(lock) {
-      set(change(_notify.value))
-      save()
-    }
+    synchronized(lock) { set(change(_notify.value)) }
+    save()
   }
 }
 

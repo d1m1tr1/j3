@@ -8,12 +8,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 
 private val LOG = logger<J3SettingsService>()
 
 /** The app's one [J3Settings]. */
 @Service(Service.Level.APP)
-class J3SettingsService(scope: CoroutineScope) {
+class J3SettingsService(private val scope: CoroutineScope) {
   private val settings = BackgroundSettings(scope, J3Settings())
 
   val notify: StateFlow<NotifySettings> get() = settings.notify
@@ -21,6 +25,14 @@ class J3SettingsService(scope: CoroutineScope) {
   suspend fun loaded(): NotifySettings = settings.loaded()
 
   fun setNotify(value: NotifySettings) = settings.setNotify(value)
+
+  /** Runs [action] on the UI thread, also in a modal window, once the settings file was read. */
+  fun whenLoaded(action: () -> Unit) {
+    scope.launch {
+      settings.loaded()
+      withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { action() }
+    }
+  }
 
   companion object {
     fun getInstance(): J3SettingsService = service()
