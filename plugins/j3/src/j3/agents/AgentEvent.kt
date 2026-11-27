@@ -47,6 +47,9 @@ sealed interface AgentEvent {
   /** A line for the user about something the connection did by itself. The turn goes on. */
   data class Notice(val text: String) : AgentEvent
 
+  /** The agent says it is now in the mode [modeId], one of its own. It does so after a plan was accepted. */
+  data class ModeChanged(val modeId: String) : AgentEvent
+
   /** [reason] is the protocol's stop reason in lower case: `end_turn`, `cancelled`, `max_tokens`, `refusal`. */
   /** The agent's own report of context use, cost and limits. Not part of the transcript. */
   data class Usage(val usage: j3.usage.ThreadUsage) : AgentEvent

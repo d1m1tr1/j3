@@ -162,4 +162,13 @@ class AcpQuestionsTest {
     assertEquals(null, autoAnswerSeconds(meta("""{"codex":{"autoResolutionMs":"soon"}}""")))
     assertEquals(null, autoAnswerSeconds(null))
   }
+
+  @Test
+  fun `the plan of a plan review is read from the raw input of its tool call`() {
+    assertEquals("1. Do it", planText(meta("""{"plan":"1. Do it","allowedPrompts":[]}""")))
+    assertEquals(null, planText(meta("""{"plan":"  "}""")))
+    assertEquals(null, planText(meta("""{"plan":7}""")))
+    assertEquals(null, planText(meta("""["plan"]""")))
+    assertEquals(null, planText(null))
+  }
 }

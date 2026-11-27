@@ -124,4 +124,63 @@ class ApprovalCardTest {
     assertEquals("Do the thing", card.heading)
     assertEquals("The request does not match what the agent announced (other).\nThing", card.detail)
   }
+
+  // --- the plan card ------------------------------------------------------------------------------------------------
+
+  private val acceptEdits = PermissionChoice("exit-plan-accept-edits", "Yes, accept edits", allows = true, once = false)
+  private val byHand = PermissionChoice("exit-plan-default", "Yes, approve edits by hand", allows = true, once = true)
+  private val bypass = PermissionChoice("exit-plan-bypass", "Yes, and do not ask again", allows = true, once = false)
+  private val keep = PermissionChoice("keep-planning", "Keep planning", allows = false, once = true)
+  private fun review(vararg choices: PermissionChoice, chosen: String? = null, resolved: Boolean = false, kind: String? = "switch_mode") =
+    TranscriptItem.Permission("p1", "t1-tool-1", "Ready to code?", choices.toList(), chosen, resolved, kind = kind)
+  private val planTool = TranscriptItem.ToolCall("t1-tool-1", "Ready to code?", "switch_mode", ToolStatus.PENDING, output = "## Plan\n1. Add a column")
+
+  @Test
+  fun `a plan review is a card with the plan and the agent's own choices`() {
+    val card = planCard(review(keep, acceptEdits, bypass, byHand), planTool)!!
+    assertEquals("The agent proposes a plan", card.heading)
+    assertEquals("## Plan\n1. Add a column", card.plan)
+    // Allow once first, the other allows in the agent's order, the refusal last; the labels are the agent's.
+    assertEquals(listOf("Yes, approve edits by hand", "Yes, accept edits", "Yes, and do not ask again", "Keep planning"), card.buttons.map { it.label })
+    assertEquals(listOf("exit-plan-default", "exit-plan-accept-edits", "exit-plan-bypass", "keep-planning"), card.buttons.map { it.id })
+    assertNull(card.outcome)
+  }
+
+  @Test
+  fun `the default button of a plan card is the one-time choice and never a lasting one`() {
+    assertEquals(listOf("exit-plan-default"), planCard(review(acceptEdits, byHand, keep), planTool)!!.buttons.filter { it.primary }.map { it.id })
+    // With lasting choices only, nothing is the default.
+    assertEquals(emptyList<ApprovalButton>(), planCard(review(acceptEdits, bypass, keep), planTool)!!.buttons.filter { it.primary })
+    // The ordinary card holds the same rule.
+    assertEquals(emptyList<ApprovalButton>(), approvalCard(ask(always, reject), tool("execute", "Run x"), PermissionMode.SUPERVISED).buttons.filter { it.primary })
+  }
+
+  @Test
+  fun `only a plan review gets the plan card`() {
+    assertNull(planCard(ask(allow, reject), tool("execute", "Run x")))
+    assertNull(planCard(ask(allow, reject), tool("edit", "Edit x", "/r/x")))
+    assertNull(planCard(ask(allow, reject), null))
+    // The session's judgement of the request counts, also when the tool call was announced as something else.
+    assertEquals("The agent proposes a plan", planCard(review(byHand, keep), tool("other", "Tool"))?.heading)
+    assertEquals("The agent proposes a plan", planCard(review(byHand, keep, kind = null), planTool)?.heading)
+  }
+
+  @Test
+  fun `an answered plan review says what was chosen`() {
+    assertEquals("Yes, accept edits", planCard(review(acceptEdits, byHand, keep, chosen = "exit-plan-accept-edits", resolved = true), planTool)!!.outcome)
+    assertEquals("Keep planning", planCard(review(acceptEdits, byHand, keep, chosen = "keep-planning", resolved = true), planTool)!!.outcome)
+    assertEquals("Dismissed", planCard(review(acceptEdits, byHand, keep, resolved = true), planTool)!!.outcome)
+  }
+
+  @Test
+  fun `a plan review without plan text has an empty plan, and one without a tool call uses what the request says`() {
+    assertEquals("", planCard(review(byHand, keep), planTool.copy(output = null))!!.plan)
+    val item = review(byHand, keep).copy(title = "Ready to code?\n1. Add a column")
+    assertEquals("1. Add a column", planCard(item, null)!!.plan)
+  }
+
+  @Test
+  fun `the note of an ordinary card names plan mode`() {
+    assertEquals("Plan · asks for everything", approvalCard(ask(allow, reject), tool("execute", "Run x"), PermissionMode.PLAN).modeNote)
+  }
 }

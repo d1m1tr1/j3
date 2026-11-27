@@ -76,7 +76,8 @@ class AgentCommandTest {
 
   @Test
   fun `codex has all four permission modes and is offered for new threads`() {
-    assertEquals(j3.permissions.PermissionMode.entries.toList(), AgentDefinitions.codex.modes)
+    // Plan is not among them: Codex plans through an option of its own.
+    assertEquals(j3.permissions.PermissionMode.entries - j3.permissions.PermissionMode.PLAN, AgentDefinitions.codex.modes)
     assertEquals(
       mapOf(
         j3.permissions.PermissionMode.SUPERVISED to "read-only", j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS to "workspace-write",

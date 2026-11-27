@@ -14,6 +14,7 @@ import j3.agents.ModelChoice
 import j3.permissions.PermissionDecision
 import j3.permissions.PermissionMode
 import j3.permissions.PermissionRequest
+import j3.permissions.SWITCH_MODE
 import j3.permissions.decide
 import j3.permissions.label
 import j3.threads.ThreadState
@@ -95,6 +96,9 @@ class ThreadSession(
 
   /** Set when a steered message was written into the running turn: what the agent says next belongs under it. */
   @Volatile private var steered = false
+
+  /** Set when the user accepted a plan in the running turn: the agent's next change of mode is what the user chose. */
+  @Volatile private var planAccepted = false
 
   /** Held while a row of the running turn, or a steered message, is written: the two never interleave. */
   private val transcriptOrder = Any()
@@ -484,6 +488,7 @@ class ThreadSession(
     val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage && !it.steer } + 1
     val reducer = TranscriptReducer(turn)
     steered = false
+    planAccepted = false
     // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
     var turnConnection: AgentConnection? = null
     try {
@@ -560,6 +565,7 @@ class ThreadSession(
         }
         when (event) {
           is AgentEvent.QuestionWithdrawn -> questionWithdrawn(event.requestId)
+          is AgentEvent.ModeChanged -> modeChanged(connection, event.modeId, reducer)
           // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
           is AgentEvent.Usage -> {
             val merged = event.usage.after(store.get(threadId)?.usage)
@@ -643,6 +649,8 @@ class ThreadSession(
     val announced = tool?.kind
     val claimed = event.toolKind
     val kind = when {
+      // A plan review is one whichever of the two says so: no mode may answer it, so a second name must not hide it.
+      announced == SWITCH_MODE || claimed == SWITCH_MODE -> SWITCH_MODE
       announced != null && claimed != null && announced != claimed -> "other"
       else -> claimed ?: announced ?: "other"
     }
@@ -672,6 +680,8 @@ class ThreadSession(
       return
     }
     val open = openPermissions.remove(permissionKey) ?: return
+    // Before the agent hears of it: its change of mode can come at once.
+    if (open.request.toolKind == SWITCH_MODE && open.request.choices.firstOrNull { it.id == choiceId }?.allows == true) planAccepted = true
     markResolved(permissionKey, choiceId, automatic = false)
     workingIfNothingIsOpen()
     connection?.answerPermission(open.requestId, choiceId)
@@ -763,6 +773,40 @@ class ThreadSession(
     }
     if (store.get(threadId)?.state == ThreadState.WAITING) workingIfNothingIsOpen()
     true
+  }
+
+  /**
+   * The agent says it changed its own mode. The thread takes that mode when the user chose it by accepting a plan,
+   * and when the agent went into planning, where it changes nothing. Any other change is one nobody picked: the
+   * thread keeps its mode and the agent is put back in it, so the agent never acts more freely than the thread shows.
+   */
+  private suspend fun modeChanged(connection: AgentConnection, modeId: String, reducer: TranscriptReducer) {
+    val putBack = modeLock.withLock {
+      val current = store.get(threadId)?.permissionMode ?: return
+      val mode = agent.modeIds.entries.firstOrNull { it.value == modeId }?.key
+      // An accepted plan stands for one change of mode, the next one.
+      val chosen = planAccepted
+      if (mode != null) planAccepted = false
+      when {
+        mode == null -> {
+          store.append(threadId, reducer.notice("The agent says it is now in its own mode \"$modeId\", which j3 has no name for. This thread stays in ${current.label}.", isError = false))
+          false
+        }
+        mode == current -> false
+        chosen || mode == PermissionMode.PLAN -> {
+          store.update(threadId) { it.copy(permissionMode = mode) }
+          false
+        }
+        else -> {
+          store.append(threadId, reducer.notice(
+            "The agent says it is now in its ${mode.label} mode, which you did not pick. This thread stays in ${current.label}, and the agent was told to go back to it.",
+            isError = false,
+          ))
+          true
+        }
+      }
+    }
+    if (putBack) applyMode(connection, atStart = false)
   }
 
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */

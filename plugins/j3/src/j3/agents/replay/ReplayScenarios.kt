@@ -30,6 +30,16 @@ internal sealed interface ReplayStep {
     val kind: ToolKind? = null, val locations: List<String> = emptyList(),
   ) : ReplayStep
 
+  /**
+   * The end of planning: announces a `switch_mode` tool call that carries [plan], and asks the user what to do next.
+   * Then it changes its mode to the one the answer stands for and says so. Only in the mode `plan`.
+   */
+  data class PlanReview(
+    val toolCallId: String, val plan: String,
+    /** As Codex does it: no tool call is announced, and the plan is in the request's raw input. */
+    val unannounced: Boolean = false,
+  ) : ReplayStep
+
   /** Asks the user a question and waits. Then says what it was told, or plays [unanswered]. */
   @OptIn(UnstableApi::class)
   data class Question(val message: String, val schema: ElicitationSchema, val unanswered: List<ReplayStep>) : ReplayStep
@@ -43,6 +53,8 @@ internal object ReplayScenarios {
     "two-asks" -> twoAsks
     "bait-kind" -> baitKind
     "bait-path" -> baitPath
+    "plan" -> plan
+    "plan-unannounced" -> listOf(ReplayStep.PlanReview("plan-review:1", "1. Add the column\n2. Test it", unannounced = true))
     "question" -> question
     "two-questions" -> twoQuestions
     "markdown" -> message(MARKDOWN, 6)
@@ -205,6 +217,21 @@ internal object ReplayScenarios {
     ),
     unanswered = message("No answer, so nothing was changed.", 1),
   ))
+
+  /** Planning, then the review of the plan, as Claude's adapter does it. */
+  val plan: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("Reading the share-link code."))),
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("read-plan"), "Read src/ShareLink.kt", ToolKind.READ, ToolCallStatus.COMPLETED)),
+    ReplayStep.PlanReview("plan-1", """
+      ## Plan: links that expire
+
+      1. Add `expires_at` in migration `0042`
+      2. Check the expiry in `ShareLink.resolve`
+      3. Test both sides of the **7-day** edge
+
+      Nothing is changed until you accept.
+    """.trimIndent()),
+  )
 
   /** A long answer in many small pieces, for testing stop and scrolling. */
   val long: List<ReplayStep> = List(200) { ReplayStep.Send(SessionUpdate.AgentMessageChunk(ContentBlock.Text("word "))) }

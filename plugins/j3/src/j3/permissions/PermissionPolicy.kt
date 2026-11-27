@@ -20,6 +20,9 @@ sealed interface PermissionDecision {
 
 private val EDIT_KINDS = setOf("edit", "delete", "move")
 
+/** The kind of the tool call with which an agent asks what to do with its plan: the plan review. */
+const val SWITCH_MODE = "switch_mode"
+
 /**
  * Decides whether j3 answers a request itself.
  *
@@ -29,10 +32,16 @@ private val EDIT_KINDS = setOf("edit", "delete", "move")
  *
  * The decision rests on what the agent declares (the kind of tool and the files it names). An agent that declares one
  * thing and does another is outside what j3 can check.
+ *
+ * A plan review ([SWITCH_MODE]) is never answered here, in any mode. To accept a plan is to decide what happens next,
+ * which is the user's decision and not the approval of one action.
  */
 fun decide(mode: PermissionMode, request: PermissionRequest, projectPath: String): PermissionDecision {
+  if (request.toolKind == SWITCH_MODE) return PermissionDecision.Ask
   val approve = request.choices.firstOrNull { it.allows && it.once }?.let { PermissionDecision.Answer(it.id) } ?: return PermissionDecision.Ask
   return when (mode) {
+    // In Plan the agent is to change nothing. A request that still comes is for the user.
+    PermissionMode.PLAN -> PermissionDecision.Ask
     PermissionMode.SUPERVISED -> PermissionDecision.Ask
     // In Auto the agent reviews its own actions; a request that still reaches j3 is one it wants a person to see.
     PermissionMode.AUTO -> PermissionDecision.Ask

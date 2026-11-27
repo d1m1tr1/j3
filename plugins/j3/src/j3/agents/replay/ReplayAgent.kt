@@ -53,6 +53,8 @@ import com.agentclientprotocol.model.SetSessionModelResponse
 import com.agentclientprotocol.model.StopReason
 import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallId
+import com.agentclientprotocol.model.ToolCallStatus
+import com.agentclientprotocol.model.ToolKind
 import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.protocol.Protocol
 import com.agentclientprotocol.transport.StdioTransport
@@ -169,7 +171,10 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   private var effort = "low"
 
   /** Like Claude's adapter, Replay starts in a mode where it would decide for itself, and offers one that asks. */
-  override val availableModes: List<SessionMode> = listOf(SessionMode(SessionModeId("auto"), "Auto"), SessionMode(SessionModeId("ask"), "Ask"))
+  override val availableModes: List<SessionMode> = listOf(
+    SessionMode(SessionModeId("auto"), "Auto"), SessionMode(SessionModeId("ask"), "Ask"),
+    SessionMode(SessionModeId("edits"), "Accept edits"), SessionMode(SessionModeId("plan"), "Plan"),
+  )
 
   override val defaultMode: SessionModeId = SessionModeId("auto")
 
@@ -322,6 +327,41 @@ private class ReplaySession(override val sessionId: SessionId, private val model
           val outcome = response.outcome
           val allowed = outcome is RequestPermissionOutcome.Selected && outcome.optionId.value in setOf("allow", "always")
           if (!play(if (allowed) step.allowed else step.refused)) return false
+        }
+        is ReplayStep.PlanReview -> {
+          if (mode != "plan") {
+            emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("No plan to review: this thread is not in Plan mode."))))
+            continue
+          }
+          val id = ToolCallId(step.toolCallId)
+          if (!step.unannounced) emit(Event.SessionUpdateEvent(SessionUpdate.ToolCall(
+            id, "Ready to code?", ToolKind.SWITCH_MODE, ToolCallStatus.PENDING, content = listOf(ToolCallContent.Content(ContentBlock.Text(step.plan))),
+          )))
+          val response = currentCoroutineContext().client.requestPermissions(
+            SessionUpdate.ToolCallUpdate(
+              id, title = "Ready to code?", kind = ToolKind.SWITCH_MODE,
+              rawInput = if (step.unannounced) buildJsonObject { put("plan", step.plan) } else null,
+            ),
+            listOf(
+              // The lasting choice is listed first: the card must still not make it the default.
+              PermissionOption(PermissionOptionId("exit-plan-accept-edits"), "Yes, accept edits", PermissionOptionKind.ALLOW_ALWAYS),
+              PermissionOption(PermissionOptionId("exit-plan-default"), "Yes, approve edits by hand", PermissionOptionKind.ALLOW_ONCE),
+              PermissionOption(PermissionOptionId("keep-planning"), "Keep planning", PermissionOptionKind.REJECT_ONCE),
+            ),
+          )
+          val chosen = (response.outcome as? RequestPermissionOutcome.Selected)?.optionId?.value
+          val next = when (chosen) { "exit-plan-default" -> "ask"; "exit-plan-accept-edits" -> "edits"; else -> null }
+          val then = when {
+            next != null -> {
+              mode = next
+              listOf(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.COMPLETED), SessionUpdate.CurrentModeUpdate(SessionModeId(next)),
+                     SessionUpdate.AgentMessageChunk(ContentBlock.Text("Going ahead in $next mode.")))
+            }
+            chosen != null -> listOf(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.FAILED), SessionUpdate.AgentMessageChunk(ContentBlock.Text("Still planning.")))
+            // Dismissed: nothing was decided.
+            else -> emptyList()
+          }
+          for (update in then) emit(Event.SessionUpdateEvent(update))
         }
         is ReplayStep.Question -> {
           val request = CreateElicitationRequest(ElicitationScope.Session(sessionId), ElicitationMode.Form(step.schema), step.message)

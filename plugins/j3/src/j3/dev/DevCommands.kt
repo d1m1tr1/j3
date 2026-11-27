@@ -77,6 +77,7 @@ internal class DevCommands : ProjectActivity {
           "queue" -> queue(project)
           "ask" -> ask(project)
           "question" -> question(project)
+          "plan" -> plan(project)
           "usage-bar" -> {
             // A Replay thread reports Claude-shaped limits; Codex is asked only if the user has a Codex thread.
             say(project, "usage")
@@ -402,6 +403,22 @@ internal class DevCommands : ProjectActivity {
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
     LOG.info("j3 dev ask: waiting=${sessions.store.transcript(thread.id).count { it is TranscriptItem.Permission && !it.resolved }}")
+  }
+
+  /** A Replay thread in Plan mode left waiting at its plan review, so the plan card can be looked at. `dev-clean` stops and removes it. */
+  private suspend fun plan(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN) }
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).start("plan")
+    while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+    delay(1500)
+    val open = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().filter { !it.resolved }
+    LOG.info("j3 dev plan: open=${open.size} kind=${open.firstOrNull()?.kind} choices=${open.firstOrNull()?.choices?.map { it.id }} mode=${sessions.store.get(thread.id)?.permissionMode}")
   }
 
   /** A Replay thread left waiting on two questions, so the open panel can be looked at. `dev-clean` stops and removes it. */

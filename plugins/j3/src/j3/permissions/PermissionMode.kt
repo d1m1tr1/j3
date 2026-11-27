@@ -11,6 +11,9 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 enum class PermissionMode {
+  /** The agent reads and proposes a plan, and changes nothing until the user accepts it. Only for agents that have such a mode. */
+  PLAN,
+
   /** Ask for everything. */
   SUPERVISED,
 
@@ -27,7 +30,7 @@ enum class PermissionMode {
 /** What the user must know before picking this mode; null for the modes in which the agent still asks. */
 val PermissionMode.warning: String?
   get() = when (this) {
-    PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS -> null
+    PermissionMode.PLAN, PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS -> null
     PermissionMode.AUTO -> "The agent decides for itself what to ask about."
     PermissionMode.FULL_ACCESS -> "The agent will not ask before changing files or running commands."
   }
@@ -35,6 +38,7 @@ val PermissionMode.warning: String?
 /** One line on what the mode lets through, for the place where it is picked. */
 val PermissionMode.description: String
   get() = when (this) {
+    PermissionMode.PLAN -> "Reads and proposes; changes nothing until you accept"
     PermissionMode.SUPERVISED -> "Asks before every edit and command"
     PermissionMode.AUTO_ACCEPT_EDITS -> "Edits inside this thread's folder go through; commands ask"
     PermissionMode.AUTO -> "The agent reviews its own actions and asks about risky ones"
@@ -43,6 +47,7 @@ val PermissionMode.description: String
 
 val PermissionMode.label: String
   get() = when (this) {
+    PermissionMode.PLAN -> "Plan"
     PermissionMode.SUPERVISED -> "Supervised"
     PermissionMode.AUTO_ACCEPT_EDITS -> "Auto-accept edits"
     PermissionMode.AUTO -> "Auto"

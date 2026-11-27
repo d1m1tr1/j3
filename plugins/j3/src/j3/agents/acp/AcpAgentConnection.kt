@@ -36,6 +36,7 @@ import com.agentclientprotocol.model.SessionUpdate
 import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolCallStatus
+import com.agentclientprotocol.model.ToolKind
 import com.agentclientprotocol.protocol.Protocol
 import com.agentclientprotocol.transport.Transport
 import j3.agents.AgentCommand
@@ -104,6 +105,10 @@ internal fun steerOutcome(answer: JsonElement?): SteerOutcome = when (((answer a
   "promptRequired" -> SteerOutcome.NO_RUNNING_TURN
   else -> SteerOutcome.UNSUPPORTED
 }
+
+/** The plan in the raw input of a plan review's tool call: both adapters put it under `plan`. */
+internal fun planText(rawInput: JsonElement?): String? =
+  ((rawInput as? JsonObject)?.get("plan") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
 private class Unsendable(val reason: String) : Exception(reason)
 
@@ -516,6 +521,7 @@ class AcpAgentConnection(
                                  paths(update.locations, update.content))
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
+    is SessionUpdate.CurrentModeUpdate -> listOf(AgentEvent.ModeChanged(update.currentModeId.value))
     else -> emptyList()
   }
 
@@ -566,6 +572,15 @@ class AcpAgentConnection(
       // The wait is bounded: an agent may ask about a tool call it never announced.
       val toolCallId = toolCall.toolCallId.value
       withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
+      if (toolCall.kind == ToolKind.SWITCH_MODE) {
+        // A plan review carries the plan in the request. It is shown as the text of the tool call, which is made
+        // here when the agent never announced it (Codex does not).
+        if (toolCallId !in announcedToolCalls.value) {
+          sink.send(AgentEvent.ToolCallStarted(toolCallId, toolCall.title ?: "Plan", "switch_mode"))
+          announcedToolCalls.update { it + toolCallId }
+        }
+        (output(toolCall.content) ?: planText(toolCall.rawInput))?.let { sink.send(AgentEvent.ToolCallUpdated(toolCallId, null, null, it, null)) }
+      }
       val requestId = UUID.randomUUID().toString()
       val answer = CompletableDeferred<String?>()
       pendingPermissions[requestId] = answer

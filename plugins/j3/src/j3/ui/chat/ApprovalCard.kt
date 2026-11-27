@@ -1,6 +1,7 @@
 package j3.ui.chat
 
 import j3.permissions.PermissionMode
+import j3.permissions.SWITCH_MODE
 import j3.permissions.label
 import j3.threads.TranscriptItem
 
@@ -54,6 +55,7 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
   return ApprovalCard(
     heading = heading,
     modeNote = when (mode) {
+      PermissionMode.PLAN -> "Plan · asks for everything"
       PermissionMode.SUPERVISED -> "Supervised · asks for everything"
       PermissionMode.AUTO_ACCEPT_EDITS -> "Auto-accept edits · asks for commands, and for edits outside this thread's folder"
       PermissionMode.AUTO -> "Auto · the agent decided to ask about this"
@@ -62,6 +64,35 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
     detail = detail,
     buttons = ordered.map { ApprovalButton(it.id, it.label, primary = it == default) },
     outcome = outcome,
+  )
+}
+
+/**
+ * A plan review as the chat shows it: the agent's plan and the agent's own choices. [outcome] is the one line left
+ * of it once it is answered.
+ */
+data class PlanCard(val heading: String, val plan: String, val buttons: List<ApprovalButton>, val outcome: String?)
+
+/**
+ * The plan card for a plan review; null for any other request. It offers exactly the agent's choices under the
+ * agent's labels: the one-time allow first, the other allows in the agent's order, the refusals last. The default
+ * button is the one-time allow and never a choice that keeps applying.
+ */
+fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?): PlanCard? {
+  if (item.kind != SWITCH_MODE && tool?.kind != SWITCH_MODE) return null
+  val default = item.choices.firstOrNull { it.allows && it.once }
+  val ordered = listOfNotNull(default) + item.choices.filter { it.allows && it != default } + item.choices.filter { !it.allows }
+  val chosen = item.choices.firstOrNull { it.id == item.chosenId }
+  return PlanCard(
+    heading = "The agent proposes a plan",
+    // The plan is the text of the tool call. A request without a tool call has only its own words after the question.
+    plan = if (tool != null) tool.output.orEmpty() else item.title.lines().drop(1).joinToString("\n"),
+    buttons = ordered.map { ApprovalButton(it.id, it.label, primary = it == default) },
+    outcome = when {
+      !item.resolved -> null
+      item.chosenId == null -> "Dismissed"
+      else -> chosen?.label ?: "Answered"
+    },
   )
 }
 

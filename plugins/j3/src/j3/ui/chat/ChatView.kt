@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -337,6 +339,10 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
   val state by model.state.collectAsState()
   val colors = JewelTheme.globalColors
   val tool = state.items.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
+  planCard(item, tool)?.let { plan ->
+    PlanCardView(plan) { model.answer(item.key, it) }
+    return
+  }
   val card = approvalCard(item, tool, state.permissionMode)
   if (card.outcome != null) {
     // Answered: one quiet line, so a long thread is not a wall of old cards.
@@ -366,6 +372,38 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
         else OutlinedButton(onClick = { model.answer(item.key, button.id) }) { Text(button.label) }
       }
     }
+  }
+}
+
+/** A plan review: the agent's plan as markdown, and under it the agent's own choices. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlanCardView(card: PlanCard, onAnswer: (String) -> Unit) {
+  val colors = JewelTheme.globalColors
+  if (card.outcome != null) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text(card.heading, color = colors.text.info)
+      Text(card.outcome, color = colors.text.info)
+    }
+    return
+  }
+  val blue = j3.ui.statusColor(j3.ui.ThreadStatus.DONE_UNREAD)
+  Column(
+    Modifier.fillMaxWidth().background(colors.panelBackground, RoundedCornerShape(10.dp)).border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(12.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(card.heading, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+      Text("Plan", color = blue, fontSize = 12.sp, modifier = Modifier.background(blue.copy(alpha = 0.15f), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 1.dp))
+    }
+    if (card.plan.isBlank()) Text("The agent sent no text for its plan.", color = colors.text.info) else MarkdownMessage(card.plan)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      for (button in card.buttons) {
+        if (button.primary) DefaultButton(onClick = { onAnswer(button.id) }) { Text(button.label) }
+        else OutlinedButton(onClick = { onAnswer(button.id) }) { Text(button.label) }
+      }
+    }
+    if (card.plan.isNotBlank()) CopyLink(card.plan)
   }
 }
 

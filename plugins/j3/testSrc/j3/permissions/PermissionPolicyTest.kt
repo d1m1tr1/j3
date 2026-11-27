@@ -169,6 +169,21 @@ class PermissionPolicyTest {
 
   @Test
   fun `modes have the labels the user sees`() {
-    assertEquals(listOf("Supervised", "Auto-accept edits", "Auto", "Full access"), PermissionMode.entries.map { it.label })
+    assertEquals(listOf("Plan", "Supervised", "Auto-accept edits", "Auto", "Full access"), PermissionMode.entries.map { it.label })
+  }
+
+  @Test
+  fun `a plan review asks in every mode, full access and auto included`() {
+    val review = PermissionRequest("switch_mode", emptyList(), listOf(always, allow, reject))
+    assertEquals(5, PermissionMode.entries.size)
+    for (mode in PermissionMode.entries) assertEquals(ask, decide(mode, review, "/repo"), "$mode")
+    // Also when it names a file inside the folder, as an edit would.
+    for (mode in PermissionMode.entries) assertEquals(ask, decide(mode, PermissionRequest("switch_mode", listOf("/repo/plan.md"), listOf(allow, reject)), "/repo"), "$mode")
+  }
+
+  @Test
+  fun `plan asks for everything`() {
+    assertEquals(ask, decide(PermissionMode.PLAN, edit("/repo/a.txt"), "/repo"))
+    assertEquals(ask, decide(PermissionMode.PLAN, command, "/repo"))
   }
 }

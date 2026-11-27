@@ -21,9 +21,12 @@ class AgentDefinition(
   val usageCommand: String? = null,
   val connect: (CoroutineScope) -> AgentConnection,
 ) {
-  /** The permission modes a thread with this agent can use. "Auto" needs an automatic review of the agent's own. */
+  /**
+   * The permission modes a thread with this agent can use, in the order of the menu. "Auto" needs an automatic review
+   * of the agent's own, and "Plan" a planning mode of the agent's own.
+   */
   val modes: List<PermissionMode>
-    get() = PermissionMode.entries.filter { it != PermissionMode.AUTO || PermissionMode.AUTO in modeIds }
+    get() = PermissionMode.entries.filter { (it != PermissionMode.AUTO && it != PermissionMode.PLAN) || it in modeIds }
 }
 
 /** The first executable file called [name] in the folders of a `PATH` string, or null. */
@@ -54,7 +57,9 @@ object AgentDefinitions {
   /** Plays recorded turns. Costs nothing; used for trying the app out and for tests. */
   val replay = AgentDefinition(
     "replay", "Replay",
-    modeIds = mapOf(PermissionMode.SUPERVISED to "ask", PermissionMode.AUTO to "auto"),
+    modeIds = mapOf(
+      PermissionMode.PLAN to "plan", PermissionMode.SUPERVISED to "ask", PermissionMode.AUTO_ACCEPT_EDITS to "edits", PermissionMode.AUTO to "auto",
+    ),
     usageCommand = "usage",
   ) { ReplayAgent.connect(it) }
 
@@ -78,6 +83,7 @@ object AgentDefinitions {
     // Claude's adapter starts every session in "auto", where it decides for itself what needs approval. A thread's
     // permission mode is applied as soon as the session exists, so a supervised thread is switched to "default".
     modeIds = mapOf(
+      PermissionMode.PLAN to "plan",
       PermissionMode.SUPERVISED to "default",
       PermissionMode.AUTO_ACCEPT_EDITS to "acceptEdits",
       PermissionMode.AUTO to "auto",

@@ -59,6 +59,7 @@ class TranscriptReducer(private val turn: Int) {
       TranscriptItem.Question("question-${event.requestId}", event.message, event.fields)
     }
     is AgentEvent.QuestionWithdrawn -> null
+    is AgentEvent.ModeChanged -> null
     is AgentEvent.Notice -> notice(event.text, isError = false)
     is AgentEvent.Failed -> notice(event.message, isError = true)
     is AgentEvent.TurnEnded -> null
