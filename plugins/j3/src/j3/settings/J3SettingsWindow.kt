@@ -184,15 +184,15 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
         row { cell(settled) }
         row { cell(deleted) }
         row {
-          comment("A worktree is removed only when j3 made it for a thread, nothing in it is uncommitted or untracked, and no commit exists only there. Its branch is kept.", 80)
+          comment("A worktree is removed only when j3 made it for a thread, nothing in it is uncommitted or untracked, and no commit exists only there. Its branch is kept. Files that git ignores in it, such as build output or a local .env, are deleted with it.", 80)
+        }
+        row {
+          button("Clean Up Worktrees…") { j3.worktrees.WorktreeCleanupService.getInstance().byHand(project) }
+            .comment("Shows which worktrees of settled and deleted threads can be removed, and which stay and why. Nothing is removed before you say so.", 80)
         }
       }
-      extra(this)
     }
   }
-
-  /** More rows of the page, for the clean-up that is asked for by hand. */
-  private fun extra(panel: com.intellij.ui.dsl.builder.Panel) = WorktreesPageExtra.rows(panel, project)
 
   private fun typed() {
     note.text = rootNote(root.text)
@@ -212,12 +212,6 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
   }
 }
 
-/** What other code adds to the Worktrees page. */
-internal object WorktreesPageExtra {
-  @Volatile
-  var rows: (com.intellij.ui.dsl.builder.Panel, Project?) -> Unit = { _, _ -> }
-}
-
 /** The page "About": the version, what j3 is built on, and where its data is. */
 internal class J3AboutConfigurable(private val project: Project? = null) : SearchableConfigurable {
   override fun getId(): String = SettingsPage.ABOUT.id
@@ -235,7 +229,8 @@ internal class J3AboutConfigurable(private val project: Project? = null) : Searc
         row {
           button("Show Data Folder") { RevealFileAction.openDirectory(home) }
           button("Licences…") { com.intellij.ide.actions.AboutAction.perform(project) }
-          AboutPageExtra.buttons(this, project)
+          button("Show Welcome Page") { j3.welcome.WelcomeService.getInstance().forced.value = true }
+            .comment("It shows in the middle of the window when no thread is open.")
         }
       }
     }
@@ -244,12 +239,6 @@ internal class J3AboutConfigurable(private val project: Project? = null) : Searc
   override fun isModified(): Boolean = false
 
   override fun apply() {}
-}
-
-/** What other code adds to the About page. */
-internal object AboutPageExtra {
-  @Volatile
-  var buttons: (com.intellij.ui.dsl.builder.Row, Project?) -> Unit = { _, _ -> }
 }
 
 /** The pages of j3's settings window, in the order of [SettingsPage]. A platform page that is not there is left out. */
@@ -268,6 +257,11 @@ internal fun j3SettingsPages(project: Project): List<Configurable> {
       SettingsPage.ABOUT -> J3AboutConfigurable(project)
     }
   }
+}
+
+/** Opens j3's settings on [page]. */
+internal fun showJ3Settings(project: Project, page: SettingsPage) {
+  (com.intellij.openapi.options.ShowSettingsUtil.getInstance() as ShowSettingsUtilImpl).showSettingsDialogLazily(project, null) { pageIn(it, page) }
 }
 
 /** j3's pages as the one group of the settings window: the window lists these and nothing else. */

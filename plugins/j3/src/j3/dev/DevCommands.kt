@@ -68,6 +68,29 @@ internal class DevCommands : ProjectActivity {
         // `frame <name>` writes `dev-frame-<name>.png`, so one run can keep several pictures.
         if (command.startsWith("frame ")) return@watched frame(project, command.removePrefix("frame ").trim().filter { it.isLetterOrDigit() || it == '-' })
         when (command) {
+          "welcome" -> {
+            // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
+            val welcome = j3.welcome.WelcomeService.getInstance()
+            welcome.forced.value = true
+            delay(6000)
+            val checks = j3.settings.AgentStatesService.getInstance().states.checks.value
+            val rows = j3.welcome.welcomeAgents(AgentDefinitions.all().map { it.id to it.name }).map { (id, name) ->
+              val row = j3.settings.agentRow(id, name, checks[id])
+              "${row.name}: ${row.line} ${j3.welcome.welcomeActions(id, checks[id]).map { it.label }}"
+            }
+            val open = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFiles.size }
+            LOG.info("j3 dev welcome: forced=${welcome.forced.value} loaded=${welcome.loaded.value} welcomed=${j3.settings.J3SettingsService.getInstance().values.value.welcomed} " +
+                     "threads=${ThreadSessions.getInstance().store.list().size} open tabs=$open rows=$rows")
+          }
+          "welcome-off" -> {
+            j3.welcome.WelcomeService.getInstance().forced.value = false
+            LOG.info("j3 dev welcome-off: done")
+          }
+          "worktree-cleanup" -> {
+            // What a clean-up would do. Nothing is removed.
+            val lines = j3.worktrees.cleanupLines(j3.worktrees.WorktreeCleanupService.getInstance().plan())
+            LOG.info("j3 dev worktree-cleanup: remove=${lines.remove} keep=${lines.keep}")
+          }
           "smoke" -> smoke(project)
           "claude-handshake" -> claudeHandshake()
           "codex-handshake" -> codexHandshake()

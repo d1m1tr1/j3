@@ -55,7 +55,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
    */
   fun closeAndDelete(threadId: String): Job? {
     // Noted at once, on the caller's thread: from here the thread is not shown, not opened, and takes no work.
-    return launchDeletion(scope, sessions, threadId, store::delete) { text ->
+    // A thread with a worktree leaves a note of it: the worktree can then be cleaned up after the thread is gone.
+    return launchDeletion(scope, sessions, threadId, { j3.worktrees.deleteRecording(store, j3.worktrees.LeftWorktrees(), it) }) { text ->
       store.append(threadId, j3.threads.TranscriptItem.Notice("delete-${System.nanoTime()}", text, isError = true))
     }
   }

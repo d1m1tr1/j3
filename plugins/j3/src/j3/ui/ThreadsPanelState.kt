@@ -242,6 +242,11 @@ fun mayRemoveWorktree(asked: J3Thread, now: J3Thread?): Boolean =
   now != null && now.state == ThreadState.SETTLED && now.turnStartedAt == null && now.finishedAt == asked.finishedAt &&
   now.worktreePath == asked.worktreePath
 
+/** What the question before a deletion says about the thread's worktree. [clean]: the settings remove such worktrees. */
+fun deletedWorktreeNote(worktree: String, branch: String?, clean: Boolean): String =
+  if (clean) "Its worktree $worktree is removed when nothing in it would be lost. The branch $branch stays."
+  else "Its worktree $worktree and branch $branch stay as they are."
+
 /** `+48` and `−6`: the signs say which is which, also without the colours. */
 fun linesText(lines: Pair<Int, Int>): Pair<String, String> = "+${lines.first}" to "\u2212${lines.second}"
 

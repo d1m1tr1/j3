@@ -60,6 +60,7 @@
     <applicationConfigurable id="j3.settings.about" displayName="About" instance="j3.settings.J3AboutConfigurable" parentId="j3.settings"/>
     <applicationService serviceInterface="com.intellij.openapi.options.ShowSettingsUtil" serviceImplementation="j3.settings.J3ShowSettingsUtil"
                         overrides="true"/>
+    <editorEmptyStateComponentProvider implementation="j3.welcome.J3EmptyStateProvider" order="first"/>
     <diff.DiffExtension implementation="j3.ui.right.J3DiffExtension"/>
     <toolWindow id="Thread" anchor="right" secondary="false" factoryClass="j3.ui.panel.ThreadPanelToolWindowFactory"/>
     <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>

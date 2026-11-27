@@ -1,0 +1,40 @@
+package j3.welcome
+
+import j3.settings.AgentCheck
+
+const val WELCOME_TITLE = "Welcome to j3"
+const val WELCOME_TEXT = "j3 runs the coding agents you already have. It uses their sign-ins and never sees your keys."
+const val WELCOME_FOOT = "Shown once, and again from Settings. “Sign in…” opens a terminal with the agent’s own sign-in command."
+const val CUSTOM_AGENT_LINE = "Any program that speaks ACP"
+const val NO_THREAD_OPEN = "Open a thread from the list, or start a new one."
+
+/**
+ * Whether the welcome page shows. It shows by itself only once the settings were read ([loaded]), while j3 has
+ * no thread and the page was never left ([welcomed]). [forced]: the user asked for it from the settings.
+ */
+fun welcomeShown(loaded: Boolean, welcomed: Boolean, threads: Int, forced: Boolean): Boolean = forced || (loaded && !welcomed && threads == 0)
+
+/** How an agent signs in: the command of the agent's own program that j3 types into a terminal, and what to do there. */
+data class SignIn(val command: String, val note: String)
+
+/** The sign-in of the agents j3 brings. j3 has none of its own, and knows none for an agent the user added. */
+fun signInOf(agentId: String): SignIn? = when (agentId) {
+  "claude" -> SignIn("claude", "Claude Code starts in the terminal. Type /login there.")
+  "codex" -> SignIn("codex login", "Codex signs in from the terminal.")
+  else -> null
+}
+
+enum class WelcomeAction(val label: String) { SIGN_IN("Sign in…"), USE("Use") }
+
+/**
+ * What the row of an agent offers. Nothing while the agent is checked. Signing in is offered for an agent that was
+ * found and did not say that it is signed in. "Use" makes the agent the one new threads start with.
+ */
+fun welcomeActions(agentId: String, check: AgentCheck?): List<WelcomeAction> {
+  val state = (check as? AgentCheck.Known)?.state ?: return emptyList()
+  val signIn = state.found && state.signedIn != true && signInOf(agentId) != null
+  return listOfNotNull(WelcomeAction.SIGN_IN.takeIf { signIn }, WelcomeAction.USE)
+}
+
+/** The agents of the welcome page: the user's own programs. The agent that plays recorded turns is not one. */
+fun welcomeAgents(all: List<Pair<String, String>>): List<Pair<String, String>> = all.filter { it.first != "replay" }

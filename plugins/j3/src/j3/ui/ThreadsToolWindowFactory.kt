@@ -414,6 +414,13 @@ internal class ThreadsController(private val project: Project, private val scope
     showBar(settleBar(threadId, thread.title, worktreeRemoved = false))
     val worktree = thread.worktreePath ?: return
     scope.launch(Dispatchers.IO) {
+      // The settings say that such a worktree is removed without a question: by the same rule as any clean-up.
+      if (j3.worktrees.CleanupCause.SETTLED in j3.worktrees.cleanupCauses(j3.settings.J3SettingsService.getInstance().loadedValues().worktrees)) {
+        val results = j3.worktrees.WorktreeCleanupService.getInstance().clean(setOf(j3.worktrees.CleanupCause.SETTLED))
+        val removed = results.any { it.removed && it.item.worktree.threadId == threadId }
+        if (removed && sessions.store.get(threadId)?.state == ThreadState.SETTLED) showBar(settleBar(threadId, thread.title, worktreeRemoved = true))
+        return@launch
+      }
       val manager = WorktreeManager()
       val status = runCatching { manager.status(worktree) }.getOrNull() ?: return@launch
       if (!status.exists || !status.safeToRemove) return@launch
@@ -453,14 +460,15 @@ internal class ThreadsController(private val project: Project, private val scope
     val thread = sessions.store.get(threadId) ?: return
     val answer = Messages.showYesNoDialog(project, "Delete the thread \"${thread.title}\" and its transcript? " + when {
       Scratch.isScratch(thread.projectPath) -> "Its scratch folder ${thread.projectPath} stays on disk."
-      thread.worktreePath != null -> "Its worktree ${thread.worktreePath} and branch ${thread.branch} stay as they are."
+      thread.worktreePath != null -> deletedWorktreeNote(thread.worktreePath, thread.branch, j3.settings.J3SettingsService.getInstance().values.value.worktrees.cleanDeleted)
       else -> "Files in the project are not touched."
     },
                                           "Delete Thread", "Delete", "Cancel", null)
     if (answer != Messages.YES) return
     project.service<ThreadFiles>().close(threadId)
     // Not here: this is the UI thread, and closing a session can wait.
-    sessions.closeAndDelete(threadId)
+    // Once the thread is gone, its worktree is cleaned up when the settings say so.
+    sessions.closeAndDelete(threadId)?.invokeOnCompletion { j3.worktrees.WorktreeCleanupService.getInstance().auto(j3.worktrees.CleanupCause.DELETED) }
     refresh()
   }
 }

@@ -17,6 +17,8 @@ internal class J3Startup : ProjectActivity {
       j3.usage.ContinueAtResetService.getInstance()
       // The settings are read from the start: where worktrees are made is one of them.
       j3.settings.J3SettingsService.getInstance()
+      // Worktrees that the settings say are removed without a question. It waits for the settings and runs on the side.
+      j3.worktrees.WorktreeCleanupService.getInstance().auto()
       // What a snapshot that was cut off by the last end of the app left behind. Off the UI thread: it reads a folder.
       kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         try { j3.checkpoints.Checkpoints.sweepLeftovers() } catch (e: Exception) { LOG.warn("j3: leftovers of snapshots were not removed", e) }
