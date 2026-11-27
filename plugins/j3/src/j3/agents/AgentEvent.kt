@@ -89,13 +89,19 @@ fun sizeText(bytes: Long): String = when {
  */
 fun attachmentProblem(attachment: Attachment): String? {
   val file = try { Path.of(attachment.path) } catch (_: Exception) { return "${attachment.name} has a path that cannot be read." }
-  return when {
-    !Files.exists(file) -> "${attachment.name} is no longer there."
-    !Files.isRegularFile(file) -> "${attachment.name} is not a file any more."
-    !Files.isReadable(file) -> "${attachment.name} cannot be read."
-    attachment.kind == AttachmentKind.IMAGE && runCatching { Files.size(file) }.getOrDefault(0) > MAX_IMAGE_BYTES ->
-      "${attachment.name} is now ${sizeText(Files.size(file))}; an image can be at most 5 MB."
-    else -> null
+  return try {
+    // Asked once: a file can change between two questions about it.
+    val size = if (attachment.kind == AttachmentKind.IMAGE && Files.isRegularFile(file)) Files.size(file) else 0
+    when {
+      !Files.exists(file) -> "${attachment.name} is no longer there."
+      !Files.isRegularFile(file) -> "${attachment.name} is not a file any more."
+      !Files.isReadable(file) -> "${attachment.name} cannot be read."
+      size > MAX_IMAGE_BYTES -> "${attachment.name} is now ${sizeText(size)}; an image can be at most 5 MB."
+      else -> null
+    }
+  }
+  catch (_: Exception) {
+    "${attachment.name} cannot be read."
   }
 }
 
@@ -128,6 +134,12 @@ interface AgentConnection {
 
   /** [prompt] with attachments. An implementation that does not override it sends the text alone. */
   fun prompt(message: Message): Flow<AgentEvent> = prompt(message.text)
+
+  /**
+   * Gets [message] ready to be sent: reads what its attachments need read. Returns why it cannot be sent as it is, as
+   * a sentence for the user, or null. A [prompt] with the same message straight after sends exactly what was read here.
+   */
+  suspend fun check(message: Message): String? = null
 
   /** Answers a [AgentEvent.PermissionAsked]. A null [choiceId] means the user dismissed it. */
   suspend fun answerPermission(requestId: String, choiceId: String?)

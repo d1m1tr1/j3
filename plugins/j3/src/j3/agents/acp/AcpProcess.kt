@@ -130,6 +130,8 @@ class ProcessAgentConnection(
 
   override fun prompt(text: String): Flow<AgentEvent> = prompt(Message(text))
 
+  override suspend fun check(message: Message): String? = delegate?.check(message)
+
   override fun prompt(message: Message): Flow<AgentEvent> = channelFlow {
     val connection = delegate
     if (connection == null) {

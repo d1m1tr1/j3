@@ -418,7 +418,7 @@ class ThreadSessionTest {
   }
 
   @Test
-  fun `an image for an agent that turns out to take none is not sent, and the turn says why`() = withTempHome { home ->
+  fun `an image for an agent that turns out to take none is not sent and stays in the queue, and the turn says why`() = withTempHome { home ->
     agentTest { background ->
       val prompts = CopyOnWriteArrayList<String>()
       val agent = AgentDefinition("fake", "Fake") {
@@ -435,13 +435,53 @@ class ThreadSessionTest {
       }
       val f = fixture(background, agent)
       val attached = attachments(home)
-      f.session.send(j3.agents.Message("look", attached))
+      var accepted = 0
+      f.session.send(j3.agents.Message("look", attached)) { accepted++ }
       assertEquals(emptyList<String>(), prompts.toList())
-      assertEquals("This agent does not take images. Nothing was sent to it: send the message again without them.",
+      assertEquals(0, accepted)
+      assertEquals("Not sent: This agent does not take images. The message is in the queue: edit it or remove it.",
                    f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().single().text)
+      assertEquals("look" to attached, f.session.queued.value.single().let { it.text to it.attachments })
+      assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
+      f.session.removeQueued(f.session.queued.value.single().id)
       // A file alone goes to any agent: a link to a file is part of the protocol's base.
       f.session.send(j3.agents.Message("read", attached.drop(1)))
       assertEquals(listOf("read"), prompts.toList())
+    }
+  }
+
+  @Test
+  fun `an attachment that vanishes while the agent starts is found before the message counts as sent, and the message stays in the queue`() = withTempHome { home ->
+    agentTest { background ->
+      val attached = attachments(home)
+      // Replay, with a start during which the picture is deleted: after the session's first look, before the agent gets anything.
+      val agent = AgentDefinition("replay", "Replay") { scope ->
+        val inner = ReplayAgent.connect(scope)
+        object : AgentConnection by inner {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+            java.nio.file.Files.deleteIfExists(Path.of(attached[0].path))
+            return inner.start(cwd, resumeSessionId, onStatus)
+          }
+          override fun prompt(message: j3.agents.Message) = inner.prompt(message)
+          override suspend fun check(message: j3.agents.Message) = inner.check(message)
+        }
+      }
+      val f = fixture(background, agent)
+      var accepted = 0
+      f.session.send(j3.agents.Message("attached", attached)) { accepted++ }
+      assertEquals(0, accepted)
+      assertEquals(emptyList<TranscriptItem>(), f.store.transcript(f.id).filterIsInstance<TranscriptItem.AgentMessage>())
+      assertEquals(listOf("Not sent: shot.png is no longer there. The message is in the queue: edit it or remove it."),
+                   f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+      val waiting = f.session.queued.value.single()
+      assertEquals("attached" to attached, waiting.text to waiting.attachments)
+      assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
+      // Put back, it goes out on the same connection.
+      java.nio.file.Files.write(Path.of(attached[0].path), byteArrayOf(1, 2, 3, 4))
+      f.session.sendNow(waiting.id).join()
+      assertEquals(1, accepted)
+      assertTrue(f.store.transcript(f.id).filterIsInstance<TranscriptItem.AgentMessage>().single().text.startsWith("text, image image/png 4 bytes"))
+      assertTrue(f.session.queued.value.isEmpty())
     }
   }
 }

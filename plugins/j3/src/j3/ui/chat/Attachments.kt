@@ -45,7 +45,11 @@ fun checkAttachment(file: Path, already: List<Attachment>, capabilities: PromptC
 fun attachmentChip(a: Attachment, sizeBytes: Long?): String = if (sizeBytes == null) a.name else "${a.name} · ${sizeText(sizeBytes)}"
 
 /** Checked again at the moment of sending; the first problem found, or null. Not for the UI thread. */
-fun firstProblem(attachments: List<Attachment>): String? = attachments.firstNotNullOfOrNull(::attachmentProblem)
+fun firstProblem(attachments: List<Attachment>): String? {
+  val images = attachments.count { it.kind == AttachmentKind.IMAGE }
+  if (images > MAX_IMAGES) return "A message can carry at most $MAX_IMAGES images; this one has $images."
+  return attachments.firstNotNullOfOrNull(::attachmentProblem)
+}
 
 /** A paste of this much text is offered as a file instead. */
 fun offeredAsFile(pasted: String): Boolean = pasted.length > LONG_PASTE

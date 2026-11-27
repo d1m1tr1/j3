@@ -288,26 +288,41 @@ class ThreadSession(
         } } ?: return
         // An attachment can vanish or grow while its message waits. Such a message is not sent and not dropped: it
         // goes back to the head of the queue, where the user can edit or remove it, and the rest wait behind it.
-        val problem = if (next.message.attachments.isEmpty()) null
-                      else withContext(Dispatchers.IO) { next.message.attachments.firstNotNullOfOrNull(::attachmentProblem) }
-        if (problem != null) {
+        // The message is out of the queue from here on. Whatever happens below, it either reaches the agent, or
+        // goes back to the head of the queue, or its sender is told it was dropped: one of the three, always.
+        var accepted = false
+        var held = false
+        fun hold() {
+          held = true
           synchronized(gate) {
             next.immediate = false
             pending.addFirst(next)
             publishQueued()
           }
-          store.append(threadId, TranscriptItem.Notice("attach-${System.nanoTime()}", "Not sent: $problem The message is in the queue: edit it or remove it.", isError = true))
-          store.flush(threadId)
-          lastEndedNormally = false
-          continue
         }
-        var accepted = false
         try {
-          lastEndedNormally = runTurn(next.message) { accepted = true; next.onAccepted() }
+          val problem = if (next.message.attachments.isEmpty()) null else try {
+            withContext(Dispatchers.IO) { next.message.attachments.firstNotNullOfOrNull(::attachmentProblem) }
+          }
+          catch (e: CancellationException) {
+            throw e
+          }
+          catch (e: Exception) {
+            "An attachment could not be looked at (${e.message ?: e.javaClass.simpleName})."
+          }
+          if (problem != null) {
+            hold()
+            store.append(threadId, TranscriptItem.Notice("attach-${System.nanoTime()}", notSent(problem), isError = true))
+            store.flush(threadId)
+            lastEndedNormally = false
+            continue
+          }
+          lastEndedNormally = runTurn(next.message, onHeld = { hold() }) { accepted = true; next.onAccepted() }
         }
         finally {
           // The turn ended before the agent got the message: whoever sent it gets back what it was holding for it.
-          if (!accepted) next.onDropped()
+          // Not for a message that went back to the queue: that one is still on its way.
+          if (!accepted && !held) next.onDropped()
         }
       }
     }
@@ -321,7 +336,13 @@ class ThreadSession(
   }
 
   /** One turn. True when it ended the ordinary way: the agent finished, nothing failed and nobody stopped it. */
-  private suspend fun runTurn(message: QueuedMessage, onAccepted: () -> Unit): Boolean {
+  private fun notSent(problem: String) = "Not sent: $problem The message is in the queue: edit it or remove it."
+
+  /**
+   * One turn. [onHeld] is called instead of [onAccepted] when the message turns out not to be sendable as it is (an
+   * attachment gone, an agent that takes no images): nothing went to the agent and the message is to be kept.
+   */
+  private suspend fun runTurn(message: QueuedMessage, onHeld: () -> Unit, onAccepted: () -> Unit): Boolean {
     val text = message.text
     // Whether to stop is decided where the turn was picked, under the gate; resetting it here could erase a Stop
     // pressed in the moment between picking the turn and starting it.
@@ -356,9 +377,17 @@ class ThreadSession(
       if (!hadConnection && turn > 1 && !resumed) {
         store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
       }
-      if (message.attachments.any { it.kind == AttachmentKind.IMAGE } && _promptCapabilities.value?.images == false) {
-        // Only now is it known what this agent takes: the first message of a thread is written before the agent starts.
-        store.append(threadId, reducer.notice("This agent does not take images. Nothing was sent to it: send the message again without them.", isError = true))
+      val outgoing = Message(text, message.attachments)
+      // Only now is it known what this agent takes: the first message of a thread is written before the agent starts.
+      // And only now are the files read: what is read here is what is sent, so nothing can change in between.
+      val refusal = when {
+        message.attachments.isEmpty() -> null
+        message.attachments.any { it.kind == AttachmentKind.IMAGE } && _promptCapabilities.value?.images == false -> "This agent does not take images."
+        else -> connection.check(outgoing)
+      }
+      if (refusal != null) {
+        onHeld()
+        store.append(threadId, reducer.notice(notSent(refusal), isError = true))
         return false
       }
       // From here the message is on its way to the agent: whoever sent it may let go of what it was built from.
@@ -366,7 +395,7 @@ class ThreadSession(
       onAccepted()
       val number = synchronized(gate) { turnNumber }
       var stopRepeated = false
-      connection.prompt(Message(text, message.attachments)).collect { event ->
+      connection.prompt(outgoing).collect { event ->
         // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
         // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
         // is sent once more, for this turn only.

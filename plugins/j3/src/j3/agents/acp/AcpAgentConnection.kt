@@ -33,7 +33,10 @@ import com.agentclientprotocol.transport.Transport
 import j3.agents.AgentCommand
 import j3.agents.AgentConnection
 import j3.agents.AgentEvent
+import j3.agents.Attachment
 import j3.agents.AttachmentKind
+import j3.agents.MAX_IMAGE_BYTES
+import j3.agents.attachmentProblem
 import j3.agents.Message
 import j3.agents.PromptCapabilities
 import j3.agents.FileDiff
@@ -163,17 +166,50 @@ class AcpAgentConnection(
    * The message as the protocol's content blocks: the text, then each attachment in order. An image goes with its
    * bytes; any other file as a link to where it is on disk, which the agent opens itself. Reads files.
    */
+  /** The message last made ready by [check], with its content; used by the [prompt] that follows for that message. */
+  @Volatile
+  private var ready: Pair<Message, List<ContentBlock>>? = null
+
+  private class Unsendable(val reason: String) : Exception(reason)
+
+  override suspend fun check(message: Message): String? {
+    ready = null
+    if (message.attachments.isEmpty()) return null
+    return try {
+      val content = withContext(Dispatchers.IO) { blocks(message) }
+      ready = message to content
+      null
+    }
+    catch (e: Unsendable) {
+      e.reason
+    }
+  }
+
+  /** An image's bytes, never more than an image may have: a file that grew is not read into memory first. */
+  private fun imageBytes(attachment: Attachment, file: Path): ByteArray {
+    val bytes = try {
+      Files.newInputStream(file).use { it.readNBytes(MAX_IMAGE_BYTES.toInt() + 1) }
+    }
+    catch (_: java.io.IOException) {
+      throw Unsendable("${attachment.name} could not be read.")
+    }
+    if (bytes.size > MAX_IMAGE_BYTES) throw Unsendable("${attachment.name} is now over 5 MB; an image can be at most 5 MB.")
+    return bytes
+  }
+
   private fun blocks(message: Message): List<ContentBlock> {
     val blocks = ArrayList<ContentBlock>()
     if (message.text.isNotEmpty() || message.attachments.isEmpty()) blocks += ContentBlock.Text(message.text)
     for (attachment in message.attachments) {
+      attachmentProblem(attachment)?.let { throw Unsendable(it) }
       val file = Path.of(attachment.path)
       blocks += when (attachment.kind) {
         AttachmentKind.IMAGE -> ContentBlock.Image(
-          data = Base64.getEncoder().encodeToString(Files.readAllBytes(file)), mimeType = attachment.mimeType ?: "image/png",
+          data = Base64.getEncoder().encodeToString(imageBytes(attachment, file)), mimeType = attachment.mimeType ?: "image/png",
         )
         AttachmentKind.FILE -> ContentBlock.ResourceLink(
-          name = attachment.name, uri = file.toUri().toString(), mimeType = attachment.mimeType, size = Files.size(file),
+          name = attachment.name, uri = file.toUri().toString(), mimeType = attachment.mimeType,
+          size = try { Files.size(file) } catch (_: java.io.IOException) { throw Unsendable("${attachment.name} could not be read.") },
         )
       }
     }
@@ -186,15 +222,15 @@ class AcpAgentConnection(
       send(AgentEvent.Failed("The agent is not connected."))
       return@channelFlow
     }
+    // What [check] read for this very message is what goes; a message nobody checked is read now.
+    val checked = ready?.takeIf { it.first === message }?.second
+    ready = null
     val content = try {
-      withContext(Dispatchers.IO) { blocks(message) }
+      checked ?: withContext(Dispatchers.IO) { blocks(message) }
     }
-    catch (e: CancellationException) {
-      throw e
-    }
-    catch (e: Exception) {
+    catch (e: Unsendable) {
       // Nothing has been sent: the turn ends here with the reason.
-      send(AgentEvent.Failed("An attachment could not be read, so nothing was sent: ${e.message ?: e.javaClass.simpleName}"))
+      send(AgentEvent.Failed("Nothing was sent: ${e.reason}"))
       return@channelFlow
     }
     announcedToolCalls.value = emptySet()

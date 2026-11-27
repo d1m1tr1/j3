@@ -27,6 +27,8 @@ import androidx.compose.ui.draganddrop.awtTransferable
 import com.intellij.openapi.ide.CopyPasteManager
 import j3.agents.Attachment
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import java.awt.Image
 import java.awt.datatransfer.DataFlavor
@@ -151,15 +153,19 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       refusal = null
     }
   }
+  val attaching = remember { Mutex() }
   /** Attaches files the user picked, pasted or dropped. The ones that cannot be attached are refused with the reason. */
   fun attach(files: List<Path>) {
     if (files.isEmpty()) return
     scope.launch {
-      val result = model.attach(files, attachments)
-      // Checked against what was attached when this started; a file added twice meanwhile is kept once.
-      attachments = (attachments + result.attachments).distinctBy { it.path }
-      sizes = sizes + result.sizes
-      result.refusal?.let { refusal = it }
+      // One at a time: each is checked against everything attached before it, so two that overlap cannot both
+      // take the last free place.
+      attaching.withLock {
+        val result = model.attach(files, attachments)
+        attachments = (attachments + result.attachments).distinctBy { it.path }
+        sizes = sizes + result.sizes
+        result.refusal?.let { refusal = it }
+      }
     }
   }
   fun paste(pasted: Pasted) {

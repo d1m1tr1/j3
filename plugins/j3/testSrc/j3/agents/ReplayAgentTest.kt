@@ -204,4 +204,23 @@ class ReplayAgentTest {
     assertTrue(events.size < 50, "got ${events.size} events")
     c.close()
   }
+
+  @Test
+  fun `a message is read once when it is checked, and what was read is what is sent`() = j3.withTempHome { home ->
+    agentTest { background ->
+      val c = ReplayAgent.connect(background)
+      assertEquals(PromptCapabilities(images = true, files = true), c.start(Path.of("/tmp")).prompt)
+      val file = home.resolve("shot.png").also { java.nio.file.Files.write(it, byteArrayOf(1, 2, 3, 4)) }
+      val message = Message("attached", listOf(Attachment(file.toString(), "shot.png", AttachmentKind.IMAGE, "image/png")))
+      assertEquals(null, c.check(message))
+      // Gone after the check: the bytes read for the check are the ones that go.
+      java.nio.file.Files.delete(file)
+      assertEquals("text, image image/png 4 bytes", c.prompt(message).toList().filterIsInstance<AgentEvent.MessageChunk>().joinToString("") { it.text })
+      assertEquals("shot.png is no longer there.", c.check(message))
+      // Grown past the limit between being attached and being sent: not read into memory, and named.
+      java.io.RandomAccessFile(file.toFile(), "rw").use { it.setLength(MAX_IMAGE_BYTES + 1) }
+      assertEquals("shot.png is now 5.0 MB; an image can be at most 5 MB.", c.check(message))
+      c.close()
+    }
+  }
 }

@@ -100,4 +100,17 @@ class AttachmentsTest {
     assertEquals(false, offeredAsFile("x".repeat(5_000)))
     assertEquals(true, offeredAsFile("x".repeat(5_001)))
   }
+
+  @Test
+  fun `at the moment of sending more than ten images are refused, however they got there`() {
+    val images = (1..11).map { (checkAttachment(file("$it.png"), emptyList(), all) as AttachCheck.Ok).attachment }
+    assertNull(firstProblem(images.take(10) + (checkAttachment(file("notes.txt"), emptyList(), all) as AttachCheck.Ok).attachment))
+    assertEquals("A message can carry at most 10 images; this one has 11.", firstProblem(images))
+  }
+
+  @Test
+  fun `a file that cannot even be asked for its size is a named problem, not an exception`() {
+    val image = j3.agents.Attachment("\u0000bad", "bad.png", AttachmentKind.IMAGE, "image/png")
+    assertEquals("bad.png has a path that cannot be read.", firstProblem(listOf(image)))
+  }
 }
