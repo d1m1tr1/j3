@@ -18,6 +18,9 @@ fun git(dir: Path, vararg args: String): String {
   val command = listOf("git") + pin + listOf("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false") + args
   val builder = ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true)
   real.parent?.let { builder.environment()["GIT_CEILING_DIRECTORIES"] = it.toString() }
+  // Nothing of the configuration of whoever runs the tests: it can name hooks and programs.
+  builder.environment()["GIT_CONFIG_GLOBAL"] = "/dev/null"
+  builder.environment()["GIT_CONFIG_NOSYSTEM"] = "1"
   val process = builder.start()
   val output = process.inputStream.bufferedReader().readText().trim()
   check(process.waitFor() == 0) { "git ${args.joinToString(" ")} failed: $output" }

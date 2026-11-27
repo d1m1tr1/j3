@@ -185,6 +185,9 @@ class RemoteTest {
       "https://ghp_abcdef@example.invalid/o/r.git" to token,
       "https://example.invalid/o/r.git?access_token=secret" to token,
       "https://example.invalid/o/r.git#private_token=secret" to token,
+      // An address handed to a helper by name: the helper gets the rest, with what is in it.
+      "https::https://me:secret@example.invalid/o/r.git" to password,
+      "foo::https::https://ghp_abcdef@example.invalid/o/r.git" to token,
     )) {
       git(work, "remote", "set-url", "origin", address)
       val plan = plan(work, "j3/work")
@@ -193,7 +196,7 @@ class RemoteTest {
       assertEquals(PushResult.Refused(reason), push(work, "j3/work", address), address)
     }
     assertTrue(carriesSecret(" https://me:secret@example.invalid/o/r.git\n"))
-    for (plain in listOf("https://example.invalid/o/r.git", "ssh://git@example.invalid/o/r.git", "git@example.invalid:o/r.git", "file://$bare", "/srv/git/r.git", "../r.git")) {
+    for (plain in listOf("https://example.invalid/o/r.git", "ssh://git@example.invalid/o/r.git", "git@example.invalid:o/r.git", "file://$bare", "/srv/git/r.git", "../r.git", "https::https://example.invalid/o/r.git")) {
       assertTrue(!carriesSecret(plain), plain)
     }
     // An SSH address keeps its user name: it is no secret, and the push needs it.
@@ -215,6 +218,16 @@ class RemoteTest {
     assertEquals(git(work, "rev-parse", "HEAD"), git(bare, "rev-parse", "refs/heads/j3/work"))
     // origin is not what was pushed to: it is not made the upstream.
     assertEquals("", git(work, "config", "--default", "", "--get", "branch.j3/work.remote"))
+  }
+
+  @Test
+  fun `making origin the upstream moves no other branch`() = withRemote { work, bare, _ ->
+    val main = git(work, "rev-parse", "refs/heads/main")
+    // The name of the remote's branch is made to stand for the local main.
+    git(work, "symbolic-ref", "refs/remotes/origin/j3/work", "refs/heads/main")
+    assertEquals(PushResult.Done, push(work, "j3/work", "file://$bare"))
+    assertEquals(main, git(work, "rev-parse", "refs/heads/main"))
+    assertEquals(git(work, "rev-parse", "HEAD"), git(work, "rev-parse", "refs/remotes/origin/j3/work"))
   }
 
   @Test

@@ -101,7 +101,9 @@ private val PLAIN_SCHEMES = SSH_SCHEMES + setOf("file", "git")
  * so can anything after a `?` or a `#`.
  */
 internal fun secretIn(url: String): String? {
-  val match = Regex("^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)$", RegexOption.DOT_MATCHES_ALL).matchEntire(url.trim()) ?: return null
+  // `<helper>::<address>` hands the address to a helper: what counts is the address.
+  val address = url.trim().replace(Regex("^(?:[A-Za-z0-9][A-Za-z0-9+.-]*::)+"), "")
+  val match = Regex("^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)$", RegexOption.DOT_MATCHES_ALL).matchEntire(address) ?: return null
   val scheme = match.groupValues[1].lowercase()
   val authority = match.groupValues[2]
   if ('@' in authority) {
@@ -222,7 +224,8 @@ private fun makeOriginUpstream(workDir: String, branch: String, address: String,
   // The branch of the remote is written only where git itself keeps it by default.
   val fetch = runGit(workDir, "config", "--get-all", "remote.origin.fetch", extraEnvironment = environment)
   if (fetch.ok && "+refs/heads/*:refs/remotes/origin/*" in fetch.output.lines().map { it.trim() }) {
-    runGit(workDir, "update-ref", "refs/remotes/origin/$branch", commit, extraEnvironment = environment)
+    // The name itself is written. A name that stands for another branch is not followed to it.
+    runGit(workDir, "update-ref", "--no-deref", "refs/remotes/origin/$branch", commit, extraEnvironment = environment)
   }
   runGit(workDir, "config", "branch.$branch.remote", "origin", extraEnvironment = environment)
   runGit(workDir, "config", "branch.$branch.merge", "refs/heads/$branch", extraEnvironment = environment)
