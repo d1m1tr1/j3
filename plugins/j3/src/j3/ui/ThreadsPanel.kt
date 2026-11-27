@@ -206,7 +206,14 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions) {
       else if (row.time.isNotEmpty()) Text(row.time, color = dim)
     }
     Row(Modifier.heightIn(min = 22.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(row.subtitle, color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      Text(row.subtitle, color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+      row.lines?.let { lines ->
+        val (added, removed) = linesText(lines)
+        Text("·", color = dim, fontSize = 12.sp)
+        Text(added, color = statusColor(ThreadStatus.WORKING), fontSize = 12.sp, maxLines = 1)
+        Text(removed, color = statusColor(ThreadStatus.FAILED), fontSize = 12.sp, maxLines = 1)
+      }
+      Spacer(Modifier.weight(1f))
       if (row.live) Text(row.time, color = dim, fontSize = 12.sp)
       else if (row.note.isNotEmpty()) Text(row.note, color = dim, fontSize = 12.sp, maxLines = 1)
       // Controls on the row under the pointer and on the one in front; everything else is in the menu.

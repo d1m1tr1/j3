@@ -58,6 +58,25 @@ class ThreadsPanelStateTest {
     assertEquals("Scratch · Replay", state.groups[3].rows.single().subtitle)
   }
 
+  @Test
+  fun `an idle row carries the lines its thread added and removed, a working row and a row without counts carry none`() {
+    fun rows(vararg threads: J3Thread) = threadsPanelState(threads.toList()).groups.flatMap { it.rows }.associate { it.threadId to it.lines }
+    val counted = thread("A", "/x/alpha", ThreadState.IDLE).copy(linesAdded = 48, linesRemoved = 6, branch = "j3/site-favourites")
+    assertEquals(48 to 6, rows(counted)["A"])
+    // The subtitle stays what it was: the counts are drawn beside it, in their own colours.
+    assertEquals("j3/site-favourites · Replay", threadsPanelState(listOf(counted)).groups.single().rows.single().subtitle)
+    assertEquals(null, rows(thread("A", "/x/alpha", ThreadState.IDLE))["A"])
+    // Nothing changed: nothing to show.
+    assertEquals(null, rows(counted.copy(linesAdded = 0, linesRemoved = 0))["A"])
+    assertEquals(0 to 3, rows(counted.copy(linesAdded = 0, linesRemoved = 3))["A"])
+    // While a turn runs the counts are the last turn's, and the row has the running time to show.
+    assertEquals(null, rows(counted.copy(state = ThreadState.WORKING))["A"])
+    assertEquals(null, rows(counted.copy(state = ThreadState.WAITING))["A"])
+    assertEquals(48 to 6, rows(counted.copy(state = ThreadState.SETTLED))["A"])
+    assertEquals(48 to 6, rows(counted.copy(pinned = true))["A"])
+    assertEquals("+48" to "−6", linesText(48 to 6))
+  }
+
   // --- pinned ----------------------------------------------------------------------------------------------------------
 
   @Test

@@ -58,6 +58,8 @@ data class ThreadRow(
   val project: String = "",
   /** Something short about the status, at the row's right: `resets in 1h 12m`. */
   val note: String = "",
+  /** Lines added and removed by the thread, for a row that is not working. Null when not counted, or nothing changed. */
+  val lines: Pair<Int, Int>? = null,
   /** A pinned thread shown outside the Pinned section: the row carries a small pin. */
   val pinMark: Boolean = false,
 ) {
@@ -165,6 +167,9 @@ fun mayRemoveWorktree(asked: J3Thread, now: J3Thread?): Boolean =
   now != null && now.state == ThreadState.SETTLED && now.turnStartedAt == null && now.finishedAt == asked.finishedAt &&
   now.worktreePath == asked.worktreePath
 
+/** `+48` and `−6`: the signs say which is which, also without the colours. */
+fun linesText(lines: Pair<Int, Int>): Pair<String, String> = "+${lines.first}" to "\u2212${lines.second}"
+
 /** How long something has been going on: `24s`, `1m 12s`, `1h 5m`. */
 fun elapsed(seconds: Long): String {
   val s = seconds.coerceAtLeast(0)
@@ -211,6 +216,7 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
       selected = thread.id == selectedId,
       project = project(thread),
       pinMark = thread.pinned && !inPinned,
+      lines = if (live) null else thread.linesAdded?.let { added -> thread.linesRemoved?.let { removed -> (added to removed).takeIf { added > 0 || removed > 0 } } },
       note = if (status == ThreadStatus.LIMITED) thread.limitedUntil?.let { "resets in ${duration(it - nowMs / 1000)}" } ?: "" else "",
       time = when {
         live -> thread.turnStartedAt?.let { elapsed((nowMs - it) / 1000) } ?: ""

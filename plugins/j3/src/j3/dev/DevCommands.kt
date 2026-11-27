@@ -356,7 +356,11 @@ internal class DevCommands : ProjectActivity {
     val summary = threadPanelState(after, null, null, read)?.changesSummary
     read.files.firstOrNull { it.path == "README.md" }?.let { openChange(project, after.id, after.workDir, after.baseCommit!!, it) }
     delay(2500)
-    LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem}")
+    // A second turn: the changes above are counted when it ends, and the row in the list shows them.
+    sessions.get(thread.id).send("pwd")
+    delay(1500)
+    val counted = sessions.store.get(thread.id)
+    LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem} lines=+${counted?.linesAdded} -${counted?.linesRemoved}")
   }
 
   private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")

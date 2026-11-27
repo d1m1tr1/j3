@@ -68,6 +68,13 @@ class ThreadSession(
   private val setupScripts: (repository: String) -> List<String> = { emptyList() },
   private val setupRunner: SetupRunner = SetupRunner(),
   private val setupApprovals: SetupApprovals = SetupApprovals(),
+  /**
+   * The lines added and removed in a folder since a commit; null when that cannot be told. Runs git: it is called
+   * off the UI thread and outside every lock.
+   */
+  private val countLines: (workDir: String, baseCommit: String) -> Pair<Int, Int>? = { workDir, baseCommit ->
+    j3.changes.ChangesReader(worktrees).read(workDir, baseCommit).takeIf { it.problem == null }?.let { it.added to it.removed }
+  },
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -115,6 +122,9 @@ class ThreadSession(
 
   /** The mode of the agent's own that the last notice about an unpicked mode between turns was written for. */
   @Volatile private var lastMismatch: String? = null
+
+  /** Numbers the counts of changed lines, so a slow one does not write over a newer one. Guarded by itself. */
+  private val lineCounts = java.util.concurrent.atomic.AtomicLong()
 
   /** Whether the current connection picked up the thread's earlier agent session. */
   @Volatile private var resumed = false
@@ -725,6 +735,22 @@ class ThreadSession(
         limitedUntil = if (outcome == TurnOutcome.LIMITED && reached.none { l -> l.resetsAt == null }) reached.maxOf { l -> l.resetsAt!! } else null,
         continueAt = null, continueAskedAt = null, limitDismissed = false,
       )
+    }
+    countChangedLines()
+  }
+
+  /**
+   * Counts the lines the thread changed and keeps them on the thread, for the thread list. On the side: the turn is
+   * over and recorded before this starts, and nothing waits for it. A count that fails leaves no counts.
+   */
+  private fun countChangedLines() {
+    val thread = store.get(threadId) ?: return
+    val base = thread.baseCommit ?: return
+    val mine = lineCounts.incrementAndGet()
+    scope.launch(Dispatchers.IO) {
+      val lines = try { countLines(thread.workDir, base) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+      // A later turn has counted, or is counting: its word is the newer one.
+      if (lineCounts.get() == mine && store.get(threadId) != null) store.setLines(threadId, lines)
     }
   }
 

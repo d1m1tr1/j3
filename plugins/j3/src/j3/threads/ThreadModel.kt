@@ -79,6 +79,12 @@ data class J3Thread(
   val continueAskedAt: Long? = null,
   /** The user closed the note about the limit. */
   val limitDismissed: Boolean = false,
+  /**
+   * Lines added and removed since [baseCommit], as counted when the last turn ended. Null when they were not counted:
+   * no starting commit, a folder that is not a repository, or a count that failed.
+   */
+  val linesAdded: Int? = null,
+  val linesRemoved: Int? = null,
   /** The user pinned the thread: while it is idle it is shown at the top of the list. */
   val pinned: Boolean = false,
 ) {

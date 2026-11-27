@@ -278,6 +278,21 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     return pinned
   }
 
+  /**
+   * Notes the lines the thread added and removed, or that they are not known (null). Like [markRead] this is about
+   * what the list shows, so it does not count as the thread's last update.
+   */
+  fun setLines(id: String, lines: Pair<Int, Int>?) {
+    synchronized(lock) {
+      val current = threads[id] ?: return
+      if (current.linesAdded == lines?.first && current.linesRemoved == lines?.second) return
+      val counted = current.copy(linesAdded = lines?.first, linesRemoved = lines?.second)
+      write(counted)
+      threads[id] = counted
+    }
+    changed(id)
+  }
+
   /** Makes a finished thread ask to be looked at again. */
   fun markUnread(id: String) {
     synchronized(lock) {

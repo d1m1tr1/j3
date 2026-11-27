@@ -1,0 +1,100 @@
+package j3.sessions
+
+import j3.agents.AgentDefinitions
+import j3.agents.agentTest
+import j3.threads.ThreadStore
+import j3.withTempHome
+import j3.worktrees.WorktreeManager
+import j3.worktrees.gitRepo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
+
+/** The added and removed lines a turn leaves on its thread, for the thread list. */
+class ThreadSessionLinesTest {
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val project: Path) {
+    fun lines() = store.get(id)!!.let { thread -> thread.linesAdded?.let { added -> thread.linesRemoved?.let { removed -> added to removed } } }
+    suspend fun awaitLines(wanted: Pair<Int, Int>?) = withTimeout(10_000) { while (lines() != wanted) delay(10) }
+  }
+
+  private fun fixture(background: CoroutineScope, home: Path, repository: Boolean): Fixture {
+    val real = home.toRealPath()
+    val project = real.resolve("src").resolve("postplan")
+    if (repository) gitRepo(project) else Files.createDirectories(project)
+    val store = ThreadStore()
+    val id = store.create(project.toString(), "replay", null, "New thread").id
+    return Fixture(store, id, ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees"))), project)
+  }
+
+  @Test
+  fun `a turn leaves the added and removed lines since the thread started on the thread`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, repository = true)
+      f.session.send("pwd")
+      f.awaitLines(0 to 0)
+      // What an agent would do in its turn: Replay writes no files, so the test does.
+      Files.writeString(f.project.resolve("README.md"), "hello again\nand more\n")
+      Files.writeString(f.project.resolve("notes.txt"), "one\ntwo\nthree\n")
+      f.session.send("pwd")
+      val updatedAt = f.store.get(f.id)!!.updatedAt
+      f.awaitLines(5 to 1)
+      // On disk too.
+      assertEquals(5 to 1, ThreadStore().get(f.id)!!.let { it.linesAdded to it.linesRemoved })
+      // Counting is not something that happened to the thread: its last update is still the end of the turn.
+      assertEquals(updatedAt, f.store.get(f.id)!!.updatedAt)
+    }
+  }
+
+  @Test
+  fun `a folder that is not a repository leaves no counts, and nothing is said about it in the thread`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, repository = false)
+      f.session.send("pwd")
+      delay(300)
+      assertNull(f.lines())
+      assertEquals(emptyList<Any>(), f.store.transcript(f.id).filterIsInstance<j3.threads.TranscriptItem.Notice>())
+    }
+  }
+
+  @OptIn(ExperimentalPathApi::class)
+  @Test
+  fun `counts are taken off a thread whose folder stopped being a repository, or is gone`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, repository = true)
+      f.session.send("pwd")
+      f.awaitLines(0 to 0)
+      f.project.resolve(".git").deleteRecursively()
+      f.session.send("pwd")
+      f.awaitLines(null)
+    }
+  }
+
+  @Test
+  fun `the counts a turn's end wrote are not replaced by an older turn's late count`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = gitRepo(real.resolve("src").resolve("postplan"))
+      val store = ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread").id
+      // The first count is slow and comes back after the second.
+      val calls = java.util.concurrent.atomic.AtomicInteger()
+      val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), countLines = { _, _ ->
+        if (calls.incrementAndGet() == 1) { kotlinx.coroutines.runBlocking { slow.await() }; 1 to 1 } else 7 to 2
+      })
+      session.send("pwd")
+      session.send("pwd")
+      withTimeout(10_000) { while (store.get(id)!!.linesAdded != 7) delay(10) }
+      slow.complete(Unit)
+      delay(300)
+      assertEquals(7 to 2, store.get(id)!!.let { it.linesAdded to it.linesRemoved })
+    }
+  }
+}
