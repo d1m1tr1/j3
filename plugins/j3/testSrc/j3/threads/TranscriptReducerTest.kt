@@ -36,22 +36,22 @@ class TranscriptReducerTest {
 
   @Test
   fun `tool updates replace the same item and keep what the update leaves out`() {
-    val r = TranscriptReducer(1)
+    val r = TranscriptReducer(1) { 5L }
     r.apply(AgentEvent.ToolCallStarted("7", "Read file", "read"))
     assertEquals(
-      TranscriptItem.ToolCall("t1-tool-7", "Read file", "read", ToolStatus.DONE, "3 lines", null),
+      TranscriptItem.ToolCall("t1-tool-7", "Read file", "read", ToolStatus.DONE, "3 lines", null, startedAt = 5, endedAt = 5),
       r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.DONE, null, "3 lines", null)),
     )
     assertEquals(
-      TranscriptItem.ToolCall("t1-tool-7", "Read file", "read", ToolStatus.DONE, "3 lines", null),
+      TranscriptItem.ToolCall("t1-tool-7", "Read file", "read", ToolStatus.DONE, "3 lines", null, startedAt = 5, endedAt = 5),
       r.apply(AgentEvent.ToolCallUpdated("7", null, null, null, null)),
     )
   }
 
   @Test
   fun `an update for a tool call that was never started still makes an item`() {
-    val item = TranscriptReducer(1).apply(AgentEvent.ToolCallUpdated("9", ToolStatus.RUNNING, "Search", null, null))
-    assertEquals(TranscriptItem.ToolCall("t1-tool-9", "Search", "other", ToolStatus.RUNNING, null, null), item)
+    val item = TranscriptReducer(1) { 5L }.apply(AgentEvent.ToolCallUpdated("9", ToolStatus.RUNNING, "Search", null, null))
+    assertEquals(TranscriptItem.ToolCall("t1-tool-9", "Search", "other", ToolStatus.RUNNING, null, null, startedAt = 5), item)
   }
 
   @Test
@@ -102,5 +102,95 @@ class TranscriptReducerTest {
     assertEquals("switch_mode", unchanged.kind)
     r.apply(AgentEvent.ToolCallStarted("2", "Read", "read"))
     assertEquals("edit", (r.apply(AgentEvent.ToolCallUpdated("2", null, null, null, null, kind = "edit")) as TranscriptItem.ToolCall).kind)
+  }
+
+  private fun tool(item: TranscriptItem?) = item as TranscriptItem.ToolCall
+
+  @Test
+  fun `a transcript line written before steps had times, a parent or a tool name still loads`() {
+    val old = """{"type":"ToolCall","key":"t1-tool-7","title":"Run make","kind":"execute","status":"DONE","output":"ok"}"""
+    val item = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(TranscriptItem.serializer(), old)
+    assertEquals(TranscriptItem.ToolCall("t1-tool-7", "Run make", "execute", ToolStatus.DONE, "ok"), item)
+    val call = tool(item)
+    assertEquals(listOf(null, null, null, null, null, false), listOf(call.startedAt, call.endedAt, call.parent, call.toolName, call.exitCode, call.interrupted))
+  }
+
+  @Test
+  fun `the start is stamped when a call is first seen and the end when it first completes or fails, each once`() {
+    var now = 100L
+    val r = TranscriptReducer(1) { now }
+    assertEquals(100L to null, tool(r.apply(AgentEvent.ToolCallStarted("7", "Run", "execute"))).let { it.startedAt to it.endedAt })
+    now = 200
+    assertEquals(100L to null, tool(r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.RUNNING, null, null, null))).let { it.startedAt to it.endedAt })
+    now = 300
+    assertEquals(100L to 300L, tool(r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.DONE, null, "out", null))).let { it.startedAt to it.endedAt })
+    now = 400
+    // Agents repeat the last status with more output: the end does not move.
+    assertEquals(100L to 300L, tool(r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.DONE, null, "more", null))).let { it.startedAt to it.endedAt })
+    assertEquals(100L to 300L, tool(r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.FAILED, null, null, null))).let { it.startedAt to it.endedAt })
+    now = 500
+    assertEquals(500L to 500L, tool(r.apply(AgentEvent.ToolCallUpdated("8", ToolStatus.FAILED, "Never announced", null, null))).let { it.startedAt to it.endedAt })
+  }
+
+  @Test
+  fun `the tool name and the exit code are kept, and an update that has neither changes neither`() {
+    val r = TranscriptReducer(1) { 1L }
+    assertEquals("Bash", tool(r.apply(AgentEvent.ToolCallStarted("7", "Run", "execute", toolName = "Bash"))).toolName)
+    val done = tool(r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.FAILED, null, null, null, exitCode = 2)))
+    assertEquals("Bash" to 2, done.toolName to done.exitCode)
+    val later = tool(r.apply(AgentEvent.ToolCallUpdated("7", null, null, "text", null)))
+    assertEquals("Bash" to 2, later.toolName to later.exitCode)
+    assertNull(tool(r.apply(AgentEvent.ToolCallStarted("8", "Read", "read"))).exitCode)
+  }
+
+  @Test
+  fun `a child names its parent by the parent's key, also when the parent comes later or never`() {
+    val r = TranscriptReducer(2) { 1L }
+    r.apply(AgentEvent.ToolCallStarted("agent", "Review", "other", toolName = "Task"))
+    assertEquals("t2-tool-agent", tool(r.apply(AgentEvent.ToolCallStarted("c1", "Read", "read", parent = "agent"))).parent)
+    // The parent's id comes with an update only.
+    r.apply(AgentEvent.ToolCallStarted("c2", "Read", "read"))
+    assertEquals("t2-tool-agent", tool(r.apply(AgentEvent.ToolCallUpdated("c2", null, null, null, null, parent = "agent"))).parent)
+    // A child before its parent: the key it names is the one the parent gets.
+    assertEquals("t2-tool-late", tool(r.apply(AgentEvent.ToolCallStarted("c3", "Read", "read", parent = "late"))).parent)
+    assertEquals("t2-tool-late", tool(r.apply(AgentEvent.ToolCallStarted("late", "Implement", "other"))).key)
+    assertNull(tool(r.apply(AgentEvent.ToolCallStarted("late", "Implement", "other"))).parent)
+    // A parent that never comes is still named: nothing else can have that key.
+    assertEquals("t2-tool-ghost", tool(r.apply(AgentEvent.ToolCallStarted("c4", "Read", "read", parent = "ghost"))).parent)
+  }
+
+  @Test
+  fun `a parent is never from another turn, never the call itself, and does not change once known`() {
+    val first = TranscriptReducer(1) { 1L }
+    first.apply(AgentEvent.ToolCallStarted("agent", "Review", "other"))
+    val second = TranscriptReducer(2) { 1L }
+    // The agent reuses the id in the next turn: the child belongs to this turn's call of that id, not to the old one.
+    assertEquals("t2-tool-agent", tool(second.apply(AgentEvent.ToolCallStarted("c1", "Read", "read", parent = "agent"))).parent)
+    assertNull(tool(second.apply(AgentEvent.ToolCallStarted("self", "Loop", "other", parent = "self"))).parent)
+    assertEquals("t2-tool-agent", tool(second.apply(AgentEvent.ToolCallUpdated("c1", null, null, null, null, parent = "other"))).parent)
+    assertEquals("t2-tool-agent", tool(second.apply(AgentEvent.ToolCallUpdated("c1", ToolStatus.DONE, null, null, null))).parent)
+  }
+
+  @Test
+  fun `when the turn ends, every call still open is closed as interrupted, once, and finished ones are left alone`() {
+    var now = 10L
+    val r = TranscriptReducer(1) { now }
+    r.apply(AgentEvent.ToolCallStarted("done", "Read", "read"))
+    r.apply(AgentEvent.ToolCallUpdated("done", ToolStatus.DONE, null, null, null))
+    r.apply(AgentEvent.ToolCallStarted("pending", "Run", "execute"))
+    r.apply(AgentEvent.ToolCallStarted("running", "Build", "execute"))
+    r.apply(AgentEvent.ToolCallUpdated("running", ToolStatus.RUNNING, null, "half", null))
+    r.apply(AgentEvent.ToolCallStarted("review", "Ready to code?", "switch_mode"))
+    now = 70
+    val closed = r.close()
+    assertEquals(
+      listOf(
+        TranscriptItem.ToolCall("t1-tool-pending", "Run", "execute", ToolStatus.FAILED, startedAt = 10, endedAt = 70, interrupted = true),
+        TranscriptItem.ToolCall("t1-tool-running", "Build", "execute", ToolStatus.FAILED, "half", startedAt = 10, endedAt = 70, interrupted = true),
+      ),
+      closed.sortedBy { it.key },
+    )
+    // A plan review is not work that runs: its card says how it ended.
+    assertEquals(emptyList<TranscriptItem.ToolCall>(), r.close())
   }
 }

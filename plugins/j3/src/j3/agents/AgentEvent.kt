@@ -15,7 +15,11 @@ sealed interface AgentEvent {
   data class ThoughtChunk(val text: String) : AgentEvent
   data class PlanUpdated(val entries: List<PlanEntry>) : AgentEvent
   /** [paths] are the files the tool call names; empty when it names none. */
-  data class ToolCallStarted(val id: String, val title: String, val kind: String, val paths: List<String> = emptyList()) : AgentEvent
+  data class ToolCallStarted(
+    val id: String, val title: String, val kind: String, val paths: List<String> = emptyList(),
+    /** The agent's own name for the tool, and the id of the tool call that launched the subagent making this call. */
+    val toolName: String? = null, val parent: String? = null,
+  ) : AgentEvent
 
   /** A null [status] or [title] means "unchanged". */
   data class ToolCallUpdated(
@@ -24,6 +28,10 @@ sealed interface AgentEvent {
     val paths: List<String> = emptyList(),
     /** The kind the agent now gives the tool call; null means "unchanged". */
     val kind: String? = null,
+    /** As on [ToolCallStarted]; null means "not said here". */
+    val toolName: String? = null, val parent: String? = null,
+    /** The exit code of the command, when the agent reports one. */
+    val exitCode: Int? = null,
   ) : AgentEvent
   /**
    * [toolKind] and [paths] are what the request itself says it is about, which can differ from what the tool call said

@@ -10,7 +10,7 @@ import j3.permissions.isPlanReview
  *
  * Keys carry the turn number, so a second turn never overwrites rows of the first even when the agent reuses ids.
  */
-class TranscriptReducer(private val turn: Int) {
+class TranscriptReducer(private val turn: Int, private val now: () -> Long = System::currentTimeMillis) {
   private enum class Run { NONE, MESSAGE, THOUGHT }
 
   private var run = Run.NONE
@@ -38,19 +38,29 @@ class TranscriptReducer(private val turn: Int) {
     }
     is AgentEvent.ToolCallStarted -> {
       run = Run.NONE
-      TranscriptItem.ToolCall(toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths).also { toolCalls[event.id] = it }
+      val before = toolCalls[event.id]
+      TranscriptItem.ToolCall(
+        toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
+        startedAt = before?.startedAt ?: now(), parent = before?.parent ?: parentKey(event.id, event.parent), toolName = event.toolName ?: before?.toolName,
+      ).also { toolCalls[event.id] = it }
     }
     is AgentEvent.ToolCallUpdated -> {
       run = Run.NONE
-      val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: "Tool", "other", ToolStatus.PENDING)
+      val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: "Tool", "other", ToolStatus.PENDING, startedAt = now())
+      val status = event.status ?: before.status
       before.copy(
         title = event.title ?: before.title,
         // A plan review stays one: no later update may turn it into a tool call that a mode answers by itself.
         kind = if (isPlanReview(before.kind)) before.kind else event.kind ?: before.kind,
-        status = event.status ?: before.status,
+        status = status,
         output = event.output ?: before.output,
         diff = event.diff ?: before.diff,
         paths = (before.paths + event.paths).distinct(),
+        // The first end counts: agents repeat a final status with more output.
+        endedAt = before.endedAt ?: if (status == ToolStatus.DONE || status == ToolStatus.FAILED) now() else null,
+        parent = before.parent ?: parentKey(event.id, event.parent),
+        toolName = before.toolName ?: event.toolName,
+        exitCode = event.exitCode ?: before.exitCode,
       ).also { toolCalls[event.id] = it }
     }
     is AgentEvent.PermissionAsked -> {
@@ -69,6 +79,24 @@ class TranscriptReducer(private val turn: Int) {
     is AgentEvent.Usage -> null
     is AgentEvent.CommandsAvailable -> null
   }
+
+  /**
+   * The turn is over: every call that never completed or failed, closed as interrupted, to be stored once more. A
+   * plan review is left as it is: it is not work that runs, and its card says how it ended.
+   */
+  fun close(): List<TranscriptItem.ToolCall> {
+    val at = now()
+    val open = toolCalls.filterValues { (it.status == ToolStatus.PENDING || it.status == ToolStatus.RUNNING) && !isPlanReview(it.kind) }
+    return open.map { (id, call) ->
+      call.copy(status = ToolStatus.FAILED, endedAt = call.endedAt ?: at, interrupted = true).also { toolCalls[id] = it }
+    }
+  }
+
+  /**
+   * The key of the call with the id [parent] in this turn. The call may come later or never: no other call can get
+   * that key, and none of another turn has it. A call is not its own parent.
+   */
+  private fun parentKey(id: String, parent: String?): String? = parent?.takeIf { it != id }?.let { toolKey(it) }
 
   /** Whatever the agent says next starts a new row, under whatever was put in the transcript meanwhile. */
   fun split() {

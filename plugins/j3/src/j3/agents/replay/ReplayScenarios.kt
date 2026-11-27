@@ -16,6 +16,9 @@ import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 /** One thing the Replay agent does during a turn. */
 internal sealed interface ReplayStep {
@@ -28,6 +31,8 @@ internal sealed interface ReplayStep {
   data class Ask(
     val toolCallId: String, val title: String, val allowed: List<ReplayStep>, val refused: List<ReplayStep>,
     val kind: ToolKind? = null, val locations: List<String> = emptyList(),
+    /** The tool call that launched the subagent which asks, as Claude's adapter names it on the request. */
+    val parent: String? = null,
   ) : ReplayStep
 
   /**
@@ -58,6 +63,7 @@ internal object ReplayScenarios {
     "ask-unannounced" -> askUnannounced
     "question" -> question
     "two-questions" -> twoQuestions
+    "subagents" -> subagents
     "markdown" -> message(MARKDOWN, 6)
     "markdown-cut" -> message(MARKDOWN.substringBefore("  links.find"), 3)
     else -> showcase
@@ -237,6 +243,60 @@ internal object ReplayScenarios {
 
       Nothing is changed until you accept.
     """.trimIndent()),
+  )
+
+  /** What Claude's adapter puts on a tool call: the tool's own name, and for a subagent's call the call that launched it. */
+  internal fun claudeMeta(toolName: String?, parent: String? = null) = buildJsonObject {
+    putJsonObject("claudeCode") {
+      toolName?.let { put("toolName", it) }
+      parent?.let { put("parentToolUseId", it) }
+    }
+  }
+
+  private fun child(id: String, parent: String, title: String, kind: ToolKind, tool: String, location: String? = null) = ReplayStep.Send(SessionUpdate.ToolCall(
+    ToolCallId(id), title, kind, ToolCallStatus.PENDING, locations = listOfNotNull(location?.let { ToolCallLocation(it) }), _meta = claudeMeta(tool, parent),
+  ))
+
+  private fun childDone(id: String, parent: String, vararg content: ToolCallContent) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+    ToolCallId(id), status = ToolCallStatus.COMPLETED, content = content.toList().takeIf { it.isNotEmpty() }, _meta = claudeMeta(null, parent),
+  ))
+
+  private fun agent(id: String, task: String) = ReplayStep.Send(SessionUpdate.ToolCall(
+    ToolCallId(id), task, ToolKind.OTHER, ToolCallStatus.IN_PROGRESS, _meta = claudeMeta("Task"),
+  ))
+
+  private fun agentDone(id: String, result: String) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+    ToolCallId(id), status = ToolCallStatus.COMPLETED, content = listOf(ToolCallContent.Content(ContentBlock.Text(result))),
+  ))
+
+  /**
+   * Two subagents with three steps each. A step of the first fails. The first step of the second is announced before
+   * the subagent itself, and its last step asks before it runs.
+   */
+  val subagents: List<ReplayStep> = message("Two independent parts, so I am handing each to a subagent.", 2) + listOf(
+    agent("agent-1", "Review the clone code"),
+    child("a1-read", "agent-1", "Read src/Clone.kt", ToolKind.READ, "Read", "src/Clone.kt"),
+    childDone("a1-read", "agent-1"),
+    child("a1-search", "agent-1", "grep -rn clone src", ToolKind.SEARCH, "Grep"),
+    childDone("a1-search", "agent-1"),
+    child("a1-run", "agent-1", "make test", ToolKind.EXECUTE, "Bash"),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+      ToolCallId("a1-run"), status = ToolCallStatus.FAILED, content = listOf(ToolCallContent.Content(ContentBlock.Text("1 test failed"))),
+      rawOutput = buildJsonObject { put("exit_code", 2) }, _meta = claudeMeta(null, "agent-1"),
+    )),
+    agentDone("agent-1", "Reviewed. One test fails."),
+    child("a2-read", "agent-2", "Read src/notes.txt", ToolKind.READ, "Read", "src/notes.txt"),
+    agent("agent-2", "Implement checkpoints plan"),
+    childDone("a2-read", "agent-2"),
+    child("a2-edit", "agent-2", "Edit src/notes.txt", ToolKind.EDIT, "Edit", "src/notes.txt"),
+    childDone("a2-edit", "agent-2", ToolCallContent.Diff("src/notes.txt", newText = "note two\nnote three", oldText = "note one")),
+    child("a2-run", "agent-2", "git status", ToolKind.EXECUTE, "Bash"),
+    ReplayStep.Ask(
+      "a2-run", "Run `git status`?", parent = "agent-2",
+      allowed = listOf(childDone("a2-run", "agent-2", ToolCallContent.Content(ContentBlock.Text("nothing to commit"))), agentDone("agent-2", "Implemented.")) +
+                message("Both parts are back.", 1),
+      refused = listOf(failed("a2-run"), agentDone("agent-2", "Stopped before the last command.")) + message("The second part did not finish.", 1),
+    ),
   )
 
   /** A long answer in many small pieces, for testing stop and scrolling. */

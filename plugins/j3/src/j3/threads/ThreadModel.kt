@@ -142,6 +142,17 @@ sealed interface TranscriptItem {
     val output: String? = null,
     val diff: FileDiff? = null,
     val paths: List<String> = emptyList(),
+    /** When the call was first seen and when it first completed or failed, in epoch milliseconds. Null when not known. */
+    val startedAt: Long? = null,
+    val endedAt: Long? = null,
+    /** The key of the tool call that launched the subagent which made this call. Null for the agent's own calls. */
+    val parent: String? = null,
+    /** The agent's own name for the tool, when it gives one. */
+    val toolName: String? = null,
+    /** The exit code of a command, when the agent reports one. */
+    val exitCode: Int? = null,
+    /** The turn ended while the call was still open: it did not fail by itself. */
+    val interrupted: Boolean = false,
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")

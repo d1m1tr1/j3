@@ -359,4 +359,30 @@ class ReplayAgentTest {
     assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
     c.close()
   }
+
+  @Test
+  fun `subagents plays two parents with their children, one child failing, one asking, one before its parent`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = mutableListOf<AgentEvent>()
+    c.prompt("subagents").collect { e ->
+      events += e
+      if (e is AgentEvent.PermissionAsked) c.answerPermission(e.requestId, "allow")
+    }
+    val started = events.filterIsInstance<AgentEvent.ToolCallStarted>()
+    assertEquals(listOf("agent-1", "agent-2"), started.filter { it.toolName == "Task" }.map { it.id })
+    assertEquals(listOf(null, null), started.filter { it.toolName == "Task" }.map { it.parent })
+    assertEquals(
+      mapOf("agent-1" to listOf("a1-read", "a1-search", "a1-run"), "agent-2" to listOf("a2-read", "a2-edit", "a2-run")),
+      started.filter { it.parent != null }.groupBy({ it.parent!! }, { it.id }),
+    )
+    // The first child of the second subagent is announced before the subagent itself.
+    assertTrue(started.indexOfFirst { it.id == "a2-read" } < started.indexOfFirst { it.id == "agent-2" })
+    val failed = events.filterIsInstance<AgentEvent.ToolCallUpdated>().single { it.status == ToolStatus.FAILED }
+    assertEquals("a1-run" to 2, failed.id to failed.exitCode)
+    assertEquals("a2-run", events.filterIsInstance<AgentEvent.PermissionAsked>().single().toolCallId)
+    assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
+    c.close()
+  }
 }
+

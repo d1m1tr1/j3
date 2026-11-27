@@ -350,6 +350,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
             SessionUpdate.ToolCallUpdate(
               ToolCallId(step.toolCallId), title = step.title, kind = step.kind,
               locations = step.locations.takeIf { it.isNotEmpty() }?.map { ToolCallLocation(absolute(it)) },
+              _meta = step.parent?.let { ReplayScenarios.claudeMeta(null, it) },
             ),
             listOf(
               // Listed first, as real agents do: j3 must not pick it when approving on the user's behalf.

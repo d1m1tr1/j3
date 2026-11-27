@@ -97,6 +97,21 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
+/**
+ * What Claude's adapter says about a tool call under `_meta.claudeCode`: [name] is `toolName` or `parentToolUseId`.
+ * Null when it is not there, is not text, or is longer than any id or tool name.
+ */
+internal fun claudeMeta(meta: JsonElement?, name: String): String? =
+  (((meta as? JsonObject)?.get("claudeCode") as? JsonObject)?.get(name) as? JsonPrimitive)
+    ?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length <= 200 }
+
+/** The exit code in a tool call's raw output: a whole number named `exitCode` or `exit_code`. Null when there is none. */
+internal fun exitCode(rawOutput: JsonElement?): Int? {
+  val output = rawOutput as? JsonObject ?: return null
+  val value = (output["exitCode"] ?: output["exit_code"]) as? JsonPrimitive ?: return null
+  return if (value.isString) null else value.content.toIntOrNull()
+}
+
 /** Whether an agent's `initialize` answer announces steering: `_meta.steering.supported` is `true`. */
 internal fun steeringAnnounced(meta: JsonElement?): Boolean =
   (((meta as? JsonObject)?.get("steering") as? JsonObject)?.get("supported") as? JsonPrimitive)?.let { !it.isString && it.booleanOrNull == true } ?: false
@@ -617,14 +632,20 @@ class AcpAgentConnection(
     is SessionUpdate.PlanUpdate -> listOf(AgentEvent.PlanUpdated(update.entries.map { PlanEntry(it.content, it.status == PlanEntryStatus.COMPLETED) }))
     is SessionUpdate.ToolCall -> {
       val id = update.toolCallId.value
-      val started = AgentEvent.ToolCallStarted(id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content))
-      val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING)
-      if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content)))
+      val started = AgentEvent.ToolCallStarted(
+        id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content),
+        toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
+      )
+      val code = exitCode(update.rawOutput)
+      val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING) || code != null
+      if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content), exitCode = code))
       else listOf(started)
     }
     is SessionUpdate.ToolCallUpdate -> listOf(
       AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content),
-                                 paths(update.locations, update.content), kind = update.kind?.name?.lowercase())
+                                 paths(update.locations, update.content), kind = update.kind?.name?.lowercase(),
+                                 toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
+                                 exitCode = exitCode(update.rawOutput))
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
     // In either form the agent reports it: as a mode update, or as a change of its mode option.
@@ -670,7 +691,9 @@ class AcpAgentConnection(
    * A permission request from the agent. Suspends until it is answered or dismissed, or the turn ends. A request
    * whose handler is cut off can no longer be answered.
    */
-  internal suspend fun askPermission(toolCall: SessionUpdate.ToolCallUpdate, permissions: List<PermissionOption>): RequestPermissionResponse {
+  internal suspend fun askPermission(
+    toolCall: SessionUpdate.ToolCallUpdate, permissions: List<PermissionOption>, meta: JsonElement? = null,
+  ): RequestPermissionResponse {
     val sink = turn ?: return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
     // A permission request is a separate message from the updates of the turn, and can overtake the tool call it is
     // about. Hold it until that tool call has been shown, so the chat never asks about something not yet on screen.
@@ -686,6 +709,10 @@ class AcpAgentConnection(
       }
       (output(toolCall.content) ?: planText(toolCall.rawInput))?.let { sink.send(AgentEvent.ToolCallUpdated(toolCallId, null, null, it, null)) }
     }
+    // A subagent's request says whose it is. That goes on the tool call, which is where the chat looks for it. A call
+    // nobody announced gets no row from this: its request stands alone, as before.
+    val parent = claudeMeta(toolCall._meta, "parentToolUseId") ?: claudeMeta(meta, "parentToolUseId")
+    if (parent != null && toolCallId in announcedToolCalls.value) sink.send(AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, parent = parent))
     val requestId = UUID.randomUUID().toString()
     val pending = Pending<String>()
     pendingPermissions[requestId] = pending
@@ -726,7 +753,7 @@ class AcpAgentConnection(
       toolCall: SessionUpdate.ToolCallUpdate,
       permissions: List<PermissionOption>,
       _meta: JsonElement?,
-    ): RequestPermissionResponse = askPermission(toolCall, permissions)
+    ): RequestPermissionResponse = askPermission(toolCall, permissions, _meta)
 
     @OptIn(UnstableApi::class)
     override suspend fun createElicitation(request: CreateElicitationRequest): CreateElicitationResponse = elicit(request)

@@ -776,6 +776,7 @@ class ThreadSession(
     finally {
       // Each step on its own: a disk that refuses one write must not leave the thread marked as working for good.
       try {
+        closeOpenCalls(reducer)
         closeOpenPermissions()
         withContext(NonCancellable) { answerGate.withLock { cancelQuestions(turnConnection, closeOpenQuestions()) } }
         store.flush(threadId)
@@ -786,6 +787,18 @@ class ThreadSession(
       }
     }
     return endedNormally && !stopRequested
+  }
+
+  /** No call of the turn stays "running" after it: a clock on it would count for ever. */
+  private fun closeOpenCalls(reducer: TranscriptReducer) {
+    try {
+      synchronized(transcriptOrder) {
+        if (store.get(threadId) != null) for (call in reducer.close()) store.append(threadId, call)
+      }
+    }
+    catch (_: IllegalStateException) {
+      // The thread was deleted meanwhile: there is nothing left to close.
+    }
   }
 
   /** Back to idle, with how the turn ended for the thread list to show. */

@@ -551,4 +551,47 @@ class ThreadSessionTest {
       assertEquals(2, f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().count { it.text.startsWith("Not sent: A message can carry at most 10 images") })
     }
   }
+
+  @Test
+  fun `a call still open when the turn is stopped is closed as interrupted, with its end time`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val turn = launch { f.session.send("showcase") }
+      while (f.store.transcript(f.id).none { it is TranscriptItem.Permission }) delay(10)
+      val open = f.store.transcript(f.id).first { it.key == "t1-tool-run-1" } as TranscriptItem.ToolCall
+      assertEquals(listOf(j3.agents.ToolStatus.PENDING, false, null), listOf(open.status, open.interrupted, open.endedAt))
+      assertNotNull(open.startedAt)
+      f.session.stop()
+      turn.join()
+      val items = f.store.transcript(f.id)
+      val closed = items.first { it.key == "t1-tool-run-1" } as TranscriptItem.ToolCall
+      assertEquals(listOf(j3.agents.ToolStatus.FAILED, true), listOf(closed.status, closed.interrupted))
+      assertTrue(closed.endedAt!! >= closed.startedAt!!)
+      // It stays where it was in the conversation, and the calls that had finished are as they were.
+      assertEquals(listOf("t1-tool-read-1", "t1-tool-edit-1", "t1-tool-run-1"), items.filterIsInstance<TranscriptItem.ToolCall>().map { it.key })
+      assertEquals(listOf(false, false), items.filterIsInstance<TranscriptItem.ToolCall>().take(2).map { it.interrupted })
+      // What is on disk says the same.
+      assertEquals(closed, ThreadStore().transcript(f.id).first { it.key == "t1-tool-run-1" })
+    }
+  }
+
+  @Test
+  fun `subagents puts the children under their parents in the transcript, also the one that came first`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val watcher = watch(f, allow = true)
+      f.session.send("subagents")
+      watcher.cancel()
+      val tools = f.store.transcript(f.id).filterIsInstance<TranscriptItem.ToolCall>()
+      assertEquals(
+        mapOf("t1-tool-agent-1" to listOf("t1-tool-a1-read", "t1-tool-a1-search", "t1-tool-a1-run"),
+              "t1-tool-agent-2" to listOf("t1-tool-a2-read", "t1-tool-a2-edit", "t1-tool-a2-run")),
+        tools.filter { it.parent != null }.groupBy({ it.parent!! }, { it.key }),
+      )
+      assertEquals(listOf("Task", "Task"), tools.filter { it.key in setOf("t1-tool-agent-1", "t1-tool-agent-2") }.map { it.toolName })
+      assertEquals(2, tools.first { it.key == "t1-tool-a1-run" }.exitCode)
+      assertTrue(tools.all { it.startedAt != null && it.endedAt != null && !it.interrupted }, tools.toString())
+    }
+  }
 }
+
