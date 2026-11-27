@@ -241,6 +241,9 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
   }
   // The draft: read once when the box appears, then written as the text changes and when the box goes away.
   // An empty new box writes nothing before the read is over, or it would erase the draft it is about to show.
+  // Done when the saved draft is in the box, or was found to be none. Text put in from outside waits for it: put in
+  // earlier, it would count as typed and the saved draft would be written over.
+  val draftShown = remember(model.threadId) { kotlinx.coroutines.CompletableDeferred<Unit>() }
   LaunchedEffect(model.threadId) {
     val draft = withContext(Dispatchers.IO) { model.fullDraft() }
     val typed = input.text.toString()
@@ -252,6 +255,7 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       // On the side: the box is watched for changes from the next line on, and must not wait for file sizes first.
       scope.launch { sizes = sizes + model.sizes(draft.attachments) }
     }
+    draftShown.complete(Unit)
     snapshotFlow { input.text.toString() to attachments }.drop(1).collect { (text, files) -> model.saveDraft(text, files) }
   }
   // Read when the box goes away, not when this was composed.
@@ -266,6 +270,7 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       if (request.threadId != model.threadId) return@collect
       request.text?.let { show(it) }
       request.insert?.let { text ->
+        draftShown.await()
         input.edit {
           val (next, caret) = j3.ui.right.insertIntoDraft(toString(), selection.end, text)
           replace(0, length, next)

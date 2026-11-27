@@ -90,3 +90,25 @@ fun insertIntoDraft(draft: String, caret: Int, text: String): Pair<String, Int> 
   val inserted = before + lead + text + tail
   return inserted + after to inserted.length
 }
+
+/** Which list of files the Files tab wants. [reads] goes up when the folder was read again. */
+data class FilesList(val threadId: String, val folder: String, val reads: Long)
+
+/** Which file the Files tab wants under the tree. */
+data class FilesPreview(val threadId: String, val folder: String, val path: String, val reads: Long)
+
+/** What the Files tab reads now; null for what it does not read. */
+data class FilesWork(val list: FilesList?, val preview: FilesPreview?)
+
+/**
+ * What the Files tab reads for the thread in front. It reads only while it is the tab of that thread and
+ * [showing] on screen: a hidden panel and another tab cost no git command and hold no preview.
+ */
+fun filesWork(threadId: String?, folder: String?, tab: RightTab, showing: Boolean, selected: String?, reads: Long): FilesWork {
+  if (threadId == null || folder == null || tab != RightTab.FILES || !showing) return FilesWork(null, null)
+  return FilesWork(FilesList(threadId, folder, reads), selected?.let { FilesPreview(threadId, folder, it, reads) })
+}
+
+/** Whether [shown] and [wanted] are the same file: the same path in the same folder of the same thread, whenever it was read. */
+fun samePreviewFile(shown: FilesPreview?, wanted: FilesPreview?): Boolean =
+  shown != null && wanted != null && shown.threadId == wanted.threadId && shown.folder == wanted.folder && shown.path == wanted.path

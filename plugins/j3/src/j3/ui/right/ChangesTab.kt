@@ -470,7 +470,7 @@ internal class ChangesTab(
     val now = thread ?: return
     val path = state?.selected ?: return
     scope.launch {
-      val opened = openInEditor(project, now.folder, path)
+      val opened = openInEditor(project, now.folder, path) { thread?.threadId == now.threadId && thread?.folder == now.folder }
       if (!opened && thread?.threadId == now.threadId) status.text = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
     }
   }

@@ -55,28 +55,24 @@ import javax.swing.tree.TreeSelectionModel
 
 /**
  * Opens the file at [path] of a thread's [folder] in the editor area, where it can be edited. False when there is no
- * such file inside the folder: it is gone, or the path leaves the folder, links followed. Called on the UI thread;
- * the disk is read off it.
+ * such file inside the folder: it is gone, or the path leaves the folder, links followed. The file is opened only
+ * if [stillWanted] says so after the disk was read. Called on the UI thread; the disk is read off it.
  */
-internal suspend fun openInEditor(project: Project, folder: String, path: String): Boolean {
+internal suspend fun openInEditor(project: Project, folder: String, path: String, stillWanted: () -> Boolean = { true }): Boolean {
   val file = withContext(Dispatchers.IO) {
     val inside = insideFolder(Path.of(folder), path)
     val found = inside?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
     // Looked at again after the file was found: a link put on the way in the meantime is refused.
     found?.takeIf { insideFolder(Path.of(folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) }
   } ?: return false
-  if (project.isDisposed) return false
+  // The panel may have gone on to another thread while the disk was read: its file is not opened then.
+  if (project.isDisposed || !stillWanted()) return true
   FileEditorManager.getInstance(project).openFile(file, true)
   return true
 }
 
-/** Which list of files the tab wants. [reads] goes up when the folder was read again. */
-private data class ListKey(val threadId: String, val folder: String, val reads: Long)
-
-private data class PreviewKey(val threadId: String, val folder: String, val path: String, val reads: Long)
-
 /** What is under the tree: the text of the file at [path], or a line in its place. */
-private data class Preview(val threadId: String, val path: String, val text: String?, val message: String)
+private data class Preview(val key: FilesPreview, val text: String?, val message: String)
 
 /**
  * The Files tab of the right panel: the files of the folder of the thread in front as a tree, with a mark on each
@@ -113,8 +109,8 @@ internal class FilesTab(
     JButton("Copy path").apply { addActionListener { copyPath() } },
   )
 
-  private val listWanted = MutableStateFlow<ListKey?>(null)
-  private val previewWanted = MutableStateFlow<PreviewKey?>(null)
+  private val listWanted = MutableStateFlow<FilesList?>(null)
+  private val previewWanted = MutableStateFlow<FilesPreview?>(null)
   private var thread: ThreadPanelState? = null
   private var paths: List<String> = emptyList()
   private var rows: List<FileNode>? = null
@@ -160,12 +156,17 @@ internal class FilesTab(
     scope.launch {
       combine(threadState, choices.files, choices.selection) { thread, _, _ -> thread }.collect { render(it) }
     }
+    // A panel that is hidden reads nothing and holds no preview; it reads again when it is back in sight.
+    addHierarchyListener { event ->
+      if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) render(thread)
+    }
     scope.launch {
       listWanted.collectLatest { key ->
         if (key == null) return@collectLatest
         // Interruptible: a thread that the tab leaves stops the git command that lists for it.
         val listed = runInterruptible(Dispatchers.IO) { listFiles(Path.of(key.folder)) }
-        if (thread?.threadId != key.threadId) return@collectLatest
+        // Asked for by a thread or a folder that the tab has left since.
+        if (listWanted.value != key) return@collectLatest
         paths = listed
         showRows()
       }
@@ -188,7 +189,7 @@ internal class FilesTab(
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
     "files=${paths.size} rows=${rows?.map { it.name + (it.mark?.let { mark -> " $mark" } ?: "") }} selected=${thread?.threadId?.let { choices.fileOf(it) }} " +
-    "preview=${preview?.path} text=${preview?.text?.length} message='${message.text}' editor=${editor != null} viewer=${editor?.isViewer} status='${status.text}'"
+    "preview=${preview?.key?.path} text=${preview?.text?.length} message='${message.text}' editor=${editor != null} viewer=${editor?.isViewer} status='${status.text}'"
 
   private fun render(state: ThreadPanelState?) {
     val before = thread
@@ -210,19 +211,17 @@ internal class FilesTab(
       clearPreview(if (state == null) "Open a thread to see its files." else "")
     }
     for (button in buttons) button.isEnabled = state != null && choices.fileOf(state.threadId) != null
-    if (state == null) {
-      listWanted.value = null
-      previewWanted.value = null
-      return
-    }
-    // The folder is read only for the tab that is shown.
-    if (choices.tabOf(state.threadId, state.scratch) != RightTab.FILES) return
-    listWanted.value = ListKey(state.threadId, state.folder, state.folderReads)
+    val work = filesWork(
+      state?.threadId, state?.folder, state?.let { choices.tabOf(it.threadId, it.scratch) } ?: RightTab.DETAILS, isShowing,
+      state?.let { choices.fileOf(it.threadId) }, state?.folderReads ?: 0,
+    )
+    // Set also when there is nothing to read: a read that is on its way for what the tab has left is dropped.
+    listWanted.value = work.list
+    previewWanted.value = work.preview
+    // A preview of another file, folder or thread goes at once: the buttons act on the file that is selected now.
+    if (!samePreviewFile(preview?.key, work.preview)) clearPreview(if (state == null) "Open a thread to see its files." else "")
     // The marks follow the changes, also when the list of files is the same; so does the selection.
-    if (rows != null) showRows()
-    val selected = choices.fileOf(state.threadId)
-    previewWanted.value = selected?.let { PreviewKey(state.threadId, state.folder, it, state.folderReads) }
-    if (selected == null) clearPreview("")
+    if (work.list != null && rows != null) showRows()
   }
 
   private fun changes(): List<FileChange> = thread?.sinceStart?.files.orEmpty()
@@ -293,11 +292,11 @@ internal class FilesTab(
   }
 
   /** Reads the file of [key] for the preview. The path is shown only when it is a file inside the thread's folder, links followed. Off the UI thread. */
-  private fun read(key: PreviewKey): Preview {
-    fun says(text: String) = Preview(key.threadId, key.path, null, text)
+  private fun read(key: FilesPreview): Preview {
+    fun says(text: String) = Preview(key, null, text)
     val file = insideFolder(Path.of(key.folder), key.path) ?: return says("${key.path} is not inside the thread's folder, so it is not shown.")
     return when (val text = readText(file.file)) {
-      is FileText.Text -> Preview(key.threadId, key.path, text.text, "")
+      is FileText.Text -> Preview(key, text.text, "")
       FileText.TooLarge -> says(previewMessage(PreviewKind.TOO_LARGE)!!)
       FileText.Binary -> says(previewMessage(PreviewKind.BINARY)!!)
       FileText.Missing -> says("This file is not there now.")
@@ -305,8 +304,12 @@ internal class FilesTab(
   }
 
   private fun show(read: Preview) {
-    // The same text: the preview stays as it is, with its scroll position.
-    if (read == preview) return
+    // The same text of the same file: the preview stays as it is, with its scroll position.
+    val now = preview
+    if (now != null && samePreviewFile(now.key, read.key) && now.text == read.text && now.message == read.message) {
+      preview = read
+      return
+    }
     if (read.text == null) {
       clearPreview(read.message)
       preview = read
@@ -315,7 +318,7 @@ internal class FilesTab(
     releaseEditor()
     val document = EditorFactory.getInstance().createDocument(StringUtil.convertLineSeparators(read.text))
     val made = EditorFactory.getInstance().createViewer(document, project, EditorKind.PREVIEW)
-    (made as? EditorEx)?.highlighter = EditorHighlighterFactory.getInstance().createEditorHighlighter(project, read.path.substringAfterLast('/'))
+    (made as? EditorEx)?.highlighter = EditorHighlighterFactory.getInstance().createEditorHighlighter(project, read.key.path.substringAfterLast('/'))
     made.settings.apply {
       isLineNumbersShown = true
       isFoldingOutlineShown = false
@@ -353,7 +356,7 @@ internal class FilesTab(
   private fun open() {
     val (now, path) = selected() ?: return
     scope.launch {
-      val opened = openInEditor(project, now.folder, path)
+      val opened = openInEditor(project, now.folder, path) { thread?.threadId == now.threadId && thread?.folder == now.folder }
       if (!opened && thread?.threadId == now.threadId) status.text = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
     }
   }
