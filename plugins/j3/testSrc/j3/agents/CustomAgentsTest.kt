@@ -371,6 +371,31 @@ class CustomAgentsTest {
   }
 
   @Test
+  fun `a key in a script is found behind the options of the shell and next to a separator`() {
+    val fake = "sk-FAKE-not-a-key-0000"
+    assertTrue(carriesSecret(listOf("bash", "-o", "pipefail", "-c", "exec agent --api-key $fake")))
+    assertTrue(carriesSecret(listOf("bash", "-cl", "exec agent --api-key $fake")))
+    assertTrue(carriesSecret(listOf("sh", "-c", "MODE=fast;OPENAI_API_KEY=$fake exec agent")))
+    assertTrue(carriesSecret(listOf("sh", "-c", "cd /tmp&&MY_TOKEN=$fake agent|tee log")))
+    assertTrue(carriesSecret(listOf("sh", "-c", "(API_KEY=$fake agent)")))
+    // A separator inside quotes parts nothing.
+    assertFalse(carriesSecret(listOf("sh", "-c", "agent --note 'a;b=c'")))
+  }
+
+  @Test
+  fun `a name of a variable in the place of a key is no key`() {
+    val fake = "sk-FAKE-not-a-key-0000"
+    assertFalse(carriesSecret(listOf("sh", "-c", "exec agent --api-key \"\$OPENAI_API_KEY\"")))
+    assertFalse(carriesSecret(listOf("sh", "-c", "exec agent --api-key=\${OPENAI_API_KEY}")))
+    assertFalse(carriesSecret(listOf("sh", "-c", "MY_TOKEN=\$OTHER_TOKEN exec agent")))
+    assertFalse(carriesSecret(listOf("sh", "-c", "agent --header \"X-API-Key: \$KEY\" --header \"Authorization: Bearer \$TOKEN\"")))
+    // A value beside the name of a variable is a value.
+    assertTrue(carriesSecret(listOf("sh", "-c", "exec agent --api-key \"\${OPENAI_API_KEY:-$fake}\"")))
+    assertTrue(carriesSecret(listOf("sh", "-c", "exec agent --api-key \$X$fake")))
+    assertTrue(carriesSecret(listOf("sh", "-c", "agent --header \"Authorization: Bearer $fake\"")))
+  }
+
+  @Test
   fun `the program is the first word as it was typed`(@TempDir folder: Path) = agentTest { background ->
     assertEquals("Could not start X: /bin/sh  was not found.", startFailure(CustomAgent("custom:x", "X", listOf("/bin/sh ")), background, folder))
   }

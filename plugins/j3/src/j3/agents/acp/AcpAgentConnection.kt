@@ -135,13 +135,19 @@ internal fun errorForLog(e: Throwable): String {
   return e.javaClass.simpleName.ifEmpty { "an error" } + if (code == null) "" else " (code $code)"
 }
 
-private val LOG_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+/** The ids of the modes of the agents j3 knows. They are j3's own words, written in its source. */
+private val KNOWN_MODES = setOf(
+  "default", "acceptEdits", "auto", "plan", "bypassPermissions", "read-only", "workspace-write", "agent", "agent-full-access", "ask", "edits", "full",
+)
 
-/** An id an agent gave, for a log line: as it is when it looks like an id, else only how long it is. */
-internal fun idForLog(id: String?): String = when {
-  id == null -> "none"
-  LOG_ID.matches(id) -> id
-  else -> "(an id of ${id.length} characters)"
+/**
+ * The id of a mode, for a log line: as it is when j3 knows it. Any other id is the agent's own word, and a word
+ * that looks like an id can be a key.
+ */
+internal fun modeForLog(id: String?): String = when (id) {
+  null -> "none"
+  in KNOWN_MODES -> id
+  else -> "(a mode of the agent's own)"
 }
 
 /**
@@ -520,7 +526,7 @@ class AcpAgentConnection(
       throw e
     }
     catch (e: Exception) {
-      LOG.info("j3 agent mode: ${idForLog(before)} -> ${idForLog(modeId)} refused: ${errorForLog(e)}")
+      LOG.info("j3 agent mode: ${modeForLog(before)} -> ${modeForLog(modeId)} refused: ${errorForLog(e)}")
       return false
     }
     // The agent confirms a mode change with an update of its own; without that confirmation the request may have been
@@ -536,7 +542,7 @@ class AcpAgentConnection(
         }
         merge(byMode, byOption).first { it }
       } != null
-      LOG.info("j3 agent mode: ${idForLog(before)} -> ${idForLog(modeId)}, confirmed by the agent: $confirmed")
+      LOG.info("j3 agent mode: ${modeForLog(before)} -> ${modeForLog(modeId)}, confirmed by the agent: $confirmed")
     }
     return true
   }

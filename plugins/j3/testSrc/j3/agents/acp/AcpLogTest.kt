@@ -22,7 +22,8 @@ class AcpLogTest {
     val lines = CopyOnWriteArrayList<String>()
     val handler = object : Handler() {
       override fun publish(record: LogRecord) {
-        lines += record.message.orEmpty() + (record.thrown?.let { " " + it } ?: "")
+        // With the whole of what a log file would hold of the error: its causes and what it suppressed.
+        lines += record.message.orEmpty() + (record.thrown?.let { " " + java.io.StringWriter().also { out -> it.printStackTrace(java.io.PrintWriter(out, true)) } } ?: "")
       }
 
       override fun flush() {}
@@ -47,12 +48,13 @@ class AcpLogTest {
   }
 
   @Test
-  fun `an id of the agent's is logged only when it looks like an id`() {
-    assertEquals("acceptEdits", idForLog("acceptEdits"))
-    assertEquals("read-only", idForLog("read-only"))
-    assertEquals("(an id of 32 characters)", idForLog("mode with $fake"))
-    assertEquals("(an id of 90 characters)", idForLog("a".repeat(90)))
-    assertEquals("none", idForLog(null))
+  fun `a mode is logged by its id only when j3 knows that id`() {
+    assertEquals("acceptEdits", modeForLog("acceptEdits"))
+    assertEquals("read-only", modeForLog("read-only"))
+    // An id is the agent's own word, and a word that looks like an id can be a key.
+    assertEquals("(a mode of the agent's own)", modeForLog(fake))
+    assertEquals("(a mode of the agent's own)", modeForLog("mode with $fake"))
+    assertEquals("none", modeForLog(null))
   }
 
   @Test

@@ -91,20 +91,29 @@ fun customAgentProblem(name: String, command: List<String>): String? {
   return null
 }
 
-/** What a header that signs a request in looks like: `Authorization: …`, `… Bearer <token>`. */
-private val SIGN_IN_HEADER = Regex("(?i)(\\bauthorization\\s*[:=]|\\bbearer\\s+\\S)")
+/** A header that signs a request in, `Authorization: …`. The first group is what follows the name. */
+private val SIGN_IN_HEADER = Regex("(?i)\\bauthorization\\s*[:=]\\s*(.*)$")
 
-/** A header with a value, `Name: value`. The first group is the name. */
-private val HEADER = Regex("^\\s*([A-Za-z0-9_-]+)\\s*:\\s*\\S")
+/** The word before the token of a sign-in header: `Bearer <token>`. */
+private val SIGN_IN_SCHEME = Regex("(?i)^(bearer|basic|token)\\s+")
+
+/** A token after `Bearer`, anywhere in a word. The first group is the token. */
+private val BEARER = Regex("(?i)\\bbearer\\s+(\\S+)")
+
+/** A header with a value, `Name: value`. The groups are the name and the value. */
+private val HEADER = Regex("^\\s*([A-Za-z0-9_-]+)\\s*:\\s*(\\S.*)$")
 
 /** A header's name that says its value is a key: `X-API-Key`, `x-auth-token`, `Cookie`. */
 private val SECRET_HEADER = Regex("(?i)(api[_-]?key|token|secret|password|passwd|cookie)$")
 
+/** The name of a variable and nothing beside it: `$NAME`, `${NAME}`. It holds no key; the environment does. */
+private val VARIABLE = Regex("\\$(\\{[A-Za-z_][A-Za-z0-9_]*\\}|[A-Za-z_][A-Za-z0-9_]*)")
+
 /** The shells that take a script as a word of the command, after `-c`. */
 private val SHELLS = setOf("sh", "bash", "zsh", "dash", "ksh", "fish")
 
-/** The flag a script follows: `-c`, also with other letters before it as in `-lc`. */
-private val SCRIPT_FLAG = Regex("-[A-Za-z]*c")
+/** The flags a script follows: `-c`, also among other letters as in `-lc` and `-cl`. */
+private val SCRIPT_FLAG = Regex("-[A-Za-z]*c[A-Za-z]*")
 
 /** How deep a script inside a script is looked into. */
 private const val SCRIPT_DEPTH = 4
@@ -112,38 +121,74 @@ private const val SCRIPT_DEPTH = 4
 /**
  * Whether [command] carries a key or a token, as far as j3 can tell by the names in it: a word `NAME=value` or a
  * flag `--name value` whose name ends in a word such as `api-key`, `token` or `password`, a header of such a name,
- * and a sign-in header. The script a shell is given after `-c` is looked into in the same way.
+ * and a sign-in header. The script a shell is given after `-c` is looked into in the same way. The name of a
+ * variable in the place of a value, as in `--api-key "$MY_KEY"`, is no key.
  *
  * The check goes by names. It cannot find a key that nothing names.
  */
 fun carriesSecret(command: List<String>): Boolean = carriesSecret(command, SCRIPT_DEPTH)
 
 private fun carriesSecret(command: List<String>, depth: Int): Boolean {
-  if (namesSecret(command)) return true
-  if (depth == 0) return false
-  return inlineScripts(command).any { script ->
-    // A script that is not a whole command line is read word by word.
-    carriesSecret(parseCommandLine(script) ?: script.split(Regex("\\s+")).filter { it.isNotEmpty() }, depth - 1)
-  }
+  val scripts = if (depth == 0) emptyList() else inlineScripts(command)
+  // A script is looked into as the words it is made of, and not as the one word it is here.
+  if (namesSecret(command.mapIndexed { n, word -> if (n in scripts) "" else word })) return true
+  return scripts.any { carriesSecret(scriptWords(command[it]), depth - 1) }
 }
+
+/** Whether [value] is a value of its own and not only the name of a variable. */
+private fun isLiteral(value: String): Boolean = value.isNotBlank() && !VARIABLE.matches(value.trim())
 
 private fun namesSecret(command: List<String>): Boolean = command.withIndex().any { (n, word) ->
   val named = word.substringBefore('=')
-  val valueHere = '=' in word && word.substringAfter('=').isNotEmpty()
-  val valueNext = '=' !in word && word.startsWith("-") && n + 1 < command.size
+  val valueHere = '=' in word && isLiteral(word.substringAfter('='))
+  val valueNext = '=' !in word && word.startsWith("-") && n + 1 < command.size && isLiteral(command[n + 1])
   // A header is a word of its own, or the value of a flag: `--header=Name: value`.
-  val header = HEADER.find(if (word.startsWith("-") && '=' in word) word.substringAfter('=') else word)?.groupValues?.get(1)
-  SECRET_NAME.containsMatchIn(named) && (valueHere || valueNext) || SIGN_IN_HEADER.containsMatchIn(word) || header != null && SECRET_HEADER.containsMatchIn(header)
+  val header = HEADER.find(if (word.startsWith("-") && '=' in word) word.substringAfter('=') else word)
+  val signIn = SIGN_IN_HEADER.find(word)?.groupValues?.get(1)?.replace(SIGN_IN_SCHEME, "")
+  SECRET_NAME.containsMatchIn(named) && (valueHere || valueNext) ||
+  signIn != null && isLiteral(signIn) ||
+  BEARER.findAll(word).any { isLiteral(it.groupValues[1]) } ||
+  header != null && SECRET_HEADER.containsMatchIn(header.groupValues[1]) && isLiteral(header.groupValues[2])
 }
 
-/** The scripts [command] hands to a shell: the word after `-c` of each shell in it, also behind `env` or `exec`. */
-private fun inlineScripts(command: List<String>): List<String> = command.indices.filter { command[it].substringAfterLast('/') in SHELLS }.mapNotNull { shell ->
-  var n = shell + 1
-  while (n < command.size && command[n].startsWith("-")) {
-    if (SCRIPT_FLAG.matches(command[n])) return@mapNotNull command.getOrNull(n + 1)
-    n++
+/**
+ * Where the scripts are that [command] hands to a shell: for each shell in it, also behind `env` or `exec`, the word after the
+ * first flag with a `c` in it. The words between, such as `-o pipefail`, are passed over.
+ */
+private fun inlineScripts(command: List<String>): List<Int> = command.indices.filter { command[it].substringAfterLast('/') in SHELLS }.mapNotNull { shell ->
+  val flag = (shell + 1 until command.size).firstOrNull { SCRIPT_FLAG.matches(command[it]) } ?: return@mapNotNull null
+  (flag + 1).takeIf { it < command.size }
+}
+
+/**
+ * The words of a shell [script]. What parts two commands outside quotes (`;`, `&`, `|`, brackets, a new line)
+ * parts two words here: `A=1;KEY=x` is two words. A script with a quote that is not closed is parted at every such mark.
+ */
+private fun scriptWords(script: String): List<String> {
+  val parted = StringBuilder()
+  var quote: Char? = null
+  var i = 0
+  while (i < script.length) {
+    val c = script[i]
+    when {
+      c == '\\' && quote != '\'' && i + 1 < script.length -> {
+        parted.append(c).append(script[i + 1])
+        i++
+      }
+      quote != null -> {
+        if (c == quote) quote = null
+        parted.append(c)
+      }
+      c == '\'' || c == '"' -> {
+        quote = c
+        parted.append(c)
+      }
+      c in ";&|()\n" -> parted.append(' ')
+      else -> parted.append(c)
+    }
+    i++
   }
-  null
+  return parseCommandLine(parted.toString()) ?: script.split(Regex("[\\s;&|()]+")).filter { it.isNotEmpty() }
 }
 
 private const val CUSTOM = "custom:"
