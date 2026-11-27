@@ -140,6 +140,36 @@ class CheckpointsRestoreTest {
   }
 
   @Test
+  fun `a folder that becomes a link while the files are put back is not written through or deleted in`() = checkpointTest { home ->
+    val repo = repo(home)
+    val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+    Files.writeString(outside.resolve("a.txt"), "not the thread's\n")
+    Files.writeString(outside.resolve("b.txt"), "not the thread's\n")
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    // One file to write back and one to delete, in the same folder.
+    Files.writeString(repo.resolve("src/deep/a.txt"), "rewritten\n")
+    Files.writeString(repo.resolve("src/deep/b.txt"), "made by the agent\n")
+    val aside = home.toRealPath().resolve("aside")
+    var swapped = false
+    // In the moment after j3 looked at the path: the folder is moved away and a link to another place lies there.
+    checkpoints.beforeChange = {
+      if (!swapped) {
+        swapped = true
+        Files.move(repo.resolve("src/deep"), aside)
+        Files.createSymbolicLink(repo.resolve("src/deep"), outside)
+      }
+    }
+    val result = checkpoints.restore(target)!!
+    assertTrue(swapped)
+    assertEquals("not the thread's\n", Files.readString(outside.resolve("a.txt")))
+    assertEquals("not the thread's\n", Files.readString(outside.resolve("b.txt")))
+    assertEquals(setOf("a.txt", "b.txt"), Files.list(outside).use { all -> all.map { it.fileName.toString() }.toList().toSet() })
+    // The restore says that it did not do everything.
+    assertTrue(result.problem != null || result.skipped.isNotEmpty(), "nothing was said about the files that were not put back")
+  }
+
+  @Test
   fun `a file git ignores that lies where a snapshot's file goes is kept, and the restore says so`() = checkpointTest { home ->
     val repo = repo(home)
     val checkpoints = Checkpoints(id, repo)

@@ -242,6 +242,62 @@ class CheckpointsTest {
   }
 
   @Test
+  fun `a file that becomes a link while the snapshot reads it is kept as the link, never as what the link names`() = checkpointTest { home ->
+    val repo = messyRepo(home)
+    val secret = Files.writeString(home.toRealPath().resolve("secret.txt"), "not the thread's\n")
+    val checkpoints = Checkpoints(id, repo)
+    var swapped = false
+    checkpoints.beforeHash = {
+      if (!swapped) {
+        swapped = true
+        Files.delete(repo.resolve("staged.txt"))
+        Files.createSymbolicLink(repo.resolve("staged.txt"), secret)
+      }
+    }
+    val snapshot = checkpoints.snapshot("before turn 1")!!
+    assertTrue(swapped)
+    assertEquals("120000", tree(repo, snapshot.commit)["staged.txt"])
+    assertEquals(secret.toString(), git(repo, "cat-file", "blob", "${snapshot.commit}:staged.txt"))
+  }
+
+  @Test
+  fun `a file that is there and cannot be looked at makes no snapshot, not a snapshot without it`() = checkpointTest { home ->
+    val repo = messyRepo(home)
+    Files.createDirectories(repo.resolve("locked"))
+    Files.writeString(repo.resolve("locked/a.txt"), "tracked, and then shut away\n")
+    git(repo, "add", "locked/a.txt")
+    val checkpoints = Checkpoints(id, repo)
+    Files.setPosixFilePermissions(repo.resolve("locked"), PosixFilePermissions.fromString("---------"))
+    try {
+      assertNull(checkpoints.snapshot("before turn 1"))
+    }
+    finally {
+      Files.setPosixFilePermissions(repo.resolve("locked"), PosixFilePermissions.fromString("rwxr-xr-x"))
+    }
+    assertEquals("", git(repo, "for-each-ref", "refs/j3"))
+    // Readable again, it is in the snapshot.
+    assertTrue("locked/a.txt" in tree(repo, checkpoints.snapshot("before turn 1")!!.commit))
+  }
+
+  @Test
+  fun `a thread never has more snapshots than the ceiling, however they are made`() = checkpointTest { home ->
+    val repo = messyRepo(home)
+    val checkpoints = Checkpoints(id, repo, ceiling = 3)
+    for (n in 0 until 5) {
+      Files.writeString(repo.resolve("new file.txt"), "version $n\n")
+      checkpoints.snapshot("after turn $n")
+    }
+    assertEquals(listOf(2, 3, 4), checkpoints.list().map { it.index })
+    // A restore adds a snapshot of its own. The one it restores stays, also as the oldest.
+    val oldest = checkpoints.list().first()
+    Files.writeString(repo.resolve("new file.txt"), "version 5, in no snapshot yet\n")
+    val result = checkpoints.restore(oldest)!!
+    assertEquals("version 2\n", Files.readString(repo.resolve("new file.txt")))
+    assertEquals(listOf(2, 4, 5), checkpoints.list().map { it.index })
+    assertEquals(5, result.safety.index)
+  }
+
+  @Test
   fun `what an index of j3's own left behind more than a day ago is removed, and nothing else`() = checkpointTest { home ->
     val tmp = Files.createDirectories(home.toRealPath().resolve("tmp"))
     val now = System.currentTimeMillis()
