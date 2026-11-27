@@ -19,6 +19,7 @@ private fun searchable(item: TranscriptItem): String? = when (item) {
   is TranscriptItem.Thought -> item.text
   is TranscriptItem.ToolCall -> item.title
   is TranscriptItem.Notice -> item.text
+  is TranscriptItem.Question -> item.message
   else -> null
 }
 

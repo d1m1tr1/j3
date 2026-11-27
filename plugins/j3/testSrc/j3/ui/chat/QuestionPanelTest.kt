@@ -1,0 +1,171 @@
+package j3.ui.chat
+
+import j3.agents.QuestionField
+import j3.agents.QuestionOption
+import j3.threads.TranscriptItem
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class QuestionPanelTest {
+  private val library = QuestionField(
+    "q0", "Which date library?",
+    options = listOf(QuestionOption("instant", "java.time.Instant", "In the standard library"), QuestionOption("joda", "Joda-Time")),
+    freeText = true, required = true, freeTextId = "q0_custom",
+  )
+  private val targets = QuestionField(
+    "q1", "Which targets?", options = listOf(QuestionOption("jvm", "JVM"), QuestionOption("js", "JavaScript"), QuestionOption("native", "Native")), multiple = true,
+  )
+  private val name = QuestionField("q2", "What is it called?", freeText = true, required = true)
+  private val all = listOf(library, targets, name)
+
+  // --- pick ---------------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `picking in a single choice replaces what was picked`() {
+    val draft = QuestionDraft().pick(library, "instant").pick(library, "joda")
+    assertEquals(mapOf("q0" to listOf("joda")), draft.choices)
+    // The same one again stays picked: a radio button is not taken back by a second press.
+    assertEquals(draft, draft.pick(library, "joda"))
+  }
+
+  @Test
+  fun `picking in a multiple choice toggles, in the order the agent listed the options`() {
+    val draft = QuestionDraft().pick(targets, "native").pick(targets, "jvm")
+    assertEquals(mapOf("q1" to listOf("jvm", "native")), draft.choices)
+    assertEquals(mapOf("q1" to listOf("native")), draft.pick(targets, "jvm").choices)
+    assertEquals(emptyMap<String, List<String>>(), draft.pick(targets, "jvm").pick(targets, "native").choices)
+  }
+
+  @Test
+  fun `only what the agent offered can be picked`() {
+    assertEquals(QuestionDraft(), QuestionDraft().pick(library, "moment.js"))
+    assertEquals(QuestionDraft(), QuestionDraft().pick(name, "anything"))
+  }
+
+  @Test
+  fun `a number key picks the option at that place`() {
+    assertEquals("instant", optionForKey(library, 1))
+    assertEquals("native", optionForKey(targets, 3))
+    assertEquals(null, optionForKey(library, 3))
+    assertEquals(null, optionForKey(library, 0))
+    assertEquals(null, optionForKey(name, 1))
+  }
+
+  // --- canSubmit ----------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `nothing chosen for a required question keeps Submit off`() {
+    assertFalse(canSubmit(all, QuestionDraft()))
+    // The question that is not required does not help.
+    assertFalse(canSubmit(all, QuestionDraft().pick(targets, "jvm")))
+    assertFalse(canSubmit(all, QuestionDraft().pick(library, "joda")))
+    // Blank text is not an answer.
+    assertFalse(canSubmit(all, QuestionDraft(texts = mapOf("q0" to "  ", "q2" to "\n"))))
+  }
+
+  @Test
+  fun `every required question needs a choice or text`() {
+    assertTrue(canSubmit(all, QuestionDraft(texts = mapOf("q2" to "Expiry")).pick(library, "joda")))
+    assertTrue(canSubmit(all, QuestionDraft(texts = mapOf("q0" to "the old one", "q2" to "Expiry"))))
+    assertTrue(canSubmit(listOf(targets), QuestionDraft()))
+    assertTrue(canSubmit(emptyList(), QuestionDraft()))
+  }
+
+  @Test
+  fun `a choice that is no longer among the options does not count`() {
+    assertFalse(canSubmit(listOf(library), QuestionDraft(choices = mapOf("q0" to listOf("moment.js")))))
+  }
+
+  // --- answersOf ----------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `answers hold choices by question and words by the field the agent has for them`() {
+    val draft = QuestionDraft(texts = mapOf("q0" to " but the newest ", "q2" to "Expiry")).pick(library, "instant").pick(targets, "js").pick(targets, "jvm")
+    assertEquals(
+      mapOf("q0" to listOf("instant"), "q0_custom" to listOf("but the newest"), "q1" to listOf("jvm", "js"), "q2" to listOf("Expiry")),
+      answersOf(all, draft),
+    )
+  }
+
+  @Test
+  fun `what was not answered is left out`() {
+    assertEquals(mapOf("q2" to listOf("x")), answersOf(all, QuestionDraft(texts = mapOf("q0" to " ", "q2" to "x", "stranger" to "y"), choices = mapOf("q1" to emptyList(), "ghost" to listOf("z")))))
+    assertEquals(emptyMap<String, List<String>>(), answersOf(all, QuestionDraft()))
+  }
+
+  // --- answeredLine -------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `an answered question is one line with the labels of what was chosen`() {
+    assertEquals("Which date library? → java.time.Instant", answeredLine(library, mapOf("q0" to listOf("instant"))))
+    assertEquals("Which targets? → JVM, Native", answeredLine(targets, mapOf("q1" to listOf("jvm", "native"))))
+    assertEquals("What is it called? → Expiry", answeredLine(name, mapOf("q2" to listOf("Expiry"))))
+  }
+
+  @Test
+  fun `words of the user's own are part of the line`() {
+    assertEquals("Which date library? → the old one", answeredLine(library, mapOf("q0_custom" to listOf("the old one"))))
+    assertEquals("Which date library? → Joda-Time, but pinned", answeredLine(library, mapOf("q0" to listOf("joda"), "q0_custom" to listOf("but pinned"))))
+  }
+
+  @Test
+  fun `a question without an answer says so`() {
+    assertEquals("Which targets? → (no answer)", answeredLine(targets, mapOf("q0" to listOf("instant"))))
+    assertEquals("Which targets? → (no answer)", answeredLine(targets, null))
+    assertEquals("Which targets? → (no answer)", answeredLine(targets, mapOf("q1" to emptyList())))
+  }
+
+  @Test
+  fun `an answer in several lines stays on one line`() {
+    assertEquals("What is it called? → Expiry of links", answeredLine(name, mapOf("q2" to listOf("Expiry\n  of links"))))
+  }
+
+  // --- what the conversation and the panel show ---------------------------------------------------------------------
+
+  private fun question(resolved: Boolean = false, dismissed: Boolean = false, answers: Map<String, List<String>>? = null) =
+    TranscriptItem.Question("question-1", "Please answer the following questions.", listOf(library, targets), answers, resolved, dismissed)
+
+  @Test
+  fun `an answered question is drawn as one line per question`() {
+    assertEquals(
+      listOf("Which date library? → Joda-Time", "Which targets? → (no answer)"),
+      questionLines(question(resolved = true, answers = mapOf("q0" to listOf("joda"))), turnRunning = true),
+    )
+  }
+
+  @Test
+  fun `a dismissed question says so, and so does one left open by a turn that is over`() {
+    assertEquals(listOf("Please answer the following questions. → Dismissed"), questionLines(question(resolved = true, dismissed = true), turnRunning = true))
+    assertEquals(listOf("Please answer the following questions. → Dismissed"), questionLines(question(), turnRunning = false))
+  }
+
+  @Test
+  fun `an open question of the running turn is a pointer to the panel`() {
+    assertEquals(listOf("Please answer the following questions. → waiting for your answer"), questionLines(question(), turnRunning = true))
+  }
+
+  @Test
+  fun `a form without fields that was accepted says so`() {
+    val empty = TranscriptItem.Question("question-2", "Go on?", emptyList(), emptyMap(), resolved = true)
+    assertEquals(listOf("Go on? → Answered"), questionLines(empty, turnRunning = false))
+  }
+
+  @Test
+  fun `the panel shows the open question of the running turn only`() {
+    val open = question()
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), question(resolved = true, dismissed = true).copy(key = "question-0"), open)
+    assertEquals(open, openQuestion(items, turnRunning = true))
+    assertEquals(null, openQuestion(items, turnRunning = false))
+    assertEquals(null, openQuestion(items.dropLast(1), turnRunning = true))
+  }
+
+  @Test
+  fun `the time the agent still waits is counted down`() {
+    assertEquals("Codex will go on without an answer in 0:42", autoAnswerLine("Codex", autoAnswerAt = 100_000, now = 58_000))
+    assertEquals("Codex will go on without an answer in 0:01", autoAnswerLine("Codex", autoAnswerAt = 100_000, now = 99_500))
+    assertEquals("Codex will go on without an answer in 0:00", autoAnswerLine("Codex", autoAnswerAt = 100_000, now = 160_000))
+    assertEquals(null, autoAnswerLine("Codex", autoAnswerAt = null, now = 0))
+  }
+}

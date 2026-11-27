@@ -583,4 +583,32 @@ class ChatViewModelTest {
       assertEquals(1, done.items.filterIsInstance<TranscriptItem.AgentMessage>().joinToString("") { it.text }.split("Review comments on your changes").size - 1)
     }
   }
+
+  @Test
+  fun `the agent's open question is in the state, and the answer goes to the agent`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(null, f.model.state.value.question)
+      f.model.send("question")
+      val open = f.model.await { it.question != null }.question!!
+      assertEquals(listOf("question_0"), open.fields.map { it.id })
+      f.model.answerQuestion(open.key, mapOf("question_0" to listOf("joda")))
+      val done = f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      assertEquals(null, done.question)
+      assertEquals("You answered: question_0 = joda", (done.items.last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text)
+    }
+  }
+
+  @Test
+  fun `a question dismissed in the panel is gone from the state and the agent gets no answer`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.send("question")
+      val open = f.model.await { it.question != null }.question!!
+      f.model.answerQuestion(open.key, null)
+      val done = f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      assertEquals(null, done.question)
+      assertEquals("No answer, so nothing was changed.", (done.items.last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text)
+    }
+  }
 }

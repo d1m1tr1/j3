@@ -70,6 +70,8 @@ data class ChatState(
   val newThread: NewThreadChoices? = null,
   /** The agent says it takes a message in the middle of a turn. False until it has started. */
   val canSteer: Boolean = false,
+  /** The agent's question that waits for the user, for the panel above the composer. Null when none is open. */
+  val question: TranscriptItem.Question? = null,
 )
 
 /** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
@@ -525,6 +527,11 @@ class ChatViewModel(
     scope.launch { session.answer(permissionKey, choiceId) }
   }
 
+  /** Answers the agent's open question. Null [answers] dismiss it without an answer. */
+  fun answerQuestion(key: String, answers: Map<String, List<String>>?) {
+    scope.launch { session.answerQuestion(key, answers) }
+  }
+
   fun selectModel(id: String) {
     scope.launch { session.selectModel(id) }
   }
@@ -565,6 +572,7 @@ class ChatViewModel(
       turnStartedAt = thread?.turnStartedAt,
       commands = session.commands.value,
       canSteer = session.canSteer.value,
+      question = openQuestion(items, running),
       agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
       newThread = if (thread == null || facts == null) null else newThreadChoices(
         thread, hasMessages(thread, items), projects(), facts.isRepository, facts.branches, facts.scratch,

@@ -224,6 +224,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         )
       }
     }
+    // The agent's question sits above the composer while the turn waits. The composer stays usable under it.
+    state.question?.let { question -> QuestionPanel(question, state.agentName) { answers -> model.answerQuestion(question.key, answers) } }
     Composer(state, model, chooseFiles)
   }
   }
@@ -280,8 +282,17 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     }
     is TranscriptItem.ToolCall -> ToolCallView(item, onOpenDiff)
     is TranscriptItem.Permission -> PermissionView(item, model)
-    is TranscriptItem.Question -> Text(item.message, color = colors.text.info)
+    is TranscriptItem.Question -> QuestionView(item, model)
     is TranscriptItem.Notice -> Text(item.text, color = if (item.isError) colors.text.error else colors.text.info)
+  }
+}
+
+/** A question in the conversation: quiet lines. The open one is answered in the panel above the composer. */
+@Composable
+private fun QuestionView(item: TranscriptItem.Question, model: ChatViewModel) {
+  val state by model.state.collectAsState()
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    for (line in questionLines(item, state.running)) Text(line, color = JewelTheme.globalColors.text.info)
   }
 }
 
