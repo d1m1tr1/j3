@@ -1,20 +1,118 @@
 package j3.ui.panel
 
-import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
-import j3.threads.J3Thread
-import org.jetbrains.plugins.terminal.TerminalToolWindowManager
+import com.intellij.openapi.util.Disposer
+import com.intellij.terminal.ui.TerminalWidget
+import j3.sessions.ThreadSessions
+import j3.threads.ThreadState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
+import org.jetbrains.plugins.terminal.shellStartupOptions
+import java.nio.file.Files
+import java.nio.file.Path
 
-/** Terminal tabs that belong to a thread: opened in the thread's folder, so commands run where the agent works. */
-object ThreadTerminals {
-  /** Opens a new terminal tab in the thread's folder. With a [command], types it there and runs it. */
-  fun open(project: Project, thread: J3Thread, command: String? = null, tabName: String = thread.title) {
-    ApplicationManager.getApplication().invokeLater {
-      if (project.isDisposed) return@invokeLater
-      // The builder that replaces this call is not in this platform version's public surface yet.
-      @Suppress("DEPRECATION")
-      val widget = TerminalToolWindowManager.getInstance(project).createShellWidget(thread.workDir, tabName, true, true)
-      if (command != null) widget.sendCommandToExecute(command)
+/** A terminal that runs: its widget, and what ends it with its shell. */
+internal class RunningTerminal(val widget: TerminalWidget, val disposable: Disposable)
+
+/**
+ * The terminals of the threads, shown in the Terminal tab of the right panel. A terminal belongs to one thread and
+ * starts in that thread's folder, with the shell and the environment of the terminal settings. It runs until it is
+ * closed, its thread is settled or deleted, or the project closes. j3 types into a terminal only the script the user
+ * clicked. The terminals are made, read and ended on the UI thread.
+ */
+@OptIn(FlowPreview::class)
+@Service(Service.Level.PROJECT)
+internal class ThreadTerminals(private val project: Project, private val scope: CoroutineScope) : Disposable {
+  private val sessions get() = ThreadSessions.getInstance()
+  private val book = TerminalBook(::start) { Disposer.dispose(it.disposable) }
+  private val _problem = MutableStateFlow<Pair<String, String>?>(null)
+
+  /** Goes up when a terminal is opened or closed, or another one is shown. */
+  val revision: StateFlow<Long> get() = book.revision
+
+  /** Why the last terminal asked for could not be started: the thread, and the reason. */
+  val problem: StateFlow<Pair<String, String>?> = _problem
+
+  init {
+    scope.launch {
+      // A thread that was settled or deleted has no use for its terminals: they end, with their shells.
+      sessions.store.revision.sample(CHECK_EVERY_MS).collect {
+        withContext(Dispatchers.EDT) { if (book.threads().isNotEmpty()) book.retain(::alive) }
+      }
     }
+  }
+
+  private fun alive(threadId: String): Boolean {
+    val thread = sessions.store.get(threadId)
+    return thread != null && thread.state != ThreadState.SETTLED && !sessions.isDeleting(threadId)
+  }
+
+  fun of(threadId: String): List<TerminalEntry<RunningTerminal>> = book.of(threadId)
+  fun shown(threadId: String): TerminalEntry<RunningTerminal>? = book.shown(threadId)
+  fun select(threadId: String, id: Int) = book.select(threadId, id)
+  fun close(threadId: String, id: Int) = book.close(threadId, id)
+
+  /**
+   * Starts a terminal for the thread [threadId] in its folder, named [name] or after the shell. With a [command],
+   * which is a script the user clicked, the command is typed there and run. [then] runs on the UI thread with the
+   * terminal, or with null when none was started.
+   */
+  fun open(threadId: String, name: String? = null, command: String? = null, then: (TerminalEntry<RunningTerminal>?) -> Unit = {}) {
+    scope.launch {
+      val thread = sessions.store.get(threadId)
+      val folder = thread?.workDir
+      val there = folder != null && withContext(Dispatchers.IO) { Files.isDirectory(Path.of(folder)) }
+      withContext(Dispatchers.EDT) {
+        val entry = when {
+          project.isDisposed || folder == null || !alive(threadId) -> null
+          !there -> {
+            _problem.value = threadId to "The folder $folder is not there, so no terminal was started."
+            null
+          }
+          else -> try {
+            _problem.value = null
+            book.open(threadId, folder, name ?: shellName()).also { if (command != null) it.widget.widget.sendCommandToExecute(command) }
+          }
+          catch (e: Exception) {
+            _problem.value = threadId to "The terminal could not be started: ${e.message ?: e.javaClass.simpleName}"
+            null
+          }
+        }
+        then(entry)
+      }
+    }
+  }
+
+  private fun start(workDir: String): RunningTerminal {
+    val disposable = Disposer.newDisposable(this, "j3 terminal")
+    try {
+      // The session starts when the terminal is first shown, so it starts at the size it has on screen.
+      return RunningTerminal(LocalTerminalDirectRunner.createTerminalRunner(project).startShellTerminalWidget(disposable, shellStartupOptions(workDir), true), disposable)
+    }
+    catch (e: Exception) {
+      Disposer.dispose(disposable)
+      throw e
+    }
+  }
+
+  /** The user's shell as a terminal is named after it: `zsh`. */
+  private fun shellName(): String = System.getenv("SHELL")?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "Terminal"
+
+  /** The terminals are children of this service: they end with it. */
+  override fun dispose() {
+  }
+
+  private companion object {
+    const val CHECK_EVERY_MS = 500L
   }
 }

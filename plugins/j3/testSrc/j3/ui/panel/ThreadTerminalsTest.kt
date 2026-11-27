@@ -1,0 +1,140 @@
+package j3.ui.panel
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Test
+
+class ThreadTerminalsTest {
+  /** A stand-in for a terminal: where it was started, and whether it was ended. */
+  private class Fake(val workDir: String) {
+    var ended = 0
+  }
+
+  private val started = ArrayList<Fake>()
+  private fun book() = TerminalBook({ workDir -> Fake(workDir).also { started += it } }, { it.ended++ })
+
+  @Test
+  fun `a terminal belongs to its thread, starts in the thread's folder and is the one shown`() {
+    val book = book()
+    assertEquals(emptyList<TerminalEntry<Fake>>(), book.of("A"))
+    assertNull(book.shown("A"))
+    val first = book.open("A", "/work/a", "zsh")
+    val second = book.open("A", "/work/a", "zsh")
+    val other = book.open("B", "/work/b", "zsh")
+    assertEquals(listOf("zsh", "zsh 2"), book.of("A").map { it.name })
+    assertEquals(listOf("zsh"), book.of("B").map { it.name })
+    assertEquals(listOf("/work/a", "/work/a", "/work/b"), started.map { it.workDir })
+    assertEquals(second, book.shown("A"))
+    assertEquals(other, book.shown("B"))
+    book.select("A", first.id)
+    assertEquals(first, book.shown("A"))
+    // A terminal of another thread cannot be picked for this one.
+    book.select("A", other.id)
+    assertEquals(first, book.shown("A"))
+    assertEquals(setOf("A", "B"), book.threads())
+  }
+
+  @Test
+  fun `a script's terminal is named after the script, with a number when the name is taken`() {
+    assertEquals("Dev", terminalName("Dev", emptyList()))
+    assertEquals("Dev 2", terminalName("Dev", listOf("Dev", "zsh")))
+    assertEquals("Dev 3", terminalName("Dev", listOf("Dev", "Dev 2")))
+    assertEquals("Terminal", terminalName("  ", emptyList()))
+    assertEquals("a b", terminalName("a\nb", emptyList()))
+  }
+
+  @Test
+  fun `closing a terminal ends it once and shows its neighbour`() {
+    val book = book()
+    val first = book.open("A", "/work/a", "zsh")
+    val second = book.open("A", "/work/a", "Dev")
+    val third = book.open("A", "/work/a", "Test")
+    book.close("A", third.id)
+    assertEquals(1, third.widget.ended)
+    assertEquals(second, book.shown("A"))
+    book.close("A", third.id)
+    assertEquals(1, third.widget.ended)
+    book.select("A", first.id)
+    book.close("A", first.id)
+    assertEquals(second, book.shown("A"))
+    book.close("A", second.id)
+    assertNull(book.shown("A"))
+    assertEquals(emptySet<String>(), book.threads())
+    assertEquals(listOf(1, 1, 1), started.map { it.ended })
+  }
+
+  @Test
+  fun `a thread that is settled or deleted loses its terminals, and the others keep theirs`() {
+    val book = book()
+    book.open("A", "/work/a", "zsh")
+    book.open("A", "/work/a", "Dev")
+    val kept = book.open("B", "/work/b", "zsh")
+    book.retain { it == "B" }
+    assertEquals(emptyList<TerminalEntry<Fake>>(), book.of("A"))
+    assertEquals(listOf(kept), book.of("B"))
+    assertEquals(listOf(1, 1, 0), started.map { it.ended })
+    // Again changes nothing.
+    val before = book.revision.value
+    book.retain { it == "B" }
+    assertEquals(before, book.revision.value)
+    book.closeAll()
+    assertEquals(listOf(1, 1, 1), started.map { it.ended })
+    assertEquals(emptySet<String>(), book.threads())
+  }
+
+  @Test
+  fun `a terminal that cannot be started is not kept, and one that cannot be ended is still forgotten`() {
+    val failing = TerminalBook<Fake>({ error("no shell") }, { })
+    assertThrows(IllegalStateException::class.java) { failing.open("A", "/work/a", "zsh") }
+    assertEquals(emptyList<TerminalEntry<Fake>>(), failing.of("A"))
+    val stubborn = TerminalBook({ workDir -> Fake(workDir) }, { error("will not end") })
+    val entry = stubborn.open("A", "/work/a", "zsh")
+    stubborn.open("A", "/work/a", "Dev")
+    stubborn.close("A", entry.id)
+    assertEquals(listOf("Dev"), stubborn.of("A").map { it.name })
+    stubborn.closeThread("A")
+    assertEquals(emptyList<TerminalEntry<Fake>>(), stubborn.of("A"))
+  }
+
+  @Test
+  fun `the book says when it changed`() {
+    val book = book()
+    val start = book.revision.value
+    val entry = book.open("A", "/work/a", "zsh")
+    val opened = book.revision.value
+    assertEquals(true, opened > start)
+    book.select("A", entry.id)
+    assertEquals(opened, book.revision.value)
+    book.close("A", entry.id)
+    assertEquals(true, book.revision.value > opened)
+  }
+
+  @Test
+  fun `a selection of the terminal becomes a fenced block labelled terminal`() {
+    assertEquals("```terminal\n$ ./gradlew test\n1 test completed, 1 failed\n```\n", terminalExcerpt("$ ./gradlew test\n1 test completed, 1 failed\n\n  \n"))
+    assertEquals("```terminal\na\nb\n```\n", terminalExcerpt("a\r\nb\r\n"))
+    // Nothing selected, or only blank lines, is nothing to add.
+    assertEquals("", terminalExcerpt(""))
+    assertEquals("", terminalExcerpt(" \n\n"))
+    // Blank lines inside stay, and so do spaces at the start of a line.
+    assertEquals("```terminal\n  a\n\nb\n```\n", terminalExcerpt("  a\n\nb"))
+  }
+
+  @Test
+  fun `the fence is longer than any run of backticks in the selection`() {
+    assertEquals("````terminal\necho ```\n````\n", terminalExcerpt("echo ```"))
+    assertEquals("``````terminal\n`````\n``\n``````\n", terminalExcerpt("`````\n``"))
+  }
+
+  @Test
+  fun `a long selection is cut at 200 lines and says how many are left out`() {
+    val long = (1..250).joinToString("\n") { "line $it" }
+    val lines = terminalExcerpt(long).lines()
+    assertEquals("```terminal", lines.first())
+    assertEquals("line 200", lines[200])
+    assertEquals("… 50 more lines", lines[201])
+    assertEquals("```", lines[202])
+    assertEquals("… 1 more line", terminalExcerpt((1..201).joinToString("\n") { "x" }).lines()[201])
+  }
+}

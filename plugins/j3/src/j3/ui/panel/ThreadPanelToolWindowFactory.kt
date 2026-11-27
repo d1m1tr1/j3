@@ -57,7 +57,9 @@ internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
       comments = { ThreadSessions.getInstance().comments },
     )
     val files = j3.ui.right.FilesTab(project, controller.state, controller.right) { controller.visible.value }
-    val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.CHANGES to changes, RightTab.FILES to files, RightTab.DETAILS to details))
+    val terminal = j3.ui.right.TerminalTab(controller.state, project.service<ThreadTerminals>()) { controller.visible.value }
+    val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.CHANGES to changes, RightTab.FILES to files, RightTab.TERMINAL to terminal, RightTab.DETAILS to details))
+    com.intellij.openapi.util.Disposer.register(panel, terminal)
     com.intellij.openapi.util.Disposer.register(panel, changes)
     com.intellij.openapi.util.Disposer.register(panel, files)
     val content = toolWindow.contentManager.factory.createContent(panel, "", false)
@@ -169,8 +171,9 @@ internal class ThreadPanelController(private val project: Project, private val s
   }
 
   val actions = ThreadPanelActions(
-    openTerminal = { shown()?.let { ThreadTerminals.open(project, it) } },
-    runScript = { script -> shown()?.let { ThreadTerminals.open(project, it, script.command, "${script.name} · ${it.title}") } },
+    openTerminal = { shown()?.let { openTerminal(it.id) } },
+    // A script runs in a new terminal of the thread, named after it.
+    runScript = { script -> shown()?.let { openTerminal(it.id, script.name, script.command) } },
     // Committing is the user's act, done in the platform's own commit window; j3 only brings it up.
     commit = { showToolWindow("Commit") },
     gitLog = { showToolWindow("Version Control") },
@@ -200,6 +203,13 @@ internal class ThreadPanelController(private val project: Project, private val s
 
   /** The thread the panel is showing right now. Buttons act on this one, never on a selection the panel has not caught up with. */
   private fun shown() = _state.value?.threadId?.let { sessions.store.get(it) }
+
+  /** Starts a terminal of the thread [threadId] and brings the Terminal tab up, so the terminal is seen and its shell starts. */
+  fun openTerminal(threadId: String, name: String? = null, command: String? = null) {
+    right.select(threadId, RightTab.TERMINAL)
+    showToolWindow("Thread")
+    project.service<ThreadTerminals>().open(threadId, name, command)
+  }
 
   /** Asks for the folder of the thread in front to be read again now. */
   fun refresh() = refreshes.update { it + 1 }

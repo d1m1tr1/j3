@@ -1,0 +1,112 @@
+package j3.ui.panel
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/** One terminal of a thread. [id] is unique among all terminals of the book. */
+data class TerminalEntry<W>(val id: Int, val name: String, val widget: W)
+
+/** [wanted] as the name of a new terminal: one line, and with a number when it is among [taken]. */
+fun terminalName(wanted: String, taken: List<String>): String {
+  val name = wanted.replace(Regex("\\s+"), " ").trim().ifEmpty { "Terminal" }
+  if (name !in taken) return name
+  var number = 2
+  while ("$name $number" in taken) number++
+  return "$name $number"
+}
+
+/**
+ * Which terminals each thread has, and which one it shows. [start] makes a terminal in a folder; [end] ends one, with
+ * its shell. A terminal is ended exactly once: when it is closed, when its thread loses its terminals, or when the
+ * book is closed. Not safe for use from several threads: the owner uses it on the UI thread.
+ */
+class TerminalBook<W>(private val start: (workDir: String) -> W, private val end: (W) -> Unit) {
+  private val terminals = LinkedHashMap<String, MutableList<TerminalEntry<W>>>()
+  private val picked = HashMap<String, Int>()
+  private var nextId = 1
+  private val _revision = MutableStateFlow(0L)
+
+  /** Goes up when a terminal is opened or closed, or another one is shown. */
+  val revision: StateFlow<Long> = _revision
+
+  fun threads(): Set<String> = terminals.keys.toSet()
+
+  fun of(threadId: String): List<TerminalEntry<W>> = terminals[threadId]?.toList().orEmpty()
+
+  /** The terminal [threadId] shows: the one picked, or its newest. Null when it has none. */
+  fun shown(threadId: String): TerminalEntry<W>? {
+    val mine = terminals[threadId] ?: return null
+    return mine.firstOrNull { it.id == picked[threadId] } ?: mine.lastOrNull()
+  }
+
+  /** Starts a terminal for [threadId] in [workDir] and shows it. A terminal that cannot be started is not kept. */
+  fun open(threadId: String, workDir: String, name: String): TerminalEntry<W> {
+    val entry = TerminalEntry(nextId++, terminalName(name, of(threadId).map { it.name }), start(workDir))
+    terminals.getOrPut(threadId) { ArrayList() } += entry
+    picked[threadId] = entry.id
+    _revision.value++
+    return entry
+  }
+
+  /** Shows the terminal [id] of [threadId]. An id of another thread changes nothing. */
+  fun select(threadId: String, id: Int) {
+    if (terminals[threadId]?.any { it.id == id } != true || shown(threadId)?.id == id) return
+    picked[threadId] = id
+    _revision.value++
+  }
+
+  /** Ends the terminal [id] of [threadId]. The terminal beside it is shown in its place. */
+  fun close(threadId: String, id: Int) {
+    val mine = terminals[threadId] ?: return
+    val at = mine.indexOfFirst { it.id == id }
+    if (at < 0) return
+    val entry = mine.removeAt(at)
+    if (mine.isEmpty()) {
+      terminals.remove(threadId)
+      picked.remove(threadId)
+    }
+    else if (picked[threadId] == id) picked[threadId] = mine[(at - 1).coerceAtLeast(0)].id
+    _revision.value++
+    endQuietly(entry)
+  }
+
+  /** Ends every terminal of [threadId]. */
+  fun closeThread(threadId: String) {
+    val mine = terminals.remove(threadId) ?: return
+    picked.remove(threadId)
+    _revision.value++
+    for (entry in mine) endQuietly(entry)
+  }
+
+  /** Ends the terminals of every thread that [keep] does not accept. */
+  fun retain(keep: (String) -> Boolean) {
+    for (threadId in ArrayList(terminals.keys)) if (!keep(threadId)) closeThread(threadId)
+  }
+
+  fun closeAll() = retain { false }
+
+  // A terminal that does not end cleanly is forgotten all the same: it must not keep the others from ending.
+  private fun endQuietly(entry: TerminalEntry<W>) {
+    try {
+      end(entry.widget)
+    }
+    catch (_: Exception) {
+    }
+  }
+}
+
+/**
+ * [text], selected in a terminal, as a block for a message: fenced, labelled `terminal`, the fence longer than any
+ * run of backticks inside. Blank lines at the end are dropped, and no more than [maxLines] lines are kept: a line
+ * says how many are left out. Empty when there is nothing but blank lines.
+ */
+fun terminalExcerpt(text: String, maxLines: Int = 200): String {
+  val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n').map { it.trimEnd() }.dropLastWhile { it.isEmpty() }
+  if (lines.isEmpty()) return ""
+  val kept = lines.take(maxLines)
+  val left = lines.size - kept.size
+  val longest = Regex("`+").findAll(text).maxOfOrNull { it.value.length } ?: 0
+  val fence = "`".repeat(maxOf(3, longest + 1))
+  val body = kept + if (left > 0) listOf("… $left more ${if (left == 1) "line" else "lines"}") else emptyList()
+  return "${fence}terminal\n${body.joinToString("\n")}\n$fence\n"
+}

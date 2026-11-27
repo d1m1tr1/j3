@@ -17,7 +17,6 @@ import j3.actions.ProjectActions
 import j3.agents.AgentDefinitions
 import j3.changes.ChangesReader
 import j3.ui.chat.openChange
-import j3.ui.panel.ThreadTerminals
 import j3.ui.panel.threadPanelState
 import j3.worktrees.WorktreeManager
 import j3.permissions.PermissionMode
@@ -90,6 +89,7 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev $command: thread=${id?.take(4)} tab=${id?.let { controller.right.tabOf(it) }}")
           }
           "files" -> files(project)
+          "terminal-tab" -> terminalTab(project)
           "settings-page" -> {
             // The page is in a modal window, which `frame` does not draw: it is built here and what it holds is logged.
             val seen = withContext(Dispatchers.EDT) {
@@ -356,7 +356,7 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.EDT) {
       FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
     }
-    ThreadTerminals.open(project, after, "echo j3-terminal-ok")
+    project.service<j3.ui.panel.ThreadPanelController>().openTerminal(after.id, "Check", "echo j3-terminal-ok")
     delay(3000)
     val setupRan = after.worktreePath?.let { Files.exists(java.nio.file.Path.of(it, "setup-ran")) }
     LOG.info("j3 dev panel: setupRan=$setupRan scripts=${ProjectActions.load(repository).scripts.map { it.name }} worktree=${after.worktreePath}")
@@ -490,6 +490,42 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     val after = withContext(Dispatchers.EDT) { tab?.describe() }
     LOG.info("j3 dev files: link=[$link] binary=[$binary] text=[$text] afterAdd=[$after]")
+  }
+
+  /**
+   * A thread on the dev repository with a shell and a script in the Terminal tab, as the + chip and a script button
+   * start them. The script writes where it runs and which shell runs it into the dev repository. Then the thread
+   * is settled: its terminals must end, with their shells.
+   */
+  private suspend fun terminalTab(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    delay(1500)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    val terminals = project.service<j3.ui.panel.ThreadTerminals>()
+    controller.openTerminal(thread.id)
+    delay(3000)
+    controller.openTerminal(thread.id, "Where", "pwd > j3-term.txt; echo \$SHELL >> j3-term.txt; echo j3-terminal-ok")
+    delay(5000)
+    val tab = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.TerminalTab::class.java) }
+    }
+    val seen = withContext(Dispatchers.EDT) { tab?.describe() }
+    val wrote = withContext(Dispatchers.IO) { runCatching { Files.readString(java.nio.file.Path.of(repository, "j3-term.txt")).trim().lines() }.getOrNull() }
+    fun pids() = terminals.of(thread.id).mapNotNull { com.intellij.terminal.JBTerminalWidget.asJediTermWidget(it.widget.widget)?.processTtyConnector?.process?.pid() }
+    val shells = withContext(Dispatchers.EDT) { pids() }
+    frame(project)
+    sessions.store.update(thread.id) { it.copy(state = ThreadState.SETTLED) }
+    delay(3000)
+    val left = withContext(Dispatchers.EDT) { terminals.of(thread.id).size }
+    val alive = shells.count { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) }
+    LOG.info("j3 dev terminal-tab: tab=[$seen] wrote=$wrote workDir=$repository userShell=${System.getenv("SHELL")} shells=${shells.size} afterSettle=[terminals=$left shellsAlive=$alive]")
   }
 
   private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")
