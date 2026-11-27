@@ -538,4 +538,26 @@ class ChatViewModelTest {
       f.model.await { !it.running }
     }
   }
+
+  @Test
+  fun `comments in a message that went back to the queue are part of it, and do not come back beside it when it is edited`() = withTempHome { home ->
+    agentTest { background ->
+      val f = reviewFixture(background)
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "fix this")
+      f.model.await { it.comments.isNotEmpty() }
+      val expected = j3.review.formatReview(f.comments.list(f.id), "look")
+      // Sent with nothing running, with a file that is gone: the message is not sent and waits in the queue.
+      val gone = j3.agents.Attachment(home.resolve("gone.log").toString(), "gone.log", j3.agents.AttachmentKind.FILE)
+      f.model.send("look", listOf(gone))
+      val waiting = f.model.await { it.queued.isNotEmpty() }.queued.single()
+      assertEquals(expected, waiting.text)
+      // The comments are in its text now. They are not shown, and not kept, a second time.
+      f.model.await { it.comments.isEmpty() }
+      kotlinx.coroutines.withTimeout(10_000) { while (f.comments.list(f.id).isNotEmpty()) kotlinx.coroutines.delay(10) }
+      assertEquals(expected, f.model.editQueued(waiting.id)?.text)
+      delay(200)
+      assertTrue(f.model.state.value.comments.isEmpty())
+      assertTrue(f.comments.list(f.id).isEmpty())
+    }
+  }
 }

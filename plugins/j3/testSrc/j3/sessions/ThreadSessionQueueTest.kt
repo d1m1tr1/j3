@@ -29,6 +29,7 @@ class ThreadSessionQueueTest {
     fun answers() = store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().map { it.text }
     fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
     suspend fun awaitRunning() = withTimeout(10_000) { while (store.transcript(id).none { it is TranscriptItem.AgentMessage }) delay(10) }
+    suspend fun awaitRunningOver() = withTimeout(10_000) { while (notices().isEmpty()) delay(10) }
     suspend fun awaitIdle() = withTimeout(20_000) { while (state() != ThreadState.IDLE || session.queued.value.isNotEmpty()) delay(20) }
   }
 
@@ -646,6 +647,25 @@ class ThreadSessionQueueTest {
       assertEquals(null, f.session.takeQueued(running.id))
       f.awaitIdle()
       assertEquals(listOf("long"), f.userMessages())
+    }
+  }
+
+  @Test
+  fun `a message that was to start at once and ends up waiting says so to whoever sent it, once`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, slow = false)
+      val gone = j3.agents.Attachment(home.resolve("gone.log").toString(), "gone.log", j3.agents.AttachmentKind.FILE)
+      val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val submitted = f.session.submit(j3.agents.Message("look", listOf(gone)), onAccepted = { events += "accepted" }, onDropped = { events += "dropped" }, onWaiting = { events += "waiting" })!!
+      assertEquals(false, submitted.waiting)
+      withTimeout(10_000) { while (f.session.queued.value.isEmpty()) delay(10) }
+      f.awaitRunningOver()
+      assertEquals(listOf("waiting"), events.toList())
+      // Tried again and held again: it was waiting already.
+      f.session.sendNow(submitted.message.id).join()
+      assertEquals(listOf("waiting"), events.toList())
+      f.session.takeQueued(submitted.message.id)
+      assertEquals(listOf("waiting", "dropped"), events.toList())
     }
   }
 }

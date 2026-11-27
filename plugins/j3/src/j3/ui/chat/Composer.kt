@@ -247,7 +247,8 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
     else if (!draft.isEmpty) {
       show(draft.text)
       attachments = draft.attachments
-      sizes = model.sizes(draft.attachments)
+      // On the side: the box is watched for changes from the next line on, and must not wait for file sizes first.
+      scope.launch { sizes = sizes + model.sizes(draft.attachments) }
     }
     snapshotFlow { input.text.toString() to attachments }.drop(1).collect { (text, files) -> model.saveDraft(text, files) }
   }
@@ -332,6 +333,8 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
         Text("Send now", color = colors.outlines.focused, modifier = Modifier.clickable { model.sendNow(message.id) })
         Text("Edit", color = colors.outlines.focused, modifier = Modifier.clickable {
           // Out of the queue and into the box; a message that went out in this very moment is simply not there to take.
+          // Not while a message is on its way out of the box: what is put in now would go with it, unseen.
+          if (sending) return@clickable
           val taken = model.editQueued(message.id) ?: return@clickable
           val merged = editedDraft(Draft(input.text.toString(), attachments), taken)
           show(merged.text)

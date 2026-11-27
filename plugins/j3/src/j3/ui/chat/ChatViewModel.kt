@@ -167,6 +167,9 @@ class ChatViewModel(
       // instead of staying hidden for good.
       onAccepted = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } },
       onDropped = { comments.release(ids) },
+      // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
+      // are in its text, as for any waiting message, and are not kept beside it.
+      onWaiting = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } },
     )
     if (submitted == null) {
       comments.release(ids)

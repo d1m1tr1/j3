@@ -113,7 +113,16 @@ class ThreadSession(
     val message: QueuedMessage, val onAccepted: () -> Unit, val onDropped: () -> Unit = {},
     /** Handed in while nothing was running: it starts at once and is never shown as waiting. */
     var immediate: Boolean = false,
-  )
+    /** Called once if a message that was to start at once ends up waiting after all. */
+    val onWaiting: () -> Unit = {},
+  ) {
+    /** No longer about to start: waiting like any other. Call under the gate; run the result outside it. */
+    fun nowWaiting(): () -> Unit {
+      if (!immediate) return {}
+      immediate = false
+      return onWaiting
+    }
+  }
 
   /** What [submit] did with a message: [waiting] is true when a turn was running and the message was put behind it. */
   class Submitted(val message: QueuedMessage, val waiting: Boolean)
@@ -199,12 +208,12 @@ class ThreadSession(
   fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? = submit(Message(text), onAccepted, onDropped)
 
   /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
-  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? {
+  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty()) return null
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments)
     val token = synchronized(gate) {
       val token = if (workerActive) null else claim()
-      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true)) else pending.addLast(Pending(message, onAccepted, onDropped))
+      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting)) else pending.addLast(Pending(message, onAccepted, onDropped))
       publishQueued()
       token
     }
@@ -309,6 +318,7 @@ class ThreadSession(
       while (true) {
         if (!first) betweenTurns?.invoke()
         first = false
+        val nowWaiting = ArrayList<() -> Unit>()
         val next = transition.withLock { synchronized(gate) {
           val goOn = if (preempt) true else lastEndedNormally && !stopRequested
           val picked = if (goOn) pending.removeFirstOrNull() else null
@@ -319,7 +329,7 @@ class ThreadSession(
             // A message that was to start at once and was stopped first is waiting like any other from here on, and
             // has to be shown as such: unseen, it would go out by surprise behind the next thing the user sends.
             if (pending.any { it.immediate }) {
-              pending.forEach { it.immediate = false }
+              pending.forEach { nowWaiting += it.nowWaiting() }
               publishQueued()
             }
           }
@@ -330,7 +340,10 @@ class ThreadSession(
             publishQueued()
           }
           picked
-        } } ?: return
+        } }
+        // Their senders are told outside the locks.
+        for (tell in nowWaiting) try { tell() } catch (_: Exception) {}
+        if (next == null) return
         // An attachment can vanish or grow while its message waits. Such a message is not sent and not dropped: it
         // goes back to the head of the queue, where the user can edit or remove it, and the rest wait behind it.
         // The message is out of the queue from here on. Whatever happens below, it either reaches the agent, or
@@ -339,11 +352,11 @@ class ThreadSession(
         var held = false
         fun hold() {
           held = true
-          synchronized(gate) {
-            next.immediate = false
+          val tell = synchronized(gate) {
             pending.addFirst(next)
-            publishQueued()
+            next.nowWaiting().also { publishQueued() }
           }
+          try { tell() } catch (_: Exception) {}
         }
         try {
           val problem = if (next.message.attachments.isEmpty()) null else try {
