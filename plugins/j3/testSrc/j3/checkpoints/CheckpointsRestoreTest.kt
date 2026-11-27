@@ -342,6 +342,43 @@ class CheckpointsRestoreTest {
   }
 
   @Test
+  fun `where the system's calls should be there and cannot be loaded, a restore changes nothing`() = checkpointTest { home ->
+    val os = System.getProperty("os.name")
+    if (!os.startsWith("Mac") && !os.startsWith("Linux")) return@checkpointTest
+    val repo = repo(home)
+    val checkpoints = Checkpoints(id, repo)
+    val target = folderAndLinkToMake(repo, checkpoints)
+    val before = files(repo)
+    NativeFolders.notLoaded = true
+    try {
+      val result = checkpoints.restore(target)!!
+      assertTrue(result.problem != null)
+      assertEquals(0, result.restored)
+      assertEquals(before, files(repo))
+    }
+    finally {
+      NativeFolders.notLoaded = false
+    }
+  }
+
+  @Test
+  fun `folders and links with letters outside ASCII are put back under the names the snapshot has`() = checkpointTest { home ->
+    val repo = repo(home)
+    val checkpoints = Checkpoints(id, repo)
+    Files.createDirectories(repo.resolve("días/größe"))
+    Files.writeString(repo.resolve("días/größe/ñ.txt"), "x\n")
+    Files.createSymbolicLink(repo.resolve("días/größe/señal"), Path.of("ñ.txt"))
+    val then = files(repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    repo.resolve("días").deleteRecursively()
+    val result = checkpoints.restore(target)!!
+    assertNull(result.problem)
+    assertEquals(then, files(repo))
+    // The names are the ones the JDK gives a folder it makes itself: git sees nothing changed.
+    assertEquals(emptyList<String>(), checkpoints.changedPaths(target, checkpoints.snapshot("again")!!))
+  }
+
+  @Test
   fun `this system makes folders and links through the folder it holds open`() {
     val os = System.getProperty("os.name")
     if (os.startsWith("Mac") || os.startsWith("Linux")) assertTrue(NativeFolders.supported)
