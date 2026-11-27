@@ -1414,3 +1414,21 @@ class ThreadSession(
     val TURN_KEY = Regex("^(?:setup-)?t(\\d+)(?:-|$)")
   }
 }
+
+/** Notes that the thread [id] is being deleted. False when it already is. */
+internal fun beginDeletion(deleting: MutableSet<String>, id: String): Boolean = deleting.add(id)
+
+/**
+ * The rest of a deletion begun with [beginDeletion]: the session is closed, the thread removed, and a session that
+ * was made for it in between is closed as well. The thread counts as being deleted until all of that is over.
+ */
+internal fun finishDeletion(deleting: MutableSet<String>, id: String, close: (String) -> Unit, delete: (String) -> Unit) {
+  try {
+    close(id)
+    delete(id)
+    close(id)
+  }
+  finally {
+    deleting.remove(id)
+  }
+}

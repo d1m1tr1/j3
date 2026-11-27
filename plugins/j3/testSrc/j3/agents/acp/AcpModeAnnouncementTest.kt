@@ -86,6 +86,31 @@ class AcpModeAnnouncementTest {
   }
 
   @Test
+  fun `a mode the agent announces while a switch is on its way is not forgotten when the switch comes back - the switch is asked for again`() = agentTest { background ->
+    val c = ReplayAgent.connect(background) as AcpAgentConnection
+    val sessionId = c.start(Path.of("/tmp")).sessionId
+    val probe = ReplayAgent.ModeProbe()
+    ReplayAgent.modeProbes[sessionId] = probe
+    try {
+      val switching = async { c.selectMode("ask") }
+      withTimeout(10_000) { probe.reached.await() }
+      // The agent says it went somewhere else. Whether that was before or after the switch is not known here.
+      c.notified(SessionUpdate.CurrentModeUpdate(SessionModeId("edits")))
+      probe.release.complete(Unit)
+      assertEquals(true, withTimeout(10_000) { switching.await() })
+      assertEquals(AgentEvent.ModeChanged("edits"), withTimeout(10_000) { c.modeAnnouncements.first() })
+      // What the session then does: it puts the agent back. That call must go out.
+      assertEquals(true, c.selectMode("ask"))
+      assertEquals(listOf("ask", "ask"), probe.asked.toList())
+    }
+    finally {
+      probe.release.complete(Unit)
+      ReplayAgent.modeProbes.remove(sessionId)
+      c.close()
+    }
+  }
+
+  @Test
   fun `a permission request whose handler was cut off can no longer be answered`() = agentTest { background ->
     val c = ReplayAgent.connect(background) as AcpAgentConnection
     c.start(Path.of("/tmp"))

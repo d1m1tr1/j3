@@ -48,12 +48,18 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 
   /**
    * Ends the thread's session and then removes the thread, off the caller's thread: closing can wait for an answer
-   * that is on its way to the agent.
+   * that is on its way to the agent. Null when the thread is already being deleted.
    */
-  fun closeAndDelete(threadId: String): Job = scope.launch(Dispatchers.IO) {
-    close(threadId)
-    store.delete(threadId)
+  fun closeAndDelete(threadId: String): Job? {
+    // Noted at once, on the caller's thread: from here the thread is not shown and not opened.
+    if (!beginDeletion(deleting, threadId)) return null
+    return scope.launch(Dispatchers.IO) { finishDeletion(deleting, threadId, ::close, store::delete) }
   }
+
+  private val deleting: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+  /** Whether the thread is on its way out: its session is being closed and the thread removed after it. */
+  fun isDeleting(threadId: String): Boolean = threadId in deleting
 
   /** The app is closing: stop every agent process and make sure nothing that was shown is missing from disk. */
   override fun dispose() {

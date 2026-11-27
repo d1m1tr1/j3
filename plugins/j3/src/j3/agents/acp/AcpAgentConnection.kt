@@ -246,8 +246,14 @@ class AcpAgentConnection(
   /** Questions waiting for the user, by request id. */
   private val pendingQuestions = ConcurrentHashMap<String, Pending<Map<String, List<String>>>>()
 
+  /** Guards [knownMode] and [modeAnnouncementCount]. */
+  private val modeRecord = Any()
+
   /** The agent's mode as j3 last set it or the agent last announced it; null before the session exists. */
-  private val knownMode = AtomicReference<String?>(null)
+  private var knownMode: String? = null
+
+  /** Counts what the agent said about its mode, so a switch can tell that the agent spoke while it was on its way. */
+  private var modeAnnouncementCount = 0L
 
   /** Mode announcements that came while no turn was collecting, for [modeAnnouncements]. Only the newest are kept. */
   private val announced = kotlinx.coroutines.channels.Channel<AgentEvent.ModeChanged>(16, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
@@ -300,7 +306,7 @@ class AcpAgentConnection(
       client.newSession(parameters) { _, _ -> Operations() }
     }
     this.session = session
-    if (session.modesSupported) knownMode.set(session.currentMode.value.value)
+    if (session.modesSupported) synchronized(modeRecord) { knownMode = session.currentMode.value.value }
     val effort = selectOption(session, SessionConfigOptionCategory.THOUGHT_LEVEL, "effort")
     effortConfigId = effort?.id
     val efforts = choices(effort)
@@ -457,11 +463,14 @@ class AcpAgentConnection(
     val session = session ?: return false
     if (!session.modesSupported || session.availableModes.none { it.id.value == modeId }) return false
     // Not the library's own record: that one follows mode updates only, and some agents never send one.
-    val before = knownMode.get() ?: session.currentMode.value.value
+    val (known, saidBefore) = synchronized(modeRecord) { knownMode to modeAnnouncementCount }
+    val before = known ?: session.currentMode.value.value
     if (before == modeId) return true
     try {
       session.setMode(SessionModeId(modeId))
-      knownMode.set(modeId)
+      // The agent said something about its mode while the switch was on its way: which of the two came last is not
+      // known, so what the agent said stays on record and the next switch to this mode goes out again.
+      synchronized(modeRecord) { if (modeAnnouncementCount == saidBefore) knownMode = modeId }
     }
     catch (e: CancellationException) {
       throw e
@@ -534,7 +543,10 @@ class AcpAgentConnection(
       is SessionUpdate.ConfigOptionUpdate -> update.configOptions.filterIsInstance<SessionConfigOption.Select>().firstOrNull { isModeOption(it) }?.currentValue?.value
       else -> null
     } ?: return null
-    return if (knownMode.getAndSet(modeId) == modeId) null else AgentEvent.ModeChanged(modeId)
+    return synchronized(modeRecord) {
+      modeAnnouncementCount++
+      if (knownMode == modeId) null else AgentEvent.ModeChanged(modeId).also { knownMode = modeId }
+    }
   }
 
   /** An update that came while no turn was collecting. Only the command list and the agent's mode are kept. */

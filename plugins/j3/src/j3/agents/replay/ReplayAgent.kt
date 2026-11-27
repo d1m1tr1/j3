@@ -91,6 +91,16 @@ object ReplayAgent {
   /** What the user's side last answered to a question of a session: `accept`, `decline` or `cancel`. For tests. */
   internal val questionOutcomes = ConcurrentHashMap<String, String>()
 
+  /** For tests: records the mode switches a session is asked for, and holds each one until it is released. */
+  internal class ModeProbe {
+    val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+  }
+
+  /** By session id. Empty outside tests. */
+  internal val modeProbes = ConcurrentHashMap<String, ModeProbe>()
+
   private const val STEERING = "_session/steering"
   const val FAST = "replay-fast"
   const val SLOW = "replay-slow"
@@ -179,6 +189,11 @@ private class ReplaySession(override val sessionId: SessionId, private val model
   override val defaultMode: SessionModeId = SessionModeId("auto")
 
   override suspend fun setMode(modeId: SessionModeId, _meta: JsonElement?): SetSessionModeResponse {
+    ReplayAgent.modeProbes[sessionId.value]?.let { probe ->
+      probe.asked += modeId.value
+      probe.reached.complete(Unit)
+      probe.release.await()
+    }
     mode = modeId.value
     return SetSessionModeResponse()
   }

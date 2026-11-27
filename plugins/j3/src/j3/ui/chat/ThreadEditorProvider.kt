@@ -45,7 +45,8 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
 }
 
 internal class ThreadEditorProvider : FileEditorProvider, DumbAware {
-  override fun accept(project: Project, file: VirtualFile): Boolean = file is ThreadVirtualFile
+  // Not for a thread that is being deleted: its tab would make a session that outlives the thread.
+  override fun accept(project: Project, file: VirtualFile): Boolean = file is ThreadVirtualFile && !ThreadSessions.getInstance().isDeleting(file.threadId)
   override fun acceptRequiresReadAction(): Boolean = false
   override fun createEditor(project: Project, file: VirtualFile): FileEditor = ThreadEditor(project, file as ThreadVirtualFile)
   override fun getEditorTypeId(): String = "J3ThreadEditor"

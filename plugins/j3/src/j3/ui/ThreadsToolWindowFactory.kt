@@ -94,7 +94,8 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   private fun read(): ThreadsPanelState {
-    val all = sessions.store.list()
+    // A thread that is being deleted is gone for the user, although its session is still being closed.
+    val all = sessions.store.list().filter { !sessions.isDeleting(it.id) }
     val selected = project.service<ThreadPanelController>().visible.value
     _front.value = frontThread(all.firstOrNull { it.id == selected })
     val shown = threadsPanelState(inProject(all, projectFilter.value), selectedId = selected)
@@ -299,7 +300,7 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   private fun open(threadId: String) {
-    if (sessions.store.get(threadId) == null) return
+    if (sessions.store.get(threadId) == null || sessions.isDeleting(threadId)) return
     FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(threadId), true)
   }
 
@@ -315,6 +316,7 @@ internal class ThreadsController(private val project: Project, private val scope
     project.service<ThreadFiles>().close(threadId)
     // Not here: this is the UI thread, and closing a session can wait.
     sessions.closeAndDelete(threadId)
+    refresh()
   }
 }
 
