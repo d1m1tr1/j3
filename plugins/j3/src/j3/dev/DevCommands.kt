@@ -1123,6 +1123,14 @@ internal class DevCommands : ProjectActivity {
       LOG.info("j3 dev restore: not run: the thread has no worktree")
       return
     }
+    // Nothing here is written through a link: a link in the repository could lead a write out of the worktree.
+    val links = withContext(Dispatchers.IO) {
+      listOf("README.md", "kept", "kept/deep", "kept/deep/file.txt", "gone.txt", "kept-link", "added", "added-link").filter { Files.isSymbolicLink(folder.resolve(it)) }
+    }
+    if (!Files.exists(devRepositoryMarker()) || links.isNotEmpty()) {
+      LOG.info("j3 dev restore: not run: the dev repository was not made by a dev command, or it holds links at $links")
+      return
+    }
     withContext(Dispatchers.IO) {
       Files.createDirectories(folder.resolve("kept/deep"))
       Files.writeString(folder.resolve("kept/deep/file.txt"), "in a folder of the snapshot\n")
