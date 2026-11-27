@@ -396,12 +396,13 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   @OptIn(ExperimentalPathApi::class)
   fun delete(id: String) {
     synchronized(lock) {
+      // The files first: when they cannot be removed, the thread is still known here.
+      root.resolve(id).deleteRecursively()
       unwritten.remove(id)
       stale.remove(id)
       transcripts.remove(id)
       threads.remove(id)
       tailChecked.remove(id)
-      root.resolve(id).deleteRecursively()
     }
     changed(id)
   }

@@ -259,14 +259,20 @@ class ThreadSession(
 
   /**
    * Takes the session out of use, for the deletion of its thread: from here on no message is taken, the running turn
-   * is stopped as Stop does, and the worker is waited for. False when the worker is still there after [waitMs].
+   * is stopped as Stop does, and the worker is waited for. False when the turn is not over after [waitMs].
    * Messages that wait stay where they are: they go with the thread, or wait on when the deletion fails.
    */
   suspend fun retire(waitMs: Long = RETIRE_WAIT_MS): Boolean {
-    synchronized(gate) { retired = true }
-    stop()
-    return withTimeoutOrNull(waitMs) { while (busy) delay(20) } != null
+    refuseWork()
+    // The whole of it has the limit: a Stop can wait for an answer that is on its way to the agent.
+    return withTimeoutOrNull(waitMs) {
+      stop()
+      while (busy) delay(20)
+    } != null
   }
+
+  /** The first step of [retire], for the caller's own thread: from here on no message is taken, steered or sent now. */
+  fun refuseWork() = synchronized(gate) { retired = true }
 
   /** Takes back [retire]: the deletion failed, and the thread is in use again. */
   fun revive() = synchronized(gate) { retired = false }
@@ -396,6 +402,11 @@ class ThreadSession(
    */
   fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job = scope.launch {
     if (message.text.isBlank() && message.attachments.isEmpty()) return@launch
+    // A thread that is being deleted takes nothing, into a running turn either.
+    if (synchronized(gate) { retired }) {
+      onDropped()
+      return@launch
+    }
     val connection = connection
     // The turn the message is meant for, counted before the agent is asked: the answer can come after that turn.
     val turn = nextTurn(store.transcript(threadId)) - 1
@@ -464,6 +475,7 @@ class ThreadSession(
     var token: Long? = null
     var stopTurn = -1L
     synchronized(gate) {
+      if (retired) return@launch
       val index = pending.indexOfFirst { it.message.id == id }
       if (index < 0) return@launch
       pending.addFirst(pending.removeAt(index))
@@ -493,7 +505,8 @@ class ThreadSession(
         first = false
         val nowWaiting = ArrayList<() -> Unit>()
         val next = transition.withLock { synchronized(gate) {
-          val goOn = if (preempt) true else lastEndedNormally && !stopRequested
+          // A thread that is being deleted starts no turn: what waits stays waiting.
+          val goOn = if (retired) false else if (preempt) true else lastEndedNormally && !stopRequested
           val picked = if (goOn) pending.removeFirstOrNull() else null
           if (picked == null) {
             // Decided and released in one step, so a message arriving now either sees this worker or starts its own.
@@ -1523,11 +1536,18 @@ internal class SessionRegistry<S : Any>(private val make: (String) -> S) {
 
   @Synchronized fun remove(id: String): S? = sessions.remove(id)
 
-  /** Takes every session out: for closing them all. */
-  @Synchronized fun removeAll(): List<S> = ArrayList(sessions.values).also { sessions.clear() }
+  /** Every session there is. They stay: a deletion that runs still finds its own. */
+  @Synchronized fun all(): List<S> = ArrayList(sessions.values)
 
-  /** Notes that the thread [id] is being deleted. False when it already is. */
-  @Synchronized fun beginDeletion(id: String): Boolean = deleting.add(id)
+  /**
+   * Notes that the thread [id] is being deleted. False when it already is. In the same step [onExisting] gets the
+   * session the thread has, to shut it to new work: nobody gets a message in between the two.
+   */
+  @Synchronized fun beginDeletion(id: String, onExisting: (S) -> Unit = {}): Boolean {
+    if (!deleting.add(id)) return false
+    sessions[id]?.let(onExisting)
+    return true
+  }
 
   /** The deletion of [id] is over. When it [deleted] the thread, its session is forgotten. */
   @Synchronized fun endDeletion(id: String, deleted: Boolean) {
@@ -1540,39 +1560,65 @@ internal class SessionRegistry<S : Any>(private val make: (String) -> S) {
 
 /**
  * The rest of a deletion begun with [SessionRegistry.beginDeletion]. The session takes no more messages, its turn
- * is stopped and waited for, and its agent is closed. Only then is the thread removed with [delete]. When the session
- * cannot be stopped or closed, nothing is removed: the thread is in use again as it was, and [notice] says so in it.
- * The thread counts as being deleted until all of that is over. True when the thread was removed.
+ * is stopped and waited for, [waitMs] at most, and its agent is closed. Only then is the thread removed with
+ * [delete]. When the session cannot be stopped or closed, or [delete] fails, the thread is in use again as it was,
+ * and [notice] says so in it. The thread counts as being deleted until all of that is over. True when the thread
+ * was removed.
  */
-internal suspend fun deleteThread(registry: SessionRegistry<ThreadSession>, id: String, delete: (String) -> Unit, notice: (String) -> Unit): Boolean {
+internal suspend fun deleteThread(
+  registry: SessionRegistry<ThreadSession>, id: String, delete: (String) -> Unit, notice: (String) -> Unit, waitMs: Long = 15_000,
+): Boolean {
   var deleted = false
+  val session = registry.existing(id)
   try {
-    val session = registry.existing(id)
-    if (session != null) {
-      val problem = try {
-        if (!session.retire()) "its turn did not stop" else {
-          session.close()
-          null
-        }
-      }
-      catch (e: kotlinx.coroutines.CancellationException) {
-        session.revive()
-        throw e
-      }
-      catch (e: Exception) {
-        e.message ?: e.javaClass.simpleName
-      }
-      if (problem != null) {
-        session.revive()
-        try { notice("The thread was not deleted: $problem. It is as it was. Delete it again to retry.") } catch (_: Exception) {}
-        return false
+    var problem = if (session == null) null else try {
+      if (!session.retire(waitMs)) "its turn did not stop" else {
+        session.close()
+        null
       }
     }
-    delete(id)
-    deleted = true
-    return true
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      "its agent could not be closed (${e.message ?: e.javaClass.simpleName})"
+    }
+    if (problem == null) {
+      try {
+        delete(id)
+        deleted = true
+      }
+      catch (e: Exception) {
+        problem = "its records could not be removed (${e.message ?: e.javaClass.simpleName})"
+      }
+    }
+    if (problem != null) {
+      try { notice("The thread was not deleted: $problem. It is as it was. Delete it again to retry.") } catch (_: Exception) {}
+    }
+    return deleted
   }
   finally {
+    // Also when this was cut off: a thread that stays takes work again.
+    if (!deleted) session?.revive()
     registry.endDeletion(id, deleted)
   }
+}
+
+/**
+ * Deletes the thread [id] on the side, in [scope]. The thread is noted as being deleted and its session shut to new
+ * work at once, on the caller's thread. Null when the thread is already being deleted. A deletion that never gets
+ * to run, because [scope] is over, lets go of the thread.
+ */
+internal fun launchDeletion(
+  scope: CoroutineScope, registry: SessionRegistry<ThreadSession>, id: String, delete: (String) -> Unit, notice: (String) -> Unit,
+): Job? {
+  if (!registry.beginDeletion(id) { it.refuseWork() }) return null
+  val job = scope.launch(Dispatchers.IO) { deleteThread(registry, id, delete, notice) }
+  job.invokeOnCompletion {
+    if (registry.isDeleting(id)) {
+      registry.existing(id)?.revive()
+      registry.endDeletion(id, false)
+    }
+  }
+  return job
 }

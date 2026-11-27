@@ -28,7 +28,7 @@ import java.nio.file.Path
 
 class ThreadDeletionTest {
   /** An agent whose turn goes on until it is cancelled or closed. [closing] runs when it is closed. */
-  private class Endless(val closing: () -> Unit = {}) : AgentConnection {
+  private class Endless(val closing: () -> Unit = {}, val cancelHangs: Boolean = false) : AgentConnection {
     val prompted = CompletableDeferred<Unit>()
     val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val over = CompletableDeferred<Unit>()
@@ -44,7 +44,10 @@ class ThreadDeletionTest {
     override suspend fun selectModel(modelId: String) {}
     override suspend fun selectEffort(effortId: String) {}
     override suspend fun selectMode(modeId: String) = true
-    override suspend fun cancel() { over.complete(Unit) }
+    override suspend fun cancel() {
+      if (cancelHangs) CompletableDeferred<Unit>().await()
+      over.complete(Unit)
+    }
     override fun close() {
       closing()
       over.complete(Unit)
@@ -54,7 +57,20 @@ class ThreadDeletionTest {
   private class Fixture(val store: ThreadStore, val id: String, val registry: SessionRegistry<ThreadSession>, val connection: Endless) {
     val session: ThreadSession get() = registry.get(id)!!
     fun users() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
-    suspend fun delete(): Boolean = deleteThread(registry, id, store::delete) { text -> store.append(id, TranscriptItem.Notice("n", text, isError = true)) }
+    /** The first step of a deletion, as the app takes it: on the caller's thread, in one step for the flag and the session. */
+    fun begin(): Boolean = registry.beginDeletion(id) { it.refuseWork() }
+    fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+    suspend fun delete(waitMs: Long = 15_000, remove: (String) -> Unit = store::delete): Boolean =
+      deleteThread(registry, id, remove, { text -> store.append(id, TranscriptItem.Notice("n${System.nanoTime()}", text, isError = true)) }, waitMs)
+  }
+
+  /** Ends what a test left running, so nothing writes to the test's folder while it is removed. */
+  private suspend fun settle(session: ThreadSession) {
+    session.cancelTimeoutMs = 200
+    withTimeout(10_000) {
+      session.stop()
+      while (session.busy) delay(10)
+    }
   }
 
   private fun fixture(background: CoroutineScope, connection: Endless = Endless()): Fixture {
@@ -69,12 +85,12 @@ class ThreadDeletionTest {
     agentTest { background ->
       val f = fixture(background)
       val session = f.session
-      assertTrue(f.registry.beginDeletion(f.id))
+      assertTrue(f.begin())
       // Asked twice: the second one does nothing.
-      assertFalse(f.registry.beginDeletion(f.id))
+      assertFalse(f.begin())
       assertTrue(f.registry.isDeleting(f.id))
       assertNull(f.registry.get(f.id))
-      session.retire()
+      // From the first step on, before anything of the deletion has run: whoever holds the session gets nothing in.
       var dropped = 0
       assertNull(session.submit("after the delete", onDropped = { dropped++ }))
       assertEquals(1, dropped)
@@ -97,7 +113,10 @@ class ThreadDeletionTest {
         asked++
         f.registry.get(threadId)?.submitIfIdle("continue", asFound) ?: false
       }
-      assertTrue(f.registry.beginDeletion(f.id))
+      // The scheduler holds the session from before the deletion, or asks for it after: neither sends.
+      val held = f.session
+      assertTrue(f.begin())
+      assertFalse(held.submitIfIdle("continue"))
       scheduler.tick()
       delay(200)
       assertEquals(1, asked)
@@ -115,8 +134,8 @@ class ThreadDeletionTest {
       withTimeout(10_000) { f.connection.prompted.await() }
       assertTrue(session.busy)
       var busyAtRemoval: Boolean? = null
-      assertTrue(f.registry.beginDeletion(f.id))
-      val deleted = deleteThread(f.registry, f.id, { id -> busyAtRemoval = session.busy; f.store.delete(id) }) { }
+      assertTrue(f.begin())
+      val deleted = f.delete { id -> busyAtRemoval = session.busy; f.store.delete(id) }
       assertTrue(deleted)
       assertEquals(false, busyAtRemoval)
       assertNull(f.store.get(f.id))
@@ -134,7 +153,7 @@ class ThreadDeletionTest {
       val session = f.session
       session.submit("go")
       withTimeout(10_000) { f.connection.prompted.await() }
-      assertTrue(f.registry.beginDeletion(f.id))
+      assertTrue(f.begin())
       assertFalse(f.delete())
       assertEquals(listOf("go"), f.users())
       assertFalse(f.registry.isDeleting(f.id))
@@ -145,20 +164,95 @@ class ThreadDeletionTest {
       failing = false
       assertTrue(session.submit("again") != null)
       // And a second try deletes it.
-      assertTrue(f.registry.beginDeletion(f.id))
+      assertTrue(f.begin())
       assertTrue(f.delete())
       assertNull(f.store.get(f.id))
     }
   }
 
   @Test
-  fun `a deletion that fails on the way still lets go of the thread`() = withTempHome {
+  fun `while a thread is being deleted nothing is steered into its turn and no waiting message is sent now`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
-      f.session
-      f.registry.beginDeletion(f.id)
-      runCatching { deleteThread(f.registry, f.id, { error("disk") }) { } }
+      val session = f.session
+      session.submit("go")
+      withTimeout(10_000) { f.connection.prompted.await() }
+      val waiting = session.submit("later")!!.message
+      assertTrue(f.begin())
+      var dropped = 0
+      withTimeout(10_000) { session.steer(j3.agents.Message("look here"), onDropped = { dropped++ }).join() }
+      assertEquals(1, dropped)
+      withTimeout(10_000) { session.sendNow(waiting.id).join() }
+      assertTrue(f.delete())
+      delay(200)
+      // Only the first message ever reached the agent.
+      assertEquals(listOf("go"), f.connection.prompts)
+    }
+  }
+
+  @Test
+  fun `a deletion whose turn does not stop in time gives up, and the thread is in use as it was`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, Endless(cancelHangs = true))
+      val session = f.session
+      session.cancelTimeoutMs = 20_000
+      session.submit("go")
+      withTimeout(10_000) { f.connection.prompted.await() }
+      assertTrue(f.begin())
+      val started = System.currentTimeMillis()
+      assertFalse(f.delete(waitMs = 300))
+      assertTrue(System.currentTimeMillis() - started < 5_000)
       assertFalse(f.registry.isDeleting(f.id))
+      assertSame(session, f.registry.get(f.id))
+      assertTrue(f.notices().last().startsWith("The thread was not deleted"), f.notices().toString())
+      assertTrue(session.submit("again") != null)
+      settle(session)
+    }
+  }
+
+  @Test
+  fun `a deletion whose records cannot be removed leaves the thread in use, with a notice`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val session = f.session
+      assertTrue(f.begin())
+      assertFalse(f.delete { error("the disk is full") })
+      assertFalse(f.registry.isDeleting(f.id))
+      assertTrue(f.store.get(f.id) != null)
+      assertTrue(f.notices().last().startsWith("The thread was not deleted"), f.notices().toString())
+      assertTrue(session.submit("again") != null)
+      settle(session)
+    }
+  }
+
+  @Test
+  fun `a deletion that never gets to run lets go of the thread`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val session = f.session
+      val over = CoroutineScope(kotlinx.coroutines.Job().also { it.cancel() })
+      val job = launchDeletion(over, f.registry, f.id, f.store::delete) { }
+      withTimeout(10_000) { job!!.join() }
+      assertFalse(f.registry.isDeleting(f.id))
+      assertTrue(f.store.get(f.id) != null)
+      assertTrue(session.submit("again") != null)
+      settle(session)
+      // One that runs removes the thread, and a second request meanwhile is refused.
+      val g = fixture(background)
+      g.session
+      val running = launchDeletion(background, g.registry, g.id, g.store::delete) { }
+      withTimeout(10_000) { running!!.join() }
+      assertNull(g.store.get(g.id))
+    }
+  }
+
+  @Test
+  fun `closing every session does not hide a session from a deletion`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val session = f.session
+      assertEquals(listOf(session), f.registry.all())
+      assertSame(session, f.registry.existing(f.id))
     }
   }
 }

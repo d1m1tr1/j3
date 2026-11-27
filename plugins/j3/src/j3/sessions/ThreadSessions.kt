@@ -41,7 +41,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   fun getOrNull(threadId: String): ThreadSession? = if (store.get(threadId) == null) null else try { sessions.get(threadId) } catch (_: IllegalStateException) { null }
 
   fun closeAll() {
-    for (session in sessions.removeAll()) session.close()
+    // They stay in the registry: a deletion that runs at this moment still finds its session.
+    for (session in sessions.all()) session.close()
   }
 
   fun close(threadId: String) {
@@ -54,9 +55,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
    */
   fun closeAndDelete(threadId: String): Job? {
     // Noted at once, on the caller's thread: from here the thread is not shown, not opened, and takes no work.
-    if (!sessions.beginDeletion(threadId)) return null
-    return scope.launch(Dispatchers.IO) {
-      deleteThread(sessions, threadId, store::delete) { text -> store.append(threadId, j3.threads.TranscriptItem.Notice("delete-${System.nanoTime()}", text, isError = true)) }
+    return launchDeletion(scope, sessions, threadId, store::delete) { text ->
+      store.append(threadId, j3.threads.TranscriptItem.Notice("delete-${System.nanoTime()}", text, isError = true))
     }
   }
 
