@@ -144,6 +144,8 @@ internal fun runProcess(
   stdin: ByteArray? = null,
   /** A file that gets what the command prints, of any size. The answer's [GitRun.stdout] is then empty. */
   stdoutTo: Path? = null,
+  /** How long after its start the command is first asked what it started. Each later look comes after twice the time, up to [LOOK_MAX_MS]. */
+  firstLookMs: Long = 5,
 ): GitRun {
   run {
     val builder = ProcessBuilder((GROUP_LAUNCHER ?: emptyList()) + command).directory(Path.of(dir).toFile())
@@ -160,6 +162,18 @@ internal fun runProcess(
     }
     // Asked now: a process that has ended does not say when it began.
     val family = Family(process, grouped, process.info().startInstant().orElse(null))
+    // What the command started is asked for while it runs: once it has ended, nothing says whose a process is.
+    fun waitAndLook(): Boolean {
+      val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+      var pause = firstLookMs.coerceAtLeast(1)
+      while (true) {
+        val left = until - System.nanoTime()
+        if (left <= 0) return false
+        if (process.waitFor(minOf(TimeUnit.MILLISECONDS.toNanos(pause), left), TimeUnit.NANOSECONDS)) return true
+        family.look()
+        pause = minOf(pause * 2, LOOK_MAX_MS)
+      }
+    }
     if (stdin == null) process.outputStream.close()
     else {
       // Written on the side: a command that prints before it has read everything must not block the writer and itself.
@@ -215,7 +229,7 @@ internal fun runProcess(
     errorReader.isDaemon = true
     errorReader.start()
     val finished = try {
-      process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+      waitAndLook()
     }
     catch (e: InterruptedException) {
       // Whoever asked was told to stop: the command is not left running behind them.
@@ -234,12 +248,13 @@ internal fun runProcess(
     }
     // The command is over and the end of its output did not come: something it started holds the output open. What
     // was read may be a part of the answer, and a part is never given out as an answer. The command is its parent
-    // no more, so it is found by the process group that the command led.
+    // no more: only what the command was seen to start while it ran is stopped. A process that was not seen then
+    // cannot be told from a process of another program, and is left alone.
     if (reader.isAlive) {
       killAndWait(family)
       try { process.inputStream.close() } catch (_: IOException) {}
       try { process.errorStream.close() } catch (_: IOException) {}
-      return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end.")
+      return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end. $LEFT_BEHIND")
     }
     val stdout = kept.toByteArray()
     errorReader.join(10_000)
@@ -254,52 +269,120 @@ private const val MAX_ERROR_BYTES = 64 * 1024
 private const val NOT_STARTED = "j3: the command could not be started"
 private const val NOT_STARTED_EXIT = 127
 
+/** Said when a command ended and something still held its output: j3 stops only what it saw the command start. */
+internal const val LEFT_BEHIND = "A process that it started and that j3 did not see may still run."
+
+private const val LOOK_MAX_MS = 200L
+
 /**
- * What a command is started through, so that it leads a process group of its own; null where that cannot be done.
- * A process that the command started stays in that group when the command ends, and can be found there. Without a
- * group, a process whose parent ended cannot be told from any other process of the machine.
+ * What a command is started through, so that it leads a process group of its own; null where that cannot be done,
+ * and the command is then started as it is. While the command runs, its group holds what it started, also a process
+ * that is no longer its descendant.
  */
-private val GROUP_LAUNCHER: List<String>? = run {
-  val perl = Path.of("/usr/bin/perl")
-  if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || !Files.isExecutable(perl) || !Files.isExecutable(Path.of(PS))) null
+private val GROUP_LAUNCHER: List<String>? = groupLauncher(Path.of("/usr/bin/perl"), Path.of(PS))
+
+internal fun groupLauncher(perl: Path, ps: Path): List<String>? =
+  if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || !Files.isExecutable(perl) || !Files.isExecutable(ps)) null
   else listOf(perl.toString(), "-e", "setpgrp(0,0); exec { \$ARGV[0] } @ARGV; print STDERR \"$NOT_STARTED\"; exit $NOT_STARTED_EXIT;", "--")
-}
 
 private const val PS = "/bin/ps"
 
+private val PS_LIST = listOf(PS, "-A", "-o", "pid=,pgid=")
+
+/** How long a listing of the processes may take. */
+private const val PS_LIMIT_MS = 2_000L
+
 /**
- * The processes of the group that [leader] leads or led, itself left out. [began] is when the leader began. A
- * process that began before it, or whose beginning is not known, is not one of them: it is in a group that got the
- * number of the old one.
+ * The ids of the processes whose group has the number [group], as [ps] lists them now. Null when the listing failed
+ * or took longer than [PS_LIMIT_MS]: the lister is then stopped.
  */
-private fun groupOf(leader: ProcessHandle, began: java.time.Instant?): List<ProcessHandle> {
-  if (began == null) return emptyList()
-  val listed = try {
-    val ps = ProcessBuilder(PS, "-A", "-o", "pid=,pgid=").redirectError(ProcessBuilder.Redirect.DISCARD).start()
-    ps.outputStream.close()
-    val text = ps.inputStream.bufferedReader().readText()
-    ps.waitFor()
-    text
+private fun pidsInGroup(group: Long, ps: List<String>): Set<Long>? {
+  val lister = try {
+    ProcessBuilder(ps).redirectError(ProcessBuilder.Redirect.DISCARD).start()
   }
   catch (_: IOException) {
-    return emptyList()
+    return null
   }
-  return listed.lines().mapNotNull { line ->
-    val (pid, group) = line.trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }.takeIf { it.size == 2 } ?: return@mapNotNull null
-    if (group != leader.pid() || pid == leader.pid()) return@mapNotNull null
-    ProcessHandle.of(pid).orElse(null)?.takeIf { member -> member.info().startInstant().map { !it.isBefore(began) }.orElse(false) }
+  try {
+    lister.outputStream.close()
+    val text = java.util.concurrent.atomic.AtomicReference<String>()
+    // Read on the side: a read here would have no time limit.
+    val reader = Thread({
+      try { text.set(lister.inputStream.bufferedReader().readText()) } catch (_: IOException) {}
+    }, "j3-ps-output")
+    reader.isDaemon = true
+    reader.start()
+    val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PS_LIMIT_MS)
+    if (!lister.waitFor(PS_LIMIT_MS, TimeUnit.MILLISECONDS)) return null
+    reader.join(maxOf(1, TimeUnit.NANOSECONDS.toMillis(until - System.nanoTime())))
+    val listed = text.get() ?: return null
+    if (lister.exitValue() != 0) return null
+    return listed.lines().mapNotNull { line ->
+      val (pid, pgid) = line.trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }.takeIf { it.size == 2 } ?: return@mapNotNull null
+      pid.takeIf { pgid == group }
+    }.toSet()
+  }
+  catch (e: InterruptedException) {
+    Thread.currentThread().interrupt()
+    return null
+  }
+  finally {
+    lister.descendants().forEach { it.destroyForcibly() }
+    lister.destroyForcibly()
+    try { lister.inputStream.close() } catch (_: IOException) {}
   }
 }
 
-/** A command and everything it started. [grouped]: it was started through [GROUP_LAUNCHER], so what it started is also found after it ended. */
-internal class Family(val process: Process, private val grouped: Boolean = false, private val began: java.time.Instant? = null) {
-  /** What the command is the ancestor of and, when it leads a group, what is in its group; then the command itself. */
-  fun members(): List<ProcessHandle> {
-    val found = LinkedHashSet<ProcessHandle>()
+/**
+ * A command and what it was seen to start. A process counts as started by the command only when that was seen while
+ * the command ran: it was a descendant of the command, or in the group the command leads ([grouped]). A handle
+ * taken then names that one process for good. After the command has ended nothing is looked for: a number of a
+ * process or of a group can by then belong to another program.
+ */
+internal class Family(
+  val process: Process, private val grouped: Boolean = false, private val began: java.time.Instant? = null,
+  /** The command that lists every process with its group. */
+  private val ps: List<String> = PS_LIST,
+) {
+  private val seen = LinkedHashSet<ProcessHandle>()
+
+  /** Notes what the command has started by now. Nothing is noted once the command has ended. */
+  fun look() {
+    if (!process.isAlive) return
+    val found = ArrayList<ProcessHandle>()
     process.descendants().forEach { found += it }
-    if (grouped) found += groupOf(process.toHandle(), began)
-    found += process.toHandle()
-    return found.toList()
+    // The list was taken while the command ran: only then is it a list of what this command started.
+    if (!process.isAlive) return
+    synchronized(seen) { seen += found }
+  }
+
+  /**
+   * The processes of the group the command leads, itself left out. The group is listed twice with the command
+   * running before, between and after: a process counts when both lists have it and it began no earlier than the
+   * command. The number of a process that ended between the lists can pass to another program, and the second
+   * list does not have that one.
+   */
+  private fun inGroup(): List<ProcessHandle> {
+    if (!grouped || began == null || !process.isAlive) return emptyList()
+    val leader = process.pid()
+    val first = pidsInGroup(leader, ps) ?: return emptyList()
+    val handles = first.filter { it != leader }.mapNotNull { pid ->
+      ProcessHandle.of(pid).orElse(null)?.takeIf { member -> member.info().startInstant().map { !it.isBefore(began) }.orElse(false) }
+    }
+    if (handles.isEmpty() || !process.isAlive) return emptyList()
+    val second = pidsInGroup(leader, ps) ?: return emptyList()
+    if (!process.isAlive) return emptyList()
+    return handles.filter { it.pid() in second }
+  }
+
+  /** What the command was seen to start, by now and before, then the command itself. */
+  fun members(): List<ProcessHandle> {
+    look()
+    val group = inGroup()
+    return synchronized(seen) {
+      seen += group
+      ArrayList(seen) + process.toHandle()
+    }
   }
 }
 

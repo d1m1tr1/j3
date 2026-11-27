@@ -183,8 +183,9 @@ class GitCliTest {
     val dir = Files.createTempDirectory("j3-git")
     val started = System.currentTimeMillis()
     // The command ends, and something it started keeps its output open: the end of the output never comes.
-    val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child; echo partial"), timeoutSeconds = 30, readerWaitMs = 300)
-    assertTrue(System.currentTimeMillis() - started < 3_000)
+    // The command runs for a while after it started the other: j3 sees what it started.
+    val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child; echo partial; sleep 1"), timeoutSeconds = 30, readerWaitMs = 300)
+    assertTrue(System.currentTimeMillis() - started < 5_000)
     assertFalse(run.ok)
     assertEquals(0, run.stdout.size)
     assertTrue(run.errors.contains("could not be read to its end"), run.errors)
@@ -200,5 +201,52 @@ class GitCliTest {
     val failed = runProcess(dir, listOf("/bin/sh", "-c", "echo no >&2; exit 127"), timeoutSeconds = 10)
     assertFalse(failed.ok)
     assertEquals("no", failed.errors)
+  }
+
+  @Test
+  fun `a process that j3 did not see the command start is not stopped, and the answer says so`() {
+    val dir = Files.createTempDirectory("j3-git")
+    // The command is over before j3 looks at what it started. What holds its output is then a process like any other:
+    // its number, and the number of its group, say nothing about who started it.
+    val run = runProcess(
+      dir.toString(), listOf("/bin/sh", "-c", "sleep 30 & echo $! > child; echo partial"), timeoutSeconds = 30, readerWaitMs = 300, firstLookMs = 60_000,
+    )
+    val child = ProcessHandle.of(Files.readString(dir.resolve("child")).trim().toLong())
+    try {
+      assertFalse(run.ok)
+      assertEquals(0, run.stdout.size)
+      assertTrue(run.errors.contains("could not be read to its end"), run.errors)
+      assertTrue(run.errors.contains(LEFT_BEHIND), run.errors)
+      assertTrue(child.map { it.isAlive }.orElse(false), "a process nobody saw the command start was stopped")
+    }
+    finally {
+      child.ifPresent { it.destroyForcibly() }
+    }
+  }
+
+  @Test
+  fun `a listing of the processes that hangs does not hold up the stopping of a command`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val process = ProcessBuilder("/bin/sh", "-c", "exec sleep 30").directory(dir.toFile()).start()
+    val marker = dir.resolve("lister")
+    val family = Family(process, grouped = true, began = process.info().startInstant().orElse(java.time.Instant.now()),
+                        ps = listOf("/bin/sh", "-c", "echo $$ > '$marker'; exec sleep 30"))
+    val started = System.currentTimeMillis()
+    killAndWait(family)
+    assertTrue(System.currentTimeMillis() - started < 10_000, "stopping waited for the listing")
+    assertFalse(process.isAlive)
+    // The lister is not left behind either.
+    val lister = Files.readString(marker).trim().toLong()
+    assertFalse(ProcessHandle.of(lister).map { it.isAlive }.orElse(false), "the lister is still running")
+  }
+
+  @Test
+  fun `without perl or ps a command is started as it is`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val there = Files.createFile(dir.resolve("there"))
+    there.toFile().setExecutable(true)
+    assertEquals(null, groupLauncher(dir.resolve("no-perl"), there))
+    assertEquals(null, groupLauncher(there, dir.resolve("no-ps")))
+    assertTrue(groupLauncher(there, there) != null)
   }
 }
