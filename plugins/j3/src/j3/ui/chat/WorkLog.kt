@@ -55,6 +55,9 @@ data class StepDetail(val command: String, val output: String?, val moreLines: I
 private const val TARGET_LIMIT = 160
 private const val DETAIL_LIMIT = 8_000
 private const val TAIL_LINES = 12
+private const val HEAD = TARGET_LIMIT * 8
+private const val OTHER_PATHS = 50
+private const val PATH_LIMIT = 4_096
 private const val MAX_DEPTH = 16
 private val GROUPED = setOf(StepKind.COMMAND, StepKind.READ, StepKind.SEARCH, StepKind.THOUGHT)
 private val AGENT_TOOLS = setOf("Task", "Agent")
@@ -118,20 +121,27 @@ fun workLog(
     }
     val end = when {
       review -> if (permission != null && !open) StepEnd.DONE else if (running) StepEnd.RUNNING else StepEnd.INTERRUPTED
-      tool.status == ToolStatus.DONE -> StepEnd.DONE
+      // Said first: a call the user refused is not shown as one that simply ran, whatever the agent calls it afterwards.
       chosen != null && !chosen.allows -> StepEnd.REJECTED
+      tool.status == ToolStatus.DONE -> StepEnd.DONE
       tool.status == ToolStatus.FAILED -> if (tool.interrupted) StepEnd.INTERRUPTED else StepEnd.FAILED
       running -> StepEnd.RUNNING
       else -> StepEnd.INTERRUPTED
     }
     val waiting = open && end == StepEnd.RUNNING
-    val title = plain(tool.title.removeSurrounding("`"), TARGET_LIMIT, oneLine = true)
+    val start = unwrapped(tool.title)
+    val title = plain(start, TARGET_LIMIT, oneLine = true)
     val path = tool.paths.firstOrNull() ?: tool.diff?.path
     val named = when (kind) {
-      StepKind.COMMAND -> plain(homeShort(dropWord(tool.title.removeSurrounding("`"), "Run"), home), TARGET_LIMIT, oneLine = true)
+      StepKind.COMMAND -> plain(homeShort(dropWord(start, "Run"), home), TARGET_LIMIT, oneLine = true)
       StepKind.READ, StepKind.EDIT ->
-        if (path != null) plain(shownPath(path, workDir, home), TARGET_LIMIT, oneLine = true) + (tool.paths.size - 1).let { if (it > 0) " +$it" else "" }
-        else plain(dropWord(tool.title, "Read", "Edit", "Write", "Delete", "Move"), TARGET_LIMIT, oneLine = true)
+        if (path != null) {
+          // The other files are counted, and the ones that are not in the folder are said not to be.
+          val others = tool.paths.size - 1
+          val outside = tool.paths.drop(1).take(OTHER_PATHS).count { isOutside(shownPath(it, workDir, home)) }
+          plain(shownPath(path, workDir, home), TARGET_LIMIT, oneLine = true) + (if (others > 0) " +$others" else "") + (if (outside > 0) ", $outside outside" else "")
+        }
+        else plain(dropWord(start, "Read", "Edit", "Write", "Delete", "Move"), TARGET_LIMIT, oneLine = true)
       else -> title
     }
     val doing = end == StepEnd.RUNNING
@@ -186,7 +196,7 @@ fun workLog(
     val out = ArrayList<WorkRow>()
     for (item in under[container].orEmpty()) {
       when (item) {
-        is TranscriptItem.AgentMessage -> if (item.text.isNotBlank()) out += WorkRow.Say(item)
+        is TranscriptItem.AgentMessage -> if (item.text.length > HEAD || item.text.isNotBlank()) out += WorkRow.Say(item)
         is TranscriptItem.Thought -> out += WorkRow.Step(StepLine(
           item.key, StepKind.THOUGHT, StepEnd.DONE, "Thought",
           plain(item.text.take(TARGET_LIMIT * 4).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim(), TARGET_LIMIT, oneLine = true),
@@ -197,7 +207,10 @@ fun workLog(
           val line = line(item)
           if (line.kind == StepKind.AGENT && depth < MAX_DEPTH) {
             val children = rows(item.key, depth + 1)
-            out += WorkRow.Agent(line, null, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) })
+            // A subagent that ended well with steps that did not: said on its line, which is what a closed one shows.
+            val failed = children.sumOf { failedIn(it) }
+            val shown = if (failed > 0 && line.note == null && line.end != StepEnd.FAILED && line.end != StepEnd.REJECTED) line.copy(note = "$failed failed") else line
+            out += WorkRow.Agent(shown, null, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) })
           }
           else out += WorkRow.Step(line)
         }
@@ -287,7 +300,8 @@ private fun short(line: StepLine): String = when (line.kind) {
     val first = words.firstOrNull().orEmpty().substringAfterLast('/')
     if (first in TWO_WORDS && words.size > 1 && !words[1].startsWith("-")) "$first ${words[1]}" else first
   }
-  StepKind.READ -> line.target.substringBefore(" +").trimEnd('/').substringAfterLast('/')
+  // A file of the folder by its name; one that is somewhere else keeps its whole place.
+  StepKind.READ -> line.target.substringBefore(" +").let { if (isOutside(it)) it else it.trimEnd('/').substringAfterLast('/') }
   else -> line.target.take(40)
 }
 
@@ -298,6 +312,22 @@ private fun needsOpen(row: WorkRow): Boolean = when (row) {
   is WorkRow.Agent -> row.forcedOpen || row.line.end == StepEnd.RUNNING
   else -> false
 }
+
+private fun failedIn(row: WorkRow): Int = when (row) {
+  is WorkRow.Step -> if (row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED) 1 else 0
+  is WorkRow.Agent -> (if (row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED) 1 else 0) + row.children.sumOf { failedIn(it) }
+  else -> 0
+}
+
+/** Whether a path as [shownPath] gives it is not in the thread's folder. */
+private fun isOutside(shown: String): Boolean = shown.startsWith("/") || shown.startsWith("~") || shown.startsWith("..")
+
+/** The start of [text], enough for one line: nothing after it is looked at or copied. */
+private fun head(text: String): String = if (text.length > HEAD) text.substring(0, HEAD) else text
+
+/** The start of [title], without the backticks agents put round a command. */
+private fun unwrapped(title: String): String =
+  if (title.length >= 2 && title[0] == '`' && title[title.length - 1] == '`') title.substring(1, minOf(title.length - 1, HEAD + 1)) else head(title)
 
 private fun stepsIn(row: WorkRow): Int = when (row) {
   is WorkRow.Step -> if (row.line.kind == StepKind.THOUGHT) 0 else 1
@@ -337,12 +367,15 @@ private fun permissionNote(item: TranscriptItem.Permission): String {
 
 /**
  * [path] as a step shows it: inside [workDir], the part after it; under [home], `~/…`; anywhere else, the whole path.
- * Never with `..` in front: a path that leaves the folder is shown where it really is.
+ * A path that leaves the folder is shown where it really is, not with `..` in front.
  */
 fun shownPath(path: String, workDir: String?, home: String): String {
+  // Too long to work on at a small cost: said as given, which is in full.
+  if (path.length > PATH_LIMIT) return path
   if (!path.startsWith("/")) {
-    // Not a place on the disk as given: said as it is, and never made to look like a file of the folder.
-    return path
+    // From the folder the agent works in, when that is known. Otherwise it is said as given.
+    val base = workDir?.takeIf { it.startsWith("/") && !path.startsWith("~") } ?: return path
+    return shownPath(base.trimEnd('/') + "/" + path, workDir, home)
   }
   val full = normal(path)
   val dir = workDir?.takeIf { it.startsWith("/") }?.let { normal(it) }
@@ -486,7 +519,10 @@ private const val COUNT_CELLS_LIMIT = 250_000L
 fun lineCounts(diff: FileDiff): Pair<Int, Int>? {
   if (diff.after.length.toLong() + (diff.before?.length ?: 0) > COUNT_TEXT_LIMIT) return null
   val after = linesOf(diff.after)
-  val before = linesOf(diff.before ?: return after.size to 0)
+  val old = diff.before ?: return after.size to 0
+  // Only one of the two ends with a line break: a line-by-line count would be one line off.
+  if (old.isNotEmpty() && diff.after.isNotEmpty() && old.endsWith('\n') != diff.after.endsWith('\n')) return null
+  val before = linesOf(old)
   var head = 0
   while (head < before.size && head < after.size && before[head] == after[head]) head++
   var tail = 0

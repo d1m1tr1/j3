@@ -201,15 +201,23 @@ class WorkLogTest {
     // A neighbour whose name begins like the folder's.
     assertEquals("~/work/j3-other/a", shownPath("/Users/me/work/j3-other/a", dir, home))
     assertEquals("/Users/meme/a", shownPath("/Users/meme/a", dir, home))
-    // Not a place on the disk as given: nothing is taken off it.
-    assertEquals("../../etc/hosts", shownPath("../../etc/hosts", dir, home))
+    // A path from the folder is worked out from the folder; without a folder it is said as given.
+    assertEquals("~/etc/hosts", shownPath("../../etc/hosts", dir, home))
+    assertEquals("/etc/hosts", shownPath("../../../../etc/hosts", dir, home))
+    assertEquals("src/a.kt", shownPath("src/a.kt", dir, home))
+    assertEquals("../x", shownPath("../x", null, home))
     for (path in listOf("$dir/../../../../etc/hosts", "$dir/../x", "/etc/hosts", "/Users/me/work/j3x/a")) {
       val shown = shownPath(path, dir, home)
       assertTrue(shown.startsWith("/") || shown.startsWith("~"), shown)
       assertFalse(shown.contains(".."), shown)
     }
     assertEquals("/etc/hosts", line(tool("1", "Edit", "edit", paths = listOf("$dir/../../../../etc/hosts"))).target)
-    assertEquals("src/a.kt +2", line(tool("1", "Read", "read", paths = listOf("$dir/src/a.kt", "/b", "/c"))).target)
+    // The other files a step names are counted, and the ones outside the folder are said to be outside.
+    assertEquals("src/a.kt +2, 1 outside", line(tool("1", "Read", "read", paths = listOf("$dir/src/a.kt", "/b", "$dir/c"))).target)
+    assertEquals("src/a.kt +1", line(tool("1", "Read", "read", paths = listOf("$dir/src/a.kt", "$dir/c"))).target)
+    val reads = rows(tool("1", "Read", "read", paths = listOf("$dir/docs/a.md")), tool("2", "Read", "read", paths = listOf("/etc/hosts")),
+                     tool("3", "Read", "read", paths = listOf("/Users/me/.ssh/config"))).single() as WorkRow.Group
+    assertEquals("a.md, /etc/hosts, ~/.ssh/config", reads.summary)
   }
 
   @Test
@@ -334,4 +342,42 @@ class WorkLogTest {
     assertTrue(rows.isNotEmpty())
     assertTrue((System.nanoTime() - started) / 1_000_000 < 2_000)
   }
+
+  @Test
+  fun `a rejected step is rejected even when the agent calls it completed`() {
+    val done = tool("2", "git push", "execute")
+    assertEquals(listOf(StepEnd.REJECTED, "Rejected", "", "rejected by you"), line(done, perm("2", "reject")).let { listOf(it.end, it.verb, it.meta, it.note) })
+    val rows = rows(tool("1", "ls", "execute"), done, perm("2", "reject"), tool("3", "ls", "execute"))
+    assertEquals(listOf("Ran ls", "Rejected git push", "Ran ls"), shape(rows))
+    assertEquals(listOf("Rejected git push"), shape(outsideFold(rows)))
+  }
+
+  @Test
+  fun `a subagent that ended well says how many of its steps did not`() {
+    val agent = rows(
+      tool("agent", "Review", "other"), tool("a", "make", "execute", ToolStatus.FAILED, parent = "agent"), tool("b", "ls", "execute", parent = "agent"),
+      tool("c", "push", "execute", ToolStatus.FAILED, parent = "agent"), perm("c", "reject"),
+    ).single() as WorkRow.Agent
+    assertEquals("2 failed", agent.line.note)
+    assertNull((rows(tool("agent", "Review", "other"), tool("b", "ls", "execute", parent = "agent")).single() as WorkRow.Agent).line.note)
+  }
+
+  @Test
+  fun `a huge title or path is cut before anything is done with it`() {
+    val wrapped = line(tool("1", "`" + "x".repeat(2_000_000) + "`", "execute")).target
+    assertEquals("x".repeat(160) + "…", wrapped)
+    assertEquals("y".repeat(160) + "…", line(tool("1", "Run " + "y".repeat(2_000_000), "execute")).target)
+    val path = "/" + "a/".repeat(1_000_000)
+    org.junit.jupiter.api.Assertions.assertSame(path, shownPath(path, dir, home))
+    assertEquals("/" + "a/".repeat(80).dropLast(1) + "…", line(tool("1", "Read", "read", paths = listOf(path))).target)
+    assertEquals(listOf("Ran ls"), shape(rows(TranscriptItem.AgentMessage("t1-m1", " \n"), tool("1", "ls", "execute"))))
+  }
+
+  @Test
+  fun `a change of the last line break only is not counted as nothing`() {
+    assertNull(lineCounts(FileDiff("a", "a", "a\n")))
+    assertNull(lineCounts(FileDiff("a", "a\nb\n", "a\nc")))
+    assertEquals(0 to 0, lineCounts(FileDiff("a", "a\n", "a\n")))
+  }
 }
+
