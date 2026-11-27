@@ -10,6 +10,9 @@ import j3.review.ReviewComments
 import j3.worktrees.SetupRunner
 import j3.threads.ThreadStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /** The app's one [ThreadStore] and the live session of each thread that has been used since the app started. */
@@ -41,6 +44,15 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 
   fun close(threadId: String) {
     sessions.remove(threadId)?.close()
+  }
+
+  /**
+   * Ends the thread's session and then removes the thread, off the caller's thread: closing can wait for an answer
+   * that is on its way to the agent.
+   */
+  fun closeAndDelete(threadId: String): Job = scope.launch(Dispatchers.IO) {
+    close(threadId)
+    store.delete(threadId)
   }
 
   /** The app is closing: stop every agent process and make sure nothing that was shown is missing from disk. */

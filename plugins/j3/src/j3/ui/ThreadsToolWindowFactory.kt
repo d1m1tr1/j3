@@ -313,8 +313,8 @@ internal class ThreadsController(private val project: Project, private val scope
                                           "Delete Thread", "Delete", "Cancel", null)
     if (answer != Messages.YES) return
     project.service<ThreadFiles>().close(threadId)
-    sessions.close(threadId)
-    sessions.store.delete(threadId)
+    // Not here: this is the UI thread, and closing a session can wait.
+    sessions.closeAndDelete(threadId)
   }
 }
 

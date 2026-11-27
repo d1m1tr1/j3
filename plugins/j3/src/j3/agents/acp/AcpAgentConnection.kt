@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.channelFlow
@@ -215,10 +216,43 @@ class AcpAgentConnection(
   /** Where permission requests go while a turn is running; null between turns. */
   @Volatile
   private var turn: SendChannel<AgentEvent>? = null
-  private val pendingPermissions = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+  /**
+   * A request of the agent's that waits for the user. [answer] is completed with the answer, or with null to cancel.
+   * [taken] says whether the handler that waits for it got the answer while it was still alive.
+   */
+  private class Pending<T> {
+    val answer = CompletableDeferred<T?>()
+    val taken = CompletableDeferred<Boolean>()
 
-  /** Questions waiting for the user, by request id. Completed with the answers, or with null to cancel. */
-  private val pendingQuestions = ConcurrentHashMap<String, CompletableDeferred<Map<String, List<String>>?>>()
+    /** Hands [value] over. True only when a live handler took it: a handler that was cut off takes nothing. */
+    suspend fun deliver(value: T?): Boolean = answer.complete(value) && taken.await()
+
+    /** For the handler: waits for the answer and says that it has it. Throws when the handler was cut off first. */
+    suspend fun take(): T? {
+      val value = answer.await()
+      currentCoroutineContext().ensureActive()
+      taken.complete(true)
+      return value
+    }
+
+    /** For the handler's `finally`: an answer that comes from now on is taken by nobody. */
+    fun abandon() {
+      taken.complete(false)
+    }
+  }
+
+  private val pendingPermissions = ConcurrentHashMap<String, Pending<String>>()
+
+  /** Questions waiting for the user, by request id. */
+  private val pendingQuestions = ConcurrentHashMap<String, Pending<Map<String, List<String>>>>()
+
+  /** The agent's mode as j3 last set it or the agent last announced it; null before the session exists. */
+  private val knownMode = AtomicReference<String?>(null)
+
+  /** Mode announcements that came while no turn was collecting, for [modeAnnouncements]. Only the newest are kept. */
+  private val announced = kotlinx.coroutines.channels.Channel<AgentEvent.ModeChanged>(16, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+
+  override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = announced.receiveAsFlow()
 
   /** Set when the running turn is being cancelled: a question that comes after that is not shown. */
   @Volatile
@@ -266,6 +300,7 @@ class AcpAgentConnection(
       client.newSession(parameters) { _, _ -> Operations() }
     }
     this.session = session
+    if (session.modesSupported) knownMode.set(session.currentMode.value.value)
     val effort = selectOption(session, SessionConfigOptionCategory.THOUGHT_LEVEL, "effort")
     effortConfigId = effort?.id
     val efforts = choices(effort)
@@ -405,10 +440,10 @@ class AcpAgentConnection(
   // True only when the agent's request was still waiting and this is the answer it gets. What the protocol then
   // does with the answer on its way out is not known here.
   override suspend fun deliverPermission(requestId: String, choiceId: String?): Boolean =
-    pendingPermissions.remove(requestId)?.complete(choiceId) ?: false
+    pendingPermissions.remove(requestId)?.deliver(choiceId) ?: false
 
   override suspend fun deliverQuestion(requestId: String, answers: Map<String, List<String>>?): Boolean =
-    pendingQuestions.remove(requestId)?.complete(answers) ?: false
+    pendingQuestions.remove(requestId)?.deliver(answers) ?: false
 
   override suspend fun selectModel(modelId: String) {
     val session = session ?: return
@@ -421,10 +456,12 @@ class AcpAgentConnection(
   override suspend fun selectMode(modeId: String): Boolean {
     val session = session ?: return false
     if (!session.modesSupported || session.availableModes.none { it.id.value == modeId }) return false
-    val before = session.currentMode.value.value
+    // Not the library's own record: that one follows mode updates only, and some agents never send one.
+    val before = knownMode.get() ?: session.currentMode.value.value
     if (before == modeId) return true
     try {
       session.setMode(SessionModeId(modeId))
+      knownMode.set(modeId)
     }
     catch (e: CancellationException) {
       throw e
@@ -483,7 +520,34 @@ class AcpAgentConnection(
 
   private fun dismissPendingPermissions() {
     val ids = pendingPermissions.keys.toList()
-    for (id in ids) pendingPermissions.remove(id)?.complete(null)
+    for (id in ids) pendingPermissions.remove(id)?.answer?.complete(null)
+  }
+
+  /**
+   * The mode an update of the agent's says the session is in now, when that is news: a mode update, or a change of
+   * the config option that holds the mode. Null for any other update and for a mode that is already known.
+   */
+  @OptIn(UnstableApi::class)
+  internal fun modeAnnounced(update: SessionUpdate): AgentEvent.ModeChanged? {
+    val modeId = when (update) {
+      is SessionUpdate.CurrentModeUpdate -> update.currentModeId.value
+      is SessionUpdate.ConfigOptionUpdate -> update.configOptions.filterIsInstance<SessionConfigOption.Select>().firstOrNull { isModeOption(it) }?.currentValue?.value
+      else -> null
+    } ?: return null
+    return if (knownMode.getAndSet(modeId) == modeId) null else AgentEvent.ModeChanged(modeId)
+  }
+
+  /** An update that came while no turn was collecting. Only the command list and the agent's mode are kept. */
+  internal suspend fun notified(notification: SessionUpdate) {
+    modeAnnounced(notification)?.let { announced.trySend(it) }
+    if (notification !is SessionUpdate.AvailableCommandsUpdate) return
+    // One at a time with the start of a turn, so a list is passed on once and never after a newer one.
+    commandsOrder.withLock {
+      commandsOutsideTurn.set(commands(notification))
+      val sink = turn ?: return
+      val waiting = commandsOutsideTurn.getAndSet(null) ?: return
+      if (!sink.trySend(waiting).isSuccess) commandsOutsideTurn.compareAndSet(null, waiting)
+    }
   }
 
   /**
@@ -500,8 +564,8 @@ class AcpAgentConnection(
     }
     val fields = questionFields(form.requestedSchema)
     val requestId = UUID.randomUUID().toString()
-    val answer = CompletableDeferred<Map<String, List<String>>?>()
-    pendingQuestions[requestId] = answer
+    val pending = Pending<Map<String, List<String>>>()
+    pendingQuestions[requestId] = pending
     if (turnCancelled) {
       pendingQuestions.remove(requestId)
       return CreateElicitationResponse(ElicitationAction.Cancel)
@@ -510,12 +574,13 @@ class AcpAgentConnection(
       sink.send(AgentEvent.QuestionAsked(
         requestId, (request.scope as? ElicitationScope.Session)?.toolCallId?.value, request.message, fields, autoAnswerSeconds(request._meta),
       ))
-      val given = answer.await()
+      val given = pending.take()
       return CreateElicitationResponse(
         if (given == null) ElicitationAction.Cancel else ElicitationAction.Accept(questionAnswer(fields, given, form.requestedSchema))
       )
     }
     finally {
+      pending.abandon()
       // Still pending here means the agent took the question back (Codex does after its time limit).
       if (pendingQuestions.remove(requestId) != null) sink.trySend(AgentEvent.QuestionWithdrawn(requestId))
     }
@@ -524,7 +589,7 @@ class AcpAgentConnection(
   /** Every open question is cancelled at the agent. Nothing is ever answered here on the user's behalf. */
   private fun cancelPendingQuestions() {
     val ids = pendingQuestions.keys.toList()
-    for (id in ids) pendingQuestions.remove(id)?.complete(null)
+    for (id in ids) pendingQuestions.remove(id)?.answer?.complete(null)
   }
 
   private fun map(update: SessionUpdate): List<AgentEvent> = when (update) {
@@ -550,7 +615,8 @@ class AcpAgentConnection(
                                  paths(update.locations, update.content), kind = update.kind?.name?.lowercase())
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
-    is SessionUpdate.CurrentModeUpdate -> listOf(AgentEvent.ModeChanged(update.currentModeId.value))
+    // In either form the agent reports it: as a mode update, or as a change of its mode option.
+    is SessionUpdate.CurrentModeUpdate, is SessionUpdate.ConfigOptionUpdate -> listOfNotNull(modeAnnounced(update))
     else -> emptyList()
   }
 
@@ -588,68 +654,71 @@ class AcpAgentConnection(
   private fun diff(content: List<ToolCallContent>?): FileDiff? =
     content.orEmpty().filterIsInstance<ToolCallContent.Diff>().firstOrNull()?.let { FileDiff(it.path, it.oldText, it.newText) }
 
+  /**
+   * A permission request from the agent. Suspends until it is answered or dismissed, or the turn ends. A request
+   * whose handler is cut off can no longer be answered.
+   */
+  internal suspend fun askPermission(toolCall: SessionUpdate.ToolCallUpdate, permissions: List<PermissionOption>): RequestPermissionResponse {
+    val sink = turn ?: return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
+    // A permission request is a separate message from the updates of the turn, and can overtake the tool call it is
+    // about. Hold it until that tool call has been shown, so the chat never asks about something not yet on screen.
+    // The wait is bounded: an agent may ask about a tool call it never announced.
+    val toolCallId = toolCall.toolCallId.value
+    withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
+    if (toolCall.kind == ToolKind.SWITCH_MODE || toolCallId in planReviews) {
+      // A plan review carries the plan in the request. It is shown as the text of the tool call, which is made
+      // here when the agent never announced it (Codex does not).
+      if (toolCallId !in announcedToolCalls.value) {
+        sink.send(AgentEvent.ToolCallStarted(toolCallId, toolCall.title ?: "Plan", "switch_mode"))
+        announcedToolCalls.update { it + toolCallId }
+      }
+      (output(toolCall.content) ?: planText(toolCall.rawInput))?.let { sink.send(AgentEvent.ToolCallUpdated(toolCallId, null, null, it, null)) }
+    }
+    val requestId = UUID.randomUUID().toString()
+    val pending = Pending<String>()
+    pendingPermissions[requestId] = pending
+    // Held back for its tool call, the request can come after the turn was cancelled: then it is not shown.
+    if (turnCancelled) {
+      pendingPermissions.remove(requestId)
+      return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
+    }
+    val choices = permissions.map {
+      PermissionChoice(
+        id = it.optionId.value,
+        label = it.name,
+        allows = it.kind == PermissionOptionKind.ALLOW_ONCE || it.kind == PermissionOptionKind.ALLOW_ALWAYS,
+        once = it.kind == PermissionOptionKind.ALLOW_ONCE || it.kind == PermissionOptionKind.REJECT_ONCE,
+      )
+    }
+    try {
+      sink.send(AgentEvent.PermissionAsked(
+        requestId, toolCallId, toolCall.title ?: "Permission needed", choices,
+        toolKind = toolCall.kind?.name?.lowercase(),
+        paths = paths(toolCall.locations, toolCall.content),
+      ))
+      val chosen = pending.take()
+      return RequestPermissionResponse(
+        if (chosen == null) RequestPermissionOutcome.Cancelled else RequestPermissionOutcome.Selected(PermissionOptionId(chosen))
+      )
+    }
+    finally {
+      // Whoever waited is gone, or has its answer: the request is not left behind as one that can be answered.
+      pending.abandon()
+      pendingPermissions.remove(requestId)
+    }
+  }
+
   /** What the agent may ask of j3: permission for a tool call, and an answer to a question. j3 advertises nothing else. */
   private inner class Operations : ClientSessionOperations {
     override suspend fun requestPermissions(
       toolCall: SessionUpdate.ToolCallUpdate,
       permissions: List<PermissionOption>,
       _meta: JsonElement?,
-    ): RequestPermissionResponse {
-      val sink = turn ?: return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
-      // A permission request is a separate message from the updates of the turn, and can overtake the tool call it is
-      // about. Hold it until that tool call has been shown, so the chat never asks about something not yet on screen.
-      // The wait is bounded: an agent may ask about a tool call it never announced.
-      val toolCallId = toolCall.toolCallId.value
-      withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
-      if (toolCall.kind == ToolKind.SWITCH_MODE || toolCallId in planReviews) {
-        // A plan review carries the plan in the request. It is shown as the text of the tool call, which is made
-        // here when the agent never announced it (Codex does not).
-        if (toolCallId !in announcedToolCalls.value) {
-          sink.send(AgentEvent.ToolCallStarted(toolCallId, toolCall.title ?: "Plan", "switch_mode"))
-          announcedToolCalls.update { it + toolCallId }
-        }
-        (output(toolCall.content) ?: planText(toolCall.rawInput))?.let { sink.send(AgentEvent.ToolCallUpdated(toolCallId, null, null, it, null)) }
-      }
-      val requestId = UUID.randomUUID().toString()
-      val answer = CompletableDeferred<String?>()
-      pendingPermissions[requestId] = answer
-      // Held back for its tool call, the request can come after the turn was cancelled: then it is not shown.
-      if (turnCancelled) {
-        pendingPermissions.remove(requestId)
-        return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
-      }
-      val choices = permissions.map {
-        PermissionChoice(
-          id = it.optionId.value,
-          label = it.name,
-          allows = it.kind == PermissionOptionKind.ALLOW_ONCE || it.kind == PermissionOptionKind.ALLOW_ALWAYS,
-          once = it.kind == PermissionOptionKind.ALLOW_ONCE || it.kind == PermissionOptionKind.REJECT_ONCE,
-        )
-      }
-      sink.send(AgentEvent.PermissionAsked(
-        requestId, toolCallId, toolCall.title ?: "Permission needed", choices,
-        toolKind = toolCall.kind?.name?.lowercase(),
-        paths = paths(toolCall.locations, toolCall.content),
-      ))
-      val chosen = answer.await()
-      return RequestPermissionResponse(
-        if (chosen == null) RequestPermissionOutcome.Cancelled else RequestPermissionOutcome.Selected(PermissionOptionId(chosen))
-      )
-    }
+    ): RequestPermissionResponse = askPermission(toolCall, permissions)
 
     @OptIn(UnstableApi::class)
     override suspend fun createElicitation(request: CreateElicitationRequest): CreateElicitationResponse = elicit(request)
 
-    override suspend fun notify(notification: SessionUpdate, _meta: JsonElement?) {
-      // Updates that belong to a turn arrive through the prompt flow. Outside a turn only the command list is kept.
-      if (notification !is SessionUpdate.AvailableCommandsUpdate) return
-      // One at a time with the start of a turn, so a list is passed on once and never after a newer one.
-      commandsOrder.withLock {
-        commandsOutsideTurn.set(commands(notification))
-        val sink = turn ?: return
-        val waiting = commandsOutsideTurn.getAndSet(null) ?: return
-        if (!sink.trySend(waiting).isSuccess) commandsOutsideTurn.compareAndSet(null, waiting)
-      }
-    }
+    override suspend fun notify(notification: SessionUpdate, _meta: JsonElement?) = notified(notification)
   }
 }

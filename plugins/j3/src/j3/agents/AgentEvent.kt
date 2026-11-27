@@ -236,6 +236,12 @@ interface AgentConnection {
 
   /** Switches the agent to one of its own modes. False when the agent has no such mode or refused the switch. */
   suspend fun selectMode(modeId: String): Boolean
+
+  /**
+   * The modes the agent says it went into while no turn was running. What it says during a turn comes through
+   * [prompt]. One collector at a time.
+   */
+  val modeAnnouncements: Flow<AgentEvent.ModeChanged> get() = kotlinx.coroutines.flow.emptyFlow()
   suspend fun cancel()
   fun close()
 }

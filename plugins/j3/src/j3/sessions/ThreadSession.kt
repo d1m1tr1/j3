@@ -110,6 +110,12 @@ class ThreadSession(
   @Volatile private var connection: AgentConnection? = null
   @Volatile private var stopRequested = false
 
+  /** Listens to what the current connection says about the agent's mode between turns. Ends with the connection. */
+  @Volatile private var announcements: Job? = null
+
+  /** The mode of the agent's own that the last notice about an unpicked mode between turns was written for. */
+  @Volatile private var lastMismatch: String? = null
+
   /** Whether the current connection picked up the thread's earlier agent session. */
   @Volatile private var resumed = false
 
@@ -1094,6 +1100,34 @@ class ThreadSession(
     if (putBack) applyMode(connection, atStart = false)
   }
 
+  /**
+   * The agent says, with no turn running, that it is in the mode [modeId]. The thread's mode: nothing to do. Any
+   * other mode is one nobody picked: the agent is put back in the thread's mode. One notice is written for a mode,
+   * not one for each time the agent says it again.
+   */
+  private suspend fun modeAnnouncedBetweenTurns(connection: AgentConnection, modeId: String) {
+    val notice = modeLock.withLock {
+      val current = store.get(threadId)?.permissionMode ?: return
+      if (agent.modeIds[current] == modeId) {
+        lastMismatch = null
+        return
+      }
+      val said = lastMismatch == modeId
+      lastMismatch = modeId
+      val mode = agent.modeIds.entries.firstOrNull { it.value == modeId }?.key
+      when {
+        said -> null
+        mode == null -> "The agent says it is now in its own mode \"$modeId\", which j3 has no name for. This thread stays in ${current.label}, and the agent was told to go back to it."
+        else -> "The agent says it is now in its ${mode.label} mode, which you did not pick. This thread stays in ${current.label}, and the agent was told to go back to it."
+      }
+    }
+    if (notice != null) {
+      store.append(threadId, TranscriptItem.Notice("mode-${System.nanoTime()}", notice, isError = false))
+      store.flush(threadId)
+    }
+    if (this.connection === connection) applyMode(connection, atStart = false)
+  }
+
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */
   suspend fun selectModel(modelId: String) {
     store.update(threadId) { it.copy(modelId = modelId) }
@@ -1295,6 +1329,8 @@ class ThreadSession(
         dropConnection()
         return null
       }
+      // From here on: what the agent says about its mode before j3 put it in the thread's mode is not news.
+      announcements = scope.launch { fresh.modeAnnouncements.collect { modeAnnouncedBetweenTurns(fresh, it.modeId) } }
       return fresh
     }
     catch (e: CancellationException) {
@@ -1309,6 +1345,9 @@ class ThreadSession(
   }
 
   private fun dropConnection() {
+    announcements?.cancel()
+    announcements = null
+    lastMismatch = null
     connection?.close()
     connection = null
   }
