@@ -120,9 +120,9 @@ class J3Settings(
 
   /**
    * The settings this version knows as the file held them when it was last read or written here. A write changes
-   * in the file only what differs from this. Used under [DISK].
+   * in the file only what differs from this. Without a file these are the defaults. Used under [DISK].
    */
-  private var base: JsonObject = JsonObject(emptyMap())
+  private var base: JsonObject = encoded(SettingsValues())
 
   /** The agents that were taken out for a key in their command: id to name. Used under [lock]. */
   private val droppedIds = HashMap<String, String>()
@@ -190,12 +190,23 @@ class J3Settings(
   private fun put(values: SettingsValues) {
     val bad = values.customAgents.filter { j3.agents.carriesSecret(it.command) }
     val fresh = bad.count { it.id !in droppedIds }
-    for (agent in bad) droppedIds[agent.id] = agent.name
+    for (agent in bad) droppedIds[agent.id] = shownName(agent)
     // The agents are not named: this goes to the log, and a name could be the key.
     if (fresh > 0) notice("$fresh custom ${if (fresh == 1) "agent was" else "agents were"} not kept: the command carries a key or a token, and j3 does not keep those.")
     _values.value = if (bad.isEmpty()) values
-                    else values.copy(customAgents = values.customAgents - bad.toSet(), droppedAgents = (values.droppedAgents + bad.map { it.name }).distinct())
+                    else values.copy(customAgents = values.customAgents - bad.toSet(), droppedAgents = (values.droppedAgents + bad.map(::shownName)).distinct())
     _notify.value = values.notify
+  }
+
+  /**
+   * The name a warning gives an agent that was taken out. Not its own name when that name and the command share a
+   * word of some length: the name could then be the key.
+   */
+  private fun shownName(agent: CustomAgent): String {
+    val name = agent.name.trim()
+    val parts = agent.command.drop(1).flatMap { it.split(Regex("[=:\\s]+")) }.filter { it.length >= SHARED_LENGTH }
+    val shared = parts.any { it in name } || name.length >= SHARED_LENGTH && agent.command.drop(1).any { name in it }
+    return if (shared || name.isEmpty()) UNNAMED else name
   }
 
   /** Changes the settings in memory only. [save] writes them. Gives the settings as they are afterwards. */
@@ -216,59 +227,80 @@ class J3Settings(
    */
   private fun fileNow(): JsonObject? {
     val there = Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-    if (!there) return JsonObject(emptyMap())
+    if (!there) return noFile()
     val hash = try { hashOf(Files.readAllBytes(file)) } catch (_: java.io.IOException) { null }
     if (hash != null && hash == readHash) return read ?: JsonObject(emptyMap())
     // Moved aside when it cannot be read, as at the start: it is never written over.
-    val loaded = readFile() ?: return if (blocked) null else JsonObject(emptyMap())
+    val loaded = readFile() ?: return if (blocked) null else noFile()
     return loaded.whole
+  }
+
+  /** There is no file to go by: every setting in memory that is not a default is written. Under [DISK]. */
+  private fun noFile(): JsonObject {
+    base = encoded(SettingsValues())
+    return JsonObject(emptyMap())
   }
 
   private fun idOf(entry: kotlinx.serialization.json.JsonElement): String? = ((entry as? JsonObject)?.get("id") as? JsonPrimitive)?.content
 
   /**
-   * A list of entries with ids, as it is written: [now] with what changed in the file meanwhile. An entry counts as
-   * changed here when it differs from [was]. An entry that only the file has stays, at the end: another j3 added
-   * it, or it is an agent that was taken out for a key and whose warning is still open. An entry the file no
-   * longer has and that was not changed here is gone. The ids in [dismissed] are never written.
+   * A list of entries with ids, as it is written: [now] with what changed in the file meanwhile. Null for a list
+   * that the file does not have and that was not changed here.
+   *
+   * An entry is changed here in the fields that differ from [was], and only those are written into it. An entry
+   * that only the file has stays: another j3 added it, or it is an agent that was taken out for a key and whose
+   * warning is still open ([held]). An entry the file no longer has and that was not changed here is gone. The
+   * ids in [dismissed] are never written. The order is the file's, unless the order was changed here.
    */
-  private fun mergedList(there: JsonArray?, was: JsonArray?, now: JsonArray, dismissed: Set<String>): JsonArray {
-    if (now.any { idOf(it) == null }) return if (there == null || now != was) now else there
-    if (there == null) return now
+  private fun mergedList(there: JsonArray?, was: JsonArray?, now: JsonArray, dismissed: Set<String>, held: Set<String>): JsonArray? {
+    if (now.any { idOf(it) == null }) return if (now != was) now else there
+    if (there == null) return now.takeIf { it != was }
     val thereById = there.filter { idOf(it) != null }.associateBy { idOf(it)!! }
     val wasById = was.orEmpty().filter { idOf(it) != null }.associateBy { idOf(it)!! }
     val mine = now.associateBy { idOf(it)!! }
-    val kept = now.mapNotNull { entry ->
-      val id = idOf(entry)!!
+    val kept = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+    for ((id, entry) in mine) {
       val other = thereById[id] as? JsonObject
-      val changedHere = entry != wasById[id]
+      val before = wasById[id] as? JsonObject
+      val changedHere = entry != before
       when {
-        other == null -> entry.takeIf { changedHere }
-        // The fields of its own that this version does not know stay with the entry.
-        changedHere -> JsonObject(other + (entry as JsonObject))
-        else -> other
+        other == null -> if (changedHere) kept[id] = entry
+        // What the entry holds beside that stays: a field another j3 changed, and a field this version does not know.
+        changedHere -> kept[id] = JsonObject(other + (entry as JsonObject).filter { (field, value) -> before == null || value != before[field] })
+        else -> kept[id] = other
       }
     }
-    val others = there.filter { entry ->
-      val id = idOf(entry) ?: return@filter true
-      id !in mine && id !in wasById && id !in dismissed
+    fun stays(entry: kotlinx.serialization.json.JsonElement): Boolean {
+      val id = idOf(entry) ?: return true
+      return id !in mine && id !in dismissed && (id !in wasById || id in held)
     }
-    return JsonArray(kept + others)
+    // The order was changed here when the entries that were there stand otherwise, or a new one stands before one of them.
+    val ids = mine.keys.toList()
+    val reordered = ids.filter { it in wasById } != wasById.keys.filter { it in mine } ||
+                    ids.indexOfFirst { it !in wasById }.let { first -> first >= 0 && first < ids.indexOfLast { it in wasById } }
+    return JsonArray(
+      if (reordered) kept.values + there.filter(::stays)
+      else there.mapNotNull { entry -> idOf(entry)?.let { kept[it] } ?: entry.takeIf(::stays) } + kept.filterKeys { it !in thereById }.values
+    )
   }
 
-  /** The file as it is written: [there] with what was changed here since [base], and the fields nobody here knows. */
-  private fun merged(there: JsonObject, now: JsonObject, dismissed: Set<String>): JsonObject {
-    val known = now.mapValues { (key, value) ->
+  /**
+   * The file as it is written: [there] with what was changed here since [base], and the fields nobody here knows.
+   * A setting that the file does not have and that was not changed here is not written: it has its default.
+   */
+  private fun merged(there: JsonObject, now: JsonObject, dismissed: Set<String>, held: Set<String>): JsonObject {
+    val known = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+    for ((key, value) in now) {
       val other = there[key]
       val was = base[key]
       when (value) {
         is JsonObject -> {
-          val otherFields = other as? JsonObject
           val wasFields = was as? JsonObject
-          JsonObject(otherFields.orEmpty() + value.filter { (field, mine) -> otherFields == null || field !in otherFields || mine != wasFields?.get(field) })
+          val fields = (other as? JsonObject).orEmpty() + value.filter { (field, mine) -> mine != wasFields?.get(field) }
+          if (fields.isNotEmpty() || other != null) known[key] = JsonObject(fields)
         }
-        is JsonArray -> mergedList(other as? JsonArray, was as? JsonArray, value, dismissed)
-        else -> if (other == null || value != was) value else other
+        is JsonArray -> mergedList(other as? JsonArray, was as? JsonArray, value, dismissed, held)?.let { known[key] = it }
+        else -> if (value != was) known[key] = value else if (other != null) known[key] = other
       }
     }
     return JsonObject(mapOf("version" to JsonPrimitive(VERSION)) + there.filterKeys { it != "version" } + known)
@@ -277,23 +309,28 @@ class J3Settings(
   /**
    * Writes the settings as they are now. Only what was changed here since the file was last read or written is
    * changed in the file: what another j3 or the user wrote meanwhile stays, and so do the fields this version does
-   * not know. What the file held beside that is taken into memory. The file is written beside its place under a
-   * name of its own and moved in. One write at a time in this process.
+   * not know. What the file held beside that is taken into memory: true when that changed the settings in memory.
+   * The file is written beside its place under a name of its own and moved in. One write at a time in this process.
    *
    * A file that changes between the look at it and the move is written over: nothing locks the file.
    */
-  fun save() {
+  fun save(): Boolean {
     synchronized(DISK) {
-      if (blocked) return
+      if (blocked) return false
       Files.createDirectories(file.parent)
-      val there = fileNow() ?: return
+      val there = fileNow() ?: return false
       while (true) {
         val mine = _values.value
-        // The warning about these agents was closed: they leave the file.
-        val dismissed = synchronized(lock) { droppedIds.filterValues { it !in mine.droppedAgents }.keys.toSet() }
-        val whole = merged(there, encoded(mine), dismissed)
+        // The agents whose warning was closed leave the file. The ones whose warning is open stay in it as they are.
+        val (dismissed, held) = synchronized(lock) {
+          val closed = droppedIds.filterValues { it !in mine.droppedAgents }.keys.toSet()
+          closed to droppedIds.keys - closed
+        }
+        val whole = merged(there, encoded(mine), dismissed, held)
         val taken = try {
-          json.decodeFromJsonElement(SettingsValues.serializer(), whole).copy(droppedAgents = mine.droppedAgents)
+          val decoded = json.decodeFromJsonElement(SettingsValues.serializer(), whole)
+          // An agent with an open warning is not an agent of the settings, whatever the file holds of it.
+          decoded.copy(customAgents = decoded.customAgents.filterNot { it.id in held && !j3.agents.carriesSecret(it.command) }, droppedAgents = mine.droppedAgents)
         }
         catch (_: Exception) {
           mine
@@ -302,7 +339,6 @@ class J3Settings(
         // The settings as the file will hold them, for this version; null when memory changed and the file is made again.
         val settled = synchronized(lock) {
           if (_values.value != mine) return@synchronized null
-          droppedIds -= dismissed
           if (taken != mine) put(taken)
           _values.value
         } ?: continue
@@ -315,10 +351,12 @@ class J3Settings(
         finally {
           Files.deleteIfExists(temp)
         }
+        // Only now: a write that failed is made again with the same agents left out.
+        synchronized(lock) { droppedIds -= dismissed }
         read = whole
         readHash = hashOf(text.toByteArray(Charsets.UTF_8))
         base = encoded(settled)
-        return
+        return settled != mine
       }
     }
   }
@@ -331,6 +369,12 @@ class J3Settings(
     save()
   }
 }
+
+/** How long a word must be that a name and a command share for the name to count as a possible key. */
+private const val SHARED_LENGTH = 8
+
+/** What a warning calls an agent whose own name is not shown. */
+private const val UNNAMED = "An agent"
 
 /** Moves [file] to `<name>.bad`, or to `<name>.bad.1` and so on when that name is taken. */
 private fun moveAside(file: Path) {

@@ -104,9 +104,8 @@ class BackgroundSettings(
     settings.change(how)
     tell()
     lastWrite = onDisk("written") {
-      settings.save()
-      // A write takes in what another j3 wrote into the file meanwhile.
-      tell()
+      // A write takes in what another j3 wrote into the file meanwhile. Then, and only then, there is news.
+      if (settings.save()) tell()
     }
   }
 
