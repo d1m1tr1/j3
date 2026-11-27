@@ -123,8 +123,14 @@ class ThreadSession(
   /** The mode of the agent's own that the last notice about an unpicked mode between turns was written for. */
   @Volatile private var lastMismatch: String? = null
 
-  /** Numbers the counts of changed lines, so a slow one does not write over a newer one. Guarded by itself. */
-  private val lineCounts = java.util.concurrent.atomic.AtomicLong()
+  /** Guards [counting] and [countAgain]. */
+  private val countState = Any()
+
+  /** Whether a count of the changed lines runs. */
+  private var counting = false
+
+  /** Whether a turn ended while that count ran: the thread is counted once more when it is over. */
+  private var countAgain = false
 
   /** Whether the current connection picked up the thread's earlier agent session. */
   @Volatile private var resumed = false
@@ -217,6 +223,9 @@ class ThreadSession(
 
   /** How long a cancel may take before the agent is given up on. */
   internal var cancelTimeoutMs = 5_000L
+
+  /** How long a count of the changed lines may take. A count that takes longer is stopped and leaves no numbers. */
+  internal var countLimitMs = 20_000L
 
   /** A seam for tests: runs in an answer after it took its request, and before it writes a mode or calls the agent. */
   internal var afterClaim: (suspend () -> Unit)? = null
@@ -786,33 +795,59 @@ class ThreadSession(
 
   /**
    * Counts the lines the thread changed and keeps them on the thread, for the thread list. On the side: the turn is
-   * over and recorded before this starts, and nothing waits for it. A count that fails leaves no counts.
+   * over and recorded before this starts, and nothing waits for it. One count runs at a time. A turn that ends
+   * while a count runs asks for one more: that count is not written, because it is older than the turn, and the
+   * thread is counted once again afterwards, however many turns ended meanwhile. A count that fails, or takes
+   * longer than [countLimitMs], leaves no counts.
    */
   private fun countChangedLines() {
-    val thread = store.get(threadId) ?: return
-    val base = thread.baseCommit ?: return
-    val mine = lineCounts.incrementAndGet()
-    scope.launch(Dispatchers.IO) {
-      // Interruptible: when the session's scope ends, the git command that is running is stopped with it.
-      val lines = try {
-        kotlinx.coroutines.runInterruptible { countLines(thread.workDir, base) }
+    if (store.get(threadId)?.baseCommit == null) return
+    synchronized(countState) {
+      if (counting) {
+        countAgain = true
+        return
       }
-      catch (e: CancellationException) {
-        throw e
-      }
-      catch (_: Exception) {
-        null
-      }
-      ensureActive()
-      try {
-        // Decided in one step with the write: a later turn has counted, or is counting, and its word is the newer
-        // one; and counts for a folder or a commit the thread has left are not the thread's.
-        store.setLines(threadId, lines) { lineCounts.get() == mine && it.workDir == thread.workDir && it.baseCommit == base }
-      }
-      catch (e: Exception) {
-        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: the line counts of thread $threadId could not be saved", e)
+      counting = true
+      countAgain = false
+    }
+    val job = scope.launch(Dispatchers.IO) {
+      while (true) {
+        val thread = store.get(threadId)
+        val base = thread?.baseCommit
+        val lines = if (thread == null || base == null) null else try {
+          // Interruptible: when the limit is reached, or the session's scope ends, the git command that runs is stopped.
+          withTimeoutOrNull(countLimitMs) { kotlinx.coroutines.runInterruptible { countLines(thread.workDir, base) } }
+        }
+        catch (e: CancellationException) {
+          throw e
+        }
+        catch (_: Exception) {
+          null
+        }
+        ensureActive()
+        // Decided in one step with the write: a turn that ended meanwhile makes this count the older word, and it
+        // is taken again; and counts for a folder or a commit the thread has left are not the thread's.
+        val again = synchronized(countState) {
+          if (countAgain) {
+            countAgain = false
+            true
+          }
+          else {
+            counting = false
+            if (thread != null && base != null) try {
+              store.setLines(threadId, lines) { it.workDir == thread.workDir && it.baseCommit == base }
+            }
+            catch (e: Exception) {
+              com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: the line counts of thread $threadId could not be saved", e)
+            }
+            false
+          }
+        }
+        if (!again) return@launch
       }
     }
+    // Cut off, or never run: the next turn's count is not kept waiting for this one.
+    job.invokeOnCompletion { cause -> if (cause != null) synchronized(countState) { counting = false; countAgain = false } }
   }
 
   /** A request from the agent: answered at once if the thread's mode covers it, shown to the user otherwise. */

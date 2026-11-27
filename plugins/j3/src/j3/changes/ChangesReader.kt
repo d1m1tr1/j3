@@ -42,7 +42,11 @@ fun lineTotals(changes: ThreadChanges): Pair<Int, Int>? =
  *
  * Reading only: nothing here stages, commits or otherwise changes the repository.
  */
-class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) {
+class ChangesReader(
+  private val worktrees: WorktreeManager = WorktreeManager(),
+  /** The most git may print for one list. A list that is longer is a problem, not a part of a list. */
+  private val maxOutputBytes: Int = j3.git.GIT_MAX_OUTPUT_BYTES,
+) {
   fun read(workDir: String, baseCommit: String?): ThreadChanges = oneGitAtATime(workDir) { readNow(workDir, baseCommit) }
 
   /**
@@ -77,7 +81,7 @@ class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) 
 
       // What is uncommitted, and which files git does not track yet. Renames are reported as a delete and an add
       // everywhere here, so every entry is exactly one path.
-      val status = runGit(workDir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+      val status = runGit(workDir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", maxOutputBytes = maxOutputBytes)
       if (!status.ok) return failed(status)
       val dirty = HashSet<String>()
       val untracked = ArrayList<String>()
@@ -89,14 +93,14 @@ class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) 
       }
 
       // The trailing "--" tells git the id is a revision even if a file happens to have the same name.
-      val names = runGit(workDir, "diff", "--name-status", "-z", "--no-renames", baseCommit, "--")
+      val names = runGit(workDir, "diff", "--name-status", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
       if (!names.ok) return failed(names)
       val kinds = HashMap<String, ChangeKind>()
       for (pair in names.fields().chunked(2)) {
         if (pair.size < 2) continue
         kinds[pair[1]] = when (pair[0].firstOrNull()) { 'A' -> ChangeKind.ADDED; 'D' -> ChangeKind.DELETED; else -> ChangeKind.MODIFIED }
       }
-      val counts = runGit(workDir, "diff", "--numstat", "-z", "--no-renames", baseCommit, "--")
+      val counts = runGit(workDir, "diff", "--numstat", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
       if (!counts.ok) return failed(counts)
 
       val byPath = HashMap<String, FileChange>()

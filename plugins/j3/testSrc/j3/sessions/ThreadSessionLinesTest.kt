@@ -102,24 +102,101 @@ class ThreadSessionLinesTest {
   }
 
   @Test
-  fun `the counts a turn's end wrote are not replaced by an older turn's late count`() = withTempHome { home ->
+  fun `a count that ends after a newer turn is not written - the thread is counted once more`() = withTempHome { home ->
     agentTest { background ->
       val real = home.toRealPath()
       val project = gitRepo(real.resolve("src").resolve("postplan"))
       val store = ThreadStore()
       val id = store.create(project.toString(), "replay", null, "New thread").id
-      // The first count is slow and comes back after the second.
+      // The first count is slow: the second turn ends while it runs.
       val calls = java.util.concurrent.atomic.AtomicInteger()
       val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val seen = java.util.concurrent.CopyOnWriteArrayList<Int?>()
       val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), countLines = { _, _ ->
         if (calls.incrementAndGet() == 1) { kotlinx.coroutines.runBlocking { slow.await() }; 1 to 1 } else 7 to 2
       })
+      val watching = launch { store.revision.collect { seen += store.get(id)?.linesAdded } }
       session.send("pwd")
       session.send("pwd")
-      withTimeout(10_000) { while (store.get(id)!!.linesAdded != 7) delay(10) }
+      delay(200)
+      assertEquals(1, calls.get())
       slow.complete(Unit)
-      delay(300)
+      withTimeout(10_000) { while (store.get(id)!!.linesAdded != 7) delay(10) }
+      delay(200)
+      watching.cancel()
       assertEquals(7 to 2, store.get(id)!!.let { it.linesAdded to it.linesRemoved })
+      assertEquals(2, calls.get())
+      assertEquals(false, 1 in seen)
     }
+  }
+
+  @Test
+  fun `turns that end while a count runs make one more count, not one each`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = gitRepo(real.resolve("src").resolve("postplan"))
+      val store = ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread").id
+      val calls = java.util.concurrent.atomic.AtomicInteger()
+      val running = java.util.concurrent.atomic.AtomicInteger()
+      val most = java.util.concurrent.atomic.AtomicInteger()
+      val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), countLines = { _, _ ->
+        most.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+        val call = calls.incrementAndGet()
+        if (call == 1) kotlinx.coroutines.runBlocking { slow.await() }
+        running.decrementAndGet()
+        call to 0
+      })
+      repeat(5) { session.send("pwd") }
+      delay(300)
+      assertEquals(1, calls.get())
+      slow.complete(Unit)
+      withTimeout(10_000) { while (store.get(id)!!.linesAdded != 2) delay(10) }
+      delay(300)
+      assertEquals(2, calls.get())
+      assertEquals(1, most.get())
+      // A turn after that is counted again.
+      session.send("pwd")
+      withTimeout(10_000) { while (store.get(id)!!.linesAdded != 3) delay(10) }
+    }
+  }
+
+  @Test
+  fun `a count that takes longer than its limit is stopped and leaves no numbers`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = gitRepo(real.resolve("src").resolve("postplan"))
+      val store = ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread").id
+      val calls = java.util.concurrent.atomic.AtomicInteger()
+      val interrupted = kotlinx.coroutines.CompletableDeferred<Boolean>()
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), countLines = { _, _ ->
+        if (calls.incrementAndGet() == 2) {
+          try { Thread.sleep(30_000); interrupted.complete(false) } catch (e: InterruptedException) { interrupted.complete(true); throw e }
+        }
+        4 to 4
+      })
+      session.countLimitMs = 300
+      session.send("pwd")
+      withTimeout(10_000) { while (store.get(id)!!.linesAdded != 4) delay(10) }
+      session.send("pwd")
+      assertEquals(true, withTimeout(5_000) { interrupted.await() })
+      withTimeout(10_000) { while (store.get(id)!!.linesAdded != null) delay(10) }
+      // The next turn is counted as usual.
+      session.send("pwd")
+      withTimeout(10_000) { while (store.get(id)!!.linesAdded != 4) delay(10) }
+    }
+  }
+
+  @Test
+  fun `changes that git lists at more than the cap give no numbers`() = withTempHome { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    val base = j3.worktrees.git(repo, "rev-parse", "HEAD")
+    for (n in 1..200) Files.writeString(repo.resolve("a-new-file-with-a-long-name-$n.txt"), "x\n")
+    assertEquals(200 to 0, j3.changes.lineTotals(j3.changes.ChangesReader().read(repo.toString(), base)))
+    val capped = j3.changes.ChangesReader(maxOutputBytes = 500).read(repo.toString(), base)
+    assertEquals(true, capped.problem != null)
+    assertNull(j3.changes.lineTotals(capped))
   }
 }

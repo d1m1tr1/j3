@@ -58,7 +58,8 @@ internal fun <T> oneGitAtATime(dir: String, block: () -> T): T {
  * Runs a git command in [dir]. The caller must already know that [dir] is the top of a checkout: git happily answers
  * for whatever repository surrounds a folder, which is how a command meant for one repository ends up acting on another.
  *
- * Each command waits for the folder's turn ([oneGitAtATime]): no two git commands of j3 run in one folder at once.
+ * A command that prints more than [maxOutputBytes] is stopped and counts as failed: no caller gets a part of an
+ * answer. Each command waits for the folder's turn ([oneGitAtATime]): no two git commands of j3 run in one folder at once.
  *
  * `GIT_OPTIONAL_LOCKS=0`: commands that only read (`status`, `diff`) otherwise refresh the index and take its lock
  * while they do. An agent runs git in the same repository at the same time, and one of the two would fail with
@@ -66,8 +67,9 @@ internal fun <T> oneGitAtATime(dir: String, block: () -> T): T {
  */
 internal fun runGit(
   dir: String, vararg args: String, timeoutSeconds: Long = GIT_TIMEOUT_SECONDS, extraEnvironment: Map<String, String> = emptyMap(),
+  maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
 ): GitRun = oneGitAtATime(dir) {
-  runProcess(dir, listOf("git") + args, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + extraEnvironment)
+  runProcess(dir, listOf("git") + args, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + extraEnvironment, maxOutputBytes)
 }
 
 /**
