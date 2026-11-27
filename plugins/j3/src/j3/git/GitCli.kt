@@ -90,11 +90,11 @@ internal fun filtersOff(names: Set<String>): List<Pair<String, String>> =
   names.sorted().flatMap { name -> listOf("smudge" to "", "process" to "", "clean" to "", "required" to "false").map { (setting, value) -> "filter.$name.$setting" to value } }
 
 /** Variables a command that only shows something does not get: they bring settings or a program of their own. */
-private val SHOW_UNSET = setOf("GIT_CONFIG_PARAMETERS", "GIT_EXTERNAL_DIFF")
+private val SHOW_UNSET = setOf("GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_EXTERNAL_DIFF")
 
 /**
  * The settings, as environment, for a git command in [dir] that only shows something: no file-system monitor, no
- * hooks, and every filter that is configured switched off. A repository or the user's configuration can name a
+ * hooks, no fetch of what the repository lacks, and every filter that is configured switched off. A repository or the user's configuration can name a
  * program for each of these, and looking at a folder must not run it. Null when git could not list the filters:
  * the command is then not run.
  *
@@ -106,6 +106,9 @@ private fun showSettings(dir: String, environment: Map<String, String>): Map<Str
   if (!keys.ok) return null
   val pairs = listOf("core.fsmonitor" to "false", "core.hooksPath" to "/dev/null") + filtersOff(filterNamesIn(keys.fields()))
   val settings = HashMap<String, String>()
+  // Nothing is fetched: a repository can say that what it lacks comes from a remote, and reaching one runs a program.
+  settings["GIT_NO_LAZY_FETCH"] = "1"
+  settings["GIT_ALLOW_PROTOCOL"] = "none"
   settings["GIT_CONFIG_COUNT"] = pairs.size.toString()
   pairs.forEachIndexed { index, (key, value) ->
     settings["GIT_CONFIG_KEY_$index"] = key
@@ -154,6 +157,8 @@ internal fun runProcess(
     catch (_: IOException) {
       throw GitUnavailable()
     }
+    // Asked now: a process that has ended does not say when it began.
+    val family = Family(process, grouped, process.info().startInstant().orElse(null))
     if (stdin == null) process.outputStream.close()
     else {
       // Written on the side: a command that prints before it has read everything must not block the writer and itself.
@@ -179,7 +184,7 @@ internal fun runProcess(
           if (read < 0) break
           if (kept.size() + read > maxOutputBytes) {
             overflow.set(true)
-            for (handle in family(process, grouped)) handle.destroyForcibly()
+            for (handle in family.members()) handle.destroyForcibly()
             break
           }
           kept.write(chunk, 0, read)
@@ -213,24 +218,24 @@ internal fun runProcess(
     }
     catch (e: InterruptedException) {
       // Whoever asked was told to stop: the command is not left running behind them.
-      killAndWait(process, grouped)
+      killAndWait(family)
       throw e
     }
     if (!finished) {
-      killAndWait(process, grouped)
+      killAndWait(family)
       reader.join(2_000)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} did not finish within $timeoutSeconds seconds.")
     }
     reader.join(readerWaitMs)
     if (overflow.get()) {
-      killAndWait(process, grouped)
+      killAndWait(family)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} printed more than ${maxOutputBytes / 1024} KB.")
     }
     // The command is over and the end of its output did not come: something it started holds the output open. What
     // was read may be a part of the answer, and a part is never given out as an answer. The command is its parent
     // no more, so it is found by the process group that the command led.
     if (reader.isAlive) {
-      killAndWait(process, grouped)
+      killAndWait(family)
       try { process.inputStream.close() } catch (_: IOException) {}
       try { process.errorStream.close() } catch (_: IOException) {}
       return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end.")
@@ -262,10 +267,12 @@ private val GROUP_LAUNCHER: List<String>? = run {
 private const val PS = "/bin/ps"
 
 /**
- * The processes of the group that [leader] leads or led, itself left out. A process that began before [leader] is
- * not one of them: it is in a group that got the number of the old one.
+ * The processes of the group that [leader] leads or led, itself left out. [began] is when the leader began. A
+ * process that began before it, or whose beginning is not known, is not one of them: it is in a group that got the
+ * number of the old one.
  */
-private fun groupOf(leader: ProcessHandle): List<ProcessHandle> {
+private fun groupOf(leader: ProcessHandle, began: java.time.Instant?): List<ProcessHandle> {
+  if (began == null) return emptyList()
   val listed = try {
     val ps = ProcessBuilder(PS, "-A", "-o", "pid=,pgid=").redirectError(ProcessBuilder.Redirect.DISCARD).start()
     ps.outputStream.close()
@@ -276,31 +283,33 @@ private fun groupOf(leader: ProcessHandle): List<ProcessHandle> {
   catch (_: IOException) {
     return emptyList()
   }
-  val began = leader.info().startInstant().orElse(null)
   return listed.lines().mapNotNull { line ->
     val (pid, group) = line.trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }.takeIf { it.size == 2 } ?: return@mapNotNull null
     if (group != leader.pid() || pid == leader.pid()) return@mapNotNull null
-    ProcessHandle.of(pid).orElse(null)?.takeIf { member -> began == null || member.info().startInstant().map { !it.isBefore(began) }.orElse(true) }
+    ProcessHandle.of(pid).orElse(null)?.takeIf { member -> member.info().startInstant().map { !it.isBefore(began) }.orElse(false) }
   }
 }
 
-/** [process] and everything it started: what it is the ancestor of and, when it is [grouped], what is in its group. */
-private fun family(process: Process, grouped: Boolean): List<ProcessHandle> {
-  val found = LinkedHashSet<ProcessHandle>()
-  // A collected stream, not a concurrent collection.
-  process.descendants().forEach { found += it }
-  if (grouped) found += groupOf(process.toHandle())
-  found += process.toHandle()
-  return found.toList()
+/** A command and everything it started. [grouped]: it was started through [GROUP_LAUNCHER], so what it started is also found after it ended. */
+internal class Family(val process: Process, private val grouped: Boolean = false, private val began: java.time.Instant? = null) {
+  /** What the command is the ancestor of and, when it leads a group, what is in its group; then the command itself. */
+  fun members(): List<ProcessHandle> {
+    val found = LinkedHashSet<ProcessHandle>()
+    process.descendants().forEach { found += it }
+    if (grouped) found += groupOf(process.toHandle(), began)
+    found += process.toHandle()
+    return found.toList()
+  }
 }
 
 /**
  * Kills [process] and everything it started, and waits until they are gone, for a few seconds at most. Whoever
  * goes on after this may remove the files the command was writing. An interruption of the caller is kept for it.
- * [grouped]: the command was started through [GROUP_LAUNCHER], so what it started is also found after it ended.
  */
-internal fun killAndWait(process: Process, grouped: Boolean = false) {
-  val handles = family(process, grouped)
+internal fun killAndWait(process: Process) = killAndWait(Family(process))
+
+internal fun killAndWait(family: Family) {
+  val handles = family.members()
   for (handle in handles) handle.destroyForcibly()
   var interrupted = Thread.interrupted()
   val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(KILL_WAIT_SECONDS)

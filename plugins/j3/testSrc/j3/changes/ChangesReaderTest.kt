@@ -339,4 +339,32 @@ class ChangesReaderTest {
     assertEquals(listOf(".gitmodules", "sub"), changes.files.map { it.path })
     assertTrue(!Files.exists(marker), "the submodule's program ran")
   }
+
+  @Test
+  fun `showing changes fetches nothing, so no program for reaching a remote runs`() = withRepo { repo, _ ->
+    val (program, marker) = spy(repo.parent, "ssh")
+    // A repository that says its missing commits can be had from a remote.
+    git(repo, "config", "remote.origin.url", "ssh://example.invalid/o/r.git")
+    git(repo, "config", "remote.origin.promisor", "true")
+    git(repo, "config", "remote.origin.partialclonefilter", "blob:none")
+    git(repo, "config", "extensions.partialClone", "origin")
+    git(repo, "config", "core.sshCommand", program.toString())
+    Files.deleteIfExists(marker)
+    val gone = "1234567890abcdef1234567890abcdef12345678"
+    assertEquals("The commit this thread started from (12345678) is no longer in the repository.", reader.read(repo.toString(), gone).problem)
+    assertNull(reader.before(repo.toString(), gone, "other.txt"))
+    assertTrue(!Files.exists(marker), "a program for reaching the remote ran")
+  }
+
+  @Test
+  fun `the filters are listed from the repository, whatever the environment names as the settings file`() = withRepo { repo, _ ->
+    val (program, marker) = spy(repo.parent, "clean")
+    git(repo, "config", "filter.spy.clean", program.toString())
+    Files.writeString(repo.resolve(".git/info/attributes"), "*.txt filter=spy\n")
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\n")
+    Files.deleteIfExists(marker)
+    val status = j3.git.showGit(repo.toString(), "diff", "--numstat", "HEAD", "--", extraEnvironment = mapOf("GIT_CONFIG" to "/dev/null"))
+    assertTrue(status.ok, status.errors)
+    assertTrue(!Files.exists(marker), "the filter ran")
+  }
 }
