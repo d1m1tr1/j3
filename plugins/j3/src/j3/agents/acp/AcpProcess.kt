@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -95,6 +96,7 @@ private fun stop(process: Process) {
 }
 
 private const val STOP_GRACE_MS = 2_000L
+private const val EXIT_NOTICED_MS = 1_000L
 
 /**
  * An [AgentConnection] to an agent that runs as a child process. [command] is resolved when the connection starts,
@@ -118,9 +120,27 @@ class ProcessAgentConnection(
     }
     delegate = connection
     return coroutineScope {
-      val started = async { connection.start(cwd, resumeSessionId) }
+      // Caught where it happens: a failed start must not end this scope before the process's exit has been asked about.
+      val started = async {
+        try {
+          Result.success(connection.start(cwd, resumeSessionId))
+        }
+        catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        }
+        catch (e: Exception) {
+          Result.failure(e)
+        }
+      }
       select {
-        started.onAwait { it }
+        started.onAwait { result ->
+          result.getOrElse { failure ->
+            // A process that died closes the conversation too, and that can be noticed first. The exit code says
+            // more than "closed", so it is waited for a moment before the failure is passed on as it is.
+            val code = withTimeoutOrNull(EXIT_NOTICED_MS) { exit.await() }
+            throw if (code != null) IllegalStateException("Agent process exited (code $code)") else failure
+          }
+        }
         exit.onAwait { code ->
           started.cancelAndJoin()
           throw IllegalStateException("Agent process exited (code $code)")
