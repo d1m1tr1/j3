@@ -643,6 +643,80 @@ class ThreadSessionModesTest {
   }
 
   @Test
+  fun `an agent that says it is planning again after its plan was accepted is not followed back into plan`() = withTempHome {
+    agentTest { background ->
+      val (f, connection) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.ModeChanged("plan"), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      val turn = launch { f.session.send("go") }
+      f.session.answer(f.awaitOpenPermission().key, "accept-edits")
+      turn.join()
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.mode())
+      assertEquals(listOf("The agent says it is now in its Plan mode, which you did not pick. This thread stays in Auto-accept edits, and the agent was told to go back to it."), f.notices())
+      assertEquals(listOf("plan", "edits", "edits"), connection.modes.toList())
+      // In a later turn the agent going into planning by itself is followed again, as for any thread.
+      val (g, _) = scripted(background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.TurnEnded("end_turn"))
+      val first = launch { g.session.send("go") }
+      g.session.answer(g.awaitOpenPermission().key, "accept-edits")
+      first.join()
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, g.mode())
+    }
+  }
+
+  @Test
+  fun `Codex's implement this plan keeps the mode of a thread that was never in plan for j3`() = withTempHome {
+    agentTest { background ->
+      // Codex plans in a mode of its own that j3 has no thread mode for: the thread is in Auto all along.
+      fun connection() = Scripted(listOf(
+        AgentEvent.PermissionAsked("r1", "plan-review:1", "Implement this plan?", listOf(
+          j3.agents.PermissionChoice("implement_plan", "Implement", allows = true, once = true), j3.agents.PermissionChoice("revise_plan", "Revise", allows = false, once = true),
+        ), toolKind = "switch_mode"),
+        AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"),
+      ))
+      val codex = AgentDefinitions.codex
+      val agent = AgentDefinition(codex.id, codex.name, modeIds = codex.modeIds, planOptionModes = codex.planOptionModes, planOptionsAsBefore = codex.planOptionsAsBefore) { connection() }
+      for (mode in listOf(PermissionMode.AUTO, PermissionMode.FULL_ACCESS, PermissionMode.SUPERVISED)) {
+        val store = ThreadStore()
+        val id = store.create("/repo", agent.id, null, "New thread").id
+        store.update(id) { it.copy(permissionMode = mode) }
+        val f = Fixture(store, id, ThreadSession(id, store, agent, background))
+        val turn = launch { f.session.send("go") }
+        f.session.answer(f.awaitOpenPermission().key, "implement_plan")
+        turn.join()
+        assertEquals(mode, f.mode())
+        assertEquals(emptyList<String>(), f.notices())
+        f.session.close()
+      }
+    }
+  }
+
+  @Test
+  fun `an as-before answer in the moment the user picks a mode leaves the thread in the mode before planning or the picked one, never a third`() = withTempHome {
+    agentTest { background ->
+      repeat(20) { round ->
+        val (f, connection) = scripted(background, PermissionMode.AUTO, reviewAnnounced(), reviewAsked(), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+        f.session.selectPermissionMode(PermissionMode.PLAN)
+        val turn = launch { f.session.send("go") }
+        val open = f.awaitOpenPermission()
+        val accepting = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.answer(open.key, "as-before") }
+        val picking = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.selectPermissionMode(PermissionMode.FULL_ACCESS) }
+        accepting.join(); picking.join()
+        turn.join()
+        val mode = f.mode()
+        assertTrue(mode == PermissionMode.AUTO || mode == PermissionMode.FULL_ACCESS, "round $round: $mode")
+        assertEquals(withPlan[mode], connection.modes.last(), "round $round: thread in $mode, agent told ${connection.modes}")
+      }
+      // Decided one after the other, the same holds: the pick first, then the answer.
+      val (g, _) = scripted(background, PermissionMode.AUTO, reviewAnnounced(), reviewAsked(), AgentEvent.MessageChunk("ok"), AgentEvent.TurnEnded("end_turn"))
+      g.session.selectPermissionMode(PermissionMode.PLAN)
+      val turn = launch { g.session.send("go") }
+      val open = g.awaitOpenPermission()
+      g.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      g.session.answer(open.key, "as-before")
+      turn.join()
+      assertEquals(PermissionMode.FULL_ACCESS, g.mode())
+    }
+  }
+
+  @Test
   fun `the agents' plan answers stand for the modes their words say`() {
     val claude = AgentDefinitions.claude.planOptionModes
     assertEquals(PermissionMode.SUPERVISED, claude["exit-plan-default"])

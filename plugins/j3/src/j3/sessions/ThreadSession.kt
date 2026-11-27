@@ -99,6 +99,9 @@ class ThreadSession(
   /** Set when a steered message was written into the running turn: what the agent says next belongs under it. */
   @Volatile private var steered = false
 
+  /** The number of the turn in which the user last accepted a plan, or -1: in that turn the agent is not followed back into planning. */
+  @Volatile private var planAcceptedIn = -1L
+
   /** Held while a row of the running turn, or a steered message, is written: the two never interleave. */
   private val transcriptOrder = Any()
 
@@ -744,7 +747,7 @@ class ThreadSession(
     // of the answer, so that whatever the agent then says about its mode is measured against it. A plan that is
     // rejected or dismissed changes nothing: the thread stays as it is.
     val accepted = if (isPlanReview(open.request.toolKind)) open.request.choices.firstOrNull { it.id == choiceId }?.takeIf { it.allows } else null
-    if (accepted != null) planAccepted(accepted)
+    if (accepted != null) planAccepted(accepted, open.turn)
     markResolved(permissionKey, choiceId, automatic = false)
     workingIfNothingIsOpen()
     val connection = connection
@@ -754,11 +757,16 @@ class ThreadSession(
   }
 
   /** Puts the thread in the mode the accepted plan answer [choice] stands for. An answer nobody listed stands for asking about everything. */
-  private suspend fun planAccepted(choice: PermissionChoice) = modeLock.withLock {
+  private suspend fun planAccepted(choice: PermissionChoice, turn: Long) = modeLock.withLock {
     val thread = store.get(threadId) ?: return@withLock
+    planAcceptedIn = turn
     val mode = when (choice.id) {
       in agent.planOptionModes -> agent.planOptionModes.getValue(choice.id)
-      in agent.planOptionsAsBefore -> thread.modeBeforePlan?.takeIf { it != PermissionMode.PLAN } ?: PermissionMode.SUPERVISED
+      // A thread that is not in Plan for j3 (the agent planned in a way of its own, or the user picked another
+      // mode a moment ago) goes on in the mode it is in. One that is goes back to the mode it came from.
+      in agent.planOptionsAsBefore ->
+        if (thread.permissionMode != PermissionMode.PLAN) thread.permissionMode
+        else thread.modeBeforePlan?.takeIf { it != PermissionMode.PLAN } ?: PermissionMode.SUPERVISED
       else -> {
         store.append(threadId, TranscriptItem.Notice(
           "mode-${System.nanoTime()}",
@@ -868,7 +876,7 @@ class ThreadSession(
   /**
    * The agent says it changed its own mode. That is only compared with the thread's mode, which the user set: by
    * picking it, or by the answer they gave to a plan. The same mode: nothing to do. The agent going into planning,
-   * where it changes nothing, is followed. Anything else, a mode j3 has no name for included, is a change nobody
+   * where it changes nothing, is followed, except in the turn in which the user accepted a plan. Anything else, a mode j3 has no name for included, is a change nobody
    * picked: the thread keeps its mode and the agent is put back in it, so it never acts more freely than the thread shows.
    */
   private suspend fun modeChanged(connection: AgentConnection, modeId: String, reducer: TranscriptReducer, turn: Long) {
@@ -884,7 +892,8 @@ class ThreadSession(
           true
         }
         mode == current -> false
-        mode == PermissionMode.PLAN -> {
+        // Not in the turn in which the user accepted a plan: there they chose what comes after planning.
+        mode == PermissionMode.PLAN && planAcceptedIn != turn -> {
           store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
           false
         }
