@@ -57,7 +57,7 @@ internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
       comments = { ThreadSessions.getInstance().comments },
     )
     val files = j3.ui.right.FilesTab(project, controller.state, controller.right) { controller.visible.value }
-    val terminal = j3.ui.right.TerminalTab(controller.state, project.service<ThreadTerminals>()) { controller.visible.value }
+    val terminal = j3.ui.right.TerminalTab(controller.state, project.service<ThreadTerminals>(), { controller.visible.value }, controller::selectedThreadId)
     val panel = RightPanel(controller.state, controller.right, mapOf(RightTab.CHANGES to changes, RightTab.FILES to files, RightTab.TERMINAL to terminal, RightTab.DETAILS to details))
     com.intellij.openapi.util.Disposer.register(panel, terminal)
     com.intellij.openapi.util.Disposer.register(panel, changes)

@@ -97,16 +97,47 @@ class TerminalBook<W>(private val start: (workDir: String) -> W, private val end
 
 /**
  * [text], selected in a terminal, as a block for a message: fenced, labelled `terminal`, the fence longer than any
- * run of backticks inside. Blank lines at the end are dropped, and no more than [maxLines] lines are kept: a line
- * says how many are left out. Empty when there is nothing but blank lines.
+ * run of backticks in what is kept. Blank lines at the end are dropped. No more than [maxLines] lines and [maxChars]
+ * characters are kept, and a line is cut at [maxLine] characters: a line says how many lines are left out. Empty
+ * when there is nothing but blank lines.
  */
-fun terminalExcerpt(text: String, maxLines: Int = 200): String {
+fun terminalExcerpt(text: String, maxLines: Int = 200, maxChars: Int = 20_000, maxLine: Int = 2_000): String {
   val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n').map { it.trimEnd() }.dropLastWhile { it.isEmpty() }
   if (lines.isEmpty()) return ""
-  val kept = lines.take(maxLines)
+  val kept = ArrayList<String>()
+  var size = 0
+  for (line in lines) {
+    val cut = if (line.length > maxLine) line.take(maxLine) + "…" else line
+    if (kept.size >= maxLines || (kept.isNotEmpty() && size + cut.length > maxChars)) break
+    kept += cut
+    size += cut.length + 1
+  }
   val left = lines.size - kept.size
-  val longest = Regex("`+").findAll(text).maxOfOrNull { it.value.length } ?: 0
+  val longest = kept.maxOf { line -> Regex("`+").findAll(line).maxOfOrNull { it.value.length } ?: 0 }
   val fence = "`".repeat(maxOf(3, longest + 1))
   val body = kept + if (left > 0) listOf("… $left more ${if (left == 1) "line" else "lines"}") else emptyList()
   return "${fence}terminal\n${body.joinToString("\n")}\n$fence\n"
 }
+
+/**
+ * The folder to start a terminal in, and whether it is there: [read] gives the thread's folder, [isDirectory] looks
+ * at the disk. The folder is read again after the look, and looked at again when it changed meanwhile: the first
+ * turn of a thread can move it into a worktree. Null when there is no folder, or it does not stay the same.
+ */
+inline fun settledFolder(read: () -> String?, isDirectory: (String) -> Boolean): Pair<String, Boolean>? {
+  var folder = read() ?: return null
+  repeat(3) {
+    val there = isDirectory(folder)
+    val now = read() ?: return null
+    if (now == folder) return folder to there
+    folder = now
+  }
+  return null
+}
+
+/**
+ * Whether a terminal can be ended right away. One whose shell is still starting cannot: the platform makes the
+ * shell first and hands it to the terminal a moment later, and a terminal that is gone by then leaves the shell
+ * running. Such a terminal is ended when it has its shell.
+ */
+fun endsAtOnce(connected: Boolean, shownOnce: Boolean, projectGone: Boolean): Boolean = connected || !shownOnce || projectGone

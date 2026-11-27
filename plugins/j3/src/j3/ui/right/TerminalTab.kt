@@ -37,6 +37,8 @@ internal class TerminalTab(
   private val terminals: ThreadTerminals,
   /** The thread whose conversation is in front, or null. */
   private val visibleThread: () -> String?,
+  /** The thread the panel is about at this moment. What the tab shows follows it by a moment. */
+  private val currentThread: () -> String?,
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val chips = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(2), 0)).apply { isOpaque = false }
@@ -113,25 +115,28 @@ internal class TerminalTab(
     repaint()
   }
 
+  /** The thread the tab shows, when the panel is still about it: a click in the moment after a change of thread acts on nothing. */
+  private fun shownThread(): String? = thread?.threadId?.takeIf { it == currentThread() }
+
   private fun pick(entry: TerminalEntry<RunningTerminal>) {
-    val id = thread?.threadId ?: return
+    val id = shownThread() ?: return
     terminals.select(id, entry.id)
     entry.widget.widget.requestFocus()
   }
 
   private fun newTerminal() {
-    val id = thread?.threadId ?: return
+    val id = shownThread() ?: return
     terminals.open(id) { it?.widget?.widget?.requestFocus() }
   }
 
   private fun closeShown() {
-    val id = thread?.threadId ?: return
+    val id = shownThread() ?: return
     terminals.shown(id)?.let { terminals.close(id, it.id) }
   }
 
   /** Puts the text selected in the terminal into the draft of the thread's message, as a block. Nothing is sent. */
   private fun addSelection() {
-    val id = thread?.threadId ?: return
+    val id = shownThread() ?: return
     val widget = terminals.shown(id)?.widget?.widget ?: return
     val excerpt = terminalExcerpt(JBTerminalWidget.asJediTermWidget(widget)?.selectedText.orEmpty())
     status.text = when {

@@ -22,7 +22,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /** A terminal that runs: its widget, and what ends it with its shell. */
-internal class RunningTerminal(val widget: TerminalWidget, val disposable: Disposable)
+internal class RunningTerminal(val widget: TerminalWidget, val disposable: Disposable) {
+  /** Set when the terminal was first on screen: its shell is asked for then. */
+  @Volatile var shownOnce = false
+}
 
 /**
  * The terminals of the threads, shown in the Terminal tab of the right panel. A terminal belongs to one thread and
@@ -34,7 +37,7 @@ internal class RunningTerminal(val widget: TerminalWidget, val disposable: Dispo
 @Service(Service.Level.PROJECT)
 internal class ThreadTerminals(private val project: Project, private val scope: CoroutineScope) : Disposable {
   private val sessions get() = ThreadSessions.getInstance()
-  private val book = TerminalBook(::start) { Disposer.dispose(it.disposable) }
+  private val book = TerminalBook(::start, ::end)
   private val _problem = MutableStateFlow<Pair<String, String>?>(null)
 
   /** Goes up when a terminal is opened or closed, or another one is shown. */
@@ -69,13 +72,18 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
    */
   fun open(threadId: String, name: String? = null, command: String? = null, then: (TerminalEntry<RunningTerminal>?) -> Unit = {}) {
     scope.launch {
-      val thread = sessions.store.get(threadId)
-      val folder = thread?.workDir
-      val there = folder != null && withContext(Dispatchers.IO) { Files.isDirectory(Path.of(folder)) }
+      fun folderNow() = sessions.store.get(threadId)?.workDir
+      val settled = withContext(Dispatchers.IO) { settledFolder(::folderNow) { Files.isDirectory(Path.of(it)) } }
       withContext(Dispatchers.EDT) {
+        val folder = settled?.first
         val entry = when {
-          project.isDisposed || folder == null || !alive(threadId) -> null
-          !there -> {
+          project.isDisposed || !alive(threadId) -> null
+          // The thread moved to another folder while this one was looked at: no terminal starts in the old one.
+          folder == null || folderNow() != folder -> {
+            _problem.value = threadId to "The thread's folder changed while the terminal was started. Try again."
+            null
+          }
+          !settled.second -> {
             _problem.value = threadId to "The folder $folder is not there, so no terminal was started."
             null
           }
@@ -97,11 +105,34 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     val disposable = Disposer.newDisposable(this, "j3 terminal")
     try {
       // The session starts when the terminal is first shown, so it starts at the size it has on screen.
-      return RunningTerminal(LocalTerminalDirectRunner.createTerminalRunner(project).startShellTerminalWidget(disposable, shellStartupOptions(workDir), true), disposable)
+      val widget = LocalTerminalDirectRunner.createTerminalRunner(project).startShellTerminalWidget(disposable, shellStartupOptions(workDir), true)
+      val running = RunningTerminal(widget, disposable)
+      com.intellij.util.ui.update.UiNotifyConnector.doWhenFirstShown(widget.component, { running.shownOnce = true }, disposable)
+      return running
     }
     catch (e: Exception) {
       Disposer.dispose(disposable)
       throw e
+    }
+  }
+
+  /**
+   * Ends a terminal with its shell. A terminal whose shell is still starting is ended when it has the shell, or
+   * after a wait when none comes: ended earlier, it would leave the shell running with no terminal.
+   */
+  private fun end(running: RunningTerminal) {
+    if (endsAtOnce(running.widget.ttyConnector != null, running.shownOnce, project.isDisposed)) {
+      Disposer.dispose(running.disposable)
+      return
+    }
+    val ended = java.util.concurrent.atomic.AtomicBoolean()
+    fun endNow() {
+      if (ended.compareAndSet(false, true)) com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater { Disposer.dispose(running.disposable) }
+    }
+    running.widget.ttyConnectorAccessor.executeWithTtyConnector { endNow() }
+    scope.launch {
+      kotlinx.coroutines.delay(SHELL_START_WAIT_MS)
+      endNow()
     }
   }
 
@@ -114,5 +145,6 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
 
   private companion object {
     const val CHECK_EVERY_MS = 500L
+    const val SHELL_START_WAIT_MS = 15_000L
   }
 }

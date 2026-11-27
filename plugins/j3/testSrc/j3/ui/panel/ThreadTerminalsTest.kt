@@ -137,4 +137,45 @@ class ThreadTerminalsTest {
     assertEquals("```", lines[202])
     assertEquals("… 1 more line", terminalExcerpt((1..201).joinToString("\n") { "x" }).lines()[201])
   }
+
+  @Test
+  fun `a selection of very long lines is cut by characters too, and only what is kept sets the fence`() {
+    val wide = terminalExcerpt("x".repeat(100_000))
+    assertEquals(true, wide.length < 2_200)
+    assertEquals(true, wide.lines()[1].endsWith("…"))
+    val many = terminalExcerpt((1..200).joinToString("\n") { "y".repeat(1_500) })
+    assertEquals(true, many.length < 21_000)
+    assertEquals(true, many.contains("more lines"))
+    // Backticks in lines that are left out do not make the fence longer.
+    val late = terminalExcerpt((1..201).joinToString("\n") { if (it == 201) "`````````" else "z" })
+    assertEquals("```terminal", late.lines().first())
+    // A long run of backticks is cut with its line, and the fence is longer than what is left of it.
+    val ticks = terminalExcerpt("`".repeat(5_000))
+    assertEquals(true, ticks.length < 7_000)
+    val fence = ticks.lines().first().removeSuffix("terminal")
+    assertEquals(true, fence.length > ticks.lines()[1].takeWhile { it == '`' }.length)
+  }
+
+  @Test
+  fun `a terminal starts in the folder the thread has when it starts, not in one it had a moment before`() {
+    // The first turn moves the thread into its worktree while the folder is being looked at.
+    val folders = ArrayDeque(listOf("/project", "/worktree", "/worktree"))
+    val checked = ArrayList<String>()
+    assertEquals("/worktree" to true, settledFolder({ folders.removeFirst() }) { checked += it; true })
+    assertEquals(listOf("/project", "/worktree"), checked)
+    assertEquals("/work/a" to false, settledFolder({ "/work/a" }) { false })
+    assertNull(settledFolder({ null }) { true })
+    // A folder that never stays the same is given up on.
+    var turn = 0
+    assertNull(settledFolder({ "/moving/${turn++}" }) { true })
+  }
+
+  @Test
+  fun `a terminal whose shell is still starting is ended only when the shell can be ended with it`() {
+    assertEquals(true, endsAtOnce(connected = true, shownOnce = true, projectGone = false))
+    // Never shown: no shell was asked for.
+    assertEquals(true, endsAtOnce(connected = false, shownOnce = false, projectGone = false))
+    assertEquals(false, endsAtOnce(connected = false, shownOnce = true, projectGone = false))
+    assertEquals(true, endsAtOnce(connected = false, shownOnce = true, projectGone = true))
+  }
 }
