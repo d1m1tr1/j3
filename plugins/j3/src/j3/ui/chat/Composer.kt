@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -259,12 +260,14 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
     onDispose { model.closeDraft(input.text.toString(), attachedNow) }
   }
   var pickerOpen by remember { mutableStateOf(false) }
+  val boxFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   LaunchedEffect(model.threadId) {
     ComposerRequests.requests.collect { request ->
       if (request.threadId != model.threadId) return@collect
       request.text?.let { show(it) }
       if (request.attach.isNotEmpty()) attach(request.attach)
       if (request.openPicker) pickerOpen = true
+      if (request.focus) runCatching { boxFocus.requestFocus() }
     }
   }
   // The menu a `/` or `@` at the caret opens. Worked out from the text as it is, so it cannot disagree with it.
@@ -413,7 +416,7 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
       placeholder = { Text(if (state.question != null) "Answer above, or type a message to queue" else "Ask for a change", color = colors.text.info) },
       undecorated = true,
-      modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).onPreviewKeyEvent { event ->
+      modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).focusRequester(boxFocus).onPreviewKeyEvent { event ->
         // A key held down after it picked from a menu repeats; the repeats are not for the box.
         if (heldKey.swallows(event.key, released = event.type == KeyEventType.KeyUp)) return@onPreviewKeyEvent true
         if (menuKey(event)) return@onPreviewKeyEvent true
@@ -471,7 +474,7 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
  * Asks the composer of a thread to do something, from outside its composable. [text] replaces what is in the box;
  * [openPicker] opens the agent, model and effort picker.
  */
-class ComposerRequest(val threadId: String, val text: String? = null, val openPicker: Boolean = false, val attach: List<Path> = emptyList())
+class ComposerRequest(val threadId: String, val text: String? = null, val openPicker: Boolean = false, val attach: List<Path> = emptyList(), val focus: Boolean = false)
 
 private const val REFUSAL_SHOWN_MS = 6_000L
 
@@ -499,6 +502,11 @@ object ComposerRequests {
   /** Attaches [files] as if the user had picked them. */
   fun attach(threadId: String, files: List<Path>) {
     _requests.tryEmit(ComposerRequest(threadId, attach = files))
+  }
+
+  /** Puts the caret in the box. */
+  fun focus(threadId: String) {
+    _requests.tryEmit(ComposerRequest(threadId, focus = true))
   }
 
   /** Opens the agent, model and effort picker. */

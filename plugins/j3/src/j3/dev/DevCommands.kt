@@ -79,6 +79,7 @@ internal class DevCommands : ProjectActivity {
           "question" -> question(project)
           "notify" -> notify(project)
           "palette" -> palette(project)
+          "keys" -> keys(project)
           "settings-page" -> {
             // The page is in a modal window, which `frame` does not draw: it is built here and what it holds is logged.
             val seen = withContext(Dispatchers.EDT) {
@@ -447,6 +448,41 @@ internal class DevCommands : ProjectActivity {
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
     LOG.info("j3 dev ask: waiting=${sessions.store.transcript(thread.id).count { it is TranscriptItem.Permission && !it.resolved }}")
+  }
+
+  /**
+   * For each j3 action with a key: the key, the other actions the keymap in use binds to it, which of those can run
+   * in the j3 window now, and what a press of the key would run after j3's ordering. One log line per action.
+   */
+  private suspend fun keys(project: Project) = withContext(Dispatchers.EDT) {
+    val actions = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+    val keymap = com.intellij.openapi.keymap.KeymapManager.getInstance().activeKeymap
+    val frame = WindowManager.getInstance().getFrame(project)
+    val context = com.intellij.ide.DataManager.getInstance().getDataContext(frame?.rootPane)
+    val promoter = j3.ui.J3KeyPromoter()
+    var collisions = 0
+    var unresolved = 0
+    for (id in actions.getActionIdList("j3.").sorted()) {
+      val action = actions.getAction(id) ?: continue
+      val shortcut = keymap.getShortcuts(id).filterIsInstance<com.intellij.openapi.actionSystem.KeyboardShortcut>().firstOrNull() ?: continue
+      val bound = keymap.getActionIds(shortcut.firstKeyStroke).filter { other -> keymap.getShortcuts(other).any { it == shortcut } }.mapNotNull { actions.getAction(it) }
+      fun enabled(other: com.intellij.openapi.actionSystem.AnAction): Boolean? {
+        if (other.actionUpdateThread != com.intellij.openapi.actionSystem.ActionUpdateThread.EDT) return null
+        val event = com.intellij.openapi.actionSystem.AnActionEvent.createEvent(other, context, null, "j3.keys", com.intellij.openapi.actionSystem.ActionUiKind.NONE, null)
+        com.intellij.openapi.actionSystem.ex.ActionUtil.updateAction(other, event)
+        return event.presentation.isEnabled
+      }
+      val others = bound.filter { it !== action }
+      val suppressed = promoter.suppress(bound, context).orEmpty()
+      val left = (promoter.promote(bound, context).orEmpty() + bound).distinct().filter { it !in suppressed }
+      if (others.isNotEmpty()) collisions++
+      // A collision is resolved when the key can only run j3 actions.
+      val resolved = left.all { actions.getId(it)?.startsWith("j3.") == true }
+      if (!resolved) unresolved++
+      LOG.info("j3 dev keys: $id ${com.intellij.openapi.keymap.KeymapUtil.getShortcutText(shortcut)} others=${others.map { "${actions.getId(it)}(${enabled(it) ?: "?"})" }} " +
+               "runs=${left.map { actions.getId(it) }} resolved=$resolved")
+    }
+    LOG.info("j3 dev keys: done keymap=${keymap.name} collisions=$collisions unresolved=$unresolved")
   }
 
   /**

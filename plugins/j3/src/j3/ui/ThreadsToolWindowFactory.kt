@@ -70,9 +70,16 @@ internal class ThreadsController(private val project: Project, private val scope
   /** The project picked in the top bar; null shows every project's threads. */
   val projectFilter = MutableStateFlow<String?>(null)
 
+  // Declared before `_state`: reading the list fills it.
+  private val _front = MutableStateFlow<FrontThread?>(null)
+
+  /** The thread whose tab is in front, for the actions with a key. Kept here so that they read nothing else. */
+  val front: StateFlow<FrontThread?> = _front
+
   private fun read(): ThreadsPanelState {
     val all = sessions.store.list()
     val selected = project.service<ThreadPanelController>().visible.value
+    _front.value = frontThread(all.firstOrNull { it.id == selected })
     val shown = threadsPanelState(inProject(all, projectFilter.value), selectedId = selected)
     if (projectFilter.value == null) return shown
     // What needs the user is about every thread, whichever project is being looked at.
@@ -199,8 +206,15 @@ internal class ThreadsController(private val project: Project, private val scope
    * else with no project; with the agent used last. Where it works and who answers can be changed in the thread's
    * composer until the first message.
    */
-  private fun newThread() {
-    val inFront = projectFilter.value
+  private fun newThread() = newThreadIn(projectFilter.value)
+
+  /** A turn of the thread is stopped as the Stop button stops it. */
+  fun stop(threadId: String) {
+    scope.launch { if (sessions.store.get(threadId) != null) sessions.get(threadId).stop() }
+  }
+
+  /** [newThread] in the project with this folder; null is "where the last thread was". */
+  fun newThreadIn(inFront: String?) {
     scope.launch(Dispatchers.IO) {
       val defaults = newThreadDefaults(sessions.store.list(), inFront, AgentDefinitions.all().map { it.id }.toSet())
       // A project whose folder is gone cannot hold a new thread; such a thread starts with no project.

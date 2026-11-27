@@ -47,6 +47,7 @@
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
     <statusBarWidgetFactory id="j3.Usage" implementation="j3.ui.UsageWidgetFactory" order="first"/>
     <notificationGroup displayType="BALLOON" id="j3.threads"/>
+    <actionPromoter implementation="j3.ui.J3KeyPromoter"/>
     <applicationConfigurable id="j3.settings" displayName="j3" instance="j3.settings.J3SettingsConfigurable" groupId="root"/>
     <toolWindow id="Thread" anchor="right" secondary="false" factoryClass="j3.ui.panel.ThreadPanelToolWindowFactory"/>
     <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
@@ -65,7 +66,38 @@
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta F" replace-all="true"/>
       <add-to-group group-id="EditMenu" anchor="last"/>
     </action>
-    <action id="j3.Palette" class="j3.palette.PaletteAction" text="Command Palette" description="Find a thread, a message or a j3 command"/>
+    <action id="j3.Palette" class="j3.palette.PaletteAction" text="Command Palette" description="Find a thread, a message or a j3 command">
+      <keyboard-shortcut keymap="$default" first-keystroke="control K"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta K" replace-all="true"/>
+    </action>
+    <action id="j3.NewThread" class="j3.ui.NewThreadAction" text="New Thread" description="Start a new thread">
+      <keyboard-shortcut keymap="$default" first-keystroke="control N"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta N" replace-all="true"/>
+    </action>
+    <action id="j3.NewThreadInProject" class="j3.ui.NewThreadInProjectAction" text="New Thread in This Project" description="Start a new thread in the project of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control shift N"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift N" replace-all="true"/>
+    </action>
+    <action id="j3.SettleThread" class="j3.ui.SettleThreadAction" text="Settle Thread" description="Mark the thread in front as finished">
+      <keyboard-shortcut keymap="$default" first-keystroke="control shift S"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift S" replace-all="true"/>
+    </action>
+    <action id="j3.NextThread" class="j3.ui.NextThreadAction" text="Next Thread" description="Open the next thread of the list">
+      <keyboard-shortcut keymap="$default" first-keystroke="control shift CLOSE_BRACKET"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift CLOSE_BRACKET" replace-all="true"/>
+    </action>
+    <action id="j3.PreviousThread" class="j3.ui.PreviousThreadAction" text="Previous Thread" description="Open the previous thread of the list">
+      <keyboard-shortcut keymap="$default" first-keystroke="control shift OPEN_BRACKET"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift OPEN_BRACKET" replace-all="true"/>
+    </action>
+    <action id="j3.FocusComposer" class="j3.ui.FocusComposerAction" text="Focus Message Box" description="Put the caret in the message box of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control L"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta L" replace-all="true"/>
+    </action>
+    <action id="j3.StopTurn" class="j3.ui.StopTurnAction" text="Stop Turn" description="Stop the running turn of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control PERIOD"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta PERIOD" replace-all="true"/>
+    </action>
     <group id="j3.TitleBar">
       <action id="j3.Logo" class="j3.ui.J3LogoAction" text="j3"/>
       <action id="j3.Project" class="j3.ui.J3ProjectAction" text="Project"/>
@@ -73,9 +105,18 @@
       <add-to-group group-id="MainToolbarLeft" anchor="first"/>
     </group>
     <group id="j3.Layout">
-      <action id="j3.ToggleThreads" class="j3.ui.ToggleThreadsAction" text="Thread List" description="Show or hide the thread list"/>
-      <action id="j3.ToggleThreadPanel" class="j3.ui.ToggleThreadPanelAction" text="Thread Panel" description="Show or hide the panel about the selected thread"/>
-      <action id="j3.ToggleTerminal" class="j3.ui.ToggleTerminalAction" text="Terminal" description="Show or hide the terminal"/>
+      <action id="j3.ToggleThreads" class="j3.ui.ToggleThreadsAction" text="Thread List" description="Show or hide the thread list">
+        <keyboard-shortcut keymap="$default" first-keystroke="control 1"/>
+        <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 1" replace-all="true"/>
+      </action>
+      <action id="j3.ToggleThreadPanel" class="j3.ui.ToggleThreadPanelAction" text="Thread Panel" description="Show or hide the panel about the selected thread">
+        <keyboard-shortcut keymap="$default" first-keystroke="control 2"/>
+        <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 2" replace-all="true"/>
+      </action>
+      <action id="j3.ToggleTerminal" class="j3.ui.ToggleTerminalAction" text="Terminal" description="Show or hide the terminal">
+        <keyboard-shortcut keymap="$default" first-keystroke="control J"/>
+        <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta J" replace-all="true"/>
+      </action>
       <add-to-group group-id="MainToolbarRight" anchor="first"/>
     </group>
   </actions>
