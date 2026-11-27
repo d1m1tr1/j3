@@ -37,6 +37,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -57,7 +60,9 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
     toolWindow.addComposeTab("") {
       val state by controller.state.collectAsState()
       val bar by controller.bar.collectAsState()
-      ThreadsPanel(state, controller.actions, bar)
+      val hits by controller.messageHits.collectAsState()
+      val typeQuery by controller.typeQuery.collectAsState()
+      ThreadsPanel(state, controller.actions, bar, hits, typeQuery)
     }
   }
 }
@@ -81,6 +86,21 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** [front], unless the tab changed a moment ago and it is still about the tab before. */
   fun frontNow(): FrontThread? = currentFront(_front.value, visibleId())
+
+  /** What the list's search field says, trimmed. Declared before `init`: the search started there reads it. */
+  private val typed = MutableStateFlow("")
+  private val _messageHits = MutableStateFlow(MessageHits())
+
+  /** What the message index found for the list's search, with the query it was found for. */
+  val messageHits: StateFlow<MessageHits> = _messageHits
+
+  /** A query to put into the list's search field; null for none. */
+  val typeQuery = MutableStateFlow<String?>(null)
+
+  /** The list's search field changed. Messages are searched on the side; typing never waits for that. */
+  fun searchMessages(query: String) {
+    typed.value = query.trim()
+  }
 
   /** The rows the list shows, as the list last said; null before it was drawn. */
   private val shown = MutableStateFlow<List<String>?>(null)
@@ -190,6 +210,27 @@ internal class ThreadsController(private val project: Project, private val scope
       }
     }
     scope.launch(Dispatchers.IO) { sessions.store.revision.sample(1000).onStart { emit(0L) }.collect { _choices.value = readChoices() } }
+    scope.launch(Dispatchers.IO) {
+      // A new query ends the search for the one before it. Nothing is searched, and no index is built, until the
+      // query has two characters.
+      typed.collectLatest { query ->
+        if (query.length < 2) {
+          _messageHits.value = MessageHits()
+          return@collectLatest
+        }
+        // The user is still typing: wait for a pause.
+        delay(SEARCH_PAUSE_MS)
+        val palette = project.service<j3.palette.PaletteService>()
+        palette.ensureIndex()
+        // Again when the messages that can be found change: the index is filled on the side, and threads go on.
+        palette.revision.collectLatest {
+          val job = currentCoroutineContext()[kotlinx.coroutines.Job]
+          val found = palette.searchMessages(query, MESSAGE_HITS) { job?.isActive != false }
+          job?.ensureActive()
+          _messageHits.value = MessageHits(query, found)
+        }
+      }
+    }
     // Which thread is in front decides what counts as seen.
     scope.launch { project.service<ThreadPanelController>().visible.collect { refresh() } }
   }
@@ -202,6 +243,9 @@ internal class ThreadsController(private val project: Project, private val scope
     menu = ::showRowMenu,
     undoSettle = { id -> settle(id, false) },
     shown = { ids -> shown.value = ids },
+    search = ::searchMessages,
+    addProject = ::addProject,
+    startWithoutProject = { newThreadIn(SCRATCH_PROJECT) },
   )
 
   private val _bar = MutableStateFlow<SettleBar?>(null)
@@ -328,6 +372,10 @@ internal class ThreadsController(private val project: Project, private val scope
 }
 
 private const val BAR_MS = 8_000L
+private const val SEARCH_PAUSE_MS = 150L
+
+/** However many messages hold the query, the list looks at this many hits at most. */
+private const val MESSAGE_HITS = 50
 
 /** The groups the list shows closed until the user opens them. */
 internal val INITIALLY_COLLAPSED = setOf("Settled")

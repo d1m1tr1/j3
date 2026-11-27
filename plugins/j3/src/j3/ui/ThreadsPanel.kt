@@ -41,8 +41,10 @@ import androidx.compose.ui.unit.dp
 import com.intellij.openapi.diagnostic.Logger
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.unit.sp
 import org.jetbrains.jewel.ui.component.DefaultButton
+import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.TextField
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -60,6 +62,10 @@ class ThreadsPanelActions(
   val menu: (threadId: String) -> Unit = {},
   /** The list says which threads it shows, in its order, each time that changes. */
   val shown: (threadIds: List<String>) -> Unit = {},
+  /** The search field changed. */
+  val search: (query: String) -> Unit = {},
+  val addProject: () -> Unit = {},
+  val startWithoutProject: () -> Unit = {},
 )
 
 /** A small upper-case label over a group of rows or a section, with something short at its right. */
@@ -73,14 +79,20 @@ fun SectionLabel(text: String, trailing: String = "", modifier: Modifier = Modif
 }
 
 @Composable
-fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions(), bar: SettleBar? = null) {
+fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions(), bar: SettleBar? = null, hits: MessageHits = MessageHits(), typeQuery: String? = null) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   val dim = JewelTheme.globalColors.text.info
   val query = rememberTextFieldState()
-  val shown = state.search(query.text.toString())
+  // A query asked for from outside the field is typed into it.
+  LaunchedEffect(typeQuery) { if (typeQuery != null) query.setTextAndPlaceCursorAtEnd(typeQuery) }
+  val typed = query.text.toString()
+  LaunchedEffect(typed) { actions.search(typed) }
+  // Only what was found for the query as it is now: hits for an earlier query would be rows that do not match.
+  val messageHits = hits.forQuery(typed)
+  val shown = state.search(typed, messageHits)
   var collapsed by remember { mutableStateOf(INITIALLY_COLLAPSED) }
   // Next and Previous go through the rows that are on show, so the list says which those are.
-  val shownIds = shownThreadIds(state, query.text.toString(), collapsed)
+  val shownIds = shownThreadIds(state, typed, collapsed, messageHits)
   LaunchedEffect(shownIds) { actions.shown(shownIds) }
   Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -88,12 +100,20 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       DefaultButton(onClick = actions.newThread) { Text("New") }
     }
     if (state.groups.isEmpty()) {
-      Text("No threads yet. Start one with New.", color = dim)
+      // Nothing to list: the two ways to begin, in the middle of the panel.
+      Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("What should we work on?", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text("A thread works in a project folder, or in a folder of its own.", color = dim, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          DefaultButton(onClick = actions.addProject) { Text("Add project") }
+          OutlinedButton(onClick = actions.startWithoutProject) { Text("Start without a project") }
+        }
+      }
     }
     else if (shown.groups.isEmpty()) {
       Text("No thread matches.", color = dim)
     }
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    if (state.groups.isNotEmpty()) LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
       for (group in shown.groups) {
         // While searching, everything found is shown: a match hidden in a closed group would look like no match.
         val isCollapsed = isCollapsed(group.id, query.text.toString(), collapsed)

@@ -2,6 +2,7 @@ package j3.ui
 
 import j3.agents.AgentDefinitions
 import j3.attention.needsYou
+import j3.palette.PaletteItem
 import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.threads.ThreadState
@@ -80,19 +81,42 @@ data class ThreadsPanelState(
   /** The first thread waiting for the user, for the summary to lead to. */
   val needsYouId: String? = null,
 ) {
-  /** The rows whose title or project contains [query], whatever the case; groups left without rows are dropped. */
-  fun search(query: String): ThreadsPanelState {
+  /**
+   * The rows whose title or project contains [query], whatever the case; groups left without rows are dropped.
+   * With a query of two characters or more, the threads of [messageHits] that were not found that way follow in a
+   * section of their own, each once, with the snippet of its first hit as the subtitle. [messageHits] must have been
+   * found for this query.
+   */
+  fun search(query: String, messageHits: List<PaletteItem.MessageItem> = emptyList()): ThreadsPanelState {
     val wanted = query.trim()
     if (wanted.isEmpty()) return this
     val kept = groups.mapNotNull { group ->
       group.rows.filter { it.title.contains(wanted, ignoreCase = true) || it.project.contains(wanted, ignoreCase = true) }
-        .takeIf { it.isNotEmpty() }?.let { ThreadGroup(group.title, it) }
+        .takeIf { it.isNotEmpty() }?.let { group.copy(rows = it) }
     }
-    return copy(groups = kept)
+    if (wanted.length < 2 || messageHits.isEmpty()) return copy(groups = kept)
+    val found = kept.flatMap { group -> group.rows.map { it.threadId } }.toHashSet()
+    val rows = groups.flatMap { it.rows }.associateBy { it.threadId }
+    val byMessage = ArrayList<ThreadRow>()
+    for (hit in messageHits) {
+      // A thread the list does not show (another project is picked, or it is gone) is not found here either.
+      val row = rows[hit.threadId] ?: continue
+      if (found.add(hit.threadId)) byMessage += row.copy(subtitle = hit.snippet, lines = null)
+    }
+    return copy(groups = if (byMessage.isEmpty()) kept else kept + ThreadGroup("In messages", byMessage, MESSAGES_ID))
   }
 
   /** Whether anything shown counts time by the second. */
   val ticking: Boolean get() = groups.any { group -> group.rows.any { it.live && it.time.isNotEmpty() } }
+}
+
+/** The id of the section of threads that the search found by a message only. */
+const val MESSAGES_ID = "j3:messages"
+
+/** What the message index found for [query]. Kept with its query: the field may say something else by now. */
+data class MessageHits(val query: String = "", val items: List<PaletteItem.MessageItem> = emptyList()) {
+  /** The hits, if they were found for what the field says now. */
+  fun forQuery(typed: String): List<PaletteItem.MessageItem> = if (query.isNotEmpty() && query == typed.trim()) items else emptyList()
 }
 
 /** What stands for "threads without a project" where a project's folder is expected. */

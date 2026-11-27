@@ -34,8 +34,10 @@ fun frontThread(thread: J3Thread?): FrontThread? {
 }
 
 /** The threads the list shows, in its order: what [query] finds, without the rows of the groups whose ids are in [collapsed]. */
-fun shownThreadIds(state: ThreadsPanelState, query: String = "", collapsed: Set<String> = emptySet()): List<String> =
-  state.search(query).groups.filter { !isCollapsed(it.id, query, collapsed) }.flatMap { group -> group.rows.map { it.threadId } }
+fun shownThreadIds(
+  state: ThreadsPanelState, query: String = "", collapsed: Set<String> = emptySet(), messageHits: List<j3.palette.PaletteItem.MessageItem> = emptyList(),
+): List<String> =
+  state.search(query, messageHits).groups.filter { !isCollapsed(it.id, query, collapsed) }.flatMap { group -> group.rows.map { it.threadId } }
 
 /** While searching, everything found is shown: a match hidden in a closed group would look like no match. */
 fun isCollapsed(group: String, query: String, collapsed: Set<String>): Boolean = group in collapsed && query.isBlank()

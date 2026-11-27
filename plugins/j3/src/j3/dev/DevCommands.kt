@@ -162,6 +162,20 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev slash: commands=${ThreadSessions.getInstance().get(id).commands.value.map { it.name }}")
           }
           "scratch" -> scratch(project)
+          "list-search" -> {
+            // A thread found by its title and one found only by a message, with the query put into the list's field.
+            val store = ThreadSessions.getInstance().store
+            val titled = say(project, "markdown")
+            store.update(titled) { it.copy(title = "Expiring links") }
+            say(project, "markdown")
+            val controller = project.service<j3.ui.ThreadsController>()
+            controller.typeQuery.value = "links"
+            delay(4000)
+            val hits = controller.messageHits.value
+            val found = controller.state.value.search("links", hits.forQuery("links"))
+            LOG.info("j3 dev list-search: query=${hits.query} hits=${hits.items.size} " +
+                     found.groups.joinToString("; ") { group -> "${group.title}=" + group.rows.map { "${it.title} | ${it.subtitle}" } })
+          }
           "pin" -> {
             // Three Replay threads: one pinned and idle, one pinned and settled, one plain. The list shows the first
             // under Pinned, and the settled one keeps a pin mark.
