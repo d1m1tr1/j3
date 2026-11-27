@@ -13,6 +13,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlin.io.path.deleteRecursively
 
 /**
  * What is known of an agent on this machine. [signedIn] is null when it was not found out. [detail] says what was
@@ -49,9 +50,13 @@ sealed interface ProbeWay {
 /**
  * Finds out the state of an agent. For an agent with a program: the program is started in an empty folder and sent
  * the `initialize` of the agent protocol and, when the agent says it answers that, `auth/status`. Nothing else is
- * sent: no session is opened and no prompt is sent. The program
- * and what it started are stopped before [probe] returns, also when the probe is cancelled or the program does
- * not answer in [limitMs].
+ * sent: no session is opened and no prompt is sent.
+ *
+ * Looking for the program and its answers have [limitMs] together. The program and what it started are then
+ * stopped, which can take a few seconds more, before [probe] returns: also when the probe is cancelled.
+ *
+ * Nothing the program says in its own words is kept: not what it writes beside the protocol, and not the text of
+ * an error. Such words could hold a key.
  */
 class AgentProbe(private val limitMs: Long = 20_000) {
   suspend fun probe(definition: AgentDefinition): AgentState = when (val way = definition.probe) {
@@ -60,115 +65,149 @@ class AgentProbe(private val limitMs: Long = 20_000) {
   }
 
   private suspend fun handshake(way: ProbeWay.Handshake): AgentState = withContext(Dispatchers.IO) {
+    val until = System.nanoTime() + limitMs * 1_000_000
     val env = way.env()
     val command = try {
-      way.command(env)
+      withTimeoutOrNull(limitMs) { Result.success(way.command(env)) } ?: return@withContext AgentState(false, null, null, "was not found in time")
     }
     catch (e: kotlinx.coroutines.CancellationException) {
       throw e
     }
     catch (e: Exception) {
       return@withContext AgentState(false, null, null, e.message ?: way.missing)
-    }
+    }.getOrNull()
     if (command.isNullOrEmpty()) return@withContext AgentState(false, null, null, way.missing)
     val folder = Files.createTempDirectory("j3-probe")
     try {
-      ask(command, env, folder)
+      ask(command, env, folder, until)
     }
     finally {
-      try { Files.deleteIfExists(folder) } catch (_: IOException) {}
+      // With what the program left in it. A link in it is removed, not followed.
+      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+      try { folder.deleteRecursively() } catch (_: Exception) {}
     }
   }
 
-  private suspend fun ask(command: List<String>, env: Map<String, String>, folder: Path): AgentState {
-    val builder = ProcessBuilder(command).directory(folder.toFile())
+  private suspend fun ask(command: List<String>, env: Map<String, String>, folder: Path, until: Long): AgentState {
+    // What the program says beside the protocol is not read.
+    val builder = ProcessBuilder(command).directory(folder.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
     builder.environment().putAll(env)
     val process = try {
       builder.start()
     }
     catch (e: IOException) {
       val program = command.first()
-      val why = if (!Files.exists(Path.of(program))) "$program was not found." else e.message
+      val why = if (!Files.exists(Path.of(program))) "$program was not found." else "the system did not start it."
       return AgentState(false, null, null, "Could not start the agent: $why")
     }
-    // What the program says beside the protocol: its first line is kept for the user, the rest is read and dropped.
-    val said = CompletableDeferred<String>()
-    val listening = thread(isDaemon = true, name = "j3-probe-stderr") {
-      try {
-        process.errorStream.bufferedReader().useLines { lines ->
-          for (line in lines) if (!said.isCompleted && line.isNotBlank()) said.complete(clean(line))
-        }
-      }
-      catch (_: IOException) {
-      }
-      said.complete("")
-    }
-    val answer = CompletableDeferred<JsonObject?>()
-    val status = CompletableDeferred<JsonObject?>()
-    // On a thread of its own: a read of a pipe is not given up when a coroutine is cancelled. It ends when the program does.
-    thread(isDaemon = true, name = "j3-probe-stdout") {
-      try {
-        val lines = process.inputStream.bufferedReader().lineSequence().take(MAX_LINES).iterator()
-        fun ask(id: Int, request: String): JsonObject? {
-          process.outputStream.write((request + "\n").toByteArray())
-          process.outputStream.flush()
-          while (lines.hasNext()) answerIn(lines.next(), id)?.let { return it }
-          return null
-        }
-        val first = ask(1, INITIALIZE)
-        answer.complete(first)
-        // Asked only of an agent that said it answers this.
-        if (first != null && tellsSignIn(first)) status.complete(ask(2, AUTH_STATUS))
-      }
-      catch (_: IOException) {
-      }
-      answer.complete(null)
-      status.complete(null)
-    }
+    var reader: Thread? = null
     try {
-      val until = System.nanoTime() + limitMs * 1_000_000
-      val message = withTimeoutOrNull(limitMs) { Result.success(answer.await()) }?.getOrNull()
+      val answer = CompletableDeferred<JsonObject?>()
+      val status = CompletableDeferred<JsonObject?>()
+      /** The program wrote more than an agent writes in a handshake, or a line longer than an answer is. */
+      val tooMuch = java.util.concurrent.atomic.AtomicBoolean()
+      // On a thread of its own: a read of a pipe is not given up when a coroutine is cancelled. It ends when the program does.
+      reader = thread(isDaemon = true, name = "j3-probe-stdout") {
+        try {
+          val lines = BoundedLines(process.inputStream, MAX_LINE_BYTES, MAX_BYTES, MAX_LINES)
+          fun ask(id: Int, request: String): JsonObject? {
+            process.outputStream.write((request + "\n").toByteArray())
+            process.outputStream.flush()
+            while (true) answerIn(lines.next() ?: return null, id)?.let { return it }
+          }
+          val first = ask(1, INITIALIZE)
+          tooMuch.set(lines.gaveUp)
+          answer.complete(first)
+          // Asked only of an agent that said it answers this.
+          if (first != null && tellsSignIn(first)) status.complete(ask(2, AUTH_STATUS))
+        }
+        catch (_: IOException) {
+        }
+        answer.complete(null)
+        status.complete(null)
+      }
+      fun left() = ((until - System.nanoTime()) / 1_000_000).coerceAtLeast(1)
+      val message = withTimeoutOrNull(left()) { Result.success(answer.await()) }?.getOrNull()
       if (message == null) {
         if (!answer.isCompleted) return AgentState(true, null, null, "did not answer in time")
-        // The program stopped talking: its exit code and what it said tell why, when they come at once.
+        if (tooMuch.get()) return AgentState(true, null, null, NOT_AN_AGENT)
+        // The program stopped talking: its exit code tells how, when it comes at once.
         val code = withContext(NonCancellable) { if (process.waitFor(EXIT_NOTICED_MS, TimeUnit.MILLISECONDS)) process.exitValue() else null }
-        val words = withTimeoutOrNull(EXIT_NOTICED_MS) { said.await() }.orEmpty()
-        val how = if (code == null) "stopped answering" else "exited before it answered (code $code)"
-        return AgentState(true, null, null, if (words.isEmpty()) how else "$how: $words")
+        return AgentState(true, null, null, if (code == null) "stopped answering" else "exited before it answered (code $code)")
       }
       // What is left of the time is for the sign-in. Without an answer the agent is there all the same.
-      val signIn = withTimeoutOrNull(((until - System.nanoTime()) / 1_000_000).coerceAtLeast(1)) { status.await() }
+      val signIn = withTimeoutOrNull(left()) { status.await() }
       return stateOf(message, signIn)
     }
     finally {
       stop(process)
-      listening.join(EXIT_NOTICED_MS)
+      // Its pipe is closed now: the read ends.
+      reader?.join(EXIT_NOTICED_MS)
     }
   }
 
-  /** Stops the program and what it started, and waits until they are gone. */
+  /** Stops the program and what it started, and waits until they are gone, for a few seconds at most. */
   private fun stop(process: Process) {
-    val children = process.descendants().toList()
+    val children = LinkedHashSet(process.descendants().toList())
     try { process.outputStream.close() } catch (_: IOException) {}
     for (child in children) child.destroy()
     process.destroy()
-    if (!process.waitFor(STOP_GRACE_MS, TimeUnit.MILLISECONDS)) process.destroyForcibly()
+    val gone = process.waitFor(STOP_GRACE_MS, TimeUnit.MILLISECONDS)
+    // What it started while it was being stopped.
+    if (!gone) children += process.descendants().toList()
+    if (!gone) process.destroyForcibly()
     for (child in children) if (child.isAlive) child.destroyForcibly()
     process.waitFor(STOP_GRACE_MS, TimeUnit.MILLISECONDS)
+    for (child in children) try { child.onExit().get(EXIT_NOTICED_MS, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+  }
+
+  /**
+   * The lines of [input], one at a time, without keeping more than one. After a line longer than [maxLine] bytes,
+   * [maxTotal] bytes in all, or [maxLines] lines, there are no more lines and [gaveUp] is true.
+   */
+  private class BoundedLines(input: java.io.InputStream, private val maxLine: Int, private val maxTotal: Long, private val maxLines: Int) {
+    private val input = input.buffered()
+    private var total = 0L
+    private var lines = 0
+    var gaveUp = false
+      private set
+
+    fun next(): String? {
+      if (gaveUp) return null
+      if (++lines > maxLines) {
+        gaveUp = true
+        return null
+      }
+      val line = java.io.ByteArrayOutputStream()
+      while (true) {
+        val byte = input.read()
+        if (byte < 0) return if (line.size() == 0) null else line.toString(Charsets.UTF_8)
+        if (byte == '\n'.code) return line.toString(Charsets.UTF_8)
+        if (line.size() >= maxLine || ++total > maxTotal) {
+          gaveUp = true
+          return null
+        }
+        line.write(byte)
+      }
+    }
   }
 
   private companion object {
     const val STOP_GRACE_MS = 2_000L
     const val EXIT_NOTICED_MS = 1_000L
+    const val MAX_LINE_BYTES = 1_000_000
+    const val MAX_BYTES = 4_000_000L
     const val MAX_LINES = 2_000
 
-    /** The first message of the agent protocol. j3 announces nothing it can do: the answer is all that is wanted. */
     /** Asks whether the user is signed in. It opens no session. */
     const val AUTH_STATUS = """{"jsonrpc":"2.0","id":2,"method":"auth/status","params":{}}"""
 
+    /** The first message of the agent protocol. j3 announces nothing it can do: the answer is all that is wanted. */
     const val INITIALIZE = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}"""
   }
 }
+
+private const val NOT_AN_AGENT = "did not answer as an agent does"
 
 /** [line] as the answer to the request number [to] of a probe; null for anything else an agent's program may print. */
 internal fun answerIn(line: String, to: Int = 1): JsonObject? {
@@ -196,11 +235,13 @@ internal fun tellsSignIn(answer: JsonObject): Boolean {
 internal fun stateOf(answer: JsonObject, signIn: JsonObject? = null): AgentState {
   val error = answer["error"] as? JsonObject
   if (error != null) {
-    val why = (error["message"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
-    return AgentState(true, null, null, "answered with an error" + if (why.isBlank()) "" else ": ${clean(why)}")
+    // The code and not the words: the words are the program's own.
+    val code = (error["code"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
+    return AgentState(true, null, null, "answered with an error" + if (code == null) "" else " (code $code)")
   }
   val result = answer["result"] as? JsonObject
-  val version = ((result?.get("agentInfo") as? JsonObject)?.get("version") as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { clean(it).take(40) }?.ifEmpty { null }
+  if (result == null || "protocolVersion" !in result) return AgentState(true, null, null, NOT_AN_AGENT)
+  val version = ((result["agentInfo"] as? JsonObject)?.get("version") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { VERSION.matches(it) }
   val signedIn = when (((signIn?.get("result") as? JsonObject)?.get("state") as? JsonPrimitive)?.takeIf { it.isString }?.content) {
     "authenticated" -> true
     "unauthenticated" -> false
@@ -209,6 +250,5 @@ internal fun stateOf(answer: JsonObject, signIn: JsonObject? = null): AgentState
   return AgentState(true, version, signedIn, if (signedIn == null) SIGN_IN_NOT_CHECKED else "")
 }
 
-/** One line of an agent's own words, short and without characters that are not shown. */
-private fun clean(text: String): String =
-  text.trim().take(200).map { if (it.isISOControl() || it.category == CharCategory.FORMAT) ' ' else it }.joinToString("").trim()
+/** What a version looks like: digits, letters and the marks between them, and no `=`. Anything else is not shown. */
+private val VERSION = Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")

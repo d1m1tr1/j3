@@ -66,8 +66,9 @@ class AgentProbeTest {
 
   @Test
   fun `a program that exits at once is there and failed, with what it said`() {
-    val state = probe(agent { listOf("/bin/sh", "-c", "echo 'no such option: --acp' >&2; echo second >&2; exit 3") })
-    assertEquals(AgentState(true, null, null, "exited before it answered (code 3): no such option: --acp"), state)
+    // What the program says beside the protocol is not read: it is the program's own, and could hold a key.
+    val state = probe(agent { listOf("/bin/sh", "-c", "echo 'bad token=sk-123' >&2; echo 'token=sk-123'; exit 3") })
+    assertEquals(AgentState(true, null, null, "exited before it answered (code 3)"), state)
     assertEquals("exited before it answered (code 0)", probe(agent { listOf("/bin/sh", "-c", "exit 0") }).detail)
   }
 
@@ -151,7 +152,12 @@ class AgentProbeTest {
   fun `a program that says things no agent says is given up on`(@TempDir folder: Path) {
     assertEquals("exited before it answered (code 0)", probe(agent { script(folder, "read line\necho hello\necho '{\"id\":1}'\necho '[1]'\n") }).detail)
     val refused = probe(agent { script(folder, "read line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}'\nsleep 60\n") })
-    assertEquals(AgentState(true, null, null, "answered with an error: Method not found"), refused)
+    // The code and not the words: the words are the program's own.
+    assertEquals(AgentState(true, null, null, "answered with an error (code -32601)"), refused)
+    val noCode = probe(agent { script(folder, "read line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":\"key=sk-123\",\"message\":\"key=sk-123\"}}'\n") })
+    assertEquals(AgentState(true, null, null, "answered with an error"), noCode)
+    // An answer that is not the answer of an agent.
+    assertEquals("did not answer as an agent does", probe(agent { script(folder, "read line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\nsleep 60\n") }).detail)
   }
 
   @Test
@@ -166,5 +172,45 @@ class AgentProbeTest {
       withTimeout(10_000) { probing.join() }
       assertEquals(emptyList<Long>(), alive(pids))
     }
+  }
+
+  @Test
+  fun `a version is taken only when it looks like one`(@TempDir folder: Path) {
+    fun versionOf(text: String) = stateOf(kotlinx.serialization.json.Json.parseToJsonElement(
+      """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"version":"$text"}}}""") as kotlinx.serialization.json.JsonObject).version
+    assertEquals("0.112.0", versionOf("0.112.0"))
+    assertEquals("2.12.1-beta.3+build_7", versionOf("2.12.1-beta.3+build_7"))
+    assertEquals(null, versionOf("token=sk-123"))
+    assertEquals(null, versionOf("1.0 with words"))
+    assertEquals(null, versionOf("1." + "0".repeat(60)))
+    assertEquals(null, versionOf(""))
+  }
+
+  @Test
+  fun `a program that writes without end is given up on, with little kept of what it wrote`(@TempDir folder: Path) {
+    val started = System.nanoTime()
+    val state = probe(agent { script(folder, "read line\nhead -c 30000000 /dev/zero | tr '\\0' 'a'\nsleep 60\n") })
+    assertEquals(AgentState(true, null, null, "did not answer as an agent does"), state)
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 15_000)
+    // Many short lines that are no answer.
+    assertEquals("did not answer as an agent does", probe(agent { script(folder, "read line\nyes hello | head -n 100000\nsleep 60\n") }).detail)
+  }
+
+  @Test
+  fun `the folder the program ran in is gone afterwards, with what the program left in it`(@TempDir folder: Path) {
+    val where = folder.resolve("where")
+    probe(agent { script(folder, "pwd > '$where'\nmkdir sub\necho x > sub/left\nln -s '$folder' out\nexit 0\n") })
+    val ran = Path.of(Files.readString(where).trim())
+    assertFalse(Files.exists(ran), "$ran is still there")
+    // The link the program made was removed, not followed.
+    assertTrue(Files.exists(where))
+  }
+
+  @Test
+  fun `looking for the program is under the limit too`() {
+    val started = System.nanoTime()
+    val state = probe(agent { kotlinx.coroutines.awaitCancellation() }, limitMs = 500)
+    assertEquals(AgentState(false, null, null, "was not found in time"), state)
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
   }
 }
