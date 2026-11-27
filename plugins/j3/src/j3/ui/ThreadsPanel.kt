@@ -65,6 +65,8 @@ class ThreadsPanelActions(
   /** The search field changed. */
   val search: (query: String) -> Unit = {},
   val addProject: () -> Unit = {},
+  /** Cancel on a running clone, Dismiss on a failed one. */
+  val cancelClone: () -> Unit = {},
   val startWithoutProject: () -> Unit = {},
 )
 
@@ -79,7 +81,9 @@ fun SectionLabel(text: String, trailing: String = "", modifier: Modifier = Modif
 }
 
 @Composable
-fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions(), bar: SettleBar? = null, hits: MessageHits = MessageHits(), typeQuery: String? = null) {
+fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions(), bar: SettleBar? = null, hits: MessageHits = MessageHits(), typeQuery: String? = null,
+  clone: j3.projects.CloneNotice? = null,
+) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   val dim = JewelTheme.globalColors.text.info
   val query = rememberTextFieldState()
@@ -136,6 +140,18 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
         state.summary, color = if (state.needsYouId != null) statusColor(ThreadStatus.APPROVAL) else dim,
         modifier = Modifier.clickable(enabled = state.needsYouId != null) { state.needsYouId?.let(actions.open) },
       )
+    }
+    if (clone != null) {
+      Row(
+        Modifier.fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          clone.text, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+          color = if (clone.problem != null) statusColor(ThreadStatus.FAILED) else JewelTheme.globalColors.text.normal,
+        )
+        Text(clone.button, color = JewelTheme.globalColors.outlines.focused, modifier = Modifier.clickable { actions.cancelClone() })
+      }
     }
     if (bar != null) {
       Row(

@@ -17,6 +17,13 @@ import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import j3.agents.AgentDefinitions
+import j3.projects.ADD_PROJECT_WAYS
+import j3.projects.CloneNotice
+import j3.projects.CloneOutcome
+import j3.projects.CloneTarget
+import j3.projects.cloneProject
+import j3.projects.cloneRoot
+import j3.projects.cloneTarget
 import j3.projects.J3Projects
 import j3.projects.RootAttacher
 import j3.sessions.ThreadSessions
@@ -65,7 +72,8 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
       val bar by controller.bar.collectAsState()
       val hits by controller.messageHits.collectAsState()
       val typeQuery by controller.typeQuery.collectAsState()
-      ThreadsPanel(state, controller.actions, bar, hits, typeQuery)
+      val clone by controller.clone.collectAsState()
+      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone)
     }
   }
 }
@@ -147,8 +155,91 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
   }
 
-  /** A folder picked here becomes the project in front; its first thread is one click on New away. */
+  private val _clone = MutableStateFlow<CloneNotice?>(null)
+
+  /** The clone that is running, or the one that failed last; shown at the foot of the list. */
+  val clone: StateFlow<CloneNotice?> = _clone
+  private val cloneLock = Any()
+  private var cloneJob: kotlinx.coroutines.Job? = null
+
+  /** The three ways to a project: a folder that is there, a repository to clone, or none. Shown at the pointer. */
   fun addProject() {
+    val group = DefaultActionGroup()
+    val ways = listOf<() -> Unit>(::chooseFolder, ::askForClone, { actions.startWithoutProject() })
+    for ((name, way) in ADD_PROJECT_WAYS.zip(ways)) group.add(object : DumbAwareAction(name) {
+      override fun actionPerformed(e: AnActionEvent) = way()
+    })
+    val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return
+    val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createActionGroupPopup(
+      "Add Project", group, com.intellij.ide.DataManager.getInstance().getDataContext(component),
+      com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false,
+    )
+    java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
+  }
+
+  /** Asks for a repository's address, says which folder it becomes, and clones it when the user agrees. */
+  private fun askForClone() {
+    if (synchronized(cloneLock) { cloneJob?.isActive == true }) {
+      Messages.showInfoMessage(project, "A repository is being cloned. Wait for it, or cancel it at the foot of the thread list.", "Clone a Project")
+      return
+    }
+    val url = Messages.showInputDialog(
+      project, "Address of the repository: https://…, ssh://…, git@host:path or file://…\nIt is cloned into a new folder in ${cloneRoot()}.", "Clone a Project", null,
+    ) ?: return
+    // Which folder it becomes asks the file system.
+    scope.launch(Dispatchers.IO) {
+      when (val target = cloneTarget(url)) {
+        is CloneTarget.Refused -> withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, target.reason, "Clone a Project") }
+        is CloneTarget.Ok -> {
+          val agreed = withContext(Dispatchers.EDT) {
+            Messages.showOkCancelDialog(
+              project, "Clone ${target.url}\ninto ${target.folder}?\n\nNothing from the repository is run: no hooks, no setup scripts, no submodules.",
+              "Clone a Project", "Clone", "Cancel", null,
+            ) == Messages.OK
+          }
+          if (agreed) startClone(target)
+        }
+      }
+    }
+  }
+
+  /**
+   * Clones [target] on the side, with a line at the foot of the list while it runs. When it is done the folder is a
+   * project and the one in front. One clone at a time: false when one is running. [command] is for the dev command.
+   */
+  fun startClone(target: CloneTarget.Ok, command: List<String>? = null): Boolean = synchronized(cloneLock) {
+    if (cloneJob?.isActive == true) return false
+    val name = target.folder.fileName.toString()
+    _clone.value = CloneNotice(name)
+    cloneJob = scope.launch(Dispatchers.IO) {
+      try {
+        val outcome = if (command == null) cloneProject(target) else cloneProject(target, command = command)
+        when (outcome) {
+          is CloneOutcome.Done -> {
+            J3Projects().add(outcome.folder.toString())
+            project.service<RootAttacher>().sync()
+            _clone.value = null
+            showProject(outcome.folder.toString())
+          }
+          is CloneOutcome.Failed -> _clone.value = CloneNotice(name, outcome.reason)
+        }
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        // Cancelled: git was stopped and the folder removed before this.
+        _clone.value = null
+        throw e
+      }
+    }
+    true
+  }
+
+  /** Stops the clone that is running, or takes away the line about one that failed. */
+  fun cancelClone() {
+    synchronized(cloneLock) { cloneJob?.takeIf { it.isActive }?.cancel() ?: run { _clone.value = null } }
+  }
+
+  /** A folder picked here becomes the project in front; its first thread is one click on New away. */
+  private fun chooseFolder() {
     val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Add Project"), project, null) ?: return
     // The chooser is the UI's; the project list is a file, and the roots ask the file system.
     scope.launch(Dispatchers.IO) {
@@ -252,6 +343,7 @@ internal class ThreadsController(private val project: Project, private val scope
     shown = { ids -> shown.value = ids },
     search = ::searchMessages,
     addProject = ::addProject,
+    cancelClone = ::cancelClone,
     startWithoutProject = {
       // With a project picked the new thread would not be on show.
       if (projectFilter.value != null && projectFilter.value != SCRATCH_PROJECT) showProject(null)

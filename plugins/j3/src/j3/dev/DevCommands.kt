@@ -176,6 +176,7 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev list-search: query=${hits.query} hits=${hits.items.size} " +
                      found.groups.joinToString("; ") { group -> "${group.title}=" + group.rows.map { "${it.title} | ${it.subtitle}" } })
           }
+          "clone" -> clone(project)
           "pin" -> {
             // Three Replay threads: one pinned and idle, one pinned and settled, one plain. The list shows the first
             // under Pinned, and the settled one keeps a pin mark.
@@ -375,6 +376,51 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     val counted = sessions.store.get(thread.id)
     LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem} lines=+${counted?.linesAdded} -${counted?.linesRemoved}")
+  }
+
+  /**
+   * Add Project's three ways and a clone, all inside one temporary folder that is removed at the end. The chooser
+   * and the dialogs are windows of their own, which `frame` does not draw: what they offer is logged. A stand-in for
+   * a slow git shows the line at the foot of the list in a frame, and is cancelled. Then a real clone of a local
+   * repository through `file://`. Nothing is cloned from a network and the project list is not touched.
+   */
+  private suspend fun clone(project: Project) {
+    val controller = project.service<j3.ui.ThreadsController>()
+    val temp = withContext(Dispatchers.IO) { Files.createTempDirectory("j3-dev-clone").toRealPath() }
+    try {
+      val root = temp.resolve("projects")
+      val refused = listOf("--upload-pack=x", "ext::sh -c x", "/a/path").map { (j3.projects.cloneTarget(it, root) as? j3.projects.CloneTarget.Refused) != null }
+      val slow = j3.projects.CloneTarget.Ok("file:///unused", root.resolve("slow-one"))
+      val started = controller.startClone(slow, command = listOf("/bin/sh", "-c", "echo partial > '${slow.folder}/partial'; sleep 60"))
+      delay(1500)
+      val running = controller.clone.value
+      frame(project)
+      val begun = Files.exists(slow.folder.resolve("partial"))
+      controller.cancelClone()
+      delay(1500)
+      val source = withContext(Dispatchers.IO) {
+        val dir = temp.resolve("source")
+        Files.createDirectories(dir)
+        Files.writeString(dir.resolve("README.md"), "cloned by the dev command\n")
+        for (args in listOf(listOf("init", "-q", "-b", "main"), listOf("add", "-A"),
+                            listOf("-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "commit", "-q", "-m", "initial"))) {
+          ProcessBuilder(listOf("git") + args).directory(dir.toFile()).redirectErrorStream(true).start().waitFor()
+        }
+        dir
+      }
+      val target = j3.projects.cloneTarget("file://$source", root)
+      val outcome = (target as? j3.projects.CloneTarget.Ok)?.let { j3.projects.cloneProject(it) }
+      val cloned = (outcome as? j3.projects.CloneOutcome.Done)?.let { Files.exists(it.folder.resolve("README.md")) }
+      LOG.info("j3 dev clone: ways=${j3.projects.ADD_PROJECT_WAYS} refused=$refused started=$started line='${running?.text}' button=${running?.button} " +
+               "begun=$begun afterCancel=line:${controller.clone.value} folder:${Files.exists(slow.folder)} " +
+               "command=${(target as? j3.projects.CloneTarget.Ok)?.let { j3.projects.cloneCommand(it).dropLast(2) }} outcome=${outcome?.javaClass?.simpleName} readme=$cloned")
+    }
+    finally {
+      controller.cancelClone()
+      delay(500)
+      withContext(Dispatchers.IO) { temp.toFile().deleteRecursively() }
+      LOG.info("j3 dev clone-clean: temp removed=${!Files.exists(temp)} j3-projects exists=${Files.exists(j3.projects.cloneRoot())}")
+    }
   }
 
   private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")
