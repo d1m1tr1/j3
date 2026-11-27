@@ -338,6 +338,39 @@ class CustomAgentsTest {
   }
 
   @Test
+  fun `a key in a header of any name is a key`() {
+    // Stands for a key. It is no key of anything.
+    val fake = "sk-FAKE-not-a-key-0000"
+    assertTrue(carriesSecret(listOf("agent", "--header", "X-API-Key: $fake")))
+    assertTrue(carriesSecret(listOf("agent", "-H", "x-auth-token:$fake")))
+    assertTrue(carriesSecret(listOf("agent", "--header=X-Api-Key: $fake")))
+    assertTrue(carriesSecret(listOf("agent", "-H", "Cookie: session=$fake")))
+    assertFalse(carriesSecret(listOf("agent", "--header", "Accept: text/plain")))
+    assertFalse(carriesSecret(listOf("agent", "--header", "Content-Type: application/json")))
+    // A name alone carries nothing.
+    assertFalse(carriesSecret(listOf("agent", "--header", "X-API-Key:")))
+  }
+
+  @Test
+  fun `a key in the script of a shell is a key`() {
+    val fake = "sk-FAKE-not-a-key-0000"
+    assertTrue(carriesSecret(listOf("/bin/sh", "-c", "agent --api-key $fake")))
+    assertTrue(carriesSecret(listOf("bash", "-lc", "OPENAI_API_KEY=$fake exec agent --acp")))
+    assertTrue(carriesSecret(listOf("/usr/bin/env", "FOO=1", "zsh", "-c", "agent --header 'X-API-Key: $fake'")))
+    assertTrue(carriesSecret(listOf("env", "sh", "-c", "export MY_TOKEN=$fake; agent")))
+    // A script inside a script.
+    assertTrue(carriesSecret(listOf("sh", "-c", "bash -c 'agent --password $fake'")))
+    // A script with a quote that is not closed is read word by word.
+    assertTrue(carriesSecret(listOf("sh", "-c", "agent --api-key $fake 'oops")))
+    assertFalse(carriesSecret(listOf("/bin/sh", "-c", "exec agent --acp")))
+    assertFalse(carriesSecret(listOf("bash", "-lc", "cd tools && ./agent --model fast")))
+    assertEquals(
+      "j3 does not keep keys or tokens. Set it in your shell's environment and leave it out of the command.",
+      customAgentProblem("X", listOf("/bin/sh", "-c", "agent --api-key $fake")),
+    )
+  }
+
+  @Test
   fun `the program is the first word as it was typed`(@TempDir folder: Path) = agentTest { background ->
     assertEquals("Could not start X: /bin/sh  was not found.", startFailure(CustomAgent("custom:x", "X", listOf("/bin/sh ")), background, folder))
   }

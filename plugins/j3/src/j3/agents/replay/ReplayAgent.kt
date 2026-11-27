@@ -96,6 +96,9 @@ object ReplayAgent {
     val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
     val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
     val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    /** Set to have each switch fail with these words, as an agent's own error has them. */
+    @Volatile var refusal: String? = null
   }
 
   /** By session id. Empty outside tests. */
@@ -193,6 +196,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
       probe.asked += modeId.value
       probe.reached.complete(Unit)
       probe.release.await()
+      probe.refusal?.let { error(it) }
     }
     mode = modeId.value
     return SetSessionModeResponse()

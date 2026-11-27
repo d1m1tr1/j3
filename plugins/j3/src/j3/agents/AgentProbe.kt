@@ -260,5 +260,8 @@ internal fun stateOf(answer: JsonObject, signIn: JsonObject? = null): AgentState
   return AgentState(true, version, signedIn, if (signedIn == null) SIGN_IN_NOT_CHECKED else "")
 }
 
-/** What a version looks like: digits, letters and the marks between them, and no `=`. Anything else is not shown. */
-private val VERSION = Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
+/**
+ * What a version looks like: up to four numbers with dots between them, and after them at most a short word in
+ * small letters with a number, as in `2.12.1-beta.3`. Anything else is not shown: a word alone could be a key.
+ */
+private val VERSION = Regex("\\d{1,6}(\\.\\d{1,6}){0,3}(-[a-z]{1,12}(\\.\\d{1,4})?)?")

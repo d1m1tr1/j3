@@ -179,7 +179,18 @@ class AgentProbeTest {
     fun versionOf(text: String) = stateOf(kotlinx.serialization.json.Json.parseToJsonElement(
       """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"version":"$text"}}}""") as kotlinx.serialization.json.JsonObject).version
     assertEquals("0.112.0", versionOf("0.112.0"))
-    assertEquals("2.12.1-beta.3+build_7", versionOf("2.12.1-beta.3+build_7"))
+    assertEquals("2.12.1-beta.3", versionOf("2.12.1-beta.3"))
+    assertEquals("7", versionOf("7"))
+    assertEquals("1.2.3.4", versionOf("1.2.3.4"))
+    assertEquals("0.9-rc", versionOf("0.9-rc"))
+    // A word alone is no version: it could be a key. This one stands for a key and is none.
+    assertEquals(null, versionOf("skFAKEnotakey0000"))
+    assertEquals(null, versionOf("sk-FAKE-not-a-key-0000"))
+    assertEquals(null, versionOf("2.12.1-beta.3+build_7"))
+    assertEquals(null, versionOf("1.2.3.4.5"))
+    assertEquals(null, versionOf("v1.2"))
+    assertEquals(null, versionOf("1.2-skFAKEnotakey0000x"))
+    assertEquals(null, versionOf("1.2-BETA"))
     assertEquals(null, versionOf("token=sk-123"))
     assertEquals(null, versionOf("1.0 with words"))
     assertEquals(null, versionOf("1." + "0".repeat(60)))

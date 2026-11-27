@@ -127,6 +127,24 @@ internal fun steerOutcome(answer: JsonElement?): SteerOutcome = when (((answer a
 }
 
 /**
+ * What a log line says of an error that came of an agent: its class, and its code when it has one. Never its
+ * words: they are the agent's own and could hold a key.
+ */
+internal fun errorForLog(e: Throwable): String {
+  val code = try { e.javaClass.getMethod("getCode").invoke(e) as? Int } catch (_: Exception) { null }
+  return e.javaClass.simpleName.ifEmpty { "an error" } + if (code == null) "" else " (code $code)"
+}
+
+private val LOG_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+
+/** An id an agent gave, for a log line: as it is when it looks like an id, else only how long it is. */
+internal fun idForLog(id: String?): String = when {
+  id == null -> "none"
+  LOG_ID.matches(id) -> id
+  else -> "(an id of ${id.length} characters)"
+}
+
+/**
  * Asks the agent with [ask] and reads its answer. To be called once the request is on its way: from then on every
  * way this ends without a readable answer is [SteerOutcome.UNKNOWN].
  */
@@ -139,7 +157,7 @@ catch (e: CancellationException) {
   SteerOutcome.UNKNOWN
 }
 catch (e: Exception) {
-  java.util.logging.Logger.getLogger("j3.agents.acp").info("j3 agent steer: no usable answer: ${e.message}")
+  java.util.logging.Logger.getLogger("j3.agents.acp").info("j3 agent steer: no usable answer: ${errorForLog(e)}")
   SteerOutcome.UNKNOWN
 }
 
@@ -313,7 +331,7 @@ class AcpAgentConnection(
         throw e
       }
       catch (e: Exception) {
-        LOG.info("j3 agent resume: could not resume $resumeSessionId (${e.message}); starting a new session")
+        LOG.info("j3 agent resume: the earlier session could not be resumed (${errorForLog(e)}); starting a new session")
         client.newSession(parameters) { _, _ -> Operations() }
       }
     }
@@ -502,7 +520,7 @@ class AcpAgentConnection(
       throw e
     }
     catch (e: Exception) {
-      LOG.info("j3 agent mode: $before -> $modeId refused: ${e.message}")
+      LOG.info("j3 agent mode: ${idForLog(before)} -> ${idForLog(modeId)} refused: ${errorForLog(e)}")
       return false
     }
     // The agent confirms a mode change with an update of its own; without that confirmation the request may have been
@@ -518,7 +536,7 @@ class AcpAgentConnection(
         }
         merge(byMode, byOption).first { it }
       } != null
-      LOG.info("j3 agent mode: $before -> $modeId, confirmed by the agent: $confirmed")
+      LOG.info("j3 agent mode: ${idForLog(before)} -> ${idForLog(modeId)}, confirmed by the agent: $confirmed")
     }
     return true
   }

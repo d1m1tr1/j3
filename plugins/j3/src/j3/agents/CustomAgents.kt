@@ -94,15 +94,56 @@ fun customAgentProblem(name: String, command: List<String>): String? {
 /** What a header that signs a request in looks like: `Authorization: …`, `… Bearer <token>`. */
 private val SIGN_IN_HEADER = Regex("(?i)(\\bauthorization\\s*[:=]|\\bbearer\\s+\\S)")
 
+/** A header with a value, `Name: value`. The first group is the name. */
+private val HEADER = Regex("^\\s*([A-Za-z0-9_-]+)\\s*:\\s*\\S")
+
+/** A header's name that says its value is a key: `X-API-Key`, `x-auth-token`, `Cookie`. */
+private val SECRET_HEADER = Regex("(?i)(api[_-]?key|token|secret|password|passwd|cookie)$")
+
+/** The shells that take a script as a word of the command, after `-c`. */
+private val SHELLS = setOf("sh", "bash", "zsh", "dash", "ksh", "fish")
+
+/** The flag a script follows: `-c`, also with other letters before it as in `-lc`. */
+private val SCRIPT_FLAG = Regex("-[A-Za-z]*c")
+
+/** How deep a script inside a script is looked into. */
+private const val SCRIPT_DEPTH = 4
+
 /**
  * Whether [command] carries a key or a token, as far as j3 can tell by the names in it: a word `NAME=value` or a
- * flag `--name value` whose name ends in a word such as `api-key`, `token` or `password`, and a sign-in header.
+ * flag `--name value` whose name ends in a word such as `api-key`, `token` or `password`, a header of such a name,
+ * and a sign-in header. The script a shell is given after `-c` is looked into in the same way.
+ *
+ * The check goes by names. It cannot find a key that nothing names.
  */
-fun carriesSecret(command: List<String>): Boolean = command.withIndex().any { (n, word) ->
+fun carriesSecret(command: List<String>): Boolean = carriesSecret(command, SCRIPT_DEPTH)
+
+private fun carriesSecret(command: List<String>, depth: Int): Boolean {
+  if (namesSecret(command)) return true
+  if (depth == 0) return false
+  return inlineScripts(command).any { script ->
+    // A script that is not a whole command line is read word by word.
+    carriesSecret(parseCommandLine(script) ?: script.split(Regex("\\s+")).filter { it.isNotEmpty() }, depth - 1)
+  }
+}
+
+private fun namesSecret(command: List<String>): Boolean = command.withIndex().any { (n, word) ->
   val named = word.substringBefore('=')
   val valueHere = '=' in word && word.substringAfter('=').isNotEmpty()
   val valueNext = '=' !in word && word.startsWith("-") && n + 1 < command.size
-  SECRET_NAME.containsMatchIn(named) && (valueHere || valueNext) || SIGN_IN_HEADER.containsMatchIn(word)
+  // A header is a word of its own, or the value of a flag: `--header=Name: value`.
+  val header = HEADER.find(if (word.startsWith("-") && '=' in word) word.substringAfter('=') else word)?.groupValues?.get(1)
+  SECRET_NAME.containsMatchIn(named) && (valueHere || valueNext) || SIGN_IN_HEADER.containsMatchIn(word) || header != null && SECRET_HEADER.containsMatchIn(header)
+}
+
+/** The scripts [command] hands to a shell: the word after `-c` of each shell in it, also behind `env` or `exec`. */
+private fun inlineScripts(command: List<String>): List<String> = command.indices.filter { command[it].substringAfterLast('/') in SHELLS }.mapNotNull { shell ->
+  var n = shell + 1
+  while (n < command.size && command[n].startsWith("-")) {
+    if (SCRIPT_FLAG.matches(command[n])) return@mapNotNull command.getOrNull(n + 1)
+    n++
+  }
+  null
 }
 
 private const val CUSTOM = "custom:"
