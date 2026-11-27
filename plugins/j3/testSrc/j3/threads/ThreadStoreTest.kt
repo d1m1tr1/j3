@@ -381,6 +381,54 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `the thread in front is marked unread for when it is left - it becomes unread when its tab stops being in front`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    store.update(id) { it.copy(finishedAt = 50, outcome = TurnOutcome.DONE) }
+    store.markRead(id, at = 60)
+    val updatedAt = store.get(id)!!.updatedAt
+    store.markUnread(id, visible = true)
+    // Still in front: it is seen, so nothing about "read" changes yet. The wish is kept, on disk too.
+    assertEquals(60L to true, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    assertTrue(ThreadStore().get(id)!!.unreadWhenLeft)
+    // Looked at again while in front (something happened in it): the wish stays.
+    store.markRead(id, at = 70)
+    assertEquals(70L to true, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    // Its tab stops being in front: unread now, and the wish is used up.
+    store.markRead(id, at = 80, leaving = true)
+    assertEquals(0L to false, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    assertEquals(0L to false, ThreadStore().get(id)!!.let { it.readAt to it.unreadWhenLeft })
+    assertEquals(j3.ui.ThreadStatus.DONE_UNREAD, j3.ui.threadStatus(store.get(id)!!))
+    assertEquals(updatedAt, store.get(id)!!.updatedAt)
+    // Coming back reads it, and leaving again leaves it read.
+    store.markRead(id, at = 90)
+    store.markRead(id, at = 95, leaving = true)
+    assertEquals(95L to false, store.get(id)!!.let { it.readAt to it.unreadWhenLeft })
+  }
+
+  @Test
+  fun `marking unread for later needs a finished turn, and a thread that is not in front is unread at once as before`() = withTempHome {
+    val store = ThreadStore()
+    val fresh = store.create("/x", "replay", null, "New thread").id
+    store.markUnread(fresh, visible = true)
+    assertFalse(store.get(fresh)!!.unreadWhenLeft)
+    val done = store.create("/x", "replay", null, "Done").id
+    store.update(done) { it.copy(finishedAt = 50, outcome = TurnOutcome.DONE, readAt = 60) }
+    store.markUnread(done, visible = false)
+    assertEquals(0L to false, store.get(done)!!.let { it.readAt to it.unreadWhenLeft })
+    // Leaving a thread nobody marked reads it, as before.
+    store.markRead(done, at = 70, leaving = true)
+    assertEquals(70L, store.get(done)!!.readAt)
+    // Marked for later twice: once is enough, and nothing is written again.
+    store.markUnread(done, visible = true)
+    val revision = store.revision.value
+    store.markUnread(done, visible = true)
+    assertEquals(revision, store.revision.value)
+    store.markUnread("no-such-thread", visible = true)
+    store.markRead("no-such-thread", leaving = true)
+  }
+
+  @Test
   fun `only a thread that has finished a turn can be marked unread`() = withTempHome {
     val store = ThreadStore()
     val fresh = store.create("/x", "replay", null, "New thread").id

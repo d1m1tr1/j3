@@ -85,6 +85,8 @@ data class J3Thread(
    */
   val linesAdded: Int? = null,
   val linesRemoved: Int? = null,
+  /** The user marked the thread unread while it was in front: it becomes unread when its tab stops being in front. */
+  val unreadWhenLeft: Boolean = false,
   /** The user pinned the thread: while it is idle it is shown at the top of the list. */
   val pinned: Boolean = false,
 ) {

@@ -243,7 +243,11 @@ internal class ThreadsController(private val project: Project, private val scope
     }
     // What the menu said is what is done, off the UI thread: the store writes a file.
     item(if (thread.pinned) "Unpin" else "Pin") { scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, !thread.pinned) } }
-    item("Mark Unread") { sessions.store.markUnread(threadId) }
+    item("Mark Unread") {
+      // The thread in front is seen while it is in front: it becomes unread when its tab is left.
+      val inFront = visibleId() == threadId
+      scope.launch(Dispatchers.IO) { sessions.store.markUnread(threadId, visible = inFront) }
+    }
     item("Copy Path") { j3.ui.chat.copyToClipboard(thread.workDir) }
     thread.branch?.let { branch -> item("Copy Branch Name") { j3.ui.chat.copyToClipboard(branch) } }
     group.addSeparator()

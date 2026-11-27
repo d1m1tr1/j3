@@ -202,13 +202,15 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
 
   /**
    * Notes that the user has seen the thread as it is at [at]. This is not a change to the thread itself, so it does
-   * not count as its last update.
+   * not count as its last update. [leaving] says the thread's tab stops being in front: a thread that was marked
+   * unread while in front becomes unread then, instead of read.
    */
-  fun markRead(id: String, at: Long = System.currentTimeMillis()) {
+  fun markRead(id: String, at: Long = System.currentTimeMillis(), leaving: Boolean = false) {
     synchronized(lock) {
       val current = threads[id] ?: return
-      if (current.readAt >= at) return
-      val read = current.copy(readAt = at)
+      val unread = leaving && current.unreadWhenLeft
+      if (!unread && current.readAt >= at) return
+      val read = if (unread) current.copy(readAt = 0, unreadWhenLeft = false) else current.copy(readAt = at)
       write(read)
       threads[id] = read
     }
@@ -305,13 +307,17 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     return true
   }
 
-  /** Makes a finished thread ask to be looked at again. */
-  fun markUnread(id: String) {
+  /**
+   * Makes a finished thread ask to be looked at again. A thread that is [visible], in front of the user, cannot be
+   * unread while it is: the wish is kept and applied when its tab stops being in front ([markRead] with `leaving`).
+   */
+  fun markUnread(id: String, visible: Boolean = false) {
     synchronized(lock) {
       val current = threads[id] ?: return
       // Unread means "a finished turn not looked at". A thread that has finished none has nothing to be unread.
-      if (current.finishedAt == null || current.readAt == 0L) return
-      val unread = current.copy(readAt = 0)
+      if (current.finishedAt == null) return
+      if (if (visible) current.unreadWhenLeft else current.readAt == 0L) return
+      val unread = if (visible) current.copy(unreadWhenLeft = true) else current.copy(readAt = 0)
       write(unread)
       threads[id] = unread
     }
