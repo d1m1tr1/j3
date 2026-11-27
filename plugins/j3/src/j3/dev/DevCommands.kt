@@ -53,13 +53,17 @@ private val LOG = logger<DevCommands>()
 internal class DevCommands : ProjectActivity {
   override suspend fun execute(project: Project) {
     if (!ApplicationManager.getApplication().isInternal || !J3Workspace.isWorkspace(project)) return
-    val file = J3Paths.home().resolve("dev-command.txt")
+    coroutineScope { read(project, J3Paths.home().resolve("dev-command.txt")) }
+  }
+
+  /** Runs the commands written to [file], one at a time. A command that hangs is left behind after a minute, with a line in the log. */
+  private suspend fun CoroutineScope.read(project: Project, file: java.nio.file.Path) {
     while (true) {
       delay(500)
       if (!file.exists()) continue
       val command = file.readText().trim()
       Files.delete(file)
-      try {
+      watched(this, command, 60_000, { message, error -> LOG.warn(message, error) }) {
         when (command) {
           "smoke" -> smoke(project)
           "claude-handshake" -> claudeHandshake()
@@ -207,9 +211,6 @@ internal class DevCommands : ProjectActivity {
           }
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
-      }
-      catch (e: Exception) {
-        LOG.warn("j3 dev $command: failed: ${e.message}", e)
       }
     }
   }
@@ -967,7 +968,18 @@ internal class DevCommands : ProjectActivity {
     }
     val session = sessions.get(thread.id)
     session.send("pwd")
-    session.send("Also rename the column to expires_at and update every caller")
+    // This prompt plays the showcase, which asks before it runs its command: the request is allowed here, as in `smoke`.
+    coroutineScope {
+      val answering = launch {
+        sessions.store.changes.collect {
+          for (p in sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>()) {
+            if (!p.resolved) session.answer(p.key, p.choices.first { it.allows }.id)
+          }
+        }
+      }
+      session.send("Also rename the column to expires_at and update every caller")
+      answering.cancel()
+    }
     session.send("count")
     delay(500)
     val changed = session.changedSince("t2-u")
