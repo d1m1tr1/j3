@@ -103,7 +103,11 @@ class BackgroundSettings(
   fun change(how: (SettingsValues) -> SettingsValues) {
     settings.change(how)
     tell()
-    lastWrite = onDisk("written") { settings.save() }
+    lastWrite = onDisk("written") {
+      settings.save()
+      // A write takes in what another j3 wrote into the file meanwhile.
+      tell()
+    }
   }
 
   @Volatile

@@ -69,6 +69,12 @@ data class SettingsValues(
   val customAgents: List<CustomAgent> = emptyList(),
   /** The welcome page was shown and left. */
   val welcomed: Boolean = false,
+  /**
+   * The names of the agents that were taken out because their command names a key. Names only, never a command.
+   * They stay until the user closes the warning about them. They are not written to the file.
+   */
+  @kotlinx.serialization.Transient
+  val droppedAgents: List<String> = emptyList(),
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */
@@ -106,8 +112,20 @@ class J3Settings(
   @Volatile
   private var blocked = false
 
-  /** The file as it was read, with the fields this version does not know. Used under [DISK]. */
+  /** The file as it was last read or written here, with the fields this version does not know. Used under [DISK]. */
   private var read: JsonObject? = null
+
+  /** A hash of the bytes of the file as it was last read or written here; null when there was no file. Used under [DISK]. */
+  private var readHash: String? = null
+
+  /**
+   * The settings this version knows as the file held them when it was last read or written here. A write changes
+   * in the file only what differs from this. Used under [DISK].
+   */
+  private var base: JsonObject = JsonObject(emptyMap())
+
+  /** The agents that were taken out for a key in their command: id to name. Used under [lock]. */
+  private val droppedIds = HashMap<String, String>()
 
   val values: StateFlow<SettingsValues> = _values
 
@@ -116,27 +134,39 @@ class J3Settings(
   fun load() {
     synchronized(DISK) {
       val loaded = if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null else readFile()
-      read = loaded?.first
+      read = loaded?.whole
+      readHash = loaded?.hash
       synchronized(lock) {
         val before = early
         early = null
         // A second read replaces nothing: what is in memory is newer than the file.
-        if (loaded != null && before != null) put(before.fold(loaded.second) { values, change -> change(values) })
+        if (loaded != null && before != null) {
+          put(loaded.values)
+          base = encoded(_values.value)
+          put(before.fold(_values.value) { values, change -> change(values) })
+        }
       }
     }
   }
 
+  private class Loaded(val whole: JsonObject, val values: SettingsValues, val hash: String)
+
+  private fun hashOf(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+  private fun encoded(values: SettingsValues): JsonObject = json.encodeToJsonElement(SettingsValues.serializer(), values) as JsonObject
+
   /** The file and what this version reads in it. Null, with the file moved aside, when it cannot be used. */
-  private fun readFile(): Pair<JsonObject, SettingsValues>? {
+  private fun readFile(): Loaded? {
     var why = "could not be read"
     val loaded = try {
-      val whole = Json.parseToJsonElement(Files.readString(file)) as JsonObject
+      val bytes = Files.readAllBytes(file)
+      val whole = Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as JsonObject
       val version = whole["version"]
       if (version != null && ((version as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull() ?: Int.MAX_VALUE) > VERSION) {
         why = "was written by a newer j3 (version $version)"
         null
       }
-      else whole to json.decodeFromJsonElement(SettingsValues.serializer(), whole)
+      else Loaded(whole, json.decodeFromJsonElement(SettingsValues.serializer(), whole), hashOf(bytes))
     }
     catch (_: Exception) {
       null
@@ -153,13 +183,18 @@ class J3Settings(
     return null
   }
 
-  /** Under [lock]. An agent whose command carries a key or a token is not kept: it would be written into the file. */
+  /**
+   * Under [lock]. An agent whose command names a key or a token is not kept in memory: its name goes to
+   * [SettingsValues.droppedAgents], where it stays until the user closes the warning about it.
+   */
   private fun put(values: SettingsValues) {
-    val kept = values.customAgents.filterNot { j3.agents.carriesSecret(it.command) }
-    val dropped = values.customAgents.size - kept.size
-    // The agents are not named: a name could be the key.
-    if (dropped > 0) notice("$dropped custom ${if (dropped == 1) "agent was" else "agents were"} not kept: the command carries a key or a token, and j3 does not keep those.")
-    _values.value = if (dropped > 0) values.copy(customAgents = kept) else values
+    val bad = values.customAgents.filter { j3.agents.carriesSecret(it.command) }
+    val fresh = bad.count { it.id !in droppedIds }
+    for (agent in bad) droppedIds[agent.id] = agent.name
+    // The agents are not named: this goes to the log, and a name could be the key.
+    if (fresh > 0) notice("$fresh custom ${if (fresh == 1) "agent was" else "agents were"} not kept: the command carries a key or a token, and j3 does not keep those.")
+    _values.value = if (bad.isEmpty()) values
+                    else values.copy(customAgents = values.customAgents - bad.toSet(), droppedAgents = (values.droppedAgents + bad.map { it.name }).distinct())
     _notify.value = values.notify
   }
 
@@ -176,37 +211,115 @@ class J3Settings(
   }
 
   /**
-   * Writes the settings as they are now, and keeps the fields of the file that this version does not know. The
-   * file is written beside its place under a name of its own and moved in. One write at a time in this process.
+   * The file as it is now. When it is not the file this instance last read or wrote, it is read again: another j3,
+   * or the user, changed it. Null when it cannot be used and nothing may be written. Under [DISK].
+   */
+  private fun fileNow(): JsonObject? {
+    val there = Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    if (!there) return JsonObject(emptyMap())
+    val hash = try { hashOf(Files.readAllBytes(file)) } catch (_: java.io.IOException) { null }
+    if (hash != null && hash == readHash) return read ?: JsonObject(emptyMap())
+    // Moved aside when it cannot be read, as at the start: it is never written over.
+    val loaded = readFile() ?: return if (blocked) null else JsonObject(emptyMap())
+    return loaded.whole
+  }
+
+  private fun idOf(entry: kotlinx.serialization.json.JsonElement): String? = ((entry as? JsonObject)?.get("id") as? JsonPrimitive)?.content
+
+  /**
+   * A list of entries with ids, as it is written: [now] with what changed in the file meanwhile. An entry counts as
+   * changed here when it differs from [was]. An entry that only the file has stays, at the end: another j3 added
+   * it, or it is an agent that was taken out for a key and whose warning is still open. An entry the file no
+   * longer has and that was not changed here is gone. The ids in [dismissed] are never written.
+   */
+  private fun mergedList(there: JsonArray?, was: JsonArray?, now: JsonArray, dismissed: Set<String>): JsonArray {
+    if (now.any { idOf(it) == null }) return if (there == null || now != was) now else there
+    if (there == null) return now
+    val thereById = there.filter { idOf(it) != null }.associateBy { idOf(it)!! }
+    val wasById = was.orEmpty().filter { idOf(it) != null }.associateBy { idOf(it)!! }
+    val mine = now.associateBy { idOf(it)!! }
+    val kept = now.mapNotNull { entry ->
+      val id = idOf(entry)!!
+      val other = thereById[id] as? JsonObject
+      val changedHere = entry != wasById[id]
+      when {
+        other == null -> entry.takeIf { changedHere }
+        // The fields of its own that this version does not know stay with the entry.
+        changedHere -> JsonObject(other + (entry as JsonObject))
+        else -> other
+      }
+    }
+    val others = there.filter { entry ->
+      val id = idOf(entry) ?: return@filter true
+      id !in mine && id !in wasById && id !in dismissed
+    }
+    return JsonArray(kept + others)
+  }
+
+  /** The file as it is written: [there] with what was changed here since [base], and the fields nobody here knows. */
+  private fun merged(there: JsonObject, now: JsonObject, dismissed: Set<String>): JsonObject {
+    val known = now.mapValues { (key, value) ->
+      val other = there[key]
+      val was = base[key]
+      when (value) {
+        is JsonObject -> {
+          val otherFields = other as? JsonObject
+          val wasFields = was as? JsonObject
+          JsonObject(otherFields.orEmpty() + value.filter { (field, mine) -> otherFields == null || field !in otherFields || mine != wasFields?.get(field) })
+        }
+        is JsonArray -> mergedList(other as? JsonArray, was as? JsonArray, value, dismissed)
+        else -> if (other == null || value != was) value else other
+      }
+    }
+    return JsonObject(mapOf("version" to JsonPrimitive(VERSION)) + there.filterKeys { it != "version" } + known)
+  }
+
+  /**
+   * Writes the settings as they are now. Only what was changed here since the file was last read or written is
+   * changed in the file: what another j3 or the user wrote meanwhile stays, and so do the fields this version does
+   * not know. What the file held beside that is taken into memory. The file is written beside its place under a
+   * name of its own and moved in. One write at a time in this process.
+   *
+   * A file that changes between the look at it and the move is written over: nothing locks the file.
    */
   fun save() {
     synchronized(DISK) {
       if (blocked) return
       Files.createDirectories(file.parent)
-      val before = read.orEmpty()
-      val now = json.encodeToJsonElement(SettingsValues.serializer(), _values.value) as JsonObject
-      // A group of settings keeps the fields of its own that this version does not know. So does each agent of
-      // the list, found again by its id, while it is on the list.
-      val known = now.mapValues { (key, value) ->
-        when (value) {
-          is JsonObject -> JsonObject((before[key] as? JsonObject).orEmpty() + value)
-          is JsonArray -> {
-            val was = (before[key] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().filter { it["id"] is JsonPrimitive }.associateBy { it["id"] }
-            JsonArray(value.map { entry -> if (entry is JsonObject && entry["id"] in was) JsonObject(was.getValue(entry["id"]) + entry) else entry })
-          }
-          else -> value
+      val there = fileNow() ?: return
+      while (true) {
+        val mine = _values.value
+        // The warning about these agents was closed: they leave the file.
+        val dismissed = synchronized(lock) { droppedIds.filterValues { it !in mine.droppedAgents }.keys.toSet() }
+        val whole = merged(there, encoded(mine), dismissed)
+        val taken = try {
+          json.decodeFromJsonElement(SettingsValues.serializer(), whole).copy(droppedAgents = mine.droppedAgents)
         }
+        catch (_: Exception) {
+          mine
+        }
+        // In one step with the check that nothing was changed in memory meanwhile: such a change is not lost.
+        // The settings as the file will hold them, for this version; null when memory changed and the file is made again.
+        val settled = synchronized(lock) {
+          if (_values.value != mine) return@synchronized null
+          droppedIds -= dismissed
+          if (taken != mine) put(taken)
+          _values.value
+        } ?: continue
+        val text = json.encodeToString(JsonObject.serializer(), whole)
+        val temp = Files.createTempFile(file.parent, "settings", ".tmp")
+        try {
+          Files.writeString(temp, text)
+          Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        }
+        finally {
+          Files.deleteIfExists(temp)
+        }
+        read = whole
+        readHash = hashOf(text.toByteArray(Charsets.UTF_8))
+        base = encoded(settled)
+        return
       }
-      val whole = JsonObject(mapOf("version" to JsonPrimitive(VERSION)) + before.filterKeys { it != "version" } + known)
-      val temp = Files.createTempFile(file.parent, "settings", ".tmp")
-      try {
-        Files.writeString(temp, json.encodeToString(JsonObject.serializer(), whole))
-        Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-      }
-      finally {
-        Files.deleteIfExists(temp)
-      }
-      read = whole
     }
   }
 

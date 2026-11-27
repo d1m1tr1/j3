@@ -391,11 +391,108 @@ class J3SettingsTest {
     assertFalse(Files.readString(home.resolve("settings.json")).contains("sk-123"))
     assertEquals(1, notices.size, notices.toString())
     assertFalse(notices.single().contains("sk-123"))
-    // One that someone wrote into the file is not taken from it, and is gone from the file with the next write.
-    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"Keyed","command":["env","OPENAI_API_KEY=sk-456","agent"]},{"id":"custom:fine","name":"Fine","command":["fine","--acp"]}]}""")
+  }
+
+  /** Stands for a key. It is no key of anything. */
+  private val fake = "sk-FAKE-not-a-key-0000"
+
+  private fun file(home: java.nio.file.Path) = Files.readString(home.resolve("settings.json"))
+
+  private fun json(home: java.nio.file.Path) = kotlinx.serialization.json.Json.parseToJsonElement(file(home)) as kotlinx.serialization.json.JsonObject
+
+  @Test
+  fun `an agent that the file holds with a key is named in a warning, and leaves the file when the warning is closed`() = withTempHome { home ->
+    val fine = CustomAgent("custom:fine", "Fine", listOf("fine", "--acp"))
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"Keyed","command":["env","OPENAI_API_KEY=$fake","agent"]},{"id":"custom:fine","name":"Fine","command":["fine","--acp"]}]}""")
+    val notices = ArrayList<String>()
+    val settings = J3Settings(notice = { notices += it }).also { it.load() }
+    assertEquals(listOf(fine), settings.values.value.customAgents)
+    assertEquals(listOf("Keyed"), settings.values.value.droppedAgents)
+    // The key is in nothing j3 holds or says. The name is not in what goes to the log.
+    assertFalse(settings.values.value.toString().contains(fake))
+    assertEquals(1, notices.size, notices.toString())
+    assertFalse(notices.single().contains(fake) || notices.single().contains("Keyed"), notices.toString())
+    // Until the warning is closed nothing is taken out of the file: the user can still read what the command was.
+    settings.updateAll { it.copy(welcomed = true) }
+    assertTrue(file(home).contains("custom:k"))
+    assertEquals(listOf("Keyed"), settings.values.value.droppedAgents)
+    assertEquals(listOf(fine), settings.values.value.customAgents)
+    // Said once, not at every write.
+    assertEquals(1, notices.size, notices.toString())
+    // The names are for the page and not for the file.
+    assertFalse(file(home).contains("droppedAgents"))
+    // The next start says it again.
+    assertEquals(listOf("Keyed"), J3Settings().also { it.load() }.values.value.droppedAgents)
+    // Closed: the agent, and the key with it, leaves the file.
+    settings.updateAll { it.copy(droppedAgents = it.droppedAgents - "Keyed") }
+    assertFalse(file(home).contains(fake))
+    assertFalse(file(home).contains("custom:k"))
+    assertEquals(emptyList<String>(), settings.values.value.droppedAgents)
     val next = J3Settings().also { it.load() }
     assertEquals(listOf(fine), next.values.value.customAgents)
-    next.updateAll { it.copy(welcomed = true) }
-    assertFalse(Files.readString(home.resolve("settings.json")).contains("sk-456"))
+    assertEquals(emptyList<String>(), next.values.value.droppedAgents)
+    assertTrue(next.values.value.welcomed)
+  }
+
+  @Test
+  fun `a write does not take back what another j3 wrote meanwhile`() = withTempHome { home ->
+    val one = J3Settings().also { it.load() }
+    one.updateAll { it.copy(notify = it.notify.copy(sound = true)) }
+    val two = J3Settings().also { it.load() }
+    one.updateAll { it.copy(welcomed = true, worktrees = it.worktrees.copy(root = "/trees")) }
+    // The second one still holds what it read. It changes one setting, and only that one.
+    two.updateAll { it.copy(worktrees = it.worktrees.copy(cleanSettled = true)) }
+    val expected = SettingsValues(notify = NotifySettings(sound = true), worktrees = WorktreeSettings(root = "/trees", cleanSettled = true), welcomed = true)
+    assertEquals(expected, J3Settings().also { it.load() }.values.value)
+    // What it holds is what the file holds now.
+    assertEquals(expected, two.values.value)
+    // And back: the first one writes over nothing of the second.
+    one.updateAll { it.copy(notify = it.notify.copy(finished = false)) }
+    assertEquals(expected.copy(notify = NotifySettings(sound = true, finished = false)), J3Settings().also { it.load() }.values.value)
+  }
+
+  @Test
+  fun `agents added by two j3 at once are both kept, and one that either removed is gone`() = withTempHome { home ->
+    val a = CustomAgent("custom:a", "A", listOf("a"))
+    val b = CustomAgent("custom:b", "B", listOf("b"))
+    val c = CustomAgent("custom:c", "C", listOf("c"))
+    J3Settings().also { it.load() }.updateAll { it.copy(customAgents = listOf(a)) }
+    val one = J3Settings().also { it.load() }
+    val two = J3Settings().also { it.load() }
+    one.updateAll { it.copy(customAgents = it.customAgents + b) }
+    two.updateAll { it.copy(customAgents = it.customAgents + c) }
+    assertEquals(setOf(a, b, c), J3Settings().also { it.load() }.values.value.customAgents.toSet())
+    assertEquals(setOf(a, b, c), two.values.value.customAgents.toSet())
+    // One takes an agent out. The other, which still lists it, changes something else.
+    two.updateAll { it.copy(customAgents = it.customAgents.filterNot { agent -> agent.id == "custom:a" }) }
+    one.updateAll { it.copy(welcomed = true) }
+    assertEquals(setOf(b, c), J3Settings().also { it.load() }.values.value.customAgents.toSet())
+    assertEquals(setOf(b, c), one.values.value.customAgents.toSet())
+  }
+
+  @Test
+  fun `what was written into the file from outside is kept by the next write`() = withTempHome { home ->
+    val settings = J3Settings().also { it.load() }
+    settings.updateAll { it.copy(welcomed = true) }
+    // Someone edits the file: a setting this version knows, and one it does not.
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"notify":{"sound":true,"volume":3},"welcomed":true,"telemetry":{"on":false}}""")
+    settings.updateAll { it.copy(worktrees = it.worktrees.copy(cleanDeleted = true)) }
+    val written = json(home)
+    assertEquals("""{"on":false}""", written["telemetry"].toString())
+    assertEquals("3", (written["notify"] as kotlinx.serialization.json.JsonObject)["volume"].toString())
+    assertTrue(settings.values.value.notify.sound)
+    assertTrue(settings.values.value.worktrees.cleanDeleted)
+    assertEquals(settings.values.value, J3Settings().also { it.load() }.values.value)
+  }
+
+  @Test
+  fun `a file that became unreadable meanwhile is kept beside the new one and not written over`() = withTempHome { home ->
+    val settings = J3Settings().also { it.load() }
+    settings.updateAll { it.copy(welcomed = true) }
+    Files.writeString(home.resolve("settings.json"), "{ not json")
+    settings.updateAll { it.copy(worktrees = it.worktrees.copy(cleanDeleted = true)) }
+    assertEquals("{ not json", Files.readString(home.resolve("settings.json.bad")))
+    val next = J3Settings().also { it.load() }.values.value
+    assertTrue(next.welcomed && next.worktrees.cleanDeleted)
   }
 }
