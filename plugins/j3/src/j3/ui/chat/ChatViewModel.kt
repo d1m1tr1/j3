@@ -115,6 +115,8 @@ class ChatViewModel(
   private val agents: List<AgentDefinition> = emptyList(),
   /** [agents] as they are now: the user can add and remove agents while a thread is open. */
   private val allAgents: () -> List<AgentDefinition> = { agents },
+  /** Says something each time the agents changed, so an idle thread shows it. */
+  private val agentsChanged: kotlinx.coroutines.flow.Flow<*>? = null,
   /** The project switcher's list as it is now. Must not touch the file system: it is asked for on any thread. */
   private val projects: () -> List<ProjectChoice> = { emptyList() },
   private val worktrees: WorktreeManager = WorktreeManager(),
@@ -166,6 +168,7 @@ class ChatViewModel(
     scope.launch { session.commands.collect { refresh() } }
     scope.launch { session.promptCapabilities.collect { refresh() } }
     scope.launch { session.canSteer.collect { refresh() } }
+    if (agentsChanged != null) scope.launch { agentsChanged.collect { refresh() } }
     // "resets in…" moves with the clock, and the note goes when the limit has reset.
     scope.launch {
       while (true) {

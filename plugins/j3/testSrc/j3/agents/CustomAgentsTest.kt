@@ -275,4 +275,79 @@ class CustomAgentsTest {
       assertEquals(listOf("hi"), store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().map { it.text })
     }
   }
+
+  // --- after the review ------------------------------------------------------------------------------------------------
+
+  private fun answering(text: String) = object : AgentConnection {
+    override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s-$text", emptyList(), null)
+    override fun prompt(text0: String): Flow<AgentEvent> = flow { emit(AgentEvent.MessageChunk(text)); emit(AgentEvent.TurnEnded("end_turn")) }
+    override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+    override suspend fun selectModel(modelId: String) {}
+    override suspend fun selectEffort(effortId: String) {}
+    override suspend fun selectMode(modeId: String): Boolean = true
+    override suspend fun cancel() {}
+    override fun close() {}
+  }
+
+  @Test
+  fun `a session that is open goes by the agent as the settings have it now - changed, removed, or back`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "custom:x", null, "Thread").id
+      val first = AgentDefinition("custom:x", "X") { answering("first command") }
+      var now: AgentDefinition? = first
+      val session = ThreadSession(id, store, first, background, currentAgent = { now })
+      fun answers() = store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().map { it.text }
+      session.send("one")
+      assertEquals(listOf("first command"), answers())
+      // The user changed its command: the old program does not answer any more.
+      now = AgentDefinition("custom:x", "X") { answering("second command") }
+      session.send("two")
+      assertEquals(listOf("first command", "second command"), answers())
+      // The user removed it: nobody answers, and the thread says who is missing.
+      now = null
+      session.send("three")
+      assertEquals(listOf("first command", "second command"), answers())
+      assertEquals(missingAgentNotice("custom:x"), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().last { it.isError }.text)
+      now = first
+      session.send("four")
+      assertEquals(listOf("first command", "second command", "first command"), answers())
+    }
+  }
+
+  @Test
+  fun `a thread in a mode its agent does not report goes back to Supervised when the session starts`() = withTempHome {
+    agentTest { background ->
+      val definition = AgentDefinition("custom:x", "X", learnsModes = true) { Reporting(listOf("default", "acceptEdits")) }
+      val store = ThreadStore()
+      val id = store.create("/tmp", definition.id, null, "Thread", permissionMode = PermissionMode.FULL_ACCESS).id
+      ThreadSession(id, store, definition, background).send("hello")
+      assertEquals(PermissionMode.SUPERVISED, store.get(id)!!.permissionMode)
+      // A mode it does report stays.
+      val kept = store.create("/tmp", definition.id, null, "Thread", permissionMode = PermissionMode.AUTO_ACCEPT_EDITS).id
+      ThreadSession(kept, store, definition, background).send("hello")
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, store.get(kept)!!.permissionMode)
+      // A session that reports no modes takes away what an earlier one reported.
+      definition.modesReported(emptyList())
+      assertEquals(listOf(PermissionMode.SUPERVISED), definition.modes)
+    }
+  }
+
+  @Test
+  fun `a key in a header is a key, and a probe does not repeat one`() = agentTest { _ ->
+    val secret = "j3 does not keep keys or tokens. Set it in your shell's environment and leave it out of the command."
+    assertEquals(secret, customAgentProblem("X", listOf("agent", "--header", "Authorization: Bearer sk-123")))
+    assertEquals(secret, customAgentProblem("X", listOf("agent", "-H", "authorization=sk-123")))
+    assertEquals(secret, customAgentProblem("X", listOf("agent", "--header=X-Auth: bearer sk-123")))
+    assertNull(customAgentProblem("X", listOf("agent", "--header", "Accept: text/plain")))
+    assertTrue(carriesSecret(listOf("OPENAI_API_KEY=sk-123", "agent")))
+    assertFalse(carriesSecret(listOf("agent", "--acp")))
+    val state = AgentProbe().probe(customDefinition(CustomAgent("custom:k", "K", listOf("OPENAI_API_KEY=sk-123", "agent")), { env }))
+    assertEquals(AgentState(false, null, null, secret), state)
+  }
+
+  @Test
+  fun `the program is the first word as it was typed`(@TempDir folder: Path) = agentTest { background ->
+    assertEquals("Could not start X: /bin/sh  was not found.", startFailure(CustomAgent("custom:x", "X", listOf("/bin/sh ")), background, folder))
+  }
 }

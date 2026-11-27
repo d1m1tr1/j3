@@ -45,7 +45,7 @@ class AgentDefinition(
 
   /** Told the ids of the modes a session of this agent offers. Only an agent with [learnsModes] takes them. */
   fun modesReported(ids: List<String>) {
-    if (learnsModes && ids.isNotEmpty()) known = customModeIds(ids)
+    if (learnsModes) known = customModeIds(ids)
   }
 
   /**
@@ -174,10 +174,18 @@ object AgentDefinitions {
   @Volatile
   private var merged: List<AgentDefinition> = builtIn
 
+  private val _revision = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+  /** Goes up each time the agents of the user changed. */
+  val revision: kotlinx.coroutines.flow.StateFlow<Int> = _revision
+
   /** Takes the agents the user added, as the settings hold them now. Nothing is started. */
   @Synchronized
   fun useCustom(agents: List<j3.settings.CustomAgent>) {
-    merged = mergedAgents(builtIn, agents, merged) { EnvironmentUtil.getEnvironmentMap() }
+    val now = mergedAgents(builtIn, agents, merged) { EnvironmentUtil.getEnvironmentMap() }
+    if (now.size == merged.size && now.indices.all { now[it] === merged[it] }) return
+    merged = now
+    _revision.value++
   }
 
   /** The built-in agents and then the ones the user added. */

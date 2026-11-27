@@ -28,6 +28,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     val agent = AgentDefinitions.orMissing(thread.agentId)
     ThreadSession(
       id, store, agent, scope,
+      currentAgent = AgentDefinitions::byId,
       setupScripts = { repository -> ProjectActions.load(repository).setupCommands },
       // The login shell's environment, as for agents: a script must find the same PATH as it would in a terminal.
       setupRunner = SetupRunner(environment = EnvironmentUtil.getEnvironmentMap()),

@@ -342,11 +342,9 @@ class AcpAgentConnection(
     return SessionInfo(session.sessionId.value, choices(model), model?.currentValue?.value, efforts, effort?.currentValue?.value, resumed, takes, canSteer, modeIds(session))
   }
 
-  /** The ids of the modes the session offers: its mode list, or else its mode option. */
+  /** The ids of the modes the session offers in its mode list: the ones [selectMode] can switch to. */
   @OptIn(UnstableApi::class)
-  private fun modeIds(session: ClientSession): List<String> =
-    if (session.modesSupported && session.availableModes.isNotEmpty()) session.availableModes.map { it.id.value }
-    else choices(selects(session).firstOrNull { isModeOption(it) }).map { it.id }
+  private fun modeIds(session: ClientSession): List<String> = if (session.modesSupported) session.availableModes.map { it.id.value } else emptyList()
 
   private fun choices(option: SessionConfigOption.Select?): List<ModelChoice> = when (val options = option?.options) {
     is SessionConfigSelectOptions.Flat -> options.options

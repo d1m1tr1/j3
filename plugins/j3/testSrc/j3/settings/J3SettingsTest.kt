@@ -380,4 +380,22 @@ class J3SettingsTest {
       scope.cancel()
     }
   }
+
+  @Test
+  fun `an agent whose command carries a key is not kept, in memory or in the file`() = withTempHome { home ->
+    val notices = ArrayList<String>()
+    val settings = J3Settings(notice = { notices += it }).also { it.load() }
+    val fine = CustomAgent("custom:fine", "Fine", listOf("fine", "--acp"))
+    settings.updateAll { it.copy(customAgents = listOf(fine, CustomAgent("custom:k", "Keyed", listOf("agent", "--api-key", "sk-123")))) }
+    assertEquals(listOf(fine), settings.values.value.customAgents)
+    assertFalse(Files.readString(home.resolve("settings.json")).contains("sk-123"))
+    assertEquals(1, notices.size, notices.toString())
+    assertFalse(notices.single().contains("sk-123"))
+    // One that someone wrote into the file is not taken from it, and is gone from the file with the next write.
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"Keyed","command":["env","OPENAI_API_KEY=sk-456","agent"]},{"id":"custom:fine","name":"Fine","command":["fine","--acp"]}]}""")
+    val next = J3Settings().also { it.load() }
+    assertEquals(listOf(fine), next.values.value.customAgents)
+    next.updateAll { it.copy(welcomed = true) }
+    assertFalse(Files.readString(home.resolve("settings.json")).contains("sk-456"))
+  }
 }

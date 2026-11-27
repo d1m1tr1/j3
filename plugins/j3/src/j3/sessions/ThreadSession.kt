@@ -89,6 +89,11 @@ class ThreadSession(
   },
   /** The snapshots of the thread in a folder. They run git: they are used off the UI thread only. */
   private val checkpoints: (workDir: String) -> Checkpoints = { Checkpoints(threadId, Path.of(it)) },
+  /**
+   * The agent with an id as j3 knows it now; null when it knows none. Asked before each turn: the user can change
+   * or remove an agent in the settings while a thread of it is open. Without it the agent stays the one given.
+   */
+  private val currentAgent: ((id: String) -> AgentDefinition?)? = null,
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -1802,8 +1807,19 @@ class ThreadSession(
 
   /** The existing connection, or a newly started one. On failure writes an error notice and returns null. */
   private suspend fun connect(reducer: TranscriptReducer): AgentConnection? {
-    connection?.let { return it }
     val thread = store.get(threadId) ?: return null
+    if (currentAgent != null) {
+      // The agent as the settings have it now. One that was changed is another program: the old one is let go.
+      // One that was removed answers nothing, also in a session that was open.
+      val now = currentAgent.invoke(thread.agentId)
+      if (now !== agent) dropConnection()
+      if (now == null) {
+        reducer.apply(AgentEvent.Failed(j3.agents.missingAgentNotice(thread.agentId)))?.let { store.append(threadId, it) }
+        return null
+      }
+      agent = now
+    }
+    connection?.let { return it }
     val fresh = try {
       agent.connect(scope)
     }
@@ -1828,6 +1844,13 @@ class ThreadSession(
       _canSteer.value = info.canSteer
       // An agent the user added is known by the modes its session offers.
       agent.modesReported(info.modeIds)
+      // A mode the agent does not have is not left on the thread: j3 would let through what the thread shows as asked for.
+      if (agent.learnsModes) modeLock.withLock {
+        if (store.get(threadId)?.permissionMode?.let { it !in agent.modes } == true) {
+          store.update(threadId) { it.copy(permissionMode = PermissionMode.SUPERVISED, modeBeforePlan = null) }
+          modeRevision++
+        }
+      }
       val wanted = thread.modelId
       if (wanted != null && wanted != info.currentModelId && info.models.any { it.id == wanted }) fresh.selectModel(wanted)
       val model = if (wanted != null && info.models.any { it.id == wanted }) wanted else info.currentModelId

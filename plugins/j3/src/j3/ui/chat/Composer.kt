@@ -431,6 +431,8 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
     if (menu) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
     TextArea(
       state = input,
+      // A thread whose agent is gone takes nothing: not a message, and not a draft.
+      enabled = state.missingAgent == null,
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
       placeholder = { Text(if (state.question != null) "Answer above, or type a message to queue" else "Ask for a change", color = colors.text.info) },
       undecorated = true,
@@ -467,7 +469,7 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       )
       // Nothing before the agent's first report: never a zero nobody measured.
       contextMeter(state.usage)?.let { Box(Modifier.align(Alignment.CenterVertically)) { ContextRing(it) } }
-      if (chooseFiles != null) OutlinedButton(onClick = { attach(chooseFiles()) }) { Text("Attach", maxLines = 1, softWrap = false) }
+      if (chooseFiles != null) OutlinedButton(onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null) { Text("Attach", maxLines = 1, softWrap = false) }
       Row(Modifier.weight(1f).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.End) {
         if (state.running) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

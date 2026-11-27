@@ -153,16 +153,21 @@ class J3Settings(
     return null
   }
 
-  /** Under [lock]. */
+  /** Under [lock]. An agent whose command carries a key or a token is not kept: it would be written into the file. */
   private fun put(values: SettingsValues) {
-    _values.value = values
+    val kept = values.customAgents.filterNot { j3.agents.carriesSecret(it.command) }
+    val dropped = values.customAgents.size - kept.size
+    // The agents are not named: a name could be the key.
+    if (dropped > 0) notice("$dropped custom ${if (dropped == 1) "agent was" else "agents were"} not kept: the command carries a key or a token, and j3 does not keep those.")
+    _values.value = if (dropped > 0) values.copy(customAgents = kept) else values
     _notify.value = values.notify
   }
 
   /** Changes the settings in memory only. [save] writes them. Gives the settings as they are afterwards. */
   fun change(how: (SettingsValues) -> SettingsValues): SettingsValues = synchronized(lock) {
     early?.add(how)
-    how(_values.value).also { put(it) }
+    put(how(_values.value))
+    _values.value
   }
 
   /** [change] for the notifications alone. */

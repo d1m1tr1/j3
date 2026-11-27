@@ -731,4 +731,22 @@ class ChatViewModelTest {
       assertTrue(f.model.await { true }.canSend)
     }
   }
+
+  @Test
+  fun `a thread that is open and idle follows a change of the agents`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "custom:gone", null, "Old thread").id
+      var known = listOf(AgentDefinitions.replay)
+      val changed = kotlinx.coroutines.flow.MutableStateFlow(0)
+      val session = ThreadSession(id, store, j3.agents.missingAgent("custom:gone") { null }, background)
+      val model = ChatViewModel(id, store, session, "custom:gone", listOf(PermissionMode.SUPERVISED), background, agents = known, allAgents = { known }, agentsChanged = changed)
+      model.await { it.missingAgent != null }
+      // What the view reads when it is made is over: from here only the change can tell it.
+      delay(700)
+      known = known + AgentDefinition("custom:gone", "Gone") { error("not started here") }
+      changed.value = 1
+      assertTrue(model.await { it.missingAgent == null }.canSend)
+    }
+  }
 }

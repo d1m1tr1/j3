@@ -81,18 +81,28 @@ private const val NO_SECRETS = "j3 does not keep keys or tokens. Set it in your 
  */
 fun customAgentProblem(name: String, command: List<String>): String? {
   if (name.isBlank()) return "Give the agent a name."
-  val program = command.firstOrNull()?.trim().orEmpty()
-  if (program.isEmpty()) return "Give the command that starts the agent."
+  // The first word as it was typed: with a blank at its end it is another program.
+  val program = command.firstOrNull().orEmpty()
+  if (program.isBlank()) return "Give the command that starts the agent."
   // A path that is not whole is looked for from the folder the agent starts in: the thread's, where a repository
   // could bring a program of that name along.
   if ('/' in program && !program.startsWith("/")) return "Give the program by its name or with its full path: $program would be looked for in each thread's folder."
-  for ((n, word) in command.withIndex()) {
-    val named = word.substringBefore('=')
-    val valueHere = '=' in word && word.substringAfter('=').isNotEmpty()
-    val valueNext = '=' !in word && word.startsWith("-") && n + 1 < command.size
-    if (SECRET_NAME.containsMatchIn(named) && (valueHere || valueNext)) return NO_SECRETS
-  }
+  if (carriesSecret(command)) return NO_SECRETS
   return null
+}
+
+/** What a header that signs a request in looks like: `Authorization: …`, `… Bearer <token>`. */
+private val SIGN_IN_HEADER = Regex("(?i)(\\bauthorization\\s*[:=]|\\bbearer\\s+\\S)")
+
+/**
+ * Whether [command] carries a key or a token, as far as j3 can tell by the names in it: a word `NAME=value` or a
+ * flag `--name value` whose name ends in a word such as `api-key`, `token` or `password`, and a sign-in header.
+ */
+fun carriesSecret(command: List<String>): Boolean = command.withIndex().any { (n, word) ->
+  val named = word.substringBefore('=')
+  val valueHere = '=' in word && word.substringAfter('=').isNotEmpty()
+  val valueNext = '=' !in word && word.startsWith("-") && n + 1 < command.size
+  SECRET_NAME.containsMatchIn(named) && (valueHere || valueNext) || SIGN_IN_HEADER.containsMatchIn(word)
 }
 
 private const val CUSTOM = "custom:"
@@ -139,7 +149,7 @@ const val CUSTOM_START_MS = 60_000L
  * `PATH` of [env]. Never a path from the folder the agent starts in. Fails with why not, for the user.
  */
 private fun programOf(command: List<String>, env: Map<String, String>): String {
-  val program = command.first().trim()
+  val program = command.first()
   if (program.startsWith("/")) {
     if (!Files.exists(Path.of(program))) throw IllegalStateException("$program was not found.")
     return program
@@ -165,7 +175,10 @@ fun customDefinition(agent: CustomAgent, env: () -> Map<String, String> = { Envi
   return AgentDefinition(
     agent.id, agent.name, learnsModes = true, custom = agent,
     // Looked for and never started: the program of the user runs only for a thread.
-    probe = ProbeWay.Program { env().let { now -> try { programOf(agent.command, now).let { null } } catch (e: IllegalStateException) { e.message } } },
+    // What is wrong with the command is said first: a command that carries a key is not repeated in the answer.
+    probe = ProbeWay.Program {
+      customAgentProblem(agent.name, agent.command) ?: try { programOf(agent.command, env()).let { null } } catch (e: IllegalStateException) { e.message }
+    },
   ) { scope ->
     val now = env()
     StartLimit(ProcessAgentConnection(scope, now) { _, _ -> command(now) }, startLimitMs, agent.name)
@@ -199,3 +212,4 @@ internal fun mergedAgents(builtIn: List<AgentDefinition>, custom: List<CustomAge
   }
   return merged
 }
+
