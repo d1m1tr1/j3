@@ -79,4 +79,34 @@ class FolderFilesTest {
     assertEquals(FileText.Missing, readText(folder.resolve("src")))
     assertTrue(readText(folder.resolve("empty").also { Files.writeString(it, "") }) == FileText.Text(""))
   }
+
+  @Test
+  fun `a file that turns into a way out of the folder between the check and the read is not shown`() = withFolder { folder, outside ->
+    val checked = insideFolder(folder, "src/a.kt")!!
+    // The file itself is replaced by a link.
+    assertEquals(FileText.Missing, readText(checked.file, betweenLooks = {
+      Files.delete(folder.resolve("src/a.kt"))
+      Files.createSymbolicLink(folder.resolve("src/a.kt"), outside)
+    }))
+    assertEquals(FileText.Missing, readText(folder.resolve("src/a.kt")))
+    // A folder on the way is replaced by a link to a folder that has a file of the same name.
+    Files.delete(folder.resolve("src/a.kt"))
+    Files.writeString(folder.resolve("src/a.kt"), "fun a() = 1\n")
+    val elsewhere = Files.createDirectories(outside.resolveSibling("elsewhere"))
+    Files.writeString(elsewhere.resolve("a.kt"), "secret\n")
+    assertEquals(FileText.Missing, readText(checked.file, betweenLooks = {
+      Files.move(folder.resolve("src"), folder.resolve("src-moved"))
+      Files.createSymbolicLink(folder.resolve("src"), elsewhere)
+    }))
+  }
+
+  @Test
+  fun `a binary file is told by its first bytes`() = withFolder { folder, _ ->
+    val file = folder.resolve("late.bin")
+    Files.write(file, ByteArray(20_000) { if (it == 10) 0 else 65 })
+    assertEquals(FileText.Binary, readText(file))
+    // A NUL far into the file does not make it binary: as for the lines git counts.
+    Files.write(file, ByteArray(20_000) { if (it == 15_000) 0 else 65 })
+    assertTrue(readText(file) is FileText.Text)
+  }
 }

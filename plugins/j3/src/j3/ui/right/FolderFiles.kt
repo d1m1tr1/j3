@@ -51,17 +51,29 @@ sealed interface FileText {
 const val MAX_SHOWN_BYTES = 1_000_000L
 
 /**
- * [file] as text, when it is a plain file of [maxBytes] at most with no NUL in its first bytes. No more than
- * [maxBytes] and one byte are read, whatever the file's size. Reads the disk: not for the UI thread.
+ * [file] as text, when it is a plain file of [maxBytes] at most with no NUL in its first bytes. [file] is a path that
+ * [insideFolder] gave: no part of it is a link. No link is followed here either, and after the read the path is
+ * looked at again: a file or a folder on the way that was replaced by a link in the meantime gives [FileText.Missing],
+ * and what was read is dropped. No more than [maxBytes] and one byte are read, whatever the file's size, and a
+ * binary file is told by its first bytes before the rest is read. Reads the disk: not for the UI thread.
+ * [betweenLooks] runs between the check and the read, for tests.
  */
-fun readText(file: Path, maxBytes: Long = MAX_SHOWN_BYTES): FileText {
+fun readText(file: Path, maxBytes: Long = MAX_SHOWN_BYTES, betweenLooks: () -> Unit = {}): FileText {
   try {
-    if (!Files.isRegularFile(file)) return FileText.Missing
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return FileText.Missing
     if (Files.size(file) > maxBytes) return FileText.TooLarge
+    betweenLooks()
     // The file can grow between the two looks: the read has its own limit.
-    val bytes = Files.newInputStream(file).use { it.readNBytes(maxBytes.toInt() + 1) }
+    val bytes = Files.newByteChannel(file, java.nio.file.StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
+      java.nio.channels.Channels.newInputStream(channel).let { input ->
+        val start = input.readNBytes(BINARY_SNIFF_BYTES)
+        if (start.any { it == 0.toByte() }) return FileText.Binary
+        start + input.readNBytes((maxBytes + 1 - start.size).toInt().coerceAtLeast(0))
+      }
+    }
+    // What was opened is the file that was asked for only if the path still leads there with no link on the way.
+    if (file.toRealPath() != file) return FileText.Missing
     if (bytes.size > maxBytes) return FileText.TooLarge
-    for (index in 0 until minOf(bytes.size, BINARY_SNIFF_BYTES)) if (bytes[index] == 0.toByte()) return FileText.Binary
     return FileText.Text(bytes.decodeToString())
   }
   catch (_: IOException) {

@@ -135,4 +135,46 @@ class GitCliTest {
     }
     assertEquals("free", answer)
   }
+
+  @Test
+  fun `what a command prints as errors is kept up to a cap, and the command still ends`() {
+    val dir = Files.createTempDirectory("j3-git").toString()
+    val run = runProcess(dir, listOf("/bin/sh", "-c", "yes problem | head -c 3000000 1>&2; echo done"), timeoutSeconds = 30)
+    assertTrue(run.ok)
+    assertEquals("done", run.output)
+    assertTrue(run.errors.startsWith("problem"), run.errors.take(40))
+    assertTrue(run.errors.length <= 70_000, run.errors.length.toString())
+  }
+
+  @Test
+  fun `every git command waits for the folder's turn, however the folder is written`() {
+    val dir = Files.createTempDirectory("j3-git").toRealPath()
+    val link = Files.createSymbolicLink(dir.resolveSibling(dir.fileName.toString() + "-link"), dir)
+    val holding = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    val holder = Thread { oneGitAtATime(link.toString()) { holding.countDown(); release.await() } }
+    holder.start()
+    holding.await()
+    val done = java.util.concurrent.atomic.AtomicBoolean()
+    val runner = Thread { runGit(dir.toString() + "/.", "--version"); done.set(true) }
+    runner.start()
+    runner.join(700)
+    val early = done.get()
+    if (early) release.countDown()
+    assertFalse(early)
+    // A caller told to stop while it waits does not run at all.
+    var ran = false
+    var failure: Throwable? = null
+    val waiter = Thread { try { oneGitAtATime(dir.toString()) { ran = true } } catch (e: Throwable) { failure = e } }
+    waiter.start()
+    Thread.sleep(100)
+    waiter.interrupt()
+    waiter.join(5_000)
+    assertTrue(failure is InterruptedException, failure.toString())
+    assertFalse(ran)
+    release.countDown()
+    runner.join(10_000)
+    assertTrue(done.get())
+    Files.delete(link)
+  }
 }

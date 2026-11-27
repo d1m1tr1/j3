@@ -229,7 +229,8 @@ internal class ChangesTab(
         if (key == null) return@collectLatest
         val place = Triple(key.threadId, key.base, key.change.path)
         val kept = beforeKept?.takeIf { it.first == place }
-        val loaded = withContext(Dispatchers.IO) { load(key, kept != null, kept?.second) }
+        // Interruptible: a thread or a file that the tab leaves stops the git command that reads for it.
+        val loaded = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { load(key, kept != null, kept?.second) }
         if (loaded.problem == null) beforeKept = place to loaded.before
         show(loaded)
       }
@@ -472,7 +473,10 @@ internal class ChangesTab(
     val path = state?.selected ?: return
     scope.launch {
       val file = withContext(Dispatchers.IO) {
-        insideFolder(Path.of(now.folder), path)?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
+        val inside = insideFolder(Path.of(now.folder), path)
+        val found = inside?.let { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it.file) }?.takeIf { !it.isDirectory }
+        // Looked at again after the file was found: a link put on the way in the meantime is refused.
+        found?.takeIf { insideFolder(Path.of(now.folder), path)?.file == inside.file && !it.`is`(com.intellij.openapi.vfs.VFileProperty.SYMLINK) }
       }
       if (file == null) {
         if (thread?.threadId == now.threadId) status.text = "$path cannot be opened: it is gone, or it is not inside the thread's folder."

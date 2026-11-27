@@ -37,7 +37,9 @@ private val gates = HashMap<String, Gate>()
  * may ask again inside its turn. A caller that is interrupted while it waits does not run.
  */
 internal fun <T> oneGitAtATime(dir: String, block: () -> T): T {
-  val gate = synchronized(gates) { gates.getOrPut(dir) { Gate() }.also { it.users++ } }
+  // One folder has one turn, however its path is written.
+  val folder = try { Path.of(dir).toRealPath().toString() } catch (_: Exception) { dir }
+  val gate = synchronized(gates) { gates.getOrPut(folder) { Gate() }.also { it.users++ } }
   try {
     gate.lock.lockInterruptibly()
     try {
@@ -48,7 +50,7 @@ internal fun <T> oneGitAtATime(dir: String, block: () -> T): T {
     }
   }
   finally {
-    synchronized(gates) { if (--gate.users == 0) gates.remove(dir) }
+    synchronized(gates) { if (--gate.users == 0) gates.remove(folder) }
   }
 }
 
@@ -56,12 +58,15 @@ internal fun <T> oneGitAtATime(dir: String, block: () -> T): T {
  * Runs a git command in [dir]. The caller must already know that [dir] is the top of a checkout: git happily answers
  * for whatever repository surrounds a folder, which is how a command meant for one repository ends up acting on another.
  *
+ * Each command waits for the folder's turn ([oneGitAtATime]): no two git commands of j3 run in one folder at once.
+ *
  * `GIT_OPTIONAL_LOCKS=0`: commands that only read (`status`, `diff`) otherwise refresh the index and take its lock
  * while they do. An agent runs git in the same repository at the same time, and one of the two would fail with
  * "Unable to create index.lock".
  */
-internal fun runGit(dir: String, vararg args: String): GitRun =
+internal fun runGit(dir: String, vararg args: String): GitRun = oneGitAtATime(dir) {
   runProcess(dir, listOf("git") + args, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0"))
+}
 
 /**
  * Runs [command] and waits at most [timeoutSeconds]; a command that is still going then is killed and reported as
@@ -70,9 +75,8 @@ internal fun runGit(dir: String, vararg args: String): GitRun =
 internal fun runProcess(
   dir: String, command: List<String>, timeoutSeconds: Long, environment: Map<String, String> = emptyMap(), maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
 ): GitRun {
-  val errorFile = Files.createTempFile("j3-git", ".err")
-  try {
-    val builder = ProcessBuilder(command).directory(Path.of(dir).toFile()).redirectError(errorFile.toFile())
+  run {
+    val builder = ProcessBuilder(command).directory(Path.of(dir).toFile())
     builder.environment().putAll(environment)
     val process = try {
       builder.start()
@@ -105,6 +109,24 @@ internal fun runProcess(
     }, "j3-git-output")
     reader.isDaemon = true
     reader.start()
+    // Errors are read on the side too. The start of them is kept; the rest is read and dropped, so the command never
+    // waits for a reader and a command that complains without end costs no memory.
+    val keptErrors = java.io.ByteArrayOutputStream()
+    val errorReader = Thread({
+      try {
+        val chunk = ByteArray(8 * 1024)
+        while (true) {
+          val read = process.errorStream.read(chunk)
+          if (read < 0) break
+          val room = MAX_ERROR_BYTES - keptErrors.size()
+          if (room > 0) keptErrors.write(chunk, 0, minOf(read, room))
+        }
+      }
+      catch (_: IOException) {
+      }
+    }, "j3-git-errors")
+    errorReader.isDaemon = true
+    errorReader.start()
     val finished = try {
       process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
     }
@@ -125,13 +147,13 @@ internal fun runProcess(
     }
     // A reader that is still going after the wait may be writing: what it kept is not looked at.
     val stdout = if (reader.isAlive) ByteArray(0) else kept.toByteArray()
-    val errors = try { Files.readString(errorFile).trim() } catch (_: IOException) { "" }
+    errorReader.join(10_000)
+    val errors = if (errorReader.isAlive) "" else keptErrors.toString(Charsets.UTF_8).trim()
     return GitRun(process.exitValue() == 0, stdout, errors)
   }
-  finally {
-    Files.deleteIfExists(errorFile)
-  }
 }
+
+private const val MAX_ERROR_BYTES = 64 * 1024
 
 /**
  * Kills [process] and everything it started, and waits until they are gone, for a few seconds at most. Whoever
@@ -166,8 +188,9 @@ private const val KILL_WAIT_SECONDS = 5L
  * stopped once the limit is reached, so a checkout of any size costs no more than the limit. Null when git failed.
  * As for [runGit], [dir] must be the top of a checkout.
  */
-internal fun gitFields(dir: String, limit: Int, vararg args: String): List<String>? =
+internal fun gitFields(dir: String, limit: Int, vararg args: String): List<String>? = oneGitAtATime(dir) {
   runFields(dir, listOf("git") + args, limit, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0"))
+}
 
 /** Runs [command] and returns the first [limit] NUL-separated fields it prints; null when it failed or took longer than [timeoutSeconds]. */
 internal fun runFields(dir: String, command: List<String>, limit: Int, timeoutSeconds: Long, environment: Map<String, String> = emptyMap()): List<String>? {
