@@ -1534,18 +1534,21 @@ class ThreadSession(
       // switch, or waits for an answer first, must not keep the mode from being written.
       val (mode, revision) = modeLock.withLock { store.get(threadId)?.let { it.permissionMode to modeRevision } } ?: return false
       val agentMode = modeIdsNow()[mode] ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else true
+      val before = switchStarts(agentMode)
       val switched = try {
         connection.selectMode(agentMode)
       }
       catch (e: CancellationException) {
+        switchEnded(before)
         throw e
       }
       catch (_: Exception) {
         false
       }
+      // Noted also for a switch that was overtaken: the agent is where the switch left it, whatever the thread wants now.
+      if (switched) agentIsIn(agentMode) else switchEnded(before)
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
       if (modeLock.withLock { modeRevision != revision }) continue
-      if (switched) agentIsIn(agentMode)
       // Not for Supervised itself: there is no stricter mode to fall back to, and the notice below says what holds.
       if (!switched && agent.learnsModes && !atStart && mode != PermissionMode.SUPERVISED) {
         // Nothing but its session says which mode this agent is in. The thread does not keep a mode the agent
@@ -1583,6 +1586,27 @@ class ThreadSession(
     while (true) {
       val before = _reportedModes.value ?: return
       if (before.current == modeId || _reportedModes.compareAndSet(before, before.copy(current = modeId))) return
+    }
+  }
+
+  /**
+   * A switch of the agent to the mode [to] of its own begins. Until it ends nothing says which of the two modes the
+   * agent is in, and the menu shows none. Gives what to hand to [switchEnded] when the agent does not take the mode.
+   */
+  private fun switchStarts(to: String): ReportedModes? {
+    while (true) {
+      val before = _reportedModes.value ?: return null
+      if (before.current == to || before.current == null) return null
+      if (_reportedModes.compareAndSet(before, before.copy(current = null))) return before
+    }
+  }
+
+  /** The agent did not take the mode: it is where it was [before], unless it said something else meanwhile. */
+  private fun switchEnded(before: ReportedModes?) {
+    if (before == null) return
+    while (true) {
+      val now = _reportedModes.value ?: return
+      if (now.current != null || _reportedModes.compareAndSet(now, now.copy(current = before.current))) return
     }
   }
 

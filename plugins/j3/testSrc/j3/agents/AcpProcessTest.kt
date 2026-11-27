@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -76,5 +77,41 @@ class ProcessAgentConnectionTest {
     val connection = j3.agents.acp.ProcessAgentConnection(background, emptyMap()) { _, _ -> throw AgentInstallException("Could not download the Claude agent: timeout") }
     val error = runCatching { connection.start(Path.of("/tmp")) }.exceptionOrNull()
     assertEquals("Could not download the Claude agent: timeout", error?.message)
+  }
+
+  /** A program that answers the first two requests of the agent protocol and then says it changed its mode. */
+  private fun modeAgent(folder: java.nio.file.Path): String {
+    val file = folder.resolve("mode-agent.sh")
+    val id = """id=$(printf '%s' "${'$'}line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')"""
+    java.nio.file.Files.writeString(file, """#!/bin/sh
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+read line; $id
+echo '{"jsonrpc":"2.0","id":'${'$'}id',"result":{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Ask first"},{"id":"full","name":"Full Auto"}]}}}'
+sleep 0.5
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"current_mode_update","currentModeId":"full"}}}'
+sleep 60
+""")
+    file.toFile().setExecutable(true)
+    return file.toString()
+  }
+
+  @Test
+  fun `the modes of a program and what it says about its mode between turns come through`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val program = modeAgent(folder)
+    val connection = j3.agents.acp.ProcessAgentConnection(background, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> listOf(program) }
+    try {
+      val info = connection.start(folder)
+      assertEquals(listOf("default", "full"), info.modeIds)
+      assertEquals("default", info.currentModeId)
+      assertEquals(mapOf("default" to "Ask first", "full" to "Full Auto"), info.modeNames)
+      assertEquals(
+        AgentEvent.ModeChanged("full"),
+        kotlinx.coroutines.withTimeoutOrNull(10_000) { connection.modeAnnouncements.first() },
+      )
+    }
+    finally {
+      connection.close()
+    }
   }
 }

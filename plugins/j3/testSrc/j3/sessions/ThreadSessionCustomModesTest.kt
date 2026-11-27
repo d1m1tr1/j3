@@ -11,7 +11,11 @@ import j3.permissions.label
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -27,13 +31,17 @@ import java.util.concurrent.CopyOnWriteArrayList
 class ThreadSessionCustomModesTest {
   /** An agent that reports the modes [modes], is in [current], and refuses to go to the modes in [refuses]. */
   private class ModeAgent(
-    val modes: List<String>, @Volatile var current: String?, val names: Map<String, String> = emptyMap(), val refuses: Set<String> = emptySet(),
+    val modes: List<String>, @Volatile var current: String?, val names: Map<String, String> = emptyMap(), @Volatile var refuses: Set<String> = emptySet(),
     /** What the agent says about its mode during a turn, by the text of the message. */
     val announces: Map<String, String> = emptyMap(),
   ) : AgentConnection {
     /** Each message with the mode the agent was in when it came. */
     val prompts = CopyOnWriteArrayList<Pair<String, String?>>()
     val selected = CopyOnWriteArrayList<String>()
+
+    /** Set to hold each switch until it is completed. [reached] says that a switch waits. */
+    @Volatile var gate: CompletableDeferred<Unit>? = null
+    val reached = CompletableDeferred<Unit>()
 
     override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
       SessionInfo("s", emptyList(), null, modeIds = modes, currentModeId = current, modeNames = names)
@@ -49,6 +57,10 @@ class ThreadSessionCustomModesTest {
     override suspend fun selectModel(modelId: String) {}
     override suspend fun selectEffort(effortId: String) {}
     override suspend fun selectMode(modeId: String): Boolean {
+      gate?.let {
+        reached.complete(Unit)
+        it.await()
+      }
       if (modeId !in modes || modeId in refuses) return false
       current = modeId
       selected += modeId
@@ -202,6 +214,42 @@ class ThreadSessionCustomModesTest {
       f.session.send("go")
       assertEquals("default", agent.current)
       assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), f.inForce())
+    }
+  }
+
+  @Test
+  fun `a switch that was overtaken still counts for where the agent is`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("default", "full"), "full")
+      val f = fixture(background, custom(agent))
+      f.session.send("hello")
+      assertEquals(ModeEntry("Supervised", PermissionMode.SUPERVISED), f.inForce())
+      val gate = CompletableDeferred<Unit>()
+      agent.gate = gate
+      val loosening = launch { f.session.selectPermissionMode(PermissionMode.FULL_ACCESS) }
+      withTimeout(10_000) { agent.reached.await() }
+      // While the switch is on its way nothing says which mode the agent is in.
+      assertEquals(ModeEntry(OWN_PERMISSIONS, null), f.inForce())
+      val back = launch { f.session.selectPermissionMode(PermissionMode.SUPERVISED) }
+      withTimeout(10_000) { while (f.store.get(f.id)!!.permissionMode != PermissionMode.SUPERVISED) delay(10) }
+      // The agent takes the first switch and refuses the one back.
+      agent.refuses = setOf("default")
+      gate.complete(Unit)
+      loosening.join()
+      back.join()
+      assertEquals("full", agent.current)
+      assertEquals(ModeEntry("Agent's mode: full", null), f.inForce())
+    }
+  }
+
+  @Test
+  fun `a switch the agent refuses leaves the agent where it said it was`() = withTempHome {
+    agentTest { background ->
+      val agent = ModeAgent(listOf("default", "full"), "default", refuses = setOf("full"))
+      val f = fixture(background, custom(agent))
+      f.session.send("hello")
+      f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      assertEquals("default", f.session.reportedModes.value!!.current)
     }
   }
 

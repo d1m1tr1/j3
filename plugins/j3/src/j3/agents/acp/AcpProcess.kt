@@ -18,6 +18,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -112,7 +113,10 @@ class ProcessAgentConnection(
   private val command: suspend (cwd: Path, onStatus: (String) -> Unit) -> List<String>,
 ) : AgentConnection {
   private val exit = CompletableDeferred<Int>()
-  private var delegate: AcpAgentConnection? = null
+  @Volatile private var delegate: AcpAgentConnection? = null
+
+  /** Of the started agent. Empty for a connection that was not started when this is collected. */
+  override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = kotlinx.coroutines.flow.flow { delegate?.modeAnnouncements?.let { emitAll(it) } }
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
     val resolved = command(cwd, onStatus)
