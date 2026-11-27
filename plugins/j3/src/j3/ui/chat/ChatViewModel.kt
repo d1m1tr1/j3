@@ -183,6 +183,9 @@ class ChatViewModel(
    */
   fun steer(text: String, attachments: List<Attachment> = emptyList()) = deliver(text, attachments, steer = true)
 
+  /** What the user does with the note about a limit happens in the order it was pressed, off the caller's thread. */
+  private val limitActions = Dispatchers.IO.limitedParallelism(1)
+
   /** Messages leave in the order they were handed in, off the caller's thread. */
   private val deliveries = Dispatchers.IO.limitedParallelism(1)
 
@@ -547,21 +550,21 @@ class ChatViewModel(
 
   /** The thread goes on by itself when the limit that stopped it resets: `continue` is sent then, once. */
   fun continueAtReset() {
-    scope.launch(Dispatchers.IO) {
-      val thread = store.get(threadId) ?: return@launch
-      val until = thread.limitedUntil ?: return@launch
-      if (isLimited(thread, now())) store.setContinueAt(threadId, until)
-    }
+    // The thread as the user sees it at the press: if it changes before the wish is written, that change came first.
+    val thread = store.get(threadId) ?: return
+    val until = thread.limitedUntil ?: return
+    if (!isLimited(thread, now())) return
+    scope.launch(limitActions) { store.setContinueAt(threadId, until, seenUpdatedAt = thread.updatedAt) }
   }
 
   /** Takes [continueAtReset] back. */
   fun cancelContinue() {
-    scope.launch(Dispatchers.IO) { store.setContinueAt(threadId, null) }
+    scope.launch(limitActions) { store.setContinueAt(threadId, null) }
   }
 
   /** Closes the note about the limit. A wish to continue at reset goes with it. */
   fun dismissLimit() {
-    scope.launch(Dispatchers.IO) {
+    scope.launch(limitActions) {
       if (store.get(threadId) != null) store.update(threadId) { it.copy(limitDismissed = true, continueAt = null, continueAskedAt = null) }
     }
   }

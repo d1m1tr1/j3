@@ -147,6 +147,8 @@ class ThreadSession(
     var immediate: Boolean = false,
     /** Called once if a message that was to start at once ends up waiting after all. */
     val onWaiting: () -> Unit = {},
+    /** Asked about the thread in the step that marks it as working: false, and the message is dropped unsent and unrecorded. */
+    val onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null,
   ) {
     /** No longer about to start: waiting like any other. Call under the gate; run the result outside it. */
     fun nowWaiting(): () -> Unit {
@@ -260,12 +262,14 @@ class ThreadSession(
   /**
    * Sends [text] only if nothing is running and nothing is waiting, decided in one step: a message the user sends
    * in the same moment is either seen here, and nothing is sent, or comes after and waits behind this one.
+   * [onlyIf] is asked about the thread in the very step that marks it as working. If it says no, there is no turn:
+   * nothing is sent, nothing is written, and the thread stays as it is.
    */
-  fun submitIfIdle(text: String): Boolean {
+  fun submitIfIdle(text: String, onlyIf: (j3.threads.J3Thread) -> Boolean = { true }): Boolean {
     if (text.isBlank()) return false
     val token = synchronized(gate) {
       if (workerActive || pending.isNotEmpty()) return false
-      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted = {}, immediate = true))
+      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted = {}, immediate = true, onlyIf = onlyIf))
       publishQueued()
       claim()
     }
@@ -481,7 +485,7 @@ class ThreadSession(
             lastEndedNormally = false
             continue
           }
-          lastEndedNormally = runTurn(next.message, onHeld = { hold() }) { accepted = true; next.onAccepted() }
+          lastEndedNormally = runTurn(next.message, onHeld = { hold() }, onlyIf = next.onlyIf) { accepted = true; next.onAccepted() }
         }
         finally {
           // The turn ended before the agent got the message: whoever sent it gets back what it was holding for it.
@@ -512,7 +516,7 @@ class ThreadSession(
    * [onHeld] is called instead of [onAccepted] when the message turns out not to be sendable as it is (an
    * attachment gone, an agent that takes no images): nothing went to the agent and the message is to be kept.
    */
-  private suspend fun runTurn(message: QueuedMessage, onHeld: () -> Unit, onAccepted: () -> Unit): Boolean {
+  private suspend fun runTurn(message: QueuedMessage, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onAccepted: () -> Unit): Boolean {
     val text = message.text
     // Whether to stop is decided where the turn was picked, under the gate; resetting it here could erase a Stop
     // pressed in the moment between picking the turn and starting it.
@@ -530,10 +534,18 @@ class ThreadSession(
     steered = false
     // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
     var turnConnection: AgentConnection? = null
+    // Set when [onlyIf] said no: there was no turn, and nothing about one is written.
+    var noTurn = false
     try {
       // Marked as working before the message is written: the other way round there is a moment in which the
       // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
       store.update(threadId) {
+        // One step with marking the thread as working: whatever the user did to the thread before this is seen
+        // here, and whatever they do after it finds a running turn.
+        if (onlyIf != null && !onlyIf(it)) {
+          noTurn = true
+          return@update it
+        }
         it.copy(
           state = ThreadState.WORKING, title = if (first) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
@@ -541,6 +553,7 @@ class ThreadSession(
           limitedUntil = null, continueAt = null, continueAskedAt = null, limitDismissed = false,
         )
       }
+      if (noTurn) return false
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
       if (!prepareWorkspace(text, turn, first, reducer)) return false
       if (stopRequested) {
@@ -644,7 +657,7 @@ class ThreadSession(
       }
       finally {
         running.set(false)
-        finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED })
+        if (!noTurn) finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED })
       }
     }
     return endedNormally && !stopRequested

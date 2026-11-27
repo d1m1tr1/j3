@@ -35,6 +35,10 @@ fun continueLabel(thread: J3Thread, zone: ZoneId = ZoneId.systemDefault()): Stri
 
 private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
 
+/** Whether [thread] is still as it was when its wish to continue, asked at [askedAt], was found due. */
+fun asFound(thread: J3Thread, askedAt: Long?): Boolean =
+  thread.state == ThreadState.IDLE && thread.outcome == TurnOutcome.LIMITED && askedAt != null && thread.updatedAt <= askedAt
+
 /** What the scheduler should do now for a thread: nothing, wait until a time, send, or forget the request. */
 sealed interface ContinueStep {
   data object None : ContinueStep
@@ -60,12 +64,13 @@ fun continueStep(thread: J3Thread, now: Long): ContinueStep {
 /**
  * Sends `continue` into the threads whose user asked for it, when their limit has reset. It holds no timer: each
  * [tick] asks [continueStep] about every thread with the time as it is then, so a machine that slept or a clock that
- * was set cannot make it send twice or never. [send] returns false when the thread turned out to be busy.
+ * was set cannot make it send twice or never. [send] returns false when the thread turned out to be busy; it is to
+ * start the turn only if the thread, as it is in that moment, passes the check it is given.
  */
 class ContinueAtReset(
   private val store: ThreadStore,
   private val now: () -> Long = { System.currentTimeMillis() / 1000 },
-  private val send: (threadId: String) -> Boolean,
+  private val send: (threadId: String, asFound: (J3Thread) -> Boolean) -> Boolean,
 ) {
   @Synchronized
   fun tick() {
@@ -74,7 +79,10 @@ class ContinueAtReset(
       if (thread.continueAt == null) continue
       // The wish is taken off the thread before anything is sent, in one step with deciding: sent at most once,
       // whatever happens to the sending.
-      if (store.takeContinue(thread.id, time) == ContinueStep.Send) send(thread.id)
+      // Between that step and the start of the turn the user can still act. The thread is looked at once more in the
+      // step that marks it as working, against the moment the wish was made: taking the wish off does not move it.
+      val askedAt = thread.continueAskedAt
+      if (store.takeContinue(thread.id, time) == ContinueStep.Send) send(thread.id) { asFound(it, askedAt) }
     }
   }
 }

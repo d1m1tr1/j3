@@ -92,7 +92,10 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   fun update(id: String, change: (J3Thread) -> J3Thread): J3Thread {
     val updated = synchronized(lock) {
       val current = threads[id] ?: error("Thread $id does not exist.")
-      change(current).copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also {
+      val wanted = change(current)
+      // A change that hands the thread back as it is, is none: nothing is written and the thread is not touched.
+      if (wanted === current) return current
+      wanted.copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also {
         // In memory first: if the disk refuses, the running app still shows what happened, and the error goes to
         // the caller. The file catches up with the next update that can be written.
         threads[id] = it
@@ -193,10 +196,13 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   /**
    * Notes the user's wish that the thread goes on by itself at [at] (seconds since 1970), or takes it back with null.
    * Like [markRead] this is not counted as the thread's last update: an update after it means the user acted first.
+   * With [seenUpdatedAt], the wish is noted only if the thread has not changed since it was seen so: a change made
+   * between pressing the button and this call came first too.
    */
-  fun setContinueAt(id: String, at: Long?) {
+  fun setContinueAt(id: String, at: Long?, seenUpdatedAt: Long? = null) {
     synchronized(lock) {
       val current = threads[id] ?: return
+      if (at != null && seenUpdatedAt != null && current.updatedAt != seenUpdatedAt) return
       val asked = current.copy(continueAt = at, continueAskedAt = if (at == null) null else current.updatedAt)
       if (asked == current) return
       write(asked)

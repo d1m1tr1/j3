@@ -86,7 +86,13 @@ class ContinueAtResetTest {
     var time = 0L
     val sent = ArrayList<String>()
     var busy = false
-    val scheduler = ContinueAtReset(store, { time }) { threadId -> if (busy) false else { sent += threadId; true } }
+    /** What the user does in the moment between the decision to send and the sending. */
+    var meanwhile: () -> Unit = {}
+    val scheduler = ContinueAtReset(store, { time }) { threadId, asFound ->
+      meanwhile()
+      // As the session does it: the thread is looked at once more in the step that starts the turn.
+      if (busy || !asFound(store.get(threadId)!!)) false else { sent += threadId; true }
+    }
     fun thread() = store.get(id)!!
   }
 
@@ -171,6 +177,47 @@ class ContinueAtResetTest {
       assertEquals(emptyList<String>(), f.sent)
     }
     assertNull(settled.thread().continueAt)
+  }
+
+  @Test
+  fun `the user acting in the very moment between the decision and the sending still comes first`() = withTempHome {
+    for (act in listOf<(ThreadStore, String) -> Unit>(
+      { store, id -> store.update(id) { it.copy(state = ThreadState.SETTLED) } },
+      { store, id -> store.update(id) { it.copy(title = "Renamed") } },
+      { store, id -> store.update(id) { it.copy(outcome = TurnOutcome.DONE) } },
+    )) {
+      val f = fixture()
+      f.store.setContinueAt(f.id, reset)
+      f.time = reset
+      f.meanwhile = { act(f.store, f.id) }
+      f.scheduler.tick()
+      f.meanwhile = {}
+      f.scheduler.tick()
+      assertEquals(emptyList<String>(), f.sent)
+      assertNull(f.thread().continueAt)
+    }
+  }
+
+  @Test
+  fun `a wish asked of a thread as the user saw it is not saved when the thread changed before it could be`() = withTempHome {
+    val f = fixture()
+    val seen = f.thread().updatedAt
+    // The button was pressed, and before the wish is written the user renames the thread.
+    f.store.update(f.id) { it.copy(title = "Renamed") }
+    f.store.setContinueAt(f.id, reset, seenUpdatedAt = seen)
+    assertNull(f.thread().continueAt)
+    f.store.setContinueAt(f.id, reset, seenUpdatedAt = f.thread().updatedAt)
+    assertEquals(reset, f.thread().continueAt)
+  }
+
+  @Test
+  fun `a thread is as found only while it is idle, limited and unchanged since the wish`() {
+    assertEquals(true, asFound(asked(), 500))
+    assertEquals(false, asFound(asked().copy(updatedAt = 501), 500))
+    assertEquals(false, asFound(asked().copy(state = ThreadState.SETTLED), 500))
+    assertEquals(false, asFound(asked().copy(state = ThreadState.WORKING), 500))
+    assertEquals(false, asFound(asked().copy(outcome = TurnOutcome.FAILED), 500))
+    assertEquals(false, asFound(asked(), null))
   }
 
   @Test

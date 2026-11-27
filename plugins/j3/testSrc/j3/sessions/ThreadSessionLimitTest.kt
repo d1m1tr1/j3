@@ -163,6 +163,27 @@ class ThreadSessionLimitTest {
   }
 
   @Test
+  fun `a message meant for the thread as it was is not sent, and leaves no trace, when the thread is no longer so as its turn starts`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("limit")
+      // Settled in the moment before the turn starts.
+      f.store.update(f.id) { it.copy(state = ThreadState.SETTLED) }
+      val before = f.thread()
+      assertEquals(true, f.session.submitIfIdle("continue") { it.state == ThreadState.IDLE })
+      delay(300)
+      assertEquals(before, f.thread())
+      assertEquals(listOf("limit"), f.users())
+      assertTrue(f.session.queued.value.isEmpty())
+      // The session is free again, and a thread that is as expected gets the message.
+      f.store.update(f.id) { it.copy(state = ThreadState.IDLE) }
+      assertEquals(true, f.session.submitIfIdle("count") { it.state == ThreadState.IDLE })
+      withTimeout(10_000) { while (f.users().size < 2 || f.thread().state != ThreadState.IDLE) delay(10) }
+      assertEquals(listOf("limit", "count"), f.users())
+    }
+  }
+
+  @Test
   fun `a message for an idle thread only is sent when nothing runs and nothing waits, and not otherwise`() = withTempHome {
     agentTest { background ->
       val f = fixture(background, model = ReplayAgent.SLOW)

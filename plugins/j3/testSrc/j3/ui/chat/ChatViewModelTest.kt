@@ -102,6 +102,26 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `continue at reset and its cancel take effect in the order they were pressed`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.send("limit")
+      f.model.await { it.limit != null }
+      repeat(30) { round ->
+        f.model.continueAtReset()
+        f.model.cancelContinue()
+        // Both are over when a third thing, asked for after them, is.
+        f.model.continueAtReset()
+        f.model.await { it.limit?.scheduled == true }
+        f.model.cancelContinue()
+        f.model.await { it.limit?.scheduled == false }
+        delay(20)
+        assertEquals(null, f.store.get(f.id)!!.continueAt, "round $round")
+      }
+    }
+  }
+
+  @Test
   fun `the state says when the running turn started, and stops saying so when it is over`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
