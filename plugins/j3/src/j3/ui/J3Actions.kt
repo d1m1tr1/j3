@@ -64,7 +64,7 @@ fun neighbourThread(rows: List<String>, currentId: String?, forward: Boolean): S
  */
 private val KEY_OWNERS = setOf(
   "j3.Palette", "j3.NewThread", "j3.NewThreadInProject", "j3.SettleThread", "j3.NextThread", "j3.PreviousThread", "j3.FocusComposer", "j3.StopTurn",
-  "j3.ToggleThreads", "j3.ToggleThreadPanel", "j3.ToggleTerminal",
+  "j3.ToggleThreads", "j3.ToggleThreadPanel", "j3.ToggleTerminal", "j3.PinThread",
 )
 
 fun ownsItsKey(actionId: String?): Boolean = actionId in KEY_OWNERS
@@ -141,6 +141,14 @@ internal class SettleThreadAction : J3WindowAction() {
   override fun enabled(controller: ThreadsController) = controller.frontNow()?.canSettle == true
   override fun perform(project: Project, controller: ThreadsController) {
     controller.frontNow()?.let { controller.settleIfIdle(it.threadId) }
+  }
+}
+
+/** Pins the thread in front, or takes its pin off. */
+internal class PinThreadAction : J3WindowAction() {
+  override fun enabled(controller: ThreadsController) = controller.frontNow() != null
+  override fun perform(project: Project, controller: ThreadsController) {
+    controller.frontNow()?.let { controller.togglePin(it.threadId) }
   }
 }
 

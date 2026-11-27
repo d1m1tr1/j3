@@ -82,6 +82,10 @@
       <keyboard-shortcut keymap="$default" first-keystroke="control shift S"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift S" replace-all="true"/>
     </action>
+    <action id="j3.PinThread" class="j3.ui.PinThreadAction" text="Pin or Unpin Thread" description="Keep the thread in front at the top of the list, or stop keeping it there">
+      <keyboard-shortcut keymap="$default" first-keystroke="control shift P"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift P" replace-all="true"/>
+    </action>
     <action id="j3.NextThread" class="j3.ui.NextThreadAction" text="Next Thread" description="Open the next thread of the list">
       <keyboard-shortcut keymap="$default" first-keystroke="control shift CLOSE_BRACKET"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift CLOSE_BRACKET" replace-all="true"/>

@@ -58,6 +58,69 @@ class ThreadsPanelStateTest {
     assertEquals("Scratch · Replay", state.groups[3].rows.single().subtitle)
   }
 
+  // --- pinned ----------------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `pinned idle threads come first in a section of their own, whatever their project`() {
+    val threads = listOf(
+      thread("A", "/x/alpha", ThreadState.WORKING),
+      thread("B", "/x/alpha", ThreadState.IDLE).copy(pinned = true),
+      thread("C", "/x/beta", ThreadState.IDLE),
+      thread("D", "/x/beta", ThreadState.IDLE).copy(pinned = true),
+      thread("E", "/x/beta", ThreadState.SETTLED),
+    )
+    val state = threadsPanelState(threads)
+    assertEquals(listOf("Pinned", "Working", "beta", "Settled"), state.groups.map { it.title })
+    assertEquals(listOf("B", "D"), state.groups[0].rows.map { it.threadId })
+    // Not under its project's heading, a row says where it belongs.
+    assertEquals(listOf("alpha · Replay", "beta · Replay"), state.groups[0].rows.map { it.subtitle })
+    assertEquals(listOf("C"), state.groups[2].rows.map { it.threadId })
+    // In its own section the heading says it; the row carries no mark.
+    assertEquals(listOf(false, false), state.groups[0].rows.map { it.pinMark })
+    // Without a pinned thread the list is as before.
+    assertEquals(listOf("Working", "alpha", "beta", "Settled"), threadsPanelState(threads.map { it.copy(pinned = false) }).groups.map { it.title })
+  }
+
+  @Test
+  fun `a pinned thread that works is in Working, a settled one in Settled, and both carry the pin mark`() {
+    val state = threadsPanelState(listOf(
+      thread("A", "/x/alpha", ThreadState.WORKING).copy(pinned = true),
+      thread("B", "/x/alpha", ThreadState.WAITING).copy(pinned = true),
+      thread("C", "/x/alpha", ThreadState.SETTLED).copy(pinned = true),
+      thread("D", "/x/alpha", ThreadState.SETTLED),
+    ))
+    assertEquals(listOf("Working", "Settled"), state.groups.map { it.title })
+    assertEquals(listOf("A" to true, "B" to true), state.groups[0].rows.map { it.threadId to it.pinMark })
+    assertEquals(listOf("C" to true, "D" to false), state.groups[1].rows.map { it.threadId to it.pinMark })
+  }
+
+  @Test
+  fun `searching keeps the Pinned section for the pinned rows it finds`() {
+    val state = threadsPanelState(listOf(
+      thread("A", "/x/alpha", ThreadState.IDLE).copy(pinned = true, title = "Share links"),
+      thread("B", "/x/alpha", ThreadState.IDLE).copy(pinned = true, title = "Other"),
+      thread("C", "/x/alpha", ThreadState.IDLE).copy(title = "Share again"),
+    ))
+    val found = state.search("share")
+    assertEquals(listOf("Pinned", "alpha"), found.groups.map { it.title })
+    assertEquals(listOf("A"), found.groups[0].rows.map { it.threadId })
+    assertEquals(listOf("Pinned"), state.search("other").groups.map { it.title })
+  }
+
+  @Test
+  fun `with one project picked, the idle pinned threads of the other projects stay on show`() {
+    val threads = listOf(
+      thread("A", "/x/alpha", ThreadState.IDLE),
+      thread("B", "/x/beta", ThreadState.IDLE).copy(pinned = true),
+      thread("C", "/x/beta", ThreadState.IDLE),
+      thread("D", "/x/beta", ThreadState.WORKING).copy(pinned = true),
+      thread("E", "/x/beta", ThreadState.SETTLED).copy(pinned = true),
+    )
+    assertEquals(listOf("A", "B"), shownInProject(threads, "/x/alpha").map { it.id })
+    assertEquals(threads, shownInProject(threads, null))
+    assertEquals(listOf("Pinned", "alpha"), threadsPanelState(shownInProject(threads, "/x/alpha")).groups.map { it.title })
+  }
+
   @Test
   fun `no threads gives no groups`() {
     assertTrue(threadsPanelState(emptyList()).groups.isEmpty())

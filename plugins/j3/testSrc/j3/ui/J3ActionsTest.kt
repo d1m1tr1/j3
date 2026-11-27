@@ -87,7 +87,7 @@ class J3ActionsTest {
     assertEquals(KeyOrder(first = listOf(1), suppressed = listOf(0, 2)), keyOrder(listOf("CheckinProject", "j3.Palette", null)))
     assertEquals(KeyOrder(listOf(0), listOf(1)), keyOrder(listOf("j3.NewThread", "NewElement")))
     for (id in listOf("j3.Palette", "j3.NewThread", "j3.NewThreadInProject", "j3.SettleThread", "j3.NextThread", "j3.PreviousThread", "j3.FocusComposer",
-                      "j3.StopTurn", "j3.ToggleThreads", "j3.ToggleThreadPanel", "j3.ToggleTerminal")) {
+                      "j3.StopTurn", "j3.ToggleThreads", "j3.ToggleThreadPanel", "j3.ToggleTerminal", "j3.PinThread")) {
       assertEquals(KeyOrder(listOf(1), listOf(0)), keyOrder(listOf("Other", id)), id)
     }
   }

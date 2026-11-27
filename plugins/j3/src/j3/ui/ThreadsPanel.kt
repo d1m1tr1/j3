@@ -155,6 +155,17 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.check(ink: Color) {
   drawPath(path, ink, style = Stroke(width = w * 0.11f))
 }
 
+/** A pin: a head, a body that widens to a bar, and the point under it. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.pin(ink: Color) {
+  val w = size.width
+  val body = Path().apply {
+    moveTo(w * 0.34f, w * 0.06f); lineTo(w * 0.66f, w * 0.06f); lineTo(w * 0.62f, w * 0.42f)
+    lineTo(w * 0.82f, w * 0.60f); lineTo(w * 0.18f, w * 0.60f); lineTo(w * 0.38f, w * 0.42f); close()
+  }
+  drawPath(body, ink)
+  drawLine(ink, Offset(w * 0.5f, w * 0.60f), Offset(w * 0.5f, w * 0.98f), strokeWidth = w * 0.10f)
+}
+
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.dots(ink: Color) {
   val w = size.width
   for (x in listOf(0.22f, 0.5f, 0.78f)) drawCircle(ink, radius = w * 0.085f, center = Offset(w * x, w * 0.5f))
@@ -190,6 +201,7 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions) {
         row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         fontWeight = if (row.status == ThreadStatus.DONE_UNREAD || row.selected) FontWeight.Medium else null,
       )
+      if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
       if (row.status != ThreadStatus.IDLE && row.status != ThreadStatus.SETTLED) Text(row.statusLabel, color = statusColor(row.status))
       else if (row.time.isNotEmpty()) Text(row.time, color = dim)
     }

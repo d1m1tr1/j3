@@ -11,6 +11,9 @@ import j3.usage.isLimited
 
 private const val SCRATCH = "Scratch"
 
+/** The heading of the section of pinned threads. */
+const val PINNED = "Pinned"
+
 /** What a thread is to the person looking at the list. */
 enum class ThreadStatus(val label: String) {
   WORKING("Working"),
@@ -55,6 +58,8 @@ data class ThreadRow(
   val project: String = "",
   /** Something short about the status, at the row's right: `resets in 1h 12m`. */
   val note: String = "",
+  /** A pinned thread shown outside the Pinned section: the row carries a small pin. */
+  val pinMark: Boolean = false,
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -112,6 +117,16 @@ fun projectChoices(threads: List<J3Thread>, registered: List<String> = emptyList
 fun inProject(threads: List<J3Thread>, project: String?): List<J3Thread> =
   if (project == null) threads else threads.filter { projectKey(it) == project.trimEnd('/').ifEmpty { "/" } }
 
+/**
+ * What the list shows with [project] picked: its threads, and the idle pinned threads of every project. A pinned
+ * thread stays at the top whatever is picked.
+ */
+fun shownInProject(threads: List<J3Thread>, project: String?): List<J3Thread> {
+  if (project == null) return threads
+  val key = project.trimEnd('/').ifEmpty { "/" }
+  return threads.filter { projectKey(it) == key || (it.pinned && it.state == ThreadState.IDLE) }
+}
+
 /** The title text beside the project switcher: the thread in front and its branch. */
 fun titleText(title: ToolbarTitle): String =
   if (title.project == null) "" else title.title + (title.branch?.let { "   ⎇ $it" } ?: "")
@@ -165,8 +180,10 @@ private fun age(seconds: Long): String = when {
 }
 
 /**
- * How the thread list is laid out: what is running comes first whatever project it belongs to, then each project's
- * idle threads under the project's folder name, then everything the user has settled. Empty groups are left out.
+ * How the thread list is laid out: the idle threads the user pinned, then what is running, whatever project either
+ * belongs to, then each project's other idle threads under the project's folder name, then everything the user has
+ * settled. A pinned thread that works is with what is running, and a settled one with the settled. Empty groups are
+ * left out.
  */
 fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeMillis(), selectedId: String? = null): ThreadsPanelState {
   // Asked once per thread and not once per use: the answer comes from the file system.
@@ -174,7 +191,7 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
   fun project(thread: J3Thread) =
     if (thread.id in scratchIds) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
   fun agent(thread: J3Thread) = AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
-  fun row(thread: J3Thread, withProject: Boolean): ThreadRow {
+  fun row(thread: J3Thread, withProject: Boolean, inPinned: Boolean = false): ThreadRow {
     val status = threadStatus(thread, selected = thread.id == selectedId, nowMs = nowMs)
     val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
     return ThreadRow(
@@ -189,6 +206,7 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
       status = status,
       selected = thread.id == selectedId,
       project = project(thread),
+      pinMark = thread.pinned && !inPinned,
       note = if (status == ThreadStatus.LIMITED) thread.limitedUntil?.let { "resets in ${duration(it - nowMs / 1000)}" } ?: "" else "",
       time = when {
         live -> thread.turnStartedAt?.let { elapsed((nowMs - it) / 1000) } ?: ""
@@ -198,9 +216,11 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
   }
 
   val groups = ArrayList<ThreadGroup>()
+  val pinned = threads.filter { it.pinned && it.state == ThreadState.IDLE }
+  if (pinned.isNotEmpty()) groups += ThreadGroup(PINNED, pinned.map { row(it, withProject = true, inPinned = true) })
   val working = threads.filter { it.state == ThreadState.WORKING || it.state == ThreadState.WAITING }
   if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, withProject = true) })
-  val idle = threads.filter { it.state == ThreadState.IDLE }
+  val idle = threads.filter { it.state == ThreadState.IDLE && !it.pinned }
   val (scratch, inProjects) = idle.partition { it.id in scratchIds }
   for ((name, ofProject) in inProjects.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, withProject = false) })
   // Threads with no project have nothing to be grouped by, so they share one group after the projects.

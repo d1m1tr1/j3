@@ -250,6 +250,21 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     return step
   }
 
+  /**
+   * Pins the thread or takes the pin off. Like [markRead] this is about how the list shows the thread, not a change
+   * to the thread itself, so it does not count as its last update.
+   */
+  fun setPinned(id: String, pinned: Boolean) {
+    synchronized(lock) {
+      val current = threads[id] ?: return
+      if (current.pinned == pinned) return
+      val changed = current.copy(pinned = pinned)
+      write(changed)
+      threads[id] = changed
+    }
+    changed(id)
+  }
+
   /** Makes a finished thread ask to be looked at again. */
   fun markUnread(id: String) {
     synchronized(lock) {

@@ -79,6 +79,8 @@ data class J3Thread(
   val continueAskedAt: Long? = null,
   /** The user closed the note about the limit. */
   val limitDismissed: Boolean = false,
+  /** The user pinned the thread: while it is idle it is shown at the top of the list. */
+  val pinned: Boolean = false,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath

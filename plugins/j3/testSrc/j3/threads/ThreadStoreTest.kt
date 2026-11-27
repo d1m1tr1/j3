@@ -301,6 +301,31 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `pinning is kept on disk, is not an update of the thread, and stays through settling and reopening`() = withTempHome {
+    val store = ThreadStore()
+    val created = store.create("/x", "replay", null, "T")
+    assertFalse(created.pinned)
+    val before = store.revision.value
+    store.setPinned(created.id, true)
+    assertTrue(store.get(created.id)!!.pinned)
+    assertTrue(ThreadStore().get(created.id)!!.pinned)
+    assertTrue(store.revision.value > before)
+    // The order of the list and "the user did something since" go by the last update: a pin is not one.
+    assertEquals(created.updatedAt, store.get(created.id)!!.updatedAt)
+    // Pinned again: nothing to write.
+    val unchanged = store.revision.value
+    store.setPinned(created.id, true)
+    assertEquals(unchanged, store.revision.value)
+    store.update(created.id) { it.copy(state = ThreadState.SETTLED) }
+    assertTrue(store.get(created.id)!!.pinned)
+    store.update(created.id) { it.copy(state = ThreadState.IDLE) }
+    assertTrue(ThreadStore().get(created.id)!!.pinned)
+    store.setPinned(created.id, false)
+    assertFalse(ThreadStore().get(created.id)!!.pinned)
+    store.setPinned("no-such-thread", true)
+  }
+
+  @Test
   fun `only a thread that has finished a turn can be marked unread`() = withTempHome {
     val store = ThreadStore()
     val fresh = store.create("/x", "replay", null, "New thread").id

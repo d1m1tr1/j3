@@ -98,7 +98,7 @@ internal class ThreadsController(private val project: Project, private val scope
     val all = sessions.store.list().filter { !sessions.isDeleting(it.id) }
     val selected = project.service<ThreadPanelController>().visible.value
     _front.value = frontThread(all.firstOrNull { it.id == selected })
-    val shown = threadsPanelState(inProject(all, projectFilter.value), selectedId = selected)
+    val shown = threadsPanelState(shownInProject(all, projectFilter.value), selectedId = selected)
     if (projectFilter.value == null) return shown
     // What needs the user is about every thread, whichever project is being looked at.
     val everything = threadsPanelState(all, selectedId = selected)
@@ -132,6 +132,11 @@ internal class ThreadsController(private val project: Project, private val scope
     showProject(folder.path.trimEnd('/'))
   }
 
+  /** Pins the thread, or takes its pin off. The store writes a small file: not on the UI thread. */
+  fun togglePin(threadId: String) {
+    scope.launch(Dispatchers.IO) { sessions.store.get(threadId)?.let { sessions.store.setPinned(threadId, !it.pinned) } }
+  }
+
   /** Everything that can be done with a thread, at the pointer. */
   fun showRowMenu(threadId: String) {
     val thread = sessions.store.get(threadId) ?: return
@@ -143,6 +148,7 @@ internal class ThreadsController(private val project: Project, private val scope
       val name = Messages.showInputDialog(project, "Name of the thread:", "Rename Thread", null, thread.title, null)?.trim()
       if (!name.isNullOrEmpty()) sessions.store.update(threadId) { it.copy(title = name) }
     }
+    item(if (thread.pinned) "Unpin" else "Pin") { sessions.store.setPinned(threadId, !thread.pinned) }
     item("Mark Unread") { sessions.store.markUnread(threadId) }
     item("Copy Path") { j3.ui.chat.copyToClipboard(thread.workDir) }
     thread.branch?.let { branch -> item("Copy Branch Name") { j3.ui.chat.copyToClipboard(branch) } }

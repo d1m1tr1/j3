@@ -162,6 +162,21 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev slash: commands=${ThreadSessions.getInstance().get(id).commands.value.map { it.name }}")
           }
           "scratch" -> scratch(project)
+          "pin" -> {
+            // Three Replay threads: one pinned and idle, one pinned and settled, one plain. The list shows the first
+            // under Pinned, and the settled one keeps a pin mark.
+            val store = ThreadSessions.getInstance().store
+            val pinned = say(project, "pwd")
+            val settled = say(project, "pwd")
+            say(project, "pwd")
+            store.setPinned(pinned, true)
+            store.setPinned(settled, true)
+            store.update(settled) { it.copy(state = ThreadState.SETTLED) }
+            delay(1500)
+            val groups = project.service<j3.ui.ThreadsController>().state.value.groups
+            LOG.info("j3 dev pin: " + groups.joinToString("; ") { group -> "${group.title}=" + group.rows.map { "${it.threadId.take(4)}${if (it.pinMark) "*" else ""}" } } +
+                     " pinned=${pinned.take(4)} settled=${settled.take(4)}")
+          }
           else -> LOG.info("j3 dev: unknown command '$command'")
         }
       }
