@@ -3,7 +3,6 @@ package j3.ui
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
-import j3.withTempHome
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -47,12 +46,29 @@ class J3ActionsTest {
       ThreadGroup("Settled", listOf(ThreadRow("S", "s", ""))),
     ))
     assertEquals(listOf("W", "A", "B", "S"), shownThreadIds(state))
+    // A closed group shows no rows, so Next does not go into it.
+    assertEquals(listOf("W", "A", "B"), shownThreadIds(state, collapsed = setOf("Settled")))
+    assertEquals(listOf("S"), shownThreadIds(state, collapsed = setOf("Working", "alpha")))
+    // A search shows what it finds, also in a closed group, and nothing else.
+    assertEquals(listOf("B"), shownThreadIds(state, query = "b"))
+    assertEquals(listOf("S"), shownThreadIds(state, query = " S ", collapsed = setOf("Settled")))
+    assertEquals(emptyList<String>(), shownThreadIds(state, query = "nothing"))
+  }
+
+  @Test
+  fun `an action acts on the thread in front only when what is known about it is about that thread`() {
+    val known = FrontThread("A", "/x/alpha", canSettle = true, canStop = false)
+    assertEquals(known, currentFront(known, "A"))
+    // The tab changed a moment ago and what is known is still about the tab before.
+    assertNull(currentFront(known, "B"))
+    assertNull(currentFront(known, null))
+    assertNull(currentFront(null, "A"))
   }
 
   private fun thread(state: ThreadState, project: String = "/x/alpha") = J3Thread("A", "Title", project, "replay", null, state, null, 0, 0)
 
   @Test
-  fun `what can be done with the thread in front follows its state`() = withTempHome { home ->
+  fun `what can be done with the thread in front follows its state`() {
     assertNull(frontThread(null))
     val idle = frontThread(thread(ThreadState.IDLE))!!
     assertEquals(FrontThread("A", project = "/x/alpha", canSettle = true, canStop = false), idle)
@@ -61,8 +77,8 @@ class J3ActionsTest {
     assertEquals(FrontThread("A", "/x/alpha", canSettle = false, canStop = true), frontThread(thread(ThreadState.WORKING)))
     assertEquals(FrontThread("A", "/x/alpha", canSettle = false, canStop = true), frontThread(thread(ThreadState.WAITING)))
     assertEquals(FrontThread("A", "/x/alpha", canSettle = false, canStop = false), frontThread(thread(ThreadState.SETTLED)))
-    // A thread with no project has no project to start another thread in.
-    assertNull(frontThread(thread(ThreadState.IDLE, home.resolve("scratch/2026-11-27-abc").toString()))!!.project)
+    // Nothing here asks the file system: a folder that does not exist is taken as it is written.
+    assertEquals("/no/such/folder", frontThread(thread(ThreadState.IDLE, "/no/such/folder"))!!.project)
   }
 
   @Test

@@ -58,6 +58,8 @@ class ThreadsPanelActions(
   val delete: (threadId: String) -> Unit = {},
   val undoSettle: (threadId: String) -> Unit = {},
   val menu: (threadId: String) -> Unit = {},
+  /** The list says which threads it shows, in its order, each time that changes. */
+  val shown: (threadIds: List<String>) -> Unit = {},
 )
 
 /** A small upper-case label over a group of rows or a section, with something short at its right. */
@@ -76,6 +78,10 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   val dim = JewelTheme.globalColors.text.info
   val query = rememberTextFieldState()
   val shown = state.search(query.text.toString())
+  var collapsed by remember { mutableStateOf(INITIALLY_COLLAPSED) }
+  // Next and Previous go through the rows that are on show, so the list says which those are.
+  val shownIds = shownThreadIds(state, query.text.toString(), collapsed)
+  LaunchedEffect(shownIds) { actions.shown(shownIds) }
   Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       TextField(state = query, placeholder = { Text("Search threads", color = dim) }, modifier = Modifier.weight(1f))
@@ -87,11 +93,10 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
     else if (shown.groups.isEmpty()) {
       Text("No thread matches.", color = dim)
     }
-    var collapsed by remember { mutableStateOf(setOf("Settled")) }
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
       for (group in shown.groups) {
         // While searching, everything found is shown: a match hidden in a closed group would look like no match.
-        val isCollapsed = group.title in collapsed && query.text.isBlank()
+        val isCollapsed = isCollapsed(group.title, query.text.toString(), collapsed)
         item(key = "group:${group.title}") {
           SectionLabel(
             group.title, "${group.rows.size}" + if (isCollapsed) " ▸" else "",

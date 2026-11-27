@@ -76,6 +76,23 @@ internal class ThreadsController(private val project: Project, private val scope
   /** The thread whose tab is in front, for the actions with a key. Kept here so that they read nothing else. */
   val front: StateFlow<FrontThread?> = _front
 
+  /** The id of the thread whose tab is in front at this moment. */
+  fun visibleId(): String? = project.service<ThreadPanelController>().visible.value
+
+  /** [front], unless the tab changed a moment ago and it is still about the tab before. */
+  fun frontNow(): FrontThread? = currentFront(_front.value, visibleId())
+
+  /** The rows the list shows, as the list last said; null before it was drawn. */
+  private val shown = MutableStateFlow<List<String>?>(null)
+
+  /** The threads the list shows, in its order. Before the list was drawn: as it is drawn first, with Settled closed. */
+  fun shownIds(): List<String> = shown.value ?: shownThreadIds(_state.value, collapsed = INITIALLY_COLLAPSED)
+
+  /** Settles the thread if it is idle at this moment, as the thread's menu offers it. */
+  fun settleIfIdle(threadId: String) {
+    if (sessions.store.get(threadId)?.state == ThreadState.IDLE) settle(threadId, true)
+  }
+
   private fun read(): ThreadsPanelState {
     val all = sessions.store.list()
     val selected = project.service<ThreadPanelController>().visible.value
@@ -176,6 +193,7 @@ internal class ThreadsController(private val project: Project, private val scope
     delete = ::delete,
     menu = ::showRowMenu,
     undoSettle = { id -> settle(id, false) },
+    shown = { ids -> shown.value = ids },
   )
 
   private val _bar = MutableStateFlow<SettleBar?>(null)
@@ -301,3 +319,6 @@ internal class ThreadsController(private val project: Project, private val scope
 }
 
 private const val BAR_MS = 8_000L
+
+/** The groups the list shows closed until the user opens them. */
+internal val INITIALLY_COLLAPSED = setOf("Settled")

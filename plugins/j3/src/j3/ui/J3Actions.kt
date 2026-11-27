@@ -11,31 +11,40 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import j3.threads.J3Thread
-import j3.threads.Scratch
 import j3.threads.ThreadState
 import j3.ui.chat.ComposerRequests
 import j3.workspace.J3Workspace
 
 /**
- * The thread whose tab is in front, as the actions with a key need it. [project] is null for a thread with no
- * project. Worked out off the UI thread and kept, so an action can look at it on every key press.
+ * The thread whose tab is in front, as the actions with a key need it. [project] is the folder it works for.
+ * Kept in memory, so an action can look at it on every key press.
  */
-data class FrontThread(val threadId: String, val project: String?, val canSettle: Boolean, val canStop: Boolean)
+data class FrontThread(val threadId: String, val project: String, val canSettle: Boolean, val canStop: Boolean)
 
-/** It asks the file system whether the thread's folder is a scratch folder. */
+/** Nothing here asks the file system: it also runs on the UI thread. */
 fun frontThread(thread: J3Thread?): FrontThread? {
   if (thread == null) return null
   return FrontThread(
     thread.id,
-    project = thread.projectPath.takeIf { !Scratch.isScratch(it) },
+    project = thread.projectPath,
     // As in the thread's menu: only a thread with no turn running is settled.
     canSettle = thread.state == ThreadState.IDLE,
     canStop = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING,
   )
 }
 
-/** The threads in the order the list shows them. */
-fun shownThreadIds(state: ThreadsPanelState): List<String> = state.groups.flatMap { group -> group.rows.map { it.threadId } }
+/** The threads the list shows, in its order: what [query] finds, without the rows of the groups in [collapsed]. */
+fun shownThreadIds(state: ThreadsPanelState, query: String = "", collapsed: Set<String> = emptySet()): List<String> =
+  state.search(query).groups.filter { !isCollapsed(it.title, query, collapsed) }.flatMap { group -> group.rows.map { it.threadId } }
+
+/** While searching, everything found is shown: a match hidden in a closed group would look like no match. */
+fun isCollapsed(group: String, query: String, collapsed: Set<String>): Boolean = group in collapsed && query.isBlank()
+
+/**
+ * [front] if it is about the thread whose tab is in front right now. What is kept about that thread follows the
+ * tab by a moment, and a key pressed in that moment must not act on the tab before.
+ */
+fun currentFront(front: FrontThread?, visibleId: String?): FrontThread? = front?.takeIf { it.threadId == visibleId }
 
 /**
  * The thread after or before [currentId] in [rows], round and round. With no thread in front, or one that is not in
@@ -121,21 +130,22 @@ internal class NewThreadAction : J3WindowAction() {
 
 /** A new thread in the project of the thread in front. */
 internal class NewThreadInProjectAction : J3WindowAction() {
-  override fun enabled(controller: ThreadsController) = controller.front.value?.project != null
+  override fun enabled(controller: ThreadsController) = controller.frontNow() != null
   override fun perform(project: Project, controller: ThreadsController) {
-    controller.front.value?.project?.let { controller.newThreadIn(it) }
+    // A thread with no project in front gives another thread with no project: the folder is checked where the thread is made.
+    controller.frontNow()?.let { controller.newThreadIn(it.project) }
   }
 }
 
 internal class SettleThreadAction : J3WindowAction() {
-  override fun enabled(controller: ThreadsController) = controller.front.value?.canSettle == true
+  override fun enabled(controller: ThreadsController) = controller.frontNow()?.canSettle == true
   override fun perform(project: Project, controller: ThreadsController) {
-    controller.front.value?.let { controller.actions.settle(it.threadId, true) }
+    controller.frontNow()?.let { controller.settleIfIdle(it.threadId) }
   }
 }
 
 internal abstract class NeighbourThreadAction(private val forward: Boolean) : J3WindowAction() {
-  private fun target(controller: ThreadsController) = neighbourThread(shownThreadIds(controller.state.value), controller.front.value?.threadId, forward)
+  private fun target(controller: ThreadsController) = neighbourThread(controller.shownIds(), controller.visibleId(), forward)
   override fun enabled(controller: ThreadsController) = target(controller) != null
   override fun perform(project: Project, controller: ThreadsController) {
     target(controller)?.let { controller.actions.open(it) }
@@ -147,9 +157,9 @@ internal class PreviousThreadAction : NeighbourThreadAction(false)
 
 /** Puts the caret in the message box of the thread in front. */
 internal class FocusComposerAction : J3WindowAction() {
-  override fun enabled(controller: ThreadsController) = controller.front.value != null
+  override fun enabled(controller: ThreadsController) = controller.visibleId() != null
   override fun perform(project: Project, controller: ThreadsController) {
-    val id = controller.front.value?.threadId ?: return
+    val id = controller.visibleId() ?: return
     // The tab first: the focus may be in the thread list or in the terminal.
     controller.actions.open(id)
     ComposerRequests.focus(id)
@@ -157,8 +167,8 @@ internal class FocusComposerAction : J3WindowAction() {
 }
 
 internal class StopTurnAction : J3WindowAction() {
-  override fun enabled(controller: ThreadsController) = controller.front.value?.canStop == true
+  override fun enabled(controller: ThreadsController) = controller.frontNow()?.canStop == true
   override fun perform(project: Project, controller: ThreadsController) {
-    controller.front.value?.let { controller.stop(it.threadId) }
+    controller.frontNow()?.let { controller.stop(it.threadId) }
   }
 }
