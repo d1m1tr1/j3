@@ -1,6 +1,8 @@
 package j3.sessions
 
 import j3.agents.AgentCommand
+import j3.checkpoints.Checkpoint
+import j3.checkpoints.Checkpoints
 import j3.agents.Attachment
 import j3.agents.AttachmentKind
 import j3.agents.Message
@@ -75,6 +77,8 @@ class ThreadSession(
   private val countLines: (workDir: String, baseCommit: String) -> Pair<Int, Int>? = { workDir, baseCommit ->
     j3.changes.lineTotals(j3.changes.ChangesReader(worktrees).read(workDir, baseCommit))
   },
+  /** The snapshots of the thread in a folder. They run git: they are used off the UI thread only. */
+  private val checkpoints: (workDir: String) -> Checkpoints = { Checkpoints(threadId, Path.of(it)) },
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -131,6 +135,12 @@ class ThreadSession(
 
   /** Whether a turn ended while that count ran: the thread is counted once more when it is over. */
   private var countAgain = false
+
+  /** The snapshot that is being taken after a turn. Whatever needs the folder as that turn left it waits for it. */
+  @Volatile private var afterSnapshot: Job? = null
+
+  /** How long the snapshot before a turn may take. A turn whose snapshot takes longer goes on without one. */
+  internal var snapshotLimitMs = 60_000L
 
   /** Whether the current connection picked up the thread's earlier agent session. */
   @Volatile private var resumed = false
@@ -621,6 +631,8 @@ class ThreadSession(
     var turnConnection: AgentConnection? = null
     // Set when [onlyIf] said no: there was no turn, and nothing about one is written.
     var noTurn = false
+    // Set when the turn got as far as its folder: only then is there something to take a snapshot of afterwards.
+    var snapshots = false
     try {
       // Marked as working before the message is written: the other way round there is a moment in which the
       // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
@@ -641,6 +653,12 @@ class ThreadSession(
       if (noTurn) return false
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
       if (!prepareWorkspace(text, turn, first, reducer)) return false
+      snapshots = true
+      // The folder as it is before the agent hears of the message. The message is on show already and is written
+      // again with the number of its snapshot.
+      snapshotBefore(turn)?.let { taken ->
+        (store.transcript(threadId).lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { store.append(threadId, it.copy(checkpoint = taken.index)) }
+      }
       if (stopRequested) {
         // Stopped while the worktree was being set up: the agent is not even started.
         store.append(threadId, reducer.notice("Stopped.", isError = false))
@@ -743,14 +761,14 @@ class ThreadSession(
       }
       finally {
         running.set(false)
-        if (!noTurn) finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED })
+        if (!noTurn) finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED }, snapshots)
       }
     }
     return endedNormally && !stopRequested
   }
 
   /** Back to idle, with how the turn ended for the thread list to show. */
-  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>) {
+  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>, snapshot: Boolean) {
     val items = store.transcript(threadId)
     val error = items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1).filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
     val outcome = when {
@@ -791,6 +809,66 @@ class ThreadSession(
       )
     }
     countChangedLines()
+    if (snapshot) snapshotAfter(turn)
+  }
+
+  /**
+   * The folder snapshots are taken of. Null for a thread that has none: one without a project, and one that asked
+   * for a worktree and did not get it, whose work must not be mixed up with the project folder.
+   */
+  private fun snapshotFolder(): String? {
+    val thread = store.get(threadId) ?: return null
+    if (Scratch.isScratch(thread.projectPath) || (thread.wantsWorktree && thread.worktreePath == null)) return null
+    return thread.workDir
+  }
+
+  /** The snapshot before turn [turn]. It comes after the snapshot that follows the turn before. Null when none was taken. */
+  private suspend fun snapshotBefore(turn: Int): Checkpoint? {
+    afterSnapshot?.join()
+    val folder = snapshotFolder() ?: return null
+    return try {
+      withTimeoutOrNull(snapshotLimitMs) { withContext(Dispatchers.IO) { kotlinx.coroutines.runInterruptible { checkpoints(folder).snapshot("before turn $turn") } } }
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: no snapshot before turn $turn of thread $threadId", e)
+      null
+    }
+  }
+
+  /**
+   * Takes the snapshot after turn [turn], on the side: the turn is over and recorded, and nothing of it waits for
+   * this. Old snapshots are dropped then, never one a message that is shown refers to.
+   */
+  private fun snapshotAfter(turn: Int) {
+    val folder = snapshotFolder() ?: return
+    val earlier = afterSnapshot
+    afterSnapshot = scope.launch(Dispatchers.IO) {
+      earlier?.join()
+      try {
+        kotlinx.coroutines.runInterruptible {
+          val snapshots = checkpoints(folder)
+          snapshots.snapshot("after turn $turn")
+          snapshots.prune(referredCheckpoints())
+        }
+      }
+      catch (e: CancellationException) {
+        throw e
+      }
+      catch (e: Exception) {
+        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: no snapshot after turn $turn of thread $threadId", e)
+      }
+    }
+  }
+
+  /** The snapshots that the transcript refers to: they are kept however old they are. */
+  private fun referredCheckpoints(): Set<Int> = store.transcript(threadId).mapNotNullTo(HashSet()) { (it as? TranscriptItem.UserMessage)?.checkpoint }
+
+  /** For tests: waits until the snapshot after the last turn is taken. */
+  internal suspend fun awaitSnapshots() {
+    afterSnapshot?.join()
   }
 
   /**

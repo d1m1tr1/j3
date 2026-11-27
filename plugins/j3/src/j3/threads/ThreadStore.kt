@@ -27,7 +27,11 @@ import kotlin.io.path.readText
  * The transcript file is append-only, one item per line; a later line with the same key replaces the earlier one when
  * it is read back, and a crash can damage the last line at most. Transcripts are kept in memory once read.
  */
-class ThreadStore(private val root: Path = J3Paths.threads()) {
+class ThreadStore(
+  private val root: Path = J3Paths.threads(),
+  /** Removes the snapshots a thread left in its repository. Runs git: [delete] is not called on the UI thread. */
+  private val deleteCheckpoints: (J3Thread) -> Unit = ::deleteCheckpointsOf,
+) {
   private val json = Json { ignoreUnknownKeys = true }
   private val lock = Any()
   private val transcripts = HashMap<String, LinkedHashMap<String, TranscriptItem>>()
@@ -393,8 +397,16 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     synchronized(lock) { if (id in threads) action() }
   }
 
-  @OptIn(ExperimentalPathApi::class)
   fun delete(id: String) {
+    val thread = get(id)
+    deleteFiles(id)
+    // After the thread's own files and outside the lock: git can take its time. Snapshots that cannot be removed
+    // stay in the repository as refs nobody reads.
+    if (thread != null) try { deleteCheckpoints(thread) } catch (_: Exception) {}
+  }
+
+  @OptIn(ExperimentalPathApi::class)
+  private fun deleteFiles(id: String) {
     synchronized(lock) {
       // The files first: when they cannot be removed, the thread is still known here.
       root.resolve(id).deleteRecursively()
@@ -435,5 +447,13 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   private companion object {
     const val THREAD = "thread.json"
     const val TRANSCRIPT = "transcript.jsonl"
+  }
+}
+
+/** Removes the snapshots of [thread] from its repository. They are shared by a repository and its worktrees: the first folder that still is a checkout is asked. */
+internal fun deleteCheckpointsOf(thread: J3Thread) {
+  if (Scratch.isScratch(thread.projectPath)) return
+  for (folder in listOf(thread.workDir, thread.projectPath).distinct()) {
+    if (j3.checkpoints.Checkpoints(thread.id, Path.of(folder)).deleteAll()) return
   }
 }

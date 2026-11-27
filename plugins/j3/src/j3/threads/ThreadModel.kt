@@ -115,6 +115,8 @@ sealed interface TranscriptItem {
     val attachments: List<Attachment> = emptyList(),
     /** Handed to the agent in the middle of a turn, not at the start of one. */
     val steer: Boolean = false,
+    /** The number of the snapshot of the thread's folder taken just before this message went to the agent; null when none was taken. */
+    val checkpoint: Int? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
