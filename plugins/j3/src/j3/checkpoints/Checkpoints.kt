@@ -163,6 +163,8 @@ class Checkpoints(
     val deletions = ArrayList<Pair<String, Path>>()
     val writes = ArrayList<Triple<String, Path, Boolean>>()
     val fields = raw.fields()
+    // A repository inside the folder, in either snapshot: nothing at it or below it is touched.
+    val nested = (0 until fields.size - 1 step 2).filter { n -> fields[n].removePrefix(":").split(' ').take(2).any { it == GITLINK } }.map { fields[it + 1] }
     for (n in 0 until fields.size - 1 step 2) {
       // ":<mode before> <mode after> <id before> <id after> <status>", then the path.
       val facts = fields[n].removePrefix(":").split(' ')
@@ -171,7 +173,7 @@ class Checkpoints(
       val file = inside(root, path)
       when {
         // A repository inside the folder is not j3's to change, and a path that leaves the folder is nobody's.
-        file == null || facts[0] == GITLINK || facts[1] == GITLINK -> skipped += path
+        file == null || facts[0] == GITLINK || facts[1] == GITLINK || nested.any { path.startsWith("$it/") } || insideNested(root, file) -> skipped += path
         facts[4] == "D" -> deletions += path to file
         else -> writes += Triple(path, file, facts[4] == "A")
       }
@@ -244,6 +246,16 @@ class Checkpoints(
     return file.takeIf { it.startsWith(root) && it != root }
   }
 
+  /** Whether a folder between [root] and [file] is a repository of its own: it has a `.git`. */
+  private fun insideNested(root: Path, file: Path): Boolean {
+    var folder = file.parent
+    while (folder != null && folder != root && folder.startsWith(root)) {
+      if (Files.exists(folder.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) return true
+      folder = folder.parent
+    }
+    return false
+  }
+
   /** Whether every folder between [root] and [file] that exists is a real folder: not a link, which leads elsewhere, and not a file. */
   private fun leadsThroughFolders(root: Path, file: Path): Boolean {
     var folder = file.parent
@@ -305,7 +317,7 @@ class Checkpoints(
    * filter the repository or the user has set up switched off. Null when the settings cannot be read: then nothing runs.
    */
   private fun settings(pinned: Map<String, String>): Map<String, String>? {
-    val listed = runGit(dir, "config", "-z", "--name-only", "--get-regexp", "^filter\\.", extraEnvironment = pinned)
+    val listed = runGit(dir, "config", "-z", "--name-only", "--get-regexp", "^filter\\.", extraEnvironment = pinned, unset = ELSEWHERE)
     // The command ends with 1 when nothing matches.
     if (!listed.ok && (listed.stdout.isNotEmpty() || listed.errors.isNotEmpty())) return null
     val filters = listed.fields().mapNotNull { key -> key.removePrefix("filter.").substringBeforeLast('.', "").ifEmpty { null } }.toSortedSet()
@@ -313,6 +325,11 @@ class Checkpoints(
     pairs += "core.hooksPath" to "/dev/null"
     pairs += "core.fsmonitor" to "false"
     pairs += "advice.addEmbeddedRepo" to "false"
+    // Links are kept as links and programs as programs, and line ends are not rewritten, whatever the user has set.
+    pairs += "core.symlinks" to "true"
+    pairs += "core.fileMode" to "true"
+    pairs += "core.autocrlf" to "false"
+    pairs += "core.safecrlf" to "false"
     for (name in filters) {
       pairs += "filter.$name.clean" to ""
       pairs += "filter.$name.smudge" to ""
@@ -328,7 +345,7 @@ class Checkpoints(
     return environment
   }
 
-  private fun git(environment: Map<String, String>, vararg args: String): GitRun = runGit(dir, *args, extraEnvironment = environment)
+  private fun git(environment: Map<String, String>, vararg args: String): GitRun = runGit(dir, *args, extraEnvironment = environment, unset = ELSEWHERE)
 
   /**
    * Runs [block] while no other git command of j3 runs in the folder, if the folder can have snapshots. [otherwise]
@@ -352,6 +369,11 @@ class Checkpoints(
   companion object {
     /** How many snapshots a thread keeps. */
     const val MAX_CHECKPOINTS = 50
+    /** Variables of this process that would send a command's objects, refs or settings to another place than the pinned repository. */
+    private val ELSEWHERE = setOf(
+      "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG",
+      "GIT_ATTR_SOURCE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_EXTERNAL_DIFF",
+    )
     private const val GITLINK = "160000"
     private const val PATHS_AT_ONCE = 200
     private const val PATH_BYTES_AT_ONCE = 60_000

@@ -68,8 +68,10 @@ internal fun <T> oneGitAtATime(dir: String, block: () -> T): T {
 internal fun runGit(
   dir: String, vararg args: String, timeoutSeconds: Long = GIT_TIMEOUT_SECONDS, extraEnvironment: Map<String, String> = emptyMap(),
   maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
+  /** Variables the command must not get from this process. */
+  unset: Set<String> = emptySet(),
 ): GitRun = oneGitAtATime(dir) {
-  runProcess(dir, listOf("git") + args, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + extraEnvironment, maxOutputBytes)
+  runProcess(dir, listOf("git") + args, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + extraEnvironment, maxOutputBytes, unset)
 }
 
 /**

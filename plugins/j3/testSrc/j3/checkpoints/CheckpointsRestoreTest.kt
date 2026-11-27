@@ -239,4 +239,23 @@ class CheckpointsRestoreTest {
     assertEquals("staged, then edited\n", Files.readString(repo.resolve("tracked.txt")))
     assertEquals(listOf("vendor/lib"), result.skipped)
   }
+
+  @Test
+  fun `a file of the snapshot that would go into a repository inside the folder is not written`() = withTempHome { home ->
+    val repo = repo(home)
+    Files.createDirectories(repo.resolve("vendor"))
+    Files.writeString(repo.resolve("vendor/a.txt"), "a plain file of the folder\n")
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    // The folder became a repository of its own, and one more lies deeper.
+    Files.delete(repo.resolve("vendor/a.txt"))
+    val nested = gitRepo(repo.resolve("vendor"))
+    Files.delete(repo.resolve("src/deep/a.txt"))
+    gitRepo(repo.resolve("src/deep"))
+    val inside = Files.list(nested).use { all -> all.map { it.fileName.toString() }.toList().toSet() }
+    val result = checkpoints.restore(target)!!
+    assertEquals(inside, Files.list(nested).use { all -> all.map { it.fileName.toString() }.toList().toSet() })
+    assertFalse(repo.resolve("src/deep/a.txt").exists())
+    assertTrue(result.skipped.containsAll(listOf("vendor/a.txt", "src/deep/a.txt")), result.skipped.toString())
+  }
 }

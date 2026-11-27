@@ -287,6 +287,10 @@ class ThreadSession(
     return withTimeoutOrNull(waitMs) {
       stop()
       while (busy) delay(20)
+      // A snapshot that is still being taken would write the thread's refs again after they were removed.
+      afterSnapshot?.join()
+      // The block's own answer: without it, a session with no snapshot under way would read as one that did not stop.
+      true
     } != null
   }
 
@@ -847,6 +851,8 @@ class ThreadSession(
     val earlier = afterSnapshot
     afterSnapshot = scope.launch(Dispatchers.IO) {
       earlier?.join()
+      // A thread that is being deleted, or is gone, gets no more snapshots.
+      if (synchronized(gate) { retired } || store.get(threadId) == null) return@launch
       try {
         kotlinx.coroutines.runInterruptible {
           val snapshots = checkpoints(folder)

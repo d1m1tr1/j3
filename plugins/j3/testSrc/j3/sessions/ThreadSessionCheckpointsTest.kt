@@ -119,6 +119,29 @@ class ThreadSessionCheckpointsTest {
   }
 
   @Test
+  fun `a snapshot that is still being taken when the thread is deleted does not bring its refs back`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = gitRepo(real.resolve("src").resolve("postplan"))
+      val store = ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread").id
+      // A snapshot that takes its time to start, as git does on a large folder.
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), checkpoints = {
+        slow.incrementAndGet().let { n -> if (n > 1) Thread.sleep(400) }
+        Checkpoints(id, Path.of(it))
+      })
+      session.send("pwd")
+      Files.writeString(project.resolve("made.txt"), "changed after the turn began to end\n")
+      assertTrue(session.retire())
+      store.delete(id)
+      delay(900)
+      assertEquals("", git(project, "for-each-ref", "refs/j3"))
+    }
+  }
+
+  private val slow = java.util.concurrent.atomic.AtomicInteger()
+
+  @Test
   fun `deleting a thread removes its snapshots from the repository`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home)
