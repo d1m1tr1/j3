@@ -11,8 +11,14 @@ data class BranchState(val ahead: Int, val behind: Int, val base: String)
 /** `2 ahead · 0 behind of main`; empty when the state is not known. */
 fun branchStateText(state: BranchState?): String = if (state == null) "" else "${state.ahead} ahead · ${state.behind} behind of ${state.base}"
 
-/** A remote address without the user name and password that it may carry. For showing, and for messages. */
-fun shownRemote(url: String): String = url.trim().replace(Regex("://[^@/\\s]*@"), "://")
+/**
+ * A remote address as it is shown: without the user name and password it may carry, and without anything after a
+ * `?` or a `#`, where a token can ride. Only the place is left.
+ */
+fun shownRemote(url: String): String = url.trim().replace(Regex("://[^@/\\s]*@"), "://").replace(Regex("[?#]\\S*"), "")
+
+/** [text] of git with every address in it cut down as [shownRemote] does. */
+private fun withoutSecrets(text: String): String = text.replace(Regex("://[^@/\\s']*@"), "://").replace(Regex("[?#][^\\s']*"), "")
 
 private val NAME = Regex("[A-Za-z0-9._-]+")
 
@@ -60,7 +66,7 @@ sealed interface PushResult {
 /** What git's exit code and output say about a push, in words. An address in the words is shown without credentials. */
 fun pushResult(exitCode: Int, output: String): PushResult {
   if (exitCode == 0) return PushResult.Done
-  val text = shownRemote(output.replace(Regex("://[^@/\\s]*@"), "://"))
+  val text = withoutSecrets(output)
   val reason = when {
     "[rejected]" in text || "non-fast-forward" in text || "fetch first" in text ->
       "The remote has commits that this branch does not have. Pull or rebase first, then push again. j3 never forces a push."
@@ -87,30 +93,50 @@ sealed interface PushPlan {
  * What pushing the thread's branch [branch] from [workDir] would do. Reading only. A push is planned only for the
  * branch the folder is on, and only to a remote named `origin` that is already there.
  */
-internal fun pushPlan(workDir: String, branch: String): PushPlan {
+internal fun pushPlan(workDir: String, branch: String, environment: Map<String, String> = emptyMap()): PushPlan {
   try {
     if (!WorktreeManager().isRepository(workDir)) return PushPlan.Refused("$workDir is not a git repository.")
-    val head = runGit(workDir, "symbolic-ref", "--short", "-q", "HEAD")
+    val head = runGit(workDir, "symbolic-ref", "--short", "-q", "HEAD", extraEnvironment = environment)
     if (!head.ok || head.output.isEmpty()) return PushPlan.Refused("The folder is not on a branch, so there is nothing to push.")
     if (head.output != branch) return PushPlan.Refused("The folder is on the branch ${head.output}, not on the thread's branch $branch. Nothing was pushed.")
-    val url = runGit(workDir, "remote", "get-url", "--push", "origin")
-    if (!url.ok || url.output.isEmpty()) return PushPlan.Refused("This repository has no remote named origin. j3 does not add one.")
-    return PushPlan.Ready(PushTarget("origin", shownRemote(url.output), branch), url.output)
+    val addresses = pushAddresses(workDir, environment) ?: return PushPlan.Refused("This repository has no remote named origin. j3 does not add one.")
+    // Only one place can be shown, so only one is pushed to.
+    val address = addresses.singleOrNull() ?: return PushPlan.Refused("The remote origin sends a push to more than one address. j3 pushes to one address only.")
+    return PushPlan.Ready(PushTarget("origin", shownRemote(address), branch), address)
   }
   catch (_: GitUnavailable) {
     return PushPlan.Refused("git was not found.")
   }
 }
 
+/** Every address a push to `origin` goes to, as git has them; null when there is no such remote. */
+private fun pushAddresses(workDir: String, environment: Map<String, String>): List<String>? {
+  val urls = runGit(workDir, "remote", "get-url", "--push", "--all", "origin", extraEnvironment = environment)
+  return urls.takeIf { it.ok }?.output?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }?.takeIf { it.isNotEmpty() }
+}
+
 /**
- * Pushes [branch] from [workDir] to the branch of the same name on `origin`, and makes it the upstream. Never with
- * force: a push that the remote rejects is reported. The branch is given as a full ref on both sides, so nothing in
- * the repository's configuration can make the push send another branch or force it.
+ * Pushes [branch] from [workDir] to the branch of the same name on `origin`, and makes it the upstream. Only when
+ * `origin` still sends to [address] and nowhere else: that is the address the user was shown. Never with force: a
+ * push that the remote rejects is reported. The branch is given as a full ref on both sides, so nothing in the
+ * repository's configuration can make the push send another branch or force it.
+ *
+ * The push does not take the folder's turn among the git commands ([oneGitAtATime]): it talks to a network for up to
+ * [timeoutSeconds], and it reads the repository without changing the working tree.
  */
-internal fun pushBranch(workDir: String, branch: String, timeoutSeconds: Long = PUSH_TIMEOUT_SECONDS): PushResult {
+internal fun pushBranch(
+  workDir: String, branch: String, address: String, timeoutSeconds: Long = PUSH_TIMEOUT_SECONDS, environment: Map<String, String> = emptyMap(),
+): PushResult {
   val run = try {
+    val now = pushAddresses(workDir, environment) ?: return PushResult.Refused("This repository has no remote named origin. j3 does not add one.")
+    if (now != listOf(address)) {
+      return PushResult.Refused("The remote origin is not what was shown any more. Press Push again to see where the push goes.")
+    }
     // git's own words are read to tell why a push was refused: they are asked for in English.
-    runGit(workDir, "push", "-u", "origin", "refs/heads/$branch:refs/heads/$branch", timeoutSeconds = timeoutSeconds, extraEnvironment = mapOf("LANGUAGE" to "en"))
+    runProcess(
+      workDir, listOf("git", "push", "-u", "origin", "refs/heads/$branch:refs/heads/$branch"), timeoutSeconds,
+      mapOf("GIT_TERMINAL_PROMPT" to "0", "LANGUAGE" to "en") + environment,
+    )
   }
   catch (_: GitUnavailable) {
     return PushResult.Refused("git was not found.")
@@ -128,7 +154,8 @@ internal fun readBranchState(workDir: String, baseBranch: String?, baseCommit: S
   try {
     // Only commit ids go onto the command line: a branch is looked up as a ref first.
     val branchCommit = baseBranch?.takeIf { it.isNotBlank() }?.let { name ->
-      runGit(workDir, "rev-parse", "--verify", "--quiet", "refs/heads/$name^{commit}").takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
+      // show-ref --verify takes a full ref name and nothing else: `main~1` is no branch.
+      runGit(workDir, "show-ref", "--verify", "--hash", "refs/heads/$name").takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
     }
     val base = branchCommit ?: baseCommit?.takeIf { COMMIT_ID.matches(it) } ?: return null
     val counted = runGit(workDir, "rev-list", "--left-right", "--count", "$base...HEAD", "--")
@@ -163,7 +190,8 @@ sealed interface PushState {
  */
 class Pushes(
   private val plan: (workDir: String, branch: String) -> PushPlan,
-  private val push: (workDir: String, branch: String) -> PushResult,
+  /** [address] is the remote's address that the user was shown, as git has it. */
+  private val push: (workDir: String, branch: String, address: String) -> PushResult,
 ) {
   private class Asked(val workDir: String, val ready: PushPlan.Ready, val base: String?)
 
@@ -208,11 +236,12 @@ class Pushes(
     }
     val target = mine.ready.target
     val result = try {
-      push(mine.workDir, target.branch)
+      push(mine.workDir, target.branch, mine.ready.address)
     }
     catch (e: Exception) {
       if (e is InterruptedException) Thread.currentThread().interrupt()
-      PushResult.Refused("The push did not finish: ${e.message ?: e.javaClass.simpleName}")
+      // What went wrong inside is not shown: it can hold an address with a secret in it.
+      PushResult.Refused("The push did not finish.")
     }
     synchronized(this) {
       set(threadId, when (result) {

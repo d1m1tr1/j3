@@ -537,12 +537,17 @@ internal class DevCommands : ProjectActivity {
   private suspend fun push(project: Project) {
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
+    // Only a repository that a dev command made gets a remote from here, and only when it has none.
+    val mine = Files.exists(devRepositoryMarker()) && withContext(Dispatchers.IO) { j3.git.runProcess(repository, listOf("git", "remote"), 30).let { it.ok && it.output.isEmpty() } }
+    if (!mine) {
+      LOG.info("j3 dev push: not run: the dev repository was not made by a dev command, or it has a remote already")
+      return
+    }
     val temp = withContext(Dispatchers.IO) { Files.createTempDirectory("j3-dev-push").toRealPath() }
     try {
       val bare = temp.resolve("bare.git")
       withContext(Dispatchers.IO) {
         j3.git.runProcess(temp.toString(), listOf("git", "init", "-q", "--bare", bare.toString()), 30)
-        j3.git.runProcess(repository, listOf("git", "remote", "remove", "origin"), 30)
         j3.git.runProcess(repository, listOf("git", "remote", "add", "origin", "file://$bare"), 30)
       }
       J3Projects().add(repository)
@@ -571,7 +576,8 @@ internal class DevCommands : ProjectActivity {
       // Confirmed only for the temporary repository of this command.
       val safe = (asked as? j3.git.PushState.Asking)?.target?.url == "file://$bare"
       if (safe) controller.confirmPush(after.id)
-      delay(5000)
+      // The push is over before anything is looked at or removed.
+      withTimeout(150_000) { while (safe && controller.pushes.stateOf(after.id).let { it is j3.git.PushState.Asking || it is j3.git.PushState.Running }) delay(200) }
       val done = controller.pushes.stateOf(after.id)
       val remote = withContext(Dispatchers.IO) { j3.git.runProcess(bare.toString(), listOf("git", "rev-parse", "refs/heads/${after.branch}"), 30).output }
       val local = withContext(Dispatchers.IO) { j3.git.runProcess(after.workDir, listOf("git", "rev-parse", "HEAD"), 30).output }

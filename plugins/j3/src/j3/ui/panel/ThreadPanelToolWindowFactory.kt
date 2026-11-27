@@ -98,7 +98,7 @@ internal class ThreadPanelController(private val project: Project, private val s
   )
 
   /** The pushes of the threads. Declared before `init`, whose coroutines use it. */
-  val pushes = j3.git.Pushes({ workDir, branch -> j3.git.pushPlan(workDir, branch) }, { workDir, branch -> j3.git.pushBranch(workDir, branch) })
+  val pushes = j3.git.Pushes({ workDir, branch -> j3.git.pushPlan(workDir, branch) }, { workDir, branch, address -> j3.git.pushBranch(workDir, branch, address) })
 
   private val facts = MutableStateFlow<FolderFacts?>(null)
   private val refreshes = MutableStateFlow(0L)
