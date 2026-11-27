@@ -141,3 +141,12 @@ fun NewThreadRow(row: NewThreadChoices, model: ChatViewModel) {
     }
   }
 }
+
+/**
+ * [defaults] as far as they fit the project folder as it is now: a worktree only for a repository, and a base branch
+ * only if the repository still has it. [isRepository] and [branches] are about `defaults.project`.
+ */
+fun checkedDefaults(defaults: NewThreadDefaults, isRepository: Boolean, branches: List<String>): NewThreadDefaults {
+  val worktree = defaults.project != null && defaults.wantsWorktree && isRepository
+  return defaults.copy(wantsWorktree = worktree, baseBranch = defaults.baseBranch?.takeIf { worktree && it in branches })
+}

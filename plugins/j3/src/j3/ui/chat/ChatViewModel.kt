@@ -143,6 +143,7 @@ class ChatViewModel(
     scope.launch { session.promptCapabilities.collect { refresh() } }
     scope.launch(rowQueue) {
       loadRowFacts()
+      tidyRow()
       refresh()
     }
   }
@@ -349,66 +350,121 @@ class ChatViewModel(
    * Changes something the row of an empty thread offers. Does nothing for a thread that has a message, or that a
    * message is on its way to: the session is held unused while the change is made.
    */
-  private fun changeRow(change: (J3Thread) -> Unit) {
-    scope.launch(rowQueue) {
-      val before = store.get(threadId)?.projectPath
-      session.whileUnused {
-        val thread = store.get(threadId)
-        if (thread != null && !hasMessages(thread, store.transcript(threadId))) change(thread)
+  /** A seam for tests: runs while a row change is being worked out, where it asks the file system and git. */
+  internal var whileRowChangeIsWorkedOut: (() -> Unit)? = null
+
+  /**
+   * A change to an empty thread, worked out beforehand: [apply] only writes thread fields (null: not after all), and
+   * [undo] takes back what working it out made, when the change is not applied.
+   */
+  private class RowChange(val apply: (J3Thread) -> J3Thread?, val undo: () -> Unit = {})
+
+  /**
+   * Changes something the row of an empty thread offers, in two steps. [workOut] asks the file system and git what it
+   * needs to, holding nothing. The result is then applied while the session is held unused, which takes no longer
+   * than writing the thread's fields: a Send pressed meanwhile never waits for git. A thread that got a message in
+   * between, or was changed by someone else, is left as it is.
+   */
+  private fun changeRow(reload: Boolean = true, workOut: (J3Thread) -> RowChange?) {
+    scope.launch(rowQueue) { applyRowChange(reload, workOut) }
+  }
+
+  private fun applyRowChange(reload: Boolean, workOut: (J3Thread) -> RowChange?) {
+    val seen = store.get(threadId) ?: return
+    if (hasMessages(seen, store.transcript(threadId))) return
+    val change = workOut(seen) ?: return
+    whileRowChangeIsWorkedOut?.invoke()
+    val applied = session.whileUnused {
+      val now = store.get(threadId)
+      val same = now != null && now.projectPath == seen.projectPath && now.agentId == seen.agentId && now.wantsWorktree == seen.wantsWorktree
+      if (!same || hasMessages(now!!, store.transcript(threadId))) false
+      else {
+        // Decided before anything is written: the function given to the store only hands the result over.
+        val changed = change.apply(now)
+        if (changed != null) store.update(threadId) { changed }
+        changed != null
       }
-      loadRowFacts()
-      refresh()
-      // Outside the session's hold: whoever listens may take its time.
-      if (store.get(threadId)?.projectPath != before) try { projectChanged() } catch (_: Exception) {}
+    } ?: false
+    if (!applied) {
+      change.undo()
+      return
+    }
+    if (!reload) return
+    loadRowFacts()
+    tidyRow()
+    refresh()
+    // Outside the session's hold: whoever listens may take its time.
+    if (store.get(threadId)?.projectPath != seen.projectPath) try { projectChanged() } catch (_: Exception) {}
+  }
+
+  /**
+   * An empty thread can carry a worktree choice or a base branch that does not fit its folder: carried over by "New"
+   * from a thread whose branch is gone since, or written before the folder stopped being a repository. The row would
+   * show one thing and the first message would do another, so such a choice is cleared. Call after [loadRowFacts].
+   */
+  private fun tidyRow() {
+    val facts = rowFacts ?: return
+    applyRowChange(reload = false) { thread ->
+      if (thread.projectPath != facts.path) return@applyRowChange null
+      val worktree = thread.wantsWorktree && facts.isRepository
+      val branch = thread.baseBranch?.takeIf { worktree && it in facts.branches }
+      if (worktree == thread.wantsWorktree && branch == thread.baseBranch) null
+      else RowChange({ it.copy(wantsWorktree = worktree, baseBranch = branch) })
     }
   }
 
   /** Moves an empty thread to the project at [path], or with [SCRATCH_PROJECT] to a folder of its own. */
   fun setProject(path: String) = changeRow { thread ->
     val wasScratch = Scratch.isScratch(thread.projectPath)
+    var made: Path? = null
     val target = if (path == SCRATCH_PROJECT) {
-      if (wasScratch) return@changeRow
-      Scratch.newFolder(id = threadId).toString()
+      if (wasScratch) return@changeRow null
+      Scratch.newFolder(id = threadId).also { made = it }.toString()
     }
     else {
       val folder = J3Projects.normalise(path)
-      if (folder == J3Projects.normalise(thread.projectPath) || !Files.isDirectory(Path.of(folder)) || Scratch.isScratch(folder)) return@changeRow
+      if (folder == J3Projects.normalise(thread.projectPath) || !Files.isDirectory(Path.of(folder)) || Scratch.isScratch(folder)) return@changeRow null
       J3Projects().add(folder)
       folder
     }
-    // The worktree choice was made for the folder the thread leaves.
-    store.update(threadId) { it.copy(projectPath = target, wantsWorktree = false, baseBranch = null) }
-    if (wasScratch && store.list().none { it.id != threadId && it.projectPath == thread.projectPath }) {
-      // The folder made for this thread, if nothing was put in it: a folder that holds anything stays.
-      try { Files.delete(Path.of(thread.projectPath)) } catch (_: java.io.IOException) {}
-    }
-    synchronized(fileLock) {
-      fileList = null
-      filesLoadedOnce = false
-      filesRevision++
-    }
+    RowChange(
+      apply = {
+        synchronized(fileLock) {
+          fileList = null
+          filesLoadedOnce = false
+          filesRevision++
+        }
+        // The worktree choice was made for the folder the thread leaves. A scratch folder it leaves stays on disk:
+        // nothing here can prove that nobody else put something in it or works in it.
+        it.copy(projectPath = target, wantsWorktree = false, baseBranch = null)
+      },
+      // Made a moment ago for this change and given to nobody: it goes again if the change does not happen.
+      undo = { made?.let { folder -> try { Files.delete(folder) } catch (_: java.io.IOException) {} } },
+    )
   }
 
   /** Whether the thread works in a worktree of its own. Only a repository can give one. */
   fun setWorktree(wanted: Boolean) = changeRow { thread ->
-    if (wanted && (Scratch.isScratch(thread.projectPath) || !worktrees.isRepository(thread.projectPath))) return@changeRow
-    store.update(threadId) { it.copy(wantsWorktree = wanted, baseBranch = if (wanted) it.baseBranch else null) }
+    if (wanted && (Scratch.isScratch(thread.projectPath) || !worktrees.isRepository(thread.projectPath))) null
+    else RowChange({ it.copy(wantsWorktree = wanted, baseBranch = if (wanted) it.baseBranch else null) })
   }
 
   /** The branch the worktree starts from; null for where the checkout is. */
   fun setBaseBranch(branch: String?) = changeRow { thread ->
-    if (!thread.wantsWorktree || (branch != null && branch !in worktrees.branches(thread.projectPath))) return@changeRow
-    store.update(threadId) { it.copy(baseBranch = branch) }
+    if (!thread.wantsWorktree || (branch != null && branch !in worktrees.branches(thread.projectPath))) null
+    else RowChange({ if (it.wantsWorktree) it.copy(baseBranch = branch) else null })
   }
 
   /** Who answers in an empty thread. The model and effort picked for the agent before do not carry over. */
   fun setAgent(agentId: String) = changeRow { thread ->
-    val definition = agents.firstOrNull { it.id == agentId } ?: return@changeRow
-    if (thread.agentId == agentId || !session.useAgent(definition)) return@changeRow
-    store.update(threadId) {
-      it.copy(agentId = agentId, modelId = null, effortId = null,
-              permissionMode = if (it.permissionMode in definition.modes) it.permissionMode else PermissionMode.SUPERVISED)
-    }
+    val definition = agents.firstOrNull { it.id == agentId }
+    if (definition == null || thread.agentId == agentId) null
+    else RowChange({
+      // The session changes hands in the same hold in which the thread says so.
+      if (!session.useAgent(definition)) null
+      else it.copy(agentId = agentId, modelId = null, effortId = null,
+                   permissionMode = if (it.permissionMode in definition.modes) it.permissionMode else PermissionMode.SUPERVISED)
+    })
   }
 
   /** The thread's earlier messages for ↑, newest first. */

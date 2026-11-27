@@ -226,6 +226,13 @@ class WorktreeManagerTest {
     val gone = assertThrows(WorktreeException::class.java) { manager.create(repo.toString(), "x", "gone") }
     assertEquals("The branch gone was not found in $repo, so a worktree cannot start from it.", gone.message)
     assertThrows(WorktreeException::class.java) { manager.create(repo.toString(), "x", "--orphan") }
+    // A name is a name: what git would read as "the commit before main", or as a tag, is not a branch.
+    git(repo, "commit", "-q", "--allow-empty", "-m", "second")
+    git(repo, "tag", "v1")
+    for (notABranch in listOf("main~1", "main^", "main@{0}", "v1", "HEAD", "main^{commit}", "")) {
+      val error = assertThrows(WorktreeException::class.java, { manager.create(repo.toString(), "x", notABranch) }, notABranch)
+      assertEquals("The branch $notABranch was not found in $repo, so a worktree cannot start from it.", error.message)
+    }
     assertFalse(home.resolve("worktrees").exists())
     assertEquals(emptyList<String>(), manager.branches(home.resolve("nowhere").toString()))
   }

@@ -53,6 +53,18 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
     return git(folder, "rev-parse", "HEAD").takeIf { it.ok }?.output
   }
 
+  /**
+   * The commit at the tip of the local branch called exactly [name]; null when there is no such branch. The name is
+   * looked up as a ref and never read as an expression: `main~1`, a tag or `HEAD` is not a branch.
+   */
+  private fun branchCommit(repository: String, name: String): String? {
+    if (name.isEmpty()) return null
+    // show-ref --verify takes a full ref name and nothing else; what it prints is "<commit> <ref>".
+    val shown = git(repository, "show-ref", "--verify", "refs/heads/$name")
+    val (commit, ref) = shown.takeIf { it.ok }?.output?.lines()?.singleOrNull()?.split(' ', limit = 2)?.takeIf { it.size == 2 } ?: return null
+    return commit.takeIf { ref == "refs/heads/$name" && it.matches(Regex("[0-9a-f]{40,64}")) }
+  }
+
   /** The repository's local branches by name, at most [BRANCH_LIMIT] of them. Empty for a folder that is not a repository. */
   fun branches(repository: String): List<String> {
     if (!Files.isDirectory(Path.of(repository)) || !isRepository(repository)) return emptyList()
@@ -67,8 +79,7 @@ class WorktreeManager(private val root: Path = J3Paths.worktrees()) {
   fun create(repository: String, title: String, baseBranch: String? = null): Worktree {
     if (!isRepository(repository)) throw WorktreeException("$repository is not a git repository, so a worktree cannot be made from it.")
     val base = if (baseBranch == null) headCommit(repository) ?: throw WorktreeException("$repository has no commits yet, so a worktree cannot be made from it.")
-               // Asked for as a full ref name, so whatever the name is, git cannot take it for an option or another kind of ref.
-               else git(repository, "rev-parse", "--verify", "--quiet", "refs/heads/$baseBranch^{commit}").takeIf { it.ok && it.output.isNotBlank() }?.output
+               else branchCommit(repository, baseBranch)
                     ?: throw WorktreeException("The branch $baseBranch was not found in $repository, so a worktree cannot start from it.")
     val parent = root.resolve(Path.of(repository).fileName.toString())
     val name = slug(title)

@@ -77,6 +77,17 @@ class NewThreadRowTest {
   }
 
   @Test
+  fun `what New carries over is checked against the folder as it is now`() {
+    val carried = NewThreadDefaults("/code/site", "replay", true, "release")
+    assertEquals(carried, checkedDefaults(carried, isRepository = true, branches = listOf("main", "release")))
+    // The branch is gone: a worktree still, from where the checkout is.
+    assertEquals(carried.copy(baseBranch = null), checkedDefaults(carried, isRepository = true, branches = listOf("main")))
+    // No longer a repository: no worktree, and no branch to start one from.
+    assertEquals(NewThreadDefaults("/code/site", "replay", false, null), checkedDefaults(carried, isRepository = false, branches = emptyList()))
+    assertEquals(NewThreadDefaults(null, "replay", false, null), checkedDefaults(carried.copy(project = null), isRepository = true, branches = listOf("release")))
+  }
+
+  @Test
   fun `New starts where the switcher is, else where the last thread was, else with no project`() {
     val last = thread(project = "/code/site", agent = "replay", worktree = true, base = "release", createdAt = 9)
     val older = thread(project = "/code/app", agent = "claude", createdAt = 3)

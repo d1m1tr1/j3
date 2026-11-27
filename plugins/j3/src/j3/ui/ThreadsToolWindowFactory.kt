@@ -29,6 +29,7 @@ import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import j3.ui.chat.ThreadFiles
+import j3.ui.chat.checkedDefaults
 import j3.ui.chat.newThreadDefaults
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
@@ -210,8 +211,12 @@ internal class ThreadsController(private val project: Project, private val scope
       else {
         J3Projects().add(folder)
         project.service<RootAttacher>().sync()
-        val thread = sessions.store.create(folder, defaults.agentId, null, "New thread", wantsWorktree = defaults.wantsWorktree)
-        if (defaults.baseBranch != null) sessions.store.update(thread.id) { it.copy(baseBranch = defaults.baseBranch) } else thread
+        // What is carried over from the last thread is checked against the folder as it is now.
+        val manager = WorktreeManager()
+        val repository = defaults.wantsWorktree && runCatching { manager.isRepository(folder) }.getOrDefault(false)
+        val checked = checkedDefaults(defaults, repository, if (repository) runCatching { manager.branches(folder) }.getOrDefault(emptyList()) else emptyList())
+        val thread = sessions.store.create(folder, checked.agentId, null, "New thread", wantsWorktree = checked.wantsWorktree)
+        if (checked.baseBranch != null) sessions.store.update(thread.id) { it.copy(baseBranch = checked.baseBranch) } else thread
       }
       withContext(Dispatchers.EDT) { open(created.id) }
     }

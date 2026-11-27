@@ -439,10 +439,10 @@ class ChatViewModelTest {
       val scratch = java.nio.file.Path.of(thread().projectPath)
       assertTrue(scratch.startsWith(real.resolve("scratch")) && java.nio.file.Files.isDirectory(scratch), scratch.toString())
       assertEquals(false to null, thread().wantsWorktree to thread().baseBranch)
-      // Back to a project: the folder made a moment ago is empty and goes; nothing else in the scratch folder is touched.
+      // Back to a project: the scratch folder stays where it is. j3 does not delete folders it cannot prove are its own.
       model.setProject(repo.toString())
       model.await { it.newThread?.project == repo.toString() }
-      assertFalse(java.nio.file.Files.exists(scratch))
+      assertTrue(java.nio.file.Files.isDirectory(scratch))
       // Another agent: its name and modes show at once, and it is the one that gets the message.
       model.setAgent("fake")
       val other = model.await { it.agentName == "Fake" }
@@ -458,6 +458,67 @@ class ChatViewModelTest {
       model.setWorktree(true)
       delay(300)
       assertEquals(Triple(repo.toString(), "fake", false), Triple(thread().projectPath, thread().agentId, thread().wantsWorktree))
+    }
+  }
+
+  @Test
+  fun `a worktree choice or base branch that no longer fits the folder is cleared when the empty thread is shown, not kept unseen`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val repo = j3.worktrees.gitRepo(real.resolve("code").resolve("app"))
+      val plain = java.nio.file.Files.createDirectories(real.resolve("plain"))
+      val store = ThreadStore()
+      fun model(id: String) = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      // A branch that was deleted: the row would show "where the checkout is" while the thread still said otherwise.
+      val gone = store.create(repo.toString(), "replay", null, "New thread", wantsWorktree = true).id
+      store.update(gone) { it.copy(baseBranch = "deleted") }
+      val first = model(gone)
+      first.await { it.newThread != null && store.get(gone)!!.baseBranch == null }
+      assertEquals(true, store.get(gone)!!.wantsWorktree)
+      // A worktree asked for in a folder that is not a repository.
+      val notRepo = store.create(plain.toString(), "replay", null, "New thread", wantsWorktree = true).id
+      store.update(notRepo) { it.copy(baseBranch = "main") }
+      val second = model(notRepo)
+      second.await { it.newThread != null && !store.get(notRepo)!!.wantsWorktree }
+      assertEquals(null, store.get(notRepo)!!.baseBranch)
+      // A thread that has a message keeps what it has.
+      val used = store.create(repo.toString(), "replay", null, "New thread").id
+      store.append(used, TranscriptItem.UserMessage("t1-u", "hi"))
+      store.update(used) { it.copy(wantsWorktree = true, baseBranch = "deleted") }
+      model(used).await { it.newThread?.locked == true }
+      delay(300)
+      assertEquals(true to "deleted", store.get(used)!!.wantsWorktree to store.get(used)!!.baseBranch)
+    }
+  }
+
+  @Test
+  fun `a message can be sent while a row change is asking git, without waiting for it`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val repo = j3.worktrees.gitRepo(real.resolve("code").resolve("app"))
+      val asking = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val release = java.util.concurrent.CountDownLatch(1)
+      val store = ThreadStore()
+      val id = store.create(repo.toString(), "replay", null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      val model = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background)
+      // Stands for git taking its time over the question a row change asks.
+      model.whileRowChangeIsWorkedOut = { asking.complete(Unit); release.await() }
+      model.await { it.newThread != null }
+      model.setWorktree(true)
+      try {
+        asking.await()
+        val started = System.nanoTime()
+        model.send("count")
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 1_000, "sending waited for git")
+      }
+      finally {
+        release.countDown()
+      }
+      model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      // The message was on its way first: the change that was still asking is not applied.
+      delay(300)
+      assertEquals(false, store.get(id)!!.wantsWorktree)
     }
   }
 }
