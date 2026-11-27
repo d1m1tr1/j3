@@ -275,8 +275,11 @@ internal fun j3SettingsPages(project: Project): List<Configurable> {
   return SettingsPage.entries.mapNotNull { page ->
     when (page) {
       SettingsPage.GENERAL -> J3GeneralConfigurable()
-      // Where the names of the agents that the settings dropped come in, once the settings keep them.
-      SettingsPage.AGENTS -> J3AgentsConfigurable(dropped = { emptyList() })
+      SettingsPage.AGENTS -> J3AgentsConfigurable(
+        dropped = { J3SettingsService.getInstance().values.value.droppedAgents },
+        // Closed for good, and at once: a warning is no setting that waits for Apply.
+        dismissed = { name -> J3SettingsService.getInstance().change { it.copy(droppedAgents = it.droppedAgents - name) } },
+      )
       SettingsPage.WORKTREES -> J3WorktreesConfigurable(project)
       SettingsPage.NOTIFICATIONS -> J3SettingsConfigurable()
       SettingsPage.KEYS, SettingsPage.APPEARANCE -> platformPage(page)

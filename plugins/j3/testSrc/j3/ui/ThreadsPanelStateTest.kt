@@ -246,6 +246,19 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `a worktree that is kept is said so with the reason, and undo stays`() {
+    assertEquals(
+      SettleBar("A", "Settled \u201cReserve package name\u201d · worktree kept: 2 uncommitted or untracked files", canUndo = true),
+      settleBar("A", "Reserve package name", worktreeRemoved = false, kept = "2 uncommitted or untracked files"),
+    )
+    // The full stop of a reason that is a sentence is not doubled or left hanging in the bar.
+    assertEquals(
+      "Settled \u201cT\u201d · worktree kept: It is a link to another place",
+      settleBar("A", "T", worktreeRemoved = false, kept = "It is a link to another place.").text,
+    )
+  }
+
+  @Test
   fun `a long title is cut so the undo stays reachable`() {
     val bar = settleBar("A", "x".repeat(200), worktreeRemoved = false)
     assertTrue(bar.text.length < 70, bar.text)

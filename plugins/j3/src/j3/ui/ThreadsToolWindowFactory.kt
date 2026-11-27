@@ -30,7 +30,6 @@ import com.intellij.openapi.application.EDT
 import j3.threads.Scratch
 import j3.threads.ThreadState
 import j3.threads.TranscriptItem
-import j3.worktrees.WorktreeException
 import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -401,8 +400,9 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   /**
-   * Settling takes the thread's worktree out of the window and leaves it on disk. If nothing in it would be lost, the
-   * user is asked whether to remove the folder as well; a worktree that holds unsaved work is never offered for removal.
+   * Settling takes the thread's worktree out of the window and leaves it on disk. If the rule of the clean-up lets
+   * the worktree go, the user is asked whether to remove the folder as well. A worktree the rule keeps is never
+   * offered for removal: the bar says why it stays.
    */
   private fun settle(threadId: String, settled: Boolean) {
     val thread = sessions.store.update(threadId) { it.copy(state = if (settled) ThreadState.SETTLED else ThreadState.IDLE) }
@@ -421,32 +421,32 @@ internal class ThreadsController(private val project: Project, private val scope
         if (removed && sessions.store.get(threadId)?.state == ThreadState.SETTLED) showBar(settleBar(threadId, thread.title, worktreeRemoved = true))
         return@launch
       }
-      val manager = WorktreeManager()
-      val status = runCatching { manager.status(worktree) }.getOrNull() ?: return@launch
-      if (!status.exists || !status.safeToRemove) return@launch
+      // Asked by the rule of the clean-up, the one the Worktrees page goes by: a worktree it keeps is never offered.
+      val cleanup = j3.worktrees.WorktreeCleanupService.getInstance()
+      val item = when (val offer = j3.worktrees.settleOffer(cleanup.plan(), threadId)) {
+        j3.worktrees.SettleOffer.None -> return@launch
+        is j3.worktrees.SettleOffer.Kept -> {
+          if (mayRemoveWorktree(thread, sessions.store.get(threadId))) showBar(settleBar(threadId, thread.title, worktreeRemoved = false, kept = offer.reason))
+          return@launch
+        }
+        is j3.worktrees.SettleOffer.Ask -> offer.item
+      }
       val remove = withContext(Dispatchers.EDT) {
-        Messages.showYesNoDialog(
-          project,
-          "The worktree of \"${thread.title}\" has nothing uncommitted and no commits that exist only there. Remove its folder? The branch ${thread.branch} is kept." +
-          (if (status.ignoredEntries > 0) "\n\n${status.ignoredEntries} ignored ${if (status.ignoredEntries == 1) "file or folder" else "files or folders"} in it (build output, or local files such as .env) will be deleted with it." else ""),
-          "Settle Thread", "Remove Folder", "Keep", null,
-        ) == Messages.YES
+        Messages.showYesNoDialog(project, j3.worktrees.settleQuestion(item), "Settle Thread", "Remove Folder", "Keep", null) == Messages.YES
       }
       if (!remove) return@launch
       // The dialog can stay open for any length of time. If the thread was brought back meanwhile, by Undo or
       // Reopen, the answer was about a settling that no longer holds.
       if (!mayRemoveWorktree(thread, sessions.store.get(threadId))) return@launch
-      try {
-        manager.remove(thread.projectPath, worktree)
-        sessions.close(threadId)
-        sessions.store.update(threadId) { it.copy(worktreePath = null, wantsWorktree = false) }
-        sessions.store.append(threadId, TranscriptItem.Notice("worktree-removed-${System.nanoTime()}", "The worktree folder was removed. Branch ${thread.branch} is kept. If this thread is continued, it works in ${thread.projectPath}, not on that branch.", false))
-        sessions.store.flush(threadId)
+      // Removed by the clean-up, which asks the rule once more: the answer is not what lets the worktree go.
+      val result = cleanup.clean(setOf(j3.worktrees.CleanupCause.SETTLED), only = setOf(item.worktree.path)).firstOrNull { it.item.worktree.threadId == threadId }
+      when {
+        result == null -> {}
         // Only if the thread is still settled: an Undo pressed while the question was open has already brought it back.
-        if (sessions.store.get(threadId)?.state == ThreadState.SETTLED) showBar(settleBar(threadId, thread.title, worktreeRemoved = true))
-      }
-      catch (e: WorktreeException) {
-        withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, e.message ?: "The worktree could not be removed.", "Settle Thread") }
+        result.removed -> if (sessions.store.get(threadId)?.state == ThreadState.SETTLED) showBar(settleBar(threadId, thread.title, worktreeRemoved = true))
+        else -> withContext(Dispatchers.EDT) {
+          Messages.showErrorDialog(project, "The worktree was not removed: ${result.problem ?: result.item.keep ?: "its folder is gone."}", "Settle Thread")
+        }
       }
     }
   }

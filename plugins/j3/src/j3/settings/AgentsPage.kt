@@ -61,8 +61,24 @@ internal fun SectionHeading(text: String) {
 
 /** One agent: a dot for its state, its name, what is known of it, and what can be done about it. */
 @Composable
-internal fun AgentRow(row: AgentRowView, buttons: @Composable () -> Unit) {
+internal fun AgentRow(row: AgentRowView, stacked: Boolean = false, buttons: @Composable () -> Unit) {
   val colors = JewelTheme.globalColors
+  if (stacked) {
+    // For a narrow column: the name and the buttons on one line, and what is known of the agent under them at full width.
+    Column(
+      Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).background(dotColor(row.dot), CircleShape).semantics { contentDescription = row.dot.meaning })
+        Text(row.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        buttons()
+      }
+      Text(row.line, color = colors.text.info)
+      row.note?.let { Text(it, color = colors.text.info) }
+    }
+    return
+  }
   Row(
     Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -189,9 +205,13 @@ internal class CustomAgentDialog(parent: JComponent?, private val taken: Set<Str
 
 /**
  * The page "Agents": every agent with its state, and the agents the user added. [dropped] gives the names of the
- * agents that were taken out of the settings when they were read; each gets a warning that the user can close.
+ * agents that were taken out of the settings for a key in their command; each gets a warning that the user can close.
  */
-internal class J3AgentsConfigurable(private val dropped: () -> List<String> = { emptyList() }) : SearchableConfigurable, com.intellij.openapi.options.Configurable.NoScroll {
+internal class J3AgentsConfigurable(
+  private val dropped: () -> List<String> = { emptyList() },
+  /** Told the name of a warning the user closed. */
+  private val dismissed: (name: String) -> Unit = {},
+) : SearchableConfigurable, com.intellij.openapi.options.Configurable.NoScroll {
   private val service = J3SettingsService.getInstance()
   private val states = AgentStatesService.getInstance().states
   private val model = PageModel({ service.values.value.customAgents }, { service.isLoaded }) { agents -> service.change { it.copy(customAgents = agents) } }
@@ -220,14 +240,20 @@ internal class J3AgentsConfigurable(private val dropped: () -> List<String> = { 
       open = true
       warnings.value = dropped()
       // The file may be read after the page opened.
-      service.whenLoaded { if (open && model.follow()) edited.value = model.edited }
+      service.whenLoaded {
+        if (open && model.follow()) edited.value = model.edited
+        if (open) warnings.value = dropped()
+      }
       // Asked when the page opens, and when the user asks. Never on a timer.
       states.refresh()
     }
     val actions = AgentsPageActions(
       check = { states.refresh(it) }, add = { form(null) }, edit = { form(it) },
       remove = { agent -> set(model.edited.filterNot { it.id == agent.id }) },
-      dismiss = { name -> warnings.value = warnings.value - name },
+      dismiss = { name ->
+        warnings.value = warnings.value - name
+        dismissed(name)
+      },
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
     return JewelComposePanel {

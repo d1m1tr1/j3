@@ -229,9 +229,15 @@ data class SettleBar(val threadId: String, val text: String, val canUndo: Boolea
  * Undo is offered only while it really undoes: once the thread's worktree folder has been removed, bringing the
  * thread back would not bring that back, so the bar says what happened instead.
  */
-fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean): SettleBar {
+fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean, kept: String? = null): SettleBar {
   val shown = if (title.length > 40) title.take(40).trimEnd() + "…" else title
-  return SettleBar(threadId, "Settled \u201c$shown\u201d" + if (worktreeRemoved) " · worktree removed" else "", canUndo = !worktreeRemoved)
+  val worktree = when {
+    worktreeRemoved -> " · worktree removed"
+    // Why the worktree stays: the rule of the clean-up keeps it, so removing it was not offered.
+    kept != null -> " · worktree kept: ${kept.trimEnd('.')}"
+    else -> ""
+  }
+  return SettleBar(threadId, "Settled \u201c$shown\u201d$worktree", canUndo = !worktreeRemoved)
 }
 
 /**

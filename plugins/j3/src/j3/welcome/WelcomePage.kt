@@ -81,7 +81,7 @@ internal fun WelcomeCard(rows: List<Pair<AgentRowView, List<WelcomeAction>>>, us
       Text(WELCOME_TITLE, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
       Text(WELCOME_TEXT, color = colors.text.info)
       for ((row, offered) in rows) {
-        AgentRow(row) {
+        AgentRow(row, stacked = true) {
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             for (action in offered) {
               when {
@@ -93,7 +93,7 @@ internal fun WelcomeCard(rows: List<Pair<AgentRowView, List<WelcomeAction>>>, us
           }
         }
       }
-      AgentRow(AgentRowView("custom", "Custom agent", AgentDot.OFF, CUSTOM_AGENT_LINE)) { OutlinedButton(onClick = actions.addAgent) { Text("Add…") } }
+      AgentRow(AgentRowView("custom", "Custom agent", AgentDot.OFF, CUSTOM_AGENT_LINE), stacked = true) { OutlinedButton(onClick = actions.addAgent) { Text("Add…") } }
       signInNote?.let { Text(it, color = colors.text.info) }
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         DefaultButton(onClick = actions.addProject) { Text("Add a project") }

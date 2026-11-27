@@ -153,6 +153,33 @@ object WorktreeCleanup {
     }
 }
 
+/** What settling a thread does about its worktree when the settings do not remove such a worktree without a question. */
+sealed interface SettleOffer {
+  /** Nothing to ask and nothing to say: the thread has no worktree that a clean-up would look at, or the folder is gone. */
+  data object None : SettleOffer
+
+  /** The rule of the clean-up lets the worktree go: the user is asked. */
+  data class Ask(val item: CleanupItem) : SettleOffer
+
+  /** The rule keeps the worktree: nothing is asked, and [reason] is shown. */
+  data class Kept(val reason: String) : SettleOffer
+}
+
+/** What to do about the worktree of the thread [threadId] that was settled a moment ago, by the [plan] of a clean-up. */
+fun settleOffer(plan: List<CleanupItem>, threadId: String): SettleOffer {
+  val item = plan.firstOrNull { it.worktree.threadId == threadId && it.worktree.cause == CleanupCause.SETTLED } ?: return SettleOffer.None
+  return when {
+    item.gone -> SettleOffer.None
+    item.keep != null -> SettleOffer.Kept(item.keep)
+    else -> SettleOffer.Ask(item)
+  }
+}
+
+/** The question about the worktree of a thread that was settled. Asked only of a worktree the rule lets go. */
+fun settleQuestion(item: CleanupItem): String =
+  "The worktree of \u201c${item.worktree.title}\u201d has nothing uncommitted and no commits that exist only there. Remove its folder? The branch ${item.worktree.branch} is kept." +
+  if (item.ignoredEntries > 0) "\n\n${count(item.ignoredEntries, "ignored file or folder", "ignored files or folders")} in it (build output, or local files such as .env) will be deleted with it." else ""
+
 /** What the user is shown before a clean-up: the worktrees that go, and the ones that stay with the reason. */
 data class CleanupLines(val remove: List<String>, val keep: List<String>)
 

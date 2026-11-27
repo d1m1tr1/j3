@@ -362,4 +362,50 @@ class WorktreeCleanupTest {
     assertEquals(thread.worktreePath, store.get(thread.id)?.worktreePath)
     assertTrue(store.get(thread.id)!!.wantsWorktree)
   }
+
+  // --- settling by hand goes by the same rule -------------------------------------------------------------------------
+
+  @Test
+  fun `a settled thread's worktree that the rule lets go is asked about`() {
+    val threads = listOf(thread("a", ThreadState.SETTLED, "/w/a"), thread("b", ThreadState.SETTLED, "/w/b"))
+    val items = plan(threads, emptyList()) { clean.copy(status = WorktreeStatus(true, 0, 0, ignoredEntries = 2)) }
+    val offer = settleOffer(items, "a")
+    assertTrue(offer is SettleOffer.Ask, offer.toString())
+    val item = (offer as SettleOffer.Ask).item
+    assertEquals("/w/a", item.worktree.path)
+    assertEquals(
+      "The worktree of \u201cThread a\u201d has nothing uncommitted and no commits that exist only there. Remove its folder? The branch j3/a is kept." +
+      "\n\n2 ignored files or folders in it (build output, or local files such as .env) will be deleted with it.",
+      settleQuestion(item),
+    )
+    assertEquals(
+      "The worktree of \u201cThread a\u201d has nothing uncommitted and no commits that exist only there. Remove its folder? The branch j3/a is kept.",
+      settleQuestion(item.copy(ignoredEntries = 0)),
+    )
+  }
+
+  @Test
+  fun `a settled thread's worktree that the rule keeps is not asked about, and the reason is given`() {
+    // Clean, and still kept: the older checks of the settle question would have offered each of these.
+    val used = listOf(thread("a", ThreadState.SETTLED, "/w/a"), thread("b", ThreadState.IDLE, "/w/a"))
+    assertEquals(SettleOffer.Kept("The thread \u201cThread b\u201d works in it."), settleOffer(plan(used, emptyList()), "a"))
+    val settled = listOf(thread("a", ThreadState.SETTLED, "/w/a"))
+    assertEquals(SettleOffer.Kept("It is on the branch main. j3 made it on j3/a."), settleOffer(plan(settled, emptyList()) { clean.copy(branch = "main") }, "a"))
+    assertEquals(SettleOffer.Kept("It is the folder of the project /w/a."), settleOffer(plan(settled, emptyList(), projects = listOf("/src/app", "/w/a")), "a"))
+    assertEquals(SettleOffer.Kept("It is a link to another place."), settleOffer(plan(settled, emptyList()) { clean.copy(link = true) }, "a"))
+    assertEquals(
+      SettleOffer.Kept("2 uncommitted or untracked files"),
+      settleOffer(plan(settled, emptyList()) { clean.copy(status = WorktreeStatus(true, 2, 0)) }, "a"),
+    )
+  }
+
+  @Test
+  fun `nothing is asked or said when the thread has no worktree to look at`() {
+    // A turn runs: the thread is no candidate.
+    assertEquals(SettleOffer.None, settleOffer(plan(listOf(thread("a", ThreadState.SETTLED, "/w/a", turnStartedAt = 5)), emptyList()), "a"))
+    // The folder is gone.
+    assertEquals(SettleOffer.None, settleOffer(plan(listOf(thread("a", ThreadState.SETTLED, "/w/a")), emptyList()) { clean.copy(exists = false) }, "a"))
+    // Another thread's worktree, and the note of a deleted thread with the same id, are not this thread's.
+    assertEquals(SettleOffer.None, settleOffer(plan(listOf(thread("b", ThreadState.SETTLED, "/w/b")), listOf(left("a", "/w/a"))), "a"))
+  }
 }
