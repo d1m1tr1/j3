@@ -68,6 +68,12 @@ private fun path(rows: List<WorkRow>, itemKey: String): List<String>? {
   return null
 }
 
+/**
+ * What is drawn under a subagent's line: all it did when it is open. Closed, still what a fold never hides: its
+ * steps that failed or were rejected.
+ */
+fun childrenShown(row: WorkRow.Agent, open: Boolean): List<WorkRow> = if (open) row.children else outsideFold(row.children)
+
 /** A step opened in place, and what its Copy links put on the clipboard: the whole text, not the piece that is drawn. */
 data class OpenedStep(val detail: StepDetail, val copyLabel: String, val command: String, val output: String?)
 
@@ -158,13 +164,14 @@ private fun WorkRowView(row: WorkRow, context: LogContext) {
       StepRow(row.line, faded = context.block.running && row.line.end == StepEnd.DONE, open = open, extra = steps.takeIf { row.steps > 0 }, onOpenDiff = null) {
         toggled[row.line.key] = !open
       }
-      if (open) {
+      val children = childrenShown(row, open)
+      if (children.isNotEmpty()) {
         val rail = JewelTheme.globalColors.borders.normal
         Column(
           Modifier.padding(start = 12.dp).drawBehind { drawLine(rail, Offset(0f, 0f), Offset(0f, size.height), 1.dp.toPx()) }.padding(start = 10.dp),
           verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-          for (child in row.children) WorkRowView(child, context)
+          for (child in children) WorkRowView(child, context)
         }
       }
     }
@@ -192,6 +199,7 @@ private fun StepView(line: StepLine, context: LogContext) {
     opened.detail.output?.let { output ->
       // The lines shown are the last ones: what is left out is above them.
       if (opened.detail.moreLines > 0) Text("… ${opened.detail.moreLines} more lines", color = dim, fontSize = 12.sp)
+      if (opened.detail.moreLines < 0) Text("… more lines above", color = dim, fontSize = 12.sp)
       Text(output, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = dim)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {

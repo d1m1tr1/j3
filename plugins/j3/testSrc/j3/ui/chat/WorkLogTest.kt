@@ -379,5 +379,13 @@ class WorkLogTest {
     assertNull(lineCounts(FileDiff("a", "a\nb\n", "a\nc")))
     assertEquals(0 to 0, lineCounts(FileDiff("a", "a\n", "a\n")))
   }
+
+  @Test
+  fun `of a very long output only the end is looked at, and the lines above it are not counted`() {
+    val detail = stepDetail(tool("1", "make", "execute", output = "line\n".repeat(400_000) + "last\n\n"), null)
+    assertEquals(-1, detail.moreLines)
+    assertEquals("line\n".repeat(11) + "last", detail.output)
+    assertEquals(46, stepDetail(tool("1", "make", "execute", output = (1..58).joinToString("\n") { "l$it" }), null).moreLines)
+  }
 }
 

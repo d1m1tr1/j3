@@ -49,12 +49,16 @@ sealed interface WorkRow {
 /** The line over a work log. [counts] are the tool calls by kind, subagents' calls included; kinds with none are left out. */
 data class WorkHead(val title: String, val counts: List<Pair<StepKind, Int>>, val live: Boolean)
 
-/** A step opened in place. [moreLines] is how many lines of output are above the ones in [output]. */
+/**
+ * A step opened in place. [moreLines] is how many lines of output are above the ones in [output]; -1 when there are
+ * some and the output is too long for them to be counted.
+ */
 data class StepDetail(val command: String, val output: String?, val moreLines: Int, val footer: String)
 
 private const val TARGET_LIMIT = 160
 private const val DETAIL_LIMIT = 8_000
 private const val TAIL_LINES = 12
+private const val TAIL_SCAN = 262_144
 private const val HEAD = TARGET_LIMIT * 8
 private const val OTHER_PATHS = 50
 private const val PATH_LIMIT = 4_096
@@ -472,22 +476,26 @@ fun stepDetail(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permiss
   val command = plain(tool.title, DETAIL_LIMIT, oneLine = false)
   var output: String? = null
   var more = 0
-  val text = tool.output?.trimEnd('\n', '\r')
+  val text = tool.output
   if (!text.isNullOrEmpty()) {
-    // From the end: the place where the last lines begin, then how many lines are above it.
-    var start = text.length
-    var lines = 0
-    while (lines < TAIL_LINES) {
-      val breakAt = text.lastIndexOf('\n', start - 1)
-      lines++
-      if (breakAt < 0) { start = 0; break }
-      start = breakAt
-      if (lines == TAIL_LINES) start = breakAt + 1
+    // Only the end of a long output is looked at. What is above that piece is not counted.
+    val from = maxOf(0, text.length - TAIL_SCAN)
+    var end = text.length
+    while (end > from && (text[end - 1] == '\n' || text[end - 1] == '\r')) end--
+    if (end > from) {
+      var start = end
+      var lines = 0
+      while (lines < TAIL_LINES) {
+        val breakAt = text.lastIndexOf('\n', start - 1)
+        lines++
+        if (breakAt < from) { start = from; break }
+        start = if (lines == TAIL_LINES) breakAt + 1 else breakAt
+      }
+      if (from > 0) more = -1 else for (i in 0 until start) if (text[i] == '\n') more++
+      val tail = text.substring(start, end)
+      // A tail too long to draw keeps its end, which is where a command says how it went.
+      output = if (tail.length > DETAIL_LIMIT) "…" + plain(tail.substring(tail.length - DETAIL_LIMIT), DETAIL_LIMIT, oneLine = false) else plain(tail, DETAIL_LIMIT, oneLine = false)
     }
-    if (start > 0) for (i in 0 until start) if (text[i] == '\n') more++
-    val tail = text.substring(start)
-    // A tail too long to draw keeps its end, which is where a command says how it went.
-    output = if (tail.length > DETAIL_LIMIT) "…" + plain(tail.substring(tail.length - DETAIL_LIMIT), DETAIL_LIMIT, oneLine = false) else plain(tail, DETAIL_LIMIT, oneLine = false)
   }
   val chosen = permission?.choices?.firstOrNull { it.id == permission.chosenId }
   val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) tool.endedAt - tool.startedAt else null

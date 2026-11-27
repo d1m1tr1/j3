@@ -67,4 +67,12 @@ class WorkLogRowsTest {
     assertEquals(1 to 0, counts.of(diff))
     assertNull(counts.of(j3.agents.FileDiff("a", "x\n".repeat(150_000), "y\n".repeat(150_000))))
   }
+
+  @Test
+  fun `a closed subagent still shows its steps that failed, and an open one shows all`() {
+    val agent = rows.filterIsInstance<WorkRow.Agent>().single()
+    assertEquals(listOf("t1-tool-c3"), childrenShown(agent, open = false).map { (it as WorkRow.Step).line.key })
+    assertEquals(agent.children, childrenShown(agent, open = true))
+  }
 }
+
