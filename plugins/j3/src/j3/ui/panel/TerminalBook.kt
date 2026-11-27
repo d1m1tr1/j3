@@ -141,3 +141,36 @@ inline fun settledFolder(read: () -> String?, isDirectory: (String) -> Boolean):
  * running. Such a terminal is ended when it has its shell.
  */
 fun endsAtOnce(connected: Boolean, shownOnce: Boolean, projectGone: Boolean): Boolean = connected || !shownOnce || projectGone
+
+/**
+ * Closes the shell of a terminal when the terminal is gone, whichever of the two comes first. The platform makes a
+ * shell and hands it to the terminal a moment later. A shell that is handed to a terminal that is gone already,
+ * after a wait or with its project, would run on with nobody to end it.
+ */
+internal class ShellEnd<C : Any>(private val close: (C) -> Unit) {
+  private var shell: C? = null
+  private var gone = false
+  private var closed = false
+
+  /** The terminal got its [shell]. */
+  fun arrived(shell: C) {
+    synchronized(this) { this.shell = shell }
+    closeIfBoth()
+  }
+
+  /** The terminal is ended. */
+  fun terminalGone() {
+    synchronized(this) { gone = true }
+    closeIfBoth()
+  }
+
+  private fun closeIfBoth() {
+    val mine = synchronized(this) {
+      if (!gone || closed) return
+      val there = shell ?: return
+      closed = true
+      there
+    }
+    try { close(mine) } catch (_: Exception) {}
+  }
+}

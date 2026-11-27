@@ -14,6 +14,8 @@ import j3.usage.ContinueAtReset
 import j3.withTempHome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -58,10 +60,14 @@ class ThreadDeletionTest {
     val session: ThreadSession get() = registry.get(id)!!
     fun users() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
     /** The first step of a deletion, as the app takes it: on the caller's thread, in one step for the flag and the session. */
-    fun begin(): Boolean = registry.beginDeletion(id) { it.refuseWork() }
+    private var token: Any? = null
+    fun begin(): Boolean {
+      token = registry.beginDeletion(id) { it.refuseWork() } ?: return false
+      return true
+    }
     fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
     suspend fun delete(waitMs: Long = 15_000, remove: (String) -> Unit = store::delete): Boolean =
-      deleteThread(registry, id, remove, { text -> store.append(id, TranscriptItem.Notice("n${System.nanoTime()}", text, isError = true)) }, waitMs)
+      deleteThread(registry, id, token!!, remove, { text -> store.append(id, TranscriptItem.Notice("n${System.nanoTime()}", text, isError = true)) }, waitMs)
   }
 
   /** Ends what a test left running, so nothing writes to the test's folder while it is removed. */
@@ -249,10 +255,72 @@ class ThreadDeletionTest {
   @Test
   fun `closing every session does not hide a session from a deletion`() = withTempHome {
     agentTest { background ->
+      val closed = java.util.concurrent.atomic.AtomicInteger()
+      val f = fixture(background, Endless(closing = { closed.incrementAndGet() }))
+      val session = f.session
+      session.submit("work")
+      withTimeout(10_000) { f.connection.prompted.await() }
+      assertTrue(f.begin())
+      // The deletion is held where it removes the records, and every session is closed meanwhile, as when the app closes.
+      val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val deletion = background.async(Dispatchers.IO) {
+        f.delete { id -> reached.complete(Unit); kotlinx.coroutines.runBlocking { go.await() }; f.store.delete(id) }
+      }
+      withTimeout(10_000) { reached.await() }
+      closeEvery(f.registry)
+      // The session is still the thread's: the deletion finds it, and nobody gets a second one behind its back.
+      assertSame(session, f.registry.existing(f.id))
+      assertNull(f.registry.get(f.id))
+      assertTrue(f.registry.isDeleting(f.id))
+      go.complete(Unit)
+      assertTrue(withTimeout(10_000) { deletion.await() })
+      assertNull(f.store.get(f.id))
+      assertNull(f.registry.existing(f.id))
+      assertFalse(f.registry.isDeleting(f.id))
+      assertTrue(closed.get() >= 1)
+    }
+  }
+
+  @Test
+  fun `the end of an older deletion does not let go of a thread that a newer deletion holds`() {
+    val revived = ArrayList<String>()
+    val registry = SessionRegistry { id -> "session of $id" }
+    registry.get("A")
+    val first = registry.beginDeletion("A")!!
+    // The first deletion failed and let go. Its second ending, from the job's completion, comes late.
+    assertTrue(registry.endDeletion("A", first, deleted = false) { revived += it })
+    assertEquals(listOf("session of A"), revived)
+    val second = registry.beginDeletion("A")!!
+    assertNull(registry.beginDeletion("A"))
+    assertFalse(registry.endDeletion("A", first, deleted = false) { revived += it })
+    assertTrue(registry.isDeleting("A"))
+    assertNull(registry.get("A"))
+    assertEquals(listOf("session of A"), revived)
+    // Nor does it forget the session when it says the thread was deleted.
+    assertFalse(registry.endDeletion("A", first, deleted = true) { revived += it })
+    assertEquals("session of A", registry.existing("A"))
+    assertTrue(registry.endDeletion("A", second, deleted = true) { revived += it })
+    assertFalse(registry.isDeleting("A"))
+    assertNull(registry.existing("A"))
+    assertEquals(listOf("session of A"), revived)
+  }
+
+  @Test
+  fun `a deletion that failed and a late end of it do not reopen the thread for the next deletion`() = withTempHome {
+    agentTest { background ->
       val f = fixture(background)
       val session = f.session
-      assertEquals(listOf(session), f.registry.all())
-      assertSame(session, f.registry.existing(f.id))
+      val first = launchDeletion(background, f.registry, f.id, { error("the disk is full") }) { }!!
+      // The deletion itself is over and has let go, and its job is not complete yet: the next deletion begins in between.
+      withTimeout(10_000) { while (f.registry.isDeleting(f.id)) delay(1) }
+      assertTrue(f.begin())
+      withTimeout(10_000) { first.join() }
+      delay(50)
+      assertTrue(f.registry.isDeleting(f.id))
+      assertNull(session.submit("not now"))
+      assertTrue(f.delete())
+      assertNull(f.store.get(f.id))
     }
   }
 }

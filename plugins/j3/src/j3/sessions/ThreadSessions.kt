@@ -41,8 +41,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   fun getOrNull(threadId: String): ThreadSession? = if (store.get(threadId) == null) null else try { sessions.get(threadId) } catch (_: IllegalStateException) { null }
 
   fun closeAll() {
-    // They stay in the registry: a deletion that runs at this moment still finds its session.
-    for (session in sessions.all()) session.close()
+    closeEvery(sessions)
   }
 
   fun close(threadId: String) {

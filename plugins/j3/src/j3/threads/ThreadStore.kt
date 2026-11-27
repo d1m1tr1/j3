@@ -31,6 +31,10 @@ class ThreadStore(
   private val root: Path = J3Paths.threads(),
   /** Removes the snapshots a thread left in its repository. Runs git: [delete] is not called on the UI thread. */
   private val deleteCheckpoints: (J3Thread) -> Unit = ::deleteCheckpointsOf,
+  /** Removes a folder with all that is in it. */
+  private val removeFolder: (Path) -> Unit = ::removeWhole,
+  /** Where the folder of a deleted thread is moved to, on the volume of [root]. Only folders that a deletion moved there are ever removed from it. */
+  private val trash: Path = root.resolveSibling("trash"),
 ) {
   private val json = Json { ignoreUnknownKeys = true }
   private val lock = Any()
@@ -61,6 +65,7 @@ class ThreadStore(
   private val threads = HashMap<String, J3Thread>()
 
   init {
+    emptyTrash()
     synchronized(lock) {
       for (thread in readAll()) {
         // A thread found "working" when a store starts was interrupted by the app closing or crashing: nothing is running it now.
@@ -397,26 +402,53 @@ class ThreadStore(
     synchronized(lock) { if (id in threads) action() }
   }
 
+  /**
+   * Deletes the thread [id]. Its folder is moved out of the store in one step: that move is the deletion. It fails
+   * as a whole, and the thread is then as it was, with every file. The files are removed after it. What cannot be
+   * removed stays in [trash], which nothing reads, and is removed when a store starts.
+   */
   fun delete(id: String) {
     val thread = get(id)
-    deleteFiles(id)
+    val moved = deleteFiles(id)
+    if (moved != null) try { removeFolder(moved) } catch (_: Exception) {}
     // After the thread's own files and outside the lock: git can take its time. Snapshots that cannot be removed
     // stay in the repository as refs nobody reads.
     if (thread != null) try { deleteCheckpoints(thread) } catch (_: Exception) {}
   }
 
-  @OptIn(ExperimentalPathApi::class)
-  private fun deleteFiles(id: String) {
-    synchronized(lock) {
-      // The files first: when they cannot be removed, the thread is still known here.
-      root.resolve(id).deleteRecursively()
+  /** Takes the thread out of the store. The folder its files were moved to; null when it had none. */
+  private fun deleteFiles(id: String): Path? {
+    val moved = synchronized(lock) {
+      val folder = root.resolve(id)
+      // The files first: when they cannot be moved, the thread is still known here.
+      val moved = if (!Files.exists(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null else {
+        Files.createDirectories(trash)
+        val to = trash.resolve("$TRASHED$id-${java.util.UUID.randomUUID().toString().replace("-", "")}")
+        Files.move(folder, to, StandardCopyOption.ATOMIC_MOVE)
+        to
+      }
       unwritten.remove(id)
       stale.remove(id)
       transcripts.remove(id)
       threads.remove(id)
       tailChecked.remove(id)
+      moved
     }
     changed(id)
+    return moved
+  }
+
+  /** Removes what earlier deletions moved to [trash] and could not remove. Nothing else that lies there is touched. */
+  private fun emptyTrash() {
+    try {
+      if (!Files.isDirectory(trash, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
+      for (entry in trash.listDirectoryEntries()) {
+        if (!TRASHED_NAME.matches(entry.fileName.toString()) || !Files.isDirectory(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+        try { removeFolder(entry) } catch (_: Exception) {}
+      }
+    }
+    catch (_: Exception) {
+    }
   }
 
   private fun readAll(): List<J3Thread> {
@@ -447,8 +479,13 @@ class ThreadStore(
   private companion object {
     const val THREAD = "thread.json"
     const val TRANSCRIPT = "transcript.jsonl"
+    const val TRASHED = "thread-"
+    val TRASHED_NAME = Regex("thread-.+-[0-9a-f]{32}")
   }
 }
+
+@OptIn(ExperimentalPathApi::class)
+internal fun removeWhole(folder: Path) = folder.deleteRecursively()
 
 /** Removes the snapshots of [thread] from its repository. They are shared by a repository and its worktrees: the first folder that still is a checkout is asked. */
 internal fun deleteCheckpointsOf(thread: J3Thread) {

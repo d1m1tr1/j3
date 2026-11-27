@@ -1953,7 +1953,8 @@ class ThreadSession(
  */
 internal class SessionRegistry<S : Any>(private val make: (String) -> S) {
   private val sessions = HashMap<String, S>()
-  private val deleting = HashSet<String>()
+  /** Per thread that is being deleted, what its deletion holds: only the holder ends the deletion. */
+  private val deleting = HashMap<String, Any>()
 
   /** The session of [id], made when there is none; null while the thread is being deleted. */
   @Synchronized fun get(id: String): S? = if (id in deleting) null else sessions.getOrPut(id) { make(id) }
@@ -1967,33 +1968,42 @@ internal class SessionRegistry<S : Any>(private val make: (String) -> S) {
   @Synchronized fun all(): List<S> = ArrayList(sessions.values)
 
   /**
-   * Notes that the thread [id] is being deleted. False when it already is. In the same step [onExisting] gets the
-   * session the thread has, to shut it to new work: nobody gets a message in between the two.
+   * Notes that the thread [id] is being deleted, and gives what this deletion holds the thread with. Null when the
+   * thread already is being deleted. In the same step [onExisting] gets the session the thread has, to shut it to new
+   * work: nobody gets a message in between the two.
    */
-  @Synchronized fun beginDeletion(id: String, onExisting: (S) -> Unit = {}): Boolean {
-    if (!deleting.add(id)) return false
+  @Synchronized fun beginDeletion(id: String, onExisting: (S) -> Unit = {}): Any? {
+    if (id in deleting) return null
+    val token = Any()
+    deleting[id] = token
     sessions[id]?.let(onExisting)
-    return true
+    return token
   }
 
-  /** The deletion of [id] is over. When it [deleted] the thread, its session is forgotten. */
-  @Synchronized fun endDeletion(id: String, deleted: Boolean) {
-    if (deleted) sessions.remove(id)
+  /**
+   * The deletion of [id] that began with [token] is over. When it [deleted] the thread, its session is forgotten;
+   * when not, [onKept] gets the session, to open it to work again. False, and nothing is done, when the thread is
+   * not held with [token]: that deletion ended before, and another one may hold the thread by now.
+   */
+  @Synchronized fun endDeletion(id: String, token: Any, deleted: Boolean, onKept: (S) -> Unit = {}): Boolean {
+    if (deleting[id] !== token) return false
+    if (deleted) sessions.remove(id) else sessions[id]?.let(onKept)
     deleting.remove(id)
+    return true
   }
 
   @Synchronized fun isDeleting(id: String): Boolean = id in deleting
 }
 
 /**
- * The rest of a deletion begun with [SessionRegistry.beginDeletion]. The session takes no more messages, its turn
+ * The rest of a deletion begun with [SessionRegistry.beginDeletion], which gave [token]. The session takes no more messages, its turn
  * is stopped and waited for, [waitMs] at most, and its agent is closed. Only then is the thread removed with
  * [delete]. When the session cannot be stopped or closed, or [delete] fails, the thread is in use again as it was,
  * and [notice] says so in it. The thread counts as being deleted until all of that is over. True when the thread
  * was removed.
  */
 internal suspend fun deleteThread(
-  registry: SessionRegistry<ThreadSession>, id: String, delete: (String) -> Unit, notice: (String) -> Unit, waitMs: Long = 15_000,
+  registry: SessionRegistry<ThreadSession>, id: String, token: Any, delete: (String) -> Unit, notice: (String) -> Unit, waitMs: Long = 15_000,
 ): Boolean {
   var deleted = false
   val session = registry.existing(id)
@@ -2025,9 +2035,8 @@ internal suspend fun deleteThread(
     return deleted
   }
   finally {
-    // Also when this was cut off: a thread that stays takes work again.
-    if (!deleted) session?.revive()
-    registry.endDeletion(id, deleted)
+    // Also when this was cut off: a thread that stays takes work again. Only while this deletion holds the thread.
+    registry.endDeletion(id, token, deleted) { it.revive() }
   }
 }
 
@@ -2039,13 +2048,14 @@ internal suspend fun deleteThread(
 internal fun launchDeletion(
   scope: CoroutineScope, registry: SessionRegistry<ThreadSession>, id: String, delete: (String) -> Unit, notice: (String) -> Unit,
 ): Job? {
-  if (!registry.beginDeletion(id) { it.refuseWork() }) return null
-  val job = scope.launch(Dispatchers.IO) { deleteThread(registry, id, delete, notice) }
-  job.invokeOnCompletion {
-    if (registry.isDeleting(id)) {
-      registry.existing(id)?.revive()
-      registry.endDeletion(id, false)
-    }
-  }
+  val token = registry.beginDeletion(id) { it.refuseWork() } ?: return null
+  val job = scope.launch(Dispatchers.IO) { deleteThread(registry, id, token, delete, notice) }
+  // For a deletion that never ran. One that ran has let go already, and this changes nothing then.
+  job.invokeOnCompletion { registry.endDeletion(id, token, false) { it.revive() } }
   return job
+}
+
+/** Closes every session, as when the app closes. They stay in [registry]: a deletion that runs at this moment still finds its session. */
+internal fun closeEvery(registry: SessionRegistry<ThreadSession>) {
+  for (session in registry.all()) session.close()
 }

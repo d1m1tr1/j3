@@ -527,4 +527,56 @@ class ThreadStoreTest {
     val loaded = ThreadStore().get(id)!!
     assertEquals(listOf<Any?>(ThreadState.IDLE, null, false), listOf(loaded.state, loaded.waitingOn, loaded.question))
   }
+
+  private fun filesUnder(dir: java.nio.file.Path): List<String> =
+    if (!dir.exists()) emptyList() else Files.walk(dir).use { all -> all.filter { Files.isRegularFile(it) }.map { dir.relativize(it).toString() }.sorted().toList() }
+
+  @Test
+  fun `a deletion whose files cannot all be removed still deletes the thread whole, and the rest goes at the next start`() = withTempHome { home ->
+    // Removes one file and then fails, as a full removal that is cut off does.
+    val store = ThreadStore(removeFolder = { folder ->
+      Files.delete(folder.resolve("transcript.jsonl"))
+      error("the disk does not answer")
+    })
+    val id = store.create("/repo", "replay", null, "First").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hello"))
+    store.flushAll()
+    store.delete(id)
+    assertNull(store.get(id))
+    // Nothing of the thread is left where threads are read from: no half of a thread comes back.
+    assertFalse(home.resolve("threads").resolve(id).exists())
+    assertEquals(emptyList<J3Thread>(), ThreadStore().list())
+    // What could not be removed was j3's own to remove, and is gone after the next start.
+    assertEquals(emptyList<String>(), filesUnder(home.resolve("trash")))
+  }
+
+  @Test
+  fun `a deletion that cannot begin leaves the thread with its whole transcript`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hello"))
+    store.flushAll()
+    val before = filesUnder(home.resolve("threads").resolve(id))
+    // The place deleted threads are moved to cannot be made.
+    Files.writeString(home.resolve("trash"), "in the way")
+    org.junit.jupiter.api.Assertions.assertThrows(Exception::class.java) { store.delete(id) }
+    assertEquals("First", store.get(id)?.title)
+    assertEquals(before, filesUnder(home.resolve("threads").resolve(id)))
+    assertEquals(listOf("hello"), ThreadStore().transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+  }
+
+  @Test
+  fun `a start removes only what a deletion left behind`() = withTempHome { home ->
+    val trash = Files.createDirectories(home.resolve("trash"))
+    val left = Files.createDirectories(trash.resolve("thread-abc-0123456789abcdef0123456789abcdef"))
+    Files.writeString(left.resolve("transcript.jsonl"), "x")
+    val foreign = Files.createDirectories(trash.resolve("something else"))
+    Files.writeString(foreign.resolve("keep.txt"), "x")
+    Files.writeString(trash.resolve("note.txt"), "x")
+    val kept = ThreadStore().create("/repo", "replay", null, "Kept").id
+    assertFalse(left.exists())
+    assertTrue(foreign.resolve("keep.txt").exists())
+    assertTrue(trash.resolve("note.txt").exists())
+    assertEquals("Kept", ThreadStore().get(kept)?.title)
+  }
 }

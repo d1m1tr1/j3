@@ -107,6 +107,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
       // The session starts when the terminal is first shown, so it starts at the size it has on screen.
       val widget = LocalTerminalDirectRunner.createTerminalRunner(project).startShellTerminalWidget(disposable, shellStartupOptions(workDir), true)
       val running = RunningTerminal(widget, disposable)
+      // Also for a shell that comes when the terminal is gone: after the wait of [end], or with the project.
+      val shell = ShellEnd<com.jediterm.terminal.TtyConnector> { it.close() }
+      widget.ttyConnectorAccessor.executeWithTtyConnector { shell.arrived(it) }
+      Disposer.register(disposable) { shell.terminalGone() }
       com.intellij.util.ui.update.UiNotifyConnector.doWhenFirstShown(widget.component, { running.shownOnce = true }, disposable)
       return running
     }
@@ -118,7 +122,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
 
   /**
    * Ends a terminal with its shell. A terminal whose shell is still starting is ended when it has the shell, or
-   * after a wait when none comes: ended earlier, it would leave the shell running with no terminal.
+   * after a wait when none comes. A shell that comes after that is closed where the terminal was started ([start]).
    */
   private fun end(running: RunningTerminal) {
     if (endsAtOnce(running.widget.ttyConnector != null, running.shownOnce, project.isDisposed)) {

@@ -178,4 +178,26 @@ class ThreadTerminalsTest {
     assertEquals(false, endsAtOnce(connected = false, shownOnce = true, projectGone = false))
     assertEquals(true, endsAtOnce(connected = false, shownOnce = true, projectGone = true))
   }
+
+  @Test
+  fun `a shell that arrives after its terminal is gone is closed, and so is one that was there`() {
+    val closed = ArrayList<String>()
+    // The terminal ended first: after the wait, or with the project.
+    val late = ShellEnd<String> { closed += it }
+    late.terminalGone()
+    assertEquals(emptyList<String>(), closed)
+    late.arrived("late shell")
+    assertEquals(listOf("late shell"), closed)
+    // The shell first: it is closed when the terminal goes, once.
+    val early = ShellEnd<String> { closed += it }
+    early.arrived("early shell")
+    assertEquals(listOf("late shell"), closed)
+    early.terminalGone()
+    early.terminalGone()
+    assertEquals(listOf("late shell", "early shell"), closed)
+    // A shell that cannot be closed does not stop whoever ended the terminal.
+    val stubborn = ShellEnd<String> { error("will not close") }
+    stubborn.terminalGone()
+    stubborn.arrived("x")
+  }
 }
