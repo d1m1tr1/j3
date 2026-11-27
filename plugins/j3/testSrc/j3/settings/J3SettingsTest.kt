@@ -1,6 +1,8 @@
 package j3.settings
 
 import j3.withTempHome
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -66,6 +68,25 @@ class J3SettingsTest {
     // In memory for this run, and the thing on disk is as it was.
     assertEquals(NotifySettings(sound = true), settings.notify.value)
     assertTrue(Files.isDirectory(file.resolve("inside")))
+  }
+
+  @Test
+  fun `the settings are not used before the file was read`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"notify":{"finished":false}}""")
+    val gate = java.util.concurrent.CountDownLatch(1)
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val service = BackgroundSettings(scope, J3Settings(), beforeLoad = { gate.await() })
+      val read = scope.async { service.loaded() }
+      Thread.sleep(100)
+      assertFalse(read.isCompleted, "asked for before the file was read")
+      gate.countDown()
+      assertEquals(NotifySettings(finished = false), kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { read.await() } })
+    }
+    finally {
+      gate.countDown()
+      scope.cancel()
+    }
   }
 
   @Test

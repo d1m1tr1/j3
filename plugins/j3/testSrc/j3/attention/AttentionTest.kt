@@ -71,9 +71,10 @@ class AttentionTest {
       listOf(AttentionEvent("A", AttentionKind.FINISHED, "Thread finished", "Title A · 4m 12s")),
       attentionEvents(working(), ended(TurnOutcome.DONE), nowMs = now),
     )
+    // What went wrong is an error text of the agent's or of the system: it can hold anything, and stays in the app.
     assertEquals(
-      listOf(AttentionEvent("A", AttentionKind.FAILED, "Thread failed", "Title A · The agent stopped answering.")),
-      attentionEvents(working(), ended(TurnOutcome.FAILED).copy(problem = "The agent stopped answering."), nowMs = now),
+      listOf(AttentionEvent("A", AttentionKind.FAILED, "Thread failed", "Title A")),
+      attentionEvents(working(), ended(TurnOutcome.FAILED).copy(problem = "cat: /x/.env: TOKEN=SECRET"), nowMs = now),
     )
     assertEquals("Title A", attentionEvents(working(), ended(TurnOutcome.FAILED), nowMs = now).single().text)
     assertEquals(
@@ -119,8 +120,6 @@ class AttentionTest {
     assertEquals("Title A · " + ("git commit -m \"$long\"".take(79) + "…"), text)
     assertFalse(text.contains("second"))
     assertEquals(80, text.removePrefix("Title A · ").length)
-    val problem = attentionEvents(working(), ended(TurnOutcome.FAILED).copy(problem = "p".repeat(200)), nowMs = now).single().text
-    assertEquals(80, problem.removePrefix("Title A · ").length)
     // A title is one line of at most 80 characters too.
     val titled = attentionEvents(working().copy(title = "t".repeat(300) + "\nmore"), waiting().copy(title = "t".repeat(300) + "\nmore"), nowMs = now).single().text
     assertEquals("t".repeat(79) + "…", titled)
@@ -225,11 +224,13 @@ class AttentionTest {
     assertEquals("Second?", attentionDetail(waiting(question = true), listOf(question, question.copy(key = "t1-q2", message = "Second?"))))
   }
 
+  private fun ask(key: String, detail: String? = "detail") = OpenAsk(key, detail)
+
   @Test
   fun `the tracker tells each change once and nothing that was there when it started`() {
     val failedBefore = ended(TurnOutcome.FAILED, "old")
     val tracker = AttentionTracker(listOf(failedBefore, working("A")))
-    fun look(vararg threads: J3Thread) = tracker.changed(threads.toList(), { "detail" }, now).map { it.threadId to it.kind }
+    fun look(vararg threads: J3Thread) = tracker.changed(threads.toList(), { ask("p1") }, now).map { it.threadId to it.kind }
     assertEquals(emptyList<Any>(), look(failedBefore, working("A")))
     assertEquals(listOf("A" to AttentionKind.APPROVAL), look(failedBefore, waiting("A")))
     // The same state again, and a change that says nothing new.
@@ -238,12 +239,44 @@ class AttentionTest {
     assertEquals(emptyList<Any>(), look(failedBefore, working("A")))
     assertEquals(listOf("A" to AttentionKind.FINISHED), look(failedBefore, ended(TurnOutcome.DONE, "A")))
     assertEquals(emptyList<Any>(), look(failedBefore, ended(TurnOutcome.DONE, "A")))
-    // A thread made after the start is new, not changed; what it does afterwards counts.
-    assertEquals(emptyList<Any>(), look(failedBefore, ended(TurnOutcome.DONE, "A"), waiting("N")))
-    assertEquals(listOf("N" to AttentionKind.FAILED), look(failedBefore, ended(TurnOutcome.DONE, "A"), ended(TurnOutcome.FAILED, "N")))
-    // A deleted thread is forgotten; one with its id that turns up later is new.
+    // A deleted thread is forgotten.
     assertEquals(emptyList<Any>(), look(failedBefore))
-    assertEquals(emptyList<Any>(), look(failedBefore, ended(TurnOutcome.FAILED, "N")))
+  }
+
+  @Test
+  fun `a thread made after the start is told about from its first turn, however late it is first seen`() {
+    val tracker = AttentionTracker(listOf(thread("old")))
+    fun look(vararg threads: J3Thread) = tracker.changed(threads.toList(), { ask("p1") }, now).map { it.threadId to it.kind }
+    // Made and already waiting before anybody looked: it did not exist when the app started, so this is news.
+    assertEquals(listOf("N" to AttentionKind.APPROVAL), look(thread("old"), waiting("N")))
+    assertEquals(emptyList<Any>(), look(thread("old"), waiting("N")))
+    assertEquals(listOf("M" to AttentionKind.FAILED), look(thread("old"), waiting("N"), ended(TurnOutcome.FAILED, "M")))
+    // New and with nothing to tell.
+    assertEquals(emptyList<Any>(), look(thread("old"), waiting("N"), ended(TurnOutcome.FAILED, "M"), thread("I"), working("W"), ended(TurnOutcome.STOPPED, "S")))
+  }
+
+  @Test
+  fun `a second approval is told even when the thread was never seen working in between`() {
+    val tracker = AttentionTracker(listOf(working("A")))
+    var open: OpenAsk? = ask("p1", "first")
+    fun look(thread: J3Thread) = tracker.changed(listOf(thread), { open }, now).map { it.kind to it.text }
+    assertEquals(listOf(AttentionKind.APPROVAL to "Title A · first"), look(waiting()))
+    assertEquals(emptyList<Any>(), look(waiting().copy(updatedAt = 1)))
+    // Answered, and the next one asked, between two looks.
+    open = ask("p2", "second")
+    assertEquals(listOf(AttentionKind.APPROVAL to "Title A · second"), look(waiting().copy(updatedAt = 2)))
+    assertEquals(emptyList<Any>(), look(waiting().copy(updatedAt = 3)))
+    // A question joins: told as a question. When it is answered the approval under it is not told again.
+    open = ask("q1", "why?")
+    assertEquals(listOf(AttentionKind.QUESTION to "Title A · why?"), look(waiting(question = true)))
+    open = ask("p2", "second")
+    assertEquals(emptyList<Any>(), look(waiting().copy(updatedAt = 4)))
+    // A new turn that asks the same thing again is a new request.
+    assertEquals(emptyList<Any>(), look(working()))
+    assertEquals(listOf(AttentionKind.APPROVAL to "Title A · second"), look(waiting().copy(updatedAt = 5)))
+    // Nothing open that can be named: nothing more to tell.
+    open = null
+    assertEquals(emptyList<Any>(), look(waiting().copy(updatedAt = 6)))
   }
 
   @Test
@@ -256,11 +289,31 @@ class AttentionTest {
   }
 
   @Test
-  fun `the detail is asked for only when a thread starts to wait`() {
-    val tracker = AttentionTracker(listOf(working("A"), working("B")))
+  fun `what is open is looked up only for a thread that waits`() {
+    val tracker = AttentionTracker(listOf(working("A"), working("B"), working("C")))
     val asked = ArrayList<String>()
-    tracker.changed(listOf(waiting("A"), ended(TurnOutcome.DONE, "B")), { asked += it.id; null }, now)
+    tracker.changed(listOf(waiting("A"), ended(TurnOutcome.DONE, "B"), working("C").copy(updatedAt = 4)), { asked += it.id; null }, now)
     assertEquals(listOf("A"), asked)
+  }
+
+  @Test
+  fun `the Dock count leaves out the thread in front only while j3 is active`() {
+    val threads = listOf(ended(TurnOutcome.FAILED, "F"), waiting("P"))
+    assertEquals(1, badgeCount(threads, visibleThreadId = "F", appActive = true, nowMs = now))
+    // Nobody is looking: the failure in front counts.
+    assertEquals(2, badgeCount(threads, visibleThreadId = "F", appActive = false, nowMs = now))
+    assertEquals(2, badgeCount(threads, visibleThreadId = null, appActive = true, nowMs = now))
+  }
+
+  @Test
+  fun `what is open has a key, and its detail is what a notification may show`() {
+    val command = TranscriptItem.ToolCall("t1-tool-1", "npm test", "execute", ToolStatus.PENDING)
+    val permission = TranscriptItem.Permission("t1-p1", "t1-tool-1", "Run?", allow, kind = "execute")
+    assertEquals(OpenAsk("t1-p1", "npm test"), openAsk(waiting(), listOf(command, permission)))
+    assertEquals(OpenAsk("t1-p1", null), openAsk(waiting(), listOf(permission.copy(kind = "fetch"))))
+    assertNull(openAsk(waiting(), emptyList()))
+    val question = TranscriptItem.Question("t1-q1", "Which?", listOf(QuestionField("db", "Database")))
+    assertEquals(OpenAsk("t1-q1", "Which?"), openAsk(waiting(question = true), listOf(command, permission, question)))
   }
 
   @Test

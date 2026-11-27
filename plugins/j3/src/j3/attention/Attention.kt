@@ -55,31 +55,36 @@ fun attentionEvents(before: J3Thread?, after: J3Thread, detail: String? = null, 
   if (after.state != ThreadState.IDLE || finishedAt == null || finishedAt == before.finishedAt) return emptyList()
   return when (after.outcome) {
     TurnOutcome.DONE -> event(AttentionKind.FINISHED, before.turnStartedAt?.let { elapsed((finishedAt - it) / 1000) })
-    TurnOutcome.FAILED -> event(AttentionKind.FAILED, after.problem)
+    // What went wrong is an error text that can hold anything. It stays in the app.
+    TurnOutcome.FAILED -> event(AttentionKind.FAILED, null)
     TurnOutcome.LIMITED -> event(AttentionKind.LIMITED, after.limitedUntil?.let { "resets in ${duration(it - nowMs / 1000)}" })
     TurnOutcome.STOPPED, null -> emptyList()
   }
 }
 
+/** What a waiting thread waits for: the [key] of the open item and what a notification may say about it. */
+data class OpenAsk(val key: String, val detail: String?)
+
 /**
- * What a waiting thread waits for, in a few words that are safe to show outside the app: the first line of a
+ * The newest open item of a waiting thread. Its detail is safe to show outside the app: the first line of a
  * command, the first line of the open question, or what kind of thing is asked. Never a file's name or content,
  * a plan, or command output.
  */
-fun attentionDetail(thread: J3Thread, items: List<TranscriptItem>): String? {
+fun openAsk(thread: J3Thread, items: List<TranscriptItem>): OpenAsk? {
   if (thread.question) {
     val open = items.lastOrNull { (it is TranscriptItem.Question && !it.resolved) || (it is TranscriptItem.Permission && !it.resolved && it.toolCallKey.isEmpty()) }
-    return when (open) {
-      is TranscriptItem.Question -> firstLine(open.message)
-      is TranscriptItem.Permission -> firstLine(open.title)
-      else -> null
-    }?.ifEmpty { null }
+    val text = when (open) {
+      is TranscriptItem.Question -> open.message
+      is TranscriptItem.Permission -> open.title
+      else -> return null
+    }
+    return OpenAsk(open.key, firstLine(text).ifEmpty { null })
   }
   val open = items.lastOrNull { it is TranscriptItem.Permission && !it.resolved } as? TranscriptItem.Permission ?: return null
   val tool = items.firstOrNull { it.key == open.toolCallKey } as? TranscriptItem.ToolCall
-  if (isPlanReview(open.kind) || isPlanReview(tool?.kind)) return "Plan ready for review"
+  if (isPlanReview(open.kind) || isPlanReview(tool?.kind)) return OpenAsk(open.key, "Plan ready for review")
   // What j3 judged the request to be. A request that does not match its tool call has the kind "other".
-  return when (open.kind ?: tool?.kind) {
+  val detail = when (open.kind ?: tool?.kind) {
     "execute" -> tool?.takeIf { it.kind == "execute" && !open.kindMismatch }?.let { firstLine(it.title) }?.ifEmpty { null } ?: "Run a command"
     "edit" -> "Edit a file"
     "delete" -> "Delete a file"
@@ -87,7 +92,15 @@ fun attentionDetail(thread: J3Thread, items: List<TranscriptItem>): String? {
     "read" -> "Read a file"
     else -> null
   }
+  return OpenAsk(open.key, detail)
 }
+
+/** The detail of [openAsk]. */
+fun attentionDetail(thread: J3Thread, items: List<TranscriptItem>): String? = openAsk(thread, items)?.detail
+
+/** The number for the Dock icon. While j3 is not active nobody looks at the thread in front, so it counts too. */
+fun badgeCount(threads: List<J3Thread>, visibleThreadId: String?, appActive: Boolean, nowMs: Long = System.currentTimeMillis()): Int =
+  needsYouCount(threads, if (appActive) visibleThreadId else null, nowMs)
 
 /** Whether an event is shown, given what is in front and the settings. */
 fun shouldNotify(event: AttentionEvent, visibleThreadId: String?, appActive: Boolean, settings: NotifySettings): Boolean {
@@ -127,24 +140,39 @@ fun needsYouCount(threads: List<J3Thread>, visibleThreadId: String?, nowMs: Long
 
 /**
  * Remembers each thread as it was last seen and tells what changed since. It starts from the threads as they are
- * ([initial]), so nothing that happened before is told.
+ * ([initial]), so nothing that happened before is told. A thread that is not among them was made later: all that
+ * happened to it is news, however late it is first seen.
  */
 class AttentionTracker(initial: List<J3Thread>) {
   private val seen = HashMap<String, J3Thread>().apply { for (thread in initial) put(thread.id, thread) }
 
-  /** The events between the last call and [threads] as they are now. [detail] is asked only for a thread that starts to wait. */
+  /** Per waiting thread, the keys of the open items that were told. Two looks can miss the time between two requests. */
+  private val told = HashMap<String, MutableSet<String>>()
+
+  /** The events between the last call and [threads] as they are now. [open] is asked only for a thread that waits. */
   @Synchronized
-  fun changed(threads: List<J3Thread>, detail: (J3Thread) -> String?, nowMs: Long = System.currentTimeMillis()): List<AttentionEvent> {
+  fun changed(threads: List<J3Thread>, open: (J3Thread) -> OpenAsk?, nowMs: Long = System.currentTimeMillis()): List<AttentionEvent> {
     val events = ArrayList<AttentionEvent>()
     for (after in threads) {
-      val before = seen.put(after.id, after)
-      if (before == null || before === after) continue
-      // Decided without the detail first: reading it costs a look through the transcript.
-      if (attentionEvents(before, after, null, nowMs).isEmpty()) continue
-      events += attentionEvents(before, after, if (after.state == ThreadState.WAITING) detail(after) else null, nowMs)
+      val known = seen.put(after.id, after)
+      if (known === after) continue
+      val before = known ?: after.copy(state = ThreadState.IDLE, question = false, finishedAt = null, outcome = null)
+      if (after.state != ThreadState.WAITING) {
+        told.remove(after.id)
+        events += attentionEvents(before, after, null, nowMs)
+        continue
+      }
+      val ask = open(after)
+      val keys = told.getOrPut(after.id) { HashSet() }
+      var found = attentionEvents(before, after, ask?.detail, nowMs)
+      // Still waiting, for something that was not told yet: the thread went on and asked again between two looks.
+      if (found.isEmpty() && ask != null && ask.key !in keys) found = attentionEvents(before.copy(state = ThreadState.WORKING), after, ask.detail, nowMs)
+      if (ask != null) keys += ask.key
+      events += found
     }
     val ids = threads.mapTo(HashSet()) { it.id }
     seen.keys.retainAll(ids)
+    told.keys.retainAll(ids)
     return events
   }
 }

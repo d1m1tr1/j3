@@ -11,6 +11,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.IdeFrame
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.ui.AppIcon
 import com.intellij.ui.SystemNotifications
@@ -89,6 +90,11 @@ internal class AttentionService(private val project: Project, private val scope:
     ApplicationManager.getApplication().messageBus.connect(scope).subscribe(ApplicationActivationListener.TOPIC, object : ApplicationActivationListener {
       // The platform ignores a badge while the app is active and clears it on activation. The count is set again
       // once the app is no longer active. `applicationDeactivated` is too early: the app still counts as active in it.
+      // Coming back to j3 and leaving it both count as having seen the thread in front up to now.
+      override fun applicationActivated(ideFrame: IdeFrame) = sawVisible()
+
+      override fun applicationDeactivated(ideFrame: IdeFrame) = sawVisible()
+
       override fun delayedApplicationDeactivated(ideFrame: Window) {
         badgeLost = true
         nudge.update { it + 1 }
@@ -96,18 +102,27 @@ internal class AttentionService(private val project: Project, private val scope:
     })
   }
 
+  private fun sawVisible() {
+    val visible = project.service<ThreadPanelController>().visible.value ?: return
+    // The store writes the thread's file.
+    scope.launch(Dispatchers.IO) {
+      sessions.store.markRead(visible)
+      nudge.update { it + 1 }
+    }
+  }
+
   private suspend fun look() {
     val store = sessions.store
     val threads = store.list()
     val visible = project.service<ThreadPanelController>().visible.value
     val now = System.currentTimeMillis()
-    val events = tracker.changed(threads, { attentionDetail(it, store.transcript(it.id)) }, now)
+    val events = tracker.changed(threads, { openAsk(it, store.transcript(it.id)) }, now)
     for (event in events) deliver(event, visible)
-    showBadge(needsYouCount(threads, visible, now))
+    showBadge(badgeCount(threads, visible, ApplicationManager.getApplication().isActive, now))
   }
 
   private suspend fun deliver(event: AttentionEvent, visible: String?) {
-    val settings = J3SettingsService.getInstance().notify.value
+    val settings = J3SettingsService.getInstance().loaded()
     val active = ApplicationManager.getApplication().isActive
     val channel = if (shouldNotify(event, visible, active, settings)) attentionChannel(active) else null
     _delivered.update { (it + AttentionDelivery(event, channel)).takeLast(KEPT) }

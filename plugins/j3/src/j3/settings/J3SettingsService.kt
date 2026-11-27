@@ -11,14 +11,40 @@ import kotlinx.coroutines.launch
 
 private val LOG = logger<J3SettingsService>()
 
-/** The app's one [J3Settings]. Reads and writes happen off the UI thread, one after the other. */
+/** The app's one [J3Settings]. */
 @Service(Service.Level.APP)
-class J3SettingsService(private val scope: CoroutineScope) {
-  private val settings = J3Settings()
+class J3SettingsService(scope: CoroutineScope) {
+  private val settings = BackgroundSettings(scope, J3Settings())
+
+  val notify: StateFlow<NotifySettings> get() = settings.notify
+
+  suspend fun loaded(): NotifySettings = settings.loaded()
+
+  fun setNotify(value: NotifySettings) = settings.setNotify(value)
+
+  companion object {
+    fun getInstance(): J3SettingsService = service()
+  }
+}
+
+/**
+ * [settings] with its reads and writes off the UI thread, one after the other. The file is read when this is made.
+ * [beforeLoad] runs before the file is read.
+ */
+class BackgroundSettings(private val scope: CoroutineScope, private val settings: J3Settings, private val beforeLoad: () -> Unit = {}) {
+
+  // Declared before `loading`, which starts a coroutine that uses it.
   private val disk = Dispatchers.IO.limitedParallelism(1)
 
-  init {
-    onDisk("read") { settings.load() }
+  private val loading = onDisk("read") {
+    beforeLoad()
+    settings.load()
+  }
+
+  /** The settings once the file was read. For a decision that must not be made on the defaults by accident. */
+  suspend fun loaded(): NotifySettings {
+    loading.join()
+    return settings.notify.value
   }
 
   val notify: StateFlow<NotifySettings> get() = settings.notify
@@ -29,21 +55,15 @@ class J3SettingsService(private val scope: CoroutineScope) {
     onDisk("written") { settings.save() }
   }
 
-  private fun onDisk(what: String, work: () -> Unit) {
-    scope.launch(disk) {
-      try {
-        work()
-      }
-      catch (e: CancellationException) {
-        throw e
-      }
-      catch (e: Exception) {
-        LOG.warn("j3 settings could not be $what", e)
-      }
+  private fun onDisk(what: String, work: () -> Unit) = scope.launch(disk) {
+    try {
+      work()
     }
-  }
-
-  companion object {
-    fun getInstance(): J3SettingsService = service()
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      LOG.warn("j3 settings could not be $what", e)
+    }
   }
 }
