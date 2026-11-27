@@ -241,6 +241,54 @@ class ThreadSessionRewindTest {
   }
 
   @Test
+  fun `a restore that leaves a file as it is cuts nothing, and the thread names the file and the snapshot`() = checkpointTest { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      f.turnWith(this) {
+        Files.createDirectories(f.folder().resolve("sub"))
+        Files.writeString(f.folder().resolve("sub/a.txt"), "first turn\n")
+      }
+      f.turnWith(this) { Files.writeString(f.folder().resolve("sub/b.txt"), "second turn\n") }
+      // The folder cannot be written into: the file of the second turn cannot be removed.
+      Files.setPosixFilePermissions(f.folder().resolve("sub"), PosixFilePermissions.fromString("r-xr-xr-x"))
+      try {
+        assertNull(f.session.rewind("t2-u", restoreFiles = true))
+      }
+      finally {
+        Files.setPosixFilePermissions(f.folder().resolve("sub"), PosixFilePermissions.fromString("rwxr-xr-x"))
+      }
+      assertTrue(f.folder().resolve("sub/b.txt").exists())
+      assertTrue(f.store.transcript(f.id).none { it is TranscriptItem.Cut })
+      assertNotNull(f.thread().sessionId)
+      val safety = f.checkpoints().list().last()
+      val said = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().last()
+      assertTrue(said.isError)
+      assertTrue("did not finish" in said.text && "sub/b.txt" in said.text && "#${safety.index}" in said.text, said.text)
+    }
+  }
+
+  @Test
+  fun `an undo that leaves a file as it is keeps the cut, and the thread names the file`() = checkpointTest { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      f.twoTurns(this)
+      f.session.rewind("t2-u", restoreFiles = true)
+      assertFalse(f.folder().resolve("b.txt").exists())
+      // Ignored from here on, and the user's own: the undo must not write over it.
+      Files.createDirectories(f.project.resolve(".git/info"))
+      Files.writeString(f.project.resolve(".git/info/exclude"), "b.txt\n")
+      Files.writeString(f.folder().resolve("b.txt"), "the user's own now\n")
+      val cut = f.cut().key
+      assertFalse(f.session.undoRewind(cut))
+      assertEquals("the user's own now\n", Files.readString(f.folder().resolve("b.txt")))
+      assertEquals(cut, f.cut().key)
+      val said = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().last()
+      assertTrue(said.isError)
+      assertTrue("did not finish" in said.text && "b.txt" in said.text, said.text)
+    }
+  }
+
+  @Test
   fun `messages that wait after a stop are not sent because the user looked at going back, or went back`() = checkpointTest { home ->
     agentTest { background ->
       val f = fixture(background, home, wantsWorktree = true)

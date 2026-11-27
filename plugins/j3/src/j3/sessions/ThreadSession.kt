@@ -949,8 +949,16 @@ class ThreadSession(
     snapshots.restore(target)
   }
 
-  private fun restoreProblem(result: RestoreResult): String =
-    "Putting the files back did not finish: ${result.problem}. The folder as it was before is kept as snapshot #${result.safety.index} (${result.safety.label})."
+  /** Whether [result] left the folder short of the snapshot: the restore stopped, or a file was left as it is. */
+  private fun incomplete(result: RestoreResult): Boolean = result.problem != null || result.skipped.isNotEmpty()
+
+  private fun restoreProblem(result: RestoreResult): String {
+    val shown = result.skipped.take(SKIPPED_NAMED).joinToString(", ") { path -> path.take(120).map { if (it.isISOControl()) '\uFFFD' else it }.joinToString("") }
+    val more = (result.skipped.size - SKIPPED_NAMED).takeIf { it > 0 }?.let { " and $it more" } ?: ""
+    val left = if (result.skipped.isEmpty()) null else "${if (result.skipped.size == 1) "this file was" else "these files were"} left as ${if (result.skipped.size == 1) "it is" else "they are"}: $shown$more"
+    val why = listOfNotNull(result.problem?.trimEnd('.'), left).joinToString(". Also, ")
+    return "Putting the files back did not finish: $why. The folder as it was before is kept as snapshot #${result.safety.index} (${result.safety.label})."
+  }
 
   /**
    * How many files of the thread's folder differ from the snapshot taken before the message [messageKey]: what
@@ -984,7 +992,7 @@ class ThreadSession(
       val folder = restorableFolder(thread) ?: return@whileIdle null
       val number = message.checkpoint ?: return@whileIdle null
       val result = restoreTo(folder, number) ?: return@whileIdle null
-      if (result.problem != null) {
+      if (incomplete(result)) {
         store.append(threadId, TranscriptItem.Notice("restore-${System.nanoTime()}", restoreProblem(result), isError = true))
         store.flush(threadId)
         return@whileIdle null
@@ -1021,7 +1029,7 @@ class ThreadSession(
         store.flush(threadId)
         return@whileIdle false
       }
-      if (result.problem != null) {
+      if (incomplete(result)) {
         store.append(threadId, TranscriptItem.Notice("$cutKey-undo", restoreProblem(result), isError = true))
         store.flush(threadId)
         return@whileIdle false
@@ -1898,6 +1906,8 @@ class ThreadSession(
     const val CLOSE_WAIT_MS = 500L
     const val RETIRE_WAIT_MS = 15_000L
     const val NOT_WHILE_A_TURN_RUNS = "Not while a turn runs."
+    /** How many files a notice names of the ones a restore left as they are. */
+    private const val SKIPPED_NAMED = 5
     val TURN_KEY = Regex("^(?:setup-)?t(\\d+)(?:-|$)")
   }
 }

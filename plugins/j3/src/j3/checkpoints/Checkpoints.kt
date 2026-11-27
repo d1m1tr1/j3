@@ -79,6 +79,12 @@ class Checkpoints(
   /** A seam for tests: runs in a restore after a path was checked and just before the file there is removed or made anew. */
   internal var beforeChange: (() -> Unit)? = null
 
+  /** A seam for tests: runs in a restore after the folder for a new folder or link was opened and before that folder or link is made. */
+  internal var beforeMake: (() -> Unit)? = null
+
+  /** A seam for tests: the restore works as it does when j3's own folder and the thread's folder lie on two volumes. */
+  internal var otherVolume = false
+
   /** Whether snapshots can be kept for this thread here: the id is safe in a ref name and the folder is the top of a checkout. */
   private fun usable(): Boolean = SAFE_ID.matches(threadId) && try { worktrees.isRepository(dir) } catch (_: Exception) { false }
 
@@ -208,8 +214,9 @@ class Checkpoints(
    * A file is written or deleted only when the two snapshots differ in it. So a file that git ignores is not
    * touched. Where such a file lies in the way of a file of [target], it stays and the path is in
    * [RestoreResult.skipped]. Nothing at or below a repository inside the folder is touched. Every path is checked
-   * to lie inside the folder, and its folder is opened from the thread's folder down without following a link:
-   * a file is removed and written through that opened folder. A link is put back as a link. A file is removed and
+   * to lie inside the folder. The thread's folder is opened once, checked to be the folder the restore began with,
+   * and kept. A file's folder is opened from there down without following a link: a file is removed and written
+   * through that opened folder. A link is put back as a link. A file is removed and
    * made anew, never written through: what else has the same bytes under another name keeps them. The bytes come
    * from `git cat-file` and are written as they are. The repository's index and `HEAD` are not written.
    *
@@ -217,12 +224,14 @@ class Checkpoints(
    * The caller makes sure that no turn runs.
    */
   fun restore(target: Checkpoint, onSafety: (Checkpoint) -> Unit = {}): RestoreResult? = guarded(null) { settings ->
+    // The folder as git was told it, and what tells it from another folder that lies at its path later.
+    val root = Path.of(settings.getValue("GIT_WORK_TREE"))
+    val rootKey = folderKey(root) ?: return@guarded null
     if (list(settings).none { it == target }) return@guarded null
     val safety = snapshot(settings, "before restore", protect = target.index) ?: return@guarded null
     onSafety(safety)
     val raw = git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", safety.commit, target.commit, maxOutputBytes = MAX_LIST_BYTES)
     if (!raw.ok) return@guarded RestoreResult(0, 0, safety, problem = raw.reason())
-    val root = workDir.toRealPath()
     val skipped = ArrayList<String>()
     val deletions = ArrayList<Pair<String, Path>>()
     val writes = ArrayList<Write>()
@@ -244,11 +253,29 @@ class Checkpoints(
         else -> writes += Write(path, file, facts[1], facts[3], facts[4] == "A")
       }
     }
+    withScratch { scratch ->
+      val top = openRoot(root, rootKey) ?: return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
+      top.use {
+        secure(Files.newDirectoryStream(scratch)).use { own -> change(settings, Hands(root, top, scratch, own, otherVolume), safety, deletions, writes, skipped) }
+      }
+    }
+  }
+
+  /** The thread's folder as a restore holds it: [top] is the folder itself, opened once and kept. New folders and links are made in [scratch], which [own] is, and moved in. */
+  private class Hands(val root: Path, val top: SecureDirectoryStream<Path>, val scratch: Path, val own: SecureDirectoryStream<Path>, var byPath: Boolean) {
+    var made = 0
+  }
+
+  /** The changes of a restore, all through [hands]. */
+  private fun change(
+    settings: Map<String, String>, hands: Hands, safety: Checkpoint, deletions: List<Pair<String, Path>>, writes: List<Write>, skipped: MutableList<String>,
+  ): RestoreResult {
+    val root = hands.root
     var deleted = 0
     for ((path, file) in deletions) {
       try {
         beforeChange?.invoke()
-        val gone = inFolder(root, file.parent, make = false) { folder ->
+        val gone = inFolder(hands, file.parent, make = false) { folder ->
           val there = kind(folder, file.fileName)
           when {
             there == null -> true
@@ -261,7 +288,7 @@ class Checkpoints(
             }
           }
         }
-        if (gone) removeEmptyFolders(root, file.parent) else skipped += path
+        if (gone) removeEmptyFolders(hands, file.parent) else skipped += path
       }
       catch (_: java.nio.file.NoSuchFileException) {
         // The folder it was in is gone, and the file with it.
@@ -291,14 +318,14 @@ class Checkpoints(
     }
     var restored = 0
     var problem: String? = null
-    if (clear.isNotEmpty()) withScratch { scratch ->
-      val pack = scratch.resolve("blobs")
+    if (clear.isNotEmpty()) run {
+      val pack = hands.scratch.resolve("blobs")
       // A part at a time: what git hands over for one part lies in a file of j3's own until it is written out.
       for (part in clear.chunked(BLOBS_AT_ONCE)) {
         val asked = git(settings, "cat-file", "--batch", stdin = part.joinToString("") { it.id + "\n" }.toByteArray(), stdoutTo = pack, timeoutSeconds = SLOW_GIT_SECONDS)
         if (!asked.ok) {
           problem = asked.reason()
-          return@withScratch
+          return@run
         }
         try {
           Files.newInputStream(pack).buffered().use { input ->
@@ -306,7 +333,7 @@ class Checkpoints(
               val header = readLine(input)
               val size = header.removePrefix("${write.id} blob ").toLongOrNull()
               if (size == null || !header.startsWith("${write.id} blob ")) throw IOException("the snapshot does not have the bytes of ${write.path}")
-              put(root, write, input, size)
+              put(hands, write, input, size)
               if (input.read() != '\n'.code) throw IOException("git ended the bytes of ${write.path} in a form j3 does not know")
               restored++
             }
@@ -314,15 +341,15 @@ class Checkpoints(
         }
         catch (e: IOException) {
           problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + "."
-          return@withScratch
+          return@run
         }
         catch (e: java.nio.file.InvalidPathException) {
           problem = "A link of the snapshot names a place this system cannot name (${e.reason})."
-          return@withScratch
+          return@run
         }
       }
     }
-    RestoreResult(restored, deleted, safety, skipped, problem)
+    return RestoreResult(restored, deleted, safety, skipped, problem)
   }
 
   /** A file of a snapshot to write: its [mode] and the [id] of its bytes. [added] when the folder's own snapshot has no file there. */
@@ -338,14 +365,33 @@ class Checkpoints(
     }
   }
 
+  /** What tells the folder at [folder] from every other folder; null when a link, a file or nothing lies there, or the system cannot tell. */
+  private fun folderKey(folder: Path): Any? = try {
+    Files.readAttributes(folder, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).takeIf { it.isDirectory }?.fileKey()
+  }
+  catch (_: IOException) {
+    null
+  }
+
+  private fun keyOf(opened: SecureDirectoryStream<Path>): Any? = opened.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey()
+
+  /** Opens the thread's folder [root]; null when what was opened is not the folder that [key] names: its path leads elsewhere by now. */
+  private fun openRoot(root: Path, key: Any): SecureDirectoryStream<Path>? {
+    val opened = try { secure(Files.newDirectoryStream(root)) } catch (_: IOException) { return null }
+    val same = try { keyOf(opened) == key } catch (_: IOException) { false }
+    if (!same) opened.close()
+    return opened.takeIf { same }
+  }
+
   /**
-   * Runs [block] with [folder] of the thread's folder [root], opened from [root] down one folder at a time and never
+   * Runs [block] with [folder] of the thread's folder, opened from the kept folder down one folder at a time and never
    * through a link. What [block] does through that opened folder happens in the folder itself, also when its path
    * is given to something else meanwhile. With [make], folders that are missing are made on the way.
    */
-  private fun <T> inFolder(root: Path, folder: Path, make: Boolean, block: (SecureDirectoryStream<Path>) -> T): T {
+  private fun <T> inFolder(hands: Hands, folder: Path, make: Boolean, block: (SecureDirectoryStream<Path>) -> T): T {
+    val root = hands.root
     if (!folder.startsWith(root)) throw IOException("$folder does not lie in the folder")
-    var opened = secure(Files.newDirectoryStream(root))
+    var opened = hands.top
     try {
       var at = root
       if (folder != root) for (part in root.relativize(folder)) {
@@ -355,18 +401,45 @@ class Checkpoints(
         }
         catch (e: java.nio.file.NoSuchFileException) {
           if (!make) throw e
-          // Made by its path. If the path leads elsewhere by now, the folder is not found in the opened one below, and nothing more happens.
-          Files.createDirectory(at)
+          make(hands, opened, at) { Files.createDirectory(it) }
           opened.newDirectoryStream(part, LinkOption.NOFOLLOW_LINKS)
         }
-        opened.close()
+        if (opened !== hands.top) opened.close()
         opened = secure(next)
       }
       return block(opened)
     }
     finally {
-      opened.close()
+      if (opened !== hands.top) opened.close()
     }
+  }
+
+  /**
+   * Makes a folder or a link at [at], which lies in the opened [parent]. The system can make neither in an opened
+   * folder. So [create] makes it in j3's own folder, and it is moved into [parent] from there: no path of the
+   * thread's folder is used.
+   *
+   * A move does not cross volumes. With j3's own folder on another volume, [create] makes it at its path, after a
+   * check that the path of [parent] still names the folder that is open. A path that is given to something else
+   * between that check and [create] is not noticed before the folder or link is made.
+   */
+  private fun make(hands: Hands, parent: SecureDirectoryStream<Path>, at: Path, create: (Path) -> Unit) {
+    beforeMake?.invoke()
+    if (!hands.byPath) {
+      val name = Path.of("made-${hands.made++}")
+      create(hands.scratch.resolve(name))
+      try {
+        hands.own.move(name, parent, at.fileName)
+        return
+      }
+      catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+        hands.byPath = true
+        Files.deleteIfExists(hands.scratch.resolve(name))
+      }
+    }
+    val key = folderKey(at.parent)
+    if (key == null || key != keyOf(parent)) throw IOException("${hands.root.relativize(at.parent).toString().ifEmpty { "the folder" }} is not the folder it was")
+    create(at)
   }
 
   private fun secure(folder: DirectoryStream<Path>): SecureDirectoryStream<Path> = folder as? SecureDirectoryStream<Path> ?: run {
@@ -386,9 +459,9 @@ class Checkpoints(
    * Makes the file or link of [write] anew from the next [size] bytes of [input]. What lies there is removed first,
    * not written into: a link is not followed, and another name for the same file keeps its bytes. A file that
    * replaces a file keeps who may read and write it. Everything happens through the file's folder as [inFolder]
-   * opens it. A link can only be made by its path: it is looked for in the opened folder afterwards.
+   * opens it. A link is made as [make] says.
    */
-  private fun put(root: Path, write: Write, input: InputStream, size: Long) {
+  private fun put(hands: Hands, write: Write, input: InputStream, size: Long) {
     val file = write.file
     val name = file.fileName
     val place = if (write.mode != LINK) null else {
@@ -396,7 +469,7 @@ class Checkpoints(
       Path.of(String(input.readNBytes(size.toInt()), Charsets.UTF_8))
     }
     beforeChange?.invoke()
-    inFolder(root, file.parent, make = true) { folder ->
+    inFolder(hands, file.parent, make = true) { folder ->
       var permissions: Set<PosixFilePermission>? = null
       val there = kind(folder, name)
       when {
@@ -413,7 +486,7 @@ class Checkpoints(
         }
       }
       if (place != null) {
-        Files.createSymbolicLink(file, place)
+        make(hands, folder, file) { Files.createSymbolicLink(it, place) }
         if (kind(folder, name)?.isSymbolicLink != true) throw IOException("${write.path} no longer lies in the folder")
         return@inFolder
       }
@@ -473,12 +546,13 @@ class Checkpoints(
   }
 
   /** Removes [folder] and the folders above it, below [root], for as long as they are empty. Each through its opened parent. */
-  private fun removeEmptyFolders(root: Path, folder: Path?) {
+  private fun removeEmptyFolders(hands: Hands, folder: Path?) {
+    val root = hands.root
     var current = folder
     while (current != null && current != root && current.startsWith(root)) {
       val name = current.fileName
       val gone = try {
-        inFolder(root, current.parent, make = false) { parent ->
+        inFolder(hands, current.parent, make = false) { parent ->
           val empty = parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { !it.iterator().hasNext() }
           if (empty) parent.deleteDirectory(name)
           empty

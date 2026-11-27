@@ -169,6 +169,151 @@ class CheckpointsRestoreTest {
     assertTrue(result.problem != null || result.skipped.isNotEmpty(), "nothing was said about the files that were not put back")
   }
 
+  /** The names of what lies in [folder]. */
+  private fun names(folder: Path): Set<String> = Files.list(folder).use { all -> HashSet(all.map { it.fileName.toString() }.toList()) }
+
+  @Test
+  fun `a work folder that becomes a link while the files are put back is not acted in`() = checkpointTest { home ->
+    val repo = repo(home)
+    val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+    Files.writeString(outside.resolve("tracked.txt"), "not the thread's\n")
+    Files.writeString(outside.resolve("made.txt"), "not the thread's\n")
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    // One file to write back and one to delete, at the top of the folder.
+    Files.writeString(repo.resolve("tracked.txt"), "rewritten\n")
+    Files.writeString(repo.resolve("made.txt"), "made by the agent\n")
+    val aside = home.toRealPath().resolve("aside")
+    var swapped = false
+    checkpoints.beforeChange = {
+      if (!swapped) {
+        swapped = true
+        Files.move(repo, aside)
+        Files.createSymbolicLink(repo, outside)
+      }
+    }
+    val result = checkpoints.restore(target)!!
+    assertTrue(swapped)
+    assertEquals("not the thread's\n", Files.readString(outside.resolve("tracked.txt")))
+    assertEquals(setOf("tracked.txt", "made.txt"), names(outside))
+    // git no longer finds the repository at the path: the restore says that it did not do everything.
+    assertTrue(result.problem != null || result.skipped.isNotEmpty(), "nothing was said about the files that were not put back")
+  }
+
+  @Test
+  fun `a work folder that is another folder by the time the files are put back is refused before any change`() = checkpointTest { home ->
+    val repo = repo(home)
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("tracked.txt"), "rewritten\n")
+    Files.writeString(repo.resolve("made.txt"), "made by the agent\n")
+    val real = home.toRealPath()
+    val copy = real.resolve("copy")
+    val aside = real.resolve("aside")
+    // After the snapshot of the folder as it is: the path names a copy of the repository, snapshots and all.
+    val result = checkpoints.restore(target) {
+      check(ProcessBuilder("cp", "-R", repo.toString(), copy.toString()).start().waitFor() == 0)
+      Files.move(repo, aside)
+      Files.createSymbolicLink(repo, copy)
+    }!!
+    for (folder in listOf(copy, aside)) {
+      assertEquals("rewritten\n", Files.readString(folder.resolve("tracked.txt")), "$folder")
+      assertEquals("made by the agent\n", Files.readString(folder.resolve("made.txt")), "$folder")
+    }
+    assertEquals(0, result.restored + result.deleted)
+    assertTrue(result.problem != null)
+  }
+
+  /** A snapshot with a file in `src/deep` and a link in `src/links`, then both folders deleted while `src` stays. */
+  private fun folderAndLinkToMake(repo: Path, checkpoints: Checkpoints): Checkpoint {
+    Files.createDirectories(repo.resolve("src/links"))
+    Files.createSymbolicLink(repo.resolve("src/links/ln"), Path.of("../deep/a.txt"))
+    val target = checkpoints.snapshot("before turn 1")!!
+    repo.resolve("src/deep").deleteRecursively()
+    Files.delete(repo.resolve("src/links/ln"))
+    return target
+  }
+
+  @Test
+  fun `a folder is made in the opened folder, not where its path leads by then`() = checkpointTest { home ->
+    val repo = repo(home)
+    val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+    val checkpoints = Checkpoints(id, repo)
+    val target = folderAndLinkToMake(repo, checkpoints)
+    val aside = home.toRealPath().resolve("aside")
+    var swapped = false
+    // In the moment before the folder is made: the folder it goes into is moved away and a link to another place lies there.
+    checkpoints.beforeMake = {
+      if (!swapped) {
+        swapped = true
+        Files.move(repo.resolve("src"), aside)
+        Files.createSymbolicLink(repo.resolve("src"), outside)
+      }
+    }
+    checkpoints.restore(target)
+    assertTrue(swapped)
+    assertEquals(emptySet<String>(), names(outside))
+    assertEquals("a\n", Files.readString(aside.resolve("deep/a.txt")))
+  }
+
+  @Test
+  fun `a link is made in the opened folder, not where its path leads by then`() = checkpointTest { home ->
+    val repo = repo(home)
+    val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+    val checkpoints = Checkpoints(id, repo)
+    Files.createDirectories(repo.resolve("src/links"))
+    Files.createSymbolicLink(repo.resolve("src/links/ln"), Path.of("../deep/a.txt"))
+    val target = checkpoints.snapshot("before turn 1")!!
+    Files.delete(repo.resolve("src/links/ln"))
+    val aside = home.toRealPath().resolve("aside")
+    var swapped = false
+    checkpoints.beforeMake = {
+      if (!swapped) {
+        swapped = true
+        Files.move(repo.resolve("src/links"), aside)
+        Files.createSymbolicLink(repo.resolve("src/links"), outside)
+      }
+    }
+    checkpoints.restore(target)
+    assertTrue(swapped)
+    assertEquals(emptySet<String>(), names(outside))
+    assertEquals("../deep/a.txt", Files.readSymbolicLink(aside.resolve("ln")).toString())
+  }
+
+  @Test
+  fun `with the folder on another volume, a folder is not made where the path leads elsewhere`() = checkpointTest { home ->
+    val repo = repo(home)
+    val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
+    val checkpoints = Checkpoints(id, repo)
+    checkpoints.otherVolume = true
+    val target = folderAndLinkToMake(repo, checkpoints)
+    val aside = home.toRealPath().resolve("aside")
+    var swapped = false
+    checkpoints.beforeMake = {
+      if (!swapped) {
+        swapped = true
+        Files.move(repo.resolve("src"), aside)
+        Files.createSymbolicLink(repo.resolve("src"), outside)
+      }
+    }
+    val result = checkpoints.restore(target)!!
+    assertTrue(swapped)
+    assertEquals(emptySet<String>(), names(outside))
+    assertTrue(result.problem != null)
+  }
+
+  @Test
+  fun `with the folder on another volume, folders and links are still put back`() = checkpointTest { home ->
+    val repo = repo(home)
+    val checkpoints = Checkpoints(id, repo)
+    checkpoints.otherVolume = true
+    val then = files(repo) + ("src/links/ln" to "-> ../deep/a.txt")
+    val target = folderAndLinkToMake(repo, checkpoints)
+    val result = checkpoints.restore(target)!!
+    assertNull(result.problem)
+    assertEquals(then, files(repo))
+  }
+
   @Test
   fun `a file git ignores that lies where a snapshot's file goes is kept, and the restore says so`() = checkpointTest { home ->
     val repo = repo(home)
