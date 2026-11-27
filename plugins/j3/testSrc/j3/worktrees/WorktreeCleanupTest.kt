@@ -344,7 +344,10 @@ class WorktreeCleanupTest {
       store.update(thread.id) { it.copy(state = ThreadState.IDLE) }
     })
     val result = racing.clean(both).single()
+    // The thread was looked at: without that, nothing below says what it named then.
+    assertTrue(seen != null)
     assertNull(seen?.worktreePath)
+    assertEquals(ThreadState.IDLE, store.get(thread.id)?.state)
     assertTrue(result.removed)
     assertFalse(Path.of(thread.worktreePath!!).exists())
     assertNull(store.get(thread.id)?.worktreePath)

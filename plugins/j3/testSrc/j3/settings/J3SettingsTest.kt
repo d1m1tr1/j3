@@ -112,6 +112,26 @@ class J3SettingsTest {
   }
 
   @Test
+  fun `the Notifications page takes no change before the settings were read`() {
+    var loaded = false
+    var stored = NotifySettings()
+    val written = ArrayList<NotifySettings>()
+    val model = NotifySettingsModel(read = { stored }, ready = { loaded }, write = { written += it; stored = it })
+    // The page shows the defaults: a change to them would be written over what the file holds.
+    model.edited = model.edited.copy(sound = true)
+    assertFalse(model.isModified)
+    model.apply()
+    assertEquals(emptyList<NotifySettings>(), written)
+    // The file is read, with what the user chose earlier: the page shows it, and a change keeps it.
+    stored = NotifySettings(finished = false)
+    loaded = true
+    assertTrue(model.follow())
+    model.edited = model.edited.copy(sound = true)
+    model.apply()
+    assertEquals(listOf(NotifySettings(finished = false, sound = true)), written)
+  }
+
+  @Test
   fun `Reset on the settings page takes what is stored`() {
     var stored = NotifySettings()
     val model = NotifySettingsModel(read = { stored }, write = { stored = it })

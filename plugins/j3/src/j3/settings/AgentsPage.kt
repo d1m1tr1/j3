@@ -114,7 +114,11 @@ internal class AgentsPageActions(
 )
 
 @Composable
-internal fun AgentsPageContent(rows: List<AgentRowView>, custom: List<CustomAgent>, dropped: List<String>, actions: AgentsPageActions) {
+internal fun AgentsPageContent(
+  rows: List<AgentRowView>, custom: List<CustomAgent>, dropped: List<String>, actions: AgentsPageActions,
+  /** The custom agents can be changed: false until the settings were read, when a change would not be kept. */
+  editable: Boolean = true,
+) {
   val colors = JewelTheme.globalColors
   Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -134,12 +138,12 @@ internal fun AgentsPageContent(rows: List<AgentRowView>, custom: List<CustomAgen
             modifier = Modifier.background(colors.borders.normal.copy(alpha = 0.35f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
           )
         }
-        OutlinedButton(onClick = { actions.edit(agent) }) { Text("Edit") }
-        OutlinedButton(onClick = { actions.remove(agent) }) { Text("Remove") }
+        OutlinedButton(onClick = { actions.edit(agent) }, enabled = editable) { Text("Edit") }
+        OutlinedButton(onClick = { actions.remove(agent) }, enabled = editable) { Text("Remove") }
       }
     }
     if (custom.isEmpty()) Text("Any program that speaks the Agent Client Protocol on its standard input and output.", color = colors.text.info)
-    Row { OutlinedButton(onClick = actions.add) { Text("Add agent…") } }
+    Row { OutlinedButton(onClick = actions.add, enabled = editable) { Text("Add agent…") } }
     Text("An agent is started only when a thread uses it. A thread whose agent was removed stays readable.", color = colors.text.info)
   }
 }
@@ -217,6 +221,7 @@ internal class J3AgentsConfigurable(
   private val model = PageModel({ service.values.value.customAgents }, { service.isLoaded }) { agents -> service.change { it.copy(customAgents = agents) } }
   private val edited = mutableStateOf(model.edited)
   private val warnings = mutableStateOf(emptyList<String>())
+  private val loaded = mutableStateOf(service.isLoaded)
   private var open = false
   private var component: JComponent? = null
 
@@ -239,8 +244,10 @@ internal class J3AgentsConfigurable(
     if (!open) {
       open = true
       warnings.value = dropped()
-      // The file may be read after the page opened.
+      loaded.value = service.isLoaded
+      // The file may be read after the page opened. Until then the custom agents cannot be changed.
       service.whenLoaded {
+        loaded.value = true
         if (open && model.follow()) edited.value = model.edited
         if (open) warnings.value = dropped()
       }
@@ -261,7 +268,7 @@ internal class J3AgentsConfigurable(
       // The agents as they are set up now: an agent of the form shows here once the page was applied.
       val revision by AgentDefinitions.revision.collectAsState()
       val rows = revision.let { AgentDefinitions.all().map { agentRow(it.id, it.name, checks[it.id]) } }
-      AgentsPageContent(rows, edited.value, warnings.value, actions)
+      AgentsPageContent(rows, edited.value, warnings.value, actions, editable = loaded.value)
     }.also {
       // The page scrolls by itself: the window gives it the room it has.
       it.preferredSize = java.awt.Dimension(560, 420)

@@ -28,22 +28,32 @@ private const val EVENT_CHOICES = 4
  * A change is a difference from what the page showed, not from what is stored now. The settings file can be read
  * after the page opened, and a page that still shows the defaults must not write them over the file.
  */
-class NotifySettingsModel(private val read: () -> NotifySettings, private val write: (NotifySettings) -> Unit) {
+class NotifySettingsModel(private val read: () -> NotifySettings, private val ready: () -> Boolean = { true }, private val write: (NotifySettings) -> Unit) {
   /** What the page showed before the user changed anything. */
   private var shown: NotifySettings = read()
 
-  var edited: NotifySettings = shown
+  private var held: NotifySettings = shown
 
-  val isModified: Boolean get() = edited != shown
+  /**
+   * What the page holds now. No change is taken before the settings were read ([ready]): the page then shows the
+   * defaults, and a change to them would be written over what the file holds.
+   */
+  var edited: NotifySettings
+    get() = held
+    set(value) {
+      if (ready()) held = value
+    }
+
+  val isModified: Boolean get() = held != shown
 
   fun apply() {
-    if (isModified) write(edited)
-    shown = edited
+    if (isModified) write(held)
+    shown = held
   }
 
   fun reset() {
     shown = read()
-    edited = shown
+    held = shown
   }
 
   /** Takes what is stored now, unless the user changed something on the page. True when the page changed. */
@@ -52,7 +62,7 @@ class NotifySettingsModel(private val read: () -> NotifySettings, private val wr
     val stored = read()
     if (stored == shown) return false
     shown = stored
-    edited = stored
+    held = stored
     return true
   }
 }
@@ -62,18 +72,31 @@ internal class J3SettingsConfigurable : BoundConfigurable(SettingsPage.NOTIFICAT
   override fun getId(): String = SettingsPage.NOTIFICATIONS.id
 
   private val service = J3SettingsService.getInstance()
-  private val model = NotifySettingsModel({ service.notify.value }, service::setNotify)
+  // No change is taken before the settings were read: it would be a change to the defaults.
+  private val model = NotifySettingsModel({ service.notify.value }, { service.isLoaded }, service::setNotify)
 
   /** The page is open. Only used on the UI thread. */
   private var watching = false
 
+  /** The page as it is shown now. Only used on the UI thread. */
+  private var page: DialogPanel? = null
+
   override fun createPanel(): DialogPanel {
-    // The file may be read after the page opened. The page then shows what was read, if the user changed nothing.
+    val panel = build()
+    page = panel
+    // The file may be read after the page opened. Until then the page cannot be changed: it shows the defaults.
+    // After that it shows what was read.
+    if (!service.isLoaded) com.intellij.util.ui.UIUtil.setEnabledRecursively(panel, false)
     if (!watching) {
       watching = true
-      service.whenLoaded { if (watching && !super<BoundConfigurable>.isModified() && model.follow()) super<BoundConfigurable>.reset() }
+      service.whenLoaded {
+        if (watching) {
+          page?.let { com.intellij.util.ui.UIUtil.setEnabledRecursively(it, true) }
+          if (model.follow()) super<BoundConfigurable>.reset()
+        }
+      }
     }
-    return build()
+    return panel
   }
 
   private fun build(): DialogPanel = panel {
@@ -90,6 +113,7 @@ internal class J3SettingsConfigurable : BoundConfigurable(SettingsPage.NOTIFICAT
 
   override fun disposeUIResources() {
     watching = false
+    page = null
     super<BoundConfigurable>.disposeUIResources()
   }
 
