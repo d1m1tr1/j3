@@ -712,7 +712,10 @@ class AcpAgentConnection(
     // A subagent's request says whose it is. That goes on the tool call, which is where the chat looks for it. A call
     // nobody announced gets no row from this: its request stands alone, as before.
     val parent = claudeMeta(toolCall._meta, "parentToolUseId") ?: claudeMeta(meta, "parentToolUseId")
-    if (parent != null && toolCallId in announcedToolCalls.value) sink.send(AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, parent = parent))
+    val toolName = claudeMeta(toolCall._meta, "toolName") ?: claudeMeta(meta, "toolName")
+    if ((parent != null || toolName != null) && toolCallId in announcedToolCalls.value) {
+      sink.send(AgentEvent.ToolCallUpdated(toolCallId, null, null, null, null, toolName = toolName, parent = parent))
+    }
     val requestId = UUID.randomUUID().toString()
     val pending = Pending<String>()
     pendingPermissions[requestId] = pending

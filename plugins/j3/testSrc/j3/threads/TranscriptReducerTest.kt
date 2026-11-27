@@ -193,4 +193,32 @@ class TranscriptReducerTest {
     // A plan review is not work that runs: its card says how it ended.
     assertEquals(emptyList<TranscriptItem.ToolCall>(), r.close())
   }
+
+  @Test
+  fun `a call announced again keeps how it ended and what it gave`() {
+    var now = 10L
+    val r = TranscriptReducer(1) { now }
+    // The update came before the announcement, and the announcement is repeated after the end.
+    r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.DONE, null, "out", null, exitCode = 0, parent = "agent"))
+    now = 50
+    val again = tool(r.apply(AgentEvent.ToolCallStarted("7", "Run make", "execute", paths = listOf("/a"), toolName = "Bash")))
+    assertEquals(
+      TranscriptItem.ToolCall("t1-tool-7", "Run make", "execute", ToolStatus.DONE, "out", null, listOf("/a"), startedAt = 10, endedAt = 10,
+                              parent = "t1-tool-agent", toolName = "Bash", exitCode = 0),
+      again,
+    )
+    assertEquals(emptyList<TranscriptItem.ToolCall>(), r.close())
+    // A plan review stays one when it is announced again as something else.
+    r.apply(AgentEvent.ToolCallStarted("p", "Ready to code?", "switch_mode"))
+    assertEquals("switch_mode", tool(r.apply(AgentEvent.ToolCallStarted("p", "Edit", "edit"))).kind)
+  }
+
+  @Test
+  fun `closing the calls goes on when one of them cannot be stored`() {
+    val calls = listOf("a", "b", "c").map { TranscriptItem.ToolCall("t1-tool-$it", "Run", "execute", ToolStatus.FAILED, interrupted = true) }
+    val stored = ArrayList<String>()
+    val failed = storeEach(calls) { if (it.key == "t1-tool-a") throw java.io.IOException("disk full") else if (it.key == "t1-tool-b") error("gone") else stored += it.key }
+    assertEquals(listOf("t1-tool-c") to 2, stored to failed)
+  }
 }
+

@@ -39,10 +39,20 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
     is AgentEvent.ToolCallStarted -> {
       run = Run.NONE
       val before = toolCalls[event.id]
-      TranscriptItem.ToolCall(
-        toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
-        startedAt = before?.startedAt ?: now(), parent = before?.parent ?: parentKey(event.id, event.parent), toolName = event.toolName ?: before?.toolName,
-      ).also { toolCalls[event.id] = it }
+      val call = if (before == null) {
+        TranscriptItem.ToolCall(
+          toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
+          startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName,
+        )
+      }
+      else {
+        // Announced again, or after an update of it came first: how it ended and what it gave stay.
+        before.copy(
+          title = event.title, kind = if (isPlanReview(before.kind)) before.kind else event.kind, paths = (before.paths + event.paths).distinct(),
+          parent = before.parent ?: parentKey(event.id, event.parent), toolName = before.toolName ?: event.toolName,
+        )
+      }
+      call.also { toolCalls[event.id] = it }
     }
     is AgentEvent.ToolCallUpdated -> {
       run = Run.NONE
@@ -111,4 +121,22 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
   }
 
   private fun toolKey(id: String) = "t$turn-tool-$id"
+}
+
+/** Hands each of [calls] to [store]. One that cannot be stored does not keep the others from it. Returns how many could not. */
+fun storeEach(calls: List<TranscriptItem.ToolCall>, store: (TranscriptItem.ToolCall) -> Unit): Int {
+  var failed = 0
+  for (call in calls) {
+    try {
+      store(call)
+    }
+    catch (_: java.io.IOException) {
+      failed++
+    }
+    catch (_: IllegalStateException) {
+      // The thread is gone.
+      failed++
+    }
+  }
+  return failed
 }
