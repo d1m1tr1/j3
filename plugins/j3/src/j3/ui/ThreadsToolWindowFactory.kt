@@ -316,6 +316,10 @@ internal class ThreadsController(private val project: Project, private val scope
   val actions = ThreadsPanelActions(
     newThread = ::newThread,
     open = ::open,
+    openAt = { threadId, itemKey ->
+      open(threadId)
+      j3.ui.chat.FindRequests.show(threadId, itemKey)
+    },
     settle = ::settle,
     delete = ::delete,
     menu = ::showRowMenu,

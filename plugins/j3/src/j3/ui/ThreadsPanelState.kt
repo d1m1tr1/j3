@@ -5,6 +5,7 @@ import j3.attention.needsYou
 import j3.palette.PaletteItem
 import j3.threads.J3Thread
 import j3.threads.Scratch
+import j3.threads.SubagentState
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
 import j3.usage.duration
@@ -63,10 +64,55 @@ data class ThreadRow(
   val lines: Pair<Int, Int>? = null,
   /** A pinned thread shown outside the Pinned section: the row carries a small pin. */
   val pinMark: Boolean = false,
+  /** The thread's subagents that run, wait for the user or failed, under the row. */
+  val children: List<SubagentRow> = emptyList(),
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
 }
+
+/**
+ * A subagent under its thread's row: the [task] it was given in one line, a [word] for its state in the colour of
+ * [status], and its clock. [key] is the key of its line in the conversation.
+ */
+data class SubagentRow(val key: String, val task: String, val status: ThreadStatus, val word: String, val time: String)
+
+/** `3 subagents` while the thread has them, `3 subagents ran` afterwards. Null when it had none. */
+fun subagentsText(thread: J3Thread): String? {
+  val now = if (kept(thread)) thread.subagents.size else 0
+  val count = if (now > 0) now else thread.subagentsRan
+  if (count <= 0) return null
+  return "$count ${if (count == 1) "subagent" else "subagents"}" + if (now > 0) "" else " ran"
+}
+
+private const val TASK_SHOWN = 120
+
+/**
+ * Whether the thread's list of subagents says how things are: its turn runs, or one of them failed. A turn that j3
+ * did not see end (the app was closed in it) leaves subagents that look as if they still ran.
+ */
+private fun kept(thread: J3Thread): Boolean =
+  thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING || thread.subagents.any { it.state == SubagentState.FAILED }
+
+private fun subagentRows(thread: J3Thread, nowMs: Long): List<SubagentRow> {
+  if (thread.state == ThreadState.SETTLED) return emptyList()
+  val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
+  return thread.subagents.mapNotNull { sub ->
+    val (status, word) = when (sub.state) {
+      SubagentState.RUNNING -> if (live) ThreadStatus.WORKING to "running" else return@mapNotNull null
+      SubagentState.WAITING -> if (live) ThreadStatus.APPROVAL to "needs you" else return@mapNotNull null
+      SubagentState.FAILED -> ThreadStatus.FAILED to "failed"
+      SubagentState.DONE -> return@mapNotNull null
+    }
+    // Its clock runs while it does; one that failed says how long it took. A time that is not known is left out.
+    val until = if (sub.state == SubagentState.FAILED) sub.endedAt else nowMs
+    val time = if (sub.startedAt != null && until != null) elapsed((until - sub.startedAt) / 1000) else ""
+    SubagentRow(sub.key, j3.ui.chat.plain(sub.task, TASK_SHOWN, oneLine = true), status, word, time)
+  }
+}
+
+/** The subagent rows drawn under [row]: none while the user has closed them with the row's `▾`. */
+fun childrenShown(row: ThreadRow, closed: Set<String>): List<SubagentRow> = if (row.threadId in closed) emptyList() else row.children
 
 /**
  * A section of the list. [id] is what the list tells its sections apart by: a project can have the name of one of
@@ -110,7 +156,9 @@ data class ThreadsPanelState(
   val threadIds: Set<String> get() = groups.flatMapTo(HashSet()) { group -> group.rows.map { it.threadId } }
 
   /** Whether anything shown counts time by the second. */
-  val ticking: Boolean get() = groups.any { group -> group.rows.any { it.live && it.time.isNotEmpty() } }
+  val ticking: Boolean get() = groups.any { group ->
+    group.rows.any { row -> row.live && row.time.isNotEmpty() || row.children.any { it.status != ThreadStatus.FAILED && it.time.isNotEmpty() } }
+  }
 }
 
 /** The id of the section of threads that the search found by a message only. */
@@ -230,15 +278,18 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
   fun row(thread: J3Thread, withProject: Boolean, inPinned: Boolean = false): ThreadRow {
     val status = threadStatus(thread, selected = thread.id == selectedId, nowMs = nowMs)
     val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
+    val about = when {
+      withProject -> "${project(thread)} · ${agent(thread)}"
+      status == ThreadStatus.FAILED && thread.problem != null -> thread.problem
+      thread.branch != null -> "${thread.branch} · ${agent(thread)}"
+      else -> agent(thread)
+    }
     return ThreadRow(
       threadId = thread.id,
       title = thread.title,
-      subtitle = when {
-        withProject -> "${project(thread)} · ${agent(thread)}"
-        status == ThreadStatus.FAILED && thread.problem != null -> thread.problem
-        thread.branch != null -> "${thread.branch} · ${agent(thread)}"
-        else -> agent(thread)
-      },
+      // The count comes first: the end of a long subtitle is cut off.
+      subtitle = listOfNotNull(subagentsText(thread), about).joinToString(" · "),
+      children = subagentRows(thread, nowMs),
       status = status,
       selected = thread.id == selectedId,
       project = project(thread),

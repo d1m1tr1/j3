@@ -64,7 +64,7 @@ private const val OTHER_PATHS = 50
 private const val PATH_LIMIT = 4_096
 private const val MAX_DEPTH = 16
 private val GROUPED = setOf(StepKind.COMMAND, StepKind.READ, StepKind.SEARCH, StepKind.THOUGHT)
-private val AGENT_TOOLS = setOf("Task", "Agent")
+private val AGENT_TOOLS = j3.threads.SUBAGENT_TOOLS
 private val HEAD_ORDER = listOf(StepKind.AGENT, StepKind.COMMAND, StepKind.READ, StepKind.EDIT, StepKind.SEARCH, StepKind.OTHER)
 /** Commands whose second word says what they do. */
 private val TWO_WORDS = setOf("git", "npm", "yarn", "pnpm", "cargo", "go", "docker", "kubectl", "brew", "gh")

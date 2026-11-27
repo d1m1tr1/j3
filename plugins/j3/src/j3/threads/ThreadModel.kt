@@ -99,6 +99,12 @@ data class J3Thread(
    * and carries the conversation that is kept, as text. Cleared when that message went to the agent.
    */
   val handoffDue: Boolean = false,
+  /**
+   * The subagents of the running turn. They stay after the turn when one of them failed, until the next turn starts.
+   * Empty otherwise: then [subagentsRan] says how many the last turn had.
+   */
+  val subagents: List<SubagentInfo> = emptyList(),
+  val subagentsRan: Int = 0,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath

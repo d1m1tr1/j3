@@ -130,6 +130,10 @@ class ThreadSession(
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
   @Volatile private var stopRequested = false
+  /** What the keys of the running turn's tool calls begin with; null when no turn runs. */
+  @Volatile private var subagentTurn: String? = null
+  /** The running turn has a subagent: only then is the turn looked through for them. */
+  @Volatile private var subagentsSeen = false
 
   /** Listens to what the current connection says about the agent's mode between turns. Ends with the connection. */
   @Volatile private var announcements: Job? = null
@@ -660,11 +664,13 @@ class ThreadSession(
         it.copy(
           state = ThreadState.WORKING, title = if (first) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
+          subagents = emptyList(), subagentsRan = 0,
           // A new turn is the user acting: what was noted about a limit that ended the last one is over.
           limitedUntil = null, continueAt = null, continueAskedAt = null, limitDismissed = false,
         )
       }
       if (noTurn) return false
+      subagentTurn = "t$turn-"
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
       if (!prepareWorkspace(text, turn, first, reducer)) return false
       snapshots = true
@@ -738,7 +744,12 @@ class ThreadSession(
         }
         if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
           asked(connection, item, event, number)
+          noteSubagents()
           return@collect
+        }
+        if (item is TranscriptItem.ToolCall) {
+          if (item.parent != null || item.toolName in j3.threads.SUBAGENT_TOOLS) subagentsSeen = true
+          noteSubagents()
         }
         if (item is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated && isPlanReview(item.kind)) becamePlanReview(item.key)
         if (item is TranscriptItem.Question && event is AgentEvent.QuestionAsked) {
@@ -827,8 +838,15 @@ class ThreadSession(
         com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: the duration of turn $turn could not be saved", e)
       }
     }
+    val turnPrefix = subagentTurn
+    subagentTurn = null
+    val hadSubagents = subagentsSeen
+    subagentsSeen = false
     store.update(threadId) {
+      // Every call and request of the turn is closed by now: what stays is a subagent that failed, or the number that ran.
+      val (kept, ran) = if (turnPrefix != null && hadSubagents) j3.threads.subagentsAfterTurn(j3.threads.subagentsOf(store.transcript(threadId), turnPrefix)) else emptyList<j3.threads.SubagentInfo>() to 0
       it.copy(
+        subagents = kept, subagentsRan = ran,
         // A thread the user settled stays settled.
         state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
         turnStartedAt = null, finishedAt = System.currentTimeMillis(), outcome = outcome,
@@ -1891,6 +1909,21 @@ class ThreadSession(
     synchronized(transcriptOrder) {
       val item = store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission ?: return
       store.append(threadId, item.copy(chosenId = choiceId, resolved = true, automatic = automatic, mode = mode))
+    }
+    noteSubagents()
+  }
+
+  /**
+   * Writes the running turn's subagents on the thread, for the thread list, when they are not what the thread has.
+   * They change only when a subagent starts, ends, asks or is answered: the list counts its clocks itself.
+   */
+  private fun noteSubagents() {
+    val prefix = subagentTurn ?: return
+    if (!subagentsSeen || store.get(threadId) == null) return
+    // Worked out in one step with the writing: two callers cannot write an older list over a newer one.
+    store.update(threadId) {
+      val now = j3.threads.subagentsOf(store.transcript(threadId), prefix)
+      if (it.subagents == now) it else it.copy(subagents = now)
     }
   }
 

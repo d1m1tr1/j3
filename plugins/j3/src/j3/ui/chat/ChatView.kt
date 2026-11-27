@@ -126,11 +126,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         is ChatBlock.Activity -> block.steps.any { it.key == itemKey }
       }
     }
-    fun go(forward: Boolean) {
-      findCurrent = nextMatch(matches.size, findCurrent, forward)
-      val key = matches.getOrNull(findCurrent)?.itemKey ?: return
+    /** Shows the line of the item [key]; false when the conversation does not have it (yet). */
+    fun reveal(key: String): Boolean {
       val index = blockOf(key)
-      if (index < 0) return
+      if (index < 0) return false
       // A match inside a folded run of steps is no use hidden: its fold is opened, and in it the group, the subagent
       // and the step that hold the match.
       (state.blocks[index] as? ChatBlock.Activity)?.let { activity ->
@@ -140,19 +139,31 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       }
       follow = false
       scope.launch { list.animateScrollToItem(index) }
+      return true
+    }
+    fun go(forward: Boolean) {
+      findCurrent = nextMatch(matches.size, findCurrent, forward)
+      matches.getOrNull(findCurrent)?.itemKey?.let { reveal(it) }
+    }
+    // A line asked for from outside (a subagent in the thread list). It waits here until the conversation has it.
+    var wanted by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(wanted, state.blocks.size) { wanted?.let { if (reveal(it)) wanted = null } }
+    fun take(request: FindRequest) {
+      if (request.itemKey != null) {
+        wanted = request.itemKey
+        return
+      }
+      findOpen = true
+      request.query?.let { findQuery.edit { replace(0, length, it) } }
     }
     LaunchedEffect(closeFind) { if (closeFind > 0) findOpen = false }
     LaunchedEffect(model.threadId) {
       // A request made while this thread was being opened came before anybody listened here.
-      FindRequests.takePending(model.threadId)?.let { request ->
-        findOpen = true
-        request.query?.let { findQuery.edit { replace(0, length, it) } }
-      }
+      FindRequests.takePending(model.threadId)?.let { take(it) }
       FindRequests.requests.collect { request ->
         if (request.threadId != model.threadId) return@collect
         FindRequests.handled(request.threadId)
-        findOpen = true
-        request.query?.let { findQuery.edit { replace(0, length, it) } }
+        take(request)
       }
     }
     LaunchedEffect(state.items, findQuery.text.toString(), findOpen) {

@@ -418,4 +418,79 @@ class ThreadsPanelStateTest {
     val choices = projectChoices(listOf(thread("A", "/x/alpha", ThreadState.IDLE)), registered = listOf("/x/new-one/", "/x/alpha"))
     assertEquals(listOf(ProjectChoice(null, "All projects", 1), ProjectChoice("/x/alpha", "alpha", 1), ProjectChoice("/x/new-one", "new-one", 0)), choices)
   }
+
+  private fun sub(key: String, state: j3.threads.SubagentState, task: String = "Task $key", startedAt: Long? = 1_000, endedAt: Long? = null) =
+    j3.threads.SubagentInfo(key, task, null, state, startedAt, endedAt)
+
+  @Test
+  fun `subagents that run, wait or failed are rows under their thread, and the subtitle counts them all`() {
+    val running = thread("A", "/x/alpha", ThreadState.WORKING).copy(turnStartedAt = 0, subagents = listOf(
+      sub("k1", j3.threads.SubagentState.RUNNING), sub("k2", j3.threads.SubagentState.DONE, endedAt = 4_000),
+      sub("k3", j3.threads.SubagentState.FAILED, endedAt = 13_000), sub("k4", j3.threads.SubagentState.WAITING, startedAt = null),
+    ))
+    val state = threadsPanelState(listOf(running, thread("B", "/x/alpha", ThreadState.IDLE)), nowMs = 61_000)
+    val row = state.groups[0].rows.single()
+    assertEquals(listOf(
+      SubagentRow("k1", "Task k1", ThreadStatus.WORKING, "running", "1m 0s"),
+      SubagentRow("k3", "Task k3", ThreadStatus.FAILED, "failed", "12s"),
+      SubagentRow("k4", "Task k4", ThreadStatus.APPROVAL, "needs you", ""),
+    ), row.children)
+    assertEquals("4 subagents · alpha · Replay", row.subtitle)
+    // The list still counts threads: one working, and two rows in all.
+    assertEquals("1 working", state.summary)
+    assertEquals(listOf(1, 1), state.groups.map { it.rows.size })
+    assertEquals(2, state.threadIds.size)
+    assertTrue(state.ticking)
+    // Closed with the row's mark, the children are not drawn. The row keeps them.
+    assertEquals(emptyList<SubagentRow>(), childrenShown(row, setOf("A")))
+    assertEquals(3, childrenShown(row, setOf("B")).size)
+  }
+
+  @Test
+  fun `a subagent that needs the user makes its thread need the user, and nothing more is counted`() {
+    val waiting = thread("A", "/x/alpha", ThreadState.WAITING).copy(subagents = listOf(sub("k1", j3.threads.SubagentState.WAITING), sub("k2", j3.threads.SubagentState.WAITING)))
+    val state = threadsPanelState(listOf(waiting))
+    assertEquals(ThreadStatus.APPROVAL, state.groups.single().rows.single().status)
+    assertEquals("1 needs you", state.summary)
+    assertEquals("A", state.needsYouId)
+  }
+
+  @Test
+  fun `after the turn the row says how many subagents ran, and a thread that had none says nothing`() {
+    val done = thread("A", "/x/alpha", ThreadState.IDLE).copy(subagentsRan = 3)
+    val row = threadsPanelState(listOf(done, thread("B", "/x/alpha", ThreadState.IDLE).copy(subagentsRan = 1), thread("C", "/x/alpha", ThreadState.IDLE))).groups.single().rows
+    assertEquals(listOf("3 subagents ran · Replay", "1 subagent ran · Replay", "Replay"), row.map { it.subtitle })
+    assertTrue(row.all { it.children.isEmpty() })
+    // One that failed stays under the thread after the turn; a settled thread shows none.
+    val failed = thread("D", "/x/alpha", ThreadState.IDLE).copy(subagents = listOf(sub("k1", j3.threads.SubagentState.FAILED, endedAt = 2_000), sub("k2", j3.threads.SubagentState.DONE, endedAt = 2_000)))
+    assertEquals(listOf("k1"), threadsPanelState(listOf(failed)).groups.single().rows.single().children.map { it.key })
+    assertEquals("2 subagents · Replay", threadsPanelState(listOf(failed)).groups.single().rows.single().subtitle)
+    assertEquals(emptyList<SubagentRow>(), threadsPanelState(listOf(failed.copy(state = ThreadState.SETTLED))).groups.single().rows.single().children)
+  }
+
+  @Test
+  fun `a subagent's task is one line of plain text`() {
+    val thread = thread("A", "/x/alpha", ThreadState.WORKING).copy(subagents = listOf(sub("k1", j3.threads.SubagentState.RUNNING, task = "Fix\nthe \u202Ebuild " + "x".repeat(500))))
+    val task = threadsPanelState(listOf(thread)).groups.single().rows.single().children.single().task
+    assertTrue(task.startsWith("Fix⏎the build xxx") && task.length <= 121, task)
+  }
+
+  @Test
+  fun `searching keeps the subagents of the rows it finds`() {
+    val thread = thread("A", "/x/alpha", ThreadState.WORKING).copy(subagents = listOf(sub("k1", j3.threads.SubagentState.RUNNING)))
+    assertEquals(1, threadsPanelState(listOf(thread)).search("title a").groups.single().rows.single().children.size)
+  }
+
+  @Test
+  fun `subagents left running or waiting by a turn that is over are not shown as if they still were`() {
+    // As j3 leaves a thread when it was closed in the middle of a turn.
+    val left = thread("A", "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.FAILED, problem = "j3 was closed.", subagents = listOf(
+      sub("k1", j3.threads.SubagentState.WAITING), sub("k2", j3.threads.SubagentState.RUNNING), sub("k3", j3.threads.SubagentState.DONE),
+    ))
+    val state = threadsPanelState(listOf(left), nowMs = 61_000)
+    val row = state.groups.single().rows.single()
+    assertEquals(emptyList<SubagentRow>(), row.children)
+    assertEquals("j3 was closed.", row.subtitle)
+    assertTrue(!state.ticking)
+  }
 }

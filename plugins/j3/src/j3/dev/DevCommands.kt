@@ -1050,7 +1050,7 @@ internal class DevCommands : ProjectActivity {
     if (open != null) sessions.get(id).answer(open.key, open.choices.first { it.allows && it.once }.id)
     while (sessions.store.get(id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
     delay(1500)
-    LOG.info("j3 dev worklog-done: ${logShape(id)}")
+    LOG.info("j3 dev worklog-done: subagentsRan=${sessions.store.get(id)?.subagentsRan} ${logShape(id)}")
   }
 
   /** A Replay thread with two subagents, left waiting on the request of a step of the second one. */
@@ -1058,13 +1058,16 @@ internal class DevCommands : ProjectActivity {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
     rememberDevThread(thread.id)
+    // `worklog-done` then allows the request, so the turn ends: the thread list says how many subagents ran.
+    workLogThread = thread.id
     withContext(Dispatchers.EDT) {
       FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
     }
     sessions.get(thread.id).start("subagents")
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
-    LOG.info("j3 dev worklog-subagents: ${logShape(thread.id)}")
+    val now = sessions.store.get(thread.id)
+    LOG.info("j3 dev worklog-subagents: list=${now?.subagents?.map { "${it.task}:${it.state}" }} ${logShape(thread.id)}")
   }
 
   /**

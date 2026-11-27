@@ -85,4 +85,12 @@ class FindInThreadTest {
     FindRequests.open("T7", "x", nowMs = 1_000 + FindRequests.PENDING_MS + 1)
     assertEquals(1, FindRequests.pendingCount)
   }
+
+  @Test
+  fun `a request to show a line names the item and no query, and waits for the chat like any other`() {
+    FindRequests.show("T9", "t1-tool-agent-1", nowMs = 1_000)
+    val request = FindRequests.takePending("T9", nowMs = 2_000)
+    assertEquals(listOf("t1-tool-agent-1", null), listOf(request?.itemKey, request?.query))
+    assertEquals(null, FindRequests.takePending("T9", nowMs = 2_000))
+  }
 }

@@ -238,6 +238,8 @@ class ThreadStoreTest {
     assertEquals(false, store.get("old")!!.wantsWorktree)
     assertEquals(null, store.get("old")!!.worktreePath)
     assertEquals("/repo", store.get("old")!!.workDir)
+    assertEquals(emptyList<SubagentInfo>(), store.get("old")!!.subagents)
+    assertEquals(0, store.get("old")!!.subagentsRan)
     val items = store.transcript("old")
     assertEquals(emptyList<String>(), (items[0] as TranscriptItem.ToolCall).paths)
     val permission = items[1] as TranscriptItem.Permission

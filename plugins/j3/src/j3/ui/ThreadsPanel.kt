@@ -56,6 +56,8 @@ private val LOG = Logger.getInstance("j3.ui.ThreadsPanel")
 class ThreadsPanelActions(
   val newThread: () -> Unit = {},
   val open: (threadId: String) -> Unit = {},
+  /** Opens the thread at the line of its subagent [itemKey]. */
+  val openAt: (threadId: String, itemKey: String) -> Unit = { _, _ -> },
   val settle: (threadId: String, settled: Boolean) -> Unit = { _, _ -> },
   val delete: (threadId: String) -> Unit = {},
   val undoSettle: (threadId: String) -> Unit = {},
@@ -96,6 +98,8 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   // Worked out once for what it depends on, not on every recomposition, and the ids below come from the same result.
   val shown = remember(state, typed, messageHits) { state.search(typed, messageHits) }
   var collapsed by remember { mutableStateOf(INITIALLY_COLLAPSED) }
+  // The threads whose subagents the user closed with the row's mark.
+  var closedThreads by remember { mutableStateOf(emptySet<String>()) }
   // Next and Previous go through the rows that are on show, so the list says which those are.
   val shownIds = remember(shown, typed, collapsed) { idsOfShown(shown, typed, collapsed) }
   LaunchedEffect(shownIds) { actions.shown(shownIds) }
@@ -130,7 +134,11 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
           )
         }
         if (!isCollapsed) {
-          items(group.rows, key = { "${group.id}:${it.threadId}" }) { row -> ThreadRowView(row, actions) }
+          items(group.rows, key = { "${group.id}:${it.threadId}" }) { row ->
+            ThreadRowView(row, actions, closed = row.threadId in closedThreads) {
+              closedThreads = if (row.threadId in closedThreads) closedThreads - row.threadId else closedThreads + row.threadId
+            }
+          }
         }
       }
     }
@@ -216,8 +224,34 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.back(ink: Color) {
   drawPath(shaft, ink, style = Stroke(width = w * 0.11f))
 }
 
+/** A subagent under its thread: what it was given to do, how it stands in the colour of that, and its clock. A click leads to its line. */
 @Composable
-private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions) {
+private fun SubagentRowView(threadId: String, child: SubagentRow, actions: ThreadsPanelActions) {
+  val dim = JewelTheme.globalColors.text.info
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  Row(
+    Modifier.fillMaxWidth().padding(start = 18.dp).height(22.dp)
+      .background(if (hovered) JewelTheme.globalColors.borders.normal.copy(alpha = 0.35f) else Color.Transparent, RoundedCornerShape(5.dp))
+      .hoverable(source).clickable { actions.openAt(threadId, child.key) }.padding(horizontal = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(child.task, color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    Text(child.word, color = statusColor(child.status), fontSize = 12.sp, maxLines = 1)
+    if (child.time.isNotEmpty()) Text(child.time, color = dim, fontSize = 12.sp, maxLines = 1)
+  }
+}
+
+@Composable
+private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    ThreadRowOwn(row, actions, closed, onToggleChildren)
+    for (child in childrenShown(row, if (closed) setOf(row.threadId) else emptySet())) SubagentRowView(row.threadId, child, actions)
+  }
+}
+
+@Composable
+private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
   val dim = JewelTheme.globalColors.text.info
   val shape = RoundedCornerShape(6.dp)
   val source = remember { MutableInteractionSource() }
@@ -233,6 +267,11 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions) {
     verticalArrangement = Arrangement.spacedBy(2.dp),
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      // The mark that closes and opens the subagents under the row.
+      if (row.children.isNotEmpty()) Text(
+        if (closed) "▸" else "▾", color = dim,
+        modifier = Modifier.semantics { contentDescription = if (closed) "Show subagents" else "Hide subagents"; role = Role.Button }.clickable(onClick = onToggleChildren),
+      )
       // An unread result is the one thing in the list that asks to be looked at, so its title stands out.
       Text(
         row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),

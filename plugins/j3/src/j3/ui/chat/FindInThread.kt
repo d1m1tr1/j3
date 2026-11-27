@@ -57,8 +57,11 @@ fun nextMatch(count: Int, current: Int, forward: Boolean): Int {
   return if (forward) (current + 1) % count else (current - 1 + count) % count
 }
 
-/** Asks the chat of a thread to open its find bar. [query] is put in the box when given. */
-class FindRequest(val threadId: String, val query: String? = null)
+/**
+ * Asks the chat of a thread to open its find bar. [query] is put in the box when given. With [itemKey] the find bar
+ * stays as it is: the chat shows the line of that item instead, opening what holds it.
+ */
+class FindRequest(val threadId: String, val query: String? = null, val itemKey: String? = null)
 
 object FindRequests {
   private val _requests = MutableSharedFlow<FindRequest>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -72,8 +75,13 @@ object FindRequests {
 
   val pendingCount: Int get() = pending.size
 
-  fun open(threadId: String, query: String? = null, nowMs: Long = System.currentTimeMillis()) {
-    val request = FindRequest(threadId, query)
+  /** Asks the chat of the thread to show the line of the item [itemKey]. */
+  fun show(threadId: String, itemKey: String, nowMs: Long = System.currentTimeMillis()) = send(FindRequest(threadId, itemKey = itemKey), nowMs)
+
+  fun open(threadId: String, query: String? = null, nowMs: Long = System.currentTimeMillis()) = send(FindRequest(threadId, query), nowMs)
+
+  private fun send(request: FindRequest, nowMs: Long) {
+    val threadId = request.threadId
     // A thread that is being opened has no chat to hear the request yet. The chat asks for it when it is there.
     pending.entries.removeIf { nowMs - it.value.second > PENDING_MS }
     pending[threadId] = request to nowMs
