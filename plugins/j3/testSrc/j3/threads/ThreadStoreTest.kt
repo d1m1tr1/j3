@@ -692,11 +692,38 @@ class ThreadStoreTest {
     val planted = listOf(record(home, other, real), record(home, "00000000-0000-4000-8000-000000000003", ""),
                          record(home, "00000000-0000-4000-8000-000000000004", ".."), record(home, "00000000-0000-4000-8000-000000000005", "a/b"),
                          record(home, "not-generated", "not-generated"))
+    val records = planted.map { Files.readString(it.resolve("thread.json")) }
     val store = ThreadStore()
     assertEquals(listOf("Real"), store.list().map { it.title })
     assertEquals("Real", store.get(real)!!.title)
     assertEquals(planted.map { it.fileName.toString() }.sorted(), store.notLoaded.sorted())
-    for (folder in planted) assertTrue(folder.resolve("thread.json").exists(), "$folder")
+    assertEquals(records, planted.map { Files.readString(it.resolve("thread.json")) })
+  }
+
+  @Test
+  fun `a link in the store is not a thread's folder - nothing is loaded from where it leads, and nothing is written there`() = withTempHome { home ->
+    val id = "00000000-0000-4000-8000-000000000006"
+    val outside = Files.createDirectories(home.resolve("outside"))
+    Files.createDirectories(home.resolve("threads"))
+    val record = """{"id":"$id","title":"Linked","projectPath":"/repo","agentId":"replay","modelId":null,"state":"WORKING","sessionId":null,"createdAt":1,"updatedAt":2}"""
+    Files.writeString(outside.resolve("thread.json"), record)
+    Files.createSymbolicLink(home.resolve("threads").resolve(id), outside)
+    val store = ThreadStore()
+    assertNull(store.get(id))
+    // A thread found working is written again as interrupted: this one was not.
+    assertEquals(record, Files.readString(outside.resolve("thread.json")))
+  }
+
+  @Test
+  fun `an id in other capitals is not the thread, also where the disk takes it for the same folder`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "Kept").id
+    val shouted = id.uppercase()
+    // Only a disk that takes both spellings for one folder is asked: on any other, the id names no folder at all.
+    org.junit.jupiter.api.Assumptions.assumeTrue(shouted != id && Files.exists(home.resolve("threads").resolve(shouted)))
+    org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) { store.delete(shouted) }
+    assertEquals("Kept", store.get(id)?.title)
+    assertTrue(home.resolve("threads").resolve(id).resolve("thread.json").exists())
   }
 
   @Test

@@ -521,7 +521,8 @@ class ThreadStore(
   /** The thread of every folder. The name of a folder whose record is not its thread is added to [refused]. */
   private fun readAll(refused: MutableList<String>): List<J3Thread> {
     if (!root.isDirectory()) return emptyList()
-    return root.listDirectoryEntries().filter { it.isDirectory() }.mapNotNull { read(it.fileName.toString(), refused) }
+    // A link is not a thread's folder: it leads to another place, and a write to the thread would go there.
+    return root.listDirectoryEntries().filter { Files.isDirectory(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) }.mapNotNull { read(it.fileName.toString(), refused) }
   }
 
   /**
@@ -544,7 +545,10 @@ class ThreadStore(
     return null
   }
 
-  /** The folder of the thread [id]: the one of that name in [root]. An id that names any other place is refused. */
+  /**
+   * The folder of the thread [id]: the one of that name in [root]. An id that names any other place is refused,
+   * and so is one that the disk takes for a folder of another name, as it does with other capitals.
+   */
   private fun folder(id: String): Path {
     val folder = try {
       root.resolve(id)
@@ -553,6 +557,14 @@ class ThreadStore(
       null
     }
     require(folder != null && id != "." && id != ".." && folder.parent == root && folder.fileName?.toString() == id) { "Not the id of a thread: '$id'." }
+    val onDisk = try {
+      folder.toRealPath(java.nio.file.LinkOption.NOFOLLOW_LINKS).fileName?.toString()
+    }
+    catch (_: java.io.IOException) {
+      // Not there, or not to be asked: there is no folder of another name then.
+      null
+    }
+    require(onDisk == null || onDisk == id) { "Not the id of a thread: '$id'." }
     return folder
   }
 
