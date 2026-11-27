@@ -953,10 +953,12 @@ class ThreadSession(
   private fun incomplete(result: RestoreResult): Boolean = result.problem != null || result.skipped.isNotEmpty()
 
   private fun restoreProblem(result: RestoreResult): String {
-    val shown = result.skipped.take(SKIPPED_NAMED).joinToString(", ") { path -> path.take(120).map { if (it.isISOControl()) '\uFFFD' else it }.joinToString("") }
+    val shown = result.skipped.take(SKIPPED_NAMED).joinToString(", ") { it.take(120) }
     val more = (result.skipped.size - SKIPPED_NAMED).takeIf { it > 0 }?.let { " and $it more" } ?: ""
     val left = if (result.skipped.isEmpty()) null else "${if (result.skipped.size == 1) "this file was" else "these files were"} left as ${if (result.skipped.size == 1) "it is" else "they are"}: $shown$more"
-    val why = listOfNotNull(result.problem?.trimEnd('.'), left).joinToString(". Also, ")
+    // File names are in it, and a name can hold a line break or a character that turns the writing round.
+    val why = listOfNotNull(result.problem?.trimEnd('.'), left).joinToString(". Also, ").take(2_000)
+      .map { if (it.isISOControl() || it.category == CharCategory.FORMAT) '\uFFFD' else it }.joinToString("")
     return "Putting the files back did not finish: $why. The folder as it was before is kept as snapshot #${result.safety.index} (${result.safety.label})."
   }
 

@@ -248,8 +248,11 @@ class ThreadSessionRewindTest {
         Files.createDirectories(f.folder().resolve("sub"))
         Files.writeString(f.folder().resolve("sub/a.txt"), "first turn\n")
       }
-      f.turnWith(this) { Files.writeString(f.folder().resolve("sub/b.txt"), "second turn\n") }
-      // The folder cannot be written into: the file of the second turn cannot be removed.
+      f.turnWith(this) {
+        Files.writeString(f.folder().resolve("sub/b.txt"), "second turn\n")
+        Files.writeString(f.folder().resolve("sub/c\n\u202Ed.txt"), "second turn\n")
+      }
+      // The folder cannot be written into: the files of the second turn cannot be removed.
       Files.setPosixFilePermissions(f.folder().resolve("sub"), PosixFilePermissions.fromString("r-xr-xr-x"))
       try {
         assertNull(f.session.rewind("t2-u", restoreFiles = true))
@@ -264,6 +267,8 @@ class ThreadSessionRewindTest {
       val said = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().last()
       assertTrue(said.isError)
       assertTrue("did not finish" in said.text && "sub/b.txt" in said.text && "#${safety.index}" in said.text, said.text)
+      // A name with a line break or a character that turns the writing round is shown without them.
+      assertTrue("sub/c\uFFFD\uFFFDd.txt" in said.text && '\n' !in said.text && '\u202E' !in said.text, said.text)
     }
   }
 

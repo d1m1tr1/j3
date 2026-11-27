@@ -419,6 +419,8 @@ class Checkpoints(
    * folder. So [create] makes it in j3's own folder, and it is moved into [parent] from there: no path of the
    * thread's folder is used.
    *
+   * A file that comes to lie at [at] between the last look and the move is replaced by the move.
+   *
    * A move does not cross volumes. With j3's own folder on another volume, [create] makes it at its path, after a
    * check that the path of [parent] still names the folder that is open. A path that is given to something else
    * between that check and [create] is not noticed before the folder or link is made.
@@ -429,6 +431,8 @@ class Checkpoints(
       val name = Path.of("made-${hands.made++}")
       create(hands.scratch.resolve(name))
       try {
+        // A move puts itself in the place of a file that came to lie there. Looked at as late as can be: the system has no move that refuses.
+        if (kind(parent, at.fileName) != null) throw java.nio.file.FileAlreadyExistsException(at.toString())
         hands.own.move(name, parent, at.fileName)
         return
       }
