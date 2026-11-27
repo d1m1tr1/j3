@@ -70,9 +70,12 @@ object FindRequests {
   /** Per thread, the last request and when it was made, until a chat has taken it. */
   private val pending = java.util.concurrent.ConcurrentHashMap<String, Pair<FindRequest, Long>>()
 
+  val pendingCount: Int get() = pending.size
+
   fun open(threadId: String, query: String? = null, nowMs: Long = System.currentTimeMillis()) {
     val request = FindRequest(threadId, query)
     // A thread that is being opened has no chat to hear the request yet. The chat asks for it when it is there.
+    pending.entries.removeIf { nowMs - it.value.second > PENDING_MS }
     pending[threadId] = request to nowMs
     _requests.tryEmit(request)
   }

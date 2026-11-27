@@ -108,12 +108,15 @@ class MessageIndexTest {
   }
 
   @Test
-  fun `a search can be given up between two threads`() {
+  fun `a search can be given up between two messages, also in one long thread without a match`() {
     val index = MessageIndex()
-    for (n in 1..50) index.put("T$n", "T", listOf(user("t1-u", "needle")))
+    index.put("A", "T", (1..500).map { user("t$it-u", "needle") })
     var asked = 0
-    val found = index.search("needle", limit = 100) { ++asked <= 10 }
-    assertTrue(found.size <= 10, "${found.size}")
+    assertTrue(index.search("needle", limit = 1000) { ++asked <= 10 }.size <= 10)
+    index.put("B", "T", (1..500).map { user("t$it-u", "nothing") })
+    asked = 0
+    index.search("needle", limit = 1000) { ++asked <= 10 }
+    assertTrue(asked <= 12, "asked $asked times: the search went on through the thread")
   }
 
   @Test

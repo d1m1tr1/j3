@@ -121,8 +121,18 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
    */
   fun peekTranscript(id: String): List<TranscriptItem> {
     synchronized(lock) { transcripts[id]?.let { return it.values.toList() } }
-    // Outside the lock: the file is only ever added to, and a line that is being written is skipped.
-    return readTranscript(id).values.toList()
+    // Read outside the lock: a reader that goes through every thread must not hold up the threads that work.
+    val read = try {
+      readTranscript(id)
+    }
+    catch (_: java.io.IOException) {
+      // Deleted at this moment, or not readable.
+      LinkedHashMap()
+    }
+    return synchronized(lock) {
+      // Loaded in the meantime: what the store shows is what counts, with what is not on disk yet.
+      transcripts[id]?.values?.toList() ?: if (id in threads) read.values.toList() else emptyList()
+    }
   }
 
   /**

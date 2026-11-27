@@ -86,6 +86,8 @@ class PaletteSearchTest {
     assertFalse(isPaletteCommand("j3.NewThread", ""))
     assertFalse(isPaletteCommand("j3.NewThread", null))
     for (id in listOf("j3.Logo", "j3.Project", "j3.Title", "j3.Palette")) assertFalse(isPaletteCommand(id, "Name"), id)
+    // An action that works out off the UI thread whether it can run is not asked on the UI thread, and not listed.
+    assertFalse(isPaletteCommand("j3.CommentForAgent", "Comment for Agent…", updatesOnUiThread = false))
   }
 
   @Test

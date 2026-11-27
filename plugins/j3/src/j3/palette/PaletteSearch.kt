@@ -80,8 +80,12 @@ fun searchCommands(commands: List<PaletteItem.CommandItem>, query: String, limit
 /** The pieces of the top bar are not things to run, and the palette does not list itself. */
 private val NOT_COMMANDS = setOf("j3.Logo", "j3.Project", "j3.Title", "j3.Palette")
 
-/** Whether the action is listed in the palette: one of j3's own, with a name. */
-fun isPaletteCommand(actionId: String, name: String?): Boolean = actionId.startsWith("j3.") && !name.isNullOrBlank() && actionId !in NOT_COMMANDS
+/**
+ * Whether the action is listed in the palette: one of j3's own, with a name. The palette asks each action on the
+ * UI thread whether it can run now, so an action that answers that off the UI thread is not listed.
+ */
+fun isPaletteCommand(actionId: String, name: String?, updatesOnUiThread: Boolean = true): Boolean =
+  updatesOnUiThread && actionId.startsWith("j3.") && !name.isNullOrBlank() && actionId !in NOT_COMMANDS
 
 /** The row to select after Up or Down, round and round. [current] may be out of range: the list changes as the user types. */
 fun moveSelection(count: Int, current: Int, forward: Boolean): Int {

@@ -80,5 +80,9 @@ class FindInThreadTest {
     FindRequests.open("T4", "x", nowMs = 1_000)
     assertEquals(null, FindRequests.takePending("T5", nowMs = 1_001))
     assertEquals("x", FindRequests.takePending("T4", nowMs = 1_001)?.query)
+    // Requests nobody took do not pile up: an old one goes when a new one is made.
+    FindRequests.open("T6", "x", nowMs = 1_000)
+    FindRequests.open("T7", "x", nowMs = 1_000 + FindRequests.PENDING_MS + 1)
+    assertEquals(1, FindRequests.pendingCount)
   }
 }

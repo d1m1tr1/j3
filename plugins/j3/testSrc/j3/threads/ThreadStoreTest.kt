@@ -335,4 +335,13 @@ class ThreadStoreTest {
     assertEquals(store.transcript(id), store.peekTranscript(id))
     assertEquals(emptyList<TranscriptItem>(), store.peekTranscript("no-such-thread"))
   }
+
+  @Test
+  fun `peeking at a transcript that cannot be read gives nothing and does not fail`() = j3.withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    // A folder where the file should be: reading it fails, as it does when the thread is deleted at that moment.
+    java.nio.file.Files.createDirectories(home.resolve("threads").resolve(id).resolve("transcript.jsonl"))
+    assertEquals(emptyList<TranscriptItem>(), store.peekTranscript(id))
+  }
 }

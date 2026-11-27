@@ -470,7 +470,7 @@ internal class DevCommands : ProjectActivity {
     delay(1000)
     val model = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.show(project, "share") }
     // The message index is built on first use, then the search runs.
-    withTimeout(15_000) { while (model.searched.value != "share" || model.results.value.messages.isEmpty()) { delay(200); model.query.value = "share " ; delay(200); model.query.value = "share" } }
+    withTimeout(15_000) { while (model.shown.value.query != "share" || model.shown.value.results.messages.isEmpty()) delay(200) }
     delay(1500)
     val (image, seen) = withContext(Dispatchers.EDT) {
       val panel = j3.palette.PalettePopup.lastPanel
@@ -483,9 +483,9 @@ internal class DevCommands : ProjectActivity {
       drawn to "showing=${panel?.isShowing} size=${panel?.width}x${panel?.height} focusInPalette=${focus != null && panel != null && javax.swing.SwingUtilities.isDescendingFrom(focus, panel)}"
     }
     if (image != null) withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("dev-popup.png").toFile()) }
-    val results = model.results.value
+    val results = model.shown.value.results
     LOG.info("j3 dev palette: $seen threads=${results.threads.map { it.title to it.detail }} messages=${results.messages.map { it.snippet to it.threadTitle }} " +
-             "commands=${results.commands.map { it.name to it.shortcut }} selected=${model.current()?.key?.substringBefore(':')}")
+             "commands=${results.commands.map { it.name to it.shortcut }} selected=${model.shown.value.current?.key?.substringBefore(':')}")
   }
 
   /**

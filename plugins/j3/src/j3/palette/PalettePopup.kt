@@ -59,6 +59,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -83,6 +84,9 @@ internal class PaletteService(private val scope: CoroutineScope) {
   private val sessions = ThreadSessions.getInstance()
   private val index = MessageIndex(MAX_THREADS)
 
+  /** Goes up when the messages that can be found changed. */
+  val revision get() = index.revision
+
   /** Threads that changed since the index last looked at them. */
   private val dirty: MutableSet<String> = ConcurrentHashMap.newKeySet()
   private val started = AtomicBoolean(false)
@@ -90,69 +94,53 @@ internal class PaletteService(private val scope: CoroutineScope) {
   /** A project's name by its folder. Working it out asks the file system. */
   private val projectNames = ConcurrentHashMap<String, String>()
 
+  private val feeder = MessageIndexFeeder(index, { sessions.store.list() }, { sessions.store.get(it) }, { sessions.store.peekTranscript(it) }, MAX_THREADS)
+
   /** Starts building the message index, once. */
   fun ensureIndex() {
     if (!started.compareAndSet(false, true)) return
-    val store = sessions.store
     // Listening starts first, so a change made while the index is built is not missed.
-    scope.launch(Dispatchers.IO) { store.changes.collect { dirty += it } }
+    scope.launch(Dispatchers.IO) { sessions.store.changes.collect { dirty += it } }
     scope.launch(Dispatchers.IO) {
-      // Newest first in the list; put oldest first, so that the newest count as put last.
-      for (thread in store.list().take(MAX_THREADS).asReversed()) index.put(thread.id, thread.title, store.peekTranscript(thread.id))
+      attempt { feeder.build() }
       // An agent that writes changes its thread many times a second. The index looks once a second.
       while (true) {
         delay(FOLLOW_MS)
-        for (id in dirty.toList()) {
-          dirty -= id
-          val thread = store.get(id)
-          if (thread == null) index.remove(id) else index.put(id, thread.title, store.peekTranscript(id))
-        }
+        val ids = dirty.toList()
+        dirty.removeAll(ids.toSet())
+        attempt { feeder.changed(ids) }
       }
+    }
+  }
+
+  /** Whatever goes wrong with one look at the threads, the index goes on following them. */
+  private fun attempt(work: () -> Unit) {
+    try {
+      work()
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      com.intellij.openapi.diagnostic.Logger.getInstance(PaletteService::class.java).warn("j3 palette: the message index could not be brought up to date", e)
     }
   }
 
   /** Never on the UI thread: it reads the threads, asks the file system about folders, and goes through the index. */
   suspend fun search(query: String, commands: List<PaletteItem.CommandItem>): PaletteResults = withContext(Dispatchers.IO) {
     val job = currentCoroutineContext()[Job]
-    PaletteResults(
-      searchThreads(sessions.store.list(), query, project = { projectNames.computeIfAbsent(it.projectPath) { _ -> projectName(it) } }),
-      // Given up as soon as the user has typed on.
-      index.search(query) { job?.isActive != false },
-      searchCommands(commands, query),
-    )
+    val threads = searchThreads(sessions.store.list(), query, project = { projectNames.computeIfAbsent(it.projectPath) { _ -> projectName(it) } })
+    job?.ensureActive()
+    // Given up as soon as the user has typed on.
+    val messages = index.search(query) { job?.isActive != false }
+    job?.ensureActive()
+    PaletteResults(threads, messages, searchCommands(commands, query))
   }
 
   private companion object {
     const val MAX_THREADS = 500
     const val FOLLOW_MS = 1_000L
   }
-}
-
-/** What the palette shows at this moment. */
-internal class PaletteModel(scope: CoroutineScope, initialQuery: String, private val search: suspend (String) -> PaletteResults) {
-  val query = MutableStateFlow(initialQuery)
-  val results = MutableStateFlow(PaletteResults())
-  val selected = MutableStateFlow(0)
-
-  /** The query the results on show belong to; null before the first results. */
-  val searched = MutableStateFlow<String?>(null)
-
-  init {
-    // A new query ends the search for the one before it: typing never waits for a search.
-    scope.launch {
-      query.collectLatest { wanted ->
-        results.value = search(wanted)
-        selected.value = 0
-        searched.value = wanted
-      }
-    }
-  }
-
-  fun move(forward: Boolean) {
-    selected.value = moveSelection(results.value.all.size, selected.value, forward)
-  }
-
-  fun current(): PaletteItem? = results.value.all.getOrNull(selected.value)
 }
 
 /** The command palette: a field, and under it threads, messages and commands. Enter opens or runs the selected row. */
@@ -167,10 +155,9 @@ internal object PalettePopup {
     val service = project.service<PaletteService>()
     service.ensureIndex()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val model = PaletteModel(scope, initialQuery) { service.search(it, commands) }
+    val model = PaletteModel(scope, initialQuery, service.revision) { service.search(it, commands) }
     var popup: JBPopup? = null
-    fun run(item: PaletteItem) {
-      val asked = model.query.value
+    fun run(item: PaletteItem, asked: String) {
       popup?.cancel()
       // After the popup has closed and the focus is back where it was.
       ApplicationManager.getApplication().invokeLater {
@@ -211,10 +198,13 @@ internal object PalettePopup {
     val dataContext = DataManager.getInstance().getDataContext(context)
     return actions.getActionIdList("j3.").mapNotNull { id ->
       val action = actions.getAction(id)?.takeIf { it !is ActionGroup } ?: return@mapNotNull null
+      // Asked here, on the UI thread, only if that is where the action answers. See [isPaletteCommand].
+      val onUiThread = action.actionUpdateThread == ActionUpdateThread.EDT
+      if (!isPaletteCommand(id, action.templatePresentation.text, onUiThread)) return@mapNotNull null
       val event = AnActionEvent.createEvent(action, dataContext, null, PLACE, ActionUiKind.NONE, null)
       ActionUtil.updateAction(action, event)
       val name = event.presentation.text
-      if (!event.presentation.isEnabled || !isPaletteCommand(id, name)) return@mapNotNull null
+      if (!event.presentation.isEnabled || !isPaletteCommand(id, name, onUiThread)) return@mapNotNull null
       PaletteItem.CommandItem(id, name.orEmpty(), KeymapUtil.getFirstKeyboardShortcutText(action))
     }.sortedBy { it.name.lowercase() }
   }
@@ -223,16 +213,17 @@ internal object PalettePopup {
 }
 
 @Composable
-private fun Palette(model: PaletteModel, run: (PaletteItem) -> Unit, close: () -> Unit) {
-  val results by model.results.collectAsState()
-  val selected by model.selected.collectAsState()
-  val searched by model.searched.collectAsState()
+private fun Palette(model: PaletteModel, run: (PaletteItem, String) -> Unit, close: () -> Unit) {
+  val shown by model.shown.collectAsState()
+  val results = shown.results
   val field = rememberTextFieldState(model.query.value)
   val focus = remember { FocusRequester() }
   LaunchedEffect(Unit) { focus.requestFocus() }
   LaunchedEffect(Unit) { snapshotFlow { field.text.toString() }.collect { model.query.value = it } }
   val colors = JewelTheme.globalColors
-  val current = results.all.getOrNull(selected)
+  val current = shown.current
+  // A row that is clicked is run for the query it was found for.
+  val click: (PaletteItem) -> Unit = { item -> shown.query?.let { run(item, it) } }
   Column(Modifier.fillMaxSize().background(colors.panelBackground).padding(10.dp)) {
     TextField(
       state = field, placeholder = { Text("Search threads, messages and commands", color = colors.text.info) },
@@ -241,17 +232,18 @@ private fun Palette(model: PaletteModel, run: (PaletteItem) -> Unit, close: () -
         when (event.key) {
           Key.DirectionDown -> { model.move(true); true }
           Key.DirectionUp -> { model.move(false); true }
-          Key.Enter, Key.NumPadEnter -> { model.current()?.let(run); true }
+          // Nothing while the rows belong to an older query: the row under the selection is not what was asked for.
+          Key.Enter, Key.NumPadEnter -> { field.text.toString().let { typed -> model.toRun(typed)?.let { run(it, typed) } }; true }
           Key.Escape -> { close(); true }
           else -> false
         }
       },
     )
     Column(Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp).verticalScroll(rememberScrollState())) {
-      Section("Threads", results.threads, current, run) { it.title to it.detail }
-      Section("In messages", results.messages, current, run) { it.snippet to it.threadTitle }
-      Section("Commands", results.commands, current, run) { it.name to it.shortcut }
-      if (searched != null && results.all.isEmpty()) Text("No matches", color = colors.text.info, modifier = Modifier.padding(8.dp))
+      Section("Threads", results.threads, current, click) { it.title to it.detail }
+      Section("In messages", results.messages, current, click) { it.snippet to it.threadTitle }
+      Section("Commands", results.commands, current, click) { it.name to it.shortcut }
+      if (shown.query != null && results.all.isEmpty()) Text("No matches", color = colors.text.info, modifier = Modifier.padding(8.dp))
     }
   }
 }
