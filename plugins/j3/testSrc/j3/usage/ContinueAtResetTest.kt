@@ -1,0 +1,199 @@
+package j3.usage
+
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+import j3.threads.ThreadStore
+import j3.threads.TurnOutcome
+import j3.withTempHome
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+import java.time.ZoneOffset
+
+class ContinueAtResetTest {
+  private val now = 1_800_000_000L
+  private val reset = now + 72 * 60
+
+  /** A thread whose last turn the five-hour limit ended, as the session leaves it. */
+  private fun limited(until: Long? = reset, kind: String? = "five_hour") = J3Thread(
+    "A", "Title", "/x/alpha", "claude", null, ThreadState.IDLE, "s", 0, updatedAt = 500, outcome = TurnOutcome.LIMITED, finishedAt = 400,
+    limitedUntil = until, usage = ThreadUsage(10, 100, limits = listOf(UsageLimit(kind, "rejected", 100.0, until), UsageLimit("seven_day", "allowed", 40.0, now + 9_000))),
+  )
+
+  /** The same after the user pressed "Continue at reset". */
+  private fun asked(thread: J3Thread = limited()) = thread.copy(continueAt = thread.limitedUntil, continueAskedAt = thread.updatedAt)
+
+  @Test
+  fun `the banner names the agent, the limit and when it resets`() {
+    assertEquals(LimitBanner("Claude's 5-hour limit is reached · resets in 1h 12m", canContinueAtReset = true, scheduled = false), limitBanner(limited(), "Claude", now))
+    assertEquals("Claude's weekly limit is reached · resets in 1m", limitBanner(limited(now + 30, "seven_day"), "Claude", now)!!.text)
+    // A limit the agent gave no name or no reset for is still said, without what is not known.
+    assertEquals("Codex's usage limit is reached · resets in 1h 12m", limitBanner(limited(kind = null), "Codex", now)!!.text)
+    assertEquals(LimitBanner("Claude's 5-hour limit is reached", canContinueAtReset = false, scheduled = false), limitBanner(limited(until = null), "Claude", now))
+    assertEquals("Claude's usage limit is reached", limitBanner(limited(until = null).copy(usage = null), "Claude", now)!!.text)
+    assertEquals(LimitBanner("Claude's 5-hour limit is reached · resets in 1h 12m", canContinueAtReset = true, scheduled = true), limitBanner(asked(), "Claude", now))
+  }
+
+  @Test
+  fun `there is no banner for a thread that is not limited, whose limit has reset, or whose note was closed`() {
+    assertNull(limitBanner(limited().copy(outcome = TurnOutcome.FAILED), "Claude", now))
+    assertNull(limitBanner(limited().copy(outcome = null, state = ThreadState.WORKING), "Claude", now))
+    assertNull(limitBanner(limited().copy(state = ThreadState.SETTLED), "Claude", now))
+    assertNull(limitBanner(limited(), "Claude", reset))
+    assertNull(limitBanner(limited().copy(limitDismissed = true), "Claude", now))
+    // A high or rejected limit on the thread's usage alone is not this thread's: its own turn must have ended by it.
+    assertNull(limitBanner(limited().copy(outcome = TurnOutcome.DONE, limitedUntil = null), "Claude", now))
+  }
+
+  @Test
+  fun `the label says at what time of day the thread goes on`() {
+    assertEquals("Will continue at 14:30", continueLabel(limited().copy(continueAt = 52_200), ZoneOffset.UTC))
+    assertEquals("Will continue at 16:30", continueLabel(limited().copy(continueAt = 52_200), ZoneOffset.ofHours(2)))
+    assertNull(continueLabel(limited(), ZoneOffset.UTC))
+  }
+
+  @Test
+  fun `a thread nobody asked to continue is left alone`() {
+    assertEquals(ContinueStep.None, continueStep(limited(), now))
+    assertEquals(ContinueStep.None, continueStep(limited(), reset + 5))
+  }
+
+  @Test
+  fun `before the reset it waits, and from the reset on it sends, however late`() {
+    assertEquals(ContinueStep.Wait(reset), continueStep(asked(), now))
+    assertEquals(ContinueStep.Wait(reset), continueStep(asked(), reset - 1))
+    assertEquals(ContinueStep.Send, continueStep(asked(), reset))
+    // The machine slept through the reset and woke hours later.
+    assertEquals(ContinueStep.Send, continueStep(asked(), reset + 9 * 3600))
+  }
+
+  @Test
+  fun `the request is forgotten when the user acted first or the thread is no longer limited and idle`() {
+    for (late in listOf(now, reset + 60)) {
+      assertEquals(ContinueStep.Forget, continueStep(asked().copy(state = ThreadState.WORKING), late))
+      assertEquals(ContinueStep.Forget, continueStep(asked().copy(state = ThreadState.WAITING), late))
+      assertEquals(ContinueStep.Forget, continueStep(asked().copy(state = ThreadState.SETTLED), late))
+      assertEquals(ContinueStep.Forget, continueStep(asked().copy(outcome = TurnOutcome.DONE), late))
+      assertEquals(ContinueStep.Forget, continueStep(asked().copy(outcome = TurnOutcome.STOPPED), late))
+      // Anything that changed the thread after the button was pressed: a message, a rename, another agent or mode.
+      assertEquals(ContinueStep.Forget, continueStep(asked().copy(updatedAt = 501), late))
+      // A request without the moment it was made cannot be told from one the user overtook.
+      assertEquals(ContinueStep.Forget, continueStep(asked().copy(continueAskedAt = null), late))
+    }
+  }
+
+  private class Fixture(val store: ThreadStore, val id: String) {
+    var time = 0L
+    val sent = ArrayList<String>()
+    var busy = false
+    val scheduler = ContinueAtReset(store, { time }) { threadId -> if (busy) false else { sent += threadId; true } }
+    fun thread() = store.get(id)!!
+  }
+
+  private fun fixture(): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/x/alpha", "replay", null, "T").id
+    store.update(id) { it.copy(outcome = TurnOutcome.LIMITED, finishedAt = 400, limitedUntil = reset) }
+    return Fixture(store, id).also { it.time = now }
+  }
+
+  @Test
+  fun `the wish to continue is kept beside the thread without counting as a change to it, and survives a restart`() = withTempHome {
+    val f = fixture()
+    val before = f.thread().updatedAt
+    f.store.setContinueAt(f.id, reset)
+    assertEquals(listOf(reset, before, before), f.thread().let { listOf(it.continueAt, it.continueAskedAt, it.updatedAt) })
+    assertEquals(f.thread(), ThreadStore().get(f.id))
+    f.store.setContinueAt(f.id, null)
+    assertEquals(listOf(null, null, before), f.thread().let { listOf(it.continueAt, it.continueAskedAt, it.updatedAt) })
+    assertEquals(f.thread(), ThreadStore().get(f.id))
+  }
+
+  @Test
+  fun `continue is sent once when the reset has passed, also when the machine woke up late`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.scheduler.tick()
+    f.time = reset - 1
+    f.scheduler.tick()
+    assertEquals(emptyList<String>(), f.sent)
+    assertEquals(reset, f.thread().continueAt)
+    // Nothing looked at the clock for hours: the first look after that sends, and the looks after it do not.
+    f.time = reset + 5 * 3600
+    f.scheduler.tick()
+    assertEquals(listOf(f.id), f.sent)
+    assertEquals(null to null, f.thread().let { it.continueAt to it.continueAskedAt })
+    f.scheduler.tick()
+    f.time += 30
+    f.scheduler.tick()
+    assertEquals(listOf(f.id), f.sent)
+    // Gone from the disk too: a restart does not send it again.
+    assertNull(ThreadStore().get(f.id)!!.continueAt)
+  }
+
+  @Test
+  fun `a clock set back after the reset passed changes nothing that was sent, and one set forward sends once`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset + 1
+    f.scheduler.tick()
+    f.time = now
+    f.scheduler.tick()
+    f.time = reset + 100
+    f.scheduler.tick()
+    assertEquals(listOf(f.id), f.sent)
+  }
+
+  @Test
+  fun `nothing is sent when the user acted first, and the request is dropped for good`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    // The user sent a message of their own, renamed the thread, picked another mode: any change after the button.
+    f.store.update(f.id) { it.copy(title = "Renamed") }
+    f.scheduler.tick()
+    assertNull(f.thread().continueAt)
+    f.time = reset + 1
+    f.scheduler.tick()
+    assertEquals(emptyList<String>(), f.sent)
+  }
+
+  @Test
+  fun `nothing is sent into a settled or deleted thread, or one whose limit note was replaced by another turn`() = withTempHome {
+    val settled = fixture()
+    settled.store.setContinueAt(settled.id, reset)
+    settled.store.update(settled.id) { it.copy(state = ThreadState.SETTLED) }
+    val deleted = fixture()
+    deleted.store.setContinueAt(deleted.id, reset)
+    deleted.store.delete(deleted.id)
+    for (f in listOf(settled, deleted)) {
+      f.time = reset + 1
+      f.scheduler.tick()
+      assertEquals(emptyList<String>(), f.sent)
+    }
+    assertNull(settled.thread().continueAt)
+  }
+
+  @Test
+  fun `a thread that turns out to be busy at that moment gets nothing, then or later`() = withTempHome {
+    val f = fixture()
+    f.store.setContinueAt(f.id, reset)
+    f.time = reset
+    f.busy = true
+    f.scheduler.tick()
+    f.busy = false
+    f.scheduler.tick()
+    assertEquals(emptyList<String>(), f.sent)
+    assertNull(f.thread().continueAt)
+  }
+
+  @Test
+  fun `a thread file written before limits were known loads, with nothing about them`() = withTempHome { home ->
+    val dir = java.nio.file.Files.createDirectories(home.resolve("threads").resolve("old"))
+    java.nio.file.Files.writeString(dir.resolve("thread.json"),
+      """{"id":"old","title":"Old","projectPath":"/x","agentId":"claude","modelId":null,"state":"IDLE","sessionId":"s","createdAt":1,"updatedAt":2,"outcome":"FAILED","finishedAt":2}""")
+    val thread = ThreadStore().get("old")!!
+    assertEquals(listOf(TurnOutcome.FAILED, null, null, null, false), thread.let { listOf(it.outcome, it.limitedUntil, it.continueAt, it.continueAskedAt, it.limitDismissed) })
+    assertEquals(ContinueStep.None, continueStep(thread, now))
+    assertNull(limitBanner(thread, "Claude", now))
+  }
+}

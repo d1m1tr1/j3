@@ -191,6 +191,7 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions) {
     Row(Modifier.heightIn(min = 22.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       Text(row.subtitle, color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
       if (row.live) Text(row.time, color = dim, fontSize = 12.sp)
+      else if (row.note.isNotEmpty()) Text(row.note, color = dim, fontSize = 12.sp, maxLines = 1)
       // Controls on the row under the pointer and on the one in front; everything else is in the menu.
       if (hovered || row.selected) {
         if (row.status == ThreadStatus.SETTLED) RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }

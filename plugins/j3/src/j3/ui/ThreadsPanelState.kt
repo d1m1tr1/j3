@@ -5,6 +5,8 @@ import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
+import j3.usage.duration
+import j3.usage.isLimited
 
 private const val SCRATCH = "Scratch"
 
@@ -18,6 +20,8 @@ enum class ThreadStatus(val label: String) {
   /** The last turn finished and has not been looked at. */
   DONE_UNREAD("Done"),
   FAILED("Failed"),
+  /** The last turn was ended by an account limit that has not reset yet. */
+  LIMITED("Limited"),
   IDLE(""),
   SETTLED("Settled"),
 }
@@ -26,12 +30,14 @@ enum class ThreadStatus(val label: String) {
  * [selected] is true for the thread whose tab is in front: what happens there is seen as it happens, so it is never
  * unread. A failure is shown whether or not it was seen, because it says what state the thread is in.
  */
-fun threadStatus(thread: J3Thread, selected: Boolean = false): ThreadStatus = when (thread.state) {
+fun threadStatus(thread: J3Thread, selected: Boolean = false, nowMs: Long = System.currentTimeMillis()): ThreadStatus = when (thread.state) {
   ThreadState.WORKING -> ThreadStatus.WORKING
   ThreadState.WAITING -> if (thread.question) ThreadStatus.QUESTION else ThreadStatus.APPROVAL
   ThreadState.SETTLED -> ThreadStatus.SETTLED
   ThreadState.IDLE -> when {
     thread.outcome == TurnOutcome.FAILED -> ThreadStatus.FAILED
+    // Like a failure, shown whether or not it was seen; unlike one, over by itself when the limit resets.
+    isLimited(thread, nowMs / 1000) -> ThreadStatus.LIMITED
     thread.outcome == TurnOutcome.DONE && !selected && (thread.finishedAt ?: 0) > thread.readAt -> ThreadStatus.DONE_UNREAD
     else -> ThreadStatus.IDLE
   }
@@ -46,6 +52,8 @@ data class ThreadRow(
   val selected: Boolean = false,
   /** The project's name, for searching. */
   val project: String = "",
+  /** Something short about the status, at the row's right: `resets in 1h 12m`. */
+  val note: String = "",
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -166,7 +174,7 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
     if (thread.id in scratchIds) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
   fun agent(thread: J3Thread) = AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
   fun row(thread: J3Thread, withProject: Boolean): ThreadRow {
-    val status = threadStatus(thread, selected = thread.id == selectedId)
+    val status = threadStatus(thread, selected = thread.id == selectedId, nowMs = nowMs)
     val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
     return ThreadRow(
       threadId = thread.id,
@@ -180,6 +188,7 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
       status = status,
       selected = thread.id == selectedId,
       project = project(thread),
+      note = if (status == ThreadStatus.LIMITED) thread.limitedUntil?.let { "resets in ${duration(it - nowMs / 1000)}" } ?: "" else "",
       time = when {
         live -> thread.turnStartedAt?.let { elapsed((nowMs - it) / 1000) } ?: ""
         else -> thread.finishedAt?.let { age(((nowMs - it) / 1000).coerceAtLeast(0)) } ?: ""
@@ -197,10 +206,10 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
   if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, withProject = false) })
   val settled = threads.filter { it.state == ThreadState.SETTLED }
   if (settled.isNotEmpty()) groups += ThreadGroup("Settled", settled.map { row(it, withProject = true) })
-  // Needing the user: an open approval or question, and a failure they have not looked at yet.
+  // Needing the user: an open approval or question, and a failure or a limit they have not looked at yet.
   val needsYou = threads.filter {
     it.state == ThreadState.WAITING ||
-    (it.state == ThreadState.IDLE && it.outcome == TurnOutcome.FAILED && it.id != selectedId && (it.finishedAt ?: 0) > it.readAt)
+    (it.state == ThreadState.IDLE && (it.outcome == TurnOutcome.FAILED || isLimited(it, nowMs / 1000)) && it.id != selectedId && (it.finishedAt ?: 0) > it.readAt)
   }
   val workingCount = threads.count { it.state == ThreadState.WORKING }
   val summary = listOfNotNull(

@@ -195,6 +195,42 @@ class ThreadsPanelStateTest {
     assertEquals("", threadsPanelState(listOf(failed), now, selectedId = "A").summary)
   }
 
+  private fun limited(until: Long? = now / 1000 + 72 * 60) = idle { it.copy(outcome = TurnOutcome.LIMITED, finishedAt = 5, readAt = 0, limitedUntil = until) }
+
+  @Test
+  fun `a thread a limit stopped is limited until the limit resets, seen or not`() {
+    assertEquals(ThreadStatus.LIMITED, threadStatus(limited(), nowMs = now))
+    assertEquals(ThreadStatus.LIMITED, threadStatus(limited().copy(readAt = 9), selected = true, nowMs = now))
+    // The agent did not say when: limited until something else happens in the thread.
+    assertEquals(ThreadStatus.LIMITED, threadStatus(limited(until = null), nowMs = now))
+    assertEquals(ThreadStatus.IDLE, threadStatus(limited(until = now / 1000), nowMs = now))
+    assertEquals(ThreadStatus.IDLE, threadStatus(limited(until = now / 1000 - 60), nowMs = now))
+    // A limit on the thread's usage is not the thread's state: only how its own last turn ended is.
+    val high = idle { it.copy(outcome = TurnOutcome.DONE, finishedAt = 5, readAt = 9, usage = j3.usage.ThreadUsage(1, 2, limits = listOf(j3.usage.UsageLimit("five_hour", "rejected", 100.0, now / 1000 + 60)))) }
+    assertEquals(ThreadStatus.IDLE, threadStatus(high, nowMs = now))
+    assertEquals(ThreadStatus.SETTLED, threadStatus(limited().copy(state = ThreadState.SETTLED), nowMs = now))
+  }
+
+  @Test
+  fun `a limited row says Limited and when the limit resets`() {
+    val row = threadsPanelState(listOf(limited()), now).groups.single().rows.single()
+    assertEquals(listOf("Limited", "resets in 1h 12m", "Replay"), listOf(row.statusLabel, row.note, row.subtitle))
+    assertEquals(false, row.live)
+    assertEquals("", threadsPanelState(listOf(limited(until = null)), now).groups.single().rows.single().note)
+    val over = threadsPanelState(listOf(limited(until = now / 1000 - 1)), now).groups.single().rows.single()
+    assertEquals("" to "", over.statusLabel to over.note)
+    assertEquals("", threadsPanelState(listOf(idle()), now).groups.single().rows.single().note)
+  }
+
+  @Test
+  fun `a limited thread needs the user until they have seen it`() {
+    assertEquals("1 needs you" to "A", threadsPanelState(listOf(limited()), now).let { it.summary to it.needsYouId })
+    assertEquals("", threadsPanelState(listOf(limited().copy(readAt = 9)), now).summary)
+    assertEquals("", threadsPanelState(listOf(limited()), now, selectedId = "A").summary)
+    // Once the limit has reset there is nothing left to do about it.
+    assertEquals("", threadsPanelState(listOf(limited(until = now / 1000 - 1)), now).summary)
+  }
+
   // --- the window's title bar -------------------------------------------------------------------------------------------
 
   @Test

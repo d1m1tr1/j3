@@ -1,6 +1,8 @@
 package j3.threads
 
 import j3.J3Paths
+import j3.usage.ContinueStep
+import j3.usage.continueStep
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -186,6 +188,40 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
       threads[id] = read
     }
     changed(id)
+  }
+
+  /**
+   * Notes the user's wish that the thread goes on by itself at [at] (seconds since 1970), or takes it back with null.
+   * Like [markRead] this is not counted as the thread's last update: an update after it means the user acted first.
+   */
+  fun setContinueAt(id: String, at: Long?) {
+    synchronized(lock) {
+      val current = threads[id] ?: return
+      val asked = current.copy(continueAt = at, continueAskedAt = if (at == null) null else current.updatedAt)
+      if (asked == current) return
+      write(asked)
+      threads[id] = asked
+    }
+    changed(id)
+  }
+
+  /**
+   * What is to be done at [now] about the thread's wish to go on by itself, decided and noted in one step: when the
+   * answer is to send or to forget, the wish is gone from the thread before this returns, so it is acted on once.
+   */
+  fun takeContinue(id: String, now: Long): ContinueStep {
+    val step = synchronized(lock) {
+      val current = threads[id] ?: return ContinueStep.None
+      val step = continueStep(current, now)
+      if (step != ContinueStep.Send && step != ContinueStep.Forget) return step
+      val taken = current.copy(continueAt = null, continueAskedAt = null)
+      // On disk first: a wish that could not be taken off the thread there is not acted on, or a restart would act on it again.
+      write(taken)
+      threads[id] = taken
+      step
+    }
+    changed(id)
+    return step
   }
 
   /** Makes a finished thread ask to be looked at again. */

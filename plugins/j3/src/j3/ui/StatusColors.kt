@@ -21,7 +21,7 @@ fun statusColor(status: ThreadStatus): Color {
     ThreadStatus.WORKING -> if (dark) Color(0xFF7EC482) else Color(0xFF2E7D32)
     ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> if (dark) Color(0xFFF2C55C) else Color(0xFF9A6700)
     ThreadStatus.DONE_UNREAD -> if (dark) Color(0xFFA8C4FF) else Color(0xFF2F5BD3)
-    ThreadStatus.FAILED -> if (dark) Color(0xFFF08A8A) else Color(0xFFC62828)
+    ThreadStatus.FAILED, ThreadStatus.LIMITED -> if (dark) Color(0xFFF08A8A) else Color(0xFFC62828)
     ThreadStatus.IDLE, ThreadStatus.SETTLED -> JewelTheme.globalColors.text.info
   }
 }

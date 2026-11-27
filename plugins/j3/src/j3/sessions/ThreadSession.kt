@@ -258,6 +258,22 @@ class ThreadSession(
   }
 
   /**
+   * Sends [text] only if nothing is running and nothing is waiting, decided in one step: a message the user sends
+   * in the same moment is either seen here, and nothing is sent, or comes after and waits behind this one.
+   */
+  fun submitIfIdle(text: String): Boolean {
+    if (text.isBlank()) return false
+    val token = synchronized(gate) {
+      if (workerActive || pending.isNotEmpty()) return false
+      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), text), onAccepted = {}, immediate = true))
+      publishQueued()
+      claim()
+    }
+    launchWorker(token)
+    return true
+  }
+
+  /**
    * Starts a turn that belongs to this session, not to whoever asked for it. The chat tab uses this: closing the tab
    * must not cut a running turn short or leave the agent working unrecorded. The job ends when the session is idle again.
    */
@@ -503,6 +519,8 @@ class ThreadSession(
     running.set(true)
     var endedNormally = false
     var broken: String? = null
+    // What the agent said about the account's limits during this turn, by window; the last word on each counts.
+    val turnLimits = HashMap<String?, j3.usage.UsageLimit>()
     // Counted by the messages that started a turn: a steered one went into a turn that was already there.
     val before = store.transcript(threadId)
     val turn = nextTurn(before)
@@ -519,6 +537,8 @@ class ThreadSession(
         it.copy(
           state = ThreadState.WORKING, title = if (first) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
+          // A new turn is the user acting: what was noted about a limit that ended the last one is over.
+          limitedUntil = null, continueAt = null, continueAskedAt = null, limitDismissed = false,
         )
       }
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
@@ -592,6 +612,7 @@ class ThreadSession(
           is AgentEvent.ModeChanged -> modeChanged(connection, event.modeId, reducer, number)
           // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
           is AgentEvent.Usage -> {
+            for (limit in event.usage.limits) turnLimits[limit.kind] = limit
             val merged = event.usage.after(store.get(threadId)?.usage)
             // Agents repeat themselves; an update that changes nothing is not written to disk again.
             if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
@@ -601,6 +622,8 @@ class ThreadSession(
           is AgentEvent.TurnEnded -> {
             if (stopRequested) store.append(threadId, reducer.notice("Stopped.", isError = false))
             else if (event.reason == "end_turn") endedNormally = true
+            // Ended for a reason of the agent's own in a turn in which it reported a limit as reached: said in words.
+            else if (turnLimits.values.any { it.status == REJECTED }) store.append(threadId, reducer.notice("Usage limit reached.", isError = true))
           }
           else -> {}
         }
@@ -621,14 +644,14 @@ class ThreadSession(
       }
       finally {
         running.set(false)
-        finishTurn(turn, endedNormally && !stopRequested, broken)
+        finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED })
       }
     }
     return endedNormally && !stopRequested
   }
 
   /** Back to idle, with how the turn ended for the thread list to show. */
-  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?) {
+  private fun finishTurn(turn: Int, endedNormally: Boolean, broken: String?, reached: List<j3.usage.UsageLimit>) {
     val items = store.transcript(threadId)
     val error = items.drop(items.indexOfLast { it.key == "t$turn-u" } + 1).filterIsInstance<TranscriptItem.Notice>().lastOrNull { it.isError }
     val outcome = when {
@@ -636,6 +659,9 @@ class ThreadSession(
       stopRequested -> TurnOutcome.STOPPED
       broken != null -> TurnOutcome.FAILED
       endedNormally -> TurnOutcome.DONE
+      // The turn did not finish, and in this very turn the agent said a limit is reached. A limit some earlier turn
+      // reported is still on the thread's usage and says nothing about why this one ended.
+      reached.isNotEmpty() -> TurnOutcome.LIMITED
       error != null -> TurnOutcome.FAILED
       // Ended for a reason of the agent's own (a length limit, a refusal) without reporting an error.
       else -> TurnOutcome.DONE
@@ -660,6 +686,9 @@ class ThreadSession(
         state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
         turnStartedAt = null, finishedAt = System.currentTimeMillis(), outcome = outcome,
         problem = if (outcome == TurnOutcome.FAILED) (broken ?: error?.text)?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
+        // With several windows reached the thread can go on when the last of them has reset; one without a time makes that unknown.
+        limitedUntil = if (outcome == TurnOutcome.LIMITED && reached.none { l -> l.resetsAt == null }) reached.maxOf { l -> l.resetsAt!! } else null,
+        continueAt = null, continueAskedAt = null, limitDismissed = false,
       )
     }
   }
@@ -1100,6 +1129,7 @@ class ThreadSession(
 
   private companion object {
     const val TITLE_LENGTH = 60
+    const val REJECTED = "rejected"
     val TURN_KEY = Regex("^(?:setup-)?t(\\d+)(?:-|$)")
   }
 }

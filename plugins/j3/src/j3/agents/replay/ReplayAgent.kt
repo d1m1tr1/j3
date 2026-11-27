@@ -284,6 +284,17 @@ private class ReplaySession(override val sessionId: SessionId, private val model
       emit(Event.PromptResponseEvent(PromptResponse(StopReason.END_TURN)))
       return@flow
     }
+    if (prompt.trim() == "limit") {
+      // Stopped by the account's limit, the way Claude's adapter tells it: a rejected window that resets in two
+      // minutes, beside the answer, and a turn that ends as a refusal.
+      val resets = System.currentTimeMillis() / 1000 + 120
+      val limit = kotlinx.serialization.json.Json.parseToJsonElement(
+        """{"_claude/rateLimit":{"status":"rejected","rateLimitType":"five_hour","resetsAt":$resets,"utilization":1.0}}""")
+      emit(Event.SessionUpdateEvent(SessionUpdate.UsageUpdate(180_000, 200_000, com.agentclientprotocol.model.Cost(1.87, "USD"), limit)))
+      emit(Event.SessionUpdateEvent(SessionUpdate.AgentMessageChunk(ContentBlock.Text("You have reached your 5-hour limit."))))
+      emit(Event.PromptResponseEvent(PromptResponse(StopReason.REFUSAL)))
+      return@flow
+    }
     if (prompt.trim() in setOf("model", "mode", "effort", "pwd")) {
       // Says which model, mode, effort or folder the session has, so a test can see what reached the agent.
       val answer = when (prompt.trim()) { "model" -> model; "mode" -> mode; "pwd" -> cwd; else -> effort }

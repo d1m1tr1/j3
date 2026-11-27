@@ -44,15 +44,18 @@ fun usageLines(usage: ThreadUsage?, nowSeconds: Long, context: Boolean = true): 
   return lines
 }
 
+/** A window by its name: `5-hour limit`, `Weekly limit`; `Limit` for one j3 has no name for. */
+internal fun limitLabel(kind: String?): String = when (kind) {
+  "five_hour" -> "5-hour limit"
+  "seven_day" -> "Weekly limit"
+  "seven_day_opus" -> "Weekly Opus limit"
+  "seven_day_sonnet" -> "Weekly Sonnet limit"
+  "seven_day_overage_included" -> "Weekly limit with extra usage"
+  else -> "Limit"
+}
+
 internal fun limitLine(limit: UsageLimit, now: Long): String? {
-  val label = when {
-    limit.kind == "five_hour" -> "5-hour limit"
-    limit.kind == "seven_day" -> "Weekly limit"
-    limit.kind == "seven_day_opus" -> "Weekly Opus limit"
-    limit.kind == "seven_day_sonnet" -> "Weekly Sonnet limit"
-    limit.kind == "seven_day_overage_included" -> "Weekly limit with extra usage"
-    else -> "Limit"
-  }
+  val label = limitLabel(limit.kind)
   // Once the window has reset, what was reported about it is about the past: nothing is shown until the agent says more.
   if (limit.resetsAt != null && limit.resetsAt <= now) return null
   val reset = limit.resetsAt?.let { "resets in ${duration(it - now)}" }

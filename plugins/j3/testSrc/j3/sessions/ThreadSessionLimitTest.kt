@@ -1,0 +1,188 @@
+package j3.sessions
+
+import j3.agents.AgentConnection
+import j3.agents.AgentDefinition
+import j3.agents.AgentDefinitions
+import j3.agents.AgentEvent
+import j3.agents.SessionInfo
+import j3.agents.agentTest
+import j3.agents.replay.ReplayAgent
+import j3.threads.ThreadState
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.threads.TurnOutcome
+import j3.usage.ThreadUsage
+import j3.usage.UsageLimit
+import j3.withTempHome
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Path
+
+class ThreadSessionLimitTest {
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession) {
+    fun thread() = store.get(id)!!
+    fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>()
+    fun users() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
+  }
+
+  private fun fixture(background: CoroutineScope, agent: AgentDefinition = AgentDefinitions.replay, model: String? = null): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", agent.id, model, "New thread").id
+    return Fixture(store, id, ThreadSession(id, store, agent, background))
+  }
+
+  private val reset = System.currentTimeMillis() / 1000 + 3_600
+  private fun rejected(kind: String = "five_hour", until: Long? = reset) = AgentEvent.Usage(ThreadUsage(10, 100, limits = listOf(UsageLimit(kind, "rejected", 100.0, until)), limitsAt = 1))
+  private fun allowed() = AgentEvent.Usage(ThreadUsage(10, 100, limits = listOf(UsageLimit("five_hour", "allowed", 40.0, reset)), limitsAt = 2))
+
+  /** An agent that plays, for each prompt, the events [script] gives for it. */
+  private fun scripted(script: (String) -> List<AgentEvent>) = AgentDefinition("fake", "Fake") {
+    object : AgentConnection {
+      override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+      override fun prompt(text: String): Flow<AgentEvent> = flow { for (event in script(text)) emit(event) }
+      override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+      override suspend fun selectModel(modelId: String) {}
+      override suspend fun selectEffort(effortId: String) {}
+      override suspend fun selectMode(modeId: String) = true
+      override suspend fun cancel() {}
+      override fun close() {}
+    }
+  }
+
+  @Test
+  fun `a turn the agent ends because a limit is reached leaves the thread limited until the reset, and says so`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val before = System.currentTimeMillis() / 1000
+      f.session.send("limit")
+      val thread = f.thread()
+      assertEquals(ThreadState.IDLE to TurnOutcome.LIMITED, thread.state to thread.outcome)
+      assertTrue(thread.limitedUntil!! in (before + 119)..(before + 125), "resets at ${thread.limitedUntil}, now $before")
+      assertEquals(null, thread.problem)
+      assertEquals(listOf(TranscriptItem.Notice("", "Usage limit reached.", true)), f.notices().map { it.copy(key = "") })
+      assertEquals("rejected", thread.usage!!.limits.single().status)
+      // The next turn starts clean, and one that ends well is done.
+      f.session.send("count")
+      assertEquals(listOf(TurnOutcome.DONE, null), f.thread().let { listOf(it.outcome, it.limitedUntil) })
+    }
+  }
+
+  @Test
+  fun `a rejected limit left on the thread by an earlier turn does not make a later failure a limit`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, scripted { text ->
+        if (text == "limit") listOf(rejected(), AgentEvent.TurnEnded("refusal")) else listOf(AgentEvent.MessageChunk("partial"), AgentEvent.Failed("Agent process exited (code 1)"))
+      })
+      f.session.send("limit")
+      assertEquals(TurnOutcome.LIMITED to reset, f.thread().let { it.outcome to it.limitedUntil })
+      f.session.send("go")
+      val thread = f.thread()
+      // The rejected window is still what the agent last said about the account. This turn did not end by it.
+      assertEquals("rejected", thread.usage!!.limits.single().status)
+      assertEquals(listOf(TurnOutcome.FAILED, null, "Agent process exited (code 1)"), listOf(thread.outcome, thread.limitedUntil, thread.problem))
+    }
+  }
+
+  @Test
+  fun `only a limit reported as rejected in a turn that did not end well counts`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, scripted { text ->
+        when (text) {
+          // Reported, and the agent finished all the same.
+          "finished" -> listOf(rejected(), AgentEvent.MessageChunk("done"), AgentEvent.TurnEnded("end_turn"))
+          // High is not reached.
+          "high" -> listOf(allowed(), AgentEvent.TurnEnded("refusal"))
+          // The agent took it back within the turn.
+          "back" -> listOf(rejected(), allowed(), AgentEvent.TurnEnded("max_tokens"))
+          // The agent died saying so.
+          "died" -> listOf(rejected("seven_day", null), AgentEvent.Failed("rate limited"))
+          else -> listOf(rejected(), rejected("seven_day", reset + 500), AgentEvent.TurnEnded("refusal"))
+        }
+      })
+      f.session.send("finished")
+      assertEquals(TurnOutcome.DONE to null, f.thread().let { it.outcome to it.limitedUntil })
+      f.session.send("high")
+      assertEquals(TurnOutcome.DONE to null, f.thread().let { it.outcome to it.limitedUntil })
+      f.session.send("back")
+      assertEquals(TurnOutcome.DONE to null, f.thread().let { it.outcome to it.limitedUntil })
+      f.session.send("died")
+      assertEquals(TurnOutcome.LIMITED to null, f.thread().let { it.outcome to it.limitedUntil })
+      // Two windows reached: the thread can go on when the later one has reset.
+      f.session.send("both")
+      assertEquals(TurnOutcome.LIMITED to reset + 500, f.thread().let { it.outcome to it.limitedUntil })
+    }
+  }
+
+  @Test
+  fun `a turn the user stopped is a stopped one, whatever the agent said about limits`() = withTempHome {
+    agentTest { background ->
+      val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val agent = AgentDefinition("fake", "Fake") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow {
+            emit(rejected())
+            emit(AgentEvent.MessageChunk("working"))
+            cancelled.await()
+            emit(AgentEvent.TurnEnded("cancelled"))
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() { cancelled.complete(Unit) }
+          override fun close() {}
+        }
+      }
+      val f = fixture(background, agent)
+      val turn = launch { f.session.send("go") }
+      withTimeout(10_000) { while (f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage }) delay(10) }
+      f.session.stop()
+      turn.join()
+      assertEquals(TurnOutcome.STOPPED to null, f.thread().let { it.outcome to it.limitedUntil })
+    }
+  }
+
+  @Test
+  fun `a new turn takes a wish to continue at reset and a closed note with it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("limit")
+      f.store.setContinueAt(f.id, f.thread().limitedUntil)
+      f.store.update(f.id) { it.copy(limitDismissed = true) }
+      f.session.send("limit")
+      assertEquals(listOf(TurnOutcome.LIMITED, null, null, false), f.thread().let { listOf(it.outcome, it.continueAt, it.continueAskedAt, it.limitDismissed) })
+    }
+  }
+
+  @Test
+  fun `a message for an idle thread only is sent when nothing runs and nothing waits, and not otherwise`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, model = ReplayAgent.SLOW)
+      assertEquals(true, f.session.submitIfIdle("count"))
+      withTimeout(10_000) { while (f.thread().state != ThreadState.IDLE || f.users().isEmpty()) delay(10) }
+      assertEquals(listOf("count"), f.users())
+      // While a turn runs it is not queued behind it: whoever asked wanted "now, if idle".
+      // Handed over the way the chat does: the thread shows idle a moment before the session is free again.
+      val turn = f.session.start("long")
+      withTimeout(10_000) { while (f.store.transcript(f.id).count { it is TranscriptItem.AgentMessage } < 2) delay(10) }
+      assertEquals(false, f.session.submitIfIdle("continue"))
+      assertTrue(f.session.queued.value.isEmpty())
+      // Nor ahead of a message that waits after a stop.
+      f.session.queue("mode")
+      f.session.stop()
+      turn.join()
+      assertEquals(listOf("mode"), f.session.queued.value.map { it.text })
+      assertEquals(false, f.session.submitIfIdle("continue"))
+      assertEquals(false, f.session.submitIfIdle("  "))
+      assertEquals(listOf("count", "long"), f.users())
+    }
+  }
+}

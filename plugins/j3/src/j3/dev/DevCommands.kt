@@ -88,6 +88,13 @@ internal class DevCommands : ProjectActivity {
             val asked = codex?.let { j3.usage.usageBarText(listOf(j3.usage.AgentLimits("Codex", it, now)), now) }
             LOG.info("j3 dev usage-bar: shown='${j3.usage.usageBarText(j3.usage.AccountUsageService.getInstance().usage.value, now)}' codexAsked='$asked'")
           }
+          "limit" -> {
+            // A Replay turn that a limit ends: the row says Limited and the note sits over the composer.
+            val id = say(project, "limit")
+            val thread = ThreadSessions.getInstance().store.get(id)
+            val now = System.currentTimeMillis() / 1000
+            LOG.info("j3 dev limit: outcome=${thread?.outcome} resetsIn=${thread?.limitedUntil?.minus(now)}s banner=${thread?.let { j3.usage.limitBanner(it, "Replay", now) }}")
+          }
           "markdown" -> say(project, "markdown")
           "find" -> {
             say(project, "markdown")

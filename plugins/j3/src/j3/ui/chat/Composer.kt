@@ -395,6 +395,18 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
         })
       }
     }
+    state.limit?.let { limit ->
+      // Sending is not blocked: a message goes out, or queues, as usual.
+      Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(limit.text, color = j3.ui.statusColor(j3.ui.ThreadStatus.LIMITED), maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+        if (limit.scheduled) {
+          Text(state.continueLabel ?: "Will continue at reset", color = colors.text.info, maxLines = 1)
+          Text("Cancel", color = colors.outlines.focused, modifier = Modifier.clickable { model.cancelContinue() })
+        }
+        else if (limit.canContinueAtReset) Text("Continue at reset", color = colors.outlines.focused, modifier = Modifier.clickable { model.continueAtReset() })
+        Text("Dismiss", color = colors.text.info, modifier = Modifier.clickable { model.dismissLimit() })
+      }
+    }
     if (menu) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
     TextArea(
       state = input,

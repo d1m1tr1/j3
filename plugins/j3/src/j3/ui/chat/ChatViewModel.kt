@@ -23,6 +23,10 @@ import j3.threads.ThreadState
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.usage.ThreadUsage
+import j3.usage.LimitBanner
+import j3.usage.continueLabel
+import j3.usage.isLimited
+import j3.usage.limitBanner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +79,10 @@ data class ChatState(
   val question: TranscriptItem.Question? = null,
   /** What the agent last reported about context and cost, for the meter. Null before its first report. */
   val usage: ThreadUsage? = null,
+  /** The note over the composer after a limit ended the thread's last turn. Null when there is nothing to say. */
+  val limit: LimitBanner? = null,
+  /** `Will continue at 14:30`, once the user asked for that. */
+  val continueLabel: String? = null,
 )
 
 /** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
@@ -149,6 +157,13 @@ class ChatViewModel(
     scope.launch { session.commands.collect { refresh() } }
     scope.launch { session.promptCapabilities.collect { refresh() } }
     scope.launch { session.canSteer.collect { refresh() } }
+    // "resets in…" moves with the clock, and the note goes when the limit has reset.
+    scope.launch {
+      while (true) {
+        delay(LIMIT_TICK_MS)
+        if (_state.value.limit != null) refresh()
+      }
+    }
     scope.launch(rowQueue) {
       loadRowFacts()
       tidyRow()
@@ -530,6 +545,29 @@ class ChatViewModel(
     scope.launch { session.answer(permissionKey, choiceId) }
   }
 
+  /** The thread goes on by itself when the limit that stopped it resets: `continue` is sent then, once. */
+  fun continueAtReset() {
+    scope.launch(Dispatchers.IO) {
+      val thread = store.get(threadId) ?: return@launch
+      val until = thread.limitedUntil ?: return@launch
+      if (isLimited(thread, now())) store.setContinueAt(threadId, until)
+    }
+  }
+
+  /** Takes [continueAtReset] back. */
+  fun cancelContinue() {
+    scope.launch(Dispatchers.IO) { store.setContinueAt(threadId, null) }
+  }
+
+  /** Closes the note about the limit. A wish to continue at reset goes with it. */
+  fun dismissLimit() {
+    scope.launch(Dispatchers.IO) {
+      if (store.get(threadId) != null) store.update(threadId) { it.copy(limitDismissed = true, continueAt = null, continueAskedAt = null) }
+    }
+  }
+
+  private fun now() = System.currentTimeMillis() / 1000
+
   /** Answers the agent's open question. Null [answers] dismiss it without an answer. */
   fun answerQuestion(key: String, answers: Map<String, List<String>>?) {
     scope.launch { session.answerQuestion(key, answers) }
@@ -549,6 +587,7 @@ class ChatViewModel(
 
   private companion object {
     const val DRAFT_WRITE_MS = 500L
+    const val LIMIT_TICK_MS = 20_000L
   }
 
   private fun read(): ChatState {
@@ -577,6 +616,8 @@ class ChatViewModel(
       canSteer = session.canSteer.value,
       question = openQuestion(items, running),
       usage = thread?.usage,
+      limit = thread?.let { limitBanner(it, agent?.name ?: agentName, now()) },
+      continueLabel = thread?.let { continueLabel(it) },
       agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
       newThread = if (thread == null || facts == null) null else newThreadChoices(
         thread, hasMessages(thread, items), projects(), facts.isRepository, facts.branches, facts.scratch,

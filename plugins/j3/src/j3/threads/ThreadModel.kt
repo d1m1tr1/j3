@@ -25,7 +25,12 @@ enum class ThreadState {
 }
 
 /** How a thread's last turn ended. */
-enum class TurnOutcome { DONE, FAILED, STOPPED }
+enum class TurnOutcome {
+  DONE, FAILED, STOPPED,
+
+  /** The turn did not finish because the agent reported, during it, that an account limit is reached. */
+  LIMITED,
+}
 
 /** One conversation with one agent about one project folder. */
 @Serializable
@@ -64,6 +69,14 @@ data class J3Thread(
   val question: Boolean = false,
   /** The branch the thread's worktree starts from; null for where the checkout is when the worktree is made. */
   val baseBranch: String? = null,
+  /** After a turn that a limit ended: when that limit resets, in seconds since 1970. Null when the agent did not say. */
+  val limitedUntil: Long? = null,
+  /** The user asked for the thread to go on by itself at this time, in seconds since 1970. */
+  val continueAt: Long? = null,
+  /** What [updatedAt] was when the user asked for that: a later update means the user did something else first. */
+  val continueAskedAt: Long? = null,
+  /** The user closed the note about the limit. */
+  val limitDismissed: Boolean = false,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath

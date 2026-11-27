@@ -75,6 +75,33 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `a thread a limit stopped shows the note, and the user can ask it to continue at reset, take that back, or close the note`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(null, f.model.state.value.limit)
+      f.model.send("limit")
+      val limited = f.model.await { it.limit != null }
+      assertTrue(limited.limit!!.text.startsWith("Replay's 5-hour limit is reached · resets in "), limited.limit!!.text)
+      assertEquals(listOf(true, false, null), listOf(limited.limit!!.canContinueAtReset, limited.limit!!.scheduled, limited.continueLabel))
+      val until = f.store.get(f.id)!!.limitedUntil!!
+      f.model.continueAtReset()
+      val asked = f.model.await { it.limit?.scheduled == true }
+      assertTrue(asked.continueLabel!!.startsWith("Will continue at "), asked.continueLabel)
+      assertEquals(until, f.store.get(f.id)!!.continueAt)
+      f.model.cancelContinue()
+      assertEquals(null, f.model.await { it.limit?.scheduled == false }.continueLabel)
+      assertEquals(null, f.store.get(f.id)!!.continueAt)
+      f.model.continueAtReset()
+      f.model.await { it.limit?.scheduled == true }
+      f.model.dismissLimit()
+      f.model.await { it.limit == null }
+      assertEquals(null, f.store.get(f.id)!!.continueAt)
+      // Closing the note does not change what the thread is: its last turn was still ended by the limit.
+      assertEquals(j3.threads.TurnOutcome.LIMITED, f.store.get(f.id)!!.outcome)
+    }
+  }
+
+  @Test
   fun `the state says when the running turn started, and stops saying so when it is over`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

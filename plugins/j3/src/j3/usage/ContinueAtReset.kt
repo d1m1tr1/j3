@@ -1,0 +1,80 @@
+package j3.usage
+
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+import j3.threads.TurnOutcome
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import j3.threads.ThreadStore
+import java.time.ZoneId
+
+/** The word sent into a thread that the user asked to go on at reset. */
+const val CONTINUE = "continue"
+
+/** The note over the composer of a thread whose last turn a limit ended. */
+data class LimitBanner(val text: String, val canContinueAtReset: Boolean, val scheduled: Boolean)
+
+/** Whether the thread's last turn was ended by a limit that has not reset at [now] (seconds since 1970). */
+fun isLimited(thread: J3Thread, now: Long): Boolean =
+  thread.state == ThreadState.IDLE && thread.outcome == TurnOutcome.LIMITED && (thread.limitedUntil == null || thread.limitedUntil > now)
+
+/** `Claude's 5-hour limit is reached · resets in 1h 12m`. Null for a thread that is not limited, or whose note was closed. */
+fun limitBanner(thread: J3Thread, agentName: String, now: Long): LimitBanner? {
+  if (!isLimited(thread, now) || thread.limitDismissed) return null
+  val until = thread.limitedUntil
+  // The window that ended the turn: the rejected one that resets when the thread says its limit does.
+  val kind = thread.usage?.limits?.firstOrNull { it.status == "rejected" && it.resetsAt == until }?.kind
+  val name = if (kind == null) "usage limit" else limitLabel(kind).let { if (it == "Limit") "usage limit" else it.replaceFirstChar(Char::lowercaseChar) }
+  val text = "$agentName's $name is reached" + (until?.let { " · resets in ${duration(it - now)}" } ?: "")
+  return LimitBanner(text, canContinueAtReset = until != null, scheduled = thread.continueAt != null)
+}
+
+/** `Will continue at 14:30`; null when the user did not ask for it. */
+fun continueLabel(thread: J3Thread, zone: ZoneId = ZoneId.systemDefault()): String? =
+  thread.continueAt?.let { "Will continue at " + CLOCK.format(Instant.ofEpochSecond(it).atZone(zone)) }
+
+private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
+
+/** What the scheduler should do now for a thread: nothing, wait until a time, send, or forget the request. */
+sealed interface ContinueStep {
+  data object None : ContinueStep
+  data class Wait(val untilSeconds: Long) : ContinueStep
+  data object Send : ContinueStep
+  data object Forget : ContinueStep
+}
+
+fun continueStep(thread: J3Thread, now: Long): ContinueStep {
+  val at = thread.continueAt ?: return ContinueStep.None
+  return when {
+    // Running, waiting for an answer, or settled: the thread is not where the user left it.
+    thread.state != ThreadState.IDLE -> ContinueStep.Forget
+    // Another turn ended since, some other way.
+    thread.outcome != TurnOutcome.LIMITED -> ContinueStep.Forget
+    // Anything that changed the thread after the request: the user acted first.
+    thread.continueAskedAt == null || thread.updatedAt > thread.continueAskedAt -> ContinueStep.Forget
+    now < at -> ContinueStep.Wait(at)
+    else -> ContinueStep.Send
+  }
+}
+
+/**
+ * Sends `continue` into the threads whose user asked for it, when their limit has reset. It holds no timer: each
+ * [tick] asks [continueStep] about every thread with the time as it is then, so a machine that slept or a clock that
+ * was set cannot make it send twice or never. [send] returns false when the thread turned out to be busy.
+ */
+class ContinueAtReset(
+  private val store: ThreadStore,
+  private val now: () -> Long = { System.currentTimeMillis() / 1000 },
+  private val send: (threadId: String) -> Boolean,
+) {
+  @Synchronized
+  fun tick() {
+    val time = now()
+    for (thread in store.list()) {
+      if (thread.continueAt == null) continue
+      // The wish is taken off the thread before anything is sent, in one step with deciding: sent at most once,
+      // whatever happens to the sending.
+      if (store.takeContinue(thread.id, time) == ContinueStep.Send) send(thread.id)
+    }
+  }
+}
