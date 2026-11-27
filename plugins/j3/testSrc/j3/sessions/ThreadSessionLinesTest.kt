@@ -111,22 +111,25 @@ class ThreadSessionLinesTest {
       // The first count is slow: the second turn ends while it runs.
       val calls = java.util.concurrent.atomic.AtomicInteger()
       val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
-      val seen = java.util.concurrent.CopyOnWriteArrayList<Int?>()
+      val firstStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val secondStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val second = kotlinx.coroutines.CompletableDeferred<Unit>()
       val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), countLines = { _, _ ->
-        if (calls.incrementAndGet() == 1) { kotlinx.coroutines.runBlocking { slow.await() }; 1 to 1 } else 7 to 2
+        if (calls.incrementAndGet() == 1) { firstStarted.complete(Unit); kotlinx.coroutines.runBlocking { slow.await() }; 1 to 1 }
+        else { secondStarted.complete(Unit); kotlinx.coroutines.runBlocking { second.await() }; 7 to 2 }
       })
-      val watching = launch { store.revision.collect { seen += store.get(id)?.linesAdded } }
       session.send("pwd")
+      withTimeout(10_000) { firstStarted.await() }
       session.send("pwd")
-      delay(200)
       assertEquals(1, calls.get())
       slow.complete(Unit)
+      // The second count has started, so the first is over: what it counted was not written.
+      withTimeout(10_000) { secondStarted.await() }
+      assertNull(store.get(id)!!.linesAdded)
+      second.complete(Unit)
       withTimeout(10_000) { while (store.get(id)!!.linesAdded != 7) delay(10) }
-      delay(200)
-      watching.cancel()
       assertEquals(7 to 2, store.get(id)!!.let { it.linesAdded to it.linesRemoved })
       assertEquals(2, calls.get())
-      assertEquals(false, 1 in seen)
     }
   }
 
@@ -141,15 +144,17 @@ class ThreadSessionLinesTest {
       val running = java.util.concurrent.atomic.AtomicInteger()
       val most = java.util.concurrent.atomic.AtomicInteger()
       val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val firstStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
       val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), countLines = { _, _ ->
         most.accumulateAndGet(running.incrementAndGet(), ::maxOf)
         val call = calls.incrementAndGet()
-        if (call == 1) kotlinx.coroutines.runBlocking { slow.await() }
+        if (call == 1) { firstStarted.complete(Unit); kotlinx.coroutines.runBlocking { slow.await() } }
         running.decrementAndGet()
         call to 0
       })
-      repeat(5) { session.send("pwd") }
-      delay(300)
+      session.send("pwd")
+      withTimeout(10_000) { firstStarted.await() }
+      repeat(4) { session.send("pwd") }
       assertEquals(1, calls.get())
       slow.complete(Unit)
       withTimeout(10_000) { while (store.get(id)!!.linesAdded != 2) delay(10) }

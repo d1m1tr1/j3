@@ -80,6 +80,8 @@ internal fun runProcess(
   dir: String, command: List<String>, timeoutSeconds: Long, environment: Map<String, String> = emptyMap(), maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
   /** Variables the command must not get, whatever this process has and whatever [environment] says. */
   unset: Set<String> = emptySet(),
+  /** How long the end of the output is waited for after the command ended. */
+  readerWaitMs: Long = 10_000,
 ): GitRun {
   run {
     val builder = ProcessBuilder(command).directory(Path.of(dir).toFile())
@@ -147,13 +149,20 @@ internal fun runProcess(
       reader.join(2_000)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} did not finish within $timeoutSeconds seconds.")
     }
-    reader.join(10_000)
+    reader.join(readerWaitMs)
     if (overflow.get()) {
       killAndWait(process)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} printed more than ${maxOutputBytes / 1024} KB.")
     }
-    // A reader that is still going after the wait may be writing: what it kept is not looked at.
-    val stdout = if (reader.isAlive) ByteArray(0) else kept.toByteArray()
+    // The command is over and the end of its output did not come: something it started holds the output open. What
+    // was read may be a part of the answer, and a part is never given out as an answer.
+    if (reader.isAlive) {
+      killAndWait(process)
+      try { process.inputStream.close() } catch (_: IOException) {}
+      try { process.errorStream.close() } catch (_: IOException) {}
+      return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end.")
+    }
+    val stdout = kept.toByteArray()
     errorReader.join(10_000)
     val errors = if (errorReader.isAlive) "" else keptErrors.toString(Charsets.UTF_8).trim()
     return GitRun(process.exitValue() == 0, stdout, errors)

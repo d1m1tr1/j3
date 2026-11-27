@@ -177,4 +177,16 @@ class GitCliTest {
     assertTrue(done.get())
     Files.delete(link)
   }
+
+  @Test
+  fun `a command whose output cannot be read to its end counts as failed, not as an empty answer`() {
+    val dir = Files.createTempDirectory("j3-git").toString()
+    val started = System.currentTimeMillis()
+    // The command ends, and something it started keeps its output open: the end of the output never comes.
+    val run = runProcess(dir, listOf("/bin/sh", "-c", "sleep 4 & echo partial"), timeoutSeconds = 30, readerWaitMs = 300)
+    assertTrue(System.currentTimeMillis() - started < 3_000)
+    assertFalse(run.ok)
+    assertEquals(0, run.stdout.size)
+    assertTrue(run.errors.contains("could not be read to its end"), run.errors)
+  }
 }
