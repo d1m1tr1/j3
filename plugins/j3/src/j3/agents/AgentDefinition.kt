@@ -26,6 +26,8 @@ class AgentDefinition(
   val planOptionModes: Map<String, PermissionMode> = emptyMap(),
   /** The accepting answers that mean "go on in the mode the thread had before it went into planning". */
   val planOptionsAsBefore: Set<String> = emptySet(),
+  /** How j3 finds out whether the agent is on this machine. */
+  val probe: ProbeWay = ProbeWay.BuiltIn,
   val connect: (CoroutineScope) -> AgentConnection,
 ) {
   /**
@@ -106,6 +108,10 @@ object AgentDefinitions {
       "exit-plan-auto" to PermissionMode.AUTO, "exit-plan-clear-auto" to PermissionMode.AUTO,
       "exit-plan-bypass" to PermissionMode.FULL_ACCESS, "exit-plan-clear-bypass" to PermissionMode.FULL_ACCESS,
     ),
+    // The adapter as it lies on the disk. A probe downloads nothing.
+    probe = ProbeWay.Handshake(
+      { EnvironmentUtil.getEnvironmentMap() }, "The ${claudePackage.name} is downloaded when the first thread starts.",
+    ) { withContext(Dispatchers.IO) { AgentInstaller().installed(claudePackage)?.let { listOf(it.toString()) } } },
   ) { scope ->
     // The login shell's environment, so the agent finds the same PATH and sign-in as a terminal would.
     ProcessAgentConnection(scope, EnvironmentUtil.getEnvironmentMap()) { _, onStatus ->
@@ -134,6 +140,7 @@ object AgentDefinitions {
     usageCommand = "/status",
     // "Implement this plan?" names no mode: Codex goes on as it was before planning.
     planOptionsAsBefore = setOf("implement_plan"),
+    probe = ProbeWay.Handshake({ EnvironmentUtil.getEnvironmentMap() }, "Codex needs Node.js: npx was not found on your PATH.") { env -> codexCommand(env) },
   ) { scope ->
     val env = EnvironmentUtil.getEnvironmentMap()
     ProcessAgentConnection(scope, env) { _, onStatus ->

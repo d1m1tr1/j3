@@ -1,0 +1,170 @@
+package j3.agents
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+
+class AgentProbeTest {
+  private fun agent(command: suspend (Map<String, String>) -> List<String>?) = AgentDefinition(
+    "fake", "Fake", probe = ProbeWay.Handshake({ mapOf("PATH" to "/usr/bin:/bin") }, "Fake is not on this machine.", command),
+  ) { error("a probe makes no connection") }
+
+  private fun probe(definition: AgentDefinition, limitMs: Long = 20_000): AgentState = runBlocking { withTimeout(30_000) { AgentProbe(limitMs).probe(definition) } }
+
+  private fun script(folder: Path, text: String): List<String> {
+    val file = folder.resolve("agent.sh")
+    Files.writeString(file, text)
+    return listOf("/bin/sh", file.toString())
+  }
+
+  /** The processes whose ids a script wrote into [file], one a line, that are still there. */
+  private fun alive(file: Path): List<Long> =
+    Files.readAllLines(file).mapNotNull { it.trim().toLongOrNull() }.filter { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) }
+
+  private fun pids(file: Path): Int = if (Files.exists(file)) Files.readAllLines(file).count { it.trim().toLongOrNull() != null } else 0
+
+  @Test
+  fun `the line says whether the agent is there, its version, and whether it is signed in`() {
+    assertEquals("Found · signed in", agentStateLine(AgentState(true, null, true, "")))
+    assertEquals("Found · not signed in", agentStateLine(AgentState(true, null, false, "")))
+    assertEquals("Not installed", agentStateLine(AgentState(false, null, null, "npx was not found")))
+    assertEquals("adapter 0.112.0 · signed in", agentStateLine(AgentState(true, "0.112.0", true, "")))
+    assertEquals("adapter 0.112.0 · sign-in not checked", agentStateLine(AgentState(true, "0.112.0", null, "sign-in not checked")))
+    assertEquals("Found · sign-in not checked", agentStateLine(AgentState(true, null, null, "")))
+    // What went wrong stands where the sign-in would.
+    assertEquals("Found · exited before it answered (code 3)", agentStateLine(AgentState(true, null, null, "exited before it answered (code 3)")))
+  }
+
+  @Test
+  fun `Replay is there, with no version and no sign-in to check`() {
+    assertEquals(AgentState(true, null, null, "part of j3"), probe(AgentDefinitions.replay))
+  }
+
+  @Test
+  fun `the built-in agents are probed by a handshake that installs nothing`() {
+    assertTrue(AgentDefinitions.claude.probe is ProbeWay.Handshake)
+    assertTrue(AgentDefinitions.codex.probe is ProbeWay.Handshake)
+  }
+
+  @Test
+  fun `an agent that is not on this machine is not installed, and nothing is started`() {
+    assertEquals(AgentState(false, null, null, "Fake is not on this machine."), probe(agent { null }))
+    val state = probe(agent { listOf("/nonexistent/agent", "--acp") })
+    assertEquals(false to null, state.found to state.signedIn)
+    assertEquals("Could not start the agent: /nonexistent/agent was not found.", state.detail)
+    // Looking for the program failed: said as it is.
+    assertEquals(AgentState(false, null, null, "Codex needs Node.js."), probe(agent { throw IllegalStateException("Codex needs Node.js.") }))
+  }
+
+  @Test
+  fun `a program that exits at once is there and failed, with what it said`() {
+    val state = probe(agent { listOf("/bin/sh", "-c", "echo 'no such option: --acp' >&2; echo second >&2; exit 3") })
+    assertEquals(AgentState(true, null, null, "exited before it answered (code 3): no such option: --acp"), state)
+    assertEquals("exited before it answered (code 0)", probe(agent { listOf("/bin/sh", "-c", "exit 0") }).detail)
+  }
+
+  @Test
+  fun `a handshake reads the version, opens no session, sends no prompt and leaves no process`(@TempDir folder: Path) {
+    val pids = folder.resolve("pids")
+    val received = folder.resolve("received")
+    val answer = """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.2.3"},"agentCapabilities":{"auth":{"status":{}}},"authMethods":[{"id":"login","name":"Log in"}]}}"""
+    // The program starts a child and waits for it, the way the Claude adapter runs the claude program.
+    val command = script(folder, """
+      echo ${'$'}${'$'} > '$pids'
+      sleep 60 &
+      echo ${'$'}! >> '$pids'
+      read line
+      echo "${'$'}line" > '$received'
+      echo 'a line that is no message'
+      echo '{"jsonrpc":"2.0","method":"note","params":{}}'
+      echo '$answer'
+      read asked
+      echo "${'$'}asked" >> '$received'
+      echo '{"jsonrpc":"2.0","id":2,"result":{"state":"authenticated"}}'
+      while read more; do echo "${'$'}more" >> '$received'; done
+      wait
+    """.trimIndent())
+    val state = probe(agent { command })
+    assertEquals(AgentState(true, "1.2.3", true, ""), state)
+    assertEquals(2, pids(pids), "the program and its child must have run, or this test proves nothing")
+    assertEquals(emptyList<Long>(), alive(pids), "the agent's process or its child is still there")
+    val sent = Files.readAllLines(received)
+    assertEquals(2, sent.size, sent.toString())
+    assertTrue(sent[0].contains("\"method\":\"initialize\""), sent[0])
+    assertTrue(sent[1].contains("\"method\":\"auth/status\""), sent[1])
+    assertFalse(sent.any { it.contains("session") || it.contains("prompt") }, sent.toString())
+  }
+
+  private fun answering(folder: Path, capabilities: String, status: String?): List<String> = script(folder, """
+    read line
+    echo "${'$'}line" > '${folder.resolve("received")}'
+    echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"2.0"},"agentCapabilities":$capabilities}}'
+    while read more; do echo "${'$'}more" >> '${folder.resolve("received")}'; ${status?.let { "echo '$it';" } ?: ""} done
+  """.trimIndent())
+
+  @Test
+  fun `the sign-in is what the agent answers, and is not known when it says neither yes nor no`(@TempDir folder: Path) {
+    val asks = """{"auth":{"status":{}}}"""
+    assertEquals(AgentState(true, "2.0", false, ""), probe(agent { answering(folder, asks, """{"jsonrpc":"2.0","id":2,"result":{"state":"unauthenticated"}}""") }))
+    assertEquals(AgentState(true, "2.0", null, "sign-in not checked"), probe(agent { answering(folder, asks, """{"jsonrpc":"2.0","id":2,"result":{"state":"unknown"}}""") }))
+    assertEquals(AgentState(true, "2.0", null, "sign-in not checked"), probe(agent { answering(folder, asks, """{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}""") }))
+    // As the protocol library spells the same: a plain yes.
+    assertEquals(true, probe(agent { answering(folder, """{"auth":{"status":true}}""", """{"jsonrpc":"2.0","id":2,"result":{"state":"authenticated"}}""") }).signedIn)
+  }
+
+  @Test
+  fun `an agent that does not say it can be asked for its sign-in is not asked`(@TempDir folder: Path) {
+    for (capabilities in listOf("{}", """{"auth":{}}""", """{"auth":{"status":false}}""")) {
+      assertEquals(AgentState(true, "2.0", null, "sign-in not checked"), probe(agent { answering(folder, capabilities, null) }))
+      assertEquals(1, Files.readAllLines(folder.resolve("received")).size)
+    }
+  }
+
+  @Test
+  fun `an agent that does not answer for its sign-in is there all the same`(@TempDir folder: Path) {
+    val started = System.nanoTime()
+    assertEquals(AgentState(true, "2.0", null, "sign-in not checked"), probe(agent { answering(folder, """{"auth":{"status":{}}}""", null) }, limitMs = 1_500))
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
+  }
+
+  @Test
+  fun `a program that never answers is given up on after the limit, and stopped`(@TempDir folder: Path) {
+    val pids = folder.resolve("pids")
+    val command = script(folder, "echo ${'$'}${'$'} > '$pids'\nsleep 60 &\necho ${'$'}! >> '$pids'\nwait\n")
+    val started = System.nanoTime()
+    val state = probe(agent { command }, limitMs = 700)
+    assertEquals(AgentState(true, null, null, "did not answer in time"), state)
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
+    assertEquals(2, pids(pids))
+    assertEquals(emptyList<Long>(), alive(pids))
+  }
+
+  @Test
+  fun `a program that says things no agent says is given up on`(@TempDir folder: Path) {
+    assertEquals("exited before it answered (code 0)", probe(agent { script(folder, "read line\necho hello\necho '{\"id\":1}'\necho '[1]'\n") }).detail)
+    val refused = probe(agent { script(folder, "read line\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}'\nsleep 60\n") })
+    assertEquals(AgentState(true, null, null, "answered with an error: Method not found"), refused)
+  }
+
+  @Test
+  fun `a probe that is cancelled stops the program`(@TempDir folder: Path) {
+    val pids = folder.resolve("pids")
+    val command = script(folder, "echo ${'$'}${'$'} > '$pids'\nsleep 60 &\necho ${'$'}! >> '$pids'\nwait\n")
+    runBlocking {
+      val probing = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { AgentProbe().probe(agent { command }) }
+      withTimeout(10_000) { while (pids(pids) < 2) delay(50) }
+      assertEquals(2, alive(pids).size)
+      probing.cancel()
+      withTimeout(10_000) { probing.join() }
+      assertEquals(emptyList<Long>(), alive(pids))
+    }
+  }
+}

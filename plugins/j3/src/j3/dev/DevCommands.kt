@@ -155,6 +155,11 @@ internal class DevCommands : ProjectActivity {
           "worklog-subagents" -> workLogSubagents(project)
           "snapshots" -> snapshots(project)
           "restore" -> restore(project)
+          "probe" -> {
+            // The state of each agent, as Settings will show it. A handshake and a question about the sign-in: no session is opened and no prompt is sent.
+            val states = AgentDefinitions.all().map { it to j3.agents.AgentProbe().probe(it) }
+            LOG.info("j3 dev probe: " + states.joinToString("; ") { (agent, state) -> "${agent.id}=[${j3.agents.agentStateLine(state)}] $state" })
+          }
           "markdown" -> say(project, "markdown")
           "find" -> {
             say(project, "markdown")
