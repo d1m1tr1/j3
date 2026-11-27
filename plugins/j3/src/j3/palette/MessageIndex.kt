@@ -73,6 +73,31 @@ class MessageIndex(private val maxThreads: Int = 500) {
     return found
   }
 
+  /**
+   * The threads with a message that holds [query], at most [limit], each with its newest such message: the thread
+   * put last first. With [only], no other thread is looked at, so the limit is not used up by threads the caller
+   * does not show. A query of fewer than two characters finds nothing. [goOn] is asked before each message.
+   */
+  fun searchThreads(query: String, limit: Int, only: Set<String>? = null, goOn: () -> Boolean = { true }): List<PaletteItem.MessageItem> {
+    val wanted = query.trim()
+    if (wanted.length < 2) return emptyList()
+    val lower = wanted.lowercase()
+    val snapshot = synchronized(this) { threads.entries.map { it.key to it.value } }
+    val found = ArrayList<PaletteItem.MessageItem>()
+    for ((threadId, entry) in snapshot.asReversed()) {
+      if (only != null && threadId !in only) continue
+      for (message in entry.messages.asReversed()) {
+        if (!goOn()) return found
+        val at = message.lower.indexOf(lower)
+        if (at < 0) continue
+        found += PaletteItem.MessageItem(threadId, message.key, snippet(message, at, wanted), entry.title)
+        break
+      }
+      if (found.size >= limit) return found
+    }
+    return found
+  }
+
   /** About [SNIPPET] characters of the message around the match, on one line, with `…` where text was left out. */
   private fun snippet(message: Message, lowerAt: Int, wanted: String): String {
     val text = message.text

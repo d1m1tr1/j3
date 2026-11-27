@@ -106,6 +106,9 @@ data class ThreadsPanelState(
     return copy(groups = if (byMessage.isEmpty()) kept else kept + ThreadGroup("In messages", byMessage, MESSAGES_ID))
   }
 
+  /** Every thread the list has a row for. */
+  val threadIds: Set<String> get() = groups.flatMapTo(HashSet()) { group -> group.rows.map { it.threadId } }
+
   /** Whether anything shown counts time by the second. */
   val ticking: Boolean get() = groups.any { group -> group.rows.any { it.live && it.time.isNotEmpty() } }
 }

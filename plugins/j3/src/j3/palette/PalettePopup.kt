@@ -127,10 +127,10 @@ internal class PaletteService(private val scope: CoroutineScope) {
   }
 
   /**
-   * The messages that hold [query], at most [limit], for the thread list's search. Never on the UI thread. [goOn] is
-   * asked before each message; false gives the search up.
+   * The threads among [only] with a message that holds [query], at most [limit], for the thread list's search. Never
+   * on the UI thread. [goOn] is asked before each message; false gives the search up.
    */
-  fun searchMessages(query: String, limit: Int, goOn: () -> Boolean): List<PaletteItem.MessageItem> = index.search(query, limit, goOn)
+  fun searchMessages(query: String, limit: Int, only: Set<String>, goOn: () -> Boolean): List<PaletteItem.MessageItem> = index.searchThreads(query, limit, only, goOn)
 
   /** Never on the UI thread: it reads the threads, asks the file system about folders, and goes through the index. */
   suspend fun search(query: String, commands: List<PaletteItem.CommandItem>): PaletteResults = withContext(Dispatchers.IO) {

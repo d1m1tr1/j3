@@ -69,5 +69,14 @@ class ThreadsSearchTest {
   fun `next and previous go through the threads found by a message too`() {
     val hits = listOf(hit("C", "t2-a", "share"))
     assertEquals(listOf("A", "C"), shownThreadIds(state, "share", INITIALLY_COLLAPSED, hits))
+    // The list works its rows out once and takes the ids from them.
+    assertEquals(listOf("A", "C"), idsOfShown(state.search("share", hits), "share", INITIALLY_COLLAPSED))
+    assertEquals(listOf("A", "B", "D"), idsOfShown(state, "", INITIALLY_COLLAPSED).sorted())
+  }
+
+  @Test
+  fun `the threads whose messages the list may show are the ones it has rows for`() {
+    assertEquals(setOf("A", "B", "C", "D"), state.threadIds)
+    assertEquals(emptySet<String>(), ThreadsPanelState(emptyList()).threadIds)
   }
 }

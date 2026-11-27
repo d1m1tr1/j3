@@ -89,10 +89,11 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   LaunchedEffect(typed) { actions.search(typed) }
   // Only what was found for the query as it is now: hits for an earlier query would be rows that do not match.
   val messageHits = hits.forQuery(typed)
-  val shown = state.search(typed, messageHits)
+  // Worked out once for what it depends on, not on every recomposition, and the ids below come from the same result.
+  val shown = remember(state, typed, messageHits) { state.search(typed, messageHits) }
   var collapsed by remember { mutableStateOf(INITIALLY_COLLAPSED) }
   // Next and Previous go through the rows that are on show, so the list says which those are.
-  val shownIds = shownThreadIds(state, typed, collapsed, messageHits)
+  val shownIds = remember(shown, typed, collapsed) { idsOfShown(shown, typed, collapsed) }
   LaunchedEffect(shownIds) { actions.shown(shownIds) }
   Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -108,6 +108,24 @@ class MessageIndexTest {
   }
 
   @Test
+  fun `a search for threads gives each thread once, by its newest message, and counts only the threads asked about`() {
+    val index = MessageIndex()
+    index.put("A", "A", listOf(user("t1-u", "needle one"), user("t2-u", "needle two")))
+    index.put("B", "B", (1..200).map { user("t$it-u", "needle $it") })
+    index.put("C", "C", listOf(user("t1-u", "nothing")))
+    index.put("D", "D", listOf(user("t1-u", "the needle")))
+    assertEquals(listOf("D" to "t1-u", "B" to "t200-u", "A" to "t2-u"), index.searchThreads("needle", limit = 10).map { it.threadId to it.itemKey })
+    // The limit is on threads: a thread with hundreds of hits does not use it up.
+    assertEquals(listOf("D", "B"), index.searchThreads("needle", limit = 2).map { it.threadId })
+    // Only the threads the list shows: the limit is not spent on the others.
+    assertEquals(listOf("A"), index.searchThreads("needle", limit = 1, only = setOf("A", "C")).map { it.threadId })
+    assertEquals(emptyList<PaletteItem.MessageItem>(), index.searchThreads("n", limit = 10))
+    var asked = 0
+    index.searchThreads("no such text", limit = 10) { ++asked <= 5 }
+    assertTrue(asked <= 6, "asked $asked times")
+  }
+
+  @Test
   fun `a search can be given up between two messages, also in one long thread without a match`() {
     val index = MessageIndex()
     index.put("A", "T", (1..500).map { user("t$it-u", "needle") })

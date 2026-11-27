@@ -38,6 +38,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.sample
@@ -147,9 +150,12 @@ internal class ThreadsController(private val project: Project, private val scope
   /** A folder picked here becomes the project in front; its first thread is one click on New away. */
   fun addProject() {
     val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Add Project"), project, null) ?: return
-    J3Projects().add(folder.path)
-    project.service<RootAttacher>().sync()
-    showProject(folder.path.trimEnd('/'))
+    // The chooser is the UI's; the project list is a file, and the roots ask the file system.
+    scope.launch(Dispatchers.IO) {
+      J3Projects().add(folder.path)
+      project.service<RootAttacher>().sync()
+      showProject(folder.path.trimEnd('/'))
+    }
   }
 
   /** Pins the thread, or takes its pin off. The store writes a small file: not on the UI thread. */
@@ -213,7 +219,8 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(Dispatchers.IO) {
       // A new query ends the search for the one before it. Nothing is searched, and no index is built, until the
       // query has two characters.
-      typed.collectLatest { query ->
+      // Also when the threads on show change: another project picked, a thread added or gone.
+      combine(typed, _state.map { it.threadIds }.distinctUntilChanged()) { query, ids -> query to ids }.collectLatest { (query, ids) ->
         if (query.length < 2) {
           _messageHits.value = MessageHits()
           return@collectLatest
@@ -225,7 +232,7 @@ internal class ThreadsController(private val project: Project, private val scope
         // Again when the messages that can be found change: the index is filled on the side, and threads go on.
         palette.revision.collectLatest {
           val job = currentCoroutineContext()[kotlinx.coroutines.Job]
-          val found = palette.searchMessages(query, MESSAGE_HITS) { job?.isActive != false }
+          val found = palette.searchMessages(query, MESSAGE_HITS, ids) { job?.isActive != false }
           job?.ensureActive()
           _messageHits.value = MessageHits(query, found)
         }
@@ -245,7 +252,11 @@ internal class ThreadsController(private val project: Project, private val scope
     shown = { ids -> shown.value = ids },
     search = ::searchMessages,
     addProject = ::addProject,
-    startWithoutProject = { newThreadIn(SCRATCH_PROJECT) },
+    startWithoutProject = {
+      // With a project picked the new thread would not be on show.
+      if (projectFilter.value != null && projectFilter.value != SCRATCH_PROJECT) showProject(null)
+      newThreadIn(SCRATCH_PROJECT)
+    },
   )
 
   private val _bar = MutableStateFlow<SettleBar?>(null)
@@ -374,7 +385,7 @@ internal class ThreadsController(private val project: Project, private val scope
 private const val BAR_MS = 8_000L
 private const val SEARCH_PAUSE_MS = 150L
 
-/** However many messages hold the query, the list looks at this many hits at most. */
+/** However many messages hold the query, the list takes this many threads at most, of the ones it shows. */
 private const val MESSAGE_HITS = 50
 
 /** The groups the list shows closed until the user opens them. */
