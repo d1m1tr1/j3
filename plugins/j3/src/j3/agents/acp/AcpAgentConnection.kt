@@ -193,6 +193,10 @@ class AcpAgentConnection(
   /** Questions waiting for the user, by request id. Completed with the answers, or with null to cancel. */
   private val pendingQuestions = ConcurrentHashMap<String, CompletableDeferred<Map<String, List<String>>?>>()
 
+  /** Set when the running turn is being cancelled: a question that comes after that is not shown. */
+  @Volatile
+  private var turnCancelled = false
+
   /**
    * The newest command list that arrived outside a turn and has not been passed on yet. Agents send their commands
    * right after the session is made, before any prompt; the list is handed to the next turn that can take it.
@@ -318,6 +322,7 @@ class AcpAgentConnection(
       return@channelFlow
     }
     announcedToolCalls.value = emptySet()
+    turnCancelled = false
     turn = this
     try {
       commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
@@ -429,6 +434,8 @@ class AcpAgentConnection(
 
   override suspend fun cancel() {
     dismissPendingPermissions()
+    // The flag first, the sweep second. [elicit] registers first and reads the flag second: one of the two sees the other.
+    turnCancelled = true
     cancelPendingQuestions()
     session?.cancel()
   }
@@ -461,6 +468,10 @@ class AcpAgentConnection(
     val requestId = UUID.randomUUID().toString()
     val answer = CompletableDeferred<Map<String, List<String>>?>()
     pendingQuestions[requestId] = answer
+    if (turnCancelled) {
+      pendingQuestions.remove(requestId)
+      return CreateElicitationResponse(ElicitationAction.Cancel)
+    }
     try {
       sink.send(AgentEvent.QuestionAsked(
         requestId, (request.scope as? ElicitationScope.Session)?.toolCallId?.value, request.message, fields, autoAnswerSeconds(request._meta),

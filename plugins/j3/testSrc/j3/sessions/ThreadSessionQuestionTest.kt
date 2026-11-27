@@ -215,6 +215,57 @@ class ThreadSessionQuestionTest {
     override fun close() { cancelled.complete(Unit) }
   }
 
+  @Test
+  fun `an answer given after Stop was pressed, while the agent is still winding down, is not recorded and not sent`() = withTempHome {
+    agentTest { background ->
+      // Slow to end its turn after the cancel: the question must already be closed in that time.
+      val connection = Asks(after = { cancelled ->
+        cancelled.await()
+        delay(400)
+        emit(AgentEvent.TurnEnded("cancelled"))
+      })
+      val f = asking(background, connection)
+      val turn = launch { f.session.send("ask") }
+      val open = f.awaitOpenQuestion()
+      f.session.stop()
+      assertDismissed(f)
+      f.session.answerQuestion(open.key, mapOf("q" to listOf("a")))
+      assertEquals(onlyACancel, connection.answered)
+      turn.join()
+      assertEquals(onlyACancel, connection.answered)
+      assertDismissed(f)
+    }
+  }
+
+  @Test
+  fun `a question that arrives after Stop was pressed is cancelled at once and never waits`() = withTempHome {
+    agentTest { background ->
+      val connection = Asks(after = { cancelled ->
+        cancelled.await()
+        emit(AgentEvent.QuestionAsked("q2", null, "One more thing?", fields))
+        delay(400)
+        emit(AgentEvent.TurnEnded("cancelled"))
+      })
+      val f = asking(background, connection)
+      val turn = launch { f.session.send("ask") }
+      f.awaitOpenQuestion()
+      f.session.stop()
+      val late = withTimeout(10_000) {
+        var q: TranscriptItem.Question?
+        do { q = f.questions().firstOrNull { it.message == "One more thing?" }; if (q == null) delay(5) } while (q == null)
+        q
+      }
+      withTimeout(10_000) { while (connection.answered.size < 2) delay(5) }
+      assertEquals(listOf<Pair<String, Map<String, List<String>>?>>("q1" to null, "q2" to null), connection.answered.toList())
+      assertTrue(f.questions().all { it.resolved && it.dismissed }, "${f.questions()}")
+      assertFalse(f.thread().question)
+      f.session.answerQuestion(late.key, mapOf("q" to listOf("a")))
+      turn.join()
+      assertEquals(2, connection.answered.size)
+      assertTrue(connection.answered.all { it.second == null })
+    }
+  }
+
   private fun asking(background: CoroutineScope, connection: Asks) = fixture(background, AgentDefinition("asks", "Asks") { connection })
 
   private val onlyACancel = listOf<Pair<String, Map<String, List<String>>?>>("q1" to null)

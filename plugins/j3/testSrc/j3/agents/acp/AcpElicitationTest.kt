@@ -87,6 +87,13 @@ class AcpElicitationTest {
   }
 
   @Test
+  fun `a question asked after the turn was cancelled is cancelled without being shown`() = duringATurn { c, events ->
+    c.cancel()
+    assertEquals(ElicitationAction.Cancel, c.elicit(request(form)).action)
+    assertEquals(0, events.count { it is AgentEvent.QuestionAsked && it.message == "Which colour?" })
+  }
+
+  @Test
   fun `closing the connection cancels an open question`() = agentTest { background ->
     val c = ReplayAgent.connect(background) as AcpAgentConnection
     c.start(Path.of("/tmp"))

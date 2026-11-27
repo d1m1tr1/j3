@@ -114,6 +114,12 @@ class ThreadSession(
   /** Open questions of the running turn: transcript key to the agent's request id. */
   private val openQuestions = ConcurrentHashMap<String, String>()
 
+  /**
+   * Held while a question is opened, answered or closed, the message to the agent included. An answer is therefore
+   * wholly before a Stop, and reaches the agent, or wholly after it, and finds nothing to answer.
+   */
+  private val questionGate = Mutex()
+
   private val modeLock = Mutex()
 
   private val _queued = MutableStateFlow<List<QueuedMessage>>(emptyList())
@@ -549,7 +555,7 @@ class ThreadSession(
           return@collect
         }
         if (item is TranscriptItem.Question && event is AgentEvent.QuestionAsked) {
-          questionAsked(item, event)
+          questionAsked(connection, item, event)
           return@collect
         }
         when (event) {
@@ -580,9 +586,8 @@ class ThreadSession(
       // Each step on its own: a disk that refuses one write must not leave the thread marked as working for good.
       try {
         closeOpenPermissions()
-        val unanswered = closeOpenQuestions()
+        withContext(NonCancellable) { questionGate.withLock { cancelQuestions(turnConnection, closeOpenQuestions()) } }
         store.flush(threadId)
-        cancelQuestions(turnConnection, unanswered)
       }
       finally {
         running.set(false)
@@ -673,7 +678,14 @@ class ThreadSession(
   }
 
   /** The agent asks the user something. Only the user answers it: no mode does, and no way a turn ends does. */
-  private fun questionAsked(item: TranscriptItem.Question, event: AgentEvent.QuestionAsked) {
+  private suspend fun questionAsked(connection: AgentConnection, item: TranscriptItem.Question, event: AgentEvent.QuestionAsked) = questionGate.withLock {
+    if (stopRequested) {
+      // Asked after Stop was pressed: nobody is to be kept waiting for it. It is cancelled at once.
+      markQuestion(item.key, null)
+      store.flush(threadId)
+      cancelQuestions(connection, listOf(event.requestId))
+      return@withLock
+    }
     openQuestions[item.key] = event.requestId
     event.autoAnswerSeconds?.let { store.append(threadId, item.copy(autoAnswerAt = System.currentTimeMillis() + it * 1000)) }
     store.flush(threadId)
@@ -682,9 +694,9 @@ class ThreadSession(
   }
 
   /** The agent took its question back: it is shown as dismissed, and the agent is told nothing. */
-  private fun questionWithdrawn(requestId: String) {
-    val key = openQuestions.entries.firstOrNull { it.value == requestId }?.key ?: return
-    if (openQuestions.remove(key) == null) return
+  private suspend fun questionWithdrawn(requestId: String) = questionGate.withLock {
+    val key = openQuestions.entries.firstOrNull { it.value == requestId }?.key ?: return@withLock
+    if (openQuestions.remove(key) == null) return@withLock
     markQuestion(key, null)
     workingIfNothingIsOpen()
   }
@@ -693,8 +705,8 @@ class ThreadSession(
    * Answers an open question of the agent's. Null [answers] dismiss it: the agent is told that nobody answered.
    * Does nothing for a question that is no longer open, so it is answered once and never after its turn.
    */
-  suspend fun answerQuestion(key: String, answers: Map<String, List<String>>?) {
-    val requestId = openQuestions.remove(key) ?: return
+  suspend fun answerQuestion(key: String, answers: Map<String, List<String>>?) = questionGate.withLock {
+    val requestId = openQuestions.remove(key) ?: return@withLock
     markQuestion(key, answers)
     workingIfNothingIsOpen()
     connection?.answerQuestion(requestId, answers)
@@ -787,6 +799,13 @@ class ThreadSession(
       }
       if (running.get()) {
         val connection = connection ?: return
+        // Questions are closed before the agent is cancelled, not when its turn is over: an answer given while the
+        // agent winds down would be recorded and never read.
+        questionGate.withLock {
+          val unanswered = closeOpenQuestions()
+          workingIfNothingIsOpen()
+          cancelQuestions(connection, unanswered)
+        }
         // An agent that never answers the cancel must not hold the lock the next turn needs: after a while it is
         // given up on and its connection closed, which ends the turn it was in.
         val answered = withTimeoutOrNull(cancelTimeoutMs) { connection.cancel() }
