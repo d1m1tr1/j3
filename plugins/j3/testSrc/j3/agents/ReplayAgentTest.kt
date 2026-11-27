@@ -261,6 +261,38 @@ class ReplayAgentTest {
   }
 
   @Test
+  fun `a request the agent makes after its turn was cancelled is never shown, and an answer to a request that is gone says so`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = java.util.concurrent.CopyOnWriteArrayList<AgentEvent>()
+    // The request is held back while its tool call is waited for; the cancel comes in that time.
+    val turn = launch { c.prompt("ask-unannounced").collect { events += it } }
+    kotlinx.coroutines.delay(300)
+    c.cancel()
+    kotlinx.coroutines.withTimeout(8_000) { turn.join() }
+    assertTrue(events.none { it is AgentEvent.PermissionAsked }, events.toString())
+    assertEquals("cancelled", (events.last() as AgentEvent.TurnEnded).reason)
+    assertEquals(false, c.deliverPermission("no-such-request", "allow"))
+    assertEquals(false, c.deliverQuestion("no-such-request", mapOf("q" to listOf("a"))))
+    c.close()
+  }
+
+  @Test
+  fun `an answer to a question that is waiting is delivered once`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val delivered = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+    c.prompt("question").collect {
+      if (it is AgentEvent.QuestionAsked) {
+        delivered += c.deliverQuestion(it.requestId, mapOf("question_0" to listOf("joda")))
+        delivered += c.deliverQuestion(it.requestId, mapOf("question_0" to listOf("joda")))
+      }
+    }
+    assertEquals(listOf(true, false), delivered.toList())
+    c.close()
+  }
+
+  @Test
   fun `replay says it can be steered, takes a message into a running turn and refuses one when idle`() = agentTest { background ->
     val c = ReplayAgent.connect(background)
     val info = c.start(Path.of("/tmp"))

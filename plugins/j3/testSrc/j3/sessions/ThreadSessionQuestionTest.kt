@@ -303,14 +303,34 @@ class ThreadSessionQuestionTest {
   }
 
   /** Like [Asks], and keeps the order of what it is told: answers, the cancel of the turn, and the close. */
-  private inner class Ordered(val withPermission: Boolean = false, val slowCancel: CompletableDeferred<Unit>? = null) : AgentConnection {
+  private inner class Ordered(
+    val withPermission: Boolean = false, val slowCancel: CompletableDeferred<Unit>? = null,
+    /** False: every answer finds the agent's request gone. */
+    val delivers: Boolean = true,
+    /** An answer on its way to the agent waits for this. */
+    val holdAnswer: CompletableDeferred<Unit>? = null,
+    val planReview: Boolean = false,
+  ) : AgentConnection {
+    val answerStarted = CompletableDeferred<Unit>()
+    override suspend fun deliverPermission(requestId: String, choiceId: String?): Boolean {
+      if (!delivers) return false
+      answerPermission(requestId, choiceId)
+      return true
+    }
+    override suspend fun deliverQuestion(requestId: String, answers: Map<String, List<String>>?): Boolean {
+      answerStarted.complete(Unit)
+      if (answers != null) holdAnswer?.await()
+      if (!delivers) return false
+      answerQuestion(requestId, answers)
+      return true
+    }
     val told = CopyOnWriteArrayList<String>()
     val cancelling = CompletableDeferred<Unit>()
     private val over = CompletableDeferred<Unit>()
     override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
     override fun prompt(text: String): Flow<AgentEvent> = flow {
       if (withPermission) {
-        emit(AgentEvent.ToolCallStarted("t1", "Run make", "execute"))
+        emit(AgentEvent.ToolCallStarted("t1", "Run make", if (planReview) "switch_mode" else "execute"))
         emit(AgentEvent.PermissionAsked("r1", "t1", "Run it?", listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))))
       }
       else emit(AgentEvent.QuestionAsked("q1", null, "Which one?", fields))
@@ -332,6 +352,130 @@ class ThreadSessionQuestionTest {
   }
 
   private fun ordered(background: CoroutineScope, connection: Ordered) = fixture(background, AgentDefinition("ordered", "Ordered") { connection })
+
+  private suspend fun Fixture.awaitOpenApproval(): TranscriptItem.Permission = withTimeout(10_000) {
+    var p: TranscriptItem.Permission?
+    do { p = store.transcript(id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }; if (p == null) delay(10) } while (p == null)
+    while (thread().state != ThreadState.WAITING) delay(5)
+    p
+  }
+
+  private fun Fixture.approval() = store.transcript(id).filterIsInstance<TranscriptItem.Permission>().single()
+
+  @Test
+  fun `an answer the agent's request was no longer waiting for is not recorded as given`() = withTempHome {
+    agentTest { background ->
+      val question = Ordered(delivers = false)
+      val f = ordered(background, question)
+      val turn = launch { f.session.send("go") }
+      f.session.answerQuestion(f.awaitOpenQuestion().key, mapOf("q" to listOf("a")))
+      assertDismissed(f)
+      f.session.stop()
+      turn.join()
+      assertTrue("question:answer" !in question.told, question.told.toString())
+
+      val approval = Ordered(withPermission = true, delivers = false)
+      val g = ordered(background, approval)
+      val second = launch { g.session.send("go") }
+      g.session.answer(g.awaitOpenApproval().key, "allow")
+      assertEquals(listOf(true, null), g.approval().let { listOf(it.resolved, it.chosenId) })
+      g.session.stop()
+      second.join()
+
+      // A plan whose acceptance never reached the agent is not accepted: the thread stays in Plan.
+      val plan = Ordered(withPermission = true, delivers = false, planReview = true)
+      val agent = AgentDefinition("ordered", "Ordered", modeIds = mapOf(PermissionMode.PLAN to "plan", PermissionMode.FULL_ACCESS to "bypass"), planOptionModes = mapOf("allow" to PermissionMode.FULL_ACCESS)) { plan }
+      val h = fixture(background, agent)
+      h.store.update(h.id) { it.copy(permissionMode = PermissionMode.PLAN) }
+      val third = launch { h.session.send("go") }
+      h.session.answer(h.awaitOpenApproval().key, "allow")
+      assertEquals(listOf(true, null), h.approval().let { listOf(it.resolved, it.chosenId) })
+      assertEquals(PermissionMode.PLAN, h.thread().permissionMode)
+      h.session.stop()
+      third.join()
+      assertEquals(PermissionMode.PLAN, h.thread().permissionMode)
+    }
+  }
+
+  @Test
+  fun `a mode answers nothing for the user once Stop was pressed - not a request that comes then, and not one that was open`() = withTempHome {
+    agentTest { background ->
+      // Open, and the user picks Full access while the stop is on its way.
+      val release = CompletableDeferred<Unit>()
+      val connection = Ordered(withPermission = true, slowCancel = release)
+      val f = ordered(background, connection)
+      val turn = launch { f.session.send("go") }
+      f.awaitOpenApproval()
+      val stopping = launch { f.session.stop() }
+      connection.cancelling.await()
+      f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      assertEquals(listOf("cancel"), connection.told.toList())
+      assertEquals(listOf<Any?>(null, false), f.approval().let { listOf(it.chosenId, it.automatic) })
+      release.complete(Unit)
+      stopping.join(); turn.join()
+      assertEquals(listOf("cancel"), connection.told.toList())
+      assertEquals(listOf<Any?>(true, null, false), f.approval().let { listOf(it.resolved, it.chosenId, it.automatic) })
+
+      // Asked only after the stop, in a thread with Full access.
+      val told = CopyOnWriteArrayList<String>()
+      val cancelled = CompletableDeferred<Unit>()
+      val over = CompletableDeferred<Unit>()
+      val late = AgentDefinition("late", "Late") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow {
+            emit(AgentEvent.MessageChunk("working"))
+            cancelled.await()
+            emit(AgentEvent.ToolCallStarted("t1", "Run make", "execute"))
+            emit(AgentEvent.PermissionAsked("r1", "t1", "Run it?", listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))))
+            over.await()
+            emit(AgentEvent.TurnEnded("cancelled"))
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) { told += "permission:$choiceId" }
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() { told += "cancel"; cancelled.complete(Unit) }
+          override fun close() { over.complete(Unit) }
+        }
+      }
+      val g = fixture(background, late)
+      g.store.update(g.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+      val second = launch { g.session.send("go") }
+      withTimeout(10_000) { while (g.messages().isEmpty()) delay(10) }
+      g.session.stop()
+      withTimeout(10_000) { while (g.store.transcript(g.id).none { it is TranscriptItem.Permission }) delay(10) }
+      delay(100)
+      // The cancel is said again when the agent shows it is still working; an approval is never said.
+      assertTrue(told.isNotEmpty() && told.all { it == "cancel" }, told.toString())
+      assertEquals(listOf<Any?>(true, null, false), g.approval().let { listOf(it.resolved, it.chosenId, it.automatic) })
+      over.complete(Unit)
+      second.join()
+    }
+  }
+
+  @Test
+  fun `closing does not wait for an answer that is stuck on its way to the agent`() = withTempHome {
+    agentTest { background ->
+      val hold = CompletableDeferred<Unit>()
+      val connection = Ordered(holdAnswer = hold)
+      val f = ordered(background, connection)
+      val turn = launch { f.session.send("go") }
+      val open = f.awaitOpenQuestion()
+      val answering = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.answerQuestion(open.key, mapOf("q" to listOf("a"))) }
+      connection.answerStarted.await()
+      val started = System.currentTimeMillis()
+      val closing = launch(kotlinx.coroutines.Dispatchers.IO) { f.session.close() }
+      try {
+        withTimeout(5_000) { closing.join() }
+        assertTrue(System.currentTimeMillis() - started < 3_000)
+      }
+      finally {
+        hold.complete(Unit)
+      }
+      answering.join(); turn.join()
+    }
+  }
 
   @Test
   fun `an approval given after Stop was pressed is refused - not sent, not recorded as given, shown as dismissed`() = withTempHome {

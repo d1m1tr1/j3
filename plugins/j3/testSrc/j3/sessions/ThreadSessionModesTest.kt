@@ -812,7 +812,7 @@ class ThreadSessionModesTest {
   }
 
   /** Announces a tool call, asks about it, and only then says what it [becomes]. Records the answers it gets. */
-  private class Relabels(private val announce: Boolean, private val becomes: String?) : AgentConnection {
+  private class Relabels(private val announce: Boolean, private val becomes: String?, private val whenTold: kotlinx.coroutines.CompletableDeferred<Unit>? = null) : AgentConnection {
     val answers = CopyOnWriteArrayList<Pair<String, String?>>()
     val relabelled = kotlinx.coroutines.CompletableDeferred<Unit>()
     private val over = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -822,6 +822,7 @@ class ThreadSessionModesTest {
       emit(AgentEvent.PermissionAsked("r1", "p1", "May I?", listOf(
         j3.agents.PermissionChoice("yes", "Yes", allows = true, once = true), j3.agents.PermissionChoice("no", "No", allows = false, once = true),
       )))
+      whenTold?.await()
       if (becomes != null) emit(AgentEvent.ToolCallUpdated("p1", null, "Ready to code?", "1. Do it", null, kind = becomes))
       emit(AgentEvent.MessageChunk("asked"))
       relabelled.complete(Unit)
@@ -874,6 +875,26 @@ class ThreadSessionModesTest {
       g.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
       turn.join()
       assertEquals(listOf("r1" to "yes"), plain.answers.toList())
+    }
+  }
+
+  @Test
+  fun `an answer given in the moment the tool call turns into a plan review leaves the card answered, never open again`() = withTempHome {
+    agentTest { background ->
+      repeat(60) { round ->
+        val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val connection = Relabels(announce = true, becomes = "switch_mode", whenTold = go)
+        val f = relabelling(background, PermissionMode.SUPERVISED, connection)
+        val turn = launch { f.session.send("go") }
+        val open = f.awaitOpenPermission()
+        val answering = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.answer(open.key, "no") }
+        val relabelling = launch(kotlinx.coroutines.Dispatchers.Default) { go.complete(Unit) }
+        answering.join(); relabelling.join(); turn.join()
+        val shown = f.permissions().single()
+        assertTrue(shown.resolved, "round $round: $shown")
+        assertEquals("no", shown.chosenId, "round $round")
+        assertEquals(listOf("r1" to "no"), connection.answers.toList(), "round $round")
+      }
     }
   }
 

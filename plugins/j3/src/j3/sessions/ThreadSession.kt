@@ -728,9 +728,13 @@ class ThreadSession(
     // it is only afterwards. No mode answers it; it is for the user.
     val decision = if (tool == null) PermissionDecision.Ask else decide(thread.permissionMode, request, thread.workDir)
     when (decision) {
-      is PermissionDecision.Answer -> {
-        store.append(threadId, item.copy(chosenId = decision.choiceId, resolved = true, automatic = true, mode = thread.permissionMode))
-        connection.answerPermission(event.requestId, decision.choiceId)
+      is PermissionDecision.Answer -> answerGate.withLock {
+        // In one step with a Stop, like an answer of the user's: after a Stop nothing is approved for them, and
+        // an approval is recorded only when the agent's request was still waiting for it.
+        val delivered = !stopRequested && connection.deliverPermission(event.requestId, decision.choiceId)
+        store.append(threadId, item.copy(
+          chosenId = decision.choiceId.takeIf { delivered }, resolved = true, automatic = delivered, mode = thread.permissionMode.takeIf { delivered },
+        ))
       }
       PermissionDecision.Ask -> {
         openPermissions[item.key] = OpenPermission(event.requestId, request, turn)
@@ -772,26 +776,48 @@ class ThreadSession(
     // of the answer, so that whatever the agent then says about its mode is measured against it. A plan that is
     // rejected or dismissed changes nothing: the thread stays as it is.
     val accepted = if (isPlanReview(open.request.toolKind)) open.request.choices.firstOrNull { it.id == choiceId }?.takeIf { it.allows } else null
+    val before = store.get(threadId)
     if (accepted != null) planAccepted(accepted, open.turn)
-    markResolved(permissionKey, choiceId, automatic = false)
+    // Recorded as given only when the agent's request was still waiting for it: one the agent took back, or whose
+    // turn ended in this moment, is shown as dismissed.
+    val delivered = try {
+      connection?.deliverPermission(open.requestId, choiceId) ?: false
+    }
+    catch (e: CancellationException) {
+      markResolved(permissionKey, null, automatic = false)
+      throw e
+    }
+    catch (_: Exception) {
+      false
+    }
+    val given = choiceId.takeIf { delivered }
+    if (accepted != null && given == null && before != null) {
+      // The plan was not accepted after all: the thread is as it was.
+      modeLock.withLock {
+        planAcceptedIn = -1L
+        store.update(threadId) { it.copy(permissionMode = before.permissionMode, modeBeforePlan = before.modeBeforePlan) }
+      }
+    }
+    markResolved(permissionKey, given, automatic = false)
     workingIfNothingIsOpen()
-    connection?.answerPermission(open.requestId, choiceId)
-    return connection.takeIf { accepted != null }
+    return connection.takeIf { accepted != null && given != null }
   }
 
   /**
    * The agent now says the tool call [toolKey] is a plan review. A request about it that is still open is one from
    * here on: its card says so, and no mode answers it.
    */
-  private suspend fun becamePlanReview(toolKey: String) = modeLock.withLock {
-    if (openPermissions.isEmpty()) return@withLock
-    val items = store.transcript(threadId)
-    for ((key, open) in openPermissions.entries.toList()) {
-      val shown = items.firstOrNull { it.key == key } as? TranscriptItem.Permission ?: continue
-      if (shown.toolCallKey != toolKey || isPlanReview(open.request.toolKind)) continue
-      // Only if it is still open: an answer given meanwhile took it out.
-      if (openPermissions.computeIfPresent(key) { _, o -> OpenPermission(o.requestId, o.request.copy(toolKind = SWITCH_MODE), o.turn) } != null) {
-        store.append(threadId, shown.copy(kind = SWITCH_MODE))
+  private fun becamePlanReview(toolKey: String) {
+    // One step with the writing of an answer ([markResolved]): the card is relabelled while it is open, or not at
+    // all. A card answered in this moment is never written back as open.
+    synchronized(transcriptOrder) {
+      for ((key, open) in openPermissions.entries.toList()) {
+        if (isPlanReview(open.request.toolKind)) continue
+        val shown = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Permission ?: continue
+        if (shown.toolCallKey != toolKey || shown.resolved) continue
+        if (openPermissions.computeIfPresent(key) { _, o -> OpenPermission(o.requestId, o.request.copy(toolKind = SWITCH_MODE), o.turn) } != null) {
+          store.append(threadId, shown.copy(kind = SWITCH_MODE))
+        }
       }
     }
   }
@@ -851,10 +877,21 @@ class ThreadSession(
     val connection = connection
     // After a Stop, or with nobody left to tell, an answer is refused: not sent, not recorded as given. The
     // question is shown as dismissed and the agent is told that nobody answered.
-    val given = answers?.takeIf { !stopRequested && connection != null && running.get() }
-    markQuestion(key, given)
+    val wanted = answers?.takeIf { !stopRequested && connection != null && running.get() }
+    // Recorded as given only when the agent's question was still waiting for it.
+    val delivered = try {
+      wanted != null && connection != null && connection.deliverQuestion(requestId, wanted)
+    }
+    catch (e: CancellationException) {
+      markQuestion(key, null)
+      throw e
+    }
+    catch (_: Exception) {
+      false
+    }
+    markQuestion(key, wanted.takeIf { delivered })
     workingIfNothingIsOpen()
-    if (given != null) connection?.answerQuestion(requestId, given) else cancelQuestions(connection, listOf(requestId))
+    if (wanted == null) cancelQuestions(connection, listOf(requestId))
   }
 
   /** After an answer: the thread counts as a question only while one is open, and works again when nothing is. */
@@ -877,7 +914,15 @@ class ThreadSession(
    * the stored mode as it is when its turn comes: however mode changes and the agent's start overlap, the last one to
    * run sees the mode the user ended on, so the agent cannot be left in a looser mode than the thread shows.
    */
-  private suspend fun applyMode(connection: AgentConnection, atStart: Boolean): Boolean = modeLock.withLock {
+  private suspend fun applyMode(connection: AgentConnection, atStart: Boolean): Boolean {
+    if (!switchAgentMode(connection, atStart)) return false
+    // Outside the mode lock: the open requests are decided under the gate answers are given under, and whoever
+    // holds that gate may be waiting for the mode lock.
+    answerWhatTheModeCovers(connection)
+    return true
+  }
+
+  private suspend fun switchAgentMode(connection: AgentConnection, atStart: Boolean): Boolean = modeLock.withLock {
     val thread = store.get(threadId) ?: return@withLock false
     val mode = thread.permissionMode
     val agentMode = agent.modeIds[mode]
@@ -900,19 +945,33 @@ class ThreadSession(
         if (atStart) return@withLock false
       }
     }
-    val items = if (openPermissions.isEmpty()) emptyList() else store.transcript(threadId)
-    for ((key, open) in openPermissions.entries.toList()) {
-      // By what the tool call is known as now, not only by what the request said when it came: a plan review is
-      // never answered by a mode, and neither is a request whose tool call nobody has announced.
-      val tool = (items.firstOrNull { it.key == key } as? TranscriptItem.Permission)?.let { shown -> items.firstOrNull { it.key == shown.toolCallKey } as? TranscriptItem.ToolCall }
-      if (tool == null || isPlanReview(tool.kind)) continue
-      val decision = decide(mode, open.request, thread.workDir) as? PermissionDecision.Answer ?: continue
-      if (openPermissions.remove(key) == null) continue
-      markResolved(key, decision.choiceId, automatic = true, mode = mode)
-      connection.answerPermission(open.requestId, decision.choiceId)
+    true
+  }
+
+  /**
+   * Decides the open requests again under the thread's mode as it is now. In one step with a Stop, like an answer
+   * of the user's: after a Stop nothing is approved for them.
+   */
+  private suspend fun answerWhatTheModeCovers(connection: AgentConnection) = answerGate.withLock {
+    if (stopRequested || !running.get()) return@withLock
+    for (key in openPermissions.keys.toList()) {
+      val thread = store.get(threadId) ?: return@withLock
+      val mode = thread.permissionMode
+      // What the tool call is known as is read, and the request taken, in one step with the agent's rows being
+      // written: a tool call that turns into a plan review is seen here, or comes after the request was taken.
+      // A plan review is never answered by a mode, and neither is a request whose tool call nobody has announced.
+      val (open, choiceId) = synchronized(transcriptOrder) {
+        val open = openPermissions[key] ?: return@synchronized null
+        val items = store.transcript(threadId)
+        val tool = (items.firstOrNull { it.key == key } as? TranscriptItem.Permission)?.let { shown -> items.firstOrNull { it.key == shown.toolCallKey } as? TranscriptItem.ToolCall }
+        if (tool == null || isPlanReview(tool.kind) || isPlanReview(open.request.toolKind)) return@synchronized null
+        val decision = decide(mode, open.request, thread.workDir) as? PermissionDecision.Answer ?: return@synchronized null
+        if (openPermissions.remove(key) == null) null else open to decision.choiceId
+      } ?: continue
+      val delivered = try { connection.deliverPermission(open.requestId, choiceId) } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+      markResolved(key, choiceId.takeIf { delivered }, automatic = delivered, mode = mode.takeIf { delivered })
     }
     if (store.get(threadId)?.state == ThreadState.WAITING) workingIfNothingIsOpen()
-    true
   }
 
   /** What a thread that goes to [mode] remembers as its mode before planning: set on the way in, kept while planning, gone after. */
@@ -1013,14 +1072,16 @@ class ThreadSession(
    */
   fun close() {
     // Under the gate answers are given under: an answer is wholly before the close, and reaches the agent, or
-    // after it, and is refused. Never recorded as given and then not delivered. The wait is for an answer in
-    // flight only, which takes no longer than handing it to the connection.
-    runBlocking {
-      answerGate.withLock {
-        closeOpenQuestions()
-        workingIfNothingIsOpen()
-        dropConnection()
-      }
+    // after it, and is refused. Never recorded as given and then not delivered.
+    // An answer stuck on its way is not waited for beyond a moment: whoever closes may be the UI.
+    val held = answerGate.tryLock() || runBlocking { withTimeoutOrNull(CLOSE_WAIT_MS) { answerGate.lock() } != null }
+    try {
+      closeOpenQuestions()
+      workingIfNothingIsOpen()
+      dropConnection()
+    }
+    finally {
+      if (held) answerGate.unlock()
     }
   }
 
@@ -1215,8 +1276,11 @@ class ThreadSession(
   }
 
   private fun markResolved(permissionKey: String, choiceId: String?, automatic: Boolean, mode: PermissionMode? = null) {
-    val item = store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission ?: return
-    store.append(threadId, item.copy(chosenId = choiceId, resolved = true, automatic = automatic, mode = mode))
+    // Read and written in one step with a relabelling of the card ([becamePlanReview]).
+    synchronized(transcriptOrder) {
+      val item = store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission ?: return
+      store.append(threadId, item.copy(chosenId = choiceId, resolved = true, automatic = automatic, mode = mode))
+    }
   }
 
   private fun setState(state: ThreadState) {
@@ -1229,6 +1293,7 @@ class ThreadSession(
   private companion object {
     const val TITLE_LENGTH = 60
     const val REJECTED = "rejected"
+    const val CLOSE_WAIT_MS = 500L
     val TURN_KEY = Regex("^(?:setup-)?t(\\d+)(?:-|$)")
   }
 }

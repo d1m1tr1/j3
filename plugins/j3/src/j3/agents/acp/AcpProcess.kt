@@ -182,6 +182,10 @@ class ProcessAgentConnection(
     delegate?.answerQuestion(requestId, answers)
   }
 
+  override suspend fun deliverPermission(requestId: String, choiceId: String?): Boolean = delegate?.deliverPermission(requestId, choiceId) ?: false
+
+  override suspend fun deliverQuestion(requestId: String, answers: Map<String, List<String>>?): Boolean = delegate?.deliverQuestion(requestId, answers) ?: false
+
   override suspend fun selectModel(modelId: String) {
     delegate?.selectModel(modelId)
   }

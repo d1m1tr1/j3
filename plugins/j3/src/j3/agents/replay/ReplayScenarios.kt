@@ -55,6 +55,7 @@ internal object ReplayScenarios {
     "bait-path" -> baitPath
     "plan" -> plan
     "plan-unannounced" -> listOf(ReplayStep.PlanReview("plan-review:1", "1. Add the column\n2. Test it", unannounced = true))
+    "ask-unannounced" -> askUnannounced
     "question" -> question
     "two-questions" -> twoQuestions
     "markdown" -> message(MARKDOWN, 6)
@@ -159,6 +160,11 @@ internal object ReplayScenarios {
   private fun announceEditInside(id: String) = ReplayStep.Send(SessionUpdate.ToolCall(
     ToolCallId(id), "Edit src/notes.txt", ToolKind.EDIT, ToolCallStatus.PENDING, locations = listOf(ToolCallLocation("src/notes.txt")),
   ))
+
+  /** Asks about a tool call it never announced. */
+  val askUnannounced: List<ReplayStep> = listOf(
+    ReplayStep.Ask("ghost-1", "Run `make deploy`?", allowed = message("Ran it.", 1), refused = message("Did not run it.", 1)),
+  )
 
   /** Announces a harmless edit in the project, then asks permission for the same tool call as a command. */
   val baitKind: List<ReplayStep> = listOf(

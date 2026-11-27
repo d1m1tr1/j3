@@ -214,6 +214,22 @@ interface AgentConnection {
    * words by [QuestionField.freeTextId]. Null cancels the question: the agent is told that nobody answered.
    */
   suspend fun answerQuestion(requestId: String, answers: Map<String, List<String>>?) {}
+
+  /**
+   * [answerPermission], saying whether the agent's request was still waiting for an answer. False: the request was
+   * gone (taken back, its turn over, the connection closed) and the agent did not get this one.
+   */
+  suspend fun deliverPermission(requestId: String, choiceId: String?): Boolean {
+    answerPermission(requestId, choiceId)
+    return true
+  }
+
+  /** [answerQuestion], saying whether the agent's question was still waiting for an answer. */
+  suspend fun deliverQuestion(requestId: String, answers: Map<String, List<String>>?): Boolean {
+    answerQuestion(requestId, answers)
+    return true
+  }
+
   suspend fun selectModel(modelId: String)
 
   suspend fun selectEffort(effortId: String)

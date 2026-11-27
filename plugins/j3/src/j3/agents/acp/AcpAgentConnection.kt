@@ -395,12 +395,20 @@ class AcpAgentConnection(
   }
 
   override suspend fun answerPermission(requestId: String, choiceId: String?) {
-    pendingPermissions.remove(requestId)?.complete(choiceId)
+    deliverPermission(requestId, choiceId)
   }
 
   override suspend fun answerQuestion(requestId: String, answers: Map<String, List<String>>?) {
-    pendingQuestions.remove(requestId)?.complete(answers)
+    deliverQuestion(requestId, answers)
   }
+
+  // True only when the agent's request was still waiting and this is the answer it gets. What the protocol then
+  // does with the answer on its way out is not known here.
+  override suspend fun deliverPermission(requestId: String, choiceId: String?): Boolean =
+    pendingPermissions.remove(requestId)?.complete(choiceId) ?: false
+
+  override suspend fun deliverQuestion(requestId: String, answers: Map<String, List<String>>?): Boolean =
+    pendingQuestions.remove(requestId)?.complete(answers) ?: false
 
   override suspend fun selectModel(modelId: String) {
     val session = session ?: return
@@ -459,9 +467,9 @@ class AcpAgentConnection(
   }
 
   override suspend fun cancel() {
-    dismissPendingPermissions()
-    // The flag first, the sweep second. [elicit] registers first and reads the flag second: one of the two sees the other.
+    // The flag first, the sweeps second. A request registers first and reads the flag second: one of the two sees the other.
     turnCancelled = true
+    dismissPendingPermissions()
     cancelPendingQuestions()
     session?.cancel()
   }
@@ -605,6 +613,11 @@ class AcpAgentConnection(
       val requestId = UUID.randomUUID().toString()
       val answer = CompletableDeferred<String?>()
       pendingPermissions[requestId] = answer
+      // Held back for its tool call, the request can come after the turn was cancelled: then it is not shown.
+      if (turnCancelled) {
+        pendingPermissions.remove(requestId)
+        return RequestPermissionResponse(RequestPermissionOutcome.Cancelled)
+      }
       val choices = permissions.map {
         PermissionChoice(
           id = it.optionId.value,
