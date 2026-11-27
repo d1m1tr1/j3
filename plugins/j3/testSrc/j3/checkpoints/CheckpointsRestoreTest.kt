@@ -1,6 +1,5 @@
 package j3.checkpoints
 
-import j3.withTempHome
 import j3.worktrees.git
 import j3.worktrees.gitRepo
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -56,7 +55,7 @@ class CheckpointsRestoreTest {
   }
 
   @Test
-  fun `a restore brings back every file the snapshot has and leaves what git ignores alone`() = withTempHome { home ->
+  fun `a restore brings back every file the snapshot has and leaves what git ignores alone`() = checkpointTest { home ->
     val repo = repo(home)
     val checkpoints = Checkpoints(id, repo)
     val view = userView(repo)
@@ -88,7 +87,7 @@ class CheckpointsRestoreTest {
   }
 
   @Test
-  fun `restoring the snapshot taken before a restore undoes it`() = withTempHome { home ->
+  fun `restoring the snapshot taken before a restore undoes it`() = checkpointTest { home ->
     val repo = repo(home)
     val checkpoints = Checkpoints(id, repo)
     val target = checkpoints.snapshot("before turn 1")!!
@@ -103,7 +102,7 @@ class CheckpointsRestoreTest {
   }
 
   @Test
-  fun `a file that became a folder, and a folder that became a file, go back`() = withTempHome { home ->
+  fun `a file that became a folder, and a folder that became a file, go back`() = checkpointTest { home ->
     val repo = repo(home)
     val checkpoints = Checkpoints(id, repo)
     val then = files(repo)
@@ -119,7 +118,7 @@ class CheckpointsRestoreTest {
   }
 
   @Test
-  fun `links are put back as links and never written through`() = withTempHome { home ->
+  fun `links are put back as links and never written through`() = checkpointTest { home ->
     val repo = repo(home)
     val outside = Files.createDirectories(home.toRealPath().resolve("outside"))
     Files.writeString(outside.resolve("tracked.txt"), "not the thread's\n")
@@ -141,7 +140,7 @@ class CheckpointsRestoreTest {
   }
 
   @Test
-  fun `a file git ignores that lies where a snapshot's file goes is kept, and the restore says so`() = withTempHome { home ->
+  fun `a file git ignores that lies where a snapshot's file goes is kept, and the restore says so`() = checkpointTest { home ->
     val repo = repo(home)
     val checkpoints = Checkpoints(id, repo)
     Files.writeString(repo.resolve("notes.log"), "as snapshotted\n")
@@ -163,7 +162,7 @@ class CheckpointsRestoreTest {
   }
 
   @Test
-  fun `a restore starts no program the repository names and puts back the bytes that were on disk`() = withTempHome { home ->
+  fun `a restore starts no program the repository names and puts back the bytes that were on disk`() = checkpointTest { home ->
     val repo = repo(home)
     val real = home.toRealPath()
     val trap = real.resolve("trap.sh")
@@ -191,7 +190,7 @@ class CheckpointsRestoreTest {
   }
 
   @Test
-  fun `a snapshot that is not the thread's is not restored`() = withTempHome { home ->
+  fun `a snapshot that is not the thread's is not restored`() = checkpointTest { home ->
     val repo = repo(home)
     val other = Checkpoints("another-thread", repo).snapshot("before turn 1")!!
     Files.writeString(repo.resolve("tracked.txt"), "rewritten\n")
@@ -204,7 +203,7 @@ class CheckpointsRestoreTest {
   }
 
   @Test
-  fun `the folder is snapshotted before the first file is written, so a restore that is cut off can be undone`() = withTempHome { home ->
+  fun `the folder is snapshotted before the first file is written, so a restore that is cut off can be undone`() = checkpointTest { home ->
     val repo = repo(home)
     val checkpoints = Checkpoints(id, repo)
     val target = checkpoints.snapshot("before turn 1")!!
@@ -225,7 +224,7 @@ class CheckpointsRestoreTest {
   }
 
   @Test
-  fun `a repository inside the folder is left as it is`() = withTempHome { home ->
+  fun `a repository inside the folder is left as it is`() = checkpointTest { home ->
     val repo = repo(home)
     val nested = gitRepo(repo.resolve("vendor/lib"))
     val checkpoints = Checkpoints(id, repo)
@@ -237,11 +236,48 @@ class CheckpointsRestoreTest {
     assertEquals("changed and committed\n", Files.readString(nested.resolve("README.md")))
     assertTrue(nested.resolve(".git").exists())
     assertEquals("staged, then edited\n", Files.readString(repo.resolve("tracked.txt")))
-    assertEquals(listOf("vendor/lib"), result.skipped)
+    // The repository inside is in neither snapshot: there is nothing to say about it.
+    assertTrue(result.skipped.isEmpty(), result.skipped.toString())
+    assertNull(result.problem)
   }
 
   @Test
-  fun `a file of the snapshot that would go into a repository inside the folder is not written`() = withTempHome { home ->
+  fun `a restore puts back the bytes that were on disk, whatever the attributes say`() = checkpointTest { home ->
+    val repo = repo(home)
+    Files.writeString(repo.resolve(".gitattributes"), "*.crlf text eol=crlf\n*.lf text eol=lf\n*.w16 text working-tree-encoding=UTF-16\n*.id ident\n")
+    val files = mapOf(
+      "a.crlf" to "one\ntwo\r\n".toByteArray(), "b.lf" to "one\r\ntwo\n".toByteArray(),
+      "c.w16" to "text in two bytes each\n".toByteArray(Charsets.UTF_16), "d.id" to "\$Id\$ and \$Id: 0123 \$\n".toByteArray(),
+    )
+    for ((name, bytes) in files) Files.write(repo.resolve(name), bytes)
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    for (name in files.keys) Files.writeString(repo.resolve(name), "rewritten\n")
+    val result = checkpoints.restore(target)!!
+    assertNull(result.problem)
+    assertEquals(4, result.restored)
+    for ((name, bytes) in files) assertTrue(bytes.contentEquals(Files.readAllBytes(repo.resolve(name))), "$name did not come back as it was on disk")
+  }
+
+  @Test
+  fun `a file with another name for the same bytes outside the folder is replaced, not written through`() = checkpointTest { home ->
+    val repo = repo(home)
+    val outside = Files.writeString(home.toRealPath().resolve("outside.txt"), "not the thread's\n")
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("before turn 1")!!
+    Files.delete(repo.resolve("tracked.txt"))
+    Files.createLink(repo.resolve("tracked.txt"), outside)
+    Files.setPosixFilePermissions(repo.resolve("run.sh"), PosixFilePermissions.fromString("rw-------"))
+    Files.writeString(repo.resolve("run.sh"), "changed\n")
+    checkpoints.restore(target)!!
+    assertEquals("staged, then edited\n", Files.readString(repo.resolve("tracked.txt")))
+    assertEquals("not the thread's\n", Files.readString(outside))
+    // A program is a program again, and what the user took away from others stays taken away.
+    assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(repo.resolve("run.sh"))))
+  }
+
+  @Test
+  fun `a file of the snapshot that would go into a repository inside the folder is not written`() = checkpointTest { home ->
     val repo = repo(home)
     Files.createDirectories(repo.resolve("vendor"))
     Files.writeString(repo.resolve("vendor/a.txt"), "a plain file of the folder\n")

@@ -6,11 +6,12 @@ import j3.checkpoints.Checkpoints
 import j3.checkpoints.userView
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
-import j3.withTempHome
+import j3.checkpoints.checkpointTest
 import j3.worktrees.WorktreeManager
 import j3.worktrees.git
 import j3.worktrees.gitRepo
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -58,7 +59,7 @@ class ThreadSessionCheckpointsTest {
   }
 
   @Test
-  fun `a message carries the snapshot taken before it, and a second one follows the turn`() = withTempHome { home ->
+  fun `a message carries the snapshot taken before it, and a second one follows the turn`() = checkpointTest { home ->
     agentTest { background ->
       val f = fixture(background, home)
       Files.writeString(f.project.resolve("mine.txt"), "the user's own, not committed\n")
@@ -79,7 +80,7 @@ class ThreadSessionCheckpointsTest {
   }
 
   @Test
-  fun `a turn that changes nothing adds no snapshot, and what the user changes between turns is in the next one`() = withTempHome { home ->
+  fun `a turn that changes nothing adds no snapshot, and what the user changes between turns is in the next one`() = checkpointTest { home ->
     agentTest { background ->
       val f = fixture(background, home)
       f.session.send("pwd")
@@ -94,7 +95,7 @@ class ThreadSessionCheckpointsTest {
   }
 
   @Test
-  fun `a thread in its own worktree is snapshotted there, and the project folder is left alone`() = withTempHome { home ->
+  fun `a thread in its own worktree is snapshotted there, and the project folder is left alone`() = checkpointTest { home ->
     agentTest { background ->
       val f = fixture(background, home, wantsWorktree = true)
       f.session.send("pwd")
@@ -108,7 +109,7 @@ class ThreadSessionCheckpointsTest {
   }
 
   @Test
-  fun `a folder that is not a repository has no snapshots, and nothing is said about it`() = withTempHome { home ->
+  fun `a folder that is not a repository has no snapshots, and nothing is said about it`() = checkpointTest { home ->
     agentTest { background ->
       val f = fixture(background, home, repository = false)
       f.session.send("pwd")
@@ -119,7 +120,7 @@ class ThreadSessionCheckpointsTest {
   }
 
   @Test
-  fun `a snapshot that is still being taken when the thread is deleted does not bring its refs back`() = withTempHome { home ->
+  fun `a snapshot that is still being taken when the thread is deleted does not bring its refs back`() = checkpointTest { home ->
     agentTest { background ->
       val real = home.toRealPath()
       val project = gitRepo(real.resolve("src").resolve("postplan"))
@@ -142,7 +143,24 @@ class ThreadSessionCheckpointsTest {
   private val slow = java.util.concurrent.atomic.AtomicInteger()
 
   @Test
-  fun `deleting a thread removes its snapshots from the repository`() = withTempHome { home ->
+  fun `the snapshot after a turn is taken also when the session's scope is over`() = checkpointTest { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      val turn = launch { try { f.session.send("two-asks") } catch (_: Exception) {} }
+      while (f.store.transcript(f.id).none { it is TranscriptItem.Permission && !it.resolved }) delay(10)
+      Files.writeString(f.project.resolve("made.txt"), "by the agent\n")
+      // The app closes, or whatever owns the session ends: the turn is cut off.
+      background.cancel()
+      turn.cancel()
+      turn.join()
+      f.session.awaitSnapshots()
+      assertEquals(listOf("before turn 1", "after turn 1"), f.checkpoints().list().map { it.label })
+      assertEquals("by the agent", git(f.project, "cat-file", "blob", "${f.checkpoints().list().last().commit}:made.txt"))
+    }
+  }
+
+  @Test
+  fun `deleting a thread removes its snapshots from the repository`() = checkpointTest { home ->
     agentTest { background ->
       val f = fixture(background, home)
       f.turnWith(this) { Files.writeString(f.project.resolve("made.txt"), "by the agent\n") }

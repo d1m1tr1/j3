@@ -844,27 +844,29 @@ class ThreadSession(
 
   /**
    * Takes the snapshot after turn [turn], on the side: the turn is over and recorded, and nothing of it waits for
-   * this. Old snapshots are dropped then, never one a message that is shown refers to.
+   * this. Old snapshots are dropped then, never one a message that is shown refers to. It does not end with the
+   * session's scope: a turn that was cut off because the scope ended still gets its snapshot. It has the time limit
+   * of every snapshot instead.
    */
   private fun snapshotAfter(turn: Int) {
     val folder = snapshotFolder() ?: return
     val earlier = afterSnapshot
-    afterSnapshot = scope.launch(Dispatchers.IO) {
+    afterSnapshot = scope.launch(Dispatchers.IO + NonCancellable) {
       earlier?.join()
       // A thread that is being deleted, or is gone, gets no more snapshots.
       if (synchronized(gate) { retired } || store.get(threadId) == null) return@launch
       try {
-        kotlinx.coroutines.runInterruptible {
-          val snapshots = checkpoints(folder)
-          snapshots.snapshot("after turn $turn")
-          snapshots.prune(referredCheckpoints())
+        val taken = withTimeoutOrNull(snapshotLimitMs) {
+          kotlinx.coroutines.runInterruptible {
+            val snapshots = checkpoints(folder)
+            snapshots.snapshot("after turn $turn")
+            snapshots.prune(referredCheckpoints())
+          }
         }
-      }
-      catch (e: CancellationException) {
-        throw e
+        if (taken == null) LOG.warn("j3: the snapshot after turn $turn of thread $threadId took longer than $snapshotLimitMs ms and was stopped")
       }
       catch (e: Exception) {
-        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: no snapshot after turn $turn of thread $threadId", e)
+        LOG.warn("j3: no snapshot after turn $turn of thread $threadId", e)
       }
     }
   }
@@ -1631,6 +1633,7 @@ class ThreadSession(
   }
 
   private companion object {
+    val LOG = com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java)
     const val TITLE_LENGTH = 60
     const val REJECTED = "rejected"
     const val CLOSE_WAIT_MS = 500L

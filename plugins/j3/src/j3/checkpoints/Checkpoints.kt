@@ -7,9 +7,15 @@ import j3.git.oneGitAtATime
 import j3.git.runGit
 import j3.worktrees.WorktreeManager
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFileAttributes
+import java.nio.file.attribute.PosixFilePermission
 import java.util.UUID
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
@@ -27,12 +33,14 @@ data class RestoreResult(val restored: Int, val deleted: Int, val safety: Checkp
 /**
  * Snapshots of the folder [workDir] of the thread [threadId], kept as commits under `refs/j3/<threadId>/`.
  *
- * A snapshot changes nothing the user sees in the repository. The files are read into an index of j3's own, a file
+ * A snapshot changes nothing the user sees in the repository. The tree is built in an index of j3's own, a file
  * under [tmp] that is removed afterwards. The repository's index, `HEAD`, branches, stash and files are not written.
- * Files that git ignores are in no snapshot.
+ * Files that git ignores are in no snapshot. Neither is a repository inside the folder.
  *
- * No program that the repository's or the user's git settings name is started: hooks, the file-system monitor and
- * filters (Git LFS is one) are switched off for every command. A file that has a filter is kept as the bytes on disk.
+ * A snapshot holds each file as the bytes on disk, and a restore writes those bytes back. j3 hashes and writes the
+ * files itself: git converts nothing. So no filter (Git LFS is one), line-end rule, encoding or keyword of the
+ * repository's attributes applies, and no program they name is started. Hooks and the file-system monitor are
+ * switched off for every command.
  *
  * Every command names the repository it is for: none looks for one in the folders above.
  *
@@ -46,7 +54,7 @@ class Checkpoints(
   private val dir = workDir.toString()
   private val refs = "refs/j3/$threadId/"
 
-  /** A seam for tests: runs after the folder was found to be a checkout and before the first command of an operation. */
+  /** A seam for tests: runs after the folder was found to be a checkout and the settings for its commands are made, before the first command of an operation. */
   internal var afterCheck: (() -> Unit)? = null
 
   /** Whether snapshots can be kept for this thread here: the id is safe in a ref name and the folder is the top of a checkout. */
@@ -121,21 +129,30 @@ class Checkpoints(
 
   /** Removes every snapshot of the thread. The files they held go when git next tidies up. False when nothing could be looked at. */
   fun deleteAll(): Boolean = guarded(false) { settings ->
-    for (checkpoint in list(settings)) git(settings, "update-ref", "-d", "$refs${checkpoint.index}")
+    for (checkpoint in list(settings)) deleteRef(settings, checkpoint, "$refs${checkpoint.index}")
     true
   }
 
   /**
    * Keeps at most [cap] snapshots: the oldest are dropped first, never one whose number is in [keep]. More than
-   * [cap] stay when the rest are all in [keep].
+   * [cap] stay when the rest are all in [keep], up to [ceiling]: over that the oldest go, also the ones in [keep].
+   * The newest snapshot always stays.
    */
-  fun prune(keep: Set<Int>, cap: Int = MAX_CHECKPOINTS) {
+  fun prune(keep: Set<Int>, cap: Int = MAX_CHECKPOINTS, ceiling: Int = MAX_CHECKPOINTS_AT_ALL) {
     guarded(Unit) { settings ->
       val all = list(settings)
       // The newest is never dropped: the next snapshot is numbered after it and compared with it.
-      val droppable = all.dropLast(1).filter { it.index !in keep }
-      for (checkpoint in droppable.take((all.size - cap).coerceAtLeast(0))) git(settings, "update-ref", "-d", "$refs${checkpoint.index}", checkpoint.commit)
+      val older = all.dropLast(1)
+      val dropped = older.filter { it.index !in keep }.take((all.size - cap).coerceAtLeast(0)).toMutableList()
+      val over = all.size - dropped.size - ceiling
+      if (over > 0) dropped += older.filter { it !in dropped }.take(over)
+      for (checkpoint in dropped) deleteRef(settings, checkpoint, "$refs${checkpoint.index}", checkpoint.commit)
     }
+  }
+
+  private fun deleteRef(settings: Map<String, String>, checkpoint: Checkpoint, vararg args: String) {
+    val deleted = git(settings, "update-ref", "-d", *args)
+    if (!deleted.ok) LOG.warn("j3: snapshot ${checkpoint.index} of thread $threadId was not removed: ${deleted.reason()}")
   }
 
   /**
@@ -144,10 +161,10 @@ class Checkpoints(
    *
    * A file is written or deleted only when the two snapshots differ in it. So a file that git ignores is not
    * touched. Where such a file lies in the way of a file of [target], it stays and the path is in
-   * [RestoreResult.skipped]. A repository inside the folder is skipped too. Every path is checked to lie inside the
-   * folder, with no link on the way to it. A link is put back as a link. The files are written by
-   * `git checkout-index` from an index of j3's own that holds the tree of [target], with every filter off.
-   * The repository's index and `HEAD` are not written.
+   * [RestoreResult.skipped]. Nothing at or below a repository inside the folder is touched. Every path is checked
+   * to lie inside the folder, with no link on the way to it. A link is put back as a link. A file is removed and
+   * made anew, never written through: what else has the same bytes under another name keeps them. The bytes come
+   * from `git cat-file` and are written as they are. The repository's index and `HEAD` are not written.
    *
    * Null when nothing was done: [target] is not a snapshot of this thread, or the folder could not be snapshotted.
    * The caller makes sure that no turn runs.
@@ -156,15 +173,16 @@ class Checkpoints(
     if (list(settings).none { it == target }) return@guarded null
     val safety = snapshot(settings, "before restore") ?: return@guarded null
     onSafety(safety)
-    val raw = git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", safety.commit, target.commit)
+    val raw = git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", safety.commit, target.commit, maxOutputBytes = MAX_LIST_BYTES)
     if (!raw.ok) return@guarded RestoreResult(0, 0, safety, problem = raw.reason())
     val root = workDir.toRealPath()
     val skipped = ArrayList<String>()
     val deletions = ArrayList<Pair<String, Path>>()
-    val writes = ArrayList<Triple<String, Path, Boolean>>()
+    val writes = ArrayList<Write>()
     val fields = raw.fields()
     // A repository inside the folder, in either snapshot: nothing at it or below it is touched.
     val nested = (0 until fields.size - 1 step 2).filter { n -> fields[n].removePrefix(":").split(' ').take(2).any { it == GITLINK } }.map { fields[it + 1] }
+    val repositories = HashMap<Path, Boolean>()
     for (n in 0 until fields.size - 1 step 2) {
       // ":<mode before> <mode after> <id before> <id after> <status>", then the path.
       val facts = fields[n].removePrefix(":").split(' ')
@@ -173,9 +191,10 @@ class Checkpoints(
       val file = inside(root, path)
       when {
         // A repository inside the folder is not j3's to change, and a path that leaves the folder is nobody's.
-        file == null || facts[0] == GITLINK || facts[1] == GITLINK || nested.any { path.startsWith("$it/") } || insideNested(root, file) -> skipped += path
+        file == null || facts[0] == GITLINK || facts[1] == GITLINK || nested.any { path.startsWith("$it/") } || insideNested(root, file, repositories) -> skipped += path
         facts[4] == "D" -> deletions += path to file
-        else -> writes += Triple(path, file, facts[4] == "A")
+        facts[1] != FILE && facts[1] != PROGRAM && facts[1] != LINK || !OBJECT_ID.matches(facts[3]) -> skipped += path
+        else -> writes += Write(path, file, facts[1], facts[3], facts[4] == "A")
       }
     }
     var deleted = 0
@@ -194,48 +213,118 @@ class Checkpoints(
         skipped += path
       }
     }
-    val clear = ArrayList<String>()
-    for ((path, file, added) in writes) {
+    val clear = ArrayList<Write>()
+    for (write in writes) {
+      val file = write.file
       val free = try {
         when {
           !leadsThroughFolders(root, file) -> false
           // An empty folder where a file goes makes way. One that still holds something holds files git ignores.
           Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS) -> Files.list(file).use { it.findAny().isEmpty } && Files.deleteIfExists(file)
           // The snapshot of the folder as it is does not have this file, and it is there: git ignores it. It stays.
-          added -> !Files.exists(file, LinkOption.NOFOLLOW_LINKS)
+          write.added -> !Files.exists(file, LinkOption.NOFOLLOW_LINKS)
           else -> true
         }
       }
       catch (_: IOException) {
         false
       }
-      if (free) clear += path else skipped += path
+      if (free) clear += write else skipped += write.path
     }
     var restored = 0
     var problem: String? = null
-    if (clear.isNotEmpty()) withIndex { index ->
-      val own = settings + index
-      val read = git(own, "read-tree", target.commit)
-      if (!read.ok) {
-        problem = read.reason()
-        return@withIndex
-      }
-      // The paths go on the command line, a part at a time: a command line has a longest length.
-      var from = 0
-      while (from < clear.size) {
-        var to = from
-        var length = 0
-        while (to < clear.size && to - from < PATHS_AT_ONCE && length < PATH_BYTES_AT_ONCE) length += clear[to++].length * 3
-        val out = git(own, "checkout-index", "--force", "--", *clear.subList(from, to).toTypedArray())
-        if (!out.ok) {
-          problem = out.reason()
-          return@withIndex
+    if (clear.isNotEmpty()) withScratch { scratch ->
+      val pack = scratch.resolve("blobs")
+      // A part at a time: what git hands over for one part lies in a file of j3's own until it is written out.
+      for (part in clear.chunked(BLOBS_AT_ONCE)) {
+        val asked = git(settings, "cat-file", "--batch", stdin = part.joinToString("") { it.id + "\n" }.toByteArray(), stdoutTo = pack, timeoutSeconds = SLOW_GIT_SECONDS)
+        if (!asked.ok) {
+          problem = asked.reason()
+          return@withScratch
         }
-        restored += to - from
-        from = to
+        try {
+          Files.newInputStream(pack).buffered().use { input ->
+            for (write in part) {
+              val header = readLine(input)
+              val size = header.removePrefix("${write.id} blob ").toLongOrNull()
+              if (size == null || !header.startsWith("${write.id} blob ")) throw IOException("the snapshot does not have the bytes of ${write.path}")
+              // Looked at again at the moment of writing: a folder on the way may have become a link since.
+              if (!leadsThroughFolders(root, write.file)) throw IOException("${write.path} no longer lies in the folder")
+              put(write, input, size)
+              if (input.read() != '\n'.code) throw IOException("git ended the bytes of ${write.path} in a form j3 does not know")
+              restored++
+            }
+          }
+        }
+        catch (e: IOException) {
+          problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + "."
+          return@withScratch
+        }
+        catch (e: java.nio.file.InvalidPathException) {
+          problem = "A link of the snapshot names a place this system cannot name (${e.reason})."
+          return@withScratch
+        }
       }
     }
     RestoreResult(restored, deleted, safety, skipped, problem)
+  }
+
+  /** A file of a snapshot to write: its [mode] and the [id] of its bytes. [added] when the folder's own snapshot has no file there. */
+  private class Write(val path: String, val file: Path, val mode: String, val id: String, val added: Boolean)
+
+  private fun readLine(input: InputStream): String {
+    val line = java.io.ByteArrayOutputStream()
+    while (true) {
+      val byte = input.read()
+      if (byte < 0 || byte == '\n'.code) return line.toString(Charsets.UTF_8)
+      if (line.size() > 200) throw IOException("git answered in a form j3 does not know")
+      line.write(byte)
+    }
+  }
+
+  /**
+   * Makes the file or link of [write] anew from the next [size] bytes of [input]. What lies there is removed first,
+   * not written into: a link is not followed, and another name for the same file keeps its bytes. A file that
+   * replaces a file keeps who may read and write it.
+   */
+  private fun put(write: Write, input: InputStream, size: Long) {
+    val file = write.file
+    if (write.mode == LINK) {
+      if (size > MAX_LINK_BYTES) throw IOException("the link ${write.path} is longer than a link can be")
+      val place = Path.of(String(input.readNBytes(size.toInt()), Charsets.UTF_8))
+      Files.createDirectories(file.parent)
+      Files.deleteIfExists(file)
+      Files.createSymbolicLink(file, place)
+      return
+    }
+    val posix = Files.getFileAttributeView(file.parent ?: file, PosixFileAttributeView::class.java) != null
+    val before = if (!posix) null else try {
+      Files.readAttributes(file, PosixFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).takeIf { it.isRegularFile }?.permissions()
+    }
+    catch (_: IOException) {
+      null
+    }
+    Files.createDirectories(file.parent)
+    Files.deleteIfExists(file)
+    Files.newOutputStream(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { out ->
+      val chunk = ByteArray(64 * 1024)
+      var left = size
+      while (left > 0) {
+        val read = input.read(chunk, 0, minOf(chunk.size.toLong(), left).toInt())
+        if (read < 0) throw IOException("git gave fewer bytes for ${write.path} than it said")
+        out.write(chunk, 0, read)
+        left -= read
+      }
+    }
+    if (!posix) return
+    val permissions = HashSet(before ?: Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS))
+    if (write.mode == PROGRAM) {
+      permissions += PosixFilePermission.OWNER_EXECUTE
+      if (PosixFilePermission.GROUP_READ in permissions) permissions += PosixFilePermission.GROUP_EXECUTE
+      if (PosixFilePermission.OTHERS_READ in permissions) permissions += PosixFilePermission.OTHERS_EXECUTE
+    }
+    else permissions -= setOf(PosixFilePermission.OWNER_EXECUTE, PosixFilePermission.GROUP_EXECUTE, PosixFilePermission.OTHERS_EXECUTE)
+    Files.setPosixFilePermissions(file, permissions)
   }
 
   /** [path] of a snapshot as a file inside [root]; null when it is not a plain path that stays inside the folder. */
@@ -246,14 +335,11 @@ class Checkpoints(
     return file.takeIf { it.startsWith(root) && it != root }
   }
 
-  /** Whether a folder between [root] and [file] is a repository of its own: it has a `.git`. */
-  private fun insideNested(root: Path, file: Path): Boolean {
-    var folder = file.parent
-    while (folder != null && folder != root && folder.startsWith(root)) {
-      if (Files.exists(folder.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) return true
-      folder = folder.parent
-    }
-    return false
+  /** Whether a folder between [root] and [file] is a repository of its own: it has a `.git`. [known] keeps what was found for a folder. */
+  private fun insideNested(root: Path, file: Path, known: MutableMap<Path, Boolean> = HashMap()): Boolean {
+    val folder = file.parent
+    if (folder == null || folder == root || !folder.startsWith(root)) return false
+    return known.getOrPut(folder) { Files.exists(folder.resolve(".git"), LinkOption.NOFOLLOW_LINKS) || insideNested(root, folder, known) }
   }
 
   /** Whether every folder between [root] and [file] that exists is a real folder: not a link, which leads elsewhere, and not a file. */
@@ -286,26 +372,79 @@ class Checkpoints(
   private fun treeOf(settings: Map<String, String>, commit: String): String? = git(settings, "rev-parse", "--verify", "--quiet", "$commit^{tree}").takeIf { it.ok }?.output
 
   /**
-   * Writes the folder as it is now into the repository as a tree and returns its id. The files are read into an index
-   * of j3's own that starts from `HEAD`. Null when git failed.
+   * Writes the folder as it is now into the repository as a tree and returns its id. Null when git failed.
+   *
+   * git only names the files: the ones it tracks and the ones it neither tracks nor ignores. j3 looks at each one
+   * itself. A file goes in as its bytes on disk (`hash-object --no-filters`), a link as the place it names, and a
+   * program stays a program. What is not there, a folder (a repository of its own) and anything else are left out.
+   * The tree is put together in an index of j3's own.
    */
   private fun writeTree(settings: Map<String, String>): String? {
-    return withIndex { index ->
-      val own = settings + index
-      val head = git(settings, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").takeIf { it.ok }?.output
-      if (head != null && !git(own, "read-tree", head).ok) return@withIndex null
-      if (!git(own, "add", "-A").ok) return@withIndex null
-      git(own, "write-tree").takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) }
-    }
+    // A file that goes away while it is being read fails the whole reading: once more, then.
+    repeat(2) { treeOfNow(settings)?.let { return it } }
+    return null
   }
 
-  /** Runs [block] with the environment that names an index of j3's own, in a folder that is removed afterwards. */
+  private fun treeOfNow(settings: Map<String, String>): String? = withScratch { scratch ->
+    val listed = git(settings, "ls-files", "-z", "--cached", "--others", "--exclude-standard", maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
+    if (!listed.ok) return@withScratch null
+    val root = workDir.toRealPath()
+    val repositories = HashMap<Path, Boolean>()
+    val entries = ArrayList<Entry>()
+    var links = 0
+    for (path in listed.fields().toSortedSet()) {
+      val file = inside(root, path) ?: continue
+      if (insideNested(root, file, repositories) || !leadsThroughFolders(root, file)) continue
+      val attributes = try { Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: IOException) { continue }
+      try {
+        when {
+          attributes.isSymbolicLink -> {
+            // The place the link names, kept in a file of j3's own for git to hash: the link is never followed.
+            val named = Files.writeString(scratch.resolve("link-${links++}"), Files.readSymbolicLink(file).toString())
+            entries += Entry(path, LINK, named.toString())
+          }
+          attributes.isRegularFile -> entries += Entry(path, if (Files.isExecutable(file)) PROGRAM else FILE, file.toString())
+        }
+      }
+      catch (_: IOException) {
+        // Gone, or not readable, in this moment: as if it were not there.
+      }
+    }
+    val index = StringBuilder()
+    for (part in entries.chunked(HASHES_AT_ONCE)) {
+      val hashed = git(
+        settings, "hash-object", "-w", "--no-filters", "--stdin-paths", stdin = part.joinToString("") { quoted(it.source) + "\n" }.toByteArray(),
+        maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS,
+      )
+      val ids = if (hashed.ok) hashed.output.lines() else return@withScratch null
+      if (ids.size != part.size || ids.any { !OBJECT_ID.matches(it) }) return@withScratch null
+      part.forEachIndexed { n, entry -> index.append(entry.mode).append(' ').append(ids[n]).append('\t').append(entry.path).append('\u0000') }
+    }
+    val own = settings + ("GIT_INDEX_FILE" to scratch.resolve("index").toString())
+    if (!git(own, "update-index", "-z", "--index-info", stdin = index.toString().toByteArray(), timeoutSeconds = SLOW_GIT_SECONDS).ok) return@withScratch null
+    git(own, "write-tree").takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) }
+  }
+
+  /** A file of the folder for a snapshot: its [path] in the tree, its [mode], and the file git hashes for it ([source]). */
+  private class Entry(val path: String, val mode: String, val source: String)
+
+  /** [path] as `git hash-object --stdin-paths` reads a path with any byte in it: in quotes, every odd byte as its number. */
+  private fun quoted(path: String): String {
+    val out = StringBuilder("\"")
+    for (byte in path.toByteArray()) {
+      val code = byte.toInt() and 0xff
+      if (code < 0x20 || code >= 0x7f || code == '"'.code || code == '\\'.code) out.append('\\').append(code.toString(8).padStart(3, '0')) else out.append(code.toChar())
+    }
+    return out.append('"').toString()
+  }
+
+  /** Runs [block] with a folder of j3's own, outside the repository, that is removed afterwards: for the index and other files of one operation. */
   @OptIn(ExperimentalPathApi::class)
-  private fun <T> withIndex(block: (Map<String, String>) -> T): T {
+  private fun <T> withScratch(block: (Path) -> T): T {
     Files.createDirectories(tmp)
-    val own = Files.createDirectory(tmp.resolve("index-${UUID.randomUUID()}"))
+    val own = Files.createDirectory(tmp.resolve("$LEFTOVER${UUID.randomUUID()}"))
     try {
-      return block(mapOf("GIT_INDEX_FILE" to own.resolve("index").toString()))
+      return block(own)
     }
     finally {
       try { own.deleteRecursively() } catch (_: Exception) {}
@@ -313,29 +452,11 @@ class Checkpoints(
   }
 
   /**
-   * The settings every command of a snapshot runs with, as environment: no hooks, no file-system monitor, and every
-   * filter the repository or the user has set up switched off. Null when the settings cannot be read: then nothing runs.
+   * The settings every command of a snapshot runs with, as environment: no hooks and no file-system monitor. No
+   * command here converts a file, so no setting about filters is needed, and none is read.
    */
-  private fun settings(pinned: Map<String, String>): Map<String, String>? {
-    val listed = runGit(dir, "config", "-z", "--name-only", "--get-regexp", "^filter\\.", extraEnvironment = pinned, unset = ELSEWHERE)
-    // The command ends with 1 when nothing matches.
-    if (!listed.ok && (listed.stdout.isNotEmpty() || listed.errors.isNotEmpty())) return null
-    val filters = listed.fields().mapNotNull { key -> key.removePrefix("filter.").substringBeforeLast('.', "").ifEmpty { null } }.toSortedSet()
-    val pairs = ArrayList<Pair<String, String>>()
-    pairs += "core.hooksPath" to "/dev/null"
-    pairs += "core.fsmonitor" to "false"
-    pairs += "advice.addEmbeddedRepo" to "false"
-    // Links are kept as links and programs as programs, and line ends are not rewritten, whatever the user has set.
-    pairs += "core.symlinks" to "true"
-    pairs += "core.fileMode" to "true"
-    pairs += "core.autocrlf" to "false"
-    pairs += "core.safecrlf" to "false"
-    for (name in filters) {
-      pairs += "filter.$name.clean" to ""
-      pairs += "filter.$name.smudge" to ""
-      pairs += "filter.$name.process" to ""
-      pairs += "filter.$name.required" to "false"
-    }
+  private fun settings(pinned: Map<String, String>): Map<String, String> {
+    val pairs = listOf("core.hooksPath" to "/dev/null", "core.fsmonitor" to "false")
     val environment = HashMap(pinned)
     environment["GIT_CONFIG_COUNT"] = pairs.size.toString()
     pairs.forEachIndexed { n, (key, value) ->
@@ -345,7 +466,10 @@ class Checkpoints(
     return environment
   }
 
-  private fun git(environment: Map<String, String>, vararg args: String): GitRun = runGit(dir, *args, extraEnvironment = environment, unset = ELSEWHERE)
+  private fun git(
+    environment: Map<String, String>, vararg args: String, stdin: ByteArray? = null, stdoutTo: Path? = null, maxOutputBytes: Int = j3.git.GIT_MAX_OUTPUT_BYTES,
+    timeoutSeconds: Long = 60,
+  ): GitRun = runGit(dir, *args, extraEnvironment = environment, unset = ELSEWHERE, stdin = stdin, stdoutTo = stdoutTo, maxOutputBytes = maxOutputBytes, timeoutSeconds = timeoutSeconds)
 
   /**
    * Runs [block] while no other git command of j3 runs in the folder, if the folder can have snapshots. [otherwise]
@@ -356,9 +480,12 @@ class Checkpoints(
     return try {
       oneGitAtATime(dir) {
         val pinned = if (usable()) pinned() else null
-        if (pinned != null) afterCheck?.invoke()
-        val settings = pinned?.let { settings(it) }
-        if (settings == null) otherwise else block(settings)
+        if (pinned == null) otherwise
+        else {
+          val settings = settings(pinned)
+          afterCheck?.invoke()
+          block(settings)
+        }
       }
     }
     catch (_: GitUnavailable) {
@@ -369,14 +496,49 @@ class Checkpoints(
   companion object {
     /** How many snapshots a thread keeps. */
     const val MAX_CHECKPOINTS = 50
+    /** How many snapshots a thread keeps at the very most, also when messages still refer to all of them. */
+    const val MAX_CHECKPOINTS_AT_ALL = 200
+
+    /**
+     * Removes the folders an operation of j3's left under [tmp] when the app was ended in the middle of it, once
+     * they are older than a day at [now]. Nothing else under [tmp] is touched.
+     */
+    @OptIn(ExperimentalPathApi::class)
+    fun sweepLeftovers(tmp: Path = J3Paths.home().resolve("tmp"), now: Long = System.currentTimeMillis()) {
+      if (!Files.isDirectory(tmp, LinkOption.NOFOLLOW_LINKS)) return
+      val old = try {
+        Files.list(tmp).use { all ->
+          all.filter { entry ->
+            entry.fileName.toString().startsWith(LEFTOVER) && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) &&
+            try { now - Files.getLastModifiedTime(entry, LinkOption.NOFOLLOW_LINKS).toMillis() > LEFTOVER_AGE_MS } catch (_: IOException) { false }
+          }.toList()
+        }
+      }
+      catch (_: IOException) {
+        return
+      }
+      for (entry in old) try { entry.deleteRecursively() } catch (_: Exception) {}
+    }
+
+    private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance(Checkpoints::class.java)
+    private const val LEFTOVER = "index-"
+    private const val LEFTOVER_AGE_MS = 24 * 60 * 60 * 1000L
+    private const val FILE = "100644"
+    private const val PROGRAM = "100755"
+    private const val LINK = "120000"
+    private const val HASHES_AT_ONCE = 5_000
+    private const val BLOBS_AT_ONCE = 200
+    private const val MAX_LINK_BYTES = 16 * 1024L
+    /** The most a list of a folder's files may take: a large checkout has many. */
+    private const val MAX_LIST_BYTES = 128 * 1024 * 1024
+    /** How long a command that reads every file of the folder may take. */
+    private const val SLOW_GIT_SECONDS = 300L
     /** Variables of this process that would send a command's objects, refs or settings to another place than the pinned repository. */
     private val ELSEWHERE = setOf(
       "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG",
       "GIT_ATTR_SOURCE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_EXTERNAL_DIFF",
     )
     private const val GITLINK = "160000"
-    private const val PATHS_AT_ONCE = 200
-    private const val PATH_BYTES_AT_ONCE = 60_000
     private val SAFE_ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
     private val OBJECT_ID = Regex("[0-9a-f]{40,64}")
   }

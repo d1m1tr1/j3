@@ -70,8 +70,15 @@ internal fun runGit(
   maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
   /** Variables the command must not get from this process. */
   unset: Set<String> = emptySet(),
+  /** What the command reads as its input; null for none. */
+  stdin: ByteArray? = null,
+  /** A file that gets what the command prints, of any size. The answer's [GitRun.stdout] is then empty. */
+  stdoutTo: Path? = null,
 ): GitRun = oneGitAtATime(dir) {
-  runProcess(dir, listOf("git") + args, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + extraEnvironment, maxOutputBytes, unset)
+  runProcess(
+    dir, listOf("git") + args, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + extraEnvironment, maxOutputBytes, unset,
+    stdin = stdin, stdoutTo = stdoutTo,
+  )
 }
 
 /**
@@ -84,9 +91,14 @@ internal fun runProcess(
   unset: Set<String> = emptySet(),
   /** How long the end of the output is waited for after the command ended. */
   readerWaitMs: Long = 10_000,
+  /** What the command reads as its input; null for none. */
+  stdin: ByteArray? = null,
+  /** A file that gets what the command prints, of any size. The answer's [GitRun.stdout] is then empty. */
+  stdoutTo: Path? = null,
 ): GitRun {
   run {
     val builder = ProcessBuilder(command).directory(Path.of(dir).toFile())
+    if (stdoutTo != null) builder.redirectOutput(stdoutTo.toFile())
     builder.environment().putAll(environment)
     for (name in unset) builder.environment().remove(name)
     val process = try {
@@ -95,7 +107,19 @@ internal fun runProcess(
     catch (_: IOException) {
       throw GitUnavailable()
     }
-    process.outputStream.close()
+    if (stdin == null) process.outputStream.close()
+    else {
+      // Written on the side: a command that prints before it has read everything must not block the writer and itself.
+      val writer = Thread({
+        try {
+          process.outputStream.use { it.write(stdin) }
+        }
+        catch (_: IOException) {
+        }
+      }, "j3-git-input")
+      writer.isDaemon = true
+      writer.start()
+    }
     // Read on the side: reading here would block until the process ends, and the time limit below would never apply.
     // No more than the cap is kept: a command that prints more is stopped where it is.
     val kept = java.io.ByteArrayOutputStream()
