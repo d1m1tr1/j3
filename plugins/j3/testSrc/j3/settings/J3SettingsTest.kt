@@ -474,6 +474,38 @@ class J3SettingsTest {
   }
 
   @Test
+  fun `an agent with a key that came into the file after it was read leaves it with the next write`() = withTempHome { home ->
+    val settings = J3Settings().also { it.load() }
+    settings.updateAll { it.copy(welcomed = true) }
+    // Another program wrote the agent into the file.
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"welcomed":true,"customAgents":[{"id":"custom:k","name":"Keyed","command":["agent","--api-key","$fake"]}]}""")
+    settings.updateAll { it.copy(notify = it.notify.copy(sound = true)) }
+    assertFalse(file(home).contains(fake))
+    assertFalse(file(home).contains("custom:k"))
+    assertEquals("[\"Keyed\"]", json(home)["droppedAgents"].toString())
+    assertEquals(listOf("Keyed"), settings.values.value.droppedAgents)
+    assertEquals(emptyList<CustomAgent>(), settings.values.value.customAgents)
+  }
+
+  @Test
+  fun `the key of an agent that was taken out is not held after the file was read`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"future":{"x":1},"customAgents":[{"id":"custom:k","name":"Keyed","command":["agent","--api-key","$fake"]},{"id":"custom:fine","name":"Fine","command":["fine","--acp"]}]}""")
+    val settings = J3Settings().also { it.load() }
+    // The file as j3 keeps it for the next write, with the fields it does not know.
+    val kept = J3Settings::class.java.getDeclaredField("read").also { it.isAccessible = true }.get(settings).toString()
+    assertTrue(kept.contains("future") && kept.contains("custom:fine"), kept)
+    assertFalse(kept.contains(fake), kept)
+  }
+
+  @Test
+  fun `a name that holds the key of a quoted script is not shown`() = withTempHome { home ->
+    val key = "abcdefghijklmnop"
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"My $key agent","command":["sh","-c","agent --api-key '$key'"]}]}""")
+    val settings = J3Settings().also { it.load() }
+    assertEquals(listOf("An agent"), settings.values.value.droppedAgents)
+  }
+
+  @Test
   fun `a name that looks like a key is not written and not shown`() = withTempHome { home ->
     val looks = "ghp0123456789abcdefABCDEF"
     Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"$looks","command":["agent","--api-key","$fake"]}]}""")

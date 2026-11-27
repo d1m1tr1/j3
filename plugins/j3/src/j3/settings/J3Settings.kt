@@ -158,7 +158,24 @@ class J3Settings(
 
   private fun encoded(values: SettingsValues): JsonObject = json.encodeToJsonElement(SettingsValues.serializer(), values) as JsonObject
 
-  /** The file and what this version reads in it. Null, with the file moved aside, when it cannot be used. */
+  /**
+   * [whole] without the agents whose command names a key. The file is kept in memory for the next write, and a key
+   * is not kept: such an agent is not in what is kept, and so not in what is written.
+   */
+  private fun withoutKeyed(whole: JsonObject): JsonObject {
+    val agents = whole["customAgents"] as? JsonArray ?: return whole
+    val kept = agents.filterNot { entry ->
+      val command = ((entry as? JsonObject)?.get("command") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }
+      command != null && j3.agents.carriesSecret(command)
+    }
+    return if (kept.size == agents.size) whole else JsonObject(whole + ("customAgents" to JsonArray(kept)))
+  }
+
+  /**
+   * The file and what this version reads in it. Null, with the file moved aside, when it cannot be used. What is
+   * kept of the file as a whole has no agent with a key ([withoutKeyed]). The settings read from it still have:
+   * whoever takes them notes the names.
+   */
   private fun readFile(): Loaded? {
     var why = "could not be read"
     val loaded = try {
@@ -169,7 +186,7 @@ class J3Settings(
         why = "was written by a newer j3 (version $version)"
         null
       }
-      else Loaded(whole, json.decodeFromJsonElement(SettingsValues.serializer(), whole), hashOf(bytes))
+      else Loaded(withoutKeyed(whole), json.decodeFromJsonElement(SettingsValues.serializer(), whole), hashOf(bytes))
     }
     catch (_: Exception) {
       null
@@ -209,7 +226,8 @@ class J3Settings(
   private fun shownName(agent: CustomAgent): String {
     val name = agent.name.trim()
     if (KEY_LIKE.matches(name) && name.any { it.isDigit() } && name.any { it.isLetter() }) return UNNAMED
-    val parts = agent.command.drop(1).flatMap { it.split(Regex("[=:\\s]+")) }.filter { it.length >= SHARED_LENGTH }
+    // Quotes part words too: a script holds its values in them.
+    val parts = agent.command.drop(1).flatMap { it.split(Regex("[=:\\s'\"]+")) }.filter { it.length >= SHARED_LENGTH }
     val shared = parts.any { it in name } || name.length >= SHARED_LENGTH && agent.command.drop(1).any { name in it }
     return if (shared || name.isEmpty()) UNNAMED else name
   }
@@ -237,6 +255,9 @@ class J3Settings(
     if (hash != null && hash == readHash) return read ?: JsonObject(emptyMap())
     // Moved aside when it cannot be read, as at the start: it is never written over.
     val loaded = readFile() ?: return if (blocked) null else noFile()
+    // An agent with a key that came into the file meanwhile is not in what is written. Its name is noted for the warning.
+    val keyed = loaded.values.customAgents.filter { j3.agents.carriesSecret(it.command) }
+    if (keyed.isNotEmpty()) synchronized(lock) { put(_values.value.copy(customAgents = _values.value.customAgents + keyed)) }
     return loaded.whole
   }
 
