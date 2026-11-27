@@ -16,6 +16,7 @@ import j3.usage.UsagePanel
 import j3.usage.usagePanels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.awt.BorderLayout
@@ -50,7 +51,11 @@ internal object UsagePopup {
     content.border = JBUI.Borders.empty(10, 12)
     val refresh = JButton("Refresh")
     var popup: JBPopup? = null
+    // Set when the popup has closed: from then on nothing of it is touched again.
+    var closed = false
+    var asking: DisposableHandle? = null
     fun fill() {
+      if (closed) return
       content.removeAll()
       for (panel in usagePanels(service.usage.value, AGENTS, System.currentTimeMillis() / 1000)) content.add(agentPanel(panel))
       val foot = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0))
@@ -64,9 +69,11 @@ internal object UsagePopup {
     refresh.addActionListener {
       refresh.isEnabled = false
       refresh.text = "Asking…"
-      // Over when the answer, or its absence, is on show; also when asking failed.
-      service.refresh().invokeOnCompletion {
+      // Over when the answer, or its absence, is on show; also when asking failed. The asking itself is the
+      // service's and goes on when the popup closes; only the popup's interest in it ends there.
+      asking = service.refresh().invokeOnCompletion {
         SwingUtilities.invokeLater {
+          if (closed) return@invokeLater
           refresh.isEnabled = true
           refresh.text = "Refresh"
           fill()
@@ -86,8 +93,10 @@ internal object UsagePopup {
     }
     made.addListener(object : JBPopupListener {
       override fun onClosed(event: LightweightWindowEvent) {
+        closed = true
         watching.cancel()
         ticking.cancel()
+        asking?.dispose()
       }
     })
     val size = content.preferredSize

@@ -104,16 +104,17 @@ internal class DevCommands : ProjectActivity {
             }
             delay(1500)
             val now = System.currentTimeMillis() / 1000
-            withContext(Dispatchers.EDT) {
-              if (panel != null && panel.width > 0 && panel.height > 0) {
-                val image = BufferedImage(panel.width, panel.height, BufferedImage.TYPE_INT_RGB)
-                val graphics = image.createGraphics()
+            // Drawn and measured on the UI thread; made into a file off it.
+            val (image, seen) = withContext(Dispatchers.EDT) {
+              val drawn = if (panel != null && panel.width > 0 && panel.height > 0) BufferedImage(panel.width, panel.height, BufferedImage.TYPE_INT_RGB).also {
+                val graphics = it.createGraphics()
                 panel.paint(graphics)
                 graphics.dispose()
-                ImageIO.write(image, "png", J3Paths.home().resolve("dev-popup.png").toFile())
-              }
+              } else null
+              drawn to "showing=${panel?.isShowing} size=${panel?.width}x${panel?.height}"
             }
-            LOG.info("j3 dev usage-popup: showing=${panel?.isShowing} size=${panel?.width}x${panel?.height} " +
+            if (image != null) withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("dev-popup.png").toFile()) }
+            LOG.info("j3 dev usage-popup: $seen " +
                      "model=${j3.usage.usagePanels(j3.usage.AccountUsageService.getInstance().usage.value, j3.ui.UsagePopup.AGENTS, now)}")
           }
           "markdown" -> say(project, "markdown")

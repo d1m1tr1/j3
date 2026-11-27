@@ -66,7 +66,7 @@ class AccountUsageTest {
   fun `the popup has a row per window with its share, its level and its reset`() {
     val claude = panel(UsageLimit("five_hour", "allowed", 91.4, now + 38 * 60), UsageLimit("seven_day", null, 18.0, now + 2 * 86_400 + 3_600))
     assertEquals(
-      listOf(UsageRow("5-hour limit", 91, MeterLevel.HIGH, "resets in 38m"), UsageRow("Weekly limit", 18, MeterLevel.NORMAL, "resets in 2d 1h")),
+      listOf(UsageRow("5-hour limit", 91, MeterLevel.HIGH, "high · resets in 38m"), UsageRow("Weekly limit", 18, MeterLevel.NORMAL, "resets in 2d 1h")),
       claude.rows,
     )
     assertEquals(listOf("Claude", null), listOf(claude.agent, claude.note))
@@ -82,6 +82,10 @@ class AccountUsageTest {
     assertEquals(UsageRow("5-hour limit", null, MeterLevel.FULL, "reached · resets in 10m"), level(null, "rejected"))
     assertEquals(MeterLevel.HIGH, level(40.0, "allowed_warning").level)
     assertEquals(MeterLevel.FULL, level(97.0, "allowed_warning").level)
+    // Every state that is drawn in amber or red is also said in words, with or without a number.
+    assertEquals(listOf("resets in 10m", "high · resets in 10m", "almost reached · resets in 10m"), listOf(79.0, 80.0, 95.0).map { level(it).detail })
+    assertEquals(UsageRow("5-hour limit", null, MeterLevel.HIGH, "high · resets in 10m"), level(null, "allowed_warning"))
+    assertEquals("almost reached", panel(UsageLimit("five_hour", null, 99.0, null)).rows.single().detail)
     // A window with a reset and no share: said as it is.
     assertEquals(UsageRow("5-hour limit", null, MeterLevel.NORMAL, "resets in 10m"), level(null))
     assertEquals(UsageRow("Weekly Opus limit", 7, MeterLevel.NORMAL, ""), panel(UsageLimit("seven_day_opus", null, 7.0, null)).rows.single())

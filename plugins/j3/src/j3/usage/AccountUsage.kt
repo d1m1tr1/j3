@@ -95,7 +95,14 @@ fun usagePanels(usage: List<AgentLimits>, agents: List<String>, now: Long, zone:
       }
       val reset = limit.resetsAt?.let { "resets in ${duration(it - now)}" }
       val label = if (limit.kind?.startsWith("minutes_") == true) "${shortName(limit.kind)} limit" else limitLabel(limit.kind)
-      UsageRow(label, percent, level, listOfNotNull("reached".takeIf { reached }, reset).joinToString(" · "))
+      // The state in words, so that amber and red do not rest on the colour: for a row without a number too.
+      val state = when {
+        reached -> "reached"
+        level == MeterLevel.FULL -> "almost reached"
+        level == MeterLevel.HIGH -> "high"
+        else -> null
+      }
+      UsageRow(label, percent, level, listOfNotNull(state, reset).joinToString(" · "))
     }
     UsagePanel(name, asOf(known.asOf, now, zone), rows, if (rows.isEmpty()) "The windows last reported have reset. Nothing newer is known." else null)
   }
