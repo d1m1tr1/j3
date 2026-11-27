@@ -172,7 +172,8 @@ class SettingsPagesTest {
     try {
       val asked = AtomicInteger()
       val answer = CompletableDeferred<AgentState>()
-      val states = AgentStates(scope, { asked.incrementAndGet(); answer.await() }, { listOf(agent("a")) })
+      val a = agent("a")
+      val states = AgentStates(scope, { asked.incrementAndGet(); answer.await() }, { listOf(a) })
       assertEquals(emptyMap<String, AgentCheck>(), states.checks.value)
       states.refresh()
       assertEquals(mapOf("a" to AgentCheck.Checking), states.checks.value)
@@ -184,10 +185,13 @@ class SettingsPagesTest {
       withTimeout(10_000) { states.checks.first { it["a"] == AgentCheck.Known(found) } }
       assertEquals(1, asked.get())
       // The next question shows "checking" again and asks again.
-      val second = AgentStates(scope, { asked.incrementAndGet(); found }, { listOf(agent("a")) })
-      second.refresh()
-      withTimeout(10_000) { second.checks.first { it["a"] == AgentCheck.Known(found) } }
-      assertEquals(2, asked.get())
+      // Asked again after the answer: the same agent is asked a second time, and a third.
+      for (times in 2..3) {
+        states.refresh("a")
+        withTimeout(10_000) { while (asked.get() < times) kotlinx.coroutines.delay(5) }
+        withTimeout(10_000) { states.checks.first { it["a"] == AgentCheck.Known(found) } }
+      }
+      assertEquals(3, asked.get())
     }
     finally {
       scope.cancel()
@@ -198,17 +202,67 @@ class SettingsPagesTest {
   fun `a question that fails says so without the failure's words, and an agent that is gone leaves the list`() = runBlocking {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     try {
-      var agents = listOf(agent("a"), agent("b"))
+      val b = agent("b")
+      var agents = listOf(agent("a"), b)
       val states = AgentStates(scope, { if (it.id == "a") error("token sk-123 refused") else AgentState(true, null, null, "") }, { agents })
       states.refresh()
       withTimeout(10_000) { states.checks.first { checks -> checks.size == 2 && checks.values.all { it is AgentCheck.Known } } }
       assertEquals(AgentCheck.Known(AgentState(false, null, null, "could not be checked")), states.checks.value["a"])
-      agents = listOf(agent("b"))
+      agents = listOf(b)
       states.refresh("b")
       assertEquals(setOf("b"), states.checks.value.keys)
     }
     finally {
       scope.cancel()
     }
+  }
+
+  @Test
+  fun `an agent whose command changed while it was asked gets no answer for the old command, and is asked again`() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    try {
+      val old = agent("custom:a")
+      val new = agent("custom:a")
+      var agents = listOf(old)
+      val oldAnswer = CompletableDeferred<AgentState>()
+      val asked = java.util.concurrent.CopyOnWriteArrayList<AgentDefinition>()
+      val states = AgentStates(scope, { asked += it; if (it === old) oldAnswer.await() else AgentState(false, null, null, "the new command was not found") }, { agents })
+      states.refresh()
+      withTimeout(10_000) { while (asked.isEmpty()) kotlinx.coroutines.delay(5) }
+      // The settings were applied with another command: the agent of that id is another one now.
+      agents = listOf(new)
+      states.refresh()
+      oldAnswer.complete(AgentState(true, null, null, "the old command was found"))
+      val known = withTimeout(10_000) { states.checks.first { it["custom:a"] is AgentCheck.Known } }
+      assertEquals(AgentCheck.Known(AgentState(false, null, null, "the new command was not found")), known["custom:a"])
+      assertEquals(2, asked.size)
+      assertTrue(asked[1] === new)
+    }
+    finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun `the words of a command with a key are not shown back`() {
+    val lines = argumentLines("agent --api-key sk-123")
+    assertTrue(lines != null && lines.none { "sk-123" in it }, lines.toString())
+    assertTrue(lines!!.single().contains("does not keep keys"), lines.toString())
+  }
+
+  @Test
+  fun `a page takes no change before the settings were read`() {
+    var loaded = false
+    var stored = NewThreadDefaults()
+    val model = PageModel({ stored }, { loaded }) { stored = it }
+    model.edited = model.edited.copy(worktree = true)
+    assertFalse(model.isModified)
+    // The file is read, with what the user chose earlier: the page shows it, and a change keeps it.
+    stored = NewThreadDefaults(agentId = "codex", modelId = "gpt")
+    loaded = true
+    assertTrue(model.follow())
+    model.edited = model.edited.copy(worktree = true)
+    model.apply()
+    assertEquals(NewThreadDefaults(agentId = "codex", modelId = "gpt", worktree = true), stored)
   }
 }

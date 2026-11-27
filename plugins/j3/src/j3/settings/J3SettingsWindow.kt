@@ -8,8 +8,7 @@ import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.options.ConfigurableGroup
 import com.intellij.openapi.options.ConfigurationException
 import com.intellij.openapi.options.SearchableConfigurable
-import com.intellij.openapi.options.ex.ConfigurableExtensionPointUtil
-import com.intellij.openapi.options.ex.ConfigurableVisitor
+import com.intellij.openapi.options.ex.ConfigurableWrapper
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
@@ -32,7 +31,8 @@ import javax.swing.event.DocumentListener
  */
 internal abstract class J3Page<T>(private val page: SettingsPage, read: () -> T, write: (T) -> Unit) : SearchableConfigurable {
   protected val service: J3SettingsService = J3SettingsService.getInstance()
-  protected val model = PageModel(read, write)
+  // No change is taken before the settings were read: it would be a change to the defaults.
+  protected val model = PageModel(read, { J3SettingsService.getInstance().isLoaded }, write)
 
   /** The page is open. Only used on the UI thread. */
   private var open = false
@@ -70,8 +70,17 @@ internal abstract class J3Page<T>(private val page: SettingsPage, read: () -> T,
     val component = build()
     if (!open) {
       open = true
-      // The file may be read after the page opened. The page then shows what was read, if the user changed nothing.
-      service.whenLoaded { if (open && model.follow()) fill() }
+      // The file may be read after the page opened. The page then shows what was read, and can be changed from then on.
+      if (!service.isLoaded) {
+        com.intellij.util.ui.UIUtil.setEnabledRecursively(component, false)
+        service.whenLoaded {
+          if (open) {
+            com.intellij.util.ui.UIUtil.setEnabledRecursively(component, true)
+            model.follow()
+            fill()
+          }
+        }
+      }
     }
     fill()
     return component
@@ -115,12 +124,11 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
 
   private fun modesOf(agentId: String?) = agentId?.let { AgentDefinitions.byId(it)?.modes }
 
+  private var wired = false
+
   override fun build(): JComponent {
-    agent.addActionListener { if (!showing) change { withAgent(it, agent.chosen(), modesOf(agent.chosen())) } }
-    modelId.addActionListener { if (!showing) change { it.copy(modelId = modelId.chosen()) } }
-    effort.addActionListener { if (!showing) change { it.copy(effortId = effort.chosen()) } }
-    mode.addActionListener { if (!showing) change { it.copy(permissionMode = mode.chosen()) } }
-    worktree.addActionListener { if (!showing) change { it.copy(worktree = worktree.chosen()) } }
+    // Once: the page can be built again, and its lists are the same ones.
+    if (!wired) wire()
     return panel {
       group("New threads start with") {
         row("Agent:") { cell(agent).align(AlignX.FILL) }
@@ -133,6 +141,15 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     }
   }
 
+  private fun wire() {
+    wired = true
+    agent.addActionListener { if (!showing) change { withAgent(it, agent.chosen(), modesOf(agent.chosen())) } }
+    modelId.addActionListener { if (!showing) change { it.copy(modelId = modelId.chosen()) } }
+    effort.addActionListener { if (!showing) change { it.copy(effortId = effort.chosen()) } }
+    mode.addActionListener { if (!showing) change { it.copy(permissionMode = mode.chosen()) } }
+    worktree.addActionListener { if (!showing) change { it.copy(worktree = worktree.chosen()) } }
+  }
+
   private fun change(how: (NewThreadDefaults) -> NewThreadDefaults) {
     model.edited = how(model.edited)
     // Another agent has other models and modes. After this event: the list that sent it is not changed under it.
@@ -141,7 +158,8 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
 
   override fun show() {
     val defaults = model.edited
-    val threads = ThreadSessions.getInstance().store.list()
+    // The threads j3 has in memory. Not made here: making the store reads the disk, and this is the UI thread.
+    val threads = com.intellij.openapi.application.ApplicationManager.getApplication().getServiceIfCreated(ThreadSessions::class.java)?.store?.list().orEmpty()
     agent.offer(agentChoices(AgentDefinitions.all().map { it.id to it.name }, defaults.agentId), defaults.agentId)
     modelId.offer(usedChoices(threads, defaults.agentId, defaults.modelId) { it.modelId }, defaults.modelId)
     effort.offer(usedChoices(threads, defaults.agentId, defaults.effortId) { it.effortId }, defaults.effortId)
@@ -165,7 +183,10 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
   private val settled = JBCheckBox("Remove the worktree of a settled thread when nothing in it would be lost")
   private val deleted = JBCheckBox("Remove the worktree of a deleted thread when nothing in it would be lost")
 
-  override fun build(): JComponent {
+  private var wired = false
+
+  private fun wire() {
+    wired = true
     root.addBrowseFolderListener(project, FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Folder for Worktrees"))
     root.textField.document.addDocumentListener(object : DocumentListener {
       override fun insertUpdate(e: DocumentEvent) = typed()
@@ -174,6 +195,10 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
     })
     settled.addActionListener { if (!showing) model.edited = model.edited.copy(cleanSettled = settled.isSelected) }
     deleted.addActionListener { if (!showing) model.edited = model.edited.copy(cleanDeleted = deleted.isSelected) }
+  }
+
+  override fun build(): JComponent {
+    if (!wired) wire()
     note.foreground = com.intellij.util.ui.NamedColorUtil.getInactiveTextColor()
     return panel {
       group("Where worktrees are made") {
@@ -243,9 +268,10 @@ internal class J3AboutConfigurable(private val project: Project? = null) : Searc
 
 /** The pages of j3's settings window, in the order of [SettingsPage]. A platform page that is not there is left out. */
 internal fun j3SettingsPages(project: Project): List<Configurable> {
-  val platform by lazy { listOf(ConfigurableExtensionPointUtil.getConfigurableGroup(project, true)) }
-  // The platform's own page, as the platform declares it: under another name its key list stays empty.
-  fun platformPage(page: SettingsPage): Configurable? = ConfigurableVisitor.findById(page.id, platform)
+  // The platform's own page, as the platform declares it: under another name its key list stays empty. Taken from
+  // its declaration: the tree of all the platform's pages is not built for two of them.
+  fun platformPage(page: SettingsPage): Configurable? =
+    Configurable.APPLICATION_CONFIGURABLE.extensionList.firstOrNull { it.id == page.id }?.let { ConfigurableWrapper.wrapConfigurable(it) }
   return SettingsPage.entries.mapNotNull { page ->
     when (page) {
       SettingsPage.GENERAL -> J3GeneralConfigurable()
@@ -284,7 +310,8 @@ internal class J3ShowSettingsUtil : ShowSettingsUtilImpl() {
 
   override fun doShow(project: Project?, groups: () -> List<ConfigurableGroup>, toSelect: (List<ConfigurableGroup>) -> Configurable?, filter: String?) {
     if (project == null || !J3Workspace.isWorkspace(project)) return super.doShow(project, groups, toSelect, filter)
-    super.doShow(project, { groupsOf(project) }, toSelect, filter)
+    // A link of the platform to a page that is not j3's finds none: the window then opens on its first page.
+    super.doShow(project, { groupsOf(project) }, { groups -> try { toSelect(groups) } catch (_: IllegalStateException) { null } }, filter)
   }
 
   override suspend fun showSettingsDialog(project: Project, groups: List<ConfigurableGroup>) {

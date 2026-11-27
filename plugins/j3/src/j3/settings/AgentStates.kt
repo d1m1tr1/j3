@@ -30,8 +30,11 @@ class AgentStates(
 
   private val lock = Any()
 
-  /** The definition each running question is about. */
-  private val running = HashMap<String, AgentDefinition>()
+  /** One question that runs: what it is about. Each question is another object, also for the same agent. */
+  private class Asking(val definition: AgentDefinition)
+
+  /** The question that runs for each agent. */
+  private val running = HashMap<String, Asking>()
 
   /** Asks about the agent [only], or about every agent. An agent that is no longer set up leaves [checks]. */
   fun refresh(only: String? = null) {
@@ -39,17 +42,24 @@ class AgentStates(
     val ids = now.map { it.id }.toSet()
     _checks.update { known -> known.filterKeys { it in ids } }
     for (definition in now) {
-      if (only != null && definition.id != only) continue
-      synchronized(lock) {
-        if (definition.id in running) return@synchronized
-        running[definition.id] = definition
-        _checks.update { it + (definition.id to AgentCheck.Checking) }
-        scope.launch(Dispatchers.IO) { ask(definition) }.invokeOnCompletion { synchronized(lock) { running.remove(definition.id, definition) } }
-      }
+      if (only == null || definition.id == only) start(definition)
     }
   }
 
-  private suspend fun ask(definition: AgentDefinition) {
+  private fun start(definition: AgentDefinition) {
+    synchronized(lock) {
+      // One question per agent at a time. One that runs for an agent as it was set up before is followed by a new one when it ends.
+      if (definition.id in running) return
+      val asking = Asking(definition)
+      running[definition.id] = asking
+      _checks.update { it + (definition.id to AgentCheck.Checking) }
+      // The marker is taken back by the question it belongs to and by no other, also when the question never ran.
+      scope.launch(Dispatchers.IO) { ask(asking) }.invokeOnCompletion { synchronized(lock) { running.remove(definition.id, asking) } }
+    }
+  }
+
+  private suspend fun ask(asking: Asking) {
+    val definition = asking.definition
     val state = try {
       probe(definition)
     }
@@ -60,11 +70,22 @@ class AgentStates(
       // Not the words of the failure: they are the program's own and could hold a key.
       AgentState(false, null, null, "could not be checked")
     }
-    synchronized(lock) {
-      running.remove(definition.id, definition)
-      // An agent that was taken out meanwhile gets no entry back.
-      if (agents().any { it.id == definition.id }) _checks.update { it + (definition.id to AgentCheck.Known(state)) }
+    val next = synchronized(lock) {
+      running.remove(definition.id, asking)
+      val current = agents().firstOrNull { it.id == definition.id }
+      when {
+        // Taken out meanwhile: it gets no entry back.
+        current == null -> null
+        // The same agent as it was asked about.
+        current === definition -> {
+          _checks.update { it + (definition.id to AgentCheck.Known(state)) }
+          null
+        }
+        // Set up anew meanwhile, with another command: the answer is about the old one. The new one is asked.
+        else -> current
+      }
     }
+    if (next != null) start(next)
   }
 }
 

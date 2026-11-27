@@ -68,7 +68,7 @@ internal fun AgentRow(row: AgentRowView, buttons: @Composable () -> Unit) {
     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
     Box(Modifier.size(8.dp).background(dotColor(row.dot), CircleShape).semantics { contentDescription = row.dot.meaning })
-    Text(row.name, fontWeight = FontWeight.Medium, modifier = Modifier.width(110.dp))
+    Text(row.name, fontWeight = FontWeight.Medium, modifier = Modifier.width(96.dp))
     Column(Modifier.weight(1f)) {
       Text(row.line, color = colors.text.info)
       row.note?.let { Text(it, color = colors.text.info) }
@@ -194,7 +194,7 @@ internal class CustomAgentDialog(parent: JComponent?, private val taken: Set<Str
 internal class J3AgentsConfigurable(private val dropped: () -> List<String> = { emptyList() }) : SearchableConfigurable, com.intellij.openapi.options.Configurable.NoScroll {
   private val service = J3SettingsService.getInstance()
   private val states = AgentStatesService.getInstance().states
-  private val model = PageModel({ service.values.value.customAgents }) { agents -> service.change { it.copy(customAgents = agents) } }
+  private val model = PageModel({ service.values.value.customAgents }, { service.isLoaded }) { agents -> service.change { it.copy(customAgents = agents) } }
   private val edited = mutableStateOf(model.edited)
   private val warnings = mutableStateOf(emptyList<String>())
   private var open = false
@@ -206,7 +206,7 @@ internal class J3AgentsConfigurable(private val dropped: () -> List<String> = { 
 
   private fun set(agents: List<CustomAgent>) {
     model.edited = agents
-    edited.value = agents
+    edited.value = model.edited
   }
 
   private fun form(agent: CustomAgent?) {

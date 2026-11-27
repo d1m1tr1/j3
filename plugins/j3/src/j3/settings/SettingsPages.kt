@@ -17,22 +17,32 @@ import j3.worktrees.worktreesRoot
  * A change is a difference from what the page showed, not from what is stored now. The settings file can be read
  * after the page opened, and a page that still shows the defaults must not write them over the file.
  */
-class PageModel<T>(private val read: () -> T, private val write: (T) -> Unit) {
+class PageModel<T>(private val read: () -> T, private val ready: () -> Boolean = { true }, private val write: (T) -> Unit) {
   /** What the page showed before the user changed anything. */
   private var shown: T = read()
 
-  var edited: T = shown
+  private var held: T = shown
 
-  val isModified: Boolean get() = edited != shown
+  /**
+   * What the page holds now. No change is taken before the settings were read ([ready]): the page then shows the
+   * defaults, and a change to them would be written over what the file holds.
+   */
+  var edited: T
+    get() = held
+    set(value) {
+      if (ready()) held = value
+    }
+
+  val isModified: Boolean get() = held != shown
 
   fun apply() {
-    if (isModified) write(edited)
-    shown = edited
+    if (isModified) write(held)
+    shown = held
   }
 
   fun reset() {
     shown = read()
-    edited = shown
+    held = shown
   }
 
   /** Takes what is stored now, unless the user changed something on the page. True when the page changed. */
@@ -41,7 +51,7 @@ class PageModel<T>(private val read: () -> T, private val write: (T) -> Unit) {
     val stored = read()
     if (stored == shown) return false
     shown = stored
-    edited = stored
+    held = stored
     return true
   }
 }
@@ -162,8 +172,12 @@ fun commandLineText(command: List<String>): String = command.joinToString(" ") {
 }
 
 /** The words of [commandLine] as they are handed to the system, one per line and numbered; null when it cannot be read. */
-fun argumentLines(commandLine: String): List<String>? =
-  parseCommandLine(commandLine)?.mapIndexed { n, word -> "${if (n == 0) "program" else "argument $n"}: $word" }
+fun argumentLines(commandLine: String): List<String>? {
+  val command = parseCommandLine(commandLine) ?: return null
+  // A command that j3 takes to carry a key is not shown back: the reason is.
+  if (j3.agents.carriesSecret(command)) return listOfNotNull(customAgentProblem("agent", command))
+  return command.mapIndexed { n, word -> "${if (n == 0) "program" else "argument $n"}: $word" }
+}
 
 const val COMMAND_NOTE = "j3 stores this command as written. Do not put keys in it. The agent runs with the environment j3 was started with."
 

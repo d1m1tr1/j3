@@ -36,6 +36,9 @@ class J3SettingsService(private val scope: CoroutineScope) {
   /** The settings once the file was read. */
   suspend fun loadedValues(): SettingsValues = settings.loadedValues()
 
+  /** The settings file was read. */
+  val isLoaded: Boolean get() = settings.isLoaded
+
   fun setNotify(value: NotifySettings) = settings.setNotify(value)
 
   /** In memory at once. The file follows. */
@@ -80,6 +83,9 @@ class BackgroundSettings(
 
   /** The settings once the file was read. For a decision that must not be made on the defaults by accident. */
   suspend fun loaded(): NotifySettings = loadedValues().notify
+
+  /** The file was read, or reading it failed: nothing more comes from it. */
+  val isLoaded: Boolean get() = loading.isCompleted
 
   suspend fun loadedValues(): SettingsValues {
     loading.join()
