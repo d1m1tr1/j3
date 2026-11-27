@@ -73,7 +73,7 @@ class ThreadSession(
    * off the UI thread and outside every lock.
    */
   private val countLines: (workDir: String, baseCommit: String) -> Pair<Int, Int>? = { workDir, baseCommit ->
-    j3.changes.ChangesReader(worktrees).read(workDir, baseCommit).takeIf { it.problem == null }?.let { it.added to it.removed }
+    j3.changes.lineTotals(j3.changes.ChangesReader(worktrees).read(workDir, baseCommit))
   },
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
@@ -748,9 +748,25 @@ class ThreadSession(
     val base = thread.baseCommit ?: return
     val mine = lineCounts.incrementAndGet()
     scope.launch(Dispatchers.IO) {
-      val lines = try { countLines(thread.workDir, base) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-      // A later turn has counted, or is counting: its word is the newer one.
-      if (lineCounts.get() == mine && store.get(threadId) != null) store.setLines(threadId, lines)
+      // Interruptible: when the session's scope ends, the git command that is running is stopped with it.
+      val lines = try {
+        kotlinx.coroutines.runInterruptible { countLines(thread.workDir, base) }
+      }
+      catch (e: CancellationException) {
+        throw e
+      }
+      catch (_: Exception) {
+        null
+      }
+      ensureActive()
+      try {
+        // Decided in one step with the write: a later turn has counted, or is counting, and its word is the newer
+        // one; and counts for a folder or a commit the thread has left are not the thread's.
+        store.setLines(threadId, lines) { lineCounts.get() == mine && it.workDir == thread.workDir && it.baseCommit == base }
+      }
+      catch (e: Exception) {
+        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSession::class.java).warn("j3: the line counts of thread $threadId could not be saved", e)
+      }
     }
   }
 

@@ -32,7 +32,10 @@ private const val GIT_TIMEOUT_SECONDS = 60L
 internal fun runGit(dir: String, vararg args: String): GitRun =
   runProcess(dir, listOf("git") + args, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0"))
 
-/** Runs [command] and waits at most [timeoutSeconds]; a command that is still going then is killed and reported as failed. */
+/**
+ * Runs [command] and waits at most [timeoutSeconds]; a command that is still going then is killed and reported as
+ * failed. When the calling thread is interrupted the command is killed and the interruption is passed on.
+ */
 internal fun runProcess(dir: String, command: List<String>, timeoutSeconds: Long, environment: Map<String, String> = emptyMap()): GitRun {
   val errorFile = Files.createTempFile("j3-git", ".err")
   try {
@@ -50,7 +53,16 @@ internal fun runProcess(dir: String, command: List<String>, timeoutSeconds: Long
     val reader = Thread({ stdout = try { process.inputStream.readAllBytes() } catch (_: IOException) { ByteArray(0) } }, "j3-git-output")
     reader.isDaemon = true
     reader.start()
-    if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+    val finished = try {
+      process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+    }
+    catch (e: InterruptedException) {
+      // Whoever asked was told to stop: the command is not left running behind them.
+      process.descendants().forEach { it.destroyForcibly() }
+      process.destroyForcibly()
+      throw e
+    }
+    if (!finished) {
       process.descendants().forEach { it.destroyForcibly() }
       process.destroyForcibly()
       reader.join(2_000)

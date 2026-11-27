@@ -28,6 +28,30 @@ class ChangesReaderTest {
   private val reader = ChangesReader()
 
   @Test
+  fun `line totals are given only when every changed line was counted`() = withRepo { repo, base ->
+    Files.writeString(repo.resolve("README.md"), "hello\nworld\n")
+    Files.writeString(repo.resolve("new.txt"), "a\nb\n")
+    // A picture has no lines to count: it does not make the total unknown.
+    Files.write(repo.resolve("picture.bin"), byteArrayOf(1, 0, 2, 0, 3))
+    val counted = reader.read(repo.toString(), base)
+    assertEquals(0, counted.uncounted)
+    assertEquals(3 to 0, lineTotals(counted))
+    // A new text file too large to count: the total would be short by all its lines.
+    Files.writeString(repo.resolve("huge.txt"), "line\n".repeat(250_000))
+    val short = reader.read(repo.toString(), base)
+    assertEquals(1, short.uncounted)
+    assertNull(lineTotals(short))
+    // A large file that is not text is like the picture.
+    Files.delete(repo.resolve("huge.txt"))
+    Files.write(repo.resolve("huge.bin"), ByteArray(1_200_000))
+    assertEquals(3 to 0, lineTotals(reader.read(repo.toString(), base)))
+    // More files than are listed: the rest were not counted.
+    assertNull(lineTotals(ThreadChanges(counted.files, null, notListed = 1)))
+    assertNull(lineTotals(ThreadChanges(emptyList(), "not a git repository")))
+    assertEquals(0 to 0, lineTotals(ThreadChanges(emptyList(), null)))
+  }
+
+  @Test
   fun `a committed edit and an uncommitted edit are both listed`() = withRepo { repo, base ->
     Files.writeString(repo.resolve("README.md"), "hello\nworld\n")
     commit(repo, "readme")

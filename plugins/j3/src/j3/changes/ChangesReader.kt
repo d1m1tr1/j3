@@ -16,11 +16,22 @@ enum class ChangeKind { ADDED, MODIFIED, DELETED }
 data class FileChange(val path: String, val kind: ChangeKind, val added: Int, val removed: Int, val binary: Boolean, val committed: Boolean)
 
 /** Everything a thread changed, or the reason it cannot be told. [notListed] files were changed too but are left out of a very long list. */
-data class ThreadChanges(val files: List<FileChange>, val problem: String?, val notListed: Int = 0) {
+data class ThreadChanges(
+  val files: List<FileChange>, val problem: String?, val notListed: Int = 0,
+  /** Listed new files that are text, as far as can be told, whose lines could not be counted: too large, or unreadable. */
+  val uncounted: Int = 0,
+) {
   val added: Int get() = files.sumOf { it.added }
   val removed: Int get() = files.sumOf { it.removed }
   val uncommittedFiles: Int get() = files.count { !it.committed }
 }
+
+/**
+ * The lines added and removed in all of [changes]; null when that is not known, or would be short: the changes could
+ * not be read, some files are not listed, or the lines of a file could not be counted.
+ */
+fun lineTotals(changes: ThreadChanges): Pair<Int, Int>? =
+  if (changes.problem != null || changes.notListed > 0 || changes.uncounted > 0) null else changes.added to changes.removed
 
 /**
  * Reads what changed in a thread's folder since its starting commit, committed or not. Agents often commit on their
@@ -79,6 +90,7 @@ class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) 
       val paths = (byPath.keys + untracked).distinct().sorted()
       val listed = paths.take(MAX_LISTED)
       val files = ArrayList<FileChange>()
+      var uncounted = 0
       for (path in listed) {
         val tracked = byPath[path]
         if (path !in untracked) {
@@ -86,6 +98,7 @@ class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) 
           continue
         }
         val lines = countLines(Path.of(workDir, path))
+        if (lines == null && !knownBinary(Path.of(workDir, path))) uncounted++
         files += if (tracked != null) {
           // Deleted in a commit and written again since: one changed file, not a deletion plus a new file.
           FileChange(path, ChangeKind.MODIFIED, lines ?: 0, tracked.removed, binary = lines == null, committed = false)
@@ -94,7 +107,7 @@ class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) 
           FileChange(path, ChangeKind.ADDED, lines ?: 0, 0, binary = lines == null, committed = false)
         }
       }
-      return ThreadChanges(files, null, notListed = paths.size - listed.size)
+      return ThreadChanges(files, null, notListed = paths.size - listed.size, uncounted = uncounted)
     }
     catch (_: GitUnavailable) {
       return problem("git was not found, so changes cannot be listed.")
@@ -128,6 +141,14 @@ class ChangesReader(private val worktrees: WorktreeManager = WorktreeManager()) 
     catch (_: Exception) {
       null
     }
+  }
+
+  /** True when the start of the file can be read and shows it is not text. A file that cannot be read is not known to be. */
+  private fun knownBinary(file: Path): Boolean = try {
+    Files.isRegularFile(file) && Files.newInputStream(file).use { looksBinary(it.readNBytes(BINARY_SNIFF_BYTES)) }
+  }
+  catch (_: Exception) {
+    false
   }
 
   private fun looksBinary(bytes: ByteArray): Boolean {

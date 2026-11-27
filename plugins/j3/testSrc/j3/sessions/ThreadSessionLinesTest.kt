@@ -8,6 +8,7 @@ import j3.worktrees.WorktreeManager
 import j3.worktrees.gitRepo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -73,6 +74,30 @@ class ThreadSessionLinesTest {
       f.project.resolve(".git").deleteRecursively()
       f.session.send("pwd")
       f.awaitLines(null)
+    }
+  }
+
+  @Test
+  fun `a count that is running when the session's scope ends is stopped and writes nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = gitRepo(real.resolve("src").resolve("postplan"))
+      val store = ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread").id
+      val scope = CoroutineScope(kotlinx.coroutines.Dispatchers.Default + kotlinx.coroutines.SupervisorJob())
+      val counting = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val interrupted = kotlinx.coroutines.CompletableDeferred<Boolean>()
+      val session = ThreadSession(id, store, AgentDefinitions.replay, scope, WorktreeManager(real.resolve("worktrees")), countLines = { _, _ ->
+        counting.complete(Unit)
+        // Stands in for a git that takes its time.
+        try { Thread.sleep(30_000); interrupted.complete(false) } catch (e: InterruptedException) { interrupted.complete(true); throw e }
+        3 to 3
+      })
+      session.send("pwd")
+      withTimeout(10_000) { counting.await() }
+      scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+      assertEquals(true, withTimeout(5_000) { interrupted.await() })
+      assertNull(store.get(id)!!.linesAdded)
     }
   }
 

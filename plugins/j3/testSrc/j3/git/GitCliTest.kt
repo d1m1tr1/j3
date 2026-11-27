@@ -19,6 +19,28 @@ class GitCliTest {
   }
 
   @Test
+  fun `a command whose caller is interrupted is stopped, and its process does not stay behind`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val marker = dir.resolve("pid")
+    var failure: Throwable? = null
+    val caller = Thread {
+      try { runProcess(dir.toString(), listOf("/bin/sh", "-c", "echo $$ > pid; exec sleep 30"), timeoutSeconds = 60) } catch (e: Throwable) { failure = e }
+    }
+    caller.start()
+    val waitUntil = System.currentTimeMillis() + 10_000
+    while ((!Files.exists(marker) || Files.readString(marker).isBlank()) && System.currentTimeMillis() < waitUntil) Thread.sleep(20)
+    val pid = Files.readString(marker).trim().toLong()
+    caller.interrupt()
+    caller.join(5_000)
+    assertFalse(caller.isAlive)
+    assertTrue(failure is InterruptedException, failure.toString())
+    val process = ProcessHandle.of(pid)
+    val gone = System.currentTimeMillis() + 5_000
+    while (process.isPresent && process.get().isAlive && System.currentTimeMillis() < gone) Thread.sleep(20)
+    assertFalse(process.isPresent && process.get().isAlive)
+  }
+
+  @Test
   fun `output and errors are kept apart`() {
     val dir = Files.createTempDirectory("j3-git").toString()
     val run = runProcess(dir, listOf("/bin/sh", "-c", "echo answer; echo warning 1>&2"), timeoutSeconds = 10)

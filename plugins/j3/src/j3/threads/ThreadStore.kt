@@ -92,9 +92,11 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   fun update(id: String, change: (J3Thread) -> J3Thread): J3Thread {
     val updated = synchronized(lock) {
       val current = threads[id] ?: error("Thread $id does not exist.")
-      val wanted = change(current)
+      val changed = change(current)
       // A change that hands the thread back as it is, is none: nothing is written and the thread is not touched.
-      if (wanted === current) return current
+      if (changed === current) return current
+      // The line counts are about one folder measured from one commit: they do not outlive either.
+      val wanted = if (changed.workDir != current.workDir || changed.baseCommit != current.baseCommit) changed.copy(linesAdded = null, linesRemoved = null) else changed
       wanted.copy(id = id, updatedAt = maxOf(System.currentTimeMillis(), current.updatedAt + 1)).also {
         // In memory first: if the disk refuses, the running app still shows what happened, and the error goes to
         // the caller. The file catches up with the next update that can be written.
@@ -280,17 +282,27 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
 
   /**
    * Notes the lines the thread added and removed, or that they are not known (null). Like [markRead] this is about
-   * what the list shows, so it does not count as the thread's last update.
+   * what the list shows, so it does not count as the thread's last update. [onlyIf] is asked about the thread in
+   * the same step: false, and nothing is written. Returns whether the counts are the thread's now.
    */
-  fun setLines(id: String, lines: Pair<Int, Int>?) {
+  fun setLines(id: String, lines: Pair<Int, Int>?, onlyIf: (J3Thread) -> Boolean = { true }): Boolean {
     synchronized(lock) {
-      val current = threads[id] ?: return
-      if (current.linesAdded == lines?.first && current.linesRemoved == lines?.second) return
+      val current = threads[id] ?: return false
+      if (!onlyIf(current)) return false
+      if (current.linesAdded == lines?.first && current.linesRemoved == lines?.second) return true
       val counted = current.copy(linesAdded = lines?.first, linesRemoved = lines?.second)
-      write(counted)
+      // In memory first, as for an update: counts that are no longer right must not stay on show because the disk refused.
       threads[id] = counted
+      try {
+        write(counted)
+      }
+      catch (e: Exception) {
+        changed(id)
+        throw e
+      }
     }
     changed(id)
+    return true
   }
 
   /** Makes a finished thread ask to be looked at again. */

@@ -343,6 +343,44 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `line counts are written only while what they were counted for still holds, and leave when the thread's folder or base changes`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    store.update(id) { it.copy(baseCommit = "abc1234", worktreePath = "/w") }
+    assertTrue(store.setLines(id, 4 to 1) { it.workDir == "/w" })
+    assertEquals(4 to 1, store.get(id)!!.let { it.linesAdded to it.linesRemoved })
+    // Counted for a folder the thread no longer works in: not written.
+    assertFalse(store.setLines(id, 9 to 9) { it.workDir == "/elsewhere" })
+    assertEquals(4 to 1, store.get(id)!!.let { it.linesAdded to it.linesRemoved })
+    // Any other change keeps them.
+    store.update(id) { it.copy(title = "Renamed") }
+    assertEquals(4, store.get(id)!!.linesAdded)
+    // The worktree is removed: the counts were about it.
+    store.update(id) { it.copy(worktreePath = null) }
+    assertEquals(null to null, ThreadStore().get(id)!!.let { it.linesAdded to it.linesRemoved })
+    store.setLines(id, 2 to 2)
+    store.update(id) { it.copy(baseCommit = "def5678") }
+    assertNull(store.get(id)!!.linesAdded)
+    assertFalse(store.setLines("no-such-thread", 1 to 1))
+  }
+
+  @Test
+  fun `counts that cannot be saved still change in the running app`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/x", "replay", null, "T").id
+    store.setLines(id, 4 to 1)
+    val folder = home.resolve("threads").resolve(id).toFile()
+    folder.setWritable(false)
+    try {
+      assertTrue(runCatching { store.setLines(id, null) }.isFailure)
+      assertNull(store.get(id)!!.linesAdded)
+    }
+    finally {
+      folder.setWritable(true)
+    }
+  }
+
+  @Test
   fun `only a thread that has finished a turn can be marked unread`() = withTempHome {
     val store = ThreadStore()
     val fresh = store.create("/x", "replay", null, "New thread").id
