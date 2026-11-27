@@ -1,0 +1,261 @@
+package j3.git
+
+import j3.withTempHome
+import j3.worktrees.git
+import j3.worktrees.gitRepo
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+
+class RemoteTest {
+  @Test
+  fun `the branch state is told in words, and not at all when it is not known`() {
+    assertEquals("2 ahead · 0 behind of main", branchStateText(BranchState(2, 0, "main")))
+    assertEquals("0 ahead · 3 behind of release/1.2", branchStateText(BranchState(0, 3, "release/1.2")))
+    assertEquals("", branchStateText(null))
+  }
+
+  @Test
+  fun `a GitHub remote gives its compare page, whichever way the remote is written`() {
+    val page = "https://github.com/postplan/app/compare/main...j3/expiring-share-links?expand=1"
+    assertEquals(page, compareUrl("https://github.com/postplan/app.git", "j3/expiring-share-links", "main"))
+    assertEquals(page, compareUrl("https://github.com/postplan/app", "j3/expiring-share-links", "main"))
+    assertEquals(page, compareUrl("git@github.com:postplan/app.git", "j3/expiring-share-links", "main"))
+    assertEquals(page, compareUrl("ssh://git@github.com/postplan/app.git", "j3/expiring-share-links", "main"))
+    assertEquals(page, compareUrl("ssh://git@github.com:22/postplan/app.git\n", "j3/expiring-share-links", "main"))
+    assertEquals(page, compareUrl("https://GitHub.com/postplan/app/", "j3/expiring-share-links", "main"))
+    // With no base the page compares with the repository's default branch.
+    assertEquals("https://github.com/postplan/app/compare/j3/x?expand=1", compareUrl("git@github.com:postplan/app.git", "j3/x", null))
+  }
+
+  @Test
+  fun `a GitLab remote gives its new merge request page, also for a project in subgroups`() {
+    assertEquals(
+      "https://gitlab.com/group/sub/deeper/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=j3%2Fshare&merge_request%5Btarget_branch%5D=main",
+      compareUrl("git@gitlab.com:group/sub/deeper/app.git", "j3/share", "main"),
+    )
+    assertEquals(
+      "https://gitlab.com/group/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=fix",
+      compareUrl("https://gitlab.com/group/app.git", "fix", null),
+    )
+  }
+
+  @Test
+  fun `credentials in the remote are not copied into the link`() {
+    val link = compareUrl("https://someone:ghp_secret123@github.com/postplan/app.git", "fix", "main")
+    assertEquals("https://github.com/postplan/app/compare/main...fix?expand=1", link)
+    assertEquals("https://gitlab.com/g/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=fix", compareUrl("https://oauth2:token@gitlab.com/g/app.git", "fix", null))
+    assertEquals("https://github.com/postplan/app.git", shownRemote("https://someone:ghp_secret123@github.com/postplan/app.git"))
+    assertEquals("git@github.com:postplan/app.git", shownRemote("git@github.com:postplan/app.git\n"))
+  }
+
+  @Test
+  fun `a branch name is encoded into the link`() {
+    assertEquals("https://github.com/o/r/compare/release%231...fix/a%20b%3Fx%26y?expand=1", compareUrl("git@github.com:o/r.git", "fix/a b?x&y", "release#1"))
+    assertEquals(
+      "https://gitlab.com/o/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=fix%2Fa%20b%26c%3Dd&merge_request%5Btarget_branch%5D=m%23",
+      compareUrl("git@gitlab.com:o/r.git", "fix/a b&c=d", "m#"),
+    )
+  }
+
+  @Test
+  fun `a remote that is not recognised offers no link`() {
+    for (remote in listOf(
+      "https://git.example.com/o/r.git", "git@bitbucket.org:o/r.git", "file:///tmp/bare.git", "/tmp/bare.git", "../bare.git", "",
+      // The host is another one, however much the address looks like GitHub.
+      "https://github.com.evil.example/o/r.git", "https://github.com@evil.example/o/r.git", "https://evil.example/github.com/o/r.git", "git@evil.example:github.com/o/r.git",
+      // Not a repository address of GitHub, or one with something odd in it.
+      "https://github.com/only-owner", "https://github.com/o/r/extra", "https://github.com/o/r.git?x=1", "https://github.com/o/../r", "https://github.com/o/r#frag", "git@github.com:o/r b.git",
+    )) assertNull(compareUrl(remote, "fix", "main"), remote)
+    assertNull(compareUrl("git@github.com:o/r.git", " ", "main"))
+  }
+
+  @Test
+  fun `the outcome of a push is told in words`() {
+    assertEquals(PushResult.Done, pushResult(0, "To github.com:o/r.git\n * [new branch]      fix -> fix\nbranch 'fix' set up to track 'origin/fix'."))
+    val rejected = pushResult(1, "To github.com:o/r.git\n ! [rejected]        fix -> fix (fetch first)\nerror: failed to push some refs to 'github.com:o/r.git'\nhint: Updates were rejected because the remote contains work that you do not\nhint: have locally.")
+    assertEquals(PushResult.Refused("The remote has commits that this branch does not have. Pull or rebase first, then push again. j3 never forces a push."), rejected)
+    assertEquals(rejected, pushResult(1, " ! [rejected]        fix -> fix (non-fast-forward)\nerror: failed to push some refs"))
+    val noRemote = PushResult.Refused("This repository has no remote named origin. j3 does not add one.")
+    assertEquals(noRemote, pushResult(128, "fatal: 'origin' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists."))
+    val signIn = PushResult.Refused("The remote did not accept the sign-in. Sign in with git in a terminal, then push again.")
+    assertEquals(signIn, pushResult(128, "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/o/r.git/'"))
+    assertEquals(signIn, pushResult(128, "fatal: could not read Username for 'https://github.com': terminal prompts disabled"))
+    assertEquals(signIn, pushResult(128, "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."))
+    // Anything else: git's last line, and never the credentials of an address in it.
+    assertEquals(PushResult.Refused("unable to access 'https://example.invalid/o/r.git/': Could not resolve host: example.invalid"),
+                 pushResult(128, "fatal: unable to access 'https://me:secret@example.invalid/o/r.git/': Could not resolve host: example.invalid\n"))
+    assertEquals(PushResult.Refused("git push failed."), pushResult(1, " \n"))
+    assertEquals(PushResult.Refused("git push did not finish within 120 seconds."), pushResult(1, "\ngit push did not finish within 120 seconds."))
+  }
+
+  /** A bare repository reached through `file://`, and a clone of it on the branch `j3/work` with one commit of its own. */
+  private fun <T> withRemote(block: (work: Path, bare: Path, home: Path) -> T): T = withTempHome { home ->
+    val root = home.toRealPath()
+    val seed = gitRepo(root.resolve("seed"))
+    val bare = root.resolve("bare.git")
+    git(root, "clone", "-q", "--bare", seed.toString(), bare.toString())
+    val work = root.resolve("work")
+    git(root, "clone", "-q", "file://$bare", work.toString())
+    git(work, "checkout", "-q", "-b", "j3/work")
+    Files.writeString(work.resolve("a.txt"), "a\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "work")
+    block(work, bare, root)
+  }
+
+  @Test
+  fun `a push sends the thread's branch to origin and sets the upstream`() = withRemote { work, bare, _ ->
+    val plan = pushPlan(work.toString(), "j3/work")
+    assertEquals(PushPlan.Ready(PushTarget("origin", "file://$bare", "j3/work"), "file://$bare"), plan)
+    // Planning pushed nothing.
+    assertTrue(git(bare, "branch", "--list", "j3/work").isEmpty())
+    assertEquals(PushResult.Done, pushBranch(work.toString(), "j3/work"))
+    assertEquals(git(work, "rev-parse", "HEAD"), git(bare, "rev-parse", "refs/heads/j3/work"))
+    assertEquals("origin/j3/work", git(work, "rev-parse", "--abbrev-ref", "j3/work@{upstream}"))
+    // Again, with nothing new: still done.
+    assertEquals(PushResult.Done, pushBranch(work.toString(), "j3/work"))
+  }
+
+  @Test
+  fun `a push the remote rejects is reported and never forced`() = withRemote { work, bare, root ->
+    assertEquals(PushResult.Done, pushBranch(work.toString(), "j3/work"))
+    // Someone else pushes to the same branch.
+    val other = root.resolve("other")
+    git(root, "clone", "-q", "-b", "j3/work", "file://$bare", other.toString())
+    Files.writeString(other.resolve("b.txt"), "b\n")
+    git(other, "add", "-A")
+    git(other, "commit", "-q", "-m", "theirs")
+    git(other, "push", "-q", "origin", "j3/work")
+    val theirs = git(bare, "rev-parse", "refs/heads/j3/work")
+    Files.writeString(work.resolve("c.txt"), "c\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "mine")
+    // Also when the repository is set up to force every push.
+    git(work, "config", "remote.origin.push", "+refs/heads/*:refs/heads/*")
+    val result = pushBranch(work.toString(), "j3/work")
+    assertEquals(PushResult.Refused("The remote has commits that this branch does not have. Pull or rebase first, then push again. j3 never forces a push."), result)
+    assertEquals(theirs, git(bare, "rev-parse", "refs/heads/j3/work"))
+  }
+
+  @Test
+  fun `no push is planned without a remote, off the thread's branch, off any branch, or outside a repository`() = withRemote { work, _, root ->
+    assertEquals(PushPlan.Refused("The folder is on the branch j3/work, not on the thread's branch j3/other. Nothing was pushed."), pushPlan(work.toString(), "j3/other"))
+    git(work, "checkout", "-q", "--detach")
+    assertEquals(PushPlan.Refused("The folder is not on a branch, so there is nothing to push."), pushPlan(work.toString(), "j3/work"))
+    git(work, "checkout", "-q", "j3/work")
+    git(work, "remote", "remove", "origin")
+    assertEquals(PushPlan.Refused("This repository has no remote named origin. j3 does not add one."), pushPlan(work.toString(), "j3/work"))
+    assertEquals(PushResult.Refused("This repository has no remote named origin. j3 does not add one."), pushBranch(work.toString(), "j3/work"))
+    // Nothing was added to make the push work.
+    assertEquals("", git(work, "remote"))
+    val plain = Files.createDirectories(root.resolve("plain"))
+    assertEquals(PushPlan.Refused("$plain is not a git repository."), pushPlan(plain.toString(), "main"))
+  }
+
+  @Test
+  fun `the address shown for a push carries no credentials`() = withRemote { work, bare, _ ->
+    git(work, "remote", "set-url", "origin", "https://me:secret@example.invalid/o/r.git")
+    val plan = pushPlan(work.toString(), "j3/work") as PushPlan.Ready
+    assertEquals("https://example.invalid/o/r.git", plan.target.url)
+    assertEquals("https://me:secret@example.invalid/o/r.git", plan.address)
+    assertTrue(Files.exists(bare))
+  }
+
+  @Test
+  fun `the branch is compared with its base branch, or with the commit the thread started from`() = withRemote { work, _, _ ->
+    val start = git(work, "rev-parse", "main")
+    assertEquals(BranchState(1, 0, "main"), readBranchState(work.toString(), "main", start))
+    // The base moves on: the branch is behind it.
+    git(work, "checkout", "-q", "main")
+    Files.writeString(work.resolve("m.txt"), "m\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "main moves")
+    git(work, "checkout", "-q", "j3/work")
+    assertEquals(BranchState(1, 1, "main"), readBranchState(work.toString(), "main", start))
+    // No base branch, or one that is gone: the commit the thread started from.
+    assertEquals(BranchState(1, 0, "the start (${start.take(8)})"), readBranchState(work.toString(), null, start))
+    assertEquals(BranchState(1, 0, "the start (${start.take(8)})"), readBranchState(work.toString(), "gone", start))
+    // A name that is no branch is never read as anything else.
+    assertNull(readBranchState(work.toString(), "--all", null))
+    assertNull(readBranchState(work.toString(), "HEAD~1", "not-a-commit"))
+    assertNull(readBranchState(work.toString(), null, null))
+  }
+
+  private val target = PushTarget("origin", "https://github.com/o/r.git", "j3/work")
+  private val ready = PushPlan.Ready(target, "https://me:secret@github.com/o/r.git")
+
+  @Test
+  fun `a push runs only after it was shown and confirmed, and exactly as shown`() {
+    val pushed = ArrayList<Pair<String, String>>()
+    val pushes = Pushes({ _, _ -> ready }, { workDir, branch -> pushed += workDir to branch; PushResult.Done })
+    assertEquals(PushState.Idle, pushes.stateOf("A"))
+    // Confirming what was never shown does nothing.
+    pushes.confirm("A")
+    assertEquals(emptyList<Pair<String, String>>(), pushed)
+    pushes.ask("A", "/work/a", "j3/work", "main")
+    assertEquals(PushState.Asking(target), pushes.stateOf("A"))
+    assertEquals(emptyList<Pair<String, String>>(), pushed)
+    // Taken back: nothing runs, also on a late confirm.
+    pushes.dismiss("A")
+    pushes.confirm("A")
+    assertEquals(emptyList<Pair<String, String>>(), pushed)
+    pushes.ask("A", "/work/a", "j3/work", "main")
+    pushes.confirm("A")
+    assertEquals(listOf("/work/a" to "j3/work"), pushed)
+    assertEquals(PushState.Pushed(target, "https://github.com/o/r/compare/main...j3/work?expand=1"), pushes.stateOf("A"))
+    // One confirmation is one push.
+    pushes.confirm("A")
+    assertEquals(1, pushed.size)
+    // Another thread's push is its own.
+    assertEquals(PushState.Idle, pushes.stateOf("B"))
+  }
+
+  @Test
+  fun `a push that cannot be planned or is refused says why, and an unknown remote offers no link`() {
+    val refusedPlan = Pushes({ _, _ -> PushPlan.Refused("This repository has no remote named origin. j3 does not add one.") }, { _, _ -> error("must not run") })
+    refusedPlan.ask("A", "/work/a", "j3/work", null)
+    assertEquals(PushState.Failed("This repository has no remote named origin. j3 does not add one."), refusedPlan.stateOf("A"))
+    refusedPlan.confirm("A")
+    val rejected = Pushes({ _, _ -> ready }, { _, _ -> PushResult.Refused("rejected") })
+    rejected.ask("A", "/work/a", "j3/work", null)
+    rejected.confirm("A")
+    assertEquals(PushState.Failed("rejected"), rejected.stateOf("A"))
+    val unknown = Pushes({ _, _ -> PushPlan.Ready(target.copy(url = "file:///bare.git"), "file:///bare.git") }, { _, _ -> PushResult.Done })
+    unknown.ask("A", "/work/a", "j3/work", "main")
+    unknown.confirm("A")
+    assertEquals(PushState.Pushed(target.copy(url = "file:///bare.git"), null), unknown.stateOf("A"))
+    val broken = Pushes({ _, _ -> ready }, { _, _ -> error("pipe closed") })
+    broken.ask("A", "/work/a", "j3/work", null)
+    broken.confirm("A")
+    assertEquals(PushState.Failed("The push did not finish: pipe closed"), broken.stateOf("A"))
+  }
+
+  @Test
+  fun `a thread never has two pushes at once`() {
+    val running = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    val count = java.util.concurrent.atomic.AtomicInteger()
+    val pushes = Pushes({ _, _ -> ready }, { _, _ -> count.incrementAndGet(); running.countDown(); release.await(); PushResult.Done })
+    pushes.ask("A", "/work/a", "j3/work", null)
+    val first = Thread { pushes.confirm("A") }
+    first.start()
+    running.await()
+    assertEquals(PushState.Running(target), pushes.stateOf("A"))
+    // While it runs: asking, confirming and dismissing again change nothing.
+    pushes.ask("A", "/work/a", "j3/work", null)
+    pushes.confirm("A")
+    pushes.dismiss("A")
+    pushes.retain { false }
+    assertEquals(PushState.Running(target), pushes.stateOf("A"))
+    release.countDown()
+    first.join(10_000)
+    assertEquals(1, count.get())
+    assertTrue(pushes.stateOf("A") is PushState.Pushed)
+    pushes.retain { false }
+    assertEquals(PushState.Idle, pushes.stateOf("A"))
+  }
+}

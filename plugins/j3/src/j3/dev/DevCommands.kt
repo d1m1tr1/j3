@@ -90,6 +90,7 @@ internal class DevCommands : ProjectActivity {
           }
           "files" -> files(project)
           "terminal-tab" -> terminalTab(project)
+          "push" -> push(project)
           "settings-page" -> {
             // The page is in a modal window, which `frame` does not draw: it is built here and what it holds is logged.
             val seen = withContext(Dispatchers.EDT) {
@@ -526,6 +527,62 @@ internal class DevCommands : ProjectActivity {
     val left = withContext(Dispatchers.EDT) { terminals.of(thread.id).size }
     val alive = shells.count { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) }
     LOG.info("j3 dev terminal-tab: tab=[$seen] wrote=$wrote workDir=$repository userShell=${System.getenv("SHELL")} shells=${shells.size} afterSettle=[terminals=$left shellsAlive=$alive]")
+  }
+
+  /**
+   * A worktree thread on the dev repository, whose remote `origin` is a bare repository in a temporary folder,
+   * reached through `file://`. Push is asked for and, only when the address shown is that temporary repository,
+   * confirmed. Nothing leaves this machine. The temporary repository is removed at the end.
+   */
+  private suspend fun push(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    val temp = withContext(Dispatchers.IO) { Files.createTempDirectory("j3-dev-push").toRealPath() }
+    try {
+      val bare = temp.resolve("bare.git")
+      withContext(Dispatchers.IO) {
+        j3.git.runProcess(temp.toString(), listOf("git", "init", "-q", "--bare", bare.toString()), 30)
+        j3.git.runProcess(repository, listOf("git", "remote", "remove", "origin"), 30)
+        j3.git.runProcess(repository, listOf("git", "remote", "add", "origin", "file://$bare"), 30)
+      }
+      J3Projects().add(repository)
+      val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+      rememberDevThread(thread.id)
+      withContext(Dispatchers.EDT) {
+        FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+      }
+      sessions.get(thread.id).send("pwd")
+      val after = sessions.store.get(thread.id) ?: return
+      withContext(Dispatchers.IO) {
+        Files.writeString(java.nio.file.Path.of(after.workDir, "pushed.txt"), "pushed by the dev command\n")
+        j3.git.runProcess(after.workDir, listOf("git", "add", "-A"), 30)
+        j3.git.runProcess(after.workDir, listOf("git", "-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "commit", "-q", "-m", "work"), 30)
+      }
+      val controller = project.service<j3.ui.panel.ThreadPanelController>()
+      controller.right.select(after.id, j3.ui.right.RightTab.CHANGES)
+      controller.askPush(after.id)
+      delay(3000)
+      val asked = controller.pushes.stateOf(after.id)
+      val tab = withContext(Dispatchers.EDT) {
+        ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+      }
+      val shown = withContext(Dispatchers.EDT) { tab?.describe() }
+      frame(project)
+      // Confirmed only for the temporary repository of this command.
+      val safe = (asked as? j3.git.PushState.Asking)?.target?.url == "file://$bare"
+      if (safe) controller.confirmPush(after.id)
+      delay(5000)
+      val done = controller.pushes.stateOf(after.id)
+      val remote = withContext(Dispatchers.IO) { j3.git.runProcess(bare.toString(), listOf("git", "rev-parse", "refs/heads/${after.branch}"), 30).output }
+      val local = withContext(Dispatchers.IO) { j3.git.runProcess(after.workDir, listOf("git", "rev-parse", "HEAD"), 30).output }
+      LOG.info("j3 dev push: asked=$asked confirmed=$safe done=$done remoteHasCommit=${remote.isNotEmpty() && remote == local} branchState=${controller.state.value?.branchState} tab=[$shown]")
+    }
+    finally {
+      withContext(Dispatchers.IO) {
+        j3.git.runProcess(repository, listOf("git", "remote", "remove", "origin"), 30)
+        temp.toFile().deleteRecursively()
+      }
+    }
   }
 
   private fun devThreadsFile() = J3Paths.home().resolve("dev-threads.txt")

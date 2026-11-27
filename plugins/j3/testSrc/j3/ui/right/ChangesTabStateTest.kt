@@ -115,4 +115,29 @@ class ChangesTabStateTest {
     assertEquals(ChangesChoice(ChangeScope.SINCE_START, "src/b.kt", "/etc/passwd is not inside the thread's folder, so it is not shown."), controller.choiceOf("A"))
     assertEquals("/etc/passwd is not inside the thread's folder, so it is not shown.", changesTabState(ChangeScope.SINCE_START, three, "src/share/ShareLink.kt", controller.choiceOf("A").notice).note)
   }
+
+  @Test
+  fun `every line about a push names the branch, the remote and its address`() {
+    val target = j3.git.PushTarget("origin", "https://github.com/o/r.git", "j3/work")
+    assertNull(pushLine(j3.git.PushState.Idle))
+    val asking = pushLine(j3.git.PushState.Asking(target))!!
+    assertEquals("Push the branch j3/work to origin (https://github.com/o/r.git)? Nothing is forced.", asking.text)
+    assertEquals(true, asking.confirm)
+    assertEquals("Cancel", asking.dismiss)
+    val running = pushLine(j3.git.PushState.Running(target))!!
+    assertEquals("Pushing the branch j3/work to origin (https://github.com/o/r.git)…", running.text)
+    assertEquals(false, running.confirm)
+    assertNull(running.dismiss)
+    val pushed = pushLine(j3.git.PushState.Pushed(target, "https://github.com/o/r/compare/j3/work?expand=1"))!!
+    assertEquals("Pushed the branch j3/work to origin (https://github.com/o/r.git).", pushed.text)
+    assertEquals("https://github.com/o/r/compare/j3/work?expand=1", pushed.link)
+    assertEquals(false, pushed.confirm)
+    // Only a push that is done offers the pull request page, and only when there is one.
+    assertNull(pushLine(j3.git.PushState.Pushed(target, null))!!.link)
+    assertNull(asking.link)
+    val failed = pushLine(j3.git.PushState.Failed("This repository has no remote named origin. j3 does not add one."))!!
+    assertEquals("Not pushed. This repository has no remote named origin. j3 does not add one.", failed.text)
+    assertEquals(true, failed.problem)
+    assertEquals(false, failed.confirm)
+  }
 }

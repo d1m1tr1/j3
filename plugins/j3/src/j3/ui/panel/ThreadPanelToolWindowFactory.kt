@@ -53,8 +53,13 @@ internal class ThreadPanelToolWindowFactory : ToolWindowFactory, DumbAware {
     }
     val changes = j3.ui.right.ChangesTab(
       project, controller.state, controller.right, controller.refreshing,
-      j3.ui.right.ChangesTabActions(commit = controller.actions.commit, gitLog = controller.actions.gitLog, refresh = controller::refresh),
+      j3.ui.right.ChangesTabActions(
+        commit = controller.actions.commit, gitLog = controller.actions.gitLog, refresh = controller::refresh,
+        askPush = controller::askPush, confirmPush = controller::confirmPush, dismissPush = controller::dismissPush,
+        browse = { com.intellij.ide.BrowserUtil.browse(it) },
+      ),
       comments = { ThreadSessions.getInstance().comments },
+      pushes = controller.pushes.states,
     )
     val files = j3.ui.right.FilesTab(project, controller.state, controller.right) { controller.visible.value }
     val terminal = j3.ui.right.TerminalTab(controller.state, project.service<ThreadTerminals>(), { controller.visible.value }, controller::selectedThreadId)
@@ -89,7 +94,11 @@ internal class ThreadPanelController(private val project: Project, private val s
   private class FolderFacts(
     val threadId: String, val actions: ProjectActions?, val status: j3.worktrees.WorktreeStatus?,
     val changes: j3.changes.ThreadChanges?, val uncommitted: j3.changes.ThreadChanges?, val turns: Int, val reads: Long,
+    val branch: j3.git.BranchState? = null,
   )
+
+  /** The pushes of the threads. Declared before `init`, whose coroutines use it. */
+  val pushes = j3.git.Pushes({ workDir, branch -> j3.git.pushPlan(workDir, branch) }, { workDir, branch -> j3.git.pushBranch(workDir, branch) })
 
   private val facts = MutableStateFlow<FolderFacts?>(null)
   private val refreshes = MutableStateFlow(0L)
@@ -153,7 +162,11 @@ internal class ThreadPanelController(private val project: Project, private val s
         .collect { id ->
           _title.value = j3.ui.toolbarTitle(id?.let { sessions.store.get(it) })
           // A thread that was deleted has no tab to remember.
-          if (right.selection.value.isNotEmpty()) right.retain(sessions.store.list().mapTo(HashSet()) { it.id })
+          if (right.selection.value.isNotEmpty() || pushes.states.value.isNotEmpty()) {
+            val ids = sessions.store.list().mapTo(HashSet()) { it.id }
+            right.retain(ids)
+            pushes.retain { it in ids }
+          }
         }
     }
     scope.launch {
@@ -211,6 +224,26 @@ internal class ThreadPanelController(private val project: Project, private val s
     project.service<ThreadTerminals>().open(threadId, name, command)
   }
 
+  /**
+   * The user pressed Push for the thread [threadId]: works out what a push of the thread's branch would do, for
+   * the user to see. Nothing is pushed. Only a thread with a branch of its own has a push.
+   */
+  fun askPush(threadId: String) {
+    val thread = sessions.store.get(threadId) ?: return
+    val branch = thread.branch ?: return
+    scope.launch(Dispatchers.IO) { pushes.ask(thread.id, thread.workDir, branch, thread.baseBranch) }
+  }
+
+  /** The user confirmed the push that is shown for [threadId]: runs exactly that push, then reads the folder again. */
+  fun confirmPush(threadId: String) {
+    scope.launch(Dispatchers.IO) {
+      pushes.confirm(threadId)
+      refresh()
+    }
+  }
+
+  fun dismissPush(threadId: String) = pushes.dismiss(threadId)
+
   /** Asks for the folder of the thread in front to be read again now. */
   fun refresh() = refreshes.update { it + 1 }
 
@@ -245,7 +278,8 @@ internal class ThreadPanelController(private val project: Project, private val s
       val changes = if (thread.baseCommit == null && thread.sessionId == null) null else runCatching { reader.read(thread.workDir, thread.baseCommit) }.getOrNull()
       // The second list costs as much as the first: it is read only while the thread's Changes tab asks for it.
       val uncommitted = if (right.choiceOf(thread.id).scope != j3.ui.right.ChangeScope.UNCOMMITTED) null else runCatching { reader.readUncommitted(thread.workDir) }.getOrNull()
-      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads)
+      val branch = if (thread.baseCommit == null) null else runCatching { j3.git.readBranchState(thread.workDir, thread.baseBranch, thread.baseCommit) }.getOrNull()
+      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch)
     }
   }
 
@@ -253,7 +287,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     // Whether a thread has a project is asked of the file system.
     return withContext(Dispatchers.IO) {
-      threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0)
+      threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch)
     }
   }
 

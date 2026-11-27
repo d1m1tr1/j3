@@ -64,8 +64,10 @@ internal fun <T> oneGitAtATime(dir: String, block: () -> T): T {
  * while they do. An agent runs git in the same repository at the same time, and one of the two would fail with
  * "Unable to create index.lock".
  */
-internal fun runGit(dir: String, vararg args: String): GitRun = oneGitAtATime(dir) {
-  runProcess(dir, listOf("git") + args, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0"))
+internal fun runGit(
+  dir: String, vararg args: String, timeoutSeconds: Long = GIT_TIMEOUT_SECONDS, extraEnvironment: Map<String, String> = emptyMap(),
+): GitRun = oneGitAtATime(dir) {
+  runProcess(dir, listOf("git") + args, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + extraEnvironment)
 }
 
 /**

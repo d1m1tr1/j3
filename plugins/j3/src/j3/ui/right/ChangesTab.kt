@@ -65,7 +65,31 @@ import javax.swing.ListSelectionModel
 internal val J3_RIGHT_PANEL: Key<(FrameDiffTool.DiffViewer) -> Unit> = Key.create("j3.right.panel")
 
 /** What the Changes tab asks of the window around it. */
-internal class ChangesTabActions(val commit: () -> Unit = {}, val gitLog: () -> Unit = {}, val refresh: () -> Unit = {})
+internal class ChangesTabActions(
+  val commit: () -> Unit = {}, val gitLog: () -> Unit = {}, val refresh: () -> Unit = {},
+  /** Works out what a push of the thread would do and shows it. Pushes nothing. */
+  val askPush: (threadId: String) -> Unit = {},
+  /** Runs the push that is shown for the thread. */
+  val confirmPush: (threadId: String) -> Unit = {},
+  val dismissPush: (threadId: String) -> Unit = {},
+  /** Opens a web address in the browser. */
+  val browse: (String) -> Unit = {},
+)
+
+/** The line under the buttons about a thread's push, and the buttons that go with it: label to what it does. */
+internal class PushLine(val text: String, val problem: Boolean = false, val confirm: Boolean = false, val dismiss: String? = null, val link: String? = null)
+
+/** What the Changes tab says about a push in [state]. Null when there is nothing to say. */
+internal fun pushLine(state: j3.git.PushState): PushLine? {
+  fun place(target: j3.git.PushTarget) = "the branch ${target.branch} to ${target.remote} (${target.url})"
+  return when (state) {
+    j3.git.PushState.Idle -> null
+    is j3.git.PushState.Asking -> PushLine("Push ${place(state.target)}? Nothing is forced.", confirm = true, dismiss = "Cancel")
+    is j3.git.PushState.Running -> PushLine("Pushing ${place(state.target)}…")
+    is j3.git.PushState.Pushed -> PushLine("Pushed ${place(state.target)}.", dismiss = "Close", link = state.link)
+    is j3.git.PushState.Failed -> PushLine("Not pushed. ${state.reason}", problem = true, dismiss = "Close")
+  }
+}
 
 /** Text that wraps and is never read as markup: file names come from the repository. */
 internal fun plainText(): JBTextArea = JBTextArea().apply {
@@ -130,6 +154,7 @@ internal class ChangesTab(
   refreshing: StateFlow<Boolean>,
   private val actions: ChangesTabActions,
   private val comments: () -> ReviewComments,
+  private val pushes: StateFlow<Map<String, j3.git.PushState>> = MutableStateFlow(emptyMap()),
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val chips = ChangeScope.entries.associateWith { scope -> StripButton(scope.label).also { it.addActionListener { _ -> pickScope(scope) } } }
@@ -152,6 +177,16 @@ internal class ChangesTab(
   private val status = plainText().apply { foreground = UIUtil.getContextHelpForeground() }
   private val openButton = JButton("Open in editor")
   private val commitButton = JButton("Commit…")
+  private val pushButton = JButton("Push").apply { addActionListener { thread?.threadId?.let { id -> actions.askPush(id) } } }
+  private val pushText = plainText()
+  private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> actions.confirmPush(id) } } }
+  private val pushDismiss = JButton("Cancel").apply { addActionListener { thread?.threadId?.let { id -> actions.dismissPush(id) } } }
+  private val pullRequest = JButton("Create pull request").apply { addActionListener { shownLink?.let { actions.browse(it) } } }
+  private val pushButtons = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0))
+  private val branchLine = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
+
+  /** The pull request page of the push that is shown as done. */
+  private var shownLink: String? = null
 
   private val wanted = MutableStateFlow<DiffKey?>(null)
   private var state: ChangesTabState? = null
@@ -206,9 +241,17 @@ internal class ChangesTab(
       add(status)
       add(JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
         add(commitButton)
+        add(pushButton)
         add(JButton("Git log").apply { addActionListener { actions.gitLog() } })
         add(openButton)
       })
+      add(pushText)
+      add(pushButtons.apply {
+        add(pushConfirm)
+        add(pullRequest)
+        add(pushDismiss)
+      })
+      add(branchLine)
     }
     add(top, BorderLayout.NORTH)
     add(center, BorderLayout.CENTER)
@@ -220,7 +263,7 @@ internal class ChangesTab(
       thread?.threadId?.let { id -> choices.choose(id) { it.copy(selected = picked.path, notice = null) } }
     }
     scope.launch {
-      combine(threadState, choices.changes, refreshing) { thread, _, busy -> thread to busy }.collect { (thread, busy) -> render(thread, busy) }
+      combine(threadState, choices.changes, refreshing, pushes) { thread, _, busy, _ -> thread to busy }.collect { (thread, busy) -> render(thread, busy) }
     }
     scope.launch {
       wanted.collectLatest { key ->
@@ -245,7 +288,7 @@ internal class ChangesTab(
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
     "files=${files.items.map { it.path }} selected=${state?.selected} scope=${state?.scope} note=${state?.note} diff=${shown?.path} viewer=${viewer != null} " +
-    "comment='${commentButton.text}' enabled=${commentButton.isEnabled} message='${message.text}' status='${status.text}'"
+    "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' comment='${commentButton.text}' enabled=${commentButton.isEnabled} message='${message.text}' status='${status.text}'"
 
   /** For the dev command that tries the comment out: selects all of the diff, opens the box and adds [text]. */
   fun commentOnAll(text: String) {
@@ -263,10 +306,31 @@ internal class ChangesTab(
     actions.refresh()
   }
 
+  /** Shows where the push of the thread is, with the buttons that fit: every line names the branch, the remote and its address. */
+  private fun showPush(now: ThreadPanelState?) {
+    val line = now?.let { pushLine(pushes.value[it.threadId] ?: j3.git.PushState.Idle) }
+    val running = now != null && pushes.value[now.threadId] is j3.git.PushState.Running
+    // Only a thread with a branch of its own is pushed.
+    pushButton.isVisible = now?.branch != null
+    pushButton.isEnabled = !running
+    pushText.text = line?.text.orEmpty()
+    pushText.isVisible = line != null
+    pushText.foreground = if (line?.problem == true) JBColor.RED else UIUtil.getLabelForeground()
+    pushConfirm.isVisible = line?.confirm == true
+    shownLink = line?.link
+    pullRequest.isVisible = line?.link != null
+    pushDismiss.isVisible = line?.dismiss != null
+    pushDismiss.text = line?.dismiss ?: "Close"
+    pushButtons.isVisible = line != null && (line.confirm || line.dismiss != null || line.link != null)
+    branchLine.text = j3.git.branchStateText(now?.branchState)
+    branchLine.isVisible = branchLine.text.isNotEmpty()
+  }
+
   private fun render(thread: ThreadPanelState?, busy: Boolean) {
     val before = this.thread
     this.thread = thread?.takeIf { !it.scratch }
     val now = this.thread
+    showPush(now)
     if (before?.threadId != now?.threadId) {
       // Nothing of the thread that was shown stays: its diff, its comment and its lines go.
       clearDiff("")

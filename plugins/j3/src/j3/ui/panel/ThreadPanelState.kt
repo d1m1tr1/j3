@@ -45,6 +45,8 @@ data class ThreadPanelState(
   val agent: String = "",
   /** When the thread was made and how many turns it has had. */
   val started: String = "",
+  /** How the folder's branch stands against the thread's base; null when that is not known. */
+  val branchState: j3.git.BranchState? = null,
   /** Goes up each time the folder is read again: what is shown from the files may be out of date although nothing here changed. */
   val folderReads: Long = 0,
 )
@@ -92,6 +94,7 @@ fun threadPanelState(
   thread: J3Thread?, actions: ProjectActions?, status: WorktreeStatus?, changes: ThreadChanges? = null,
   nowSeconds: Long = System.currentTimeMillis() / 1000,
   uncommitted: ThreadChanges? = null, turns: Int = 0, zone: java.time.ZoneId = java.time.ZoneId.systemDefault(), folderReads: Long = 0,
+  branchState: j3.git.BranchState? = null,
 ): ThreadPanelState? {
   if (thread == null) return null
   val scratch = Scratch.isScratch(thread.projectPath)
@@ -137,5 +140,6 @@ fun threadPanelState(
     agent = listOfNotNull(AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, thread.modelId, thread.effortId).joinToString(" · "),
     started = startedText(thread.createdAt, nowSeconds * 1000, turns, zone),
     folderReads = folderReads,
+    branchState = if (scratch) null else branchState,
   )
 }

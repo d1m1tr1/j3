@@ -189,4 +189,11 @@ class ThreadPanelStateTest {
     assertEquals(since, state.sinceStart)
     assertEquals(uncommitted, state.uncommitted)
   }
+
+  @Test
+  fun `the branch state is kept for a thread of a project, and not for one with none`() {
+    val state = threadPanelState(thread("/w/a", branch = "j3/a"), null, null, branchState = j3.git.BranchState(2, 0, "main"))!!
+    assertEquals(j3.git.BranchState(2, 0, "main"), state.branchState)
+    assertNull(threadPanelState(thread(), null, null)!!.branchState)
+  }
 }
