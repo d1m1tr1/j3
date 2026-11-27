@@ -209,6 +209,9 @@ class AcpAgentConnection(
   private val commandsOutsideTurn = AtomicReference<AgentEvent.CommandsAvailable?>(null)
   private val commandsOrder = Mutex()
 
+  /** Ids of the tool calls of the running turn that the agent announced as a plan review. */
+  private val planReviews: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
   /** Ids of the tool calls announced so far in the running turn. */
   private val announcedToolCalls = MutableStateFlow<Set<String>>(emptySet())
 
@@ -327,6 +330,7 @@ class AcpAgentConnection(
       return@channelFlow
     }
     announcedToolCalls.value = emptySet()
+    planReviews.clear()
     turnCancelled = false
     turn = this
     try {
@@ -337,6 +341,8 @@ class AcpAgentConnection(
             send(mapped)
             if (mapped is AgentEvent.ToolCallStarted) announcedToolCalls.update { it + mapped.id }
             if (mapped is AgentEvent.ToolCallUpdated) announcedToolCalls.update { it + mapped.id }
+            if (mapped is AgentEvent.ToolCallStarted && mapped.kind == "switch_mode") planReviews += mapped.id
+            if (mapped is AgentEvent.ToolCallUpdated && mapped.kind == "switch_mode") planReviews += mapped.id
           }
           is Event.PromptResponseEvent -> send(AgentEvent.TurnEnded(event.response.stopReason.name.lowercase()))
         }
@@ -518,7 +524,7 @@ class AcpAgentConnection(
     }
     is SessionUpdate.ToolCallUpdate -> listOf(
       AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content),
-                                 paths(update.locations, update.content))
+                                 paths(update.locations, update.content), kind = update.kind?.name?.lowercase())
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
     is SessionUpdate.CurrentModeUpdate -> listOf(AgentEvent.ModeChanged(update.currentModeId.value))
@@ -572,7 +578,7 @@ class AcpAgentConnection(
       // The wait is bounded: an agent may ask about a tool call it never announced.
       val toolCallId = toolCall.toolCallId.value
       withTimeoutOrNull(ANNOUNCE_WAIT_MS) { announcedToolCalls.first { toolCallId in it } }
-      if (toolCall.kind == ToolKind.SWITCH_MODE) {
+      if (toolCall.kind == ToolKind.SWITCH_MODE || toolCallId in planReviews) {
         // A plan review carries the plan in the request. It is shown as the text of the tool call, which is made
         // here when the agent never announced it (Codex does not).
         if (toolCallId !in announcedToolCalls.value) {

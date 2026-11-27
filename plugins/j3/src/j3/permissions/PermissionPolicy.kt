@@ -23,6 +23,9 @@ private val EDIT_KINDS = setOf("edit", "delete", "move")
 /** The kind of the tool call with which an agent asks what to do with its plan: the plan review. */
 const val SWITCH_MODE = "switch_mode"
 
+/** True when [kind] names a plan review, however it is spelled. */
+fun isPlanReview(kind: String?): Boolean = kind.equals(SWITCH_MODE, ignoreCase = true)
+
 /**
  * Decides whether j3 answers a request itself.
  *
@@ -37,7 +40,7 @@ const val SWITCH_MODE = "switch_mode"
  * which is the user's decision and not the approval of one action.
  */
 fun decide(mode: PermissionMode, request: PermissionRequest, projectPath: String): PermissionDecision {
-  if (request.toolKind == SWITCH_MODE) return PermissionDecision.Ask
+  if (isPlanReview(request.toolKind)) return PermissionDecision.Ask
   val approve = request.choices.firstOrNull { it.allows && it.once }?.let { PermissionDecision.Answer(it.id) } ?: return PermissionDecision.Ask
   return when (mode) {
     // In Plan the agent is to change nothing. A request that still comes is for the user.

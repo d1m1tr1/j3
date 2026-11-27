@@ -22,6 +22,8 @@ sealed interface AgentEvent {
     val id: String, val status: ToolStatus?, val title: String?, val output: String?, val diff: FileDiff?,
     /** Files named by this update, added to the ones already known. */
     val paths: List<String> = emptyList(),
+    /** The kind the agent now gives the tool call; null means "unchanged". */
+    val kind: String? = null,
   ) : AgentEvent
   /**
    * [toolKind] and [paths] are what the request itself says it is about, which can differ from what the tool call said

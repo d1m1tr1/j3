@@ -1,7 +1,7 @@
 package j3.ui.chat
 
 import j3.permissions.PermissionMode
-import j3.permissions.SWITCH_MODE
+import j3.permissions.isPlanReview
 import j3.permissions.label
 import j3.threads.TranscriptItem
 
@@ -79,7 +79,7 @@ data class PlanCard(val heading: String, val plan: String, val buttons: List<App
  * button is the one-time allow and never a choice that keeps applying.
  */
 fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?): PlanCard? {
-  if (item.kind != SWITCH_MODE && tool?.kind != SWITCH_MODE) return null
+  if (!isPlanReview(item.kind) && !isPlanReview(tool?.kind)) return null
   val default = item.choices.firstOrNull { it.allows && it.once }
   val ordered = listOfNotNull(default) + item.choices.filter { it.allows && it != default } + item.choices.filter { !it.allows }
   val chosen = item.choices.firstOrNull { it.id == item.chosenId }

@@ -88,4 +88,19 @@ class TranscriptReducerTest {
     assertNull(r.apply(AgentEvent.QuestionWithdrawn("r1")))
     assertEquals(TranscriptItem.Notice("t2-n1", "Declined.", isError = false), r.apply(AgentEvent.Notice("Declined.")))
   }
+
+  @Test
+  fun `a tool call takes the kind a later update gives it, and a plan review stays one`() {
+    val r = TranscriptReducer(1)
+    r.apply(AgentEvent.ToolCallStarted("1", "Tool", "other"))
+    val updated = r.apply(AgentEvent.ToolCallUpdated("1", null, null, null, null, kind = "switch_mode")) as TranscriptItem.ToolCall
+    assertEquals("switch_mode", updated.kind)
+    // No later update makes it an ordinary tool call again: no mode may then answer its request.
+    val again = r.apply(AgentEvent.ToolCallUpdated("1", null, null, null, null, kind = "edit")) as TranscriptItem.ToolCall
+    assertEquals("switch_mode", again.kind)
+    val unchanged = r.apply(AgentEvent.ToolCallUpdated("1", ToolStatus.DONE, null, null, null)) as TranscriptItem.ToolCall
+    assertEquals("switch_mode", unchanged.kind)
+    r.apply(AgentEvent.ToolCallStarted("2", "Read", "read"))
+    assertEquals("edit", (r.apply(AgentEvent.ToolCallUpdated("2", null, null, null, null, kind = "edit")) as TranscriptItem.ToolCall).kind)
+  }
 }

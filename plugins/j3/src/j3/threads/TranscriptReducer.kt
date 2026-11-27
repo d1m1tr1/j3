@@ -2,6 +2,7 @@ package j3.threads
 
 import j3.agents.AgentEvent
 import j3.agents.ToolStatus
+import j3.permissions.isPlanReview
 
 /**
  * Folds one turn's agent events into transcript items. Streamed text arrives in many small chunks; each run of
@@ -44,6 +45,8 @@ class TranscriptReducer(private val turn: Int) {
       val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: "Tool", "other", ToolStatus.PENDING)
       before.copy(
         title = event.title ?: before.title,
+        // A plan review stays one: no later update may turn it into a tool call that a mode answers by itself.
+        kind = if (isPlanReview(before.kind)) before.kind else event.kind ?: before.kind,
         status = event.status ?: before.status,
         output = event.output ?: before.output,
         diff = event.diff ?: before.diff,

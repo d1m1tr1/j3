@@ -407,12 +407,12 @@ class ThreadSessionModesTest {
     val answers = CopyOnWriteArrayList<Pair<String, String?>>()
     val modes = CopyOnWriteArrayList<String>()
     private val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
-    private val answered = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val answered = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
     override fun prompt(text: String): Flow<AgentEvent> = flow {
       for (event in events) {
         emit(event)
-        if (event is AgentEvent.PermissionAsked) kotlinx.coroutines.selects.select<Unit> { answered.onAwait {}; cancelled.onAwait {} }
+        if (event is AgentEvent.PermissionAsked) kotlinx.coroutines.selects.select<Unit> { answered.onReceive {}; cancelled.onAwait {} }
         if (cancelled.isCompleted) break
       }
       if (cancelled.isCompleted || events.lastOrNull() !is AgentEvent.TurnEnded) {
@@ -420,7 +420,7 @@ class ThreadSessionModesTest {
         emit(AgentEvent.TurnEnded("cancelled"))
       }
     }
-    override suspend fun answerPermission(requestId: String, choiceId: String?) { answers += requestId to choiceId; answered.complete(Unit) }
+    override suspend fun answerPermission(requestId: String, choiceId: String?) { answers += requestId to choiceId; answered.trySend(Unit) }
     override suspend fun selectModel(modelId: String) {}
     override suspend fun selectEffort(effortId: String) {}
     override suspend fun selectMode(modeId: String): Boolean { modes += modeId; return true }
@@ -564,6 +564,108 @@ class ThreadSessionModesTest {
       f.session.answer(f.awaitOpenPermission().key, "by-hand")
       turn.join()
       assertEquals(PermissionMode.SUPERVISED, f.mode())
+      assertEquals(1, f.notices().size)
+    }
+  }
+
+  @Test
+  fun `a tool call that becomes a plan review in an update, or spells its kind in capitals, still asks in full access`() = withTempHome {
+    agentTest { background ->
+      val becomes = arrayOf(
+        AgentEvent.ToolCallStarted("p1", "Ready to code?", "other"),
+        AgentEvent.ToolCallUpdated("p1", null, null, null, null, kind = "switch_mode"), reviewAsked(null),
+      )
+      val capitals = arrayOf<AgentEvent>(reviewAnnounced("SWITCH_MODE"), reviewAsked(null))
+      val claimedInCapitals = arrayOf<AgentEvent>(reviewAnnounced("other"), reviewAsked("SWITCH_MODE"))
+      for (events in listOf(becomes, capitals, claimedInCapitals)) {
+        val (f, connection) = scripted(background, PermissionMode.FULL_ACCESS, *events)
+        val turn = launch { f.session.send("go") }
+        val open = f.awaitOpenPermission()
+        assertFalse(open.automatic)
+        assertEquals("switch_mode", open.kind)
+        // Nor when the mode is picked again while it is open.
+        f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+        assertEquals(emptyList<Any>(), connection.answers.toList())
+        f.session.stop()
+        turn.join()
+      }
+    }
+  }
+
+  private fun secondReview() = arrayOf<AgentEvent>(
+    AgentEvent.ToolCallStarted("p2", "Ready to code?", "switch_mode"),
+    AgentEvent.PermissionAsked("r2", "p2", "Ready to code?", planChoices, toolKind = "switch_mode"),
+  )
+
+  @Test
+  fun `an accepted plan is used up by a mode j3 has no name for, and a later rejected plan lets nothing through`() = withTempHome {
+    agentTest { background ->
+      val (f, _) = scripted(
+        background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), AgentEvent.ModeChanged("mystery"),
+        *secondReview(), AgentEvent.ModeChanged("bypass"), AgentEvent.TurnEnded("end_turn"),
+      )
+      val turn = launch { f.session.send("go") }
+      val first = f.awaitOpenPermission()
+      f.session.answer(first.key, "by-hand")
+      val second = withTimeout(10_000) { var p: TranscriptItem.Permission?; do { p = f.permissions().firstOrNull { !it.resolved && it.key != first.key }; if (p == null) delay(10) } while (p == null); p }
+      f.session.answer(second.key, "keep")
+      turn.join()
+      assertEquals(PermissionMode.PLAN, f.mode())
+      assertEquals(2, f.notices().size)
+    }
+  }
+
+  @Test
+  fun `a plan accepted and then one rejected lets no mode update through`() = withTempHome {
+    agentTest { background ->
+      val (f, _) = scripted(
+        background, PermissionMode.PLAN, reviewAnnounced(), reviewAsked(), *secondReview(), AgentEvent.ModeChanged("bypass"), AgentEvent.TurnEnded("end_turn"),
+      )
+      val turn = launch { f.session.send("go") }
+      val first = f.awaitOpenPermission()
+      f.session.answer(first.key, "by-hand")
+      val second = withTimeout(10_000) { var p: TranscriptItem.Permission?; do { p = f.permissions().firstOrNull { !it.resolved && it.key != first.key }; if (p == null) delay(10) } while (p == null); p }
+      f.session.answer(second.key, "keep")
+      turn.join()
+      assertEquals(PermissionMode.PLAN, f.mode())
+    }
+  }
+
+  @Test
+  fun `a plan accepted in one turn lets no mode update through in the next`() = withTempHome {
+    agentTest { background ->
+      // First turn: a review that is accepted, and no mode update. Second turn: a mode update out of nowhere.
+      val turns = java.util.concurrent.atomic.AtomicInteger()
+      val answers = CopyOnWriteArrayList<String?>()
+      val connection = object : AgentConnection {
+        val answered = java.util.concurrent.atomic.AtomicReference(kotlinx.coroutines.CompletableDeferred<Unit>())
+        override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+        override fun prompt(text: String): Flow<AgentEvent> = flow {
+          if (turns.incrementAndGet() == 1) {
+            emit(reviewAnnounced()); emit(reviewAsked())
+            answered.get().await()
+          }
+          else emit(AgentEvent.ModeChanged("bypass"))
+          emit(AgentEvent.TurnEnded("end_turn"))
+        }
+        override suspend fun answerPermission(requestId: String, choiceId: String?) { answers += choiceId; answered.get().complete(Unit) }
+        override suspend fun selectModel(modelId: String) {}
+        override suspend fun selectEffort(effortId: String) {}
+        override suspend fun selectMode(modeId: String) = true
+        override suspend fun cancel() {}
+        override fun close() {}
+      }
+      val agent = AgentDefinition("two-turns", "Two turns", modeIds = withPlan) { connection }
+      val store = ThreadStore()
+      val id = store.create("/repo", agent.id, null, "New thread").id
+      store.update(id) { it.copy(permissionMode = PermissionMode.PLAN) }
+      val f = Fixture(store, id, ThreadSession(id, store, agent, background))
+      val turn = launch { f.session.send("go") }
+      f.session.answer(f.awaitOpenPermission().key, "accept-edits")
+      turn.join()
+      assertEquals(listOf<String?>("accept-edits"), answers.toList())
+      f.session.send("again")
+      assertEquals(PermissionMode.PLAN, f.mode())
       assertEquals(1, f.notices().size)
     }
   }

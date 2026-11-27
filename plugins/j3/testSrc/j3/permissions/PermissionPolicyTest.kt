@@ -186,4 +186,11 @@ class PermissionPolicyTest {
     assertEquals(ask, decide(PermissionMode.PLAN, edit("/repo/a.txt"), "/repo"))
     assertEquals(ask, decide(PermissionMode.PLAN, command, "/repo"))
   }
+
+  @Test
+  fun `a plan review is one however its kind is spelled`() {
+    for (kind in listOf("SWITCH_MODE", "Switch_Mode")) {
+      for (mode in PermissionMode.entries) assertEquals(ask, decide(mode, PermissionRequest(kind, emptyList(), listOf(allow, reject)), "/repo"), "$kind in $mode")
+    }
+  }
 }

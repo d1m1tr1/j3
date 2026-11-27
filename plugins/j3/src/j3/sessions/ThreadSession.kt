@@ -15,6 +15,7 @@ import j3.permissions.PermissionDecision
 import j3.permissions.PermissionMode
 import j3.permissions.PermissionRequest
 import j3.permissions.SWITCH_MODE
+import j3.permissions.isPlanReview
 import j3.permissions.decide
 import j3.permissions.label
 import j3.threads.ThreadState
@@ -97,8 +98,11 @@ class ThreadSession(
   /** Set when a steered message was written into the running turn: what the agent says next belongs under it. */
   @Volatile private var steered = false
 
-  /** Set when the user accepted a plan in the running turn: the agent's next change of mode is what the user chose. */
-  @Volatile private var planAccepted = false
+  /**
+   * The number of the turn in which the user accepted a plan, or -1. The agent's next change of mode in that turn is
+   * what the user chose. It is used up by that change, and taken back when a later plan is not accepted.
+   */
+  @Volatile private var planAcceptedIn = -1L
 
   /** Held while a row of the running turn, or a steered message, is written: the two never interleave. */
   private val transcriptOrder = Any()
@@ -110,7 +114,8 @@ class ThreadSession(
   /** Whether the current connection picked up the thread's earlier agent session. */
   @Volatile private var resumed = false
 
-  private class OpenPermission(val requestId: String, val request: PermissionRequest)
+  /** [turn] is the number of the turn the request came in. */
+  private class OpenPermission(val requestId: String, val request: PermissionRequest, val turn: Long)
 
   /** Open permission requests of the running turn, by transcript key. */
   private val openPermissions = ConcurrentHashMap<String, OpenPermission>()
@@ -488,7 +493,6 @@ class ThreadSession(
     val turn = store.transcript(threadId).count { it is TranscriptItem.UserMessage && !it.steer } + 1
     val reducer = TranscriptReducer(turn)
     steered = false
-    planAccepted = false
     // The connection this turn talks to, kept for the end of the turn: a failure drops the session's own reference.
     var turnConnection: AgentConnection? = null
     try {
@@ -556,7 +560,7 @@ class ThreadSession(
           reducer.apply(event).also { made -> if (made != null && made !is TranscriptItem.Permission) store.append(threadId, made) }
         }
         if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
-          asked(connection, item, event)
+          asked(connection, item, event, number)
           return@collect
         }
         if (item is TranscriptItem.Question && event is AgentEvent.QuestionAsked) {
@@ -565,7 +569,7 @@ class ThreadSession(
         }
         when (event) {
           is AgentEvent.QuestionWithdrawn -> questionWithdrawn(event.requestId)
-          is AgentEvent.ModeChanged -> modeChanged(connection, event.modeId, reducer)
+          is AgentEvent.ModeChanged -> modeChanged(connection, event.modeId, reducer, number)
           // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
           is AgentEvent.Usage -> {
             val merged = event.usage.after(store.get(threadId)?.usage)
@@ -641,7 +645,7 @@ class ThreadSession(
   }
 
   /** A request from the agent: answered at once if the thread's mode covers it, shown to the user otherwise. */
-  private suspend fun asked(connection: AgentConnection, item: TranscriptItem.Permission, event: AgentEvent.PermissionAsked) {
+  private suspend fun asked(connection: AgentConnection, item: TranscriptItem.Permission, event: AgentEvent.PermissionAsked, turn: Long) {
     val thread = store.get(threadId) ?: return
     val tool = store.transcript(threadId).firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
     // What the tool call was announced as and what the request says about itself must agree. If the request claims a
@@ -650,7 +654,7 @@ class ThreadSession(
     val claimed = event.toolKind
     val kind = when {
       // A plan review is one whichever of the two says so: no mode may answer it, so a second name must not hide it.
-      announced == SWITCH_MODE || claimed == SWITCH_MODE -> SWITCH_MODE
+      isPlanReview(announced) || isPlanReview(claimed) -> SWITCH_MODE
       announced != null && claimed != null && announced != claimed -> "other"
       else -> claimed ?: announced ?: "other"
     }
@@ -664,7 +668,7 @@ class ThreadSession(
         connection.answerPermission(event.requestId, decision.choiceId)
       }
       PermissionDecision.Ask -> {
-        openPermissions[item.key] = OpenPermission(event.requestId, request)
+        openPermissions[item.key] = OpenPermission(event.requestId, request, turn)
         store.append(threadId, item)
         store.flush(threadId)
         setState(ThreadState.WAITING)
@@ -681,7 +685,11 @@ class ThreadSession(
     }
     val open = openPermissions.remove(permissionKey) ?: return
     // Before the agent hears of it: its change of mode can come at once.
-    if (open.request.toolKind == SWITCH_MODE && open.request.choices.firstOrNull { it.id == choiceId }?.allows == true) planAccepted = true
+    // Bound to the turn the request came in: an answer that lands late cannot open the door in a later turn.
+    // A plan that is rejected or dismissed takes an earlier acceptance back.
+    if (isPlanReview(open.request.toolKind)) {
+      planAcceptedIn = if (open.request.choices.firstOrNull { it.id == choiceId }?.allows == true) open.turn else -1L
+    }
     markResolved(permissionKey, choiceId, automatic = false)
     workingIfNothingIsOpen()
     connection?.answerPermission(open.requestId, choiceId)
@@ -780,13 +788,13 @@ class ThreadSession(
    * and when the agent went into planning, where it changes nothing. Any other change is one nobody picked: the
    * thread keeps its mode and the agent is put back in it, so the agent never acts more freely than the thread shows.
    */
-  private suspend fun modeChanged(connection: AgentConnection, modeId: String, reducer: TranscriptReducer) {
+  private suspend fun modeChanged(connection: AgentConnection, modeId: String, reducer: TranscriptReducer, turn: Long) {
     val putBack = modeLock.withLock {
       val current = store.get(threadId)?.permissionMode ?: return
       val mode = agent.modeIds.entries.firstOrNull { it.value == modeId }?.key
-      // An accepted plan stands for one change of mode, the next one.
-      val chosen = planAccepted
-      if (mode != null) planAccepted = false
+      // An accepted plan stands for one change of mode: the next one of its turn, whatever that mode is.
+      val chosen = planAcceptedIn == turn
+      planAcceptedIn = -1L
       when {
         mode == null -> {
           store.append(threadId, reducer.notice("The agent says it is now in its own mode \"$modeId\", which j3 has no name for. This thread stays in ${current.label}.", isError = false))
