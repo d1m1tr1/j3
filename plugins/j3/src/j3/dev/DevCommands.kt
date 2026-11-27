@@ -149,6 +149,10 @@ internal class DevCommands : ProjectActivity {
                      "model=${j3.usage.usagePanels(j3.usage.AccountUsageService.getInstance().usage.value, j3.ui.UsagePopup.AGENTS, now)}")
           }
           "rewind" -> rewind(project)
+          "worklog" -> workLog(project)
+          "worklog-find" -> workLogThread?.let { j3.ui.chat.FindRequests.open(it, "j3-tests_test"); delay(1500); LOG.info("j3 dev worklog-find: asked") }
+          "worklog-done" -> workLogDone()
+          "worklog-subagents" -> workLogSubagents(project)
           "snapshots" -> snapshots(project)
           "markdown" -> say(project, "markdown")
           "find" -> {
@@ -991,6 +995,76 @@ internal class DevCommands : ProjectActivity {
     val all = sessions.store.transcript(thread.id)
     val cut = all.filterIsInstance<TranscriptItem.Cut>().lastOrNull()
     LOG.info("j3 dev rewind: text=$text items=${all.size} shown=${j3.threads.visibleItems(all).map { it.key }} line=${cut?.let { j3.ui.chat.cutLine(all, it, false) }} sessionId=${sessions.store.get(thread.id)?.sessionId} handoffDue=${sessions.store.get(thread.id)?.handoffDue}")
+  }
+
+  private var workLogThread: String? = null
+
+  private fun logShape(id: String): String {
+    val thread = ThreadSessions.getInstance().store.get(id)
+    val items = j3.threads.visibleItems(ThreadSessions.getInstance().store.transcript(id))
+    val running = thread?.state == ThreadState.WORKING || thread?.state == ThreadState.WAITING
+    fun shape(rows: List<j3.ui.chat.WorkRow>): List<String> = rows.map { row ->
+      when (row) {
+        is j3.ui.chat.WorkRow.Say -> "say"
+        is j3.ui.chat.WorkRow.Step -> "${row.line.verb} ${row.line.target.take(24)} [${row.line.meta}] ${row.line.note ?: ""}".trim()
+        is j3.ui.chat.WorkRow.Group -> "${row.title} (${row.summary}) [${row.meta}]"
+        is j3.ui.chat.WorkRow.Agent -> "${row.line.verb} ${row.line.target} open=${row.forcedOpen} ${shape(row.children)}"
+        is j3.ui.chat.WorkRow.Ask -> "ASK"
+        is j3.ui.chat.WorkRow.Plan -> "plan"
+      }
+    }
+    return j3.ui.chat.chatBlocks(items, running).filterIsInstance<j3.ui.chat.ChatBlock.Activity>().joinToString(" || ") { block ->
+      val (head, rows) = j3.ui.chat.workLog(block.steps, thread?.workDir, System.getProperty("user.home"), System.currentTimeMillis(), block.running)
+      "running=${block.running} counts=${head.counts} rows=${shape(rows)} folded=${shape(j3.ui.chat.outsideFold(rows))}"
+    }
+  }
+
+  /**
+   * A Replay thread in the middle of a turn with every kind of row of the work log, left open in front: the push was
+   * rejected, and the last command waits for its answer. `worklog-find` then looks for the failed command, which opens
+   * it; `worklog-done` allows the last command, so the turn ends and folds.
+   */
+  private suspend fun workLog(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    workLogThread = thread.id
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val session = sessions.get(thread.id)
+    session.start("worklog")
+    fun open() = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
+    while (open() == null) delay(20)
+    val push = open()!!
+    session.answer(push.key, push.choices.first { !it.allows }.id)
+    while (open().let { it == null || it.key == push.key }) delay(20)
+    delay(1500)
+    LOG.info("j3 dev worklog: ${logShape(thread.id)}")
+  }
+
+  private suspend fun workLogDone() {
+    val id = workLogThread ?: return LOG.info("j3 dev worklog-done: run worklog first")
+    val sessions = ThreadSessions.getInstance()
+    val open = sessions.store.transcript(id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
+    if (open != null) sessions.get(id).answer(open.key, open.choices.first { it.allows && it.once }.id)
+    while (sessions.store.get(id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
+    delay(1500)
+    LOG.info("j3 dev worklog-done: ${logShape(id)}")
+  }
+
+  /** A Replay thread with two subagents, left waiting on the request of a step of the second one. */
+  private suspend fun workLogSubagents(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).start("subagents")
+    while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+    delay(1500)
+    LOG.info("j3 dev worklog-subagents: ${logShape(thread.id)}")
   }
 
   /**

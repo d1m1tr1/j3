@@ -64,6 +64,7 @@ internal object ReplayScenarios {
     "question" -> question
     "two-questions" -> twoQuestions
     "subagents" -> subagents
+    "worklog" -> workLog
     "markdown" -> message(MARKDOWN, 6)
     "markdown-cut" -> message(MARKDOWN.substringBefore("  links.find"), 3)
     else -> showcase
@@ -297,6 +298,53 @@ internal object ReplayScenarios {
                 message("Both parts are back.", 1),
       refused = listOf(failed("a2-run"), agentDone("agent-2", "Stopped before the last command.")) + message("The second part did not finish.", 1),
     ),
+  )
+
+  private fun step(id: String, title: String, kind: ToolKind, location: String? = null) = ReplayStep.Send(SessionUpdate.ToolCall(
+    ToolCallId(id), title, kind, ToolCallStatus.PENDING, locations = listOfNotNull(location?.let { ToolCallLocation(it) }),
+  ))
+
+  private fun stepDone(id: String, output: String? = null) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+    ToolCallId(id), status = ToolCallStatus.COMPLETED, content = output?.let { listOf(ToolCallContent.Content(ContentBlock.Text(it))) },
+    rawOutput = buildJsonObject { put("exit_code", 0) },
+  ))
+
+  /** After the push was asked about: two commands that run, and one more that asks. */
+  private val workLogEnd: List<ReplayStep> = listOf(
+    step("wl-status", "git status --short", ToolKind.EXECUTE), stepDone("wl-status", " M src/hello.txt"),
+    step("wl-diff", "git diff --stat", ToolKind.EXECUTE), stepDone("wl-diff", " src/hello.txt | 2 +-"),
+    step("wl-deploy", "./deploy.sh staging --from /outside/build", ToolKind.EXECUTE),
+    ReplayStep.Ask("wl-deploy", "Run `./deploy.sh staging`?", allowed = listOf(stepDone("wl-deploy", "deployed")) + message("Deployed to staging. One test still fails.", 2),
+                   refused = listOf(failed("wl-deploy")) + message("Not deployed.", 1)),
+  )
+
+  /**
+   * A turn with every kind of row of the work log: reads, commands and a search that group, a thought, an edit, a
+   * command that fails with output, one that is asked about first, and one more that asks at the end.
+   */
+  val workLog: List<ReplayStep> = message("Reading the notes and the ledger first.", 2) + listOf(
+    step("wl-r1", "Read docs/notes.md", ToolKind.READ, "docs/notes.md"), stepDone("wl-r1"),
+    step("wl-r2", "Read docs/progress.md", ToolKind.READ, "docs/progress.md"), stepDone("wl-r2"),
+    step("wl-r3", "Read /etc/hosts", ToolKind.READ, "/etc/hosts"), stepDone("wl-r3"),
+    ReplayStep.Send(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("The ledger stops early.\nGit will say what happened after it."))),
+    step("wl-ls", "ls -la docs", ToolKind.EXECUTE), stepDone("wl-ls", "notes.md\nprogress.md"),
+    step("wl-log", "git log --oneline | head -30", ToolKind.EXECUTE), stepDone("wl-log", "d982d32 fix: findings\n9b95cba feat: snapshots"),
+    step("wl-cat", "cat tools/dev-app.sh", ToolKind.EXECUTE), stepDone("wl-cat", "#!/bin/bash"),
+  ) + message("The ledger stops at Task 1, but git shows later work. Checking the suite at HEAD.", 3) + listOf(
+    step("wl-grep", "grep -rn '.j3' src --include=*.kt | head -30", ToolKind.SEARCH), stepDone("wl-grep"),
+    step("wl-edit", "Edit src/hello.txt", ToolKind.EDIT, "src/hello.txt"),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+      ToolCallId("wl-edit"), status = ToolCallStatus.COMPLETED,
+      content = listOf(ToolCallContent.Diff("src/hello.txt", newText = "hello\nworld\nagain\n", oldText = "hi\nworld\n")),
+    )),
+    step("wl-test", "./bazel.cmd test //plugins/j3:j3-tests_test --cache_test_results=no --test_output=errors --keep_going --jobs=8 > /tmp/j3-t.log 2>&1; grep -a 'Test cases: finished' /tmp/j3-t.log", ToolKind.EXECUTE),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+      ToolCallId("wl-test"), status = ToolCallStatus.FAILED,
+      content = listOf(ToolCallContent.Content(ContentBlock.Text((1..40).joinToString("\n") { "compiling module $it" } + "\nTest cases: finished with 1065 passing and 1 failing"))),
+      rawOutput = buildJsonObject { put("exit_code", 1) },
+    )),
+    step("wl-push", "git push origin j3/main", ToolKind.EXECUTE),
+    ReplayStep.Ask("wl-push", "Run `git push origin j3/main`?", allowed = listOf(stepDone("wl-push")) + workLogEnd, refused = listOf(failed("wl-push")) + workLogEnd),
   )
 
   /** A long answer in many small pieces, for testing stop and scrolling. */

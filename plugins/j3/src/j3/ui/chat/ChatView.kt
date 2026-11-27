@@ -131,8 +131,13 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       val key = matches.getOrNull(findCurrent)?.itemKey ?: return
       val index = blockOf(key)
       if (index < 0) return
-      // A match inside a folded run of steps is no use hidden: its fold is opened.
-      (state.blocks[index] as? ChatBlock.Activity)?.let { toggled[it.key] = true }
+      // A match inside a folded run of steps is no use hidden: its fold is opened, and in it the group, the subagent
+      // and the step that hold the match.
+      (state.blocks[index] as? ChatBlock.Activity)?.let { activity ->
+        toggled[activity.key] = true
+        val rows = workLog(activity.steps, state.workDir, "", 0, activity.running, counts = { null }).second
+        for (opened in keysToOpen(rows, key)) toggled[opened] = true
+      }
       follow = false
       scope.launch { list.animateScrollToItem(index) }
     }
@@ -211,7 +216,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
                 is ChatBlock.Single -> ItemView(block.item, model, onOpenDiff)
                 is ChatBlock.Activity -> {
                   val open = toggled[block.key] ?: block.running
-                  ActivityView(block, open, { toggled[block.key] = !open }, model, onOpenDiff, if (block.running) elapsed else null)
+                  WorkLogView(block, open, { toggled[block.key] = !open }, if (block.running) elapsed else null, state.workDir, toggled, onOpenDiff) {
+                    ItemView(it, model, onOpenDiff)
+                  }
                 }
               }
             }
@@ -238,23 +245,6 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     Composer(state, model, chooseFiles)
   }
   }
-  }
-}
-
-/** One line for everything the agent did between two messages; opens to show the steps. */
-@Composable
-private fun ActivityView(block: ChatBlock.Activity, open: Boolean, onToggle: () -> Unit, model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit, elapsed: Long? = null) {
-  val dim = JewelTheme.globalColors.text.info
-  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(Modifier.clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
-      Text(if (open) "▾ " else "▸ ", color = dim)
-      Text(activityLabel(block, elapsed), color = dim)
-    }
-    if (open) {
-      Column(Modifier.padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (step in block.steps) ItemView(step, model, onOpenDiff)
-      }
-    }
   }
 }
 

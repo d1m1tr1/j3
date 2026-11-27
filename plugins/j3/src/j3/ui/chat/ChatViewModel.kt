@@ -64,6 +64,8 @@ data class ChatState(
   val queued: List<QueuedMessage> = emptyList(),
   /** When the running turn started, for the clock on it; null when nothing runs. */
   val turnStartedAt: Long? = null,
+  /** The folder the agent works in: paths in it are shown from it. */
+  val workDir: String? = null,
   /** The agent's own commands, for the `/` menu. Empty until the agent has started, and for agents that list none. */
   val commands: List<AgentCommand> = emptyList(),
   /** True while the thread's files are being listed for the first time, for the `@` menu to say so. */
@@ -642,6 +644,7 @@ class ChatViewModel(
       cuts = items.filterIsInstance<TranscriptItem.Cut>().associate { it.key to cutLine(all, it, running) },
       queued = session.queued.value,
       turnStartedAt = thread?.turnStartedAt,
+      workDir = thread?.workDir,
       commands = session.commands.value,
       canSteer = session.canSteer.value,
       question = openQuestion(items, running),

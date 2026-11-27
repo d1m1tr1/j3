@@ -33,9 +33,21 @@ class ChatBlocksTest {
   }
 
   @Test
-  fun `an unresolved permission stays outside the activity and splits it`() {
+  fun `a permission that waits is part of the activity, where the log shows its card`() {
     val blocks = chatBlocks(listOf(user(1), tool("1"), permission("a", resolved = false), tool("2")), turnRunning = true)
-    assertEquals(listOf("UserMessage", "Activity(1)", "Permission", "Activity(1)"), kinds(blocks))
+    assertEquals(listOf("UserMessage", "Activity(3)"), kinds(blocks))
+    assertEquals(listOf("UserMessage", "Activity(1)"), kinds(chatBlocks(listOf(user(1), permission("a", resolved = false)), turnRunning = true)))
+  }
+
+  @Test
+  fun `what the agent says between steps is part of the activity, and what it says after the last step is not`() {
+    val items = listOf(user(1), message("t1-m1"), tool("1"), message("t1-m2"), message("t1-m3"), tool("2"), message("t1-m4"))
+    val blocks = chatBlocks(items, turnRunning = false)
+    assertEquals(listOf("UserMessage", "AgentMessage", "Activity(4)", "AgentMessage"), kinds(blocks))
+    assertEquals(listOf("t1-tool-1", "t1-m2", "t1-m3", "t1-tool-2"), (blocks[2] as ChatBlock.Activity).steps.map { it.key })
+    // A notice, a question and the user's next message end the activity: what was said before them stays outside it.
+    val cut = listOf(user(1), tool("1"), message("t1-m1"), TranscriptItem.Notice("t1-n1", "Stopped.", false), tool("2"))
+    assertEquals(listOf("UserMessage", "Activity(1)", "AgentMessage", "Notice", "Activity(1)"), kinds(chatBlocks(cut, turnRunning = false)))
   }
 
   @Test
@@ -67,12 +79,18 @@ class ChatBlocksTest {
 
   @Test
   fun `only the last activity of a running turn is running`() {
-    val items = listOf(user(1), tool("1"), message("t1-m1"), tool("2"))
+    val items = listOf(user(1), tool("1"), TranscriptItem.Notice("t1-n1", "Mode changed.", false), tool("2"))
     val running = chatBlocks(items, turnRunning = true).filterIsInstance<ChatBlock.Activity>()
     assertEquals(listOf(false, true), running.map { it.running })
     assertTrue(chatBlocks(items, turnRunning = false).filterIsInstance<ChatBlock.Activity>().none { it.running })
+    // The agent is saying something after its last step: the log stays as it is until the turn ends.
     val endsWithMessage = chatBlocks(listOf(user(1), tool("1"), message("t1-m1")), turnRunning = true).filterIsInstance<ChatBlock.Activity>()
-    assertFalse(endsWithMessage.single().running)
+    assertTrue(endsWithMessage.single().running)
+    // An earlier turn's activity is never the running one.
+    val two = chatBlocks(listOf(user(1), tool("1"), user(2), message("t2-m1")), turnRunning = true).filterIsInstance<ChatBlock.Activity>()
+    assertFalse(two.single().running)
+    val afterNotice = chatBlocks(listOf(user(1), tool("1"), TranscriptItem.Notice("t1-n1", "Stopped.", false)), turnRunning = true).filterIsInstance<ChatBlock.Activity>()
+    assertFalse(afterNotice.single().running)
   }
 
   @Test
@@ -101,7 +119,7 @@ class ChatBlocksTest {
 
   @Test
   fun `the first activity of a finished turn carries how long the turn took`() {
-    val items = listOf(user(1).copy(seconds = 48), tool("1"), message("t1-m1"), tool("2"), message("t1-m2"))
+    val items = listOf(user(1).copy(seconds = 48), tool("1"), TranscriptItem.Notice("t1-n1", "Mode changed.", false), tool("2"), message("t1-m2"))
     assertEquals(listOf(48L, null), activities(chatBlocks(items, turnRunning = false)).map { it.seconds })
   }
 
