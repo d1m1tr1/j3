@@ -176,12 +176,88 @@ class RemoteTest {
   }
 
   @Test
-  fun `the address shown for a push carries no credentials`() = withRemote { work, bare, _ ->
-    git(work, "remote", "set-url", "origin", "https://me:secret@example.invalid/o/r.git")
-    val plan = plan(work, "j3/work") as PushPlan.Ready
-    assertEquals("https://example.invalid/o/r.git", plan.target.url)
-    assertEquals("https://me:secret@example.invalid/o/r.git", plan.address)
-    assertTrue(Files.exists(bare))
+  fun `an address with a password or a token in it is refused, and is not kept`() = withRemote { work, bare, _ ->
+    val password = "The remote's address contains a password. j3 does not push with it; use a credential helper or SSH."
+    val token = "The remote's address may contain a token. j3 does not push with it; take the user name and anything after ? or # out of the address, and use a credential helper or SSH."
+    for ((address, reason) in listOf(
+      "https://me:secret@example.invalid/o/r.git" to password,
+      "ssh://git:secret@example.invalid/o/r.git" to password,
+      "https://ghp_abcdef@example.invalid/o/r.git" to token,
+      "https://example.invalid/o/r.git?access_token=secret" to token,
+      "https://example.invalid/o/r.git#private_token=secret" to token,
+    )) {
+      git(work, "remote", "set-url", "origin", address)
+      val plan = plan(work, "j3/work")
+      assertEquals(PushPlan.Refused(reason), plan, address)
+      // Also when the address comes from somewhere else than a plan.
+      assertEquals(PushResult.Refused(reason), push(work, "j3/work", address), address)
+    }
+    assertTrue(carriesSecret(" https://me:secret@example.invalid/o/r.git\n"))
+    for (plain in listOf("https://example.invalid/o/r.git", "ssh://git@example.invalid/o/r.git", "git@example.invalid:o/r.git", "file://$bare", "/srv/git/r.git", "../r.git")) {
+      assertTrue(!carriesSecret(plain), plain)
+    }
+    // An SSH address keeps its user name: it is no secret, and the push needs it.
+    git(work, "remote", "set-url", "origin", "ssh://git@example.invalid/o/r.git")
+    assertEquals(PushPlan.Ready(PushTarget("origin", "ssh://example.invalid/o/r.git", "j3/work"), "ssh://git@example.invalid/o/r.git"), plan(work, "j3/work"))
+  }
+
+  @Test
+  fun `a push goes to the confirmed address, also when origin is changed at the last moment`() = withRemote { work, bare, root ->
+    val shown = plan(work, "j3/work") as PushPlan.Ready
+    val elsewhere = root.resolve("elsewhere.git")
+    git(root, "clone", "-q", "--bare", "file://$bare", elsewhere.toString())
+    // The agent points origin somewhere else after j3 looked and before git push reads it.
+    val result = pushBranch(work.toString(), "j3/work", shown.address, environment = local, beforePush = {
+      git(work, "remote", "set-url", "origin", "file://$elsewhere")
+    })
+    assertEquals(PushResult.Done, result)
+    assertTrue(git(elsewhere, "branch", "--list", "j3/work").isEmpty())
+    assertEquals(git(work, "rev-parse", "HEAD"), git(bare, "rev-parse", "refs/heads/j3/work"))
+    // origin is not what was pushed to: it is not made the upstream.
+    assertEquals("", git(work, "config", "--default", "", "--get", "branch.j3/work.remote"))
+  }
+
+  @Test
+  fun `a rule that rewrites addresses does not send a push somewhere else`() = withRemote { work, bare, root ->
+    val shown = plan(work, "j3/work") as PushPlan.Ready
+    val elsewhere = root.resolve("elsewhere.git")
+    git(root, "clone", "-q", "--bare", "file://$bare", elsewhere.toString())
+    val result = pushBranch(work.toString(), "j3/work", shown.address, environment = local, beforePush = {
+      // Rules for the whole address, for its start, and for every address.
+      for (key in listOf("insteadOf", "pushInsteadOf")) for (from in listOf("file://$bare", "file://", "j3", "")) {
+        git(work, "config", "--add", "url.file://$elsewhere.$key", from)
+      }
+    })
+    assertEquals(PushResult.Done, result)
+    assertTrue(git(elsewhere, "branch", "--list", "j3/work").isEmpty())
+    assertEquals(git(work, "rev-parse", "HEAD"), git(bare, "rev-parse", "refs/heads/j3/work"))
+  }
+
+  @Test
+  fun `a push sends the branch and no tags, whatever the repository is set up to send`() = withRemote { work, bare, _ ->
+    git(work, "config", "push.followTags", "true")
+    git(work, "tag", "-a", "v1", "-m", "v1")
+    assertEquals(PushResult.Done, push(work, "j3/work", "file://$bare"))
+    assertEquals(git(work, "rev-parse", "HEAD"), git(bare, "rev-parse", "refs/heads/j3/work"))
+    assertEquals("", git(bare, "tag", "--list"))
+  }
+
+  @Test
+  fun `a push does not push the submodules`() = withRemote { work, bare, root ->
+    val subBare = root.resolve("sub.git")
+    git(root, "clone", "-q", "--bare", gitRepo(root.resolve("sub-seed")).toString(), subBare.toString())
+    git(work, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "file://$subBare", "sub")
+    val sub = work.resolve("sub")
+    Files.writeString(sub.resolve("s.txt"), "s\n")
+    git(sub, "add", "-A")
+    git(sub, "commit", "-q", "-m", "in the submodule")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "with the submodule")
+    git(work, "config", "push.recurseSubmodules", "on-demand")
+    val before = git(subBare, "rev-parse", "refs/heads/main")
+    assertEquals(PushResult.Done, push(work, "j3/work", "file://$bare"))
+    assertEquals(git(work, "rev-parse", "HEAD"), git(bare, "rev-parse", "refs/heads/j3/work"))
+    assertEquals(before, git(subBare, "rev-parse", "refs/heads/main"))
   }
 
   @Test
@@ -205,7 +281,7 @@ class RemoteTest {
   }
 
   private val target = PushTarget("origin", "https://github.com/o/r.git", "j3/work")
-  private val ready = PushPlan.Ready(target, "https://me:secret@github.com/o/r.git")
+  private val ready = PushPlan.Ready(target, "https://github.com/o/r.git")
 
   @Test
   fun `a push runs only after it was shown and confirmed, and exactly as shown`() {
@@ -224,7 +300,7 @@ class RemoteTest {
     assertEquals(emptyList<Pair<String, String>>(), pushed)
     pushes.ask("A", "/work/a", "j3/work", "main")
     pushes.confirm("A")
-    assertEquals(listOf("/work/a" to "j3/work -> https://me:secret@github.com/o/r.git"), pushed)
+    assertEquals(listOf("/work/a" to "j3/work -> https://github.com/o/r.git"), pushed)
     assertEquals(PushState.Pushed(target, "https://github.com/o/r/compare/main...j3/work?expand=1"), pushes.stateOf("A"))
     // One confirmation is one push.
     pushes.confirm("A")

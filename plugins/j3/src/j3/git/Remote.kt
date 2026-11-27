@@ -80,18 +80,48 @@ fun pushResult(exitCode: Int, output: String): PushResult {
   return PushResult.Refused(reason)
 }
 
-/** Exactly what a push would do: the [branch] it sends, to which [remote], at which address ([url], without credentials). */
+/** Exactly what a push would do: the [branch] it sends, to which [remote], at which address ([url], without the user name). */
 data class PushTarget(val remote: String, val url: String, val branch: String)
 
-/** A push that can run, or why none can. [address] is the remote's address as git has it. */
+/**
+ * A push that can run, or why none can. [address] is the remote's address as git has it. It never holds a password
+ * or a token: [pushPlan] refuses such an address ([carriesSecret]).
+ */
 sealed interface PushPlan {
   data class Ready(val target: PushTarget, val address: String) : PushPlan
   data class Refused(val reason: String) : PushPlan
 }
 
+private val SSH_SCHEMES = setOf("ssh", "git+ssh", "ssh+git")
+private val PLAIN_SCHEMES = SSH_SCHEMES + setOf("file", "git")
+
+/**
+ * Why j3 does not push to [url]: the address holds a password, or something that can be a token. Null for an address
+ * that holds neither. The user name of an SSH address is no secret. A name in any other address can be a token, and
+ * so can anything after a `?` or a `#`.
+ */
+internal fun secretIn(url: String): String? {
+  val match = Regex("^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(.*)$", RegexOption.DOT_MATCHES_ALL).matchEntire(url.trim()) ?: return null
+  val scheme = match.groupValues[1].lowercase()
+  val authority = match.groupValues[2]
+  if ('@' in authority) {
+    if (':' in authority.substringBeforeLast('@')) return "The remote's address contains a password. j3 does not push with it; use a credential helper or SSH."
+    if (scheme !in SSH_SCHEMES) return MAY_HOLD_TOKEN
+  }
+  if (scheme !in PLAIN_SCHEMES && match.groupValues[3].any { it == '?' || it == '#' }) return MAY_HOLD_TOKEN
+  return null
+}
+
+private const val MAY_HOLD_TOKEN =
+  "The remote's address may contain a token. j3 does not push with it; take the user name and anything after ? or # out of the address, and use a credential helper or SSH."
+
+/** Whether [url] holds something that lets one sign in. */
+internal fun carriesSecret(url: String): Boolean = secretIn(url) != null
+
 /**
  * What pushing the thread's branch [branch] from [workDir] would do. Reading only. A push is planned only for the
- * branch the folder is on, and only to a remote named `origin` that is already there.
+ * branch the folder is on, and only to a remote named `origin` that is already there. An address with a password or
+ * a token is refused, and the answer does not hold it.
  */
 internal fun pushPlan(workDir: String, branch: String, environment: Map<String, String> = emptyMap()): PushPlan {
   try {
@@ -100,6 +130,7 @@ internal fun pushPlan(workDir: String, branch: String, environment: Map<String, 
     if (!head.ok || head.output.isEmpty()) return PushPlan.Refused("The folder is not on a branch, so there is nothing to push.")
     if (head.output != branch) return PushPlan.Refused("The folder is on the branch ${head.output}, not on the thread's branch $branch. Nothing was pushed.")
     val addresses = pushAddresses(workDir, environment) ?: return PushPlan.Refused("This repository has no remote named origin. j3 does not add one.")
+    addresses.firstNotNullOfOrNull { secretIn(it) }?.let { return PushPlan.Refused(it) }
     // Only one place can be shown, so only one is pushed to.
     val address = addresses.singleOrNull() ?: return PushPlan.Refused("The remote origin sends a push to more than one address. j3 pushes to one address only.")
     return PushPlan.Ready(PushTarget("origin", shownRemote(address), branch), address)
@@ -116,32 +147,85 @@ private fun pushAddresses(workDir: String, environment: Map<String, String>): Li
 }
 
 /**
- * Pushes [branch] from [workDir] to the branch of the same name on `origin`, and makes it the upstream. Only when
- * `origin` still sends to [address] and nowhere else: that is the address the user was shown. Never with force: a
- * push that the remote rejects is reported. The branch is given as a full ref on both sides, so nothing in the
- * repository's configuration can make the push send another branch or force it.
+ * Pushes the commit that [branch] is at from [workDir] to the branch of the same name at [address], the address the
+ * user was shown. Only when `origin` sends to [address] and nowhere else. Never with force: a push that the remote
+ * rejects is reported. Only the branch is sent: no tags and no submodules, whatever the repository is set up to send.
+ *
+ * git gets the address itself, not the name `origin`: what `origin` means can change after j3 looked. The address is
+ * given under a name made for this one push, with rules that turn that name into [address]. No rule of the
+ * repository can then send the push somewhere else: git takes the rule that covers the most of a name, and no rule
+ * can cover more of a name that nobody knew. When the push is done and `origin` is still [address], `origin` is
+ * made the upstream of the branch, as `git push -u` does.
  *
  * The push does not take the folder's turn among the git commands ([oneGitAtATime]): it talks to a network for up to
  * [timeoutSeconds], and it reads the repository without changing the working tree.
  */
 internal fun pushBranch(
   workDir: String, branch: String, address: String, timeoutSeconds: Long = PUSH_TIMEOUT_SECONDS, environment: Map<String, String> = emptyMap(),
+  /** For tests: runs after `origin` was looked at and before git pushes. */
+  beforePush: () -> Unit = {},
 ): PushResult {
+  secretIn(address)?.let { return PushResult.Refused(it) }
+  val commit: String
   val run = try {
     val now = pushAddresses(workDir, environment) ?: return PushResult.Refused("This repository has no remote named origin. j3 does not add one.")
     if (now != listOf(address)) {
       return PushResult.Refused("The remote origin is not what was shown any more. Press Push again to see where the push goes.")
     }
+    commit = runGit(workDir, "rev-parse", "--verify", "--quiet", "refs/heads/$branch^{commit}", extraEnvironment = environment)
+               .takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
+             ?: return PushResult.Refused("The branch $branch has no commit to push.")
+    beforePush()
+    val name = "j3-confirmed://${java.util.UUID.randomUUID()}/"
     // git's own words are read to tell why a push was refused: they are asked for in English.
     runProcess(
-      workDir, listOf("git", "push", "-u", "origin", "refs/heads/$branch:refs/heads/$branch"), timeoutSeconds,
-      mapOf("GIT_TERMINAL_PROMPT" to "0", "LANGUAGE" to "en") + environment,
+      workDir, listOf("git", "push", "--no-follow-tags", "--recurse-submodules=no", name, "$commit:refs/heads/$branch"), timeoutSeconds,
+      mapOf("GIT_TERMINAL_PROMPT" to "0", "LANGUAGE" to "en") + environment +
+      withConfig(environment, "url.$address.insteadOf" to name, "url.$address.pushInsteadOf" to name),
     )
   }
   catch (_: GitUnavailable) {
     return PushResult.Refused("git was not found.")
   }
+  if (run.ok) {
+    try {
+      makeOriginUpstream(workDir, branch, address, commit, environment)
+    }
+    catch (_: GitUnavailable) {
+    }
+  }
   return pushResult(if (run.ok) 0 else 1, run.output + "\n" + run.errors)
+}
+
+/**
+ * The variables that give one git command the settings [pairs] on top of the ones it gets through its environment
+ * already. Unlike `-c`, a key given this way may hold a `=`.
+ */
+private fun withConfig(environment: Map<String, String>, vararg pairs: Pair<String, String>): Map<String, String> {
+  val already = (environment["GIT_CONFIG_COUNT"] ?: System.getenv("GIT_CONFIG_COUNT"))?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+  val variables = LinkedHashMap<String, String>()
+  pairs.forEachIndexed { index, (key, value) ->
+    variables["GIT_CONFIG_KEY_${already + index}"] = key
+    variables["GIT_CONFIG_VALUE_${already + index}"] = value
+  }
+  variables["GIT_CONFIG_COUNT"] = (already + pairs.size).toString()
+  return variables
+}
+
+/**
+ * Records what `git push -u origin` records after a push of [commit] to [address]: `origin` is the upstream of
+ * [branch], and the branch of `origin` is at [commit]. Nothing is recorded when `origin` does not send to [address]
+ * any more: the push did not go to what `origin` is now.
+ */
+private fun makeOriginUpstream(workDir: String, branch: String, address: String, commit: String, environment: Map<String, String>) {
+  if (pushAddresses(workDir, environment) != listOf(address)) return
+  // The branch of the remote is written only where git itself keeps it by default.
+  val fetch = runGit(workDir, "config", "--get-all", "remote.origin.fetch", extraEnvironment = environment)
+  if (fetch.ok && "+refs/heads/*:refs/remotes/origin/*" in fetch.output.lines().map { it.trim() }) {
+    runGit(workDir, "update-ref", "refs/remotes/origin/$branch", commit, extraEnvironment = environment)
+  }
+  runGit(workDir, "config", "branch.$branch.remote", "origin", extraEnvironment = environment)
+  runGit(workDir, "config", "branch.$branch.merge", "refs/heads/$branch", extraEnvironment = environment)
 }
 
 private const val PUSH_TIMEOUT_SECONDS = 120L
@@ -190,7 +274,7 @@ sealed interface PushState {
  */
 class Pushes(
   private val plan: (workDir: String, branch: String) -> PushPlan,
-  /** [address] is the remote's address that the user was shown, as git has it. */
+  /** [address] is the remote's address that the user was shown, as git has it. It holds no password and no token. */
   private val push: (workDir: String, branch: String, address: String) -> PushResult,
 ) {
   private class Asked(val workDir: String, val ready: PushPlan.Ready, val base: String?)
