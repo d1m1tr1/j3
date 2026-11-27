@@ -74,6 +74,30 @@ class ThreadStoreTest {
   }
 
   @Test
+  fun `a removal the disk refuses holds in the running app, loses no other row, and reaches the disk with the next write`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hi"))
+    store.append(id, TranscriptItem.Notice("n1", "note", false))
+    // Not on disk yet when the removal fails.
+    store.append(id, TranscriptItem.AgentMessage("a1", "he"))
+    // The file the new transcript is written to first cannot be made: a folder is in its place.
+    val blocker = home.resolve("threads").resolve(id).resolve("transcript.jsonl.tmp")
+    Files.createDirectories(blocker.resolve("x"))
+    store.remove(id, "u1")
+    val expected = listOf<TranscriptItem>(TranscriptItem.Notice("n1", "note", false), TranscriptItem.AgentMessage("a1", "he"))
+    assertEquals(expected, store.transcript(id))
+    Files.delete(blocker.resolve("x"))
+    Files.delete(blocker)
+    // The next write of any kind brings the file in line: the removed row is gone and the buffered one is there.
+    store.flush(id)
+    assertEquals(expected, ThreadStore().transcript(id))
+    store.append(id, TranscriptItem.Notice("n2", "later", true))
+    store.flush(id)
+    assertEquals(expected + TranscriptItem.Notice("n2", "later", true), ThreadStore().transcript(id))
+  }
+
+  @Test
   fun `delete removes the thread and its files`() = withTempHome { home ->
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "T").id

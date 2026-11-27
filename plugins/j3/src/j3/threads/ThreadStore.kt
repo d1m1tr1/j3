@@ -33,6 +33,9 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   /** Per thread, the newest item that has not been written to disk yet. */
   private val unwritten = HashMap<String, TranscriptItem>()
 
+  /** Threads whose transcript file still holds a removed item: the file is written anew before anything is added to it. */
+  private val stale = HashSet<String>()
+
   /** Threads whose transcript file has been checked for an unfinished last line in this run. */
   private val tailChecked = HashSet<String>()
   private val _changes = MutableSharedFlow<String>(extraBufferCapacity = 1024)
@@ -116,7 +119,7 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
     synchronized(lock) {
       check(id in threads) { "Thread $id does not exist." }
       val waiting = unwritten[id]
-      if (waiting != null && waiting.key != item.key) writeLine(id, waiting)
+      if (id in stale) rewrite(id) else if (waiting != null && waiting.key != item.key) writeLine(id, waiting)
       unwritten[id] = item
       loaded(id)[item.key] = item
     }
@@ -126,28 +129,45 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   /** Takes the item with [key] out of the transcript, on disk too. For a row that turned out not to have happened. */
   fun remove(id: String, key: String) {
     synchronized(lock) {
-      val items = loaded(id)
-      if (items.remove(key) == null) return
-      // The file is append-only and may hold the item already: it is written again without it, in one move.
-      unwritten.remove(id)
-      val dir = root.resolve(id)
-      if (dir.isDirectory()) {
-        val temp = dir.resolve("$TRANSCRIPT.tmp")
-        Files.writeString(temp, items.values.joinToString("") { json.encodeToString(TranscriptItem.serializer(), it) + "\n" })
-        Files.move(temp, dir.resolve(TRANSCRIPT), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+      if (loaded(id).remove(key) == null) return
+      if (unwritten[id]?.key == key) unwritten.remove(id)
+      // In memory first, as for a thread's own fields: the running app shows what happened whatever the disk does.
+      // The file is append-only and may hold the item already, so it is written again without it. If that fails
+      // now, the next write for this thread does it before anything else, and nothing buffered is let go until then.
+      stale += id
+      try {
+        rewrite(id)
+      }
+      catch (_: java.io.IOException) {
       }
     }
     changed(id)
   }
 
+  /** Writes the whole transcript as it is in memory, in one move. What was waiting to be written is in it. */
+  private fun rewrite(id: String) {
+    val dir = root.resolve(id)
+    if (dir.isDirectory()) {
+      val temp = dir.resolve("$TRANSCRIPT.tmp")
+      Files.writeString(temp, loaded(id).values.joinToString("") { json.encodeToString(TranscriptItem.serializer(), it) + "\n" })
+      Files.move(temp, dir.resolve(TRANSCRIPT), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+    stale -= id
+    unwritten.remove(id)
+  }
+
   /** Writes the latest item to disk if it is not there yet. Call at the points where losing it would matter. */
   fun flush(id: String) {
-    synchronized(lock) { unwritten.remove(id)?.let { writeLine(id, it) } }
+    synchronized(lock) {
+      if (id in stale) rewrite(id) else unwritten[id]?.let { writeLine(id, it) }
+      unwritten.remove(id)
+    }
   }
 
   /** [flush] for every thread; for when the app is closing. */
   fun flushAll() {
     synchronized(lock) {
+      for (id in stale.toList()) rewrite(id)
       for ((id, item) in unwritten) writeLine(id, item)
       unwritten.clear()
     }
@@ -237,6 +257,7 @@ class ThreadStore(private val root: Path = J3Paths.threads()) {
   fun delete(id: String) {
     synchronized(lock) {
       unwritten.remove(id)
+      stale.remove(id)
       transcripts.remove(id)
       threads.remove(id)
       tailChecked.remove(id)

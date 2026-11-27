@@ -2,6 +2,7 @@ package j3.agents
 
 import j3.agents.replay.ReplayAgent
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.toList
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -242,6 +243,21 @@ class ReplayAgentTest {
       assertEquals(listOf<AgentEvent>(AgentEvent.Failed("Nothing was sent: A message can carry at most 10 images; this one has 11.")), events)
       c.close()
     }
+  }
+
+  @Test
+  fun `a steering request that went out and got no answer one can read is unknown, also when the protocol closes under it`() = agentTest { _ ->
+    val injected = kotlinx.serialization.json.Json.parseToJsonElement("""{"outcome":"injected"}""")
+    assertEquals(SteerOutcome.INJECTED, j3.agents.acp.steerAnswer { injected })
+    assertEquals(SteerOutcome.UNKNOWN, j3.agents.acp.steerAnswer { error("the wire broke") })
+    // Not the caller's cancellation: the caller goes on, and must not take it for "nothing was sent".
+    assertEquals(SteerOutcome.UNKNOWN, j3.agents.acp.steerAnswer { throw kotlinx.coroutines.CancellationException("the protocol closed") })
+    // The caller's own cancellation stays one.
+    val job = launch { j3.agents.acp.steerAnswer { kotlinx.coroutines.awaitCancellation() } }
+    kotlinx.coroutines.delay(50)
+    job.cancel()
+    job.join()
+    assertTrue(job.isCancelled)
   }
 
   @Test

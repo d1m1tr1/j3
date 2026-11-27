@@ -34,6 +34,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -319,8 +320,10 @@ class ThreadSession(
       // No answer in time: the agent was asked, and whether it took the message is not known.
       withTimeoutOrNull(steerTimeoutMs) { connection.steer(message) } ?: SteerOutcome.UNKNOWN
     }
-    catch (e: CancellationException) {
-      throw e
+    catch (_: CancellationException) {
+      // Cut off while the agent was being asked, by whoever asked or by the connection closing: the agent may have
+      // the message. It is recorded below before this ends; nothing below waits for anything.
+      SteerOutcome.UNKNOWN
     }
     catch (_: Exception) {
       // The connection says "nothing was sent" by its answer, not by failing: a failure may have come after the request went out.
@@ -349,6 +352,8 @@ class ThreadSession(
       }
       store.flush(threadId)
     }
+    // A cancellation that was held back for the record above.
+    ensureActive()
   }
 
   /**

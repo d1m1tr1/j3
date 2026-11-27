@@ -805,7 +805,10 @@ class ThreadSessionQueueTest {
   fun `a steer whose answer is lost is recorded once with a warning, not queued and never sent again`() = withTempHome {
     agentTest { background ->
       // The agent may have the message: the answer was not one j3 knows, or the wire broke after the request went out.
-      val lost = listOf<suspend () -> j3.agents.SteerOutcome>({ j3.agents.SteerOutcome.UNKNOWN }, { error("the wire broke") })
+      // A protocol that closes under the request reports it as a cancellation, although nobody cancelled the steer.
+      val lost = listOf<suspend () -> j3.agents.SteerOutcome>(
+        { j3.agents.SteerOutcome.UNKNOWN }, { error("the wire broke") }, { throw kotlinx.coroutines.CancellationException("the protocol closed") },
+      )
       for (answer in lost) {
         val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
         val f = fixture(background, steered(true, prompts, answer), slow = false)
@@ -825,6 +828,28 @@ class ThreadSessionQueueTest {
         assertEquals(2, f.users().size)
         assertTrue(f.session.queued.value.isEmpty())
       }
+    }
+  }
+
+  @Test
+  fun `a steer cut off while the agent is being asked is still recorded, with the warning`() = withTempHome {
+    agentTest { background ->
+      val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val f = fixture(background, steered(true, prompts) { asked.complete(Unit); kotlinx.coroutines.awaitCancellation() }, slow = false)
+      launch { f.session.send("first") }
+      f.awaitRunning()
+      val steering = f.session.steer(j3.agents.Message("second"))
+      asked.await()
+      // The request is out; whoever asked goes away before the answer.
+      steering.cancel()
+      steering.join()
+      assertEquals(listOf("first" to false, "second" to true), f.users().map { it.text to it.steer })
+      assertEquals(listOf("The agent did not say whether it took the message above. It was not sent again: send it again if the agent does not act on it."), f.notices())
+      assertTrue(f.session.queued.value.isEmpty())
+      f.session.stop()
+      withTimeout(10_000) { while (f.state() != ThreadState.IDLE) delay(10) }
+      assertEquals(listOf("first"), prompts.toList())
     }
   }
 

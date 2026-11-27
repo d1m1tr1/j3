@@ -69,6 +69,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -106,6 +108,23 @@ internal fun steerOutcome(answer: JsonElement?): SteerOutcome = when (((answer a
   "promptRequired" -> SteerOutcome.NO_RUNNING_TURN
   // The agent got the request and said something j3 does not know: it may have the message.
   else -> SteerOutcome.UNKNOWN
+}
+
+/**
+ * Asks the agent with [ask] and reads its answer. To be called once the request is on its way: from then on every
+ * way this ends without a readable answer is [SteerOutcome.UNKNOWN].
+ */
+internal suspend fun steerAnswer(ask: suspend () -> JsonElement?): SteerOutcome = try {
+  steerOutcome(ask())
+}
+catch (e: CancellationException) {
+  // A protocol that closes under a request ends it with a cancellation. Only the caller's own cancellation is one.
+  currentCoroutineContext().ensureActive()
+  SteerOutcome.UNKNOWN
+}
+catch (e: Exception) {
+  java.util.logging.Logger.getLogger("j3.agents.acp").info("j3 agent steer: no usable answer: ${e.message}")
+  SteerOutcome.UNKNOWN
 }
 
 /** The plan in the raw input of a plan review's tool call: both adapters put it under `plan`. */
@@ -372,16 +391,7 @@ class AcpAgentConnection(
     // A message that cannot be read is not steered; sent the ordinary way, it is refused there with the reason.
     val params = withContext(Dispatchers.IO) { steeringParams(session.sessionId.value, message) } ?: return SteerOutcome.UNSUPPORTED
     // Up to here nothing went to the agent. From here the request may have reached it, whatever comes back.
-    return try {
-      steerOutcome(protocol.sendRequestRaw(MethodName(STEERING), params))
-    }
-    catch (e: CancellationException) {
-      throw e
-    }
-    catch (e: Exception) {
-      LOG.info("j3 agent steer: no usable answer: ${e.message}")
-      SteerOutcome.UNKNOWN
-    }
+    return steerAnswer { protocol.sendRequestRaw(MethodName(STEERING), params) }
   }
 
   override suspend fun answerPermission(requestId: String, choiceId: String?) {
