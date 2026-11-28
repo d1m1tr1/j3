@@ -1123,7 +1123,9 @@ internal class DevCommands : ProjectActivity {
       val event = com.intellij.openapi.actionSystem.AnActionEvent.createEvent(action, context, null, "j3.dev", com.intellij.openapi.actionSystem.ActionUiKind.NONE, null)
       com.intellij.openapi.actionSystem.ex.ActionUtil.updateAction(action, event)
       val enabled = event.presentation.isEnabled
-      if (enabled) com.intellij.openapi.actionSystem.ex.ActionUtil.performAction(action, event)
+      // Only ever into the box: with the focus somewhere else the paste would land in whatever has it.
+      val box = provider?.javaClass?.simpleName == "BoxPasteProvider"
+      if (enabled && box) com.intellij.openapi.actionSystem.ex.ActionUtil.performAction(action, event)
       "hadFocus=${focused != null} provider=${provider?.javaClass?.simpleName} pasteEnabled=$enabled"
     }
     try {
@@ -1144,7 +1146,7 @@ internal class DevCommands : ProjectActivity {
       LOG.info("j3 dev paste-picture: $seen saved=$saved attached=${draft.attachments.map { it.kind }} text='${draft.text}'")
     }
     finally {
-      withContext(Dispatchers.EDT) { before?.let { runCatching { clipboard.setContents(it) } } }
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { before?.let { runCatching { clipboard.setContents(it) } } }
     }
   }
 
