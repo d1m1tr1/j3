@@ -47,6 +47,8 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
     service<VcsLogApplicationSettings>().set(CommonUiProperties.SHOW_IN_EDITOR, false)
     // The window is j3's own, not an IDE's: no project and version-control menus in the top bar. The stripes down the sides have one button for each of j3's tool windows.
     j3.ui.removePlatformToolbarEntries()
+    // j3 is no product of JetBrains: nothing in it opens their pages, their forms or their shop of plugins.
+    j3.ui.removeForeignEntries()
     // The bottom bar is j3's too: of the platform's widgets only the ones the boards draw stay.
     j3.ui.keepOnlyJ3Widgets()
     service<J3WorkspaceOpener>().open()

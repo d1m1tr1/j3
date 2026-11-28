@@ -9,7 +9,8 @@ private val FOREIGN_NAMES: List<Pair<String, Regex>> = listOf(
   "IntelliJ" to Regex("intellij", RegexOption.IGNORE_CASE),
   "JetBrains" to Regex("jetbrains", RegexOption.IGNORE_CASE),
   "IDEA" to Regex("\\bIDEA\\b"),
-  "Rebased" to Regex("\\bRebased\\b"),
+  // Also by the address of its repository, which does not say the name.
+  "Rebased" to Regex("\\bRebased\\b|detachhead"),
 )
 
 /** The names of other products that [text] carries: IntelliJ, JetBrains, IDEA, Rebased. Empty when it carries none. */

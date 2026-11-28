@@ -694,11 +694,14 @@ private fun findDiagramInTree(component: java.awt.Component): ToolWindowLayoutDi
   return null
 }
 
+private const val J3_MORE_THEMES_FROM_MARKETPLACE = false
+
 @Internal
 class LafComboBoxModelWrapper(private val lafComboBoxModelProvider: () -> CollectionComboBoxModel<LafReference>): ComboBoxModel<LafReference> {
   private var lafComboBoxModel: CollectionComboBoxModel<LafReference> = lafComboBoxModelProvider()
   private val moreAction = LafReference(name = message("link.get.more.themes"), themeId = "")
-  private val additionalItems = listOf(moreAction)
+  // j3: no "Get More Themes" entry. It opens the plugin shop of JetBrains.
+  private val additionalItems = if (J3_MORE_THEMES_FROM_MARKETPLACE) listOf(moreAction) else emptyList()
   var comboBoxComponent: ComboBox<LafReference>? = null
   private val listDataListener = object : ListDataListener {
     override fun intervalAdded(e: ListDataEvent?) {
