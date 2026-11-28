@@ -27,6 +27,9 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.onStart
@@ -184,8 +187,14 @@ internal class ThreadPanelController(private val project: Project, private val s
     scope.launch {
       // The thread's own record is cheap and is followed closely. A change of thread shows at once, with the folder's
       // facts following when they are read: facts of another thread are never shown for this one.
-      combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }, facts) { id, _, read -> id to read }
-        .collect { (id, read) -> _state.value = state(id, read?.takeIf { it.threadId == id }) }
+      // The state is made off this coroutine. A thread that is selected meanwhile ends the making, and the state of
+      // the thread before it is not published after that.
+      publishLatest(
+        combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }, facts) { id, _, read -> id to read },
+        make = { (id, read) -> state(id, read?.takeIf { it.threadId == id }) },
+        still = { (id, _), made -> stillShown(id, made) },
+        publish = { _state.value = it },
+      )
     }
     // A tab that comes to the front shows the folder as it is now.
     scope.launch { right.selection.collect { refresh() } }
@@ -391,6 +400,17 @@ internal class ThreadPanelController(private val project: Project, private val s
     }
   }
 
+  /**
+   * Whether [made], the state made for the thread [id], is the state to show now: that thread is still the selected
+   * one, it is in the folder the state names, and the snapshot from before its last turn is the one the state has.
+   */
+  private fun stillShown(id: String?, made: ThreadPanelState?): Boolean {
+    if (selected.value != id) return false
+    val thread = id?.let { sessions.store.get(it) }
+    if (made == null || thread == null) return made == null && thread == null
+    return made.threadId == thread.id && made.folder == thread.workDir && (made.scratch || made.turnSnapshot == turnSnapshotOf(thread.id))
+  }
+
   private suspend fun state(threadId: String?, read: FolderFacts?): ThreadPanelState? {
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     // Whether a thread has a project is asked of the file system.
@@ -416,5 +436,28 @@ internal class ThreadPanelController(private val project: Project, private val s
     const val USAGE_EVERY_MS = 30_000L
     /** The most files a comparison opens. */
     const val MAX_COMPARED = 200
+  }
+}
+
+/** How often [publishLatest] makes a state again that was out of date when it was made. */
+private const val MAKE_AGAIN = 3
+
+/**
+ * Makes a state for each of [asked] and gives it to [publish]. A new ask ends the making for the ask before it, and
+ * what that making still gives is dropped. A state is published only when [still] says, at that moment, that it is
+ * the state of what was asked for. A state that is not is made again, [MAKE_AGAIN] times at most: the next ask
+ * makes it then.
+ */
+internal suspend fun <A, S> publishLatest(asked: kotlinx.coroutines.flow.Flow<A>, make: suspend (A) -> S, still: (A, S) -> Boolean, publish: (S) -> Unit) {
+  asked.collectLatest { ask ->
+    repeat(MAKE_AGAIN) {
+      val made = make(ask)
+      // A making that does not stop when it is told to still ends here.
+      currentCoroutineContext().ensureActive()
+      if (still(ask, made)) {
+        publish(made)
+        return@collectLatest
+      }
+    }
   }
 }
