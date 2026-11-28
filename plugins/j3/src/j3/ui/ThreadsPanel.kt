@@ -45,6 +45,9 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.TextField
@@ -69,7 +72,7 @@ class ThreadsPanelActions(
   /** The search field changed. */
   val search: (query: String) -> Unit = {},
   /** The list has shown the row it was asked to find. */
-  val located: () -> Unit = {},
+  val located: (request: LocateRequest) -> Unit = {},
   val addProject: () -> Unit = {},
   /** Cancel on a running clone, Dismiss on a failed one. */
   val cancelClone: () -> Unit = {},
@@ -90,7 +93,7 @@ fun SectionLabel(text: String, trailing: String = "", modifier: Modifier = Modif
 fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions(), bar: SettleBar? = null, hits: MessageHits = MessageHits(), typeQuery: String? = null,
   clone: j3.projects.CloneNotice? = null,
   /** The thread whose row the list opens its section for and scrolls to; null for none. */
-  locate: String? = null,
+  locate: LocateRequest? = null,
 ) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   val dim = JewelTheme.globalColors.text.info
@@ -110,16 +113,26 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   val shownIds = remember(shown, typed, collapsed) { idsOfShown(shown, typed, collapsed) }
   LaunchedEffect(shownIds) { actions.shown(shownIds) }
   val list = androidx.compose.foundation.lazy.rememberLazyListState()
-  LaunchedEffect(locate, state.threadIds) {
-    val target = locateTarget(state, locate) ?: return@LaunchedEffect
-    // Nothing hides the row: the field is emptied and the row's section opened.
-    if (query.text.isNotEmpty()) query.setTextAndPlaceCursorAtEnd("")
-    collapsed = collapsed - target.first
-    val at = listIndex(state, collapsed - target.first, target)
-    // Once the list has been drawn with the row in it.
-    androidx.compose.runtime.withFrameNanos { }
-    if (at != null) list.animateScrollToItem(at)
-    actions.located()
+  // The list as it is when the row is looked for, not as it was when the request came.
+  val latest by androidx.compose.runtime.rememberUpdatedState(state)
+  LaunchedEffect(locate) {
+    val request = locate ?: return@LaunchedEffect
+    try {
+      // A filter that hid the thread is being taken off: until the list has the row.
+      val target = androidx.compose.runtime.snapshotFlow { locateTarget(latest, request.threadId) }.filterNotNull().first()
+      // Nothing hides the row: the field is emptied and the row's section opened.
+      if (query.text.isNotEmpty()) query.setTextAndPlaceCursorAtEnd("")
+      collapsed = collapsed - target.first
+      // Once the list has been drawn with the row in it. Its place is taken from the list as it is then.
+      androidx.compose.runtime.withFrameNanos { }
+      val now = locateTarget(latest, request.threadId) ?: return@LaunchedEffect
+      collapsed = collapsed - now.first
+      listIndex(latest, collapsed - now.first, now)?.let { list.animateScrollToItem(it) }
+    }
+    finally {
+      // Also when the user scrolled meanwhile, which ends the scrolling here: the request is over.
+      actions.located(request)
+    }
   }
   Column(Modifier.fillMaxSize()) {
     FilterField(query, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp))
@@ -212,9 +225,12 @@ private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldS
   val source = remember { MutableInteractionSource() }
   val focused by source.collectIsFocusedAsState()
   val shape = RoundedCornerShape(6.dp)
+  val focus = remember { androidx.compose.ui.focus.FocusRequester() }
   val line = if (focused) JewelTheme.globalColors.outlines.focused else themeColor(ThemeKeys.LINE, J3Palette.line)
   Row(
-    modifier.fillMaxWidth().border(1.dp, line, shape).padding(horizontal = 8.dp, vertical = 3.dp),
+    // A click on the glyph or beside the text puts the caret into the field.
+    modifier.fillMaxWidth().border(1.dp, line, shape).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focus.requestFocus() }
+      .padding(horizontal = 8.dp, vertical = 3.dp),
     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
     Canvas(Modifier.size(14.dp)) {
@@ -225,7 +241,7 @@ private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldS
     Box(Modifier.weight(1f).heightIn(min = 19.5.dp), contentAlignment = Alignment.CenterStart) {
       if (query.text.isEmpty()) Text("Filter", color = dim, fontSize = TITLE, maxLines = 1)
       androidx.compose.foundation.text.BasicTextField(
-        state = query, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Filter threads" }, interactionSource = source,
+        state = query, modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Filter threads" }, interactionSource = source,
         lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
         textStyle = JewelTheme.defaultTextStyle.copy(color = JewelTheme.globalColors.text.normal, fontSize = TITLE),
         cursorBrush = androidx.compose.ui.graphics.SolidColor(JewelTheme.globalColors.text.normal),

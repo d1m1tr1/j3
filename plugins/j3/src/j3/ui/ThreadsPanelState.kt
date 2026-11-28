@@ -55,6 +55,17 @@ data class Waiting(val chip: String, val what: String?)
 /** The most characters of a line that are looked at for the words of a row. */
 private const val LINE_LOOKED_AT = 400
 
+/** The most characters of a text that are looked through for its first line. */
+private const val TEXT_LOOKED_AT = 4_000
+
+/**
+ * The first line of [text] that is not blank, trimmed and cut to [LINE_LOOKED_AT] characters. Only the first
+ * [TEXT_LOOKED_AT] characters of the text are looked at: what an agent wrote can be of any length, and a row is
+ * made again each time the threads change.
+ */
+fun lineLookedAt(text: String): String =
+  text.take(TEXT_LOOKED_AT).lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty().take(LINE_LOOKED_AT)
+
 /** A control on a row of the list. */
 enum class RowControl { REOPEN, MENU }
 
@@ -108,7 +119,7 @@ fun waitingOf(thread: J3Thread, items: List<TranscriptItem>): Waiting? {
  */
 fun commandWords(command: String): String {
   // Cut before it is taken apart: a command can be as long as an agent likes.
-  val words = command.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().take(LINE_LOOKED_AT).split(Regex("\\s+"), limit = 3).filter { it.isNotEmpty() }
+  val words = lineLookedAt(command).split(Regex("\\s+"), limit = 3).filter { it.isNotEmpty() }
   if (words.isEmpty()) return ""
   val program = words.first().trimEnd('/').substringAfterLast('/')
   return j3.ui.chat.plain((listOf(program) + words.drop(1).take(1)).joinToString(" "), QUESTION_SHOWN, oneLine = true)
@@ -120,7 +131,7 @@ fun commandWords(command: String): String {
  */
 fun firstWords(text: String, limit: Int): String {
   // Cut before the marks are looked for: the cost does not grow with what an agent wrote.
-  val line = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(LINE_LOOKED_AT) ?: return ""
+  val line = lineLookedAt(text).ifEmpty { return "" }
   val bare = line
     .replace(Regex("^(#{1,6}\\s+|>\\s*|[-*+]\\s+|\\d+[.)]\\s+)"), "")
     .replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
@@ -276,7 +287,15 @@ fun listIndex(state: ThreadsPanelState, collapsed: Set<String>, target: Pair<Str
  * thread is drawn as a draft.
  */
 fun isDraft(thread: J3Thread): Boolean =
-  thread.state == ThreadState.IDLE && thread.sessionId == null && thread.turnStartedAt == null && thread.finishedAt == null && thread.outcome == null
+  thread.state == ThreadState.IDLE && thread.sessionId == null && thread.turnStartedAt == null && thread.finishedAt == null && thread.outcome == null &&
+  // A conversation that was cut back has no session until its next message.
+  !thread.handoffDue
+
+/** One press of Locate Open Thread: the thread whose row is asked for. [number] tells two presses for one thread apart. */
+data class LocateRequest(val threadId: String, val number: Long)
+
+/** The request that is open after the request [done] ended. A request made since stays. */
+fun afterLocated(current: LocateRequest?, done: LocateRequest): LocateRequest? = current.takeIf { it != done }
 
 data class ThreadsPanelState(
   val groups: List<ThreadGroup>,

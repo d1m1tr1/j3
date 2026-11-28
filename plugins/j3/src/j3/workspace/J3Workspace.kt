@@ -55,6 +55,8 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
 
 /** The theme and the settings of the j3 window. On the UI thread: the platform changes both there only. */
 private fun windowLook() {
+  // The theme's other pair of grounds is put on when the theme is: taking the setting off does not take them off.
+  val otherGrounds = UISettings.getInstance().differentToolwindowBackground
   UISettings.getInstance().apply {
     hideToolStripes = false
     // The left of the bottom bar is shown only with the platform's path of the file set to be there. j3 puts its
@@ -69,6 +71,8 @@ private fun windowLook() {
   }
   // A fresh j3 is in its own dark theme, which has the colours of the boards.
   j3.ui.applyJ3Theme()
+  // The theme is put on again with its own grounds.
+  if (otherGrounds) com.intellij.ide.ui.LafManager.getInstance().applyAltColors()
 }
 
 @Service(Service.Level.APP)

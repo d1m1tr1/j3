@@ -183,6 +183,9 @@ class ThreadsPanelStateTest {
     assertEquals(false, isDraft(draft("N").copy(finishedAt = 9, outcome = TurnOutcome.FAILED)))
     assertEquals(false, isDraft(draft("N").copy(sessionId = "s")))
     assertEquals(false, isDraft(draft("N").copy(state = ThreadState.SETTLED)))
+    // A conversation that was cut back has no session until its next message, and is no draft: also one of a
+    // record from before the end of a turn was kept.
+    assertEquals(false, isDraft(draft("N").copy(handoffDue = true)))
     // A settled thread that never had a message is with the settled.
     assertEquals(listOf(SETTLED_ID), threadsPanelState(listOf(draft("N").copy(state = ThreadState.SETTLED)), now).groups.map { it.id })
   }
@@ -206,6 +209,18 @@ class ThreadsPanelStateTest {
     // A closed section before it draws its head only.
     assertEquals(6, listIndex(state, setOf(DONE_ID), SETTLED_ID to 1))
     assertEquals(null, listIndex(state, emptySet(), "nothing" to 0))
+  }
+
+  @Test
+  fun `each press of Locate is a request of its own, and only the request that ended is taken away`() {
+    val first = LocateRequest("A", 1)
+    val again = LocateRequest("A", 2)
+    // The same thread asked for twice: two requests, so the second one is carried out too.
+    assertTrue(first != again)
+    assertEquals(null, afterLocated(first, first))
+    // The first ended, by itself or because the user scrolled, after the second was made: the second stays.
+    assertEquals(again, afterLocated(again, first))
+    assertEquals(null, afterLocated(null, first))
   }
 
   @Test
@@ -276,6 +291,15 @@ class ThreadsPanelStateTest {
     // What is shown of a long line is the same as before.
     assertEquals("One two three…", firstWords("One two three four five " + "x".repeat(10_000), 15))
     assertEquals("gradlew test", commandWords("./gradlew test " + "--tests X ".repeat(50_000)))
+  }
+
+  @Test
+  fun `only the start of a text is looked at for its first line`() {
+    assertEquals("Fix the build", lineLookedAt("\n  Fix the build  \nand more"))
+    // The line is cut, and a text is not looked through past its start for the end of a line.
+    assertEquals(400, lineLookedAt("x".repeat(5_000_000)).length)
+    assertEquals("", lineLookedAt(" ".repeat(5_000) + "late"))
+    assertEquals("", lineLookedAt(""))
   }
 
   @Test

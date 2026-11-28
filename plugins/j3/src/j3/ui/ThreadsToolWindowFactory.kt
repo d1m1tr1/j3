@@ -140,7 +140,8 @@ internal class ThreadsController(private val project: Project, private val scope
   val byProject = MutableStateFlow(com.intellij.ide.util.PropertiesComponent.getInstance().getBoolean(GROUP_BY_PROJECT_KEY))
 
   /** The thread whose row the list is asked to show; null when it has shown it. */
-  val locate = MutableStateFlow<String?>(null)
+  val locate = MutableStateFlow<LocateRequest?>(null)
+  private val locates = java.util.concurrent.atomic.AtomicLong()
 
   /**
    * Shows the row of the thread whose tab is in front: with another project picked the filter is taken off, and
@@ -149,7 +150,7 @@ internal class ThreadsController(private val project: Project, private val scope
   fun locateOpen() {
     val id = visibleId() ?: return
     if (id !in _state.value.threadIds) showProject(null)
-    locate.value = id
+    locate.value = LocateRequest(id, locates.incrementAndGet())
   }
 
   fun groupByProject(on: Boolean) {
@@ -398,7 +399,7 @@ internal class ThreadsController(private val project: Project, private val scope
     undoSettle = { id -> settle(id, false) },
     shown = { ids -> shown.value = ids },
     search = ::searchMessages,
-    located = { locate.value = null },
+    located = { done -> locate.update { afterLocated(it, done) } },
     addProject = ::addProject,
     cancelClone = ::cancelClone,
     startWithoutProject = {
