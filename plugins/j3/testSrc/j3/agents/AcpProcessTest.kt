@@ -450,6 +450,71 @@ class AcpProcessTest {
     }
   }
 
+  /** [process] with a listing of what it started that also names [others], and then fails when [fails]. */
+  private class Listing(private val process: Process, private val others: List<ProcessHandle>, private val fails: Boolean = false) : Process() {
+    override fun getOutputStream() = process.outputStream
+    override fun getInputStream() = process.inputStream
+    override fun getErrorStream() = process.errorStream
+    override fun waitFor() = process.waitFor()
+    override fun exitValue() = process.exitValue()
+    override fun isAlive() = process.isAlive
+    override fun pid() = process.pid()
+    override fun info(): ProcessHandle.Info = process.info()
+    override fun toHandle(): ProcessHandle = process.toHandle()
+    override fun onExit(): java.util.concurrent.CompletableFuture<Process> = process.onExit().thenApply { this }
+    override fun destroy() = process.destroy()
+    override fun destroyForcibly(): Process {
+      process.destroyForcibly()
+      return this
+    }
+    override fun descendants(): java.util.stream.Stream<ProcessHandle> {
+      val named = java.util.stream.Stream.concat(others.stream(), process.descendants())
+      return if (fails) java.util.stream.Stream.concat(named, java.util.stream.Stream.generate<ProcessHandle> { error("the listing failed") }.limit(1)) else named
+    }
+  }
+
+  @Test
+  fun `a failed start ends the agent and what it started, and leaves a listed process that is not tied to the agent`() = agentTest { _ ->
+    val process = ProcessBuilder("/bin/sh", "-c", "/bin/sleep 60 & echo ready; wait").start()
+    process.inputStream.read()
+    val child = process.children().findFirst().get()
+    // Not started by the agent, and begun after it: as when the number of the agent's process has passed to another program.
+    val other = ProcessBuilder("/bin/sleep", "60").start()
+    try {
+      val ended = java.util.concurrent.CompletableFuture<AgentEnd>()
+      withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.endUnstopped(Listing(process, listOf(other.toHandle())), ended) }
+      val end = ended.get(1, java.util.concurrent.TimeUnit.SECONDS)
+      assertEquals(listOf(false, false, true), listOf(process.isAlive, child.isAlive, other.isAlive))
+      // The process that was left alone is named: nobody is told that all ended.
+      assertEquals(listOf(listOf(other.pid()), true), listOf(end.notEnded.map { it.pid() }, end.unsure))
+    }
+    finally {
+      process.destroyForcibly()
+      child.destroyForcibly()
+      other.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a failed start whose listing fails part way leaves a listed process that is not tied to the agent`() = agentTest { _ ->
+    val process = ProcessBuilder("/bin/sh", "-c", "/bin/sleep 60 & echo ready; wait").start()
+    process.inputStream.read()
+    val child = process.children().findFirst().get()
+    val other = ProcessBuilder("/bin/sleep", "60").start()
+    try {
+      val ended = java.util.concurrent.CompletableFuture<AgentEnd>()
+      withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.endUnstopped(Listing(process, listOf(other.toHandle()), fails = true), ended) }
+      ended.get(1, java.util.concurrent.TimeUnit.SECONDS)
+      // What the listing named before it failed is treated as any other: the agent's is ended, the rest is not.
+      assertEquals(listOf(false, false, true), listOf(process.isAlive, child.isAlive, other.isAlive))
+    }
+    finally {
+      process.destroyForcibly()
+      child.destroyForcibly()
+      other.destroyForcibly()
+    }
+  }
+
   @Test
   fun `a stop closes the streams of the agent's process`() = agentTest { _ ->
     val process = stubborn()

@@ -451,6 +451,18 @@ internal open class Family(
     return end(false)
   }
 
+  /**
+   * What is listed under the command now, for a command that nothing watched while it ran: first the processes that
+   * are the command's by the rule of [killGroup], then the rest, which nobody may end. A listing that failed part
+   * way counts for what it named. Nothing is the command's when it is not known when the command began.
+   */
+  fun below(): Pair<List<ProcessHandle>, List<ProcessHandle>> {
+    val found = ArrayList<ProcessHandle>()
+    try { process.descendants().forEach { found += it } } catch (_: Exception) {}
+    val listedAt = now()
+    return found.partition { began != null && try { tied(it, began, listedAt) } catch (_: Exception) { false } }
+  }
+
   /** Whether [handle], named by a listing made no later than [listedAt], is a process the command started. */
   private fun tied(handle: ProcessHandle, began: java.time.Instant, listedAt: java.time.Instant): Boolean {
     val start = handle.info().startInstant().orElse(null) ?: return false

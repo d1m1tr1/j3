@@ -121,15 +121,18 @@ fun startAgentProcess(
 }
 
 /**
- * Ends a process that was started and that no stop was put in place for. [ended] completes in every case. It does
- * not say that all ended: what the process started was listed once, and not while a stop watched it.
+ * Ends a process that was started and that no stop was put in place for, and what it started. A listed process
+ * that cannot be tied to it is left alone, by the rule of [j3.git.Family.killGroup]: the number of a process that
+ * has ended can have passed to another program by now. [ended] completes in every case and names what was left
+ * alone. It does not say that all ended: what the process started was listed once, and not while a stop watched it.
  */
-private fun endUnstopped(process: Process, ended: CompletableFuture<AgentEnd>) {
-  // What a listing found before it failed is kept.
-  val handles = ArrayList<ProcessHandle>()
-  try { process.descendants().forEach { handles += it } } catch (_: Exception) {}
+internal fun endUnstopped(process: Process, ended: CompletableFuture<AgentEnd>) {
   val own = try { process.toHandle() } catch (_: Exception) { null }
-  if (own != null) handles += own
+  // A process that has ended does not say when it began: nothing can be tied to it then.
+  val began = try { process.info().startInstant().orElse(null) } catch (_: Exception) { null }
+  val (started, other) = try { j3.git.Family(process, began = began).below() } catch (_: Exception) { emptyList<ProcessHandle>() to emptyList() }
+  if (other.isNotEmpty()) LOG.info("j3 agent start: ${other.size} ${if (other.size == 1) "process" else "processes"} not ended: could not be tied to the agent")
+  val handles = started + listOfNotNull(own)
   for (handle in handles) try { handle.destroyForcibly() } catch (_: Exception) {}
   try {
     // For a process that gave no handle. Its streams are closed by this too.
@@ -139,7 +142,7 @@ private fun endUnstopped(process: Process, ended: CompletableFuture<AgentEnd>) {
   catch (e: Exception) {
     if (e is InterruptedException) Thread.currentThread().interrupt()
   }
-  ended.complete(AgentEnd(handles.filter { try { it.isAlive } catch (_: Exception) { true } }, unsure = true))
+  ended.complete(AgentEnd((handles + other).filter { try { it.isAlive } catch (_: Exception) { true } }, unsure = true))
   for (stream in listOf(process.outputStream, process.inputStream, process.errorStream)) try { stream.close() } catch (_: Exception) {}
 }
 
