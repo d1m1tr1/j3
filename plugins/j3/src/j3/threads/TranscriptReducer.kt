@@ -20,8 +20,11 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
   private val text = StringBuilder()
   private val toolCalls = HashMap<String, TranscriptItem.ToolCall>()
 
-  /** The new or replaced item, or null when the event leaves nothing to store. */
-  fun apply(event: AgentEvent): TranscriptItem? = when (event) {
+  /**
+   * The new or replaced item, or null when the event leaves nothing to store. With [stopped] the user has asked for
+   * the turn to stop: a call that ends as failed from then on is marked as interrupted. A plan review is not, as in [close].
+   */
+  fun apply(event: AgentEvent, stopped: Boolean = false): TranscriptItem? = when (event) {
     is AgentEvent.MessageChunk -> {
       if (run != Run.MESSAGE) { run = Run.MESSAGE; messages++; text.setLength(0) }
       text.append(event.text)
@@ -58,11 +61,14 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
       run = Run.NONE
       val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: "Tool", "other", ToolStatus.PENDING, startedAt = now())
       val status = event.status ?: before.status
+      // A plan review stays one: no later update may turn it into a tool call that a mode answers by itself.
+      val kind = if (isPlanReview(before.kind)) before.kind else event.kind ?: before.kind
       before.copy(
         title = event.title ?: before.title,
-        // A plan review stays one: no later update may turn it into a tool call that a mode answers by itself.
-        kind = if (isPlanReview(before.kind)) before.kind else event.kind ?: before.kind,
+        kind = kind,
         status = status,
+        // Only the first end counts here too: a call that failed before the Stop stays failed.
+        interrupted = before.interrupted || (stopped && status == ToolStatus.FAILED && before.endedAt == null && !isPlanReview(kind)),
         output = event.output ?: before.output,
         diff = event.diff ?: before.diff,
         paths = (before.paths + event.paths).distinct(),

@@ -754,7 +754,7 @@ class ThreadSession(
             steered = false
             reducer.split()
           }
-          reducer.apply(event).also { made -> if (made != null && made !is TranscriptItem.Permission) store.append(threadId, made) }
+          reducer.apply(event, stopped = stopRequested).also { made -> if (made != null && made !is TranscriptItem.Permission) store.append(threadId, made) }
         }
         if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
           asked(connection, item, event, number)

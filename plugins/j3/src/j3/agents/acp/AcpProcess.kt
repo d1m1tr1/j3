@@ -10,6 +10,7 @@ import j3.agents.SessionInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -69,7 +70,7 @@ fun startAgentProcess(
       awaitCancellation()
     }
     finally {
-      stop(family)
+      withContext(NonCancellable) { stop(family) }
     }
   }
 
@@ -106,9 +107,11 @@ fun startAgentProcess(
  * group it leads. All of them are asked to end and have one time limit for it. What still runs then is killed,
  * and so is what the group holds by then: a helper that was started while the agent was ending is in no list, and
  * in the group. No signal is sent to the group by its number, which can be another program's once the agent is gone.
+ *
+ * The family is listed on the IO dispatcher: the listing runs programs and waits for them.
  */
-private fun stop(family: j3.git.Family) {
-  val members = family.members()
+internal suspend fun stop(family: j3.git.Family) {
+  val members = withContext(Dispatchers.IO) { family.members() }
   for (member in members) member.destroy()
   java.util.concurrent.CompletableFuture.allOf(*members.map { it.onExit() }.toTypedArray()).orTimeout(STOP_GRACE_MS, TimeUnit.MILLISECONDS).whenComplete { _, _ ->
     for (member in members) if (member.isAlive) member.destroyForcibly()

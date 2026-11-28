@@ -575,6 +575,66 @@ class ThreadSessionTest {
     }
   }
 
+  /**
+   * An agent that reports its open call as failed when its permission request is dismissed, and only then hears of
+   * the cancel. With [failsBeforeStop] the call fails by itself first, and the Stop comes while the turn goes on.
+   */
+  private fun failsOnStop(failsBeforeStop: Boolean = false, kind: String = "execute"): AgentDefinition = AgentDefinition("fake", "Fake") {
+    object : AgentConnection {
+      private val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
+      override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+      override fun prompt(text: String): Flow<AgentEvent> = flow {
+        val failed = AgentEvent.ToolCallUpdated("run-1", j3.agents.ToolStatus.FAILED, null, null, null)
+        emit(AgentEvent.ToolCallStarted("run-1", "Run echo hello", kind))
+        if (failsBeforeStop) {
+          emit(failed)
+          emit(AgentEvent.MessageChunk("It failed."))
+        }
+        else {
+          emit(AgentEvent.PermissionAsked("p1", "run-1", "Run `echo hello`?", listOf(j3.agents.PermissionChoice("allow", "Allow", allows = true))))
+        }
+        cancelled.await()
+        // What the dismissed request leads to comes first; the agent has not seen the cancel yet.
+        emit(failed)
+        emit(AgentEvent.TurnEnded("cancelled"))
+      }
+      override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+      override suspend fun selectModel(modelId: String) {}
+      override suspend fun selectEffort(effortId: String) {}
+      override suspend fun selectMode(modeId: String) = true
+      override suspend fun cancel() { cancelled.complete(Unit) }
+      override fun close() {}
+    }
+  }
+
+  @Test
+  fun `a call the agent reports as failed after Stop is shown as interrupted`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, failsOnStop())
+      val turn = launch { f.session.send("go") }
+      while (f.store.transcript(f.id).none { it is TranscriptItem.Permission }) delay(10)
+      f.session.stop()
+      turn.join()
+      val closed = f.store.transcript(f.id).first { it.key == "t1-tool-run-1" } as TranscriptItem.ToolCall
+      assertEquals(listOf(j3.agents.ToolStatus.FAILED, true), listOf(closed.status, closed.interrupted))
+      assertNotNull(closed.endedAt)
+      assertEquals(closed, ThreadStore().transcript(f.id).first { it.key == "t1-tool-run-1" })
+    }
+  }
+
+  @Test
+  fun `a call that failed before Stop stays failed when the agent repeats its end after Stop`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, failsOnStop(failsBeforeStop = true))
+      val turn = launch { f.session.send("go") }
+      while (f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage }) delay(10)
+      f.session.stop()
+      turn.join()
+      val closed = f.store.transcript(f.id).first { it.key == "t1-tool-run-1" } as TranscriptItem.ToolCall
+      assertEquals(listOf(j3.agents.ToolStatus.FAILED, false), listOf(closed.status, closed.interrupted))
+    }
+  }
+
   @Test
   fun `subagents puts the children under their parents in the transcript, also the one that came first`() = withTempHome {
     agentTest { background ->

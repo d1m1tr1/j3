@@ -195,6 +195,21 @@ class TranscriptReducerTest {
   }
 
   @Test
+  fun `after a Stop a call that ends as failed is interrupted, and one that completes or is a plan review is not`() {
+    val r = TranscriptReducer(1) { 10L }
+    for (id in listOf("fails", "completes", "failed-before")) r.apply(AgentEvent.ToolCallStarted(id, "Run", "execute"))
+    r.apply(AgentEvent.ToolCallStarted("review", "Ready to code?", "switch_mode"))
+    r.apply(AgentEvent.ToolCallUpdated("failed-before", ToolStatus.FAILED, null, null, null))
+    fun after(id: String, status: ToolStatus) = tool(r.apply(AgentEvent.ToolCallUpdated(id, status, null, null, null), stopped = true))
+    assertEquals(listOf(ToolStatus.FAILED, true), after("fails", ToolStatus.FAILED).let { listOf(it.status, it.interrupted) })
+    assertEquals(false, after("completes", ToolStatus.DONE).interrupted)
+    assertEquals(false, after("failed-before", ToolStatus.FAILED).interrupted)
+    assertEquals(false, after("review", ToolStatus.FAILED).interrupted)
+    // Said once more with its output, it stays interrupted.
+    assertEquals(true, tool(r.apply(AgentEvent.ToolCallUpdated("fails", ToolStatus.FAILED, null, "killed", null))).interrupted)
+  }
+
+  @Test
   fun `a call announced again keeps how it ended and what it gave`() {
     var now = 10L
     val r = TranscriptReducer(1) { now }

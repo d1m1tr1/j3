@@ -5,7 +5,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -79,6 +82,26 @@ class AcpProcessTest {
     }
     finally {
       helper.ifPresent { it.destroyForcibly() }
+    }
+  }
+
+  @Test
+  fun `stopping lists the family off the dispatcher of whoever stops`() = agentTest { _ ->
+    val single = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    val process = ProcessBuilder("/bin/sleep", "60").start()
+    try {
+      // A listing of the group that takes a while, as on a machine with many processes.
+      val family = j3.git.Family(process, grouped = true, began = process.info().startInstant().get(), ps = listOf("/bin/sh", "-c", "/bin/sleep 1.5; exit 1"))
+      val stopping = launch(single) { j3.agents.acp.stop(family) }
+      delay(200)
+      val waited = kotlin.system.measureTimeMillis { withContext(single) {} }
+      assertEquals(true, waited < 800, "the dispatcher was held for $waited ms while the family was listed")
+      stopping.join()
+      withTimeout(5_000) { while (process.isAlive) delay(20) }
+    }
+    finally {
+      process.destroyForcibly()
+      single.close()
     }
   }
 
