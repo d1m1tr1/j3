@@ -28,11 +28,26 @@ const val OWN_PERMISSIONS = "Agent's own permissions"
 
 private const val NAME_LIMIT = 40
 
+/** What the menu says for an agent that is in a mode of its own that j3 has no word for. */
+const val OWN_MODE = "Agent's own mode"
+
+/**
+ * What j3 calls the mode [id] of an agent's own: the name the agent gave it, or the id when it is one of the ids
+ * j3 knows. Null for any other mode. Its id is the agent's own word, which can be anything, a key too: it is
+ * not shown and not written.
+ */
+fun ownModeName(id: String, names: Map<String, String>): String? {
+  val name = (names[id]?.takeIf { it.isNotBlank() } ?: id.takeIf { j3.agents.acp.isKnownMode(it) })?.replace(Regex("\\s+"), " ")?.trim() ?: return null
+  return if (name.length > NAME_LIMIT) name.take(NAME_LIMIT) + "…" else name
+}
+
+/** The mode [id] of an agent's own in a sentence: `its own mode "Full Auto"`, or `a mode j3 does not know`. */
+fun ownModePhrase(id: String, names: Map<String, String>): String = ownModeName(id, names)?.let { "its own mode \"$it\"" } ?: "a mode j3 does not know"
+
 /** What the menu says for an agent that is in the mode [id] of its own, which j3 did not put it in. */
 fun ownModeLabel(id: String?, names: Map<String, String>): String {
   if (id == null) return OWN_PERMISSIONS
-  val name = (names[id]?.takeIf { it.isNotBlank() } ?: id).replace(Regex("\\s+"), " ").trim()
-  return "Agent's mode: " + if (name.length > NAME_LIMIT) name.take(NAME_LIMIT) + "…" else name
+  return ownModeName(id, names)?.let { "Agent's mode: $it" } ?: OWN_MODE
 }
 
 /**

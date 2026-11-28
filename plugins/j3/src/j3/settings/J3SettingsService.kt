@@ -104,8 +104,15 @@ class BackgroundSettings(
     settings.change(how)
     tell()
     lastWrite = onDisk("written") {
-      // A write takes in what another j3 wrote into the file meanwhile. Then, and only then, there is news.
-      if (settings.save()) tell()
+      // A write takes in what another j3 wrote into the file meanwhile. Then, and only then, there is news: also
+      // when the write failed after that, for the settings in memory are the new ones all the same.
+      val before = settings.values.value
+      try {
+        settings.save()
+      }
+      finally {
+        if (settings.values.value != before) tell()
+      }
     }
   }
 

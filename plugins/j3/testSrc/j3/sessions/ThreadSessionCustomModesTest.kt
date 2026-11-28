@@ -193,15 +193,32 @@ class ThreadSessionCustomModesTest {
   @Test
   fun `what the agent says about its own mode is what the menu shows when j3 did not put it in one`() = withTempHome {
     agentTest { background ->
-      val agent = ModeAgent(listOf("careful", "fast"), "careful", announces = mapOf("go" to "fast"))
+      val agent = ModeAgent(listOf("careful", "fast"), "careful", names = mapOf("careful" to "Careful", "fast" to "Fast"), announces = mapOf("go" to "fast"))
       val f = fixture(background, custom(agent))
       f.session.send("hello")
-      assertEquals(listOf("Agent's mode: careful"), f.labels())
+      assertEquals(listOf("Agent's mode: Careful"), f.labels())
       f.session.send("go")
-      assertEquals(listOf("Agent's mode: fast"), f.labels())
+      assertEquals(listOf("Agent's mode: Fast"), f.labels())
       // Nothing claims that the agent was put back anywhere.
       assertTrue(f.notices().none { "told to go back" in it }, f.notices().toString())
-      assertTrue(f.notices().any { "\"fast\"" in it }, f.notices().toString())
+      assertTrue(f.notices().any { "\"Fast\"" in it }, f.notices().toString())
+    }
+  }
+
+  @Test
+  fun `the id of a mode j3 does not know is in no notice and not in the menu`() = withTempHome {
+    agentTest { background ->
+      // An id is the agent's own word, and a word like this one can be a key.
+      val agent = ModeAgent(listOf("tok-1", "tok-2"), "tok-1", announces = mapOf("go" to "tok-2"))
+      val f = fixture(background, custom(agent))
+      f.session.send("hello")
+      assertEquals(listOf("Agent's own mode"), f.labels())
+      f.session.send("go")
+      assertEquals(listOf("Agent's own mode"), f.labels())
+      assertTrue(f.notices().any { it == "The agent says it is now in a mode j3 does not know." }, f.notices().toString())
+      f.session.selectPermissionMode(PermissionMode.FULL_ACCESS)
+      assertTrue(f.notices().none { "tok-" in it }, f.notices().toString())
+      assertTrue(f.notices().any { "It is in a mode j3 does not know." in it }, f.notices().toString())
     }
   }
 
@@ -266,7 +283,9 @@ class ThreadSessionCustomModesTest {
 
   @Test
   fun `a long or blank name of a mode does not take the menu over`() {
-    assertEquals("Agent's mode: x", ownModeLabel("x", mapOf("x" to "  ")))
+    assertEquals("Agent's own mode", ownModeLabel("x", mapOf("x" to "  ")))
+    // An id j3 knows is j3's own word.
+    assertEquals("Agent's mode: full", ownModeLabel("full", emptyMap()))
     assertEquals("Agent's mode: " + "a".repeat(40) + "…", ownModeLabel("x", mapOf("x" to "a".repeat(90))))
     assertEquals("Agent's mode: two lines", ownModeLabel("x", mapOf("x" to "two\nlines")))
   }

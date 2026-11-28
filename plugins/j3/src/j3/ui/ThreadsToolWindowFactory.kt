@@ -334,28 +334,10 @@ internal class ThreadsController(private val project: Project, private val scope
     },
   )
 
-  private val _bar = MutableStateFlow<SettleBar?>(null)
+  private val bars = SettleBars(scope, BAR_MS)
 
   /** Shown for a few seconds after settling. */
-  val bar: StateFlow<SettleBar?> = _bar
-
-  /** Shows [bar] and takes it away again after a while, unless a newer one has replaced it by then. */
-  private fun showBar(bar: SettleBar) {
-    // The earlier bar's timer is stopped: two bars can be equal, and an old timer would take the new one away early.
-    // Each showing has its own number, and a timer only takes away the bar it was started for: two bars can be
-    // equal, and an earlier timer that has already woken up must not remove a later one.
-    val mine = synchronized(barLock) {
-      _bar.value = bar
-      ++barShown
-    }
-    scope.launch {
-      delay(BAR_MS)
-      synchronized(barLock) { if (barShown == mine) _bar.value = null }
-    }
-  }
-
-  private val barLock = Any()
-  private var barShown = 0L
+  val bar: StateFlow<SettleBar?> = bars.bar
 
   /**
    * Makes a thread at once and opens it: in the project in front in the switcher, else where the last thread was,
@@ -408,17 +390,17 @@ internal class ThreadsController(private val project: Project, private val scope
     val thread = sessions.store.update(threadId) { it.copy(state = if (settled) ThreadState.SETTLED else ThreadState.IDLE) }
     if (!settled) {
       // Brought back, by Undo or by Reopen: the bar has nothing left to offer.
-      _bar.update { if (it?.threadId == threadId) null else it }
+      bars.takeAway(threadId)
       return
     }
-    showBar(settleBar(threadId, thread.title, worktreeRemoved = false))
+    bars.show(settleBar(threadId, thread.title, worktreeRemoved = false))
     if (thread.worktreePath == null) return
     scope.launch(Dispatchers.IO) {
       // The settings say that such a worktree is removed without a question: by the same rule as any clean-up.
       if (j3.worktrees.CleanupCause.SETTLED in j3.worktrees.cleanupCauses(j3.settings.J3SettingsService.getInstance().loadedValues().worktrees)) {
         val results = j3.worktrees.WorktreeCleanupService.getInstance().clean(setOf(j3.worktrees.CleanupCause.SETTLED))
         val removed = results.any { it.removed && it.item.worktree.threadId == threadId }
-        if (removed && sessions.store.get(threadId)?.state == ThreadState.SETTLED) showBar(settleBar(threadId, thread.title, worktreeRemoved = true))
+        if (removed && sessions.store.get(threadId)?.state == ThreadState.SETTLED) bars.show(settleBar(threadId, thread.title, worktreeRemoved = true))
         return@launch
       }
       try {
@@ -435,12 +417,6 @@ internal class ThreadsController(private val project: Project, private val scope
     }
   }
 
-  /** News of the settling of a thread that comes some time after it: see [barAfter]. */
-  private fun showLater(bar: SettleBar) {
-    val shown = synchronized(barLock) { barAfter(_bar.value, bar) === bar }
-    if (shown) showBar(bar)
-  }
-
   /**
    * Asks whether the worktree of [thread], settled a moment ago, is removed as well, by the rule of the clean-up:
    * the one the Worktrees page goes by. A worktree the rule keeps is never offered. Runs git: off the UI thread.
@@ -451,7 +427,7 @@ internal class ThreadsController(private val project: Project, private val scope
     val item = when (val offer = j3.worktrees.settleOffer(cleanup.plan(), threadId)) {
       j3.worktrees.SettleOffer.None -> return
       is j3.worktrees.SettleOffer.Kept -> {
-        if (mayRemoveWorktree(thread, sessions.store.get(threadId))) showLater(settleBar(threadId, thread.title, worktreeRemoved = false, kept = offer.reason))
+        if (mayRemoveWorktree(thread, sessions.store.get(threadId))) bars.showLater(settleBar(threadId, thread.title, worktreeRemoved = false, kept = offer.reason))
         return
       }
       is j3.worktrees.SettleOffer.Ask -> offer.item
@@ -468,7 +444,7 @@ internal class ThreadsController(private val project: Project, private val scope
     // Removed by the clean-up, which asks the rule once more: the answer is not what lets the worktree go.
     val result = cleanup.clean(setOf(j3.worktrees.CleanupCause.SETTLED), only = setOf(item.worktree.path)).firstOrNull { it.item.worktree.threadId == threadId } ?: return
     // Only if the thread is still settled: an Undo pressed while the question was open has already brought it back.
-    if (result.removed && sessions.store.get(threadId)?.state == ThreadState.SETTLED) showLater(settleBar(threadId, thread.title, worktreeRemoved = true))
+    if (result.removed && sessions.store.get(threadId)?.state == ThreadState.SETTLED) bars.showLater(settleBar(threadId, thread.title, worktreeRemoved = true))
     val problem = if (result.removed) result.problem else "The worktree was not removed: ${result.problem ?: result.item.keep ?: "its folder is gone."}"
     if (problem != null) withContext(Dispatchers.EDT) { Messages.showErrorDialog(project, problem, "Settle Thread") }
   }

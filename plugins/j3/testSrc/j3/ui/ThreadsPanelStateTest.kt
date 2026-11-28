@@ -3,6 +3,7 @@ package j3.ui
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.TurnOutcome
+import kotlinx.coroutines.cancel
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -278,6 +279,53 @@ class ThreadsPanelStateTest {
     assertEquals(kept, barAfter(null, kept))
     // Another thread was settled meanwhile: its Undo stays.
     assertEquals(b, barAfter(b, kept))
+  }
+
+  @Test
+  fun `late news never takes the place of a bar that was shown while it was looked at`() {
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+    try {
+      val late = settleBar("A", "First", worktreeRemoved = true)
+      val newer = settleBar("B", "Second", worktreeRemoved = false)
+      repeat(20_000) { round ->
+        val bars = SettleBars(scope, 60_000)
+        val start = java.util.concurrent.CyclicBarrier(2)
+        val one = pool.submit { start.await(); bars.showLater(late) }
+        val two = pool.submit { start.await(); bars.show(newer) }
+        one.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        two.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        // Whichever came first: the Undo of the thread settled last is what stays.
+        assertEquals(newer, bars.bar.value, "round $round")
+      }
+    }
+    finally {
+      pool.shutdownNow()
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun `a bar is taken away after its time, and never by the timer of an earlier one`() = kotlinx.coroutines.runBlocking {
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val bars = SettleBars(scope, 300)
+      val bar = settleBar("A", "First", worktreeRemoved = false)
+      bars.show(bar)
+      kotlinx.coroutines.delay(200)
+      bars.show(bar)
+      kotlinx.coroutines.delay(200)
+      assertEquals(bar, bars.bar.value)
+      kotlinx.coroutines.withTimeout(5_000) { while (bars.bar.value != null) kotlinx.coroutines.delay(10) }
+      bars.show(bar)
+      bars.takeAway("B")
+      assertEquals(bar, bars.bar.value)
+      bars.takeAway("A")
+      assertEquals(null, bars.bar.value)
+    }
+    finally {
+      scope.cancel()
+    }
   }
 
   @Test

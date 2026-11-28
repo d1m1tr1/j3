@@ -140,6 +140,9 @@ private val KNOWN_MODES = setOf(
   "default", "acceptEdits", "auto", "plan", "bypassPermissions", "read-only", "workspace-write", "agent", "agent-full-access", "ask", "edits", "full",
 )
 
+/** Whether [id] is the id of a mode of an agent j3 knows: one of j3's own words. */
+internal fun isKnownMode(id: String): Boolean = id in KNOWN_MODES
+
 /**
  * The id of a mode, for a log line: as it is when j3 knows it. Any other id is the agent's own word, and a word
  * that looks like an id can be a key.

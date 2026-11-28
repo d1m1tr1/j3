@@ -220,16 +220,23 @@ class J3Settings(
   }
 
   /**
-   * The name a warning gives an agent that was taken out, and the name that is written. Not its own name when that
-   * name and the command share a word of some length, or when it looks like a key itself: the name could be the key.
+   * The name a warning gives an agent that was taken out, and the name that is written. Its own name only when
+   * that name has nothing of a key of the command in it: no value the command gives under the name of a key, of
+   * whatever length, stands in the name, and the name stands in none. Not its own name either when it shares a
+   * longer word with the rest of the command, or looks like a key itself.
    */
   private fun shownName(agent: CustomAgent): String {
     val name = agent.name.trim()
+    if (name.isEmpty()) return UNNAMED
     if (KEY_LIKE.matches(name) && name.any { it.isDigit() } && name.any { it.isLetter() }) return UNNAMED
     // Quotes part words too: a script holds its values in them.
-    val parts = agent.command.drop(1).flatMap { it.split(Regex("[=:\\s'\"]+")) }.filter { it.length >= SHARED_LENGTH }
+    val parted = Regex("[=:\\s'\"]+")
+    // A key as a whole and each part of it: `Cookie: session=abc` gives the name nothing of `abc`.
+    val keys = j3.agents.secretValues(agent.command).flatMap { listOf(it.trim()) + it.split(parted) }.filter { it.isNotEmpty() }
+    if (keys.any { name.contains(it, ignoreCase = true) || it.contains(name, ignoreCase = true) }) return UNNAMED
+    val parts = agent.command.drop(1).flatMap { it.split(parted) }.filter { it.length >= SHARED_LENGTH }
     val shared = parts.any { it in name } || name.length >= SHARED_LENGTH && agent.command.drop(1).any { name in it }
-    return if (shared || name.isEmpty()) UNNAMED else name
+    return if (shared) UNNAMED else name
   }
 
   /** Changes the settings in memory only. [save] writes them. Gives the settings as they are afterwards. */
@@ -271,7 +278,8 @@ class J3Settings(
 
   /**
    * A list of entries with ids, as it is written: [now] with what changed in the file meanwhile. Null for a list
-   * that the file does not have and that was not changed here.
+   * that the file does not have and that was not changed here. A list that the file does not have and that was
+   * changed here is written as what was changed: the file had its entries taken out, as far as it had any.
    *
    * An entry is changed here in the fields that differ from [was], and only those are written into it. An entry
    * that only the file has stays: another j3 added it. An entry the file no longer has and that was not changed
@@ -282,8 +290,10 @@ class J3Settings(
     // A list of plain values, such as names, is one value: it is written when it was changed here.
     if ((now + was.orEmpty() + there.orEmpty()).none { idOf(it) != null }) return if (now != was) now else there
     if (now.any { idOf(it) == null }) return if (now != was) now else there
-    if (there == null) return now.takeIf { it != was }
-    val thereById = there.filter { idOf(it) != null }.associateBy { idOf(it)!! }
+    // A list the file no longer has is an empty one: what was taken out of it there is not put back from here.
+    if (there == null && now == was) return null
+    val theirs = there.orEmpty()
+    val thereById = theirs.filter { idOf(it) != null }.associateBy { idOf(it)!! }
     val wasById = was.orEmpty().filter { idOf(it) != null }.associateBy { idOf(it)!! }
     val mine = now.associateBy { idOf(it)!! }
     val kept = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
@@ -307,8 +317,8 @@ class J3Settings(
     val reordered = ids.filter { it in wasById } != wasById.keys.filter { it in mine } ||
                     ids.indexOfFirst { it !in wasById }.let { first -> first >= 0 && first < ids.indexOfLast { it in wasById } }
     return JsonArray(
-      if (reordered) kept.values + there.filter(::stays)
-      else there.mapNotNull { entry -> idOf(entry)?.let { kept[it] } ?: entry.takeIf(::stays) } + kept.filterKeys { it !in thereById }.values
+      if (reordered) kept.values + theirs.filter(::stays)
+      else theirs.mapNotNull { entry -> idOf(entry)?.let { kept[it] } ?: entry.takeIf(::stays) } + kept.filterKeys { it !in thereById }.values
     )
   }
 

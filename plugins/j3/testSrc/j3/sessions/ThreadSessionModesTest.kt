@@ -511,7 +511,7 @@ class ThreadSessionModesTest {
       turn.join()
       // The mode is the one the user's answer stands for; what the agent says after it does not move it.
       assertEquals(PermissionMode.SUPERVISED, f.mode())
-      assertEquals(listOf("The agent says it is now in its own mode \"mystery\", which j3 has no name for. This thread stays in Supervised, and the agent was told to go back to it."), f.notices())
+      assertEquals(listOf("The agent says it is now in a mode j3 does not know. This thread stays in Supervised, and the agent was told to go back to it."), f.notices())
       assertEquals(listOf("plan", "ask", "ask"), connection.modes.toList())
     }
   }

@@ -92,7 +92,7 @@ class ThreadSessionAnnouncementTest {
       connection.awaitSwitches(4)
       withTimeout(10_000) { while (f.notices().size < 2) delay(5) }
       assertEquals(4, connection.modes.size)
-      assertEquals("The agent says it is now in its own mode \"mystery\", which j3 has no name for. This thread stays in Supervised, and the agent was told to go back to it.", f.notices().last())
+      assertEquals("The agent says it is now in a mode j3 does not know. This thread stays in Supervised, and the agent was told to go back to it.", f.notices().last())
       assertEquals(PermissionMode.SUPERVISED, f.mode())
       assertEquals(ThreadState.IDLE, f.store.get(f.id)!!.state)
     }

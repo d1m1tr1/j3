@@ -338,6 +338,16 @@ class CustomAgentsTest {
   }
 
   @Test
+  fun `a name that a shell joins over the end of a line is the name it checks`() {
+    // The shell takes a backslash at the end of a line away, with the end of the line: these say `--api-key`.
+    assertTrue(carriesSecret(listOf("sh", "-c", "agent --api-\\\nkey sk-123")))
+    assertTrue(carriesSecret(listOf("sh", "-c", "OPENAI_API_\\\nKEY=sk-123 agent")))
+    assertTrue(carriesSecret(listOf("bash", "-lc", "agent \"--api-\\\nkey\" sk-123")))
+    // Joined, these name no key.
+    assertFalse(carriesSecret(listOf("sh", "-c", "agent --verbose \\\n --acp")))
+  }
+
+  @Test
   fun `a key in a header of any name is a key`() {
     // Stands for a key. It is no key of anything.
     val fake = "sk-FAKE-not-a-key-0000"

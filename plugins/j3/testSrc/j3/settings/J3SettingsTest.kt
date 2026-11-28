@@ -382,6 +382,33 @@ class J3SettingsTest {
   }
 
   @Test
+  fun `whoever listens is told what a write took in from the file, also when the write failed`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"worktrees":{"root":"/trees"}}""")
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val told = java.util.concurrent.CopyOnWriteArrayList<String?>()
+      val service = BackgroundSettings(scope, J3Settings(), onValues = { told += it.worktrees.root })
+      kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { service.loadedValues() } }
+      Files.writeString(home.resolve("settings.json"), """{"version":1,"worktrees":{"root":"/other"}}""")
+      // Nothing can be written beside the file: the write fails after the file was read.
+      assertTrue(home.toFile().setWritable(false))
+      try {
+        service.change { it.copy(welcomed = true) }
+        kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(10_000) { service.awaitWritten() } }
+      }
+      finally {
+        home.toFile().setWritable(true)
+      }
+      assertEquals("""{"version":1,"worktrees":{"root":"/other"}}""", file(home), "the write must have failed, or this test proves nothing")
+      assertEquals("/other", service.values.value.worktrees.root)
+      assertEquals("/other", told.last())
+    }
+    finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
   fun `whoever listens is told the settings once they are read and at every change, before the change is on the disk`() = withTempHome { home ->
     Files.writeString(home.resolve("settings.json"), """{"worktrees":{"root":"/trees"}}""")
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
@@ -506,6 +533,22 @@ class J3SettingsTest {
   }
 
   @Test
+  fun `a name that holds a short password is not shown and not written`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[
+      {"id":"custom:a","name":"hunter2","command":["agent","--password","hunter2"]},
+      {"id":"custom:b","name":"My Hunter2 agent","command":["agent","--password","hunter2"]},
+      {"id":"custom:c","name":"pw","command":["sh","-c","agent --password='xpwx'"]},
+      {"id":"custom:d","name":"Second h2 one","command":["agent","-H","Authorization: Bearer h2"]},
+      {"id":"custom:e","name":"Plain","command":["agent","--password","hunter2"]}]}""")
+    val settings = J3Settings().also { it.load() }
+    assertEquals(listOf("An agent", "Plain"), settings.values.value.droppedAgents)
+    assertFalse(settings.values.value.toString().contains("hunter2", ignoreCase = true))
+    settings.updateAll { it.copy(welcomed = true) }
+    assertFalse(file(home).contains("hunter2", ignoreCase = true), file(home))
+    assertEquals("[\"An agent\",\"Plain\"]", json(home)["droppedAgents"].toString())
+  }
+
+  @Test
   fun `a name that looks like a key is not written and not shown`() = withTempHome { home ->
     val looks = "ghp0123456789abcdefABCDEF"
     Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"$looks","command":["agent","--api-key","$fake"]}]}""")
@@ -550,6 +593,30 @@ class J3SettingsTest {
     one.updateAll { it.copy(welcomed = true) }
     assertEquals(setOf(b, c), J3Settings().also { it.load() }.values.value.customAgents.toSet())
     assertEquals(setOf(b, c), one.values.value.customAgents.toSet())
+  }
+
+  @Test
+  fun `agents that were taken out of the file from outside do not come back when another is added here`() = withTempHome { home ->
+    val a = CustomAgent("custom:a", "A", listOf("a"))
+    val b = CustomAgent("custom:b", "B", listOf("b"))
+    val c = CustomAgent("custom:c", "C", listOf("c"))
+    val settings = J3Settings().also { it.load() }
+    settings.updateAll { it.copy(customAgents = listOf(a, b)) }
+    // Someone takes the whole list out of the file.
+    Files.writeString(home.resolve("settings.json"), """{"version":1}""")
+    settings.updateAll { it.copy(customAgents = it.customAgents + c) }
+    assertEquals(listOf("\"custom:c\""), agentsIn(home).map { it["id"].toString() })
+    assertEquals(listOf(c), settings.values.value.customAgents)
+    // Taken out again, and nothing about the agents is changed here: the file gets no list.
+    Files.writeString(home.resolve("settings.json"), """{"version":1}""")
+    settings.updateAll { it.copy(welcomed = true) }
+    assertFalse("customAgents" in json(home), file(home))
+    assertEquals(emptyList<CustomAgent>(), settings.values.value.customAgents)
+    // One that was changed here is kept, with the change.
+    settings.updateAll { it.copy(customAgents = listOf(a, b)) }
+    Files.writeString(home.resolve("settings.json"), """{"version":1}""")
+    settings.updateAll { it.copy(customAgents = listOf(a.copy(name = "A2"), b)) }
+    assertEquals(listOf(a.copy(name = "A2")), J3Settings().also { it.load() }.values.value.customAgents)
   }
 
   @Test

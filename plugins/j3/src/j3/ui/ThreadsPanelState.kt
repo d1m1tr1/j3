@@ -10,6 +10,7 @@ import j3.threads.ThreadState
 import j3.threads.TurnOutcome
 import j3.usage.duration
 import j3.usage.isLimited
+import kotlinx.coroutines.launch
 
 private const val SCRATCH = "Scratch"
 
@@ -245,6 +246,52 @@ fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean, kept: S
  * of that thread, or gone. A bar of a thread that was settled meanwhile stays: its Undo is the newer offer.
  */
 fun barAfter(current: SettleBar?, update: SettleBar): SettleBar? = if (current == null || current.threadId == update.threadId) update else current
+
+/**
+ * The bar shown after a thread was settled. It is taken away again after [shownMs], unless a newer one has
+ * replaced it by then.
+ */
+class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private val shownMs: Long) {
+  private val _bar = kotlinx.coroutines.flow.MutableStateFlow<SettleBar?>(null)
+
+  val bar: kotlinx.coroutines.flow.StateFlow<SettleBar?> = _bar
+
+  private val lock = Any()
+
+  /** The number of the showing in force. Under [lock]. */
+  private var shown = 0L
+
+  fun show(bar: SettleBar) {
+    put { bar }
+  }
+
+  /** News of the settling of a thread that comes some time after it: see [barAfter]. */
+  fun showLater(bar: SettleBar) {
+    put { current -> barAfter(current, bar).takeIf { it === bar } }
+  }
+
+  /**
+   * Shows the bar that [next] gives for the bar in force, and nothing new when it gives none. The look at the bar
+   * in force, the new bar and the number of its showing are one step: no other bar comes between them.
+   */
+  private fun put(next: (SettleBar?) -> SettleBar?) {
+    // Each showing has its own number, and a timer only takes away the bar it was started for: two bars can be
+    // equal, and an earlier timer that has already woken up must not remove a later one.
+    val mine = synchronized(lock) {
+      _bar.value = next(_bar.value) ?: return
+      ++shown
+    }
+    scope.launch {
+      kotlinx.coroutines.delay(shownMs)
+      synchronized(lock) { if (shown == mine) _bar.value = null }
+    }
+  }
+
+  /** The thread was brought back: a bar of it has nothing left to offer. */
+  fun takeAway(threadId: String) {
+    synchronized(lock) { if (_bar.value?.threadId == threadId) _bar.value = null }
+  }
+}
 
 /**
  * Whether the worktree asked about when [asked] was settled may still be removed, given the thread as it is [now].

@@ -126,29 +126,36 @@ private const val SCRIPT_DEPTH = 4
  *
  * The check goes by names. It cannot find a key that nothing names.
  */
-fun carriesSecret(command: List<String>): Boolean = carriesSecret(command, SCRIPT_DEPTH)
+fun carriesSecret(command: List<String>): Boolean = secretValues(command).isNotEmpty()
 
-private fun carriesSecret(command: List<String>, depth: Int): Boolean {
+/**
+ * The values in [command] that [carriesSecret] takes for a key or a token: what stands behind each name it goes
+ * by. They are keys. Whoever asks holds them no longer than it takes to compare with them, and writes them nowhere.
+ */
+internal fun secretValues(command: List<String>): List<String> = secretValues(command, SCRIPT_DEPTH)
+
+private fun secretValues(command: List<String>, depth: Int): List<String> {
   val scripts = if (depth == 0) emptyList() else inlineScripts(command)
   // A script is looked into as the words it is made of, and not as the one word it is here.
-  if (namesSecret(command.mapIndexed { n, word -> if (n in scripts) "" else word })) return true
-  return scripts.any { carriesSecret(scriptWords(command[it]), depth - 1) }
+  return namedSecrets(command.mapIndexed { n, word -> if (n in scripts) "" else word }) + scripts.flatMap { secretValues(scriptWords(command[it]), depth - 1) }
 }
 
 /** Whether [value] is a value of its own and not only the name of a variable. */
 private fun isLiteral(value: String): Boolean = value.isNotBlank() && !VARIABLE.matches(value.trim())
 
-private fun namesSecret(command: List<String>): Boolean = command.withIndex().any { (n, word) ->
+private fun namedSecrets(command: List<String>): List<String> = command.withIndex().flatMap { (n, word) ->
   val named = word.substringBefore('=')
-  val valueHere = '=' in word && isLiteral(word.substringAfter('='))
-  val valueNext = '=' !in word && word.startsWith("-") && n + 1 < command.size && isLiteral(command[n + 1])
+  val valueHere = word.substringAfter('=').takeIf { '=' in word && isLiteral(it) }
+  val valueNext = command.getOrNull(n + 1)?.takeIf { '=' !in word && word.startsWith("-") && isLiteral(it) }
   // A header is a word of its own, or the value of a flag: `--header=Name: value`.
   val header = HEADER.find(if (word.startsWith("-") && '=' in word) word.substringAfter('=') else word)
   val signIn = SIGN_IN_HEADER.find(word)?.groupValues?.get(1)?.replace(SIGN_IN_SCHEME, "")
-  SECRET_NAME.containsMatchIn(named) && (valueHere || valueNext) ||
-  signIn != null && isLiteral(signIn) ||
-  BEARER.findAll(word).any { isLiteral(it.groupValues[1]) } ||
-  header != null && SECRET_HEADER.containsMatchIn(header.groupValues[1]) && isLiteral(header.groupValues[2])
+  listOfNotNull(
+    valueHere.takeIf { SECRET_NAME.containsMatchIn(named) },
+    valueNext.takeIf { SECRET_NAME.containsMatchIn(named) },
+    signIn?.takeIf { isLiteral(it) },
+    header?.takeIf { SECRET_HEADER.containsMatchIn(it.groupValues[1]) && isLiteral(it.groupValues[2]) }?.groupValues?.get(2),
+  ) + BEARER.findAll(word).map { it.groupValues[1] }.filter { isLiteral(it) }
 }
 
 /**
@@ -171,6 +178,8 @@ private fun scriptWords(script: String): List<String> {
   while (i < script.length) {
     val c = script[i]
     when {
+      // The shell takes a backslash at the end of a line away with the end of the line: what stands on both sides is one word.
+      c == '\\' && quote != '\'' && i + 1 < script.length && script[i + 1] == '\n' -> i++
       c == '\\' && quote != '\'' && i + 1 < script.length -> {
         parted.append(c).append(script[i + 1])
         i++

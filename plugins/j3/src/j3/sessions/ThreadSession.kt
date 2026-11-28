@@ -1610,9 +1610,12 @@ class ThreadSession(
     }
   }
 
+  /** The agent's mode [modeId] in a notice: never by an id that j3 does not know. */
+  private fun ownMode(modeId: String): String = ownModePhrase(modeId, _reportedModes.value?.names.orEmpty())
+
   /** A sentence on the mode the agent is in by its own account. */
   private fun whereTheAgentIs(reported: ReportedModes?): String =
-    if (reported?.current == null) "It goes by its own permissions." else "It is in its own mode \"${reported.names[reported.current]?.takeIf { it.isNotBlank() } ?: reported.current}\"."
+    if (reported?.current == null) "It goes by its own permissions." else "It is in ${ownModePhrase(reported.current, reported.names)}."
 
   /**
    * The thread of an agent the user added holds [mode], and the session has no mode of that meaning. Call under
@@ -1702,12 +1705,12 @@ class ThreadSession(
       when {
         // j3 did not put this agent in a mode, so there is none to put it back in. The menu follows the agent.
         agent.learnsModes && current !in ids -> {
-          store.append(threadId, reducer.notice("The agent says it is now in its own mode \"$modeId\".", isError = false))
+          store.append(threadId, reducer.notice("The agent says it is now in ${ownMode(modeId)}.", isError = false))
           false
         }
         mode == null -> {
           store.append(threadId, reducer.notice(
-            "The agent says it is now in its own mode \"$modeId\", which j3 has no name for. This thread stays in ${current.label}, and the agent was told to go back to it.",
+            "The agent says it is now in ${ownMode(modeId)}. This thread stays in ${current.label}, and the agent was told to go back to it.",
             isError = false,
           ))
           true
@@ -1750,8 +1753,8 @@ class ThreadSession(
       val mode = ids.entries.firstOrNull { it.value == modeId }?.key
       when {
         said -> null
-        agent.learnsModes && current !in ids -> "The agent says it is now in its own mode \"$modeId\"."
-        mode == null -> "The agent says it is now in its own mode \"$modeId\", which j3 has no name for. This thread stays in ${current.label}, and the agent was told to go back to it."
+        agent.learnsModes && current !in ids -> "The agent says it is now in ${ownMode(modeId)}."
+        mode == null -> "The agent says it is now in ${ownMode(modeId)}. This thread stays in ${current.label}, and the agent was told to go back to it."
         else -> "The agent says it is now in its ${mode.label} mode, which you did not pick. This thread stays in ${current.label}, and the agent was told to go back to it."
       }
     }
