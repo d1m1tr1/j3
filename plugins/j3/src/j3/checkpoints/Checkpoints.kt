@@ -265,6 +265,8 @@ class Checkpoints(
    * first, and nothing in its place is removed for it. Two paths of the snapshots that are one entry on this disk
    * (`A` and `a`) in one snapshot are both left: a change at one would be a change at the other. So are a file
    * and a path inside it. A file that has another case in [target] than in the folder is given that name back.
+   * A file that would make way for a folder stays when a path in that folder is not made, and then nothing of that
+   * folder is made.
    *
    * Null when nothing was done: [target] is not a snapshot of this thread, or the folder could not be snapshotted.
    * The caller makes sure that no turn runs.
@@ -316,8 +318,11 @@ class Checkpoints(
         return@withScratch RestoreResult(0, 0, safety, problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + ".")
       }
       skipped += left
+      // The keys of the entries that a path of [target] which is not made lies in.
+      val aboveNotMade = HashSet<String>()
       for ((facts, path) in changes) {
         val file = inside(root, path)
+        val before = deletions.size + writes.size
         when {
           // A path that stays, and everything in it: neither removed nor written.
           entries.within(path, leftKeys) -> if (path !in left) skipped += path
@@ -327,6 +332,14 @@ class Checkpoints(
           facts[1] != FILE && facts[1] != PROGRAM && facts[1] != LINK || !OBJECT_ID.matches(facts[3]) -> skipped += path
           else -> writes += Write(path, file, facts[1], facts[3], facts[4] == "A")
         }
+        if (file != null && facts[4] != "D" && before == deletions.size + writes.size) aboveNotMade += entries.keysAbove(path)
+      }
+      // A file is removed to make way for a folder. Where a path in that folder is not made, the file stays, and
+      // nothing else is made in its place: a folder is not half made.
+      val stays = deletions.mapNotNullTo(HashSet()) { (path, _) -> entries.key(path).takeIf { it in aboveNotMade } }
+      if (stays.isNotEmpty()) {
+        deletions.removeAll { (path, _) -> entries.within(path, stays).also { if (it) skipped += path } }
+        writes.removeAll { write -> entries.within(write.path, stays).also { if (it) skipped += write.path } }
       }
       val top = openRoot(root, rootKey) ?: return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
       top.use {

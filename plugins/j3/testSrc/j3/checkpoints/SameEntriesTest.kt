@@ -32,9 +32,10 @@ class SameEntriesTest {
   fun `the disk is asked whether it folds case, and nothing is made for that`() {
     val dir = Files.createTempDirectory("j3-entries").toRealPath()
     // Nothing with a letter to ask about.
-    assertFalse(foldsCase(dir))
+    assertEquals(null, foldsCase(dir))
     Files.writeString(dir.resolve("123"), "x")
-    assertFalse(foldsCase(dir))
+    assertEquals(null, foldsCase(dir))
+    assertEquals(null, foldsCase(dir.resolve("gone")))
     Files.writeString(dir.resolve("Name.txt"), "x")
     val folds = Files.exists(dir.resolve("nAME.TXT"))
     assertEquals(folds, foldsCase(dir))
@@ -48,7 +49,7 @@ class SameEntriesTest {
     val dir = Files.createTempDirectory("j3-entries").toRealPath()
     Files.writeString(dir.resolve("A"), "x")
     assumeTrue(Files.exists(dir.resolve("a")), "this disk keeps A and a apart")
-    assertTrue(foldsCase(dir))
+    assertEquals(true, foldsCase(dir))
     Files.createDirectories(dir.resolve("Dir/Sub"))
     Files.writeString(dir.resolve("Dir/x"), "x")
     Files.createLink(dir.resolve("Dir/y"), dir.resolve("Dir/x"))
@@ -79,5 +80,35 @@ class SameEntriesTest {
     assertEquals(listOf(listOf(composed, apart)), entries.conflicts(listOf(composed, apart, "cafe.txt")).values.toList())
     val missing = "na\u00efve"
     assertEquals(listOf(listOf(missing, Normalizer.normalize(missing, Normalizer.Form.NFD))), entries.conflicts(listOf(missing, Normalizer.normalize(missing, Normalizer.Form.NFD))).values.toList())
+  }
+
+  @Test
+  fun `where the disk cannot be asked, names that differ in case or spelling are one entry`() {
+    // Nothing with a letter to ask about: on any disk.
+    val dir = Files.createTempDirectory("j3-entries").toRealPath()
+    Files.createDirectories(dir.resolve("123"))
+    val entries = SameEntries(dir)
+    val composed = "caf\u00e9"
+    val apart = Normalizer.normalize(composed, Normalizer.Form.NFD)
+    assertEquals(
+      listOf(listOf("New", "new"), listOf("123/Deep/x", "123/deep/x"), listOf(composed, apart)),
+      entries.conflicts(listOf("New", "new", "other", "123/Deep/x", "123/deep/x", composed, apart)).values.toList(),
+    )
+  }
+
+  @Test
+  fun `each folder is asked for itself whether it folds case, and a folder that is not there is as the folder above it`() {
+    val dir = Files.createTempDirectory("j3-entries").toRealPath()
+    Files.createDirectories(dir.resolve("folds/keeps"))
+    Files.createDirectories(dir.resolve("keeps"))
+    Files.writeString(dir.resolve("file"), "x")
+    // As a folder on another disk answers: by its own name here.
+    val entries = SameEntries(dir) { folder -> folder.fileName.toString() == "folds" }
+    val paths = listOf(
+      "New", "new", "keeps/New", "keeps/new", "gone/New", "gone/new", "file/New", "file/new", "folds/keeps/New", "folds/keeps/new",
+      "folds/New", "folds/new", "folds/gone/deep/New", "folds/gone/deep/new", "folds/Gone/x",
+    )
+    assertEquals(listOf(listOf("folds/New", "folds/new"), listOf("folds/gone/deep/New", "folds/gone/deep/new")), entries.conflicts(paths).values.toList())
+    assertEquals(entries.key("folds/gone"), entries.key("folds/Gone"))
   }
 }

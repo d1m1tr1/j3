@@ -791,6 +791,69 @@ class CheckpointsRestoreTest {
     assertEquals(5, result.skipped.size)
   }
 
+  /** A snapshot of the thread whose tree has `kept.txt` and the [entries] (`<mode> <id>\t<path>`), and a folder that has none of them. */
+  private fun snapshotWith(repo: Path, vararg entries: String) {
+    assertTrue(j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = entries.joinToString("") { "$it\u0000" }.toByteArray()).ok)
+    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
+    git(repo, "add", "kept.txt")
+    git(repo, "commit", "-q", "-m", "hand-made")
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "rev-parse", "HEAD"))
+    git(repo, "update-index", "--force-remove", *entries.map { it.substringAfter('\t') }.toTypedArray())
+    Files.writeString(repo.resolve("kept.txt"), "changed since\n")
+  }
+
+  private fun blob(repo: Path, bytes: ByteArray): String = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = bytes).output
+
+  private val noText = "tar".toByteArray() + 0xff.toByte() + "get".toByteArray()
+
+  @Test
+  fun `a file stays where the link that would take its place as a folder is not made`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    // The snapshot has a link inside `item` that cannot be made. The folder has a file at `item`.
+    snapshotWith(repo, "120000 ${blob(repo, noText)}\titem/link")
+    Files.writeString(repo.resolve("item"), "made since\n")
+    Files.writeString(repo.resolve("gone.txt"), "made since\n")
+    val checkpoints = Checkpoints(id, repo)
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    assertEquals(mapOf("README.md" to "hello\n", "kept.txt" to "as the snapshot has it\n", "item" to "made since\n"), files(repo))
+    assertNull(result.problem)
+    assertEquals(listOf(1, 1), listOf(result.restored, result.deleted))
+    assertEquals(listOf("item/link", "item"), result.skipped)
+  }
+
+  @Test
+  fun `a file stays, and nothing is made in its place, where a part of what would take its place is not made`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    // The snapshot has a link inside `item` that cannot be made, and files beside it that can. A folder is not half made.
+    val bytes = blob(repo, "x\n".toByteArray())
+    snapshotWith(repo, "120000 ${blob(repo, noText)}\titem/deep/link", "100644 $bytes\titem/deep/y", "100644 $bytes\titem/z", "100644 $bytes\tother/z")
+    Files.writeString(repo.resolve("item"), "made since\n")
+    val checkpoints = Checkpoints(id, repo)
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    assertEquals(mapOf("README.md" to "hello\n", "kept.txt" to "as the snapshot has it\n", "item" to "made since\n", "other/z" to "x\n"), files(repo))
+    assertNull(result.problem)
+    assertEquals(listOf(2, 0), listOf(result.restored, result.deleted))
+    assertEquals(listOf("item/deep/link", "item", "item/deep/y", "item/z"), result.skipped)
+  }
+
+  @Test
+  fun `a file stays where the names that would take its place as a folder are one entry on this disk`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    Files.writeString(repo.resolve("A"), "made since\n")
+    assumeTrue(Files.exists(repo.resolve("a")), "this disk keeps A and a apart")
+    // The snapshot has `a/x` and `a/X`, which are one entry here. The folder has the file `A`, which is `a` here.
+    val bytes = blob(repo, "x\n".toByteArray())
+    snapshotWith(repo, "100644 $bytes\ta/x", "100644 $bytes\ta/X")
+    val checkpoints = Checkpoints(id, repo)
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    assertEquals(mapOf("README.md" to "hello\n", "kept.txt" to "as the snapshot has it\n", "A" to "made since\n"), files(repo))
+    assertEquals(listOf("A", "README.md", "kept.txt"), listed(repo))
+    assertNull(result.problem)
+    assertEquals(listOf(1, 0), listOf(result.restored, result.deleted))
+    assertEquals(setOf("A", "a/x", "a/X"), result.skipped.toSet())
+    assertEquals(3, result.skipped.size)
+  }
+
   /** The names the folder lists, as the disk has them. */
   private fun listed(folder: Path): List<String> = Files.list(folder).use { all -> all.map { it.fileName.toString() }.filter { it != ".git" }.sorted().toList() }
 
@@ -799,7 +862,7 @@ class CheckpointsRestoreTest {
     val repo = gitRepo(home.toRealPath().resolve("repo"))
     Files.writeString(repo.resolve("A"), "one file\n")
     assumeTrue(Files.exists(repo.resolve("a")), "this disk keeps A and a apart")
-    assertTrue(foldsCase(repo))
+    assertEquals(true, foldsCase(repo))
     Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
     git(repo, "add", "A", "kept.txt")
     git(repo, "commit", "-q", "-m", "one name")

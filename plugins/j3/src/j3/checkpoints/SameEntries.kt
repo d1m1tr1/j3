@@ -22,21 +22,26 @@ catch (_: java.nio.file.InvalidPathException) {
 /** [name] with the case of its letters turned round; null when it has no letter with a case. */
 private fun otherCase(name: String): String? = sequenceOf(name.uppercase(Locale.ROOT), name.lowercase(Locale.ROOT)).firstOrNull { it != name && it.length == name.length }
 
+/** The names [folder] lists, as the disk hands them over; null when it cannot be listed. */
+private fun listedIn(folder: Path): Set<String>? = try {
+  Files.newDirectoryStream(folder).use { all -> all.mapTo(LinkedHashSet()) { it.fileName.toString() } }
+}
+catch (_: IOException) {
+  null
+}
+catch (_: java.nio.file.DirectoryIteratorException) {
+  null
+}
+
 /**
- * Whether the disk of [folder] takes `A` and `a` for one name. Nothing is made: an entry that is there is asked
- * for in other letters, and the disk says whether that is the same entry. The entry is `.git` when the folder has
- * one, else one of the first entries with a letter. False when the folder has no such entry.
+ * Whether [folder] takes `A` and `a` for one name. Nothing is made: an entry that is there is asked for in other
+ * letters, and the disk says whether that is the same entry. The entry is `.git` when the folder has one, else one
+ * of the first entries with a letter. Null when the folder cannot say: it has no such entry, or cannot be listed.
  */
-internal fun foldsCase(folder: Path): Boolean {
-  val names = try {
-    Files.newDirectoryStream(folder).use { all -> all.mapTo(LinkedHashSet()) { it.fileName.toString() } }
-  }
-  catch (_: IOException) {
-    return false
-  }
-  catch (_: java.nio.file.DirectoryIteratorException) {
-    return false
-  }
+internal fun foldsCase(folder: Path): Boolean? = foldsCase(folder, listedIn(folder) ?: return null)
+
+/** [foldsCase] for a folder that lists [names]. */
+private fun foldsCase(folder: Path, names: Set<String>): Boolean? {
   fun asked(name: String): Boolean? {
     val other = otherCase(name) ?: return null
     // Listed under both: two entries, also when they are two names for the same bytes.
@@ -44,7 +49,7 @@ internal fun foldsCase(folder: Path): Boolean {
     val key = fileKey(folder.resolve(name)) ?: return null
     return fileKey(folder.resolve(other)) == key
   }
-  return (sequenceOf(".git").filter { it in names } + names.asSequence().take(PROBE_ENTRIES)).firstNotNullOfOrNull { asked(it) } ?: false
+  return (sequenceOf(".git").filter { it in names } + names.asSequence().take(PROBE_ENTRIES)).firstNotNullOfOrNull { asked(it) }
 }
 
 private const val PROBE_ENTRIES = 64
@@ -60,17 +65,22 @@ private val ONE_SPELLING = System.getProperty("os.name").startsWith("Mac", ignor
  * A name that is there is the file system's to judge. A name that its folder lists is that entry. A name that the
  * folder does not list and that leads to a file all the same is the listed entry it leads to: the one with the
  * same file key. The file key alone is not asked: two listed names for the same bytes are two entries. A name
- * that is not there is compared as text: in one normal form, and without the case of its letters when the disk
- * folds case ([folds]).
+ * that is not there is compared as text: in one normal form, and without the case of its letters when its folder
+ * folds case.
+ *
+ * Each folder is asked for itself whether it folds case ([foldsCase]): a folder can lie on another disk than the
+ * folder above it. A folder that is not there yet is made in the folder above it and folds case as that one does.
+ * A folder that cannot say counts as one that folds case: two names that may be one entry are then both left.
+ * [folds] is a seam for tests: the answer of each folder.
  *
  * A path is compared step by step, so `Dir/x` and `dir/x` are one entry where `Dir` and `dir` are.
  *
  * Two paths of one snapshot that are one entry cannot both be put back. A path of one snapshot and a path of
  * another that are one entry can: the file was given the other name, and a restore removes the one and writes the other.
  */
-internal class SameEntries(private val root: Path, private val folds: Boolean = foldsCase(root)) {
-  /** A folder: the names it [listed] when it was first asked about, and the key of each name asked for. */
-  private class Folder(val listed: Set<String>?) {
+internal class SameEntries(private val root: Path, private val folds: (Path) -> Boolean? = { null }) {
+  /** A folder: the names it [listed] when it was first asked about, whether it [folds] case, and the key of each name asked for. */
+  private class Folder(val listed: Set<String>?, val folds: Boolean) {
     val keys = HashMap<String, String>()
     var byText: Map<String, List<String>>? = null
     var byFile: Map<Any, List<String>>? = null
@@ -86,12 +96,29 @@ internal class SameEntries(private val root: Path, private val folds: Boolean = 
   fun key(path: String): String {
     known[path]?.let { return it }
     val cut = path.lastIndexOf('/')
-    val above = if (cut < 0) "" else key(path.substring(0, cut))
-    val at = if (cut < 0) root else root.resolve(path.substring(0, cut))
-    val key = (if (cut < 0) "" else "$above/") + nameKey(folders.getOrPut(above) { Folder(names(at)) }, at, path.substring(cut + 1))
+    val above = if (cut < 0) "" else path.substring(0, cut)
+    val key = (if (cut < 0) "" else "${key(above)}/") + nameKey(folder(above), at(above), path.substring(cut + 1))
     known[path] = key
     return key
   }
+
+  private fun at(folder: String): Path = if (folder.isEmpty()) root else root.resolve(folder)
+
+  /** The folder at the path [folder], the root for the empty path. Two paths that are one entry are one folder. */
+  private fun folder(folder: String): Folder = folders.getOrPut(if (folder.isEmpty()) "" else key(folder)) {
+    val at = at(folder)
+    val listed = listedIn(at)
+    val folds = when {
+      listed != null -> folds(at) ?: foldsCase(at, listed) ?: true
+      // No folder is there: when one is made, it is made in the folder above.
+      folder.isNotEmpty() && !Files.isDirectory(at) -> folder(folder.substringBeforeLast('/', "")).folds
+      else -> folds(at) ?: true
+    }
+    Folder(listed?.mapTo(HashSet()) { spelled(it, folds) }, folds)
+  }
+
+  /** The keys of the entries that [path] lies in, the outermost first. */
+  fun keysAbove(path: String): Sequence<String> = above(key(path))
 
   /** Whether [path] is the entry with the key [key], or lies in it. */
   fun atOrIn(path: String, key: String): Boolean = key(path).let { it == key || it.startsWith("$key/") }
@@ -118,10 +145,10 @@ internal class SameEntries(private val root: Path, private val folds: Boolean = 
   }
 
   private fun nameKey(folder: Folder, at: Path, name: String): String = folder.keys.getOrPut(name) {
-    val spelled = spelled(name)
+    val spelled = spelled(name, folder.folds)
     val listed = folder.listed
     if (listed != null && spelled in listed) return@getOrPut "=$spelled"
-    val file = fileKey(at.resolve(name)) ?: return@getOrPut "~" + if (folds) folded(name) else spelled
+    val file = fileKey(at.resolve(name)) ?: return@getOrPut "~" + if (folder.folds) folded(name) else spelled
     // It is there, and the folder does not list it under this name: it is one of the listed entries.
     val alike = (folder.byText ?: listed.orEmpty().groupBy { folded(it) }.also { folder.byText = it })[folded(name)].orEmpty()
     // The disk may fold a letter that this text does not: then the listed entries are asked, once for the folder.
@@ -131,18 +158,7 @@ internal class SameEntries(private val root: Path, private val folds: Boolean = 
     if (entry == null) "#$file" else "=$entry"
   }
 
-  /** The names the folder [at] lists; null when it cannot be listed. */
-  private fun names(at: Path): Set<String>? = try {
-    Files.newDirectoryStream(at).use { all -> all.mapTo(HashSet()) { spelled(it.fileName.toString()) } }
-  }
-  catch (_: IOException) {
-    null
-  }
-  catch (_: java.nio.file.DirectoryIteratorException) {
-    null
-  }
-
-  private fun spelled(name: String): String = if (ONE_SPELLING || folds) Normalizer.normalize(name, Normalizer.Form.NFC) else name
+  private fun spelled(name: String, folds: Boolean): String = if (ONE_SPELLING || folds) Normalizer.normalize(name, Normalizer.Form.NFC) else name
 
   /** [name] without the case of its letters and in one normal form. */
   private fun folded(name: String): String = Normalizer.normalize(Normalizer.normalize(name, Normalizer.Form.NFC).uppercase(Locale.ROOT).lowercase(Locale.ROOT), Normalizer.Form.NFC)
