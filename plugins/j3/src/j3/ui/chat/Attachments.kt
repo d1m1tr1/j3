@@ -114,9 +114,43 @@ fun readFacts(a: Attachment): AttachmentFacts? {
     return AttachmentFacts(bytes, size?.first, size?.second, null, null)
   }
   if (!a.name.endsWith(".txt") || bytes > FACTS_TEXT_LIMIT) return AttachmentFacts(bytes, null, null, null, null)
-  val text = try { Files.readString(file) } catch (_: Exception) { return AttachmentFacts(bytes, null, null, null, null) }
+  // One reading, of no more than the limit and one byte: a file that grew since it was asked for its size is not read whole.
+  val text = try {
+    val read = Files.newInputStream(file).use { it.readNBytes(FACTS_TEXT_LIMIT.toInt() + 1) }
+    if (read.size > FACTS_TEXT_LIMIT) return AttachmentFacts(bytes, null, null, null, null)
+    String(read, Charsets.UTF_8)
+  }
+  catch (_: Exception) {
+    return AttachmentFacts(bytes, null, null, null, null)
+  }
   val first = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.let { plain(it, FIRST_LINE_LIMIT, oneLine = true) }
   return AttachmentFacts(bytes, null, null, lineCount(text), first)
+}
+
+private const val THUMBNAIL_MAX_POINTS = 400_000_000L
+
+/**
+ * Every how many points of a picture of [width] by [height] are read for a small picture of [targetWidth] by
+ * [targetHeight]: as few as still fill it. Null for a picture that is not read at all: one with no size, or with
+ * more points than any picture a person attaches.
+ */
+fun thumbnailSampling(width: Int, height: Int, targetWidth: Int, targetHeight: Int): Int? {
+  if (width <= 0 || height <= 0 || width.toLong() * height > THUMBNAIL_MAX_POINTS) return null
+  return minOf(width / targetWidth.coerceAtLeast(1), height / targetHeight.coerceAtLeast(1)).coerceAtLeast(1)
+}
+
+/** The start of a text, as much as is drawn at once, and whether the text goes on after it ([cut]). */
+data class TextPreview(val text: String, val cut: Boolean)
+
+/** The first [maxLines] lines of [text], and of those at most [maxChars] characters. */
+fun previewOf(text: String, maxLines: Int, maxChars: Int): TextPreview {
+  var end = 0
+  var lines = 0
+  while (end < text.length && end < maxChars) {
+    if (text[end] == '\n' && ++lines == maxLines) break
+    end++
+  }
+  return TextPreview(text.substring(0, end), cut = end < text.length)
 }
 
 /** The lines of [text]. A line break at its end adds none. */

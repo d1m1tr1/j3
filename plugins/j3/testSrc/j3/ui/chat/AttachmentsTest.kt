@@ -171,4 +171,30 @@ class AttachmentsTest {
     val image = j3.agents.Attachment("\u0000bad", "bad.png", AttachmentKind.IMAGE, "image/png")
     assertEquals("bad.png has a path that cannot be read.", firstProblem(listOf(image)))
   }
+
+  @Test
+  fun `a picture is read for its chip at a part of its points, and one with too many points is not read`() {
+    assertEquals(1, thumbnailSampling(96, 68, 96, 68))
+    assertEquals(1, thumbnailSampling(100, 100, 96, 68))
+    assertEquals(10, thumbnailSampling(1280, 720, 96, 68))
+    assertEquals(104, thumbnailSampling(10_000, 10_000, 96, 68))
+    assertEquals(1, thumbnailSampling(4_000, 20, 96, 68))
+    assertNull(thumbnailSampling(30_000, 30_000, 96, 68))
+    assertNull(thumbnailSampling(0, 10, 96, 68))
+  }
+
+  @Test
+  fun `what is shown of a pasted text is its start, and it says when there is more`() {
+    assertEquals(TextPreview("a\nb", cut = false), previewOf("a\nb", maxLines = 3, maxChars = 100))
+    assertEquals(TextPreview("1\n2\n3", cut = true), previewOf("1\n2\n3\n4\n5", maxLines = 3, maxChars = 100))
+    assertEquals(TextPreview("x".repeat(10), cut = true), previewOf("x".repeat(500), maxLines = 3, maxChars = 10))
+    assertEquals(TextPreview("", cut = false), previewOf("", maxLines = 3, maxChars = 10))
+  }
+
+  @Test
+  fun `the lines of a text are counted only when the whole of it was read within the limit`() {
+    val big = dir.resolve("pasted-1-9.txt")
+    Files.writeString(big, "line\n".repeat(600_000))
+    assertEquals(AttachmentFacts(Files.size(big), null, null, null, null), readFacts(plain(big.toString())))
+  }
 }

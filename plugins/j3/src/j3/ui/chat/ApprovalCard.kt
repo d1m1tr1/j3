@@ -46,10 +46,31 @@ fun openRequests(items: List<TranscriptItem>, running: Boolean, question: Boolea
 }
 
 /**
- * Whether the card of a request can be seen: the end of the block that holds it, where the card is, lies in the
- * window of the list. All four are places along the list, in the same measure.
+ * Whether the card of a request can be seen: all of it lies in the window of the list. A card taller than the window
+ * counts when its end, where the buttons are, is in the window and the card fills the window above them. All four
+ * are places down the window, in the same measure. A card or a window with no height was not measured, and is not seen.
  */
-fun cardInView(blockStart: Int, blockEnd: Int, viewStart: Int, viewEnd: Int): Boolean = blockEnd in (viewStart + 1)..viewEnd && blockStart < viewEnd
+fun cardInView(cardTop: Int, cardBottom: Int, viewTop: Int, viewBottom: Int): Boolean {
+  if (cardBottom <= cardTop || viewBottom <= viewTop || cardBottom > viewBottom) return false
+  return cardTop >= viewTop || (cardBottom - cardTop > viewBottom - viewTop && cardBottom - viewTop >= (viewBottom - viewTop) / 2)
+}
+
+/**
+ * Where the card of the request Enter is for, and the list it is in, were last drawn: the top and the bottom of
+ * each, down the window. Written while they are drawn and read when a key is pressed, on the UI thread only. A
+ * card that is not drawn, as one that was scrolled away, has no place.
+ */
+class ApprovalSight {
+  var card: Pair<Int, Int>? = null
+  var view: Pair<Int, Int>? = null
+
+  /** Whether the card can be seen at this moment: see [cardInView]. */
+  fun seen(): Boolean {
+    val card = card ?: return false
+    val view = view ?: return false
+    return cardInView(card.first, card.second, view.first, view.second)
+  }
+}
 
 /**
  * The time [enterApproves] goes by: how long the card has been seen ([seenSince]: in the list's window, in the window

@@ -109,6 +109,9 @@ data class ChatState(
   val placeHasBranch: Boolean = false,
 )
 
+/** A pasted text as it was read for its chip's View: [text], and whether that is the [whole] of the file. */
+class PastedRead(val text: String, val whole: Boolean)
+
 /** A `j3.json` as it was read for the user to change: the [folder] it is in, its [text] (null for no file), and what it declares. */
 class CommandsFile(
   val folder: String, val text: String?, val actions: j3.actions.ProjectActions,
@@ -254,8 +257,8 @@ class ChatViewModel(
     val folder = commandsFolderOf(thread)
     val file = Path.of(folder, j3.actions.ProjectActions.FILE_NAME)
     if (!Files.isRegularFile(file)) return "$folder:none"
-    // The text itself: a change that keeps the size and the date is a change. A file too large to be a list of commands goes by its date and size.
-    return if (Files.size(file) > STAMP_TEXT_LIMIT) "$folder:${Files.getLastModifiedTime(file).toMillis()}:${Files.size(file)}" else "$folder:text:" + Files.readString(file)
+    // The text itself: a change that keeps the size and the date is a change.
+    return "$folder:text:" + Files.readString(file)
   }
 
   private fun readCommands(thread: J3Thread): CommandsFile {
@@ -296,8 +299,23 @@ class ChatViewModel(
     val running = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
     val items = visibleItems(store.transcript(threadId))
     if (openRequests(items, running, openQuestion(items, running) != null, thread.permissionMode).enter != seen) return false
+    // A review comment that waits to go out is a chip of the box, whether the view has drawn it yet or not.
+    if (comments.pending(threadId).isNotEmpty()) return false
     answer(seen.key, seen.choiceId)
     return true
+  }
+
+  /** Long pastes that are being made into files: not in the box yet, as text or as a chip. */
+  private val pendingPastes = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+  /** A long paste was taken out of the clipboard and is being made into a file: until [pasteSettled] it is nowhere but here. */
+  fun pastePending(text: String) {
+    pendingPastes += text
+  }
+
+  /** The paste [text] is in the box now, as a chip or as text. */
+  fun pasteSettled(text: String) {
+    pendingPastes.remove(text)
   }
 
   /** Runs [work] for the tab, for as long as the tab is open. */
@@ -423,6 +441,9 @@ class ChatViewModel(
    * second tab on the same thread cannot bring back a draft the first tab sent or replaced. Null when nothing is written.
    */
   fun closeDraft(text: String, attachments: List<Attachment> = emptyList()): Job? {
+    // A paste that is still on its way into the box would be lost with the box: it is kept as text of the draft.
+    val waiting = pendingPastes.toList()
+    if (waiting.isNotEmpty()) return flushDraft((listOf(text).filter { it.isNotEmpty() } + waiting).joinToString("\n"), attachments)
     val draft = Draft(text, attachments)
     val needed = synchronized(draftLock) {
       unsavedDraft != null || (draft != draftSeen && (draftSeen != null || text.isNotEmpty() || attachments.isNotEmpty()))
@@ -461,11 +482,17 @@ class ChatViewModel(
   val attachmentsFolder: Path get() = drafts.attachmentsFolder(threadId)
 
   /** The whole of a pasted text, for its chip's View; null when the file is no longer there. At most the first 2 MB. */
-  suspend fun pastedText(attachment: Attachment): String? = withContext(Dispatchers.IO) {
+  suspend fun pastedText(attachment: Attachment): PastedRead? = withContext(Dispatchers.IO) {
     runCatching {
       val file = Path.of(attachment.path)
       if (!Files.isRegularFile(file)) null
-      else Files.newInputStream(file).use { String(it.readNBytes(PASTED_VIEW_LIMIT), Charsets.UTF_8) }
+      else Files.newInputStream(file).use { input ->
+        val bytes = input.readNBytes(PASTED_VIEW_LIMIT + 1)
+        val whole = bytes.size <= PASTED_VIEW_LIMIT
+        // A text cut in the middle of a letter ends with a mark for it: the mark is taken off.
+        val text = String(bytes, 0, minOf(bytes.size, PASTED_VIEW_LIMIT), Charsets.UTF_8)
+        PastedRead(if (whole) text else text.trimEnd('\uFFFD'), whole)
+      }
     }.getOrNull()
   }
 
@@ -474,7 +501,20 @@ class ChatViewModel(
     runCatching {
       val file = Path.of(attachment.path)
       if (!Files.isRegularFile(file) || Files.size(file) > j3.agents.MAX_IMAGE_BYTES) return@runCatching null
-      val full = javax.imageio.ImageIO.read(file.toFile()) ?: return@runCatching null
+      // Read at a part of its points: a small file can hold a picture that does not fit in memory when it is read whole.
+      val full = javax.imageio.ImageIO.createImageInputStream(file.toFile())?.use { input ->
+        val readers = javax.imageio.ImageIO.getImageReaders(input)
+        if (!readers.hasNext()) return@use null
+        val reader = readers.next()
+        try {
+          reader.input = input
+          val sampling = thumbnailSampling(reader.getWidth(0), reader.getHeight(0), width, height) ?: return@use null
+          reader.read(0, reader.defaultReadParam.apply { setSourceSubsampling(sampling, sampling, 0, 0) })
+        }
+        finally {
+          reader.dispose()
+        }
+      } ?: return@runCatching null
       // Fills the frame and keeps its shape: the middle of the picture is what is seen.
       val scale = maxOf(width.toDouble() / full.width, height.toDouble() / full.height)
       val w = (full.width * scale).toInt().coerceAtLeast(1)
@@ -791,7 +831,6 @@ class ChatViewModel(
     const val LIMIT_TICK_MS = 20_000L
     const val QUICK_WATCH_MS = 2_000L
     const val PASTED_VIEW_LIMIT = 2 * 1024 * 1024
-    const val STAMP_TEXT_LIMIT = 262_144L
   }
 
   private fun read(): ChatState {

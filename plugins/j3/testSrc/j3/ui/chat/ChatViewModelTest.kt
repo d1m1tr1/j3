@@ -816,6 +816,38 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `Enter approves nothing while a review comment waits to go out, although the view may not have it yet`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val comments = j3.review.ReviewComments()
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background, comments)
+      model.send("two-asks")
+      val waiting = model.await { it.enter != null }
+      val comment = comments.add(id, "README.md", 2, 2, "quoted", "Say why.")
+      assertEquals(false, model.approveByEnter(waiting.enter!!))
+      comments.remove(id, comment.id)
+      assertEquals(true, model.approveByEnter(waiting.enter!!))
+    }
+  }
+
+  @Test
+  fun `a long paste that is still being made into a file when the box goes away is kept as text of the draft`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.model.pastePending("a long paste")
+      f.model.pastePending("another")
+      f.model.pasteSettled("another")
+      f.model.closeDraft("typed", emptyList())!!.join()
+      assertEquals("typed\na long paste", f.model.fullDraft().text)
+      // Settled: the box holds its chip or its text, and nothing is added.
+      f.model.pasteSettled("a long paste")
+      f.model.closeDraft("typed again", emptyList())!!.join()
+      assertEquals("typed again", f.model.fullDraft().text)
+    }
+  }
+
+  @Test
   fun `the state names the request and the one-time allow that Enter approves, while the turn waits on that one request`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

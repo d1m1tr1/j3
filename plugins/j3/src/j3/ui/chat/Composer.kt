@@ -73,6 +73,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -195,6 +196,11 @@ fun Composer(
 ) {
   val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
+  // When the box was last touched, for Enter on a request: see below, where the keys are read.
+  var quietSince by remember { mutableStateOf(monotonicMs()) }
+  fun touched() {
+    quietSince = monotonicMs()
+  }
   var recall by remember { mutableStateOf(Recall()) }
   val scope = rememberCoroutineScope()
   var attachments by remember { mutableStateOf(emptyList<Attachment>()) }
@@ -228,13 +234,27 @@ fun Composer(
     when (pasted) {
       is Pasted.Files -> attach(pasted.files)
       // Written to a file and shown as a chip at once: nothing is put in the box. Where that cannot be, it is pasted as text.
-      is Pasted.LongText -> scope.launch {
-        val file = model.savePastedText(pasted.text)
-        when (longPaste(agentTakesFiles = true, saved = file != null)) {
-          LongPaste.CHIP -> attach(listOf(file!!))
-          else -> {
-            input.edit { replace(selection.min, selection.max, pasted.text) }
-            refusal = "The pasted text could not be made into a file, so it stays in the message."
+      is Pasted.LongText -> {
+        // Until it is in the box, as a chip or as text, the model holds it: a box that goes away meanwhile keeps it in its draft.
+        model.pastePending(pasted.text)
+        scope.launch {
+          try {
+            val file = model.savePastedText(pasted.text)
+            // The file is checked as any attachment is, here and not on the side: a file that is refused is text again.
+            val added = if (file == null) null else attaching.withLock {
+              model.attach(listOf(file), attachments).also { result ->
+                attachments = (attachments + result.attachments).distinctBy { it.path }
+                facts = facts + result.facts
+              }
+            }
+            if (longPaste(agentTakesFiles = true, saved = added?.attachments?.isNotEmpty() == true) != LongPaste.CHIP) {
+              // At the caret, and in place of nothing: what is selected by now is not what the paste was for.
+              input.edit { replace(selection.max, selection.max, pasted.text) }
+              refusal = "The pasted text could not be made into a file, so it stays in the message."
+            }
+          }
+          finally {
+            model.pasteSettled(pasted.text)
           }
         }
       }
@@ -265,12 +285,17 @@ fun Composer(
       }
     }
   }
-  fun show(text: String) = input.edit {
-    replace(0, length, text)
-    selection = TextRange(length)
+  fun show(text: String) {
+    input.edit {
+      replace(0, length, text)
+      selection = TextRange(length)
+    }
+    touched()
   }
   /** [steer] hands the message to the agent in the turn it is in; otherwise it is sent, or queued behind that turn. */
   fun send(steer: Boolean = false) {
+    // A message on its way is a touch of the box, whoever sends it: the key, a button, a click on Steer.
+    touched()
     // Nobody would answer: what was typed stays in the box.
     if (state.missingAgent != null) return
     val text = input.text.toString()
@@ -409,7 +434,6 @@ fun Composer(
    * When the box was last touched: a key in it, a change of its text, its chips or its review comments, a message
    * sent, the focus coming to it. On a clock that only goes forward.
    */
-  var quietSince by remember { mutableStateOf(monotonicMs()) }
   LaunchedEffect(state.enter?.key, state.comments.size, attachments.size) { quietSince = monotonicMs() }
   LaunchedEffect(Unit) { snapshotFlow { input.text.toString() }.collect { quietSince = monotonicMs() } }
   /** ↑ and ↓ through the thread's earlier messages; false when the key is not for recall. */
@@ -423,11 +447,14 @@ fun Composer(
   // What waits behind the running turn, over the box and not in it.
   for (message in state.queued) QueuedRow(message, { model.sendNow(message.id) }, { editQueued(message.id) }, { model.removeQueued(message.id) })
   val switch = planSwitch(state.shownModes, state.permissionMode)
+  var boxWidth by remember { mutableStateOf(0) }
+  val compact = composerCompact(with(androidx.compose.ui.platform.LocalDensity.current) { boxWidth.toDp().value.toInt() }.let { if (boxWidth == 0) 1_000 else it })
   val boxShape = RoundedCornerShape(10.dp)
   // One quiet box: the chips, the text with no outline of its own, and one row of controls with no outlines.
   Column(
     Modifier.fillMaxWidth().background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover), boxShape).border(1.dp, j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), boxShape)
-      .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget).padding(10.dp),
+      .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget)
+      .onSizeChanged { boxWidth = it.width }.padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     // Where the thread works and who answers can be chosen until its first message. After that the tab's info line says it.
@@ -489,7 +516,11 @@ fun Composer(
         if (menuKey(event)) return@onPreviewKeyEvent true
         // ⇧Tab presses the switch between Normal and Plan. With a menu open Tab picks, which was taken above.
         if (event.key == Key.Tab && event.isShiftPressed && shiftTabToggles(menu, switch)) {
-          if (event.type == KeyEventType.KeyDown) model.togglePlan()
+          // Once for a press: a key that is held down must not go in and out of plan mode.
+          if (event.type == KeyEventType.KeyDown) {
+            heldKey.take(event.key)
+            model.togglePlan()
+          }
           return@onPreviewKeyEvent true
         }
         // ⌘⏎ hands the message to the agent in the turn it is in, where the agent takes that.
@@ -533,11 +564,11 @@ fun Composer(
       },
     )
     val controls = composerControls(state.running, text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty(), state.canSend, state.canSteer, state.missingAgent != null)
-    // One row, which never wraps. The pictures, the switch and the main button keep their width. The two names
+    // One row, which never wraps. In a very narrow box the switch is one word. The pictures, the switch and the main button keep their width. The two names
     // share what is left, the mode the larger part: in a narrow box the name of the model is cut first, with `…`.
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       if (chooseFiles != null) IconBox("Attach a file or picture", onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null) { ink -> clipGlyph(ink) }
-      if (switch != null) PlanSwitch(switch) { model.togglePlan() }
+      if (switch != null) PlanSwitch(switch, compact) { model.togglePlan() }
       // In plan mode the agent changes nothing: there is no permission to choose.
       Box(Modifier.weight(3f), contentAlignment = Alignment.CenterStart) { if (switch != true) PermissionsButton(state, model) }
       Box(Modifier.weight(2f), contentAlignment = Alignment.CenterEnd) { ModelPicker(state, model, pickerOpen) { pickerOpen = it } }
@@ -562,7 +593,7 @@ fun Composer(
 
 /** The switch between Normal and Plan: two halves in one outline, the one that is on filled. A click on either presses it. */
 @Composable
-private fun PlanSwitch(plan: Boolean, onToggle: () -> Unit) {
+private fun PlanSwitch(plan: Boolean, compact: Boolean, onToggle: () -> Unit) {
   val line = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
   val shape = RoundedCornerShape(6.dp)
   @Composable fun half(label: String, on: Boolean, ground: androidx.compose.ui.graphics.Color, tip: String) {
@@ -570,6 +601,15 @@ private fun PlanSwitch(plan: Boolean, onToggle: () -> Unit) {
       Text(label, maxLines = 1, softWrap = false, color = if (on) JewelTheme.globalColors.text.normal else j3.ui.shadeColor(j3.ui.J3Palette.soft),
            modifier = Modifier.background(if (on) ground else androidx.compose.ui.graphics.Color.Transparent).clickable(enabled = !on, onClick = onToggle).padding(horizontal = 10.dp, vertical = 3.dp))
     }
+  }
+  if (compact) {
+    // One word, the mode that is on. A click goes to the other.
+    org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(if (plan) "Plan mode is on. Click for Normal mode (⇧Tab)" else "Normal mode is on. Click for Plan mode (⇧Tab)") }) {
+      Text(if (plan) "Plan" else "Normal", maxLines = 1, softWrap = false,
+           modifier = Modifier.clip(shape).background(if (plan) j3.ui.shadeColor(j3.ui.J3Palette.planGround) else j3.ui.themeColor(j3.ui.ThemeKeys.SELECTION, j3.ui.J3Palette.selection))
+             .border(1.dp, line, shape).clickable(onClick = onToggle).padding(horizontal = 10.dp, vertical = 3.dp))
+    }
+    return
   }
   Row(Modifier.clip(shape).border(1.dp, line, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
     half("Normal", !plan, j3.ui.themeColor(j3.ui.ThemeKeys.SELECTION, j3.ui.J3Palette.selection), "Normal mode: the agent edits and runs commands (⇧Tab)")
@@ -595,7 +635,7 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel) {
     open = false
   }
   Box {
-    QuietButton(permissionsTip(state.permissionMode), onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }) {
+    QuietButton(permissionsTip(state.shownModes, state.permissionMode), onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }) {
       Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
            color = if (state.permissionMode == j3.permissions.PermissionMode.FULL_ACCESS) amber else colors.text.normal)
       Text("▾", color = colors.text.info, maxLines = 1, softWrap = false)
@@ -747,6 +787,8 @@ private fun AttachmentChip(attachment: Attachment, facts: AttachmentFacts?, mode
   }
 }
 
+private const val PREVIEW_LINES = 300
+private const val PREVIEW_CHARS = 40_000
 private const val THUMB_WIDTH = 48
 private const val THUMB_HEIGHT = 34
 
@@ -755,7 +797,7 @@ private const val THUMB_HEIGHT = 34
 private fun PastedTextPopup(attachment: Attachment, model: ChatViewModel, onClose: () -> Unit) {
   val colors = JewelTheme.globalColors
   // Null while it is read; then the text, or the word that it is gone.
-  val read by androidx.compose.runtime.produceState<Pair<Boolean, String?>>(false to null, attachment.path) { value = true to model.pastedText(attachment) }
+  val read by androidx.compose.runtime.produceState<Pair<Boolean, PastedRead?>>(false to null, attachment.path) { value = true to model.pastedText(attachment) }
   androidx.compose.ui.window.Popup(
     alignment = Alignment.BottomStart, onDismissRequest = onClose, properties = androidx.compose.ui.window.PopupProperties(focusable = true),
     onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) onClose(); true } else false },
@@ -766,16 +808,23 @@ private fun PastedTextPopup(attachment: Attachment, model: ChatViewModel, onClos
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       val text = read.second
+      // What is drawn at once is the start of the text: a long one is not laid out whole. Copy takes all that was read.
+      val shown = remember(text) { text?.let { previewOf(it.text, PREVIEW_LINES, PREVIEW_CHARS) } }
       when {
         !read.first -> Text("Reading…", color = colors.text.info)
-        text == null -> Text("The file is no longer there.", color = colors.text.info)
-        else -> androidx.compose.foundation.text.selection.SelectionContainer {
-          Text(text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp,
-               modifier = Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()).horizontalScroll(androidx.compose.foundation.rememberScrollState()))
+        text == null || shown == null -> Text("The file is no longer there.", color = colors.text.info)
+        else -> {
+          androidx.compose.foundation.text.selection.SelectionContainer {
+            Text(shown.text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp,
+                 modifier = Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()).horizontalScroll(androidx.compose.foundation.rememberScrollState()))
+          }
+          if (shown.cut || !text.whole) {
+            Text(if (text.whole) "The start of the text is shown. Copy takes all of it." else "The start of the text is shown. Copy takes its first 2 MB: the file has all of it.", color = colors.text.info, fontSize = 11.sp)
+          }
         }
       }
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (text != null) PillButton("Copy", primary = false, tip = null) { copyToClipboard(text) }
+        if (text != null) PillButton("Copy", primary = false, tip = null) { copyToClipboard(text.text) }
         PillButton("Close", primary = false, tip = null, onClick = onClose)
       }
     }

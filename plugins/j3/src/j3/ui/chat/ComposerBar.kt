@@ -86,5 +86,19 @@ fun composerNotes(mode: PermissionMode, queued: Int, chips: Int): List<ComposerN
   ComposerNote("Queued messages are not saved if j3 is closed.", warning = false).takeIf { queued > 0 },
 )
 
-/** The tooltip of the permissions button: the warning of the mode in force, or what it lets through. */
-fun permissionsTip(mode: PermissionMode): String = "Permissions: ${mode.warning ?: mode.description}"
+/**
+ * The tooltip of the permissions button: the warning of the mode in force, or what it lets through. An agent that is
+ * in a mode of its own, which the list shows as a line that cannot be picked, is said to be: what the thread's
+ * stored [mode] would say is not known to hold for it.
+ */
+fun permissionsTip(modes: ShownModes, mode: PermissionMode): String {
+  val inForce = modes.entries.getOrNull(modes.selected)
+  if (inForce != null && inForce.mode == null) return "Permissions: the agent is in a mode of its own (${inForce.label}). j3 does not know what it asks about."
+  val said = inForce?.mode?.takeIf { mode != PermissionMode.PLAN } ?: mode
+  return "Permissions: ${said.warning ?: said.description}"
+}
+
+/** Whether the box is so narrow, at [widthDp] wide, that the switch is drawn as one word: every control then keeps its place. */
+fun composerCompact(widthDp: Int): Boolean = widthDp < COMPACT_BELOW
+
+private const val COMPACT_BELOW = 420

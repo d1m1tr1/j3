@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import org.jetbrains.jewel.ui.component.TextField
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -93,6 +95,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   // The scripts of the folder may have changed while the user was in another window.
   val inFront = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
   LaunchedEffect(inFront) { if (inFront) model.reloadQuick() }
+  val sight = remember { ApprovalSight() }
+  androidx.compose.runtime.CompositionLocalProvider(LocalApprovalSight provides sight) {
   ProvideChatMarkdown {
   Column(Modifier.fillMaxSize()) {
   ThreadBar(state, tab)
@@ -222,7 +226,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     LaunchedEffect(growth) {
       if (follow && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
     }
-    Box(Modifier.weight(1f).fillMaxWidth()) {
+    Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { sight.view = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }) {
       if (state.items.isEmpty()) {
         Text("Say what you want done. ${state.agentName} will work in this thread's project folder.",
              color = JewelTheme.globalColors.text.info, modifier = Modifier.align(Alignment.Center))
@@ -270,21 +274,28 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     // Since when the card of the request Enter is for can be seen: the end of its block is in the list's window, and
     // this window has the focus. Null while it cannot: Enter then approves nothing.
     val enterKey = state.enter?.key
-    val cardSeen by remember(enterKey, state.blocks) {
-      androidx.compose.runtime.derivedStateOf {
-        val index = if (enterKey == null) -1 else blockOf(enterKey)
-        val layout = list.layoutInfo
-        layout.visibleItemsInfo.firstOrNull { it.index == index }?.let { cardInView(it.offset, it.offset + it.size, layout.viewportStartOffset, layout.viewportEndOffset) } == true
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+    var seenSince by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(enterKey) {
+      seenSince = null
+      // Looked at ten times a second while a request is open: the time starts when the card comes into sight, and
+      // starts again after every moment in which it was out of sight or the window was not in front.
+      while (enterKey != null) {
+        seenSince = if (sight.seen() && windowInfo.isWindowFocused) seenSince ?: monotonicMs() else null
+        delay(100)
       }
     }
-    var seenSince by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(enterKey, cardSeen, inFront) { seenSince = if (enterKey != null && cardSeen && inFront) monotonicMs() else null }
-    Composer(state, model, chooseFiles, approvalSeenSince = { seenSince })
+    // Asked again at the press itself: the card may have left the window since the last look.
+    Composer(state, model, chooseFiles, approvalSeenSince = { if (sight.seen() && windowInfo.isWindowFocused) seenSince else null })
+  }
   }
   }
   }
   }
 }
+
+/** Where the card of the request Enter is for says its place: see [ApprovalSight]. */
+internal val LocalApprovalSight = androidx.compose.runtime.compositionLocalOf<ApprovalSight?> { null }
 
 /**
  * Asks for the name and the command of a script and adds it to the thread's `j3.json`. The file is read before the
@@ -467,8 +478,11 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
   }
   // The one thing in the thread waiting for the user: drawn in the colours the list uses for "Approval".
   val shape = RoundedCornerShape(10.dp)
+  // The card Enter is for says where it is drawn, and that it is no longer drawn when it goes.
+  val sight = LocalApprovalSight.current?.takeIf { state.enter?.key == item.key }
+  androidx.compose.runtime.DisposableEffect(sight) { onDispose { sight?.card = null } }
   Column(
-    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.askGround), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.askLine), shape).padding(12.dp),
+    (if (sight == null) Modifier else Modifier.onGloballyPositioned { sight.card = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }).fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.askGround), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.askLine), shape).padding(12.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

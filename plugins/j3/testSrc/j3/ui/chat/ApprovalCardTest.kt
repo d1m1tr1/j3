@@ -265,13 +265,19 @@ class ApprovalCardTest {
   }
 
   @Test
-  fun `a card counts as seen when the end of its block is in the list's window`() {
-    assertEquals(true, cardInView(blockStart = 100, blockEnd = 400, viewStart = 0, viewEnd = 600))
-    // A block taller than the window whose end, where the card is, is in it.
-    assertEquals(true, cardInView(blockStart = -900, blockEnd = 580, viewStart = 0, viewEnd = 600))
-    // The card is below the window, or above it.
-    assertEquals(false, cardInView(blockStart = 300, blockEnd = 700, viewStart = 0, viewEnd = 600))
-    assertEquals(false, cardInView(blockStart = -500, blockEnd = -10, viewStart = 0, viewEnd = 600))
+  fun `a card counts as seen when all of it is in the list's window, and a card taller than the window when its buttons are`() {
+    assertEquals(true, cardInView(cardTop = 100, cardBottom = 400, viewTop = 0, viewBottom = 600))
+    assertEquals(true, cardInView(cardTop = 0, cardBottom = 600, viewTop = 0, viewBottom = 600))
+    // Taller than the window: its end, where the buttons are, is in the window and it fills the window above them.
+    assertEquals(true, cardInView(cardTop = -900, cardBottom = 580, viewTop = 0, viewBottom = 600))
+    // Part of it is above the window, or below it; all of it is.
+    assertEquals(false, cardInView(cardTop = -50, cardBottom = 300, viewTop = 0, viewBottom = 600))
+    assertEquals(false, cardInView(cardTop = 300, cardBottom = 700, viewTop = 0, viewBottom = 600))
+    assertEquals(false, cardInView(cardTop = -500, cardBottom = -10, viewTop = 0, viewBottom = 600))
+    assertEquals(false, cardInView(cardTop = -900, cardBottom = 20, viewTop = 0, viewBottom = 600))
+    // A card or a window that was not measured.
+    assertEquals(false, cardInView(cardTop = 10, cardBottom = 10, viewTop = 0, viewBottom = 600))
+    assertEquals(false, cardInView(cardTop = 10, cardBottom = 20, viewTop = 0, viewBottom = 0))
   }
 
   @Test

@@ -107,7 +107,20 @@ class ComposerBarTest {
 
   @Test
   fun `the tooltip of the permissions button says the mode's warning, or what it lets through`() {
-    assertEquals("Permissions: Asks before every edit and command", permissionsTip(PermissionMode.SUPERVISED))
-    assertEquals("Permissions: The agent decides for itself what to ask about.", permissionsTip(PermissionMode.AUTO))
+    assertEquals("Permissions: Asks before every edit and command", permissionsTip(modes(PermissionMode.SUPERVISED, PermissionMode.AUTO, selected = 0), PermissionMode.SUPERVISED))
+    assertEquals("Permissions: The agent decides for itself what to ask about.", permissionsTip(modes(PermissionMode.SUPERVISED, PermissionMode.AUTO, selected = 1), PermissionMode.AUTO))
+    // An agent that is in a mode of its own: j3 does not say of it what the thread's stored mode would say.
+    assertEquals("Permissions: the agent is in a mode of its own (Agent's own mode). j3 does not know what it asks about.",
+                 permissionsTip(modes(null, PermissionMode.SUPERVISED, selected = 0), PermissionMode.SUPERVISED))
+    // In plan mode no line of the list is the one in force: the mode itself is said.
+    assertEquals("Permissions: Reads and proposes; changes nothing until you accept", permissionsTip(all.copy(selected = 0), PermissionMode.PLAN))
+  }
+
+  @Test
+  fun `in a very narrow box the switch is one word, so that every control keeps its place`() {
+    assertEquals(false, composerCompact(widthDp = 705))
+    assertEquals(false, composerCompact(widthDp = 420))
+    assertEquals(true, composerCompact(widthDp = 419))
+    assertEquals(true, composerCompact(widthDp = 200))
   }
 }
