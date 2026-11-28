@@ -136,7 +136,10 @@ private val ALONE_HERE = System.getProperty("os.name").startsWith("Mac", ignoreC
 @Volatile
 internal var noAloneLauncher = false
 
-/** What a command that only shows something answers where the limit should hold and could not be set: it is not run. */
+/**
+ * What a command that only shows something answers when it is not run: the limit should hold and could not be set,
+ * or the only git on the search path is a file of the folder the command looks at.
+ */
 internal const val NOT_ALONE = "j3 could not keep git from starting a program here, so it did not run git."
 
 @Volatile
@@ -181,39 +184,114 @@ private const val PROBE_SECONDS = 10L
 /** The program at `/usr/bin/git` on macOS: it finds the developer tools and becomes their git. To find them it may start a program. */
 private val GIT_SHIM = Path.of("/usr/bin/git")
 
-/** The search path that [toolsGit] was last found for, and what was found. */
+private val GIT_NAMES = if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) listOf("git.exe", "git") else listOf("git")
+
+/** A seam for tests: the search path that git is looked for on, in place of the one of this process. */
 @Volatile
-private var toolsGitFound: Pair<String?, String>? = null
+internal var searchPathForGit: String? = null
 
 /**
- * The git that [GIT_SHIM] becomes, when `git` on the search path is that program; null otherwise, and when it
- * cannot be told. A command that may start no process is started as this one: under the limit the shim could not
- * look for it.
+ * A `git` of the search path. [written] is its path as the search path names it, and [real] the same with every
+ * link followed. [plain]: no folder on the way to [written] is a link.
  */
-internal fun toolsGit(searchPath: String? = System.getenv("PATH"), xcrun: Path = Path.of("/usr/bin/xcrun")): String? {
-  toolsGitFound?.let { (path, found) -> if (path == searchPath && Files.isExecutable(Path.of(found))) return found }
-  val first = searchPath.orEmpty().split(java.io.File.pathSeparatorChar).filter { it.isNotEmpty() }.map { Path.of(it).resolve("git") }.firstOrNull { Files.isExecutable(it) } ?: return null
-  val isShim = try { first.toRealPath() == GIT_SHIM.toRealPath() } catch (_: IOException) { false }
-  if (!isShim || !Files.isExecutable(xcrun)) return null
-  val found = try {
-    runProcess("/", listOf(xcrun.toString(), "-f", "git"), 30, maxOutputBytes = 4096).takeIf { it.ok }?.output?.takeIf { it.startsWith("/") && Files.isExecutable(Path.of(it)) }
+private class GitOnPath(val written: Path, val real: Path, val plain: Boolean)
+
+/** Every git of [searchPath], first to last. [unsure]: the search path has an entry that is not a whole path, and what lies there is not known. */
+private class GitsOnPath(val searchPath: String?, val xcrun: Path, val gits: List<GitOnPath>, val unsure: Boolean)
+
+/** What was last found on a search path. */
+@Volatile
+private var gitsFound: GitsOnPath? = null
+
+/** The git that [GIT_SHIM] becomes, as [xcrun] names it; null when it cannot be told. */
+private fun toolsGit(xcrun: Path): Path? {
+  if (!Files.isExecutable(xcrun)) return null
+  return try {
+    runProcess("/", listOf(xcrun.toString(), "-f", "git"), 30, maxOutputBytes = 4096).takeIf { it.ok }?.output?.takeIf { it.startsWith("/") }?.let { Path.of(it) }?.takeIf { Files.isExecutable(it) }
   }
   catch (_: GitUnavailable) {
     null
-  } ?: return null
-  toolsGitFound = searchPath to found
-  return found
+  }
+  catch (_: java.nio.file.InvalidPathException) {
+    null
+  }
+}
+
+private fun gitOnPath(written: Path): GitOnPath? {
+  if (!Files.isExecutable(written) || Files.isDirectory(written)) return null
+  return try {
+    GitOnPath(written, written.toRealPath(), written.parent?.let { it.toRealPath() == it } == true)
+  }
+  catch (_: IOException) {
+    null
+  }
 }
 
 /**
- * [command] as it is started so that it can start no process. The command as it is on a system without the limit
- * ([ALONE_HERE]). Null where the limit should hold and could not be set: the command is then not run.
+ * The gits of [searchPath]. Only an entry that is a whole path counts: any other entry names a folder by where the
+ * command runs. The system's own git of macOS ([GIT_SHIM]) is listed as the git it becomes, when [xcrun] can say
+ * which that is: under the limit the shim could not look for it.
+ *
+ * What was found is kept for as long as the search path is the same and the files are there.
  */
-private fun aloneCommand(command: List<String>): List<String>? {
-  if (!ALONE_HERE) return command
-  val launcher = aloneLauncherNow() ?: return null
-  val git = if (command.firstOrNull() == "git") toolsGit() else null
-  return launcher + if (git == null) command else listOf(git) + command.drop(1)
+private fun gitsOnPath(searchPath: String?, xcrun: Path): GitsOnPath {
+  gitsFound?.let { kept -> if (kept.searchPath == searchPath && kept.xcrun == xcrun && kept.gits.isNotEmpty() && kept.gits.all { Files.isExecutable(it.real) }) return kept }
+  val entries = if (searchPath.isNullOrEmpty()) emptyList() else searchPath.split(java.io.File.pathSeparatorChar)
+  val shim = try { GIT_SHIM.toRealPath() } catch (_: IOException) { null }
+  val gits = ArrayList<GitOnPath>()
+  var unsure = false
+  // A shim whose git could not be told is asked about again the next time.
+  var keep = true
+  for (entry in entries) {
+    val folder = try { Path.of(entry) } catch (_: java.nio.file.InvalidPathException) { continue }
+    if (entry.isEmpty() || !folder.isAbsolute) {
+      unsure = true
+      continue
+    }
+    val git = GIT_NAMES.firstNotNullOfOrNull { gitOnPath(folder.resolve(it).normalize()) } ?: continue
+    val tools = if (git.real == shim) toolsGit(xcrun)?.let { gitOnPath(it) } else null
+    if (git.real == shim && tools == null) keep = false
+    gits += tools ?: git
+  }
+  return GitsOnPath(searchPath, xcrun, gits, unsure).also { if (keep) gitsFound = it }
+}
+
+/** The git for a command that only shows something. [path] is null when there is none. [refused]: a git was passed over, or may have been. */
+internal class DisplayGit(val path: String?, val refused: Boolean)
+
+/**
+ * The git that a command which only shows something in [dir] is started as: always a whole path, and never a file
+ * of [dir]. It is the first git of [searchPath] that does not lie in [dir], with links followed on both sides. A
+ * repository can hold a file called `git`, and a search path can name the folder a command runs in: looking at a
+ * folder must not run that file.
+ *
+ * The path is the one the search path names. It is the path with every link followed when a folder on the way is a
+ * link, or the written path lies in [dir]: a link in [dir] can lead elsewhere a moment later.
+ */
+internal fun displayGit(dir: String, searchPath: String? = searchPathForGit ?: System.getenv("PATH"), xcrun: Path = Path.of("/usr/bin/xcrun")): DisplayGit {
+  val work = try { Path.of(dir).toRealPath() } catch (_: Exception) { return DisplayGit(null, true) }
+  val found = gitsOnPath(searchPath, xcrun)
+  var refused = found.unsure
+  for (git in found.gits) {
+    if (git.real.startsWith(work)) {
+      refused = true
+      continue
+    }
+    return DisplayGit((if (git.plain && !git.written.startsWith(work)) git.written else git.real).toString(), false)
+  }
+  return DisplayGit(null, refused)
+}
+
+/**
+ * [command] as a command that only shows something in [dir] is started: git by a whole path ([displayGit]), and
+ * on macOS so that it can start no process. Null when the command is not run: the limit should hold and could not
+ * be set, or the only git there is was passed over. Fails with [GitUnavailable] when there is no git.
+ */
+private fun aloneCommand(dir: String, command: List<String>): List<String>? {
+  val launcher = if (ALONE_HERE) aloneLauncherNow() ?: return null else emptyList()
+  if (command.firstOrNull() != "git") return launcher + command
+  val git = displayGit(dir)
+  return launcher + (git.path ?: if (git.refused) return null else throw GitUnavailable()) + command.drop(1)
 }
 
 /** The shell could not set the limit: the command was not started. */
@@ -264,6 +342,8 @@ internal fun showGit(
   stdin: ByteArray? = null,
 ): GitRun = oneGitAtATime(dir) {
   if (ALONE_HERE && aloneLauncherNow() == null) return@oneGitAtATime GitRun(false, ByteArray(0), NOT_ALONE)
+  // Said here: the listing of the settings below would fail for the same reason, and say less.
+  if (displayGit(dir).let { it.path == null && it.refused }) return@oneGitAtATime GitRun(false, ByteArray(0), NOT_ALONE)
   val settings = showSettings(dir, extraEnvironment) ?: return@oneGitAtATime GitRun(false, ByteArray(0), "git could not list its settings.")
   runGit(dir, *args, extraEnvironment = extraEnvironment + settings, maxOutputBytes = maxOutputBytes, unset = SHOW_UNSET, stdin = stdin, alone = true)
 }
@@ -299,7 +379,7 @@ internal fun runProcess(
 ): GitRun {
   run {
     val limited = alone && ALONE_HERE
-    val started = if (alone) aloneCommand(command) ?: return GitRun(false, ByteArray(0), NOT_ALONE) else command
+    val started = if (alone) aloneCommand(dir, command) ?: return GitRun(false, ByteArray(0), NOT_ALONE) else command
     val builder = ProcessBuilder((GROUP_LAUNCHER ?: emptyList()) + started).directory(Path.of(dir).toFile())
     val grouped = GROUP_LAUNCHER != null
     // By its name: a path that is not of the default file system has no `toFile`, and a restore works with such paths in the app.
@@ -699,7 +779,7 @@ private const val KILL_WAIT_SECONDS = 5L
  */
 internal fun gitFields(dir: String, limit: Int, vararg args: String): List<String>? = oneGitAtATime(dir) {
   val settings = showSettings(dir, emptyMap()) ?: return@oneGitAtATime null
-  val command = aloneCommand(listOf("git") + args) ?: return@oneGitAtATime null
+  val command = aloneCommand(dir, listOf("git") + args) ?: return@oneGitAtATime null
   runFields(dir, command, limit, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + settings, SHOW_UNSET)
 }
 

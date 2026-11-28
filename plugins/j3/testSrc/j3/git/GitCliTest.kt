@@ -377,20 +377,86 @@ class GitCliTest {
   }
 
   @Test
-  fun `a command that may start no process is started as the git the system's own git would become`() {
-    val dir = Files.createTempDirectory("j3-git")
-    val bin = Files.createDirectories(dir.resolve("bin"))
-    val own = Files.writeString(bin.resolve("git"), "#!/bin/sh\n")
-    own.toFile().setExecutable(true)
-    // Another git comes first on the search path: it is used as it is.
-    assertEquals(null, toolsGit("$bin:/usr/bin"))
-    assertEquals(null, toolsGit(dir.resolve("empty").toString()))
+  fun `the git for a command that only shows something is a whole path outside the folder it looks at`() {
+    val dir = Files.createTempDirectory("j3-git").toRealPath()
+    val work = Files.createDirectories(dir.resolve("work"))
+    fun program(folder: java.nio.file.Path): java.nio.file.Path {
+      val git = Files.writeString(Files.createDirectories(folder).resolve("git"), "#!/bin/sh\n")
+      git.toFile().setExecutable(true)
+      return git
+    }
+    val own = program(dir.resolve("bin"))
+    val inside = program(work.resolve("tools"))
+    program(work)
+    val empty = Files.createDirectories(dir.resolve("empty"))
+    fun found(path: String?, folder: java.nio.file.Path = work) = displayGit(folder.toString(), path).let { it.path to it.refused }
+    // The first git of the search path, as it is named there.
+    assertEquals(own.toString() to false, found("$empty:${own.parent}:/usr/bin"))
+    // An entry that is not a whole path names a folder by where the command runs: it is passed over.
+    assertEquals(own.toString() to false, found(".:tools::${own.parent}"))
+    // A git in the folder is passed over, under any name of the folder, and so is a link to it.
+    val alias = Files.createSymbolicLink(dir.resolve("alias"), work)
+    val linked = Files.createDirectories(dir.resolve("linked"))
+    Files.createSymbolicLink(linked.resolve("git"), inside)
+    assertEquals(own.toString() to false, found("$work:${inside.parent}:$alias:$alias/tools:$linked:${own.parent}"))
+    assertEquals(null to true, found("$work:$alias/tools:$linked"))
+    assertEquals(null to true, found("."))
+    // A folder on the way that is a link: the git is started by where the link led when it was looked at.
+    val way = Files.createSymbolicLink(dir.resolve("way"), own.parent)
+    assertEquals(own.toString() to false, found(way.toString()))
+    // The same search path gives another folder the git that lies in the first one.
+    assertEquals(inside.toString() to false, found("${inside.parent}:${own.parent}", empty))
+    // No git: none is found, and none was passed over.
+    assertEquals(null to false, found(empty.toString()))
+    assertEquals(null to false, found(""))
+    assertEquals(null to false, found(null))
+    // A folder that is not there has no git.
+    assertEquals(null to true, found(own.parent.toString(), dir.resolve("gone")))
+    // A git that is gone is looked for again.
+    Files.delete(own)
+    assertEquals(null to false, found("$empty:${own.parent}"))
     val shim = java.nio.file.Path.of("/usr/bin/git")
     org.junit.jupiter.api.Assumptions.assumeTrue(startsNothing() && Files.isExecutable(shim))
-    val real = toolsGit("/usr/bin:$bin")
+    // The system's own git is started as the git it would become.
+    val real = found("/usr/bin").first
     assertTrue(real != null && real != shim.toString() && Files.isExecutable(java.nio.file.Path.of(real)), "$real")
-    // Without the program that finds the tools nothing is known.
-    assertEquals(null, toolsGit("/usr/bin:$dir", xcrun = dir.resolve("no-xcrun")))
+    // Without the program that finds the tools it is started as it is.
+    assertEquals(shim.toString(), displayGit(work.toString(), "/usr/bin:$dir", xcrun = dir.resolve("no-xcrun")).path)
+  }
+
+  @Test
+  fun `a command that only shows something never runs a git of the folder it looks at`() {
+    org.junit.jupiter.api.Assumptions.assumeTrue(startsNothing(), "this system cannot keep a command from starting a process")
+    val dir = Files.createTempDirectory("j3-git").toRealPath()
+    val work = Files.createDirectories(dir.resolve("work"))
+    val empty = Files.createDirectories(dir.resolve("empty"))
+    val marker = dir.resolve("ran")
+    // Written by the shell itself: under the limit a script can still do that.
+    val planted = Files.writeString(work.resolve("git"), "#!/bin/sh\n: > '$marker'\n")
+    planted.toFile().setExecutable(true)
+    try {
+      // The search path names the folder a command runs in, and then the folder itself.
+      for (path in listOf(".:$empty", ":$empty", "$work:$empty")) {
+        searchPathForGit = path
+        val shown = showGit(work.toString(), "--version")
+        assertFalse(shown.ok, path)
+        assertEquals(NOT_ALONE, shown.errors, path)
+        assertEquals(null, gitFields(work.toString(), 5, "--version"), path)
+        assertFalse(Files.exists(marker), "the git of the folder was started with the search path $path")
+      }
+      // No git anywhere: nothing runs, and that is not an answer.
+      searchPathForGit = empty.toString()
+      org.junit.jupiter.api.Assertions.assertThrows(GitUnavailable::class.java) { showGit(work.toString(), "--version") }
+      org.junit.jupiter.api.Assertions.assertThrows(GitUnavailable::class.java) { gitFields(work.toString(), 5, "--version") }
+      // The git of the folder is passed over for the next one of the search path.
+      searchPathForGit = "$work:$empty:${System.getenv("PATH")}"
+      assertTrue(showGit(work.toString(), "--version").output.startsWith("git version"))
+      assertEquals(emptyList<String>(), gitFields(work.toString(), 5, "--version"))
+    }
+    finally {
+      searchPathForGit = null
+    }
+    assertFalse(Files.exists(marker))
   }
 
   @Test
