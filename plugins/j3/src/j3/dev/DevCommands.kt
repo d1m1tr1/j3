@@ -139,6 +139,14 @@ internal class DevCommands : ProjectActivity {
           "layout" -> layout(project)
           "board1" -> board1(project)
           "inbox" -> inbox(project)
+          "locate" -> {
+            // Asks for the row of the thread in front, as the button of the header does.
+            val controller = project.service<j3.ui.ThreadsController>()
+            val front = controller.visibleId()
+            controller.locateOpen()
+            delay(1500)
+            LOG.info("j3 dev locate: front=${front?.take(4)} target=${j3.ui.locateTarget(controller.state.value, front)} asked=${controller.locate.value == null} filter=${controller.projectFilter.value}")
+          }
           "statusbar" -> {
             // What the bottom bar says, and which of the platform's widgets are still on.
             delay(1500)
@@ -479,6 +487,8 @@ internal class DevCommands : ProjectActivity {
     make("Clone a project") { it.copy(outcome = done, finishedAt = now - 7 * 60_000, readAt = now) }
     make("Snapshot restore") { it.copy(outcome = j3.threads.TurnOutcome.FAILED, finishedAt = now - 2 * 60_000, readAt = now, problem = "Agent process exited (code 1)") }
     make("Rewind from here") { it.copy(outcome = j3.threads.TurnOutcome.LIMITED, finishedAt = now - 5 * 60_000, readAt = now, limitedUntil = now / 1000 + 72 * 60) }
+    // No message yet: the draft row.
+    make("New thread") { it }
     make("Palette search") { it.copy(pinned = true, outcome = done, finishedAt = now - 2 * 3_600_000L, readAt = now) }
     board1(project)
     val state = project.service<j3.ui.ThreadsController>().state.value

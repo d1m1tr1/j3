@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test
 /** The list's search, with what the message index found. */
 class ThreadsSearchTest {
   private fun thread(id: String, title: String, project: String = "/x/alpha", state: ThreadState = ThreadState.IDLE) =
-    J3Thread(id, title, project, "replay", null, state, null, 0, 0)
+    J3Thread(id, title, project, "replay", null, state, "session-$id", 0, 0)
 
   private fun hit(threadId: String, key: String, snippet: String) = PaletteItem.MessageItem(threadId, key, snippet, "title of $threadId")
 

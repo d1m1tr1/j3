@@ -16,6 +16,7 @@ internal object J3Icons {
   val Notifications: Icon = icon("notifications")
   val AddToMessage: Icon = icon("addToMessage")
   val Locate: Icon = icon("locate")
+  val Filter: Icon = icon("filter")
   val Refresh: Icon = icon("refresh")
   val Search: Icon = icon("search")
   val Settings: Icon = icon("settings")

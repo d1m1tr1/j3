@@ -10,7 +10,8 @@ import org.junit.jupiter.api.Test
 
 class ThreadsPanelStateTest {
   private fun thread(id: String, project: String, state: ThreadState, updatedAt: Long = 0) =
-    J3Thread(id, "Title $id", project, "replay", null, state, null, 0, updatedAt)
+    // With a session of the agent: a thread that has had a message. One without is a draft.
+    J3Thread(id, "Title $id", project, "replay", null, state, "session-$id", 0, updatedAt)
 
   // --- the inbox: sections ---------------------------------------------------------------------------------------------
 
@@ -152,6 +153,69 @@ class ThreadsPanelStateTest {
     val flat = threadsPanelState(threads, now)
     assertEquals(listOf("Needs you", "Working", "Done, not settled", "Settled"), flat.groups.map { it.title })
     assertEquals(listOf("Scratch · Replay", "beta · Replay", "alpha · Replay"), flat.groups[2].rows.map { it.subtitle })
+  }
+
+  // --- the draft row, and finding the open thread -------------------------------------------------------------------------
+
+  private fun draft(id: String, project: String = "/x/alpha") = J3Thread(id, "New thread", project, "replay", null, ThreadState.IDLE, null, 0, 0)
+
+  @Test
+  fun `a thread with no message yet is a draft row above every section, and is in no section's count`() {
+    val state = threadsPanelState(listOf(thread("W", "/x/alpha", ThreadState.WORKING), draft("N"), thread("B", "/x/alpha", ThreadState.IDLE), draft("P").copy(pinned = true)), now)
+    assertEquals(listOf(DRAFT_ID, WORKING_ID, DONE_ID), state.groups.map { it.id })
+    assertEquals(listOf(false, true, true), state.groups.map { it.headed })
+    val row = state.groups[0].rows.first()
+    assertEquals(listOf("New thread", "draft", "alpha · not started", "", RowKind.DRAFT), listOf(row.title, row.chip, row.subtitle, row.time, row.kind))
+    // A pinned draft is a draft: there is nothing of it to keep at the top yet.
+    assertEquals(listOf("N", "P"), state.groups[0].rows.map { it.threadId })
+    assertEquals(listOf("B"), state.groups[2].rows.map { it.threadId })
+    assertEquals(0 to 1, state.needsYouCount to state.workingCount)
+    // Next and Previous thread go through it, and a search finds it.
+    assertEquals(listOf("N", "P", "W", "B"), shownThreadIds(state, collapsed = INITIALLY_COLLAPSED))
+    assertEquals(listOf(DRAFT_ID), state.search("new thr").groups.map { it.id })
+  }
+
+  @Test
+  fun `a thread is a draft until its first message - a turn that runs, ended, or a session of the agent ends that`() {
+    assertTrue(isDraft(draft("N")))
+    assertEquals(false, isDraft(draft("N").copy(turnStartedAt = 5, state = ThreadState.WORKING)))
+    assertEquals(false, isDraft(draft("N").copy(turnStartedAt = 5)))
+    assertEquals(false, isDraft(draft("N").copy(finishedAt = 9, outcome = TurnOutcome.FAILED)))
+    assertEquals(false, isDraft(draft("N").copy(sessionId = "s")))
+    assertEquals(false, isDraft(draft("N").copy(state = ThreadState.SETTLED)))
+    // A settled thread that never had a message is with the settled.
+    assertEquals(listOf(SETTLED_ID), threadsPanelState(listOf(draft("N").copy(state = ThreadState.SETTLED)), now).groups.map { it.id })
+  }
+
+  @Test
+  fun `the open thread is found by its section and its place there, and by its place among what the list draws`() {
+    val state = threadsPanelState(listOf(
+      draft("N"), thread("W", "/x/alpha", ThreadState.WORKING), thread("B", "/x/alpha", ThreadState.IDLE), thread("C", "/x/alpha", ThreadState.IDLE),
+      thread("S", "/x/alpha", ThreadState.SETTLED), thread("T", "/x/alpha", ThreadState.SETTLED),
+    ), now)
+    assertEquals(DRAFT_ID to 0, locateTarget(state, "N"))
+    assertEquals(DONE_ID to 1, locateTarget(state, "C"))
+    assertEquals(SETTLED_ID to 1, locateTarget(state, "T"))
+    assertEquals(null, locateTarget(state, "gone"))
+    assertEquals(null, locateTarget(state, null))
+    // What the list draws, from the top: the draft row (no head), a head and a row, a head and two rows, a head and two rows.
+    assertEquals(0, listIndex(state, emptySet(), DRAFT_ID to 0))
+    assertEquals(2, listIndex(state, emptySet(), WORKING_ID to 0))
+    assertEquals(5, listIndex(state, emptySet(), DONE_ID to 1))
+    assertEquals(8, listIndex(state, emptySet(), SETTLED_ID to 1))
+    // A closed section before it draws its head only.
+    assertEquals(6, listIndex(state, setOf(DONE_ID), SETTLED_ID to 1))
+    assertEquals(null, listIndex(state, emptySet(), "nothing" to 0))
+  }
+
+  @Test
+  fun `a filter by project that leaves a section empty leaves its head out`() {
+    val threads = listOf(thread("W", "/x/alpha", ThreadState.WORKING), thread("E", "/x/beta", ThreadState.WAITING), thread("B", "/x/beta", ThreadState.IDLE), thread("S", "/x/alpha", ThreadState.SETTLED))
+    assertEquals(listOf(NEEDS_YOU_ID, WORKING_ID, DONE_ID, SETTLED_ID), threadsPanelState(threads, now).groups.map { it.id })
+    assertEquals(listOf(WORKING_ID, SETTLED_ID), threadsPanelState(shownInProject(threads, "/x/alpha"), now).groups.map { it.id })
+    assertEquals(listOf(NEEDS_YOU_ID, DONE_ID), threadsPanelState(shownInProject(threads, "/x/beta"), now).groups.map { it.id })
+    // The field too.
+    assertEquals(listOf(DONE_ID), threadsPanelState(threads, now).search("title b").groups.map { it.id })
   }
 
   // --- what a waiting thread waits for --------------------------------------------------------------------------------

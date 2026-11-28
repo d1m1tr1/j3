@@ -61,9 +61,29 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val controller = project.service<ThreadsController>()
-    toolWindow.setTitleActions(listOf(object : DumbAwareAction("New Thread", "Start a new thread", AllIcons.General.Add) {
-      override fun actionPerformed(e: AnActionEvent) = controller.actions.newThread()
-    }))
+    toolWindow.setTitleActions(listOf(
+      object : DumbAwareAction("New Thread", "Start a new thread", AllIcons.General.Add) {
+        override fun actionPerformed(e: AnActionEvent) = controller.actions.newThread()
+      },
+      // The list of the chooser in the top bar: both show and set the same filter.
+      object : DumbAwareAction("Filter by Project", "Show the threads of one project", j3.ui.windows.J3Icons.Filter), com.intellij.openapi.actionSystem.Toggleable {
+        override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+        override fun update(e: AnActionEvent) = com.intellij.openapi.actionSystem.Toggleable.setSelected(e.presentation, controller.projectFilter.value != null)
+        override fun actionPerformed(e: AnActionEvent) {
+          val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
+            .createActionGroupPopup("Filter by Project", projectFilterGroup(controller), e.dataContext, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+          val button = e.inputEvent?.component
+          if (button != null) popup.showUnderneathOf(button) else popup.showInBestPositionFor(e.dataContext)
+        }
+      },
+      object : DumbAwareAction("Locate Open Thread", "Show the row of the thread whose tab is in front", j3.ui.windows.J3Icons.Locate) {
+        override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+        override fun update(e: AnActionEvent) {
+          e.presentation.isEnabled = controller.visibleId() != null
+        }
+        override fun actionPerformed(e: AnActionEvent) = controller.locateOpen()
+      },
+    ))
     // In the menu of the header's three dots.
     toolWindow.setAdditionalGearActions(DefaultActionGroup(object : com.intellij.openapi.project.DumbAwareToggleAction("Group by Project", "Show the done threads under their projects", null) {
       override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
@@ -77,9 +97,23 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
       val hits by controller.messageHits.collectAsState()
       val typeQuery by controller.typeQuery.collectAsState()
       val clone by controller.clone.collectAsState()
-      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone)
+      val locate by controller.locate.collectAsState()
+      ThreadsPanel(state, controller.actions, bar, hits, typeQuery, clone, locate)
     }
   }
+}
+
+/** One entry for each project of the switcher: picking it shows only that project's threads. For the top bar and for the list's header. */
+internal fun projectFilterGroup(controller: ThreadsController): DefaultActionGroup {
+  val group = DefaultActionGroup()
+  for (choice in controller.projectChoices()) {
+    group.add(object : com.intellij.openapi.project.DumbAwareToggleAction("${choice.name}   ${choice.threads}") {
+      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+      override fun isSelected(e: AnActionEvent) = controller.projectFilter.value == choice.path
+      override fun setSelected(e: AnActionEvent, state: Boolean) = controller.showProject(choice.path)
+    })
+  }
+  return group
 }
 
 /** Keeps the thread list in step with the store and carries out what the list asks for. */
@@ -104,6 +138,19 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** Whether the done threads are shown under their projects. Kept between starts. Declared before `_state`: reading the list uses it. */
   val byProject = MutableStateFlow(com.intellij.ide.util.PropertiesComponent.getInstance().getBoolean(GROUP_BY_PROJECT_KEY))
+
+  /** The thread whose row the list is asked to show; null when it has shown it. */
+  val locate = MutableStateFlow<String?>(null)
+
+  /**
+   * Shows the row of the thread whose tab is in front: with another project picked the filter is taken off, and
+   * the list opens the row's section and scrolls to it.
+   */
+  fun locateOpen() {
+    val id = visibleId() ?: return
+    if (id !in _state.value.threadIds) showProject(null)
+    locate.value = id
+  }
 
   fun groupByProject(on: Boolean) {
     byProject.value = on
@@ -351,6 +398,7 @@ internal class ThreadsController(private val project: Project, private val scope
     undoSettle = { id -> settle(id, false) },
     shown = { ids -> shown.value = ids },
     search = ::searchMessages,
+    located = { locate.value = null },
     addProject = ::addProject,
     cancelClone = ::cancelClone,
     startWithoutProject = {

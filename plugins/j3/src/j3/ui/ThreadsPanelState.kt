@@ -25,8 +25,14 @@ const val WORKING_ID = "working"
 const val DONE_ID = "done"
 const val SETTLED_ID = "settled"
 
+/** The id of the rows of the threads that have no message yet. They are above every section, under no head. */
+const val DRAFT_ID = "draft"
+
 /** How a row of the list is drawn. */
 enum class RowKind {
+  /** A thread with no message yet: its title with `draft`, then the project and `not started`. */
+  DRAFT,
+
   /** Two lines: the title with a mark for the cause, then what the thread waits for and for how long. */
   NEEDS_YOU,
 
@@ -233,7 +239,44 @@ fun childrenShown(row: ThreadRow, closed: Set<String>): List<SubagentRow> = if (
  * A section of the list. [id] is what the list tells its sections apart by: a project can have the name of one of
  * the list's own sections, and is still a section of its own.
  */
-data class ThreadGroup(val title: String, val rows: List<ThreadRow>, val id: String = title)
+data class ThreadGroup(val title: String, val rows: List<ThreadRow>, val id: String = title) {
+  /** Whether the group is drawn under a head with its title and its count. The drafts are not. */
+  val headed: Boolean get() = id != DRAFT_ID
+}
+
+/**
+ * Where the row of [threadId] is in the list: the id of its section and its place there. Null for no thread and for
+ * one the list has no row for.
+ */
+fun locateTarget(state: ThreadsPanelState, threadId: String?): Pair<String, Int>? {
+  if (threadId == null) return null
+  for (group in state.groups) {
+    val at = group.rows.indexOfFirst { it.threadId == threadId }
+    if (at >= 0) return group.id to at
+  }
+  return null
+}
+
+/**
+ * The place of [target] among what the list draws from the top, heads and rows counted alike, for scrolling to it.
+ * A section in [collapsed] before it draws its head only. Null when the list has no such section.
+ */
+fun listIndex(state: ThreadsPanelState, collapsed: Set<String>, target: Pair<String, Int>): Int? {
+  var at = 0
+  for (group in state.groups) {
+    val head = if (group.headed) 1 else 0
+    if (group.id == target.first) return at + head + target.second
+    at += head + if (group.id in collapsed) 0 else group.rows.size
+  }
+  return null
+}
+
+/**
+ * Whether [thread] has had no message yet: no turn of it runs or ended, and no agent has a session for it. Such a
+ * thread is drawn as a draft.
+ */
+fun isDraft(thread: J3Thread): Boolean =
+  thread.state == ThreadState.IDLE && thread.sessionId == null && thread.turnStartedAt == null && thread.finishedAt == null && thread.outcome == null
 
 data class ThreadsPanelState(
   val groups: List<ThreadGroup>,
@@ -527,6 +570,7 @@ fun threadsPanelState(
       // Under its project's heading a row does not say the project again.
       RowKind.DONE -> if (underProject) listOf(thread.branch, agent(thread)) else listOf(project(thread), agent(thread).takeIf { lines == null })
       RowKind.SETTLED, RowKind.FOUND -> listOf(project(thread), agent(thread))
+      RowKind.DRAFT -> listOf(project(thread), "not started")
     }
     return ThreadRow(
       threadId = thread.id,
@@ -540,7 +584,11 @@ fun threadsPanelState(
       pinMark = thread.pinned && !inPinned,
       lines = lines,
       note = note,
-      chip = if (kind != RowKind.NEEDS_YOU) "" else waits?.chip ?: status.label,
+      chip = when (kind) {
+        RowKind.NEEDS_YOU -> waits?.chip ?: status.label
+        RowKind.DRAFT -> "draft"
+        else -> ""
+      },
       kind = kind,
       time = when {
         thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
@@ -554,7 +602,11 @@ fun threadsPanelState(
   val groups = ArrayList<ThreadGroup>()
   val needing = threads.filter { it.state != ThreadState.SETTLED && needsUser(it, status(it)) }
   val needingIds = needing.mapTo(HashSet()) { it.id }
-  val idle = threads.filter { it.state == ThreadState.IDLE && it.id !in needingIds }
+  // Above every section, and in no section's count.
+  val drafts = threads.filter { isDraft(it) && it.id !in needingIds }
+  if (drafts.isNotEmpty()) groups += ThreadGroup("", drafts.map { row(it, RowKind.DRAFT, inPinned = true) }, DRAFT_ID)
+  val draftIds = drafts.mapTo(HashSet()) { it.id }
+  val idle = threads.filter { it.state == ThreadState.IDLE && it.id !in needingIds && it.id !in draftIds }
   val pinned = idle.filter { it.pinned }
   if (pinned.isNotEmpty()) groups += ThreadGroup(PINNED, pinned.map { row(it, RowKind.DONE, inPinned = true) }, PINNED_ID)
   if (needing.isNotEmpty()) groups += ThreadGroup("Needs you", needing.map { row(it, RowKind.NEEDS_YOU) }, NEEDS_YOU_ID)

@@ -66,14 +66,7 @@ internal class J3ProjectAction : com.intellij.openapi.wm.impl.ExpandableComboAct
   override fun createPopup(event: AnActionEvent): com.intellij.openapi.ui.popup.JBPopup? {
     val project = event.project ?: return null
     val controller = project.service<ThreadsController>()
-    val group = DefaultActionGroup()
-    for (choice in controller.projectChoices()) {
-      group.add(object : DumbAwareToggleAction("${choice.name}   ${choice.threads}") {
-        override fun getActionUpdateThread() = ActionUpdateThread.EDT
-        override fun isSelected(e: AnActionEvent) = controller.projectFilter.value == choice.path
-        override fun setSelected(e: AnActionEvent, state: Boolean) = controller.showProject(choice.path)
-      })
-    }
+    val group = projectFilterGroup(controller)
     group.addSeparator()
     group.add(object : DumbAwareAction("Add Project…") {
       override fun actionPerformed(e: AnActionEvent) = controller.addProject()

@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.border
@@ -67,6 +68,8 @@ class ThreadsPanelActions(
   val shown: (threadIds: List<String>) -> Unit = {},
   /** The search field changed. */
   val search: (query: String) -> Unit = {},
+  /** The list has shown the row it was asked to find. */
+  val located: () -> Unit = {},
   val addProject: () -> Unit = {},
   /** Cancel on a running clone, Dismiss on a failed one. */
   val cancelClone: () -> Unit = {},
@@ -86,6 +89,8 @@ fun SectionLabel(text: String, trailing: String = "", modifier: Modifier = Modif
 @Composable
 fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = ThreadsPanelActions(), bar: SettleBar? = null, hits: MessageHits = MessageHits(), typeQuery: String? = null,
   clone: j3.projects.CloneNotice? = null,
+  /** The thread whose row the list opens its section for and scrolls to; null for none. */
+  locate: String? = null,
 ) {
   LaunchedEffect(Unit) { LOG.info("j3 threads panel composed") }
   val dim = JewelTheme.globalColors.text.info
@@ -104,11 +109,20 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   // Next and Previous go through the rows that are on show, so the list says which those are.
   val shownIds = remember(shown, typed, collapsed) { idsOfShown(shown, typed, collapsed) }
   LaunchedEffect(shownIds) { actions.shown(shownIds) }
+  val list = androidx.compose.foundation.lazy.rememberLazyListState()
+  LaunchedEffect(locate, state.threadIds) {
+    val target = locateTarget(state, locate) ?: return@LaunchedEffect
+    // Nothing hides the row: the field is emptied and the row's section opened.
+    if (query.text.isNotEmpty()) query.setTextAndPlaceCursorAtEnd("")
+    collapsed = collapsed - target.first
+    val at = listIndex(state, collapsed - target.first, target)
+    // Once the list has been drawn with the row in it.
+    androidx.compose.runtime.withFrameNanos { }
+    if (at != null) list.animateScrollToItem(at)
+    actions.located()
+  }
   Column(Modifier.fillMaxSize()) {
-    Row(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      TextField(state = query, placeholder = { Text("Search threads", color = dim) }, modifier = Modifier.weight(1f))
-      DefaultButton(onClick = actions.newThread) { Text("New") }
-    }
+    FilterField(query, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp))
     if (state.groups.isEmpty()) {
       // Nothing to list: the two ways to begin, in the middle of the panel.
       Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -123,11 +137,12 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
     else if (shown.groups.isEmpty()) {
       Text("No thread matches.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
     }
-    if (state.groups.isNotEmpty()) LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    if (state.groups.isNotEmpty()) LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp), state = list, verticalArrangement = Arrangement.spacedBy(2.dp)) {
       for ((at, group) in shown.groups.withIndex()) {
         // While searching, everything found is shown: a match hidden in a closed group would look like no match.
         val isCollapsed = isCollapsed(group.id, query.text.toString(), collapsed)
-        item(key = "group:${group.id}") {
+        // The drafts have no head: they are above the sections.
+        if (group.headed) item(key = "group:${group.id}") {
           SectionHead(group, first = at == 0, closed = isCollapsed) { collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id }
         }
         if (!isCollapsed) {
@@ -183,6 +198,38 @@ private fun SectionHead(group: ThreadGroup, first: Boolean, closed: Boolean, onC
   ) {
     for (words in listOf(group.title.uppercase(), "${group.rows.size}" + if (closed) " ▸" else "")) {
       Text(words, color = ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.04.em, lineHeight = 16.5.sp, maxLines = 1)
+    }
+  }
+}
+
+/**
+ * The field that filters the list, as the boards draw it: a thin outline, the search glyph, and `Filter` while it is
+ * empty. It takes the whole width.
+ */
+@Composable
+private fun FilterField(query: androidx.compose.foundation.text.input.TextFieldState, modifier: Modifier = Modifier) {
+  val dim = JewelTheme.globalColors.text.info
+  val source = remember { MutableInteractionSource() }
+  val focused by source.collectIsFocusedAsState()
+  val shape = RoundedCornerShape(6.dp)
+  val line = if (focused) JewelTheme.globalColors.outlines.focused else themeColor(ThemeKeys.LINE, J3Palette.line)
+  Row(
+    modifier.fillMaxWidth().border(1.dp, line, shape).padding(horizontal = 8.dp, vertical = 3.dp),
+    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Canvas(Modifier.size(14.dp)) {
+      val w = size.width
+      drawCircle(dim, radius = w * 7f / 24f, center = Offset(w * 11f / 24f, w * 11f / 24f), style = Stroke(width = w * 1.8f / 24f))
+      drawLine(dim, Offset(w * 16.5f / 24f, w * 16.5f / 24f), Offset(w * 20f / 24f, w * 20f / 24f), strokeWidth = w * 1.8f / 24f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+    Box(Modifier.weight(1f).heightIn(min = 19.5.dp), contentAlignment = Alignment.CenterStart) {
+      if (query.text.isEmpty()) Text("Filter", color = dim, fontSize = TITLE, maxLines = 1)
+      androidx.compose.foundation.text.BasicTextField(
+        state = query, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Filter threads" }, interactionSource = source,
+        lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+        textStyle = JewelTheme.defaultTextStyle.copy(color = JewelTheme.globalColors.text.normal, fontSize = TITLE),
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(JewelTheme.globalColors.text.normal),
+      )
     }
   }
 }
@@ -304,6 +351,7 @@ private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: B
       if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
       when (row.kind) {
         RowKind.NEEDS_YOU -> Chip(row.chip, red = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED)
+        RowKind.DRAFT -> Text(row.chip, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         RowKind.WORKING -> Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         RowKind.DONE -> {
           // An unread result is the one thing among the done threads that asks to be looked at.
