@@ -9,7 +9,7 @@ sealed interface Front {
    * A file or a diff of one. [path] is absolute. [folder] is the folder of the thread the windows are about and
    * [project] its project's name; both null when there is no such thread.
    */
-  data class File(val project: String?, val folder: String?, val path: String) : Front
+  data class File(val project: String?, val folder: String?, val path: String, /** What kind of file it is, as the platform names it: `Markdown`. Null for a page that is no file. */ val type: String? = null) : Front
 }
 
 /**
@@ -40,6 +40,9 @@ fun breadcrumb(front: Front?, home: String = System.getProperty("user.home")): L
 
 /** The parts of [breadcrumb] as one line. */
 fun breadcrumbText(parts: List<String>): String = parts.joinToString(" › ")
+
+/** The kind of the file in front, as board 3 says it: `Markdown`. Empty for a thread, for a page that is no file, and for nothing. */
+fun fileTypeText(front: Front?): String = (front as? Front.File)?.type.orEmpty()
 
 /** `1 needs you`, `2 need you`; empty for none, and then it is not shown. */
 fun needsYouText(count: Int): String = when {

@@ -17,6 +17,16 @@ fun meterColor(level: MeterLevel): Color = when (level) {
 @Composable
 fun shadeColor(shade: Shade): Color = Color(shade.argb(JewelTheme.isDark))
 
+/**
+ * The colour the theme has under [key], for Compose; [shade] for a theme that does not have the key. Read again each
+ * time it is drawn, so it follows a change of theme.
+ */
+@Composable
+fun themeColor(key: String, shade: Shade): Color {
+  val fallback = com.intellij.ui.JBColor(shade.light, shade.dark)
+  return Color(com.intellij.ui.JBColor.namedColor(key, fallback).rgb)
+}
+
 /** The colour of a status word, from [J3Palette]; a status that says nothing new is in the theme's dim text. */
 @Composable
 fun statusColor(status: ThreadStatus): Color = when (status) {

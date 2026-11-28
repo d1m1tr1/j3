@@ -40,20 +40,54 @@ object J3Palette {
   /** The ground and the text of the `worktree` mark beside a branch. */
   val markGround = Shade(0xDCE6FB, 0x25324D)
   val markText = Shade(0x2F5BD3, 0xA8C4FF)
+
+  /** The ground of the window, between its panels. */
+  val window = Shade(0xF2F3F5, 0x131416)
+
+  /** The ground of the row of the thread in front, and of what is picked in a list. */
+  val selection = Shade(0xD4E2FF, 0x2E436E)
+
+  /** The second line of a row: quieter than the title, louder than [dim]. */
+  val soft = Shade(0x5A5D6B, 0xB4B8BF)
+
+  /** The second line of the row that is picked. */
+  val onSelection = Shade(0x4A4D5A, 0xC4C8D0)
+
+  /** The ground of the mark of a thread that needs the user; its text is [amber]. */
+  val amberGround = Shade(0xFBEFD0, 0x4A3D1C)
+
+  /** The ground of the mark of a thread that failed or met a limit; its text is [red]. */
+  val redGround = Shade(0xFBE0E0, 0x4D2A2C)
 }
 
-/** [J3Palette] for Swing: each colour follows the theme by itself. */
+/**
+ * [J3Palette] for Swing: each colour follows the theme by itself. A colour that the theme has a key for is read from
+ * the theme, so j3 and the theme never disagree; the shade of [J3Palette] is what a theme without the key gets.
+ */
 object J3Colors {
   private fun of(shade: Shade) = JBColor(shade.light, shade.dark)
+  private fun themed(key: String, shade: Shade): JBColor = JBColor.namedColor(key, of(shade))
 
   val green: JBColor = of(J3Palette.green)
   val red: JBColor = of(J3Palette.red)
   val amber: JBColor = of(J3Palette.amber)
   val blue: JBColor = of(J3Palette.blue)
-  val dim: JBColor = of(J3Palette.dim)
-  val line: JBColor = of(J3Palette.line)
-  val panel: JBColor = of(J3Palette.panel)
-  val hover: JBColor = of(J3Palette.hover)
+  val dim: JBColor = themed(ThemeKeys.DIM, J3Palette.dim)
+  val line: JBColor = themed(ThemeKeys.LINE, J3Palette.line)
+  val panel: JBColor = themed(ThemeKeys.PANEL, J3Palette.panel)
+  val hover: JBColor = themed(ThemeKeys.HOVER, J3Palette.hover)
+  val selection: JBColor = themed(ThemeKeys.SELECTION, J3Palette.selection)
+  val window: JBColor = themed(ThemeKeys.WINDOW, J3Palette.window)
   val markGround: JBColor = of(J3Palette.markGround)
   val markText: JBColor = of(J3Palette.markText)
+}
+
+/** The theme's keys for the colours of [J3Palette] that a theme has. */
+object ThemeKeys {
+  const val DIM = "Label.infoForeground"
+  const val LINE = "Borders.color"
+  const val PANEL = "Panel.background"
+  const val HOVER = "ActionButton.hoverBackground"
+  const val SELECTION = "List.selectionBackground"
+  const val WINDOW = "MainWindow.background"
 }

@@ -77,4 +77,12 @@ class StatusBarTextTest {
     assertEquals(null, contextShown("A", null))
     assertEquals(null, contextShown("A", state.copy(context = null)))
   }
+
+  @Test
+  fun `on a file tab the bar says what kind of file it is, and on a thread tab nothing`() {
+    assertEquals("Markdown", fileTypeText(Front.File("j3", "/x/j3", "/x/j3/notes.md", type = "Markdown")))
+    assertEquals("", fileTypeText(Front.File("j3", "/x/j3", "/x/j3/notes", type = null)))
+    assertEquals("", fileTypeText(Front.Thread("j3", "Fix paste", 2, false)))
+    assertEquals("", fileTypeText(null))
+  }
 }

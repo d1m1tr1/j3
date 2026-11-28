@@ -5,6 +5,8 @@ import com.intellij.ide.GeneralSettings
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.ui.UISettings
 import com.intellij.ide.impl.TrustedPathsSettings
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
@@ -47,22 +49,41 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
     j3.ui.removePlatformToolbarEntries()
     // The bottom bar is j3's too: of the platform's widgets only the ones the boards draw stay.
     j3.ui.keepOnlyJ3Widgets()
-    UISettings.getInstance().apply {
-      hideToolStripes = false
-      // The left of the bottom bar is shown only with the platform's path of the file set to be there. j3 puts its
-      // own words in that place (j3.ui.J3StatusWidget).
-      showNavigationBar = true
-      navBarLocation = com.intellij.ide.ui.NavBarLocation.BOTTOM
-      fireUISettingsChanged()
-    }
     service<J3WorkspaceOpener>().open()
   }
+}
+
+/** The theme and the settings of the j3 window. On the UI thread: the platform changes both there only. */
+private fun windowLook() {
+  UISettings.getInstance().apply {
+    hideToolStripes = false
+    // The left of the bottom bar is shown only with the platform's path of the file set to be there. j3 puts its
+    // own words in that place (j3.ui.J3StatusWidget).
+    showNavigationBar = true
+    navBarLocation = com.intellij.ide.ui.NavBarLocation.BOTTOM
+    // j3 has one window: its top bar is the ground of the window, as the boards draw it, with no colour of a project.
+    differentiateProjects = false
+    fireUISettingsChanged()
+  }
+  // A fresh j3 is in its own dark theme, which has the colours of the boards.
+  j3.ui.applyJ3Theme()
 }
 
 @Service(Service.Level.APP)
 internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
   fun open() {
     scope.launch {
+      // The look of the window is set on the UI thread, before the window is built. The window opens whether or
+      // not that worked.
+      try {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { windowLook() }
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      }
+      catch (e: Exception) {
+        LOG.warn("j3: the look of the window was not set", e)
+      }
       val workspace = J3Paths.workspace()
       Files.createDirectories(workspace)
       // Without this the platform blocks on a "trust this folder?" dialog for a folder the user never chose.

@@ -254,7 +254,7 @@ private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: B
   val hovered by source.collectIsHoveredAsState()
   // The thread in front has a filled background; the row under the pointer a fainter one.
   val fill = when {
-    row.selected -> JewelTheme.globalColors.outlines.focused.copy(alpha = 0.22f)
+    row.selected -> themeColor(ThemeKeys.SELECTION, J3Palette.selection)
     hovered -> JewelTheme.globalColors.borders.normal.copy(alpha = 0.35f)
     else -> Color.Transparent
   }

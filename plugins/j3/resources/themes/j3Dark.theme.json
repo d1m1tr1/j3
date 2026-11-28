@@ -1,0 +1,36 @@
+{
+  "name": "j3 Dark",
+  "dark": true,
+  "author": "j3",
+  "parentTheme": "Islands Dark",
+  "editorScheme": "Islands Dark",
+
+  "colors": {
+    "text-default": "#DFE1E5",
+    "text-muted": "#B4B8BF",
+    "text-secondary": "#9DA0A8",
+
+    "main-window-bg": "#131416",
+    "layer-0-bg": "#1E1F22",
+    "layer-0-border": "#393B40",
+    "layer-0-border-inline": "#393B40",
+    "layer-1-bg": "#2B2D30",
+    "layer-1-border": "#4E5157",
+    "control-bg-raised": "#2B2D30",
+    "control-border": "#4E5157",
+    "toolbar-bg-hovered": "#2B2D30",
+
+    "accent-brand-bg": "#3574F0",
+    "accent-brand-border": "#3574F0",
+
+    "selection-bg-active": "#2E436E",
+    "toolbar-selected-bg": "#2E436E"
+  },
+
+  "ui": {
+    "Island": {
+      "arc": 20,
+      "borderWidth": 6
+    }
+  }
+}

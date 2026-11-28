@@ -60,7 +60,7 @@ internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?): Front? = whe
   file == null -> null
   // The windows follow the tab by a moment: nothing of the thread before is said for this one.
   file is ThreadVirtualFile -> state?.takeIf { it.threadId == file.threadId }?.let { Front.Thread(it.project, it.title, it.turns, it.planning) }
-  file.isInLocalFileSystem -> Front.File(state?.project, state?.folder, file.path)
+  file.isInLocalFileSystem -> Front.File(state?.project, state?.folder, file.path, type = file.fileType.displayName)
   // A diff, or another page that is no file on disk: its name, under the project of the thread it came from.
   state != null -> Front.File(state.project, state.folder, state.folder.trimEnd('/') + "/" + file.name)
   else -> Front.File(null, null, "/" + file.name)
@@ -85,8 +85,10 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   }
   private val working = part()
   private val context = part()
+  private val fileType = part()
   private val panel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(14), 0)).apply {
     isOpaque = false
+    add(fileType)
     add(needsYou)
     add(working)
     add(context)
@@ -161,12 +163,14 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   }
 
   private fun show(file: VirtualFile?, thread: ThreadPanelState?, threads: ThreadsPanelState) {
-    val where = breadcrumbText(breadcrumb(frontOf(file, thread)))
+    val front = frontOf(file, thread)
+    val where = breadcrumbText(breadcrumb(front))
     crumbs.text = where
+    set(fileType, fileTypeText(front))
     set(needsYou, needsYouText(threads.needsYouCount))
     set(working, workingText(threads.workingCount))
     set(context, contextText(contextShown((file as? ThreadVirtualFile)?.threadId, thread)))
-    project.putUserData(SHOWN, "where='$where' right=${listOf(needsYou, working, context).filter { it.isVisible }.map { it.text }}")
+    project.putUserData(SHOWN, "where='$where' right=${listOf(fileType, needsYou, working, context).filter { it.isVisible }.map { it.text }}")
     panel.revalidate()
     panel.repaint()
   }
