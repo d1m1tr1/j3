@@ -141,24 +141,33 @@ internal class ThreadPanelController(private val project: Project, private val s
   val refreshing: StateFlow<Boolean> = _refreshing
 
   init {
-    selected.value = (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId
-    _visible.value = selected.value
-    selected.value?.let { sessions.store.markRead(it) }
-    project.messageBus.connect(scope).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
-      override fun selectionChanged(event: FileEditorManagerEvent) {
-        // A diff or a file opened from a thread keeps that thread's panel; only another thread replaces it.
-        // Leaving a thread's tab and arriving at one both count as having seen it up to now.
-        // What is in front right now; null for any other kind of tab and when the last tab closes.
-        // Set before the store hears that the old tab was left: whoever asks the store "is it in front" in one step
-        // with a write gets the new answer from here on.
-        _visible.value = (event.newFile as? ThreadVirtualFile)?.threadId
-        // A thread that was marked unread while it was in front becomes unread here.
-        (event.oldFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId, leaving = true) }
-        (event.newFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId) }
-        // With no tab left the windows are about no thread: the welcome page never shows the last one.
-        selected.value = j3.ui.windows.threadAfterTabChange(selected.value, (event.newFile as? ThreadVirtualFile)?.threadId, event.newFile != null)
-      }
-    })
+    // The tab in front changes on the UI thread. This is made on any thread: the first one to ask for it makes it.
+    // Listening and the first look are one step on the UI thread, so no change of tab falls between them.
+    j3.ui.onUi(
+      com.intellij.openapi.application.ApplicationManager.getApplication().isDispatchThread,
+      later = { step -> scope.launch(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { step() } },
+    ) {
+      project.messageBus.connect(scope).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+        override fun selectionChanged(event: FileEditorManagerEvent) {
+          // A diff or a file opened from a thread keeps that thread's panel; only another thread replaces it.
+          // Leaving a thread's tab and arriving at one both count as having seen it up to now.
+          // What is in front right now; null for any other kind of tab and when the last tab closes.
+          // Set before the store hears that the old tab was left: whoever asks the store "is it in front" in one step
+          // with a write gets the new answer from here on.
+          _visible.value = (event.newFile as? ThreadVirtualFile)?.threadId
+          // A thread that was marked unread while it was in front becomes unread here.
+          (event.oldFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId, leaving = true) }
+          (event.newFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId) }
+          // With no tab left the windows are about no thread: the welcome page never shows the last one.
+          selected.value = j3.ui.windows.threadAfterTabChange(selected.value, (event.newFile as? ThreadVirtualFile)?.threadId, event.newFile != null)
+        }
+      })
+      val first = (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId
+      selected.value = first
+      _visible.value = first
+      // The store writes a file: not in this step. Only while that tab is still in front: leaving it is told by the listener.
+      if (first != null) scope.launch(Dispatchers.IO) { sessions.store.markRead(first) { _visible.value == first } }
+    }
     scope.launch {
       // Reading the scripts and asking git what changed costs several process starts. While an agent streams, the
       // store changes many times a second: the folder is read again every few seconds at most, one read at a time,

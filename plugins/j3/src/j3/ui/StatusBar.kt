@@ -104,6 +104,7 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
 
   // The widget's own work ends when the widget is taken out of the bar, not only with the project.
   private val own = CoroutineScope(scope.coroutineContext + kotlinx.coroutines.SupervisorJob(scope.coroutineContext[kotlinx.coroutines.Job]))
+  @Volatile
   private var bar: StatusBar? = null
 
   @Volatile
@@ -139,10 +140,16 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
 
   override fun dispose() {
     disposed = true
+    // At once, on whatever thread this is: the bar's scope can end on a worker.
     own.coroutineContext[kotlinx.coroutines.Job]?.cancel()
-    // The place is given back only if these words are in it.
-    if (crumbs.parent != null) (bar as? IdeStatusBarImpl)?.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, null)
+    val statusBar = bar
     bar = null
+    // The bar is Swing's: looked at and changed on the UI thread only, and not through the scope that has just ended.
+    val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+    onUi(application.isDispatchThread, later = { step -> application.invokeLater(step, ModalityState.any()) }) {
+      // The place is given back only if these words are in it.
+      if (crumbs.parent != null) (statusBar as? IdeStatusBarImpl)?.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, null)
+    }
   }
 
   /**
