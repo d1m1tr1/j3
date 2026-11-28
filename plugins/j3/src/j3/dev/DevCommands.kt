@@ -755,14 +755,14 @@ internal class DevCommands : ProjectActivity {
     }
     // A dev thread that was deleted left a note of its worktree: the worktree and the note go too.
     val notes = j3.worktrees.LeftWorktrees()
-    val noted = withContext(Dispatchers.IO) { notes.list() }.filter { it.threadId in ids }
+    // In the dev home only, and only a worktree that lies in it: a note is no proof that a dev command made the folder.
+    val home = J3Paths.home().toString()
+    val inDevHome = devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null
+    val noted = if (!inDevHome) emptyList() else withContext(Dispatchers.IO) { notes.list() }.filter { it.threadId in ids && liesIn(it.path, home) && liesIn(it.repository, home) }
     for (note in noted) withContext(Dispatchers.IO) {
       runCatching { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }
       notes.remove(note.path)
     }
-    // The file of the notes was made for these notes when it holds no other.
-    val notesFile = J3Paths.home().resolve("left-worktrees.json")
-    if (noted.isNotEmpty() && withContext(Dispatchers.IO) { Files.exists(notesFile) && Files.readString(notesFile).trim() == "[]" }) Files.deleteIfExists(notesFile)
     var removedRepository = false
     if (Files.exists(devRepositoryMarker())) {
       val repository = J3Paths.home().resolve("dev-repo")

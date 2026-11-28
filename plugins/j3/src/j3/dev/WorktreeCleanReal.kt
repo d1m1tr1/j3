@@ -72,6 +72,13 @@ internal suspend fun worktreeCleanReal(repository: () -> String, madeByDev: () -
     val thread = store.create(repo, AgentDefinitions.replay.id, null, "clean-real $label", wantsWorktree = true)
     remember(thread.id)
     val session = sessions.get(thread.id)
+    // Asked before each worktree is made: the folder it is made in must be a folder of the dev home, not a link out of it.
+    val parent = WorktreeRoot.current().resolve(Path.of(repo).fileName.toString()).toString()
+    if (!liesIn(parent, home)) {
+      lines += "$name: $label: not made: worktrees would be made in ${realFolder(parent)}, outside the dev home"
+      errors += "$label has no worktree"
+      continue
+    }
     // The first turn makes the worktree, as for any thread, and starts the agent in it.
     session.send("pwd")
     // A second turn in `a`: its session has a connection in the folder when the clean-up comes.
