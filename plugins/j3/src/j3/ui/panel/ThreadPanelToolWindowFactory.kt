@@ -97,7 +97,19 @@ internal class ThreadPanelController(private val project: Project, private val s
     val changes: j3.changes.ThreadChanges?, val uncommitted: j3.changes.ThreadChanges?, val turns: Int, val reads: Long,
     val branch: j3.git.BranchState? = null,
     val snapshots: List<SnapshotFacts>? = null, val repository: Boolean = true,
+    /** The changes of the last turn, and the number of the snapshot they were read from. */
+    val thisTurn: j3.changes.ThreadChanges? = null, val thisTurnOf: Int? = null,
   )
+
+  /** What the transcript of [threadId] says about the snapshot from before its last turn. */
+  private fun turnSnapshotOf(threadId: String): j3.changes.TurnSnapshot {
+    // The transcript first: a message that is in it belongs to a turn that the thread's record already shows.
+    val items = sessions.store.peekTranscript(threadId)
+    return j3.changes.turnSnapshot(items, sessions.store.get(threadId)?.turnStartedAt != null)
+  }
+
+  /** The thread and snapshot for which the folder was last asked to be read again. Used by the one coroutine that makes the state. */
+  private var askedTurn: Pair<String, Int>? = null
 
   /** How many files differ between two snapshots, by their commits: a commit never changes. */
   private val snapshotCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -363,12 +375,15 @@ internal class ThreadPanelController(private val project: Project, private val s
       val changes = if (thread.baseCommit == null && thread.sessionId == null) null else runCatching { reader.read(thread.workDir, thread.baseCommit) }.getOrNull()
       // The second list costs as much as the first: it is read only while the thread's Changes tab asks for it.
       val uncommitted = if (right.choiceOf(thread.id).scope != j3.ui.right.ChangeScope.UNCOMMITTED) null else runCatching { reader.readUncommitted(thread.workDir) }.getOrNull()
+      // Read only while the tab asks for it, from the snapshot the transcript names at this moment.
+      val turn = (turnSnapshotOf(thread.id) as? j3.changes.TurnSnapshot.Taken)?.takeIf { right.choiceOf(thread.id).scope == j3.ui.right.ChangeScope.THIS_TURN }
+      val thisTurn = turn?.let { runCatching { reader.readThisTurn(thread.workDir, thread.id, it.index) }.getOrNull() }
       val branch = if (thread.baseCommit == null) null else runCatching { j3.git.readBranchState(thread.workDir, thread.baseBranch, thread.baseCommit) }.getOrNull()
       // Read only while the Details tab shows them: a list and a comparison per snapshot.
       val details = right.tabOf(thread.id) == RightTab.DETAILS
       val repository = !details || runCatching { WorktreeManager().isRepository(thread.workDir) }.getOrDefault(false)
       val snapshots = if (!details) null else if (!repository) emptyList() else runCatching { snapshotFacts(thread) }.getOrNull()
-      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository)
+      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index)
     }
   }
 
@@ -376,8 +391,17 @@ internal class ThreadPanelController(private val project: Project, private val s
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     // Whether a thread has a project is asked of the file system.
     return withContext(Dispatchers.IO) {
+      val turn = turnSnapshotOf(thread.id)
+      val taken = (turn as? j3.changes.TurnSnapshot.Taken)?.index
+      // A turn has started since the folder was read: the list of the turn before is not shown as this turn's, and
+      // the folder is read again at once, once per snapshot.
+      val current = taken != null && read?.thisTurnOf == taken
+      if (taken != null && !current && right.choiceOf(thread.id).scope == j3.ui.right.ChangeScope.THIS_TURN && askedTurn != thread.id to taken) {
+        askedTurn = thread.id to taken
+        refresh()
+      }
       threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch,
-                       snapshots = read?.snapshots, repository = read?.repository ?: true)
+                       snapshots = read?.snapshots, repository = read?.repository ?: true, turnSnapshot = turn, thisTurn = read?.thisTurn?.takeIf { current })
     }
   }
 

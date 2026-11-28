@@ -169,4 +169,69 @@ class ThreadSessionCheckpointsTest {
       assertEquals("", git(f.project, "for-each-ref", "refs/j3"))
     }
   }
+
+  /** What the Changes tab would list as this turn for the thread of [f]: the scopes it offers and the files, or the reason there are none. */
+  private fun thisTurn(f: Fixture): Pair<List<j3.ui.right.ChangeScope>, List<String>?> {
+    val turn = j3.changes.turnSnapshot(f.store.transcript(f.id), f.thread().turnStartedAt != null)
+    val files = (turn as? j3.changes.TurnSnapshot.Taken)?.let { taken ->
+      val read = j3.changes.ChangesReader().readThisTurn(f.thread().workDir, f.id, taken.index)
+      read.problem?.let { listOf(it) } ?: read.files.map { it.path }
+    }
+    return j3.ui.right.scopesFor(turn) to files
+  }
+
+  @Test
+  fun `this turn lists the files of the last turn only, and since start lists those of every turn`() = checkpointTest { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      assertEquals(listOf(j3.ui.right.ChangeScope.SINCE_START, j3.ui.right.ChangeScope.UNCOMMITTED) to null, thisTurn(f))
+      f.turnWith(this) { Files.writeString(f.folder().resolve("a.txt"), "first turn\n") }
+      assertEquals(j3.ui.right.ChangeScope.entries.toList() to listOf("a.txt"), thisTurn(f))
+      // While the second turn runs, this turn is that turn: the file of the first is not in it.
+      var during: List<String>? = null
+      f.turnWith(this) {
+        Files.writeString(f.folder().resolve("b.txt"), "second turn\n")
+        during = thisTurn(f).second
+      }
+      assertEquals(listOf("b.txt"), during)
+      assertEquals(j3.ui.right.ChangeScope.entries.toList() to listOf("b.txt"), thisTurn(f))
+      assertEquals(listOf("a.txt", "b.txt"), j3.changes.ChangesReader().read(f.thread().workDir, f.thread().baseCommit).files.map { it.path })
+      // What the user does after the turn is measured from the same snapshot.
+      Files.delete(f.folder().resolve("b.txt"))
+      assertEquals(emptyList<String>(), thisTurn(f).second)
+    }
+  }
+
+  @Test
+  fun `a thread in a folder that is no repository is not offered this turn, and nothing is said`() = checkpointTest { home ->
+    agentTest { background ->
+      val f = fixture(background, home, repository = false)
+      f.session.send("pwd")
+      f.session.awaitSnapshots()
+      Files.writeString(f.project.resolve("made.txt"), "by hand\n")
+      assertEquals(listOf(j3.ui.right.ChangeScope.SINCE_START, j3.ui.right.ChangeScope.UNCOMMITTED) to null, thisTurn(f))
+      // A thread that had picked it is shown since start, as a thread that never picked anything.
+      assertEquals(j3.ui.right.ChangeScope.SINCE_START, j3.ui.right.scopeShown(j3.ui.right.ChangeScope.THIS_TURN, j3.changes.turnSnapshot(f.store.transcript(f.id), false)))
+    }
+  }
+
+  @Test
+  fun `after going back or putting files back, this turn follows the turn that is last now`() = checkpointTest { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      f.turnWith(this) { Files.writeString(f.folder().resolve("a.txt"), "first turn\n") }
+      f.turnWith(this) { Files.writeString(f.folder().resolve("b.txt"), "second turn\n") }
+      assertEquals(listOf("b.txt"), thisTurn(f).second)
+      // The conversation goes back and the files stay: the first turn is last, and both files came after its snapshot.
+      assertEquals("two-asks", f.session.rewind("t2-u", restoreFiles = false))
+      assertEquals(listOf("a.txt", "b.txt"), thisTurn(f).second)
+      // The files are put back to the snapshot before the first turn: nothing of it is left.
+      val first = f.messages().first { it.key == "t1-u" }.checkpoint!!
+      assertNull(f.session.restoreSnapshot(first))
+      assertEquals(emptyList<String>(), thisTurn(f).second)
+      // The snapshots of the thread are removed: one line, and no files.
+      f.checkpoints().deleteAll()
+      assertEquals(j3.ui.right.ChangeScope.entries.toList() to listOf(j3.changes.SNAPSHOT_GONE), thisTurn(f))
+    }
+  }
 }

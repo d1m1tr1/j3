@@ -2,7 +2,11 @@ package j3.ui.right
 
 import j3.changes.ChangeKind
 import j3.changes.FileChange
+import j3.changes.SNAPSHOT_GONE
 import j3.changes.ThreadChanges
+import j3.changes.TurnSnapshot
+import j3.changes.turnSnapshot
+import j3.threads.TranscriptItem
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -139,5 +143,77 @@ class ChangesTabStateTest {
     assertEquals("Not pushed. This repository has no remote named origin. j3 does not add one.", failed.text)
     assertEquals(true, failed.problem)
     assertEquals(false, failed.confirm)
+  }
+
+  @Test
+  fun `the chips are Since start, This turn and Uncommitted, in that order`() {
+    assertEquals(listOf("Since start", "This turn", "Uncommitted"), ChangeScope.entries.map { it.label })
+    assertEquals(ChangeScope.entries.toList(), scopesFor(TurnSnapshot.Taken(3)))
+    // The snapshot of a turn that has just started is on its way: the chip stays.
+    assertEquals(ChangeScope.entries.toList(), scopesFor(TurnSnapshot.Pending))
+  }
+
+  @Test
+  fun `This turn is not offered without a snapshot, and a thread that had picked it shows since start`() {
+    assertEquals(listOf(ChangeScope.SINCE_START, ChangeScope.UNCOMMITTED), scopesFor(TurnSnapshot.None))
+    assertEquals(ChangeScope.SINCE_START, scopeShown(ChangeScope.THIS_TURN, TurnSnapshot.None))
+    assertEquals(ChangeScope.UNCOMMITTED, scopeShown(ChangeScope.UNCOMMITTED, TurnSnapshot.None))
+    assertEquals(ChangeScope.THIS_TURN, scopeShown(ChangeScope.THIS_TURN, TurnSnapshot.Taken(0)))
+    assertEquals(ChangeScope.THIS_TURN, scopeShown(ChangeScope.THIS_TURN, TurnSnapshot.Pending))
+    // Nothing of a problem: the tab is the tab of since start.
+    val state = changesTabState(scopeShown(ChangeScope.THIS_TURN, TurnSnapshot.None), three, null)
+    assertEquals(ChangeScope.SINCE_START, state.scope)
+    assertEquals(false, state.problem)
+    assertNull(state.note)
+  }
+
+  @Test
+  fun `a snapshot that is gone is one line and no files`() {
+    val state = changesTabState(ChangeScope.THIS_TURN, ThreadChanges(emptyList(), SNAPSHOT_GONE), "a.kt")
+    assertEquals(ChangesTabState(ChangeScope.THIS_TURN, emptyList(), "", null, "The snapshot from before this turn is gone.", problem = true), state)
+  }
+
+  @Test
+  fun `This turn has its totals and says when the turn changed nothing`() {
+    assertEquals("+61 −4", changesTabState(ChangeScope.THIS_TURN, three, null).totals)
+    assertEquals("Nothing changed in this turn.", changesTabState(ChangeScope.THIS_TURN, ThreadChanges(emptyList(), null), null).note)
+    // Not read yet, as while the snapshot of a turn is on its way.
+    assertEquals(ChangesTabState(ChangeScope.THIS_TURN, emptyList(), "", null, null), changesTabState(ChangeScope.THIS_TURN, null, "a.kt"))
+  }
+
+  private fun user(turn: Int, checkpoint: Int?, steer: Boolean = false) = TranscriptItem.UserMessage(if (steer) "t$turn-s" else "t$turn-u", "do it", steer = steer, checkpoint = checkpoint)
+  private fun said(turn: Int) = TranscriptItem.AgentMessage("t$turn-a", "done")
+
+  @Test
+  fun `the snapshot of this turn is the one before the last message that started a turn`() {
+    assertEquals(TurnSnapshot.None, turnSnapshot(emptyList(), turnRuns = false))
+    assertEquals(TurnSnapshot.Taken(0), turnSnapshot(listOf(user(1, 0), said(1)), turnRuns = false))
+    // The base moves when a turn starts, also while that turn runs.
+    assertEquals(TurnSnapshot.Taken(2), turnSnapshot(listOf(user(1, 0), said(1), user(2, 2)), turnRuns = true))
+    assertEquals(TurnSnapshot.Taken(2), turnSnapshot(listOf(user(1, 0), said(1), user(2, 2), said(2)), turnRuns = false))
+    // A message sent into a running turn started no turn.
+    assertEquals(TurnSnapshot.Taken(2), turnSnapshot(listOf(user(1, 0), said(1), user(2, 2), user(2, null, steer = true), said(2)), turnRuns = true))
+  }
+
+  @Test
+  fun `a turn without a snapshot has none, and one that has just started may still get it`() {
+    val notice = TranscriptItem.Notice("t2-n", "Working in a new worktree on branch j3/x.", isError = false)
+    val setup = TranscriptItem.Permission("setup-t2", "", "Run this repository's setup scripts in the new worktree?", emptyList())
+    // The turn before had one: it is not the snapshot of this turn.
+    assertEquals(TurnSnapshot.Pending, turnSnapshot(listOf(user(1, 0), said(1), user(2, null)), turnRuns = true))
+    assertEquals(TurnSnapshot.Pending, turnSnapshot(listOf(user(1, 0), said(1), user(2, null), notice, setup), turnRuns = true))
+    // The agent works: the snapshot would have been taken before.
+    assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, 0), said(1), user(2, null), notice, said(2)), turnRuns = true))
+    assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, 0), said(1), user(2, null)), turnRuns = false))
+    assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, null), said(1)), turnRuns = false))
+  }
+
+  @Test
+  fun `after the conversation was cut back, this turn is the turn that is last now`() {
+    val items = listOf(user(1, 0), said(1), user(2, 3), said(2), TranscriptItem.Cut("cut-1", "t2-u", 1L))
+    assertEquals(TurnSnapshot.Taken(0), turnSnapshot(items, turnRuns = false))
+    // The cut is undone: the turn is back.
+    assertEquals(TurnSnapshot.Taken(3), turnSnapshot(items.dropLast(1), turnRuns = false))
+    assertEquals(TurnSnapshot.Taken(5), turnSnapshot(items + user(3, 5), turnRuns = true))
   }
 }

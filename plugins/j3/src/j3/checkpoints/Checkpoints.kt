@@ -659,7 +659,7 @@ class Checkpoints(
     val index = StringBuilder()
     for (part in entries.chunked(HASHES_AT_ONCE)) {
       val hashed = git(
-        settings, "hash-object", "-w", "--no-filters", "--stdin-paths", stdin = part.joinToString("") { quoted(it.source) + "\n" }.toByteArray(),
+        settings, "hash-object", "-w", "--no-filters", "--stdin-paths", stdin = part.joinToString("") { j3.git.gitQuoted(it.source) + "\n" }.toByteArray(),
         maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS,
       )
       val ids = if (hashed.ok) hashed.output.lines() else return@withScratch null
@@ -691,16 +691,6 @@ class Checkpoints(
     /** The place a link names; null for a file. */
     val place: String? = null,
   )
-
-  /** [path] as `git hash-object --stdin-paths` reads a path with any byte in it: in quotes, every odd byte as its number. */
-  private fun quoted(path: String): String {
-    val out = StringBuilder("\"")
-    for (byte in path.toByteArray()) {
-      val code = byte.toInt() and 0xff
-      if (code < 0x20 || code >= 0x7f || code == '"'.code || code == '\\'.code) out.append('\\').append(code.toString(8).padStart(3, '0')) else out.append(code.toChar())
-    }
-    return out.append('"').toString()
-  }
 
   /** Runs [block] with a folder of j3's own, outside the repository, that is removed afterwards: for the index and other files of one operation. */
   @OptIn(ExperimentalPathApi::class)

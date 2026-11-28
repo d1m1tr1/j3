@@ -287,7 +287,8 @@ internal class ChangesTab(
 
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
-    "files=${files.items.map { it.path }} selected=${state?.selected} scope=${state?.scope} note=${state?.note} diff=${shown?.path} viewer=${viewer != null} " +
+    "files=${files.items.map { it.path }} selected=${state?.selected} scope=${state?.scope} chips=${chips.filter { it.value.isVisible }.keys.map { it.label }} " +
+    "note=${state?.note} diff=${shown?.path} viewer=${viewer != null} " +
     "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' comment='${commentButton.text}' enabled=${commentButton.isEnabled} message='${message.text}' status='${status.text}'"
 
   /** For the dev command that tries the comment out: selects all of the diff, opens the box and adds [text]. */
@@ -351,11 +352,16 @@ internal class ChangesTab(
       return
     }
     val choice = choices.choiceOf(now.threadId)
-    val changes = if (choice.scope == ChangeScope.SINCE_START) now.sinceStart else now.uncommitted
-    val state = changesTabState(choice.scope, changes, choice.selected, choice.notice)
+    val offered = scopesFor(now.turnSnapshot)
+    val changes = when (scopeShown(choice.scope, now.turnSnapshot)) {
+      ChangeScope.SINCE_START -> now.sinceStart
+      ChangeScope.THIS_TURN -> now.thisTurn
+      ChangeScope.UNCOMMITTED -> now.uncommitted
+    }
+    val state = changesTabState(scopeShown(choice.scope, now.turnSnapshot), changes, choice.selected, choice.notice)
     this.state = state
     for ((scope, chip) in chips) {
-      chip.isVisible = true
+      chip.isVisible = scope in offered
       chip.shown = scope == state.scope
     }
     totals.text = listOf(state.totals, if (busy || changes == null) "refreshing…" else "").filter { it.isNotEmpty() }.joinToString(" · ")
@@ -435,7 +441,11 @@ internal class ChangesTab(
       it.document.putUserData(J3_DIFF_PATH, absolute)
       it.document.putUserData(J3_DIFF_THREAD, key.threadId)
     }
-    val scopeStart = if (state?.scope == ChangeScope.UNCOMMITTED) "Last commit" else "When the thread started"
+    val scopeStart = when (state?.scope) {
+      ChangeScope.UNCOMMITTED -> "Last commit"
+      ChangeScope.THIS_TURN -> "Before this turn"
+      else -> "When the thread started"
+    }
     val leftTitle = if (key.change.kind == ChangeKind.ADDED) "New file" else scopeStart
     val rightTitle = if (key.change.kind == ChangeKind.DELETED) "Deleted" else "Now"
     viewer = null

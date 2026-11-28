@@ -367,4 +367,237 @@ class ChangesReaderTest {
     assertTrue(status.ok, status.errors)
     assertTrue(!Files.exists(marker), "the filter ran")
   }
+
+  /** The snapshots of a thread in [repo], as a session takes them. */
+  private fun snapshots(repo: Path) = j3.checkpoints.Checkpoints("t1", repo)
+
+  private fun thisTurn(repo: Path, snapshot: Int) = reader.readThisTurn(repo.toString(), "t1", snapshot)
+
+  @Test
+  fun `this turn lists what changed since its snapshot, and nothing of the turn before`() = withRepo { repo, base ->
+    val first = snapshots(repo).snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("README.md"), "hello\nturn one\n")
+    Files.writeString(repo.resolve("one.txt"), "made in turn one\n")
+    val second = snapshots(repo).snapshot("before turn 2")!!
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\n")
+    val turn = thisTurn(repo, second.index)
+    assertNull(turn.problem)
+    assertEquals(listOf(FileChange("other.txt", ChangeKind.MODIFIED, 0, 1, false, committed = false)), turn.files)
+    assertEquals(second.commit, turn.base)
+    // The old side of the diff comes from the snapshot: the file as the turn found it, also one that no commit has.
+    assertEquals("one\ntwo\nthree\n", reader.before(repo.toString(), turn.base!!, "other.txt"))
+    assertEquals("made in turn one\n", reader.before(repo.toString(), turn.base!!, "one.txt"))
+    // The base moves with the turn: measured from the turn before, the files of both are listed.
+    assertEquals(listOf("README.md", "one.txt", "other.txt"), thisTurn(repo, first.index).files.map { it.path })
+    assertEquals(listOf("README.md", "one.txt", "other.txt"), reader.read(repo.toString(), base).files.map { it.path })
+  }
+
+  @Test
+  fun `this turn tells added, modified and deleted files, tracked or not`() = withRepo { repo, _ ->
+    Files.writeString(repo.resolve("gone.txt"), "tracked, to be deleted\n")
+    Files.writeString(repo.resolve("tracked-loose.txt"), "tracked, taken out of the index in the turn\n")
+    commit(repo, "tracked")
+    Files.writeString(repo.resolve("loose-edit.txt"), "a\nb\nc\n")
+    Files.writeString(repo.resolve("loose-gone.txt"), "not tracked, to be deleted\n")
+    Files.writeString(repo.resolve("loose-same.txt"), "not tracked, not touched\n")
+    Files.writeString(repo.resolve("loose-staged.txt"), "not tracked, staged in the turn\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    // The turn.
+    Files.writeString(repo.resolve("README.md"), "hello\nmore\n")
+    Files.delete(repo.resolve("gone.txt"))
+    Files.writeString(repo.resolve("loose-edit.txt"), "a\nB\nc\nd\n")
+    Files.delete(repo.resolve("loose-gone.txt"))
+    git(repo, "add", "loose-staged.txt")
+    git(repo, "rm", "-q", "--cached", "tracked-loose.txt")
+    Files.writeString(repo.resolve("new.txt"), "x\ny\n")
+    Files.writeString(repo.resolve("staged.txt"), "s\n")
+    git(repo, "add", "staged.txt")
+    val turn = thisTurn(repo, snapshot.index)
+    assertNull(turn.problem)
+    assertEquals(
+      listOf(
+        "README.md MODIFIED +1 -0", "gone.txt DELETED +0 -1", "loose-edit.txt MODIFIED +2 -1", "loose-gone.txt DELETED +0 -1",
+        "new.txt ADDED +2 -0", "staged.txt ADDED +1 -0",
+      ),
+      turn.files.map { "${it.path} ${it.kind} +${it.added} -${it.removed}" },
+    )
+    assertEquals(0, turn.uncounted)
+    assertEquals(6 to 3, lineTotals(turn))
+    assertEquals("a\nb\nc\n", reader.before(repo.toString(), turn.base!!, "loose-edit.txt"))
+  }
+
+  @Test
+  fun `a file that the turn changed and put back is not listed in this turn`() = withRepo { repo, _ ->
+    Files.writeString(repo.resolve("loose.txt"), "as the turn found it\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("other.txt"), "changed\n")
+    Files.writeString(repo.resolve("loose.txt"), "changed\n")
+    Files.writeString(repo.resolve("made.txt"), "made and removed again\n")
+    assertEquals(listOf("loose.txt", "made.txt", "other.txt"), thisTurn(repo, snapshot.index).files.map { it.path })
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\nthree\n")
+    Files.writeString(repo.resolve("loose.txt"), "as the turn found it\n")
+    Files.delete(repo.resolve("made.txt"))
+    val turn = thisTurn(repo, snapshot.index)
+    assertNull(turn.problem)
+    assertEquals(emptyList<FileChange>(), turn.files)
+    // A file of the same size, written in the same instant, is still seen as changed.
+    Files.writeString(repo.resolve("loose.txt"), "as the turn FOUND it\n")
+    assertEquals(listOf("loose.txt"), thisTurn(repo, snapshot.index).files.map { it.path })
+    Files.writeString(repo.resolve("loose.txt"), "as the turn found it\n")
+    assertEquals(emptyList<FileChange>(), thisTurn(repo, snapshot.index).files)
+  }
+
+  @Test
+  fun `this turn is measured against the folder, whatever branch the turn left it on`() = withRepo { repo, _ ->
+    git(repo, "checkout", "-q", "-b", "side")
+    Files.writeString(repo.resolve("side.txt"), "only on side\n")
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\nthree\nside\n")
+    commit(repo, "side")
+    git(repo, "checkout", "-q", "main")
+    Files.writeString(repo.resolve("loose.txt"), "not tracked\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    // The agent switches the branch and edits a file there.
+    git(repo, "checkout", "-q", "side")
+    Files.writeString(repo.resolve("README.md"), "hello\non side\n")
+    val turn = thisTurn(repo, snapshot.index)
+    assertNull(turn.problem)
+    assertEquals(
+      listOf("README.md MODIFIED +1 -0", "other.txt MODIFIED +1 -0", "side.txt ADDED +1 -0"),
+      turn.files.map { "${it.path} ${it.kind} +${it.added} -${it.removed}" },
+    )
+    // Back on the branch of the snapshot, only the edit is left.
+    git(repo, "stash", "-q")
+    git(repo, "checkout", "-q", "main")
+    assertEquals(emptyList<FileChange>(), thisTurn(repo, snapshot.index).files)
+  }
+
+  @Test
+  fun `this turn has the limits of the other lists - binary files, large files and a long list`() = withRepo { repo, _ ->
+    Files.write(repo.resolve("loose.bin"), byteArrayOf(1, 0, 2))
+    Files.writeString(repo.resolve("loose-huge.txt"), "line\n".repeat(250_000))
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    Files.write(repo.resolve("loose.bin"), byteArrayOf(1, 0, 3))
+    Files.writeString(repo.resolve("loose-huge.txt"), "line\n".repeat(250_001))
+    Files.write(repo.resolve("picture.bin"), byteArrayOf(1, 0, 2, 0, 3))
+    val turn = thisTurn(repo, snapshot.index)
+    assertEquals(listOf("loose-huge.txt true", "loose.bin true", "picture.bin true"), turn.files.map { "${it.path} ${it.binary}" })
+    // The lines of the large text were not counted, so there is no total.
+    assertEquals(1, turn.uncounted)
+    assertNull(lineTotals(turn))
+    assertNull(reader.before(repo.toString(), turn.base!!, "loose-huge.txt"))
+    for (n in 0 until 205) Files.writeString(repo.resolve("many-%03d.txt".format(n)), "$n\n")
+    val long = thisTurn(repo, snapshot.index)
+    assertEquals(200, long.files.size)
+    assertEquals(8, long.notListed)
+    assertEquals("Only the first 200 files are listed: 8 more are not shown.", j3.ui.right.changesTabState(j3.ui.right.ChangeScope.THIS_TURN, long, null).note)
+  }
+
+  @Test
+  fun `a repository inside the folder is in no snapshot, and is not listed in this turn`() = withRepo { repo, _ ->
+    val seed = gitRepo(repo.parent.resolve("sub-seed"))
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", seed.toString(), "sub")
+    commit(repo, "with a submodule")
+    gitRepo(repo.resolve("nested"))
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("nested/README.md"), "changed\n")
+    Files.writeString(repo.resolve("sub/README.md"), "changed\n")
+    Files.writeString(repo.resolve("other.txt"), "one\n")
+    val turn = thisTurn(repo, snapshot.index)
+    assertNull(turn.problem)
+    assertEquals(listOf("other.txt"), turn.files.map { it.path })
+  }
+
+  @Test
+  fun `a snapshot that is gone gives one line and no files`() = withRepo { repo, _ ->
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("other.txt"), "one\n")
+    assertEquals(ThreadChanges(emptyList(), SNAPSHOT_GONE), thisTurn(repo, snapshot.index + 1))
+    assertEquals("The snapshot from before this turn is gone.", SNAPSHOT_GONE)
+    // Another thread's snapshot of the same number is not this thread's.
+    assertEquals(SNAPSHOT_GONE, reader.readThisTurn(repo.toString(), "t2", snapshot.index).problem)
+    // Pruned: the snapshots of a thread are removed.
+    val other = j3.checkpoints.Checkpoints("t3", repo)
+    val pruned = other.snapshot("before turn 1")!!
+    assertNull(reader.readThisTurn(repo.toString(), "t3", pruned.index).problem)
+    other.deleteAll()
+    assertEquals(ThreadChanges(emptyList(), SNAPSHOT_GONE), reader.readThisTurn(repo.toString(), "t3", pruned.index))
+    // Damaged: the ref is there and its commit is not.
+    assertNull(thisTurn(repo, snapshot.index).problem)
+    val objects = repo.resolve(".git/objects")
+    Files.delete(objects.resolve(snapshot.commit.take(2)).resolve(snapshot.commit.drop(2)))
+    assertEquals(ThreadChanges(emptyList(), SNAPSHOT_GONE), thisTurn(repo, snapshot.index))
+    // A folder that is no repository has no snapshot either.
+    val plain = Files.createDirectories(repo.parent.resolve("plain"))
+    assertEquals(SNAPSHOT_GONE, reader.readThisTurn(plain.toString(), "t1", 0).problem)
+  }
+
+  /** Everything of [repo] that reading must leave as it is: refs, objects, the index, `HEAD` and the stash. */
+  private fun repositoryState(repo: Path): List<String> {
+    val objects = Files.walk(repo.resolve(".git/objects")).use { all -> all.filter { Files.isRegularFile(it) }.map { repo.relativize(it).toString() }.sorted().toList() }
+    return listOf(
+      git(repo, "for-each-ref", "--format=%(refname) %(objectname)"),
+      git(repo, "count-objects", "-v"),
+      "unreachable: " + git(repo, "fsck", "--unreachable", "--no-reflogs").lines().count { it.startsWith("unreachable") },
+      objects.joinToString("\n"),
+      java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(repo.resolve(".git/index")))),
+      Files.readString(repo.resolve(".git/HEAD")),
+      git(repo, "stash", "list"),
+    )
+  }
+
+  @Test
+  fun `reading this turn makes no snapshot, moves no ref and leaves no object behind`() = j3.checkpoints.checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    Files.writeString(repo.resolve("loose.txt"), "not tracked\n")
+    Files.writeString(repo.resolve("loose-gone.txt"), "not tracked\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    // Every kind of change, with bytes that no object of the repository has yet.
+    Files.writeString(repo.resolve("README.md"), "bytes no object has: tracked\n")
+    Files.writeString(repo.resolve("loose.txt"), "bytes no object has: loose\n")
+    Files.delete(repo.resolve("loose-gone.txt"))
+    Files.writeString(repo.resolve("new.txt"), "bytes no object has: new\n")
+    val before = repositoryState(repo)
+    val taken = snapshots(repo).list()
+    repeat(2) {
+      val turn = thisTurn(repo, snapshot.index)
+      assertEquals(listOf("README.md", "loose-gone.txt", "loose.txt", "new.txt"), turn.files.map { it.path })
+      for (file in turn.files) reader.before(repo.toString(), turn.base!!, file.path)
+    }
+    assertEquals(SNAPSHOT_GONE, thisTurn(repo, snapshot.index + 7).problem)
+    assertEquals(before, repositoryState(repo))
+    assertEquals(taken, snapshots(repo).list())
+    // The same check finds a snapshot that is taken: it is what the reading must not do.
+    snapshots(repo).snapshot("when compared")
+    assertTrue(before != repositoryState(repo))
+  }
+
+  @Test
+  fun `reading this turn runs nothing the repository names`() = withRepo { repo, _ ->
+    val outside = repo.parent
+    val spies = listOf("fsmonitor", "clean", "smudge", "textconv", "external", "hook").associateWith { spy(outside, it) }
+    fun program(name: String) = spies.getValue(name).first.toString()
+    Files.writeString(repo.resolve("loose.txt"), "not tracked\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    git(repo, "config", "core.fsmonitor", program("fsmonitor"))
+    git(repo, "config", "filter.spy.clean", program("clean"))
+    git(repo, "config", "filter.spy.smudge", program("smudge"))
+    git(repo, "config", "diff.spy.textconv", program("textconv"))
+    git(repo, "config", "diff.external", program("external"))
+    val hooks = Files.createDirectories(outside.resolve("hooks"))
+    for (hook in listOf("post-index-change", "pre-auto-gc", "post-checkout")) {
+      Files.writeString(hooks.resolve(hook), "#!/bin/sh\ntouch '${spies.getValue("hook").second}'\n")
+      hooks.resolve(hook).toFile().setExecutable(true)
+    }
+    git(repo, "config", "core.hooksPath", hooks.toString())
+    Files.writeString(repo.resolve(".git/info/attributes"), "*.txt filter=spy diff=spy\n")
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\n")
+    Files.writeString(repo.resolve("loose.txt"), "not tracked, changed\n")
+    Files.writeString(repo.resolve("new.txt"), "n\n")
+    for ((_, marker) in spies.values) Files.deleteIfExists(marker)
+    val turn = thisTurn(repo, snapshot.index)
+    assertNull(turn.problem)
+    assertEquals(listOf("loose.txt", "new.txt", "other.txt"), turn.files.map { it.path })
+    assertEquals("not tracked\n", reader.before(repo.toString(), turn.base!!, "loose.txt"))
+    assertEquals(emptyList<String>(), spies.filter { Files.exists(it.value.second) }.keys.toList())
+  }
 }

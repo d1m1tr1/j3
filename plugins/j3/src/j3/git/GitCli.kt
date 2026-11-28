@@ -125,9 +125,21 @@ private fun showSettings(dir: String, environment: Map<String, String>): Map<Str
  */
 internal fun showGit(
   dir: String, vararg args: String, extraEnvironment: Map<String, String> = emptyMap(), maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
+  /** What the command reads as its input; null for none. */
+  stdin: ByteArray? = null,
 ): GitRun = oneGitAtATime(dir) {
   val settings = showSettings(dir, extraEnvironment) ?: return@oneGitAtATime GitRun(false, ByteArray(0), "git could not list its settings.")
-  runGit(dir, *args, extraEnvironment = extraEnvironment + settings, maxOutputBytes = maxOutputBytes, unset = SHOW_UNSET)
+  runGit(dir, *args, extraEnvironment = extraEnvironment + settings, maxOutputBytes = maxOutputBytes, unset = SHOW_UNSET, stdin = stdin)
+}
+
+/** [path] as git reads a path with any byte in it from a list of paths: in quotes, every odd byte as its number. */
+internal fun gitQuoted(path: String): String {
+  val out = StringBuilder("\"")
+  for (byte in path.toByteArray()) {
+    val code = byte.toInt() and 0xff
+    if (code < 0x20 || code >= 0x7f || code == '"'.code || code == '\\'.code) out.append('\\').append(code.toString(8).padStart(3, '0')) else out.append(code.toChar())
+  }
+  return out.append('"').toString()
 }
 
 /**

@@ -3,9 +3,16 @@ package j3.ui.right
 import j3.changes.ChangeKind
 import j3.changes.FileChange
 import j3.changes.ThreadChanges
+import j3.changes.TurnSnapshot
 
-/** Which changes the Changes tab lists. "This turn" arrives with checkpoints. */
-enum class ChangeScope(val label: String) { SINCE_START("Since start"), UNCOMMITTED("Uncommitted") }
+/** Which changes the Changes tab lists. */
+enum class ChangeScope(val label: String) { SINCE_START("Since start"), THIS_TURN("This turn"), UNCOMMITTED("Uncommitted") }
+
+/** The scopes the tab offers. "This turn" only for a thread whose last turn has a snapshot from before it, taken or on its way. */
+fun scopesFor(turn: TurnSnapshot): List<ChangeScope> = if (turn == TurnSnapshot.None) ChangeScope.entries - ChangeScope.THIS_TURN else ChangeScope.entries
+
+/** The scope the tab shows for the scope [picked]: "This turn" gives way to since start while the last turn has no snapshot. */
+fun scopeShown(picked: ChangeScope, turn: TurnSnapshot): ChangeScope = if (picked in scopesFor(turn)) picked else ChangeScope.SINCE_START
 
 /**
  * What the user picked in a thread's Changes tab. [selected] is a path relative to the thread's folder. [notice] is a
@@ -33,7 +40,11 @@ fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: Strin
   val notes = listOfNotNull(
     notice,
     selected?.takeIf { it != shown }?.let { "$it is not among the changes." },
-    if (files.isEmpty()) (if (scope == ChangeScope.UNCOMMITTED) "Nothing is uncommitted." else "No changes yet.") else null,
+    if (files.isEmpty()) when (scope) {
+      ChangeScope.UNCOMMITTED -> "Nothing is uncommitted."
+      ChangeScope.THIS_TURN -> "Nothing changed in this turn."
+      ChangeScope.SINCE_START -> "No changes yet."
+    } else null,
     changes.notListed.takeIf { it > 0 }?.let { "Only the first ${files.size} files are listed: $it more are not shown." },
   )
   // The totals of a list that was cut off are not the totals of the changes.

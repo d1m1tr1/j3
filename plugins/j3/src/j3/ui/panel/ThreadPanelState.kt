@@ -41,6 +41,10 @@ data class ThreadPanelState(
   /** The changes since the thread started and the uncommitted ones, as read; each null while it is not read. */
   val sinceStart: ThreadChanges? = null,
   val uncommitted: ThreadChanges? = null,
+  /** What the transcript says about the snapshot from before the last turn. */
+  val turnSnapshot: j3.changes.TurnSnapshot = j3.changes.TurnSnapshot.None,
+  /** The changes of the last turn, read from that very snapshot; null while they are not read. */
+  val thisTurn: ThreadChanges? = null,
   /** The agent with the model and effort picked for the thread. */
   val agent: String = "",
   /** When the thread was made and how many turns it has had. */
@@ -99,6 +103,7 @@ fun threadPanelState(
   branchState: j3.git.BranchState? = null,
   /** The thread's snapshots as read, oldest first, and whether its folder is the top of a git checkout. */
   snapshots: List<SnapshotFacts>? = null, repository: Boolean = true,
+  turnSnapshot: j3.changes.TurnSnapshot = j3.changes.TurnSnapshot.None, thisTurn: ThreadChanges? = null,
 ): ThreadPanelState? {
   if (thread == null) return null
   val scratch = Scratch.isScratch(thread.projectPath)
@@ -141,6 +146,8 @@ fun threadPanelState(
     usageCommand = AgentDefinitions.byId(thread.agentId)?.usageCommand,
     sinceStart = if (scratch) null else changes,
     uncommitted = if (scratch) null else uncommitted,
+    turnSnapshot = if (scratch) j3.changes.TurnSnapshot.None else turnSnapshot,
+    thisTurn = if (scratch) null else thisTurn,
     agent = listOfNotNull(AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, thread.modelId, thread.effortId).joinToString(" · "),
     started = startedText(thread.createdAt, nowSeconds * 1000, turns, zone),
     folderReads = folderReads,

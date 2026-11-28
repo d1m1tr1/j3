@@ -3,11 +3,48 @@ package j3.changes
 import j3.git.GitUnavailable
 import j3.git.oneGitAtATime
 import j3.git.showGit
+import j3.threads.TranscriptItem
+import j3.threads.visibleItems
 import j3.worktrees.WorktreeManager
+import j3.checkpoints.Checkpoints
+import j3.git.gitQuoted
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 
 enum class ChangeKind { ADDED, MODIFIED, DELETED }
+
+/** What the "This turn" list says when the snapshot it is measured from cannot be read. */
+const val SNAPSHOT_GONE = "The snapshot from before this turn is gone."
+
+/** What a thread's transcript says about the snapshot of its folder taken before its last turn. */
+sealed interface TurnSnapshot {
+  /** The thread has had no turn, or no snapshot was taken before its last one. */
+  data object None : TurnSnapshot
+
+  /** The last turn has just started: its snapshot is not taken yet and may still be. */
+  data object Pending : TurnSnapshot
+
+  /** The snapshot with the number [index]. Whether it is still kept is not known here. */
+  data class Taken(val index: Int) : TurnSnapshot
+}
+
+/**
+ * The snapshot taken before the last turn of the transcript [items], as the thread shows it: a turn that was cut away
+ * does not count, and a message sent into a running turn started none. [turnRuns] says whether a turn runs now.
+ * A session takes the snapshot before it starts the agent. So a running turn without one may still get it for as
+ * long as the agent has said nothing.
+ */
+fun turnSnapshot(items: List<TranscriptItem>, turnRuns: Boolean): TurnSnapshot {
+  val shown = visibleItems(items)
+  val at = shown.indexOfLast { it is TranscriptItem.UserMessage && !it.steer }
+  if (at < 0) return TurnSnapshot.None
+  (shown[at] as TranscriptItem.UserMessage).checkpoint?.let { return TurnSnapshot.Taken(it) }
+  // What j3 itself writes before the agent starts: notices about the worktree, and the question about the setup scripts.
+  val agentSilent = shown.subList(at + 1, shown.size).all { it is TranscriptItem.Notice || (it is TranscriptItem.Permission && it.key.startsWith("setup-")) }
+  return if (turnRuns && agentSilent) TurnSnapshot.Pending else TurnSnapshot.None
+}
 
 /**
  * One file a thread changed, measured from the commit the thread started at to the file as it is now.
@@ -68,7 +105,32 @@ class ChangesReader(
     }
   }
 
-  private fun readNow(workDir: String, baseCommit: String?): ThreadChanges {
+  /**
+   * What the last turn of the thread [threadId] changed: snapshot [snapshot] of the thread to the folder as it is now.
+   * The answer's [ThreadChanges.base] is the commit of the snapshot, and [before] reads the old side of a file from it.
+   *
+   * A snapshot has the files that git does not track, and it has every file as its bytes on disk. So a file is
+   * listed when its bytes differ from the snapshot's, whether the index has it or not. A file that the turn made
+   * and that git does not track is added. A file of the snapshot that is gone is deleted.
+   * A repository inside the folder is in no snapshot and is not listed.
+   *
+   * The snapshot is only read: none is taken, no ref is written, and no object is written.
+   * A snapshot that cannot be read gives [SNAPSHOT_GONE] and no files.
+   */
+  fun readThisTurn(workDir: String, threadId: String, snapshot: Int): ThreadChanges = oneGitAtATime(workDir) {
+    val gone = ThreadChanges(emptyList(), SNAPSHOT_GONE)
+    try {
+      if (!worktrees.isRepository(workDir)) return@oneGitAtATime gone
+      // In the folder's turn with the reading below: no snapshot of the thread is dropped between the two.
+      val taken = Checkpoints(threadId, Path.of(workDir), worktrees = worktrees).list().firstOrNull { it.index == snapshot } ?: return@oneGitAtATime gone
+      readNow(workDir, taken.commit, snapshot = true)
+    }
+    catch (_: GitUnavailable) {
+      gone
+    }
+  }
+
+  private fun readNow(workDir: String, baseCommit: String?, snapshot: Boolean = false): ThreadChanges {
     fun problem(text: String) = ThreadChanges(emptyList(), text)
     try {
       // First, because it explains the other two: a folder that is not a repository has no starting commit either.
@@ -77,7 +139,7 @@ class ChangesReader(
       // A commit id and nothing else: this value goes onto git's command line.
       if (!COMMIT_ID.matches(baseCommit)) return problem("This thread's starting point is not a commit id, so its changes cannot be listed.")
       if (!showGit(workDir, "cat-file", "-e", "$baseCommit^{commit}").ok) {
-        return problem("The commit this thread started from (${baseCommit.take(8)}) is no longer in the repository.")
+        return problem(if (snapshot) SNAPSHOT_GONE else "The commit this thread started from (${baseCommit.take(8)}) is no longer in the repository.")
       }
       // A git command that fails must not look like "nothing changed".
       fun failed(run: j3.git.GitRun) = problem("git could not list this thread's changes: ${run.reason()}")
@@ -91,17 +153,32 @@ class ChangesReader(
       for (entry in status.fields()) {
         if (entry.length <= 3) continue
         val path = entry.substring(3)
+        // A folder that git does not track and names as a whole is a repository of its own: no snapshot has it.
+        if (snapshot && path.endsWith("/")) continue
         dirty += path
         if (entry.startsWith("??")) untracked += path
       }
 
       // The trailing "--" tells git the id is a revision even if a file happens to have the same name.
-      val names = showGit(workDir, "diff", *QUIET_DIFF, "--name-status", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
+      // For a snapshot each entry also says what the snapshot has at the path: `:<mode> <mode> <id> <id> <status>`.
+      val names = showGit(
+        workDir, "diff", *QUIET_DIFF, *(if (snapshot) arrayOf("--raw", "--no-abbrev") else arrayOf("--name-status")), "-z", "--no-renames", baseCommit, "--",
+        maxOutputBytes = maxOutputBytes,
+      )
       if (!names.ok) return failed(names)
       val kinds = HashMap<String, ChangeKind>()
+      val inSnapshot = HashMap<String, SnapshotEntry>()
+      val repositories = HashSet<String>()
       for (pair in names.fields().chunked(2)) {
         if (pair.size < 2) continue
-        kinds[pair[1]] = when (pair[0].firstOrNull()) { 'A' -> ChangeKind.ADDED; 'D' -> ChangeKind.DELETED; else -> ChangeKind.MODIFIED }
+        val facts = pair[0].removePrefix(":").split(' ')
+        val status = if (snapshot) facts.getOrNull(4) else pair[0]
+        if (snapshot && facts.size < 5) return problem("git listed the changes in a form j3 does not know.")
+        kinds[pair[1]] = when (status?.firstOrNull()) { 'A' -> ChangeKind.ADDED; 'D' -> ChangeKind.DELETED; else -> ChangeKind.MODIFIED }
+        if (snapshot) {
+          if (facts[0] == GITLINK || facts[1] == GITLINK) repositories += pair[1]
+          inSnapshot[pair[1]] = SnapshotEntry(facts[0], facts[2])
+        }
       }
       val counts = showGit(workDir, "diff", *QUIET_DIFF, "--numstat", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
       if (!counts.ok) return failed(counts)
@@ -113,6 +190,23 @@ class ChangesReader(
         val (added, removed, path) = parts
         byPath[path] = FileChange(path, kinds[path] ?: ChangeKind.MODIFIED, added.toIntOrNull() ?: 0, removed.toIntOrNull() ?: 0, added == "-", path !in dirty)
       }
+      // git compares a snapshot with the files the index names. A file of the snapshot that the index does not
+      // name reads as deleted, also when it is there. Each such file is compared with the snapshot here.
+      val rewritten = HashSet<String>()
+      if (snapshot) {
+        byPath.keys.removeAll(repositories)
+        val there = byPath.values.filter { it.kind == ChangeKind.DELETED }.mapNotNull { change -> inSnapshot[change.path]?.let { change.path to it } }
+        val same = sameAsSnapshot(workDir, there) ?: return problem("git could not list this thread's changes: it could not read the files that it does not track.")
+        for ((path, _) in there) {
+          when (same[path]) {
+            true -> byPath.remove(path)
+            false -> rewritten += path
+            // Not there: deleted, as git said.
+            null -> {}
+          }
+        }
+        untracked.removeAll { path -> same[path] == true }
+      }
       // Untracked files are not in the diff at all. Only as many as will be shown are opened to count their lines:
       // an unignored dependency folder can hold tens of thousands of files.
       val paths = (byPath.keys + untracked).distinct().sorted()
@@ -121,6 +215,13 @@ class ChangesReader(
       var uncounted = 0
       for (path in listed) {
         val tracked = byPath[path]
+        if (path in rewritten) {
+          // Only as many as are shown are read to count their lines.
+          val lines = changedLines(beforeNow(workDir, baseCommit, path, MAX_TEXT_BYTES), text(Path.of(workDir, path)))
+          if (lines == null && !knownBinary(Path.of(workDir, path))) uncounted++
+          files += FileChange(path, ChangeKind.MODIFIED, lines?.first ?: 0, lines?.second ?: 0, binary = lines == null, committed = false)
+          continue
+        }
         if (path !in untracked) {
           tracked?.let { files += it }
           continue
@@ -147,17 +248,106 @@ class ChangesReader(
     beforeNow(workDir, baseCommit, path, maxBytes)
   }
 
-  private fun beforeNow(workDir: String, baseCommit: String, path: String, maxBytes: Int): String? {
+  /** With no [path], [baseCommit] is the id of the bytes themselves. */
+  private fun beforeNow(workDir: String, baseCommit: String, path: String?, maxBytes: Int): String? {
     try {
       if (!worktrees.isRepository(workDir)) return null
-      val size = showGit(workDir, "cat-file", "-s", "$baseCommit:$path").takeIf { it.ok }?.output?.toLongOrNull() ?: return null
+      val spec = if (path == null) baseCommit else "$baseCommit:$path"
+      val size = showGit(workDir, "cat-file", "-s", spec).takeIf { it.ok }?.output?.toLongOrNull() ?: return null
       if (size > maxBytes) return null
-      val content = showGit(workDir, "show", "--no-ext-diff", "--no-textconv", "$baseCommit:$path").takeIf { it.ok }?.stdout ?: return null
+      val content = showGit(workDir, "show", "--no-ext-diff", "--no-textconv", spec).takeIf { it.ok }?.stdout ?: return null
       if (looksBinary(content)) return null
       return content.decodeToString()
     }
     catch (_: GitUnavailable) {
       return null
+    }
+  }
+
+  /** What a snapshot has at a path: the [mode] of the entry and the [id] of its bytes. */
+  private class SnapshotEntry(val mode: String, val id: String)
+
+  /** What was found when a file was last compared with a snapshot, and what the file looked like then. */
+  private class Compared(val size: Long, val modified: Long, val fileKey: Any?, val at: Long, val same: Boolean)
+
+  /**
+   * For each of [entries], a path and what a snapshot has there: whether what lies at the path now is what the
+   * snapshot has. A path with nothing there, or with a folder, is not in the answer. Null when git could not say.
+   *
+   * A file is hashed as its bytes on disk, as a snapshot has it. `git hash-object` without `-w` writes no object.
+   * A link is compared by the place it names. A file that looks as it did when it was last compared is not read again.
+   */
+  private fun sameAsSnapshot(workDir: String, entries: List<Pair<String, SnapshotEntry>>): Map<String, Boolean>? {
+    val answer = HashMap<String, Boolean>()
+    val toHash = ArrayList<Triple<String, SnapshotEntry, BasicFileAttributes>>()
+    val now = System.currentTimeMillis()
+    for ((path, was) in entries) {
+      val file = Path.of(workDir, path)
+      val attributes = try { Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { continue }
+      when {
+        attributes.isDirectory -> {}
+        attributes.isSymbolicLink ->
+          answer[path] = was.mode == LINK && try { Files.readSymbolicLink(file).toString() == beforeNow(workDir, was.id, null, MAX_LINK_BYTES) } catch (_: Exception) { false }
+        !attributes.isRegularFile || was.mode == LINK -> answer[path] = false
+        // A program that became a plain file, or the other way round, is changed.
+        (was.mode == PROGRAM) != Files.isExecutable(file) -> answer[path] = false
+        else -> {
+          val known = compared["$workDir\u0000$path\u0000${was.id}"]
+          // A file written in the moment it was compared can have changed since without looking different.
+          val trusted = known != null && known.size == attributes.size() && known.modified == attributes.lastModifiedTime().toMillis() &&
+                        known.fileKey == attributes.fileKey() && known.at - known.modified > RACY_MS
+          if (trusted) answer[path] = known.same else toHash += Triple(path, was, attributes)
+        }
+      }
+    }
+    for (part in toHash.chunked(HASHES_AT_ONCE)) {
+      val hashed = showGit(
+        workDir, "hash-object", "--no-filters", "--stdin-paths", stdin = part.joinToString("") { gitQuoted(Path.of(workDir, it.first).toString()) + "\n" }.toByteArray(),
+        maxOutputBytes = maxOutputBytes,
+      )
+      // A file that went away while it was read fails them all: each one alone then.
+      val ids = hashed.takeIf { it.ok }?.output?.lines()?.takeIf { it.size == part.size }
+      part.forEachIndexed { n, (path, was, attributes) ->
+        val id = ids?.get(n) ?: showGit(workDir, "hash-object", "--no-filters", "--", Path.of(workDir, path).toString()).takeIf { it.ok }?.output
+        if (id == null) {
+          // Gone by now, as git said. Anything else that cannot be read is not known to be the same.
+          if (Files.exists(Path.of(workDir, path), LinkOption.NOFOLLOW_LINKS)) answer[path] = false
+          return@forEachIndexed
+        }
+        answer[path] = id == was.id
+        if (compared.size > MAX_COMPARED) compared.clear()
+        compared["$workDir\u0000$path\u0000${was.id}"] = Compared(attributes.size(), attributes.lastModifiedTime().toMillis(), attributes.fileKey(), now, id == was.id)
+      }
+    }
+    return answer
+  }
+
+  /** The text of [file]; null when it is not a file, is binary, is too large to treat as text, or cannot be read. */
+  private fun text(file: Path): String? = try {
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > MAX_TEXT_BYTES) null
+    else Files.readAllBytes(file).takeIf { !looksBinary(it) }?.decodeToString()
+  }
+  catch (_: Exception) {
+    null
+  }
+
+  /** The lines added and removed from [before] to [after], counted as git counts them. Null when either is not known, or they are too large to compare. */
+  private fun changedLines(before: String?, after: String?): Pair<Int, Int>? {
+    if (before == null || after == null) return null
+    fun lines(text: String): Array<String> = if (text.isEmpty()) emptyArray() else text.removeSuffix("\n").split('\n').toTypedArray()
+    return try {
+      var added = 0
+      var removed = 0
+      var change = com.intellij.util.diff.Diff.buildChanges(lines(before), lines(after))
+      while (change != null) {
+        added += change.inserted
+        removed += change.deleted
+        change = change.link
+      }
+      added to removed
+    }
+    catch (_: com.intellij.util.diff.FilesTooBigForDiffException) {
+      null
     }
   }
 
@@ -195,5 +385,16 @@ class ChangesReader(
     val COMMIT_ID = Regex("[0-9a-fA-F]{7,64}")
     const val SUBMODULES = "--ignore-submodules=dirty"
     val QUIET_DIFF = arrayOf("--no-ext-diff", "--no-textconv", SUBMODULES)
+    const val GITLINK = "160000"
+    const val LINK = "120000"
+    const val PROGRAM = "100755"
+    const val MAX_LINK_BYTES = 16 * 1024
+    const val HASHES_AT_ONCE = 2_000
+    const val MAX_COMPARED = 50_000
+    /** A file changed less than this long before it was compared is compared again the next time. */
+    const val RACY_MS = 3_000L
+
+    /** What comparing a file with a snapshot gave, by folder, path and the id of the snapshot's bytes. Any thread reads and writes it. */
+    val compared = java.util.concurrent.ConcurrentHashMap<String, Compared>()
   }
 }
