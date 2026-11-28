@@ -32,6 +32,8 @@ import org.jetbrains.jewel.ui.component.Text
 
 class ThreadPanelActions(
   val openTerminal: () -> Unit = {},
+  /** Opens the dialog "Project commands" for the thread. */
+  val projectCommands: () -> Unit = {},
   val commit: () -> Unit = {},
   val gitLog: () -> Unit = {},
   val askUsage: () -> Unit = {},
@@ -73,6 +75,10 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
       quickActionsFact(state.scripts)?.let { Fact("Quick actions", it) }
       OutlinedButton(onClick = actions.openTerminal) { Text("Terminal") }
       state.problem?.let { Text(it, color = colors.text.error) }
+      // A repository with no commands yet: one click to the dialog that finds and writes them. Nobody writes the file by hand.
+      if (state.scripts.isEmpty() && !state.scratch) {
+        Text(if (state.problem == null) "Set up project commands…" else "Project commands…", color = j3.ui.shadeColor(j3.ui.J3Palette.link), modifier = Modifier.clickable(onClick = actions.projectCommands))
+      }
     }
     if (state.usage.isNotEmpty() || state.context != null || state.usageCommand != null) {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

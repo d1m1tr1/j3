@@ -250,6 +250,7 @@ internal class ThreadPanelController(private val project: Project, private val s
 
   val actions = ThreadPanelActions(
     openTerminal = { shown()?.let { openTerminal(it.id) } },
+    projectCommands = { shown()?.let { thread -> j3.actions.openProjectCommands(project, folder = { j3.actions.commandsFolders(thread) }) { refresh() } } },
     // Committing is the user's act, done in the platform's own commit window; j3 only brings it up.
     commit = { showToolWindow(j3.ui.windows.COMMIT_WINDOW) },
     gitLog = { showToolWindow(J3Window.GIT_LOG.id) },

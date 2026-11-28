@@ -148,6 +148,7 @@ internal class DevCommands : ProjectActivity {
           "layout" -> layout(project)
           "board1" -> board1(project)
           "press-enter" -> pressEnter(project)
+          "project-commands" -> projectCommands(project)
           "inbox" -> inbox(project)
           "locate" -> {
             // Asks for the row of the thread in front, as the button of the header does.
@@ -586,6 +587,56 @@ internal class DevCommands : ProjectActivity {
       done += "$state=${sessions.store.get(thread.id)?.state}"
     }
     LOG.info("j3 dev composer: $done")
+  }
+
+  /** Draws a dialog that is not shown to `dev-frame-<name>.png`: a modal window would stop the dev commands. On the UI thread only. */
+  private fun drawDialog(dialog: com.intellij.openapi.ui.DialogWrapper, name: String): String {
+    val form = dialog.contentPane
+    form.size = form.preferredSize
+    com.intellij.util.ui.UIUtil.uiTraverser(form).forEach { it.doLayout() }
+    val image = BufferedImage(form.width.coerceAtLeast(1), form.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+    val graphics = image.createGraphics()
+    form.paint(graphics)
+    graphics.dispose()
+    ImageIO.write(image, "png", J3Paths.home().resolve("dev-frame-$name.png").toFile())
+    dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+    return "${form.width}x${form.height}"
+  }
+
+  /**
+   * The dialog "Project commands" on the dev repository, which is given a `package.json` and a `Makefile` and has
+   * no `j3.json`: what it suggests is drawn to `dev-frame-commands.png` and saved as it stands. Then the file is
+   * broken, and the dialog on it is drawn to `dev-frame-commands-broken.png`. Only ever the dev repository.
+   */
+  private suspend fun projectCommands(project: Project) {
+    val repository = devRepository()
+    if (!Files.exists(devRepositoryMarker())) {
+      LOG.info("j3 dev project-commands: no dev repository, nothing was written")
+      return
+    }
+    val folder = java.nio.file.Path.of(repository)
+    val target = withContext(Dispatchers.IO) {
+      Files.deleteIfExists(folder.resolve(ProjectActions.FILE_NAME))
+      Files.writeString(folder.resolve("package.json"), "{\n  \"name\": \"dev-repo\",\n  \"scripts\": { \"dev\": \"vite\", \"build\": \"vite build\", \"test\": \"vitest\", \"lint\": \"eslint .\" }\n}\n")
+      Files.writeString(folder.resolve("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+      Files.writeString(folder.resolve("Makefile"), ".PHONY: release\nrelease: build\n\t./release.sh\nclean:\n\trm -rf dist\n")
+      j3.actions.readCommandsTarget(repository, repository)
+    }
+    val (rows, heading, size) = withContext(Dispatchers.EDT) {
+      val dialog = j3.actions.ProjectCommandsDialog(project, target)
+      Triple(dialog.rows, dialog.heading, drawDialog(dialog, "commands"))
+    }
+    val saved = withContext(Dispatchers.IO) { j3.actions.saveTarget(target, rows, alsoMain = false) }
+    val written = withContext(Dispatchers.IO) { ProjectActions.load(repository) }
+    val approved = withContext(Dispatchers.IO) { j3.worktrees.SetupApprovals().isApproved(repository, written.setupCommands) }
+    val broken = withContext(Dispatchers.IO) {
+      Files.writeString(folder.resolve(ProjectActions.FILE_NAME), "{ \"scripts\": [ { \"name\": \"dev\" ")
+      j3.actions.readCommandsTarget(repository, repository)
+    }
+    val brokenSize = withContext(Dispatchers.EDT) { drawDialog(j3.actions.ProjectCommandsDialog(project, broken), "commands-broken") }
+    val notWritten = withContext(Dispatchers.IO) { j3.actions.saveTarget(broken, rows, alsoMain = false).problem }
+    LOG.info("j3 dev project-commands: dialog=$size heading='${heading.replace(J3Paths.home().toString(), "~dev")}' rows=${rows.map { "${it.name}=${it.command}${if (it.runOnWorktreeCreate) " [worktree]" else ""}" }} " +
+             "saved=$saved scripts=${written.scripts.map { it.name }} setupApproved=$approved broken=$brokenSize problem='${broken.actions.problem}' saveOnBroken='$notWritten'")
   }
 
   /** The component of the tab in front. On the UI thread only. */

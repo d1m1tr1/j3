@@ -127,6 +127,36 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
       }
     }
 
+    /**
+     * Removes the `j3.json` of [repository], under the rules of [write]: only the file that is still [readText], in
+     * the folder that is still [expectedFolder], and never a link. Returns why it was not removed, or null.
+     */
+    fun remove(repository: String, readText: String, expectedFolder: FolderId? = null): String? {
+      val given = Path.of(repository)
+      if (!Files.isDirectory(given)) return "$FILE_NAME was not removed: $repository is not a folder."
+      if (Files.isSymbolicLink(given)) return "$FILE_NAME was not removed: its folder is a link."
+      val id = folderId(repository) ?: return "$FILE_NAME was not removed: $repository is not a folder."
+      if (expectedFolder != null && id != expectedFolder) return CHANGED_ON_DISK
+      val file = id.real.resolve(FILE_NAME)
+      synchronized(lockOf(file)) {
+        if (Files.isSymbolicLink(file)) return "$FILE_NAME is a link, and j3 does not remove a link."
+        val now = try {
+          if (Files.isRegularFile(file)) Files.readString(file) else null
+        }
+        catch (_: Exception) {
+          return "$FILE_NAME could not be read, so it was not removed."
+        }
+        if (now != readText || folderId(repository) != id) return CHANGED_ON_DISK
+        return try {
+          Files.delete(file)
+          null
+        }
+        catch (_: Exception) {
+          "$FILE_NAME could not be removed."
+        }
+      }
+    }
+
     /** One lock for each file j3 writes, by its real path, for as long as the app runs. */
     private val locks = java.util.concurrent.ConcurrentHashMap<Path, Any>()
     private fun lockOf(file: Path): Any = locks.computeIfAbsent(file) { Any() }

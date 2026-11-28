@@ -93,7 +93,7 @@ fun commandsFolder(projectPath: String, worktreePath: String?, inWorktree: Boole
 class ThreadTabActions(
   /** Runs a script of `j3.json` in a terminal of the thread. */
   val runScript: (ProjectScript) -> Unit = {},
-  /** Opens the dialog that adds to `j3.json`; null where there is none. */
+  /** Opens the dialog "Project commands", which creates and changes `j3.json`; null where there is none. */
   val addQuickAction: (() -> Unit)? = null,
   /** Shows where the thread works: the popup of the branch in the title bar. Null where there is none. */
   val showPlace: (() -> Unit)? = null,
@@ -138,7 +138,7 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.align(Alignment.CenterVertically)) {
         for (script in state.quick.scripts) ScriptButton(script) { actions.runScript(script) }
         if (state.quick.canAdd && actions.addQuickAction != null) {
-          IconBox("Add quick action", onClick = actions.addQuickAction) { ink -> plusGlyph(ink) }
+          IconBox("Add quick action: set up the project's commands", onClick = actions.addQuickAction) { ink -> plusGlyph(ink) }
         }
       }
     }

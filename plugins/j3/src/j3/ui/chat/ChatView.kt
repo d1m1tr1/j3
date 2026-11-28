@@ -299,44 +299,11 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
 internal val LocalApprovalSight = androidx.compose.runtime.compositionLocalOf<ApprovalSight?> { null }
 
 /**
- * Asks for the name and the command of a script and adds it to the thread's `j3.json`. The file is read before the
- * dialog opens and written only if it is still that file then. Why nothing was written is said in a message.
+ * Opens the dialog "Project commands" on the thread's `j3.json`: its commands are the buttons of the tab. The
+ * buttons are read again after a save.
  */
 private fun addQuickAction(project: Project, model: ChatViewModel) {
-  model.launch {
-    val file = model.commandsFile() ?: return@launch
-    val entered = withContext(Dispatchers.EDT) { askQuickAction(project, file.folder) } ?: return@launch
-    val refusal = model.addQuickAction(file, entered.first, entered.second) ?: return@launch
-    withContext(Dispatchers.EDT) { com.intellij.openapi.ui.Messages.showErrorDialog(project, refusal, "Add Quick Action") }
-  }
-}
-
-/** The dialog "Add quick action": a name and a command. Null when it was cancelled. */
-private fun askQuickAction(project: Project, folder: String): Pair<String, String>? {
-  val name = com.intellij.ui.components.JBTextField(24)
-  val command = com.intellij.ui.components.JBTextField(40)
-  val dialog = object : com.intellij.openapi.ui.DialogWrapper(project, true) {
-    init {
-      title = "Add Quick Action"
-      setOKButtonText("Add")
-      init()
-    }
-
-    override fun createCenterPanel(): JComponent = com.intellij.ui.dsl.builder.panel {
-      row("Name:") { cell(name).align(com.intellij.ui.dsl.builder.AlignX.FILL) }
-      row("Command:") { cell(command).align(com.intellij.ui.dsl.builder.AlignX.FILL) }
-      row { comment("Saved to j3.json in ${j3.ui.panel.shortPath(folder, max = 60)}.") }
-    }
-
-    override fun getPreferredFocusedComponent(): JComponent = name
-
-    override fun doValidate(): com.intellij.openapi.ui.ValidationInfo? = when {
-      name.text.isBlank() -> com.intellij.openapi.ui.ValidationInfo("A quick action needs a name.", name)
-      command.text.isBlank() -> com.intellij.openapi.ui.ValidationInfo("A quick action needs a command.", command)
-      else -> null
-    }
-  }
-  return if (dialog.showAndGet()) name.text to command.text else null
+  j3.actions.openProjectCommands(project, folder = { j3.sessions.ThreadSessions.getInstance().store.get(model.threadId)?.let { j3.actions.commandsFolders(it) } }) { model.reloadQuick() }
 }
 
 @Composable

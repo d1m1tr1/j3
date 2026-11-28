@@ -125,6 +125,7 @@
       <keyboard-shortcut keymap="$default" first-keystroke="control L"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta L" replace-all="true"/>
     </action>
+    <action id="j3.ProjectCommands" class="j3.ui.ProjectCommandsAction" text="Project Commands…" description="Set up the commands of the project: the buttons of a thread's tab, and what runs in a new worktree"/>
     <action id="j3.ModelPicker" class="j3.ui.ModelPickerAction" text="Agent, Model and Effort" description="Choose the agent, the model and the effort of the thread in front">
       <keyboard-shortcut keymap="$default" first-keystroke="control shift M"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift M" replace-all="true"/>

@@ -269,6 +269,23 @@ internal class FocusComposerAction : J3WindowAction() {
   }
 }
 
+/**
+ * Opens the dialog "Project commands": for the thread in front, or else for the project the list is on. It creates
+ * and changes the project's `j3.json`.
+ */
+internal class ProjectCommandsAction : J3WindowAction() {
+  override fun enabled(controller: ThreadsController) = controller.visibleId() != null || controller.projectFilter.value?.let { it != SCRATCH_PROJECT } == true
+  override fun perform(project: Project, controller: ThreadsController) {
+    val front = controller.visibleId()
+    val picked = controller.projectFilter.value?.takeIf { it != SCRATCH_PROJECT }
+    j3.actions.openProjectCommands(project, folder = {
+      // Asked of the file system here, off the UI thread: a thread with no project has no commands.
+      val thread = front?.let { j3.sessions.ThreadSessions.getInstance().store.get(it) }
+      if (thread != null) j3.actions.commandsFolders(thread) else picked?.takeIf { !j3.threads.Scratch.isScratch(it) }?.let { it to it }
+    })
+  }
+}
+
 /** Opens the agent, model and effort picker of the thread in front. */
 internal class ModelPickerAction : J3WindowAction() {
   override fun enabled(controller: ThreadsController) = controller.visibleId() != null
