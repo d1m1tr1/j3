@@ -749,6 +749,9 @@ class Checkpoints(
   }
 
   companion object {
+    /** The name of the ref of snapshot [index] of the thread [threadId]; null when the id is not safe in a ref name. */
+    fun refOf(threadId: String, index: Int): String? = if (SAFE_ID.matches(threadId) && index >= 0) "refs/j3/$threadId/$index" else null
+
     /** How many snapshots a thread keeps. */
     const val MAX_CHECKPOINTS = 50
     /** How many snapshots a thread keeps at the very most, also when messages still refer to all of them. */

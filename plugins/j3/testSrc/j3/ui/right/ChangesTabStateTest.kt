@@ -206,6 +206,9 @@ class ChangesTabStateTest {
     assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, 0), said(1), user(2, null), notice, said(2)), turnRuns = true))
     assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, 0), said(1), user(2, null)), turnRuns = false))
     assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, null), said(1)), turnRuns = false))
+    // A thread that never had a snapshot, as in a folder that is no repository, is not waited for.
+    assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, null)), turnRuns = true))
+    assertEquals(TurnSnapshot.None, turnSnapshot(listOf(user(1, null), said(1), user(2, null)), turnRuns = true))
   }
 
   @Test

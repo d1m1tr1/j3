@@ -600,4 +600,78 @@ class ChangesReaderTest {
     assertEquals("not tracked\n", reader.before(repo.toString(), turn.base!!, "loose.txt"))
     assertEquals(emptyList<String>(), spies.filter { Files.exists(it.value.second) }.keys.toList())
   }
+
+  @Test
+  fun `a snapshot whose commit the repository lacks is gone, and nothing is fetched for it`() = withRepo { repo, _ ->
+    val (program, marker) = spy(repo.parent, "ssh")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    git(repo, "config", "remote.origin.url", "ssh://example.invalid/o/r.git")
+    git(repo, "config", "remote.origin.promisor", "true")
+    git(repo, "config", "remote.origin.partialclonefilter", "blob:none")
+    git(repo, "config", "extensions.partialClone", "origin")
+    git(repo, "config", "core.sshCommand", program.toString())
+    Files.delete(repo.resolve(".git/objects").resolve(snapshot.commit.take(2)).resolve(snapshot.commit.drop(2)))
+    Files.deleteIfExists(marker)
+    assertEquals(ThreadChanges(emptyList(), SNAPSHOT_GONE), thisTurn(repo, snapshot.index))
+    assertTrue(!Files.exists(marker), "a program for reaching the remote ran")
+  }
+
+  @Test
+  fun `a snapshot whose tree is missing is gone`() = withRepo { repo, _ ->
+    Files.writeString(repo.resolve("loose.txt"), "only this snapshot has this tree\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    val tree = git(repo, "rev-parse", "${snapshot.commit}^{tree}")
+    Files.delete(repo.resolve(".git/objects").resolve(tree.take(2)).resolve(tree.drop(2)))
+    assertEquals(ThreadChanges(emptyList(), SNAPSHOT_GONE), thisTurn(repo, snapshot.index))
+  }
+
+  @Test
+  fun `a file that git converts when it compares is listed only when its bytes changed`() = withRepo { repo, _ ->
+    Files.writeString(repo.resolve(".git/info/attributes"), "crlf.txt text eol=crlf\n")
+    Files.writeString(repo.resolve("crlf.txt"), "a\r\nb\r\n")
+    commit(repo, "a file with line ends of its own")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    assertEquals(emptyList<FileChange>(), thisTurn(repo, snapshot.index).files)
+    Files.writeString(repo.resolve("crlf.txt"), "a\r\nB\r\n")
+    assertEquals(listOf("crlf.txt"), thisTurn(repo, snapshot.index).files.map { it.path })
+  }
+
+  @Test
+  fun `a file rewritten with the same size and the same time is still compared`() = withRepo { repo, _ ->
+    val file = repo.resolve("loose.txt")
+    val long = java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 60_000)
+    Files.writeString(file, "aaaa\n")
+    Files.setLastModifiedTime(file, long)
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    // Twice: the second reading has what the first found.
+    repeat(2) { assertEquals(emptyList<FileChange>(), thisTurn(repo, snapshot.index).files) }
+    Files.writeString(file, "bbbb\n")
+    Files.setLastModifiedTime(file, long)
+    repeat(2) { assertEquals(listOf("loose.txt MODIFIED +1 -1"), thisTurn(repo, snapshot.index).files.map { "${it.path} ${it.kind} +${it.added} -${it.removed}" }) }
+    Files.writeString(file, "aaaa\n")
+    Files.setLastModifiedTime(file, long)
+    assertEquals(emptyList<FileChange>(), thisTurn(repo, snapshot.index).files)
+  }
+
+  @Test
+  fun `a file behind a link that took the place of its folder is deleted, whatever the link leads to`() = withRepo { repo, _ ->
+    Files.createDirectories(repo.resolve("dir"))
+    Files.writeString(repo.resolve("dir/file.txt"), "not tracked\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    // The folder goes elsewhere with the very same file, and a link to it lies in its place.
+    val elsewhere = repo.parent.resolve("elsewhere")
+    Files.move(repo.resolve("dir"), elsewhere)
+    Files.createSymbolicLink(repo.resolve("dir"), elsewhere)
+    val turn = thisTurn(repo, snapshot.index)
+    assertNull(turn.problem)
+    assertEquals(listOf("dir ADDED", "dir/file.txt DELETED"), turn.files.map { "${it.path} ${it.kind}" })
+  }
+
+  @Test
+  fun `a last line that lost its end is a changed line`() = withRepo { repo, _ ->
+    Files.writeString(repo.resolve("loose.txt"), "hello\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    Files.writeString(repo.resolve("loose.txt"), "hello")
+    assertEquals(listOf("loose.txt +1 -1"), thisTurn(repo, snapshot.index).files.map { "${it.path} +${it.added} -${it.removed}" })
+  }
 }
