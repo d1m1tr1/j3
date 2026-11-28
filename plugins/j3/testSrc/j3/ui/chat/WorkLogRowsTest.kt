@@ -74,5 +74,14 @@ class WorkLogRowsTest {
     assertEquals(listOf("t1-tool-c3"), childrenShown(agent, open = false).map { (it as WorkRow.Step).line.key })
     assertEquals(agent.children, childrenShown(agent, open = true))
   }
-}
 
+  @Test
+  fun `a long note goes on a line of its own, so the target and the link to the diff keep their room`() {
+    assertFalse(noteOnOwnLine(null))
+    assertFalse(noteOnOwnLine("needs you"))
+    assertFalse(noteOnOwnLine("allowed"))
+    assertFalse(noteOnOwnLine("rejected by you"))
+    assertTrue(noteOnOwnLine("allowed automatically · Auto-accept edits"))
+    assertTrue(noteOnOwnLine("Yes, and do not ask again"))
+  }
+}

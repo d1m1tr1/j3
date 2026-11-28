@@ -61,14 +61,15 @@ private fun turnSummary(counts: List<Pair<StepKind, Int>>): String {
 
 /**
  * The line over a turn's work: `Turn 1 · 9 steps · 4m 02s · read 6 files, ran 11 commands`. [steps] is [stepCount]
- * and [counts] the tool calls by kind. A running turn has a clock ([elapsed]), a finished one the time it took
+ * and [counts] what was done by kind: files for reading and editing, calls for the rest ([WorkHead.said]). Work
+ * from before the first message ([turn] is 0) is `Earlier work`. A running turn has a clock ([elapsed]), a finished one the time it took
  * ([seconds]); a time that is not known is left out. The summary is said only while the work is folded ([open] is
  * false). Later work of the same turn says `Turn 2, continued`. Work with no tool call says `thinking`.
  */
 fun turnHead(turn: Int, continued: Boolean, steps: Int, running: Boolean, elapsed: Long?, seconds: Long?, counts: List<Pair<StepKind, Int>>, open: Boolean): String {
   val time = if (running) elapsed?.let { clock(it) } else seconds?.let { turnTime(it) }
   return listOfNotNull(
-    "Turn $turn" + if (continued) ", continued" else "",
+    (if (turn > 0) "Turn $turn" else "Earlier work") + if (continued) ", continued" else "",
     if (counts.isEmpty()) "thinking" else if (steps == 1) "1 step" else "$steps steps",
     time,
     turnSummary(counts).takeIf { !open && it.isNotEmpty() },
@@ -93,8 +94,8 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
   var turnHasWork = false
   fun closeRun() {
     if (run.isNotEmpty()) {
-      // Work before the first message, as an old transcript can have it, counts as the first turn's.
-      blocks += ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), running = false, seconds = turnSeconds, turn = turn.coerceAtLeast(1), continued = turnHasWork)
+      // Work before the first message, as a transcript that was handed over can have it, has the number 0: it is no turn's.
+      blocks += ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), running = false, seconds = turnSeconds, turn = turn, continued = turnHasWork)
       turnHasWork = true
       turnSeconds = null
       run.clear()
@@ -111,6 +112,7 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
         turn++
         turnHasWork = false
       }
+      // The same turn goes on after the message that was steered into it.
     }
     val isStep = item is TranscriptItem.Thought || item is TranscriptItem.Plan || item is TranscriptItem.ToolCall || item is TranscriptItem.Permission
     when {

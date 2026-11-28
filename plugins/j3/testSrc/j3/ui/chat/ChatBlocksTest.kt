@@ -208,4 +208,12 @@ class ChatBlocksTest {
     assertEquals("1:02:03", clock(3723))
     assertEquals("0:00", clock(-3))
   }
+
+  @Test
+  fun `work before the first message has no turn, and the first message's work is turn 1 and not continued`() {
+    val items = listOf(tool("0"), TranscriptItem.Notice("n", "Handed over.", false), user(1), tool("1"))
+    assertEquals(listOf(0 to false, 1 to false), turns(chatBlocks(items, turnRunning = false)))
+    assertEquals(0, turnOf(listOf(tool("0"))))
+    assertEquals("Earlier work · 2 steps · ran 2 commands", turnHead(0, false, 2, false, null, null, listOf(StepKind.COMMAND to 2), open = false))
+  }
 }

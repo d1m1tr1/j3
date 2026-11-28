@@ -424,5 +424,21 @@ class WorkLogTest {
     assertEquals("line\n".repeat(11) + "last", detail.output)
     assertEquals(46, stepDetail(tool("1", "make", "execute", output = (1..58).joinToString("\n") { "l$it" }), null).moreLines)
   }
-}
 
+  @Test
+  fun `the head says how many files were read and edited, not how many calls did it`() {
+    val a = FileDiff("$dir/a.kt", "x", "y")
+    val (head, _) = log(
+      tool("1", "Edit", "edit", diff = a, paths = listOf("$dir/a.kt")), tool("2", "Edit", "edit", diff = a.copy(after = "z")), tool("3", "Edit", "edit", paths = listOf("$dir/b.kt", "$dir/c.kt")),
+      tool("4", "Read", "read", paths = listOf("$dir/a.kt", "$dir/b.kt")), tool("5", "Read", "read", paths = listOf("$dir/b.kt")), tool("6", "Read something", "read"),
+      tool("7", "ls", "execute", paths = listOf("$dir/a.kt")), tool("8", "ls", "execute"),
+    )
+    // Calls, as before.
+    assertEquals(listOf(StepKind.COMMAND to 2, StepKind.READ to 3, StepKind.EDIT to 3), head.counts)
+    // Said: three files edited (a, b, c), three read (a, b, and the one that was not named), two commands.
+    assertEquals(listOf(StepKind.COMMAND to 2, StepKind.READ to 3, StepKind.EDIT to 3), head.said)
+    val (again, _) = log(tool("1", "Edit", "edit", diff = a), tool("2", "Edit", "edit", diff = a.copy(after = "z")), tool("3", "Read", "read", paths = listOf("$dir/a.kt", "$dir/b.kt")))
+    assertEquals(listOf(StepKind.READ to 2, StepKind.EDIT to 1), again.said)
+    assertEquals(listOf(StepKind.READ to 1, StepKind.EDIT to 2), again.counts)
+  }
+}

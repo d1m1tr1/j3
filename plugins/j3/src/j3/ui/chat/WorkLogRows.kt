@@ -47,6 +47,14 @@ import org.jetbrains.jewel.ui.component.Text
 fun rowOpen(toggled: Map<String, Boolean>, key: String, forcedOpen: Boolean = false): Boolean = forcedOpen || toggled[key] == true
 
 /**
+ * Whether the note of a step goes on a line of its own under the step. A short one (`needs you`, `rejected by you`)
+ * stands at the right of the line; a long one would take the room of what the step was done to.
+ */
+fun noteOnOwnLine(note: String?): Boolean = note != null && note.length > NOTE_IN_LINE
+
+private const val NOTE_IN_LINE = 16
+
+/**
  * The rows to open so that the item [itemKey] is on show: every group and subagent it is in, and the step itself,
  * whose one line may have cut off what was looked for. Empty when the item is on show already, or is not in [rows].
  */
@@ -134,7 +142,7 @@ internal fun WorkLogView(
     ) {
       Text(if (open) "▾" else "▸", color = dim)
       // A long summary goes on a second line when the column is too narrow for it: nothing is cut off at the right.
-      Text(turnHead(block.turn, block.continued, stepCount(log.second), block.running, elapsed, block.seconds, log.first.counts, open), color = dim, modifier = Modifier.weight(1f))
+      Text(turnHead(block.turn, block.continued, stepCount(log.second), block.running, elapsed, block.seconds, log.first.said, open), color = dim, modifier = Modifier.weight(1f))
     }
     for (row in if (open) log.second else outsideFold(log.second)) WorkRowView(row, context)
   }
@@ -231,33 +239,41 @@ private fun StepRow(line: StepLine, fold: Boolean?, extra: String?, onOpenDiff: 
   val bad = line.end == StepEnd.FAILED || line.end == StepEnd.REJECTED
   // A tool j3 has no word for is named by the agent, and that name is all the line says.
   val label = if (line.target.isEmpty()) "" else line.verb
-  LineRow(label, if (bad) red else dim, onToggle) {
-    val target = line.target.ifEmpty { line.verb }
-    when {
-      line.kind == StepKind.THOUGHT -> Text(target, color = shadeColor(J3Palette.soft), fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      line.kind == StepKind.COMMAND -> Text(target, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      else -> Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(target, color = if (bad && label.isEmpty()) red else colors.text.normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        line.added?.takeIf { it > 0 }?.let { Text("+$it", color = green, maxLines = 1, softWrap = false) }
-        line.removed?.takeIf { it > 0 }?.let { Text("−$it", color = red, maxLines = 1, softWrap = false) }
-        if (onOpenDiff != null) DisableSelection {
-          Text("Diff", color = shadeColor(J3Palette.link), fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onOpenDiff))
-        }
-      }
-    }
+  val below = noteOnOwnLine(line.note)
+  val note: @Composable () -> Unit = {
     line.note?.let { note ->
       val tint = when {
         note.startsWith("rejected") || note.endsWith("failed") -> red
         note == "needs you" -> statusColor(ThreadStatus.APPROVAL)
         else -> dim
       }
-      Text(note, color = tint, fontSize = 11.sp, maxLines = 1,
+      Text(note, color = tint, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
            modifier = Modifier.border(1.dp, tint.copy(alpha = 0.4f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
     }
-    if (extra != null) Text(extra, color = dim, fontSize = 12.sp, maxLines = 1)
-    if (line.meta.isNotEmpty()) Text(line.meta, color = if (bad) red else if (line.exitCode == 0 && line.end == StepEnd.DONE) green else dim, fontSize = 12.sp, maxLines = 1)
+  }
+  LineRow(label, if (bad) red else dim, onToggle) {
+    val target = line.target.ifEmpty { line.verb }
+    // What the step was done to takes the room that is left, and is cut with `…`. What follows it keeps its width.
+    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      val room = Modifier.weight(1f, fill = false)
+      when (line.kind) {
+        StepKind.THOUGHT -> Text(target, color = shadeColor(J3Palette.soft), fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = room)
+        StepKind.COMMAND -> Text(target, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = room)
+        else -> Text(target, color = if (bad && label.isEmpty()) red else colors.text.normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = room)
+      }
+      line.added?.takeIf { it > 0 }?.let { Text("+$it", color = green, maxLines = 1, softWrap = false) }
+      line.removed?.takeIf { it > 0 }?.let { Text("−$it", color = red, maxLines = 1, softWrap = false) }
+      // Whatever kind of step carries a diff: an agent can send one with a command too.
+      if (onOpenDiff != null) DisableSelection {
+        Text("Diff", color = shadeColor(J3Palette.link), fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onOpenDiff))
+      }
+    }
+    if (!below) note()
+    if (extra != null) Text(extra, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
+    if (line.meta.isNotEmpty()) Text(line.meta, color = if (bad) red else if (line.exitCode == 0 && line.end == StepEnd.DONE) green else dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
     if (fold != null) Text(if (fold) "▾" else "▸", color = dim, fontSize = 11.sp)
   }
+  if (below) Row(Modifier.padding(start = LOG_INDENT + LABEL_WIDTH + LOG_GAP)) { note() }
 }
 
 /** How far the rows of a log stand in from its head, how wide the column of their words is, and the space after it. */

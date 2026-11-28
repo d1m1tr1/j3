@@ -49,7 +49,14 @@ sealed interface WorkRow {
 }
 
 /** The line over a work log. [counts] are the tool calls by kind, subagents' calls included; kinds with none are left out. */
-data class WorkHead(val title: String, val counts: List<Pair<StepKind, Int>>, val live: Boolean)
+data class WorkHead(
+  val title: String, val counts: List<Pair<StepKind, Int>>, val live: Boolean,
+  /**
+   * [counts] as the line over the log says them: for reading and editing, the files and not the calls. A file read
+   * twice is one file; a call that names no file counts as one.
+   */
+  val said: List<Pair<StepKind, Int>> = counts,
+)
 
 /**
  * A step opened in place. [moreLines] is how many lines of output are above the ones in [output]; -1 when there are
@@ -243,12 +250,20 @@ fun workLog(
 
   val rows = rows(null, 0)
   val byKind = HashMap<StepKind, Int>()
+  val files = HashMap<StepKind, HashSet<String>>()
+  val unnamed = HashMap<StepKind, Int>()
   for (tool in tools.values) {
     if (isPlanReview(tool.kind)) continue
     val kind = if (tool.key in agents || tool.toolName in AGENT_TOOLS) StepKind.AGENT else stepKind(tool.kind)
     byKind[kind] = (byKind[kind] ?: 0) + 1
+    if (kind == StepKind.READ || kind == StepKind.EDIT) {
+      val named = tool.paths.take(OTHER_PATHS) + listOfNotNull(tool.diff?.path)
+      if (named.isEmpty()) unnamed[kind] = (unnamed[kind] ?: 0) + 1 else files.getOrPut(kind) { HashSet() } += named
+    }
   }
-  val head = WorkHead(if (running) "Working" else "Worked", HEAD_ORDER.mapNotNull { kind -> byKind[kind]?.let { kind to it } }, live = running)
+  fun said(kind: StepKind, calls: Int) = if (kind == StepKind.READ || kind == StepKind.EDIT) (files[kind]?.size ?: 0) + (unnamed[kind] ?: 0) else calls
+  val counts = HEAD_ORDER.mapNotNull { kind -> byKind[kind]?.let { kind to it } }
+  val head = WorkHead(if (running) "Working" else "Worked", counts, live = running, said = counts.map { (kind, calls) -> kind to said(kind, calls) })
   return head to rows
 }
 
