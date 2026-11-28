@@ -181,6 +181,27 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `a worktree whose branch git cannot name is not called safe`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val worktree = manager.create(repo.toString(), "t")
+    commitIn(Path.of(worktree.path), "a.txt")
+    assertEquals(1, manager.status(worktree.path).unsavedCommits)
+    // The first question for the branch fails. With no branch named, the commit would count as one that every branch has.
+    var failed = 0
+    manager.beforeGit = { _, args -> if (args == listOf("branch", "--show-current") && failed++ == 0) j3.git.GitRun(false, ByteArray(0), "fatal: no answer") else null }
+    assertEquals("no answer", assertThrows(WorktreeException::class.java) { manager.status(worktree.path) }.message)
+    failed = 0
+    val made = MadeWorktree("t", "t", repo.toString(), worktree.path, worktree.branch, CleanupCause.DELETED)
+    val look = lookAt(made, manager)
+    assertNull(look.status)
+    assertEquals("git could not say what is in it: no answer", WorktreeCleanup.lookReason(made, look))
+    assertEquals(1, failed)
+    // An answer that is not the id of a commit is no commit.
+    manager.beforeGit = { _, args -> if (args == listOf("rev-parse", "HEAD")) j3.git.GitRun(true, ByteArray(0), "") else null }
+    assertNull(manager.headCommit(worktree.path))
+  }
+
+  @Test
   fun `a commit that another branch also has is not counted`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     val worktree = manager.create(repo.toString(), "t")

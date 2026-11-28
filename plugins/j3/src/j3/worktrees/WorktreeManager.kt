@@ -63,6 +63,9 @@ class WorktreeManager(
 ) {
   constructor(root: Path) : this({ root })
 
+  /** A seam for tests: asked before each git command of this manager, with the folder as it is given to git. An answer that is not null is used, and the command is not run. */
+  internal var beforeGit: ((dir: String, args: List<String>) -> j3.git.GitRun?)? = null
+
   /**
    * True when [folder] is the top folder of a git checkout. A folder that merely lies somewhere inside a repository does
    * not count: git would answer for the repository around it, and a worktree made "from this folder" would really be a
@@ -83,7 +86,8 @@ class WorktreeManager(
 
   fun headCommit(folder: String): String? {
     if (!isRepository(folder)) return null
-    return read(folder, "rev-parse", "HEAD").takeIf { it.ok }?.output
+    // Only the id of a commit is an answer.
+    return read(folder, "rev-parse", "HEAD").takeIf { it.ok }?.output?.takeIf { it.matches(COMMIT_ID) }
   }
 
   /**
@@ -95,7 +99,7 @@ class WorktreeManager(
     // show-ref --verify takes a full ref name and nothing else; what it prints is "<commit> <ref>".
     val shown = read(repository, "show-ref", "--verify", "refs/heads/$name")
     val (commit, ref) = shown.takeIf { it.ok }?.output?.lines()?.singleOrNull()?.split(' ', limit = 2)?.takeIf { it.size == 2 } ?: return null
-    return commit.takeIf { ref == "refs/heads/$name" && it.matches(Regex("[0-9a-f]{40,64}")) }
+    return commit.takeIf { ref == "refs/heads/$name" && it.matches(COMMIT_ID) }
   }
 
   /** The repository's local branches by name, at most [BRANCH_LIMIT] of them. Empty for a folder that is not a repository. */
@@ -137,7 +141,8 @@ class WorktreeManager(
     val entries = read(worktree, "status", "--porcelain", "--untracked-files=all", "--ignored", SUBMODULES).orThrow().lines().filter { it.isNotBlank() }
     val ignored = entries.count { it.startsWith("!!") }
     val uncommitted = entries.size - ignored + uncommittedInSubmodules(Path.of(worktree), MAX_SUBMODULE_DEPTH)
-    val branch = read(worktree, "branch", "--show-current").output
+    // A question that failed is not an answer "no branch": with no branch named, every commit of this one counts as saved.
+    val branch = read(worktree, "branch", "--show-current").orThrow()
     // Commits that only this worktree's branch has: gone for practical purposes if the branch is later cleaned up,
     // and the thing a user most regrets losing. A commit that any other branch or any remote has is safe.
     val others = if (branch.isEmpty()) arrayOf("--branches", "--remotes") else arrayOf("--exclude=$branch", "--branches", "--remotes")
@@ -154,7 +159,7 @@ class WorktreeManager(
    */
   private fun uncommittedInSubmodules(folder: Path, depth: Int): Int {
     val staged = try {
-      showGit(folder.toString(), "ls-files", "--stage", "-z", maxOutputBytes = MAX_INDEX_LIST_BYTES)
+      beforeGit?.invoke(folder.toString(), listOf("ls-files", "--stage", "-z")) ?: showGit(folder.toString(), "ls-files", "--stage", "-z", maxOutputBytes = MAX_INDEX_LIST_BYTES)
     }
     catch (_: GitUnavailable) {
       throw WorktreeException("git was not found. Install git to use worktrees.")
@@ -230,7 +235,7 @@ class WorktreeManager(
 
   private fun git(dir: String, vararg args: String, reading: Boolean = false): GitResult {
     val run = try {
-      if (reading) showGit(dir, *args) else runGit(dir, *args)
+      beforeGit?.invoke(dir, args.toList()) ?: if (reading) showGit(dir, *args) else runGit(dir, *args)
     }
     catch (_: GitUnavailable) {
       throw WorktreeException("git was not found. Install git to use worktrees.")
@@ -240,6 +245,7 @@ class WorktreeManager(
 
   private companion object {
     const val MAX_ATTEMPTS = 50
+    val COMMIT_ID = Regex("[0-9a-f]{40,64}")
     const val BRANCH_LIMIT = 200
     const val SUBMODULES = "--ignore-submodules=dirty"
     const val GITLINK = "160000"
