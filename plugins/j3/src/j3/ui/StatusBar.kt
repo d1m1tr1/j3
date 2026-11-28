@@ -110,6 +110,8 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   private var disposed = false
 
   override fun install(statusBar: StatusBar) {
+    // Taken out of the bar before it was put in: the platform does both from different places.
+    if (disposed) return
     bar = statusBar
     val ui = Dispatchers.EDT + ModalityState.any().asContextElement()
     project.messageBus.connect(own).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {

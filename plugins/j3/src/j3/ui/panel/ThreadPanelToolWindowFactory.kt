@@ -58,11 +58,17 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** The run widget of the selected thread, for the title bar. Kept so that the bar reads nothing else on the UI thread. */
   val runBar: StateFlow<j3.ui.RunBar?> = _runBar
 
+  // Two coroutines publish: the one that follows the threads and the one that follows the clock. Reading a thread
+  // and publishing what was read is one step, so an older reading is never published over a newer one.
+  private val runBarLock = Any()
+
   private fun publishRunBar(threadId: String?) {
-    val thread = threadId?.let { sessions.store.get(it) }?.takeIf { !sessions.isDeleting(it.id) }
-    val made = thread?.let { j3.ui.runWidget(it) }?.let { j3.ui.RunBar(thread.id, it) }
-    // Only for the thread that is still selected: another one may have been selected while this was made.
-    if (selected.value == threadId) _runBar.value = made
+    synchronized(runBarLock) {
+      val thread = threadId?.let { sessions.store.get(it) }?.takeIf { !sessions.isDeleting(it.id) }
+      val made = thread?.let { j3.ui.runWidget(it) }?.let { j3.ui.RunBar(thread.id, it) }
+      // Only for the thread that is still selected: another one may have been selected while this was made.
+      if (selected.value == threadId) _runBar.value = made
+    }
     com.intellij.ide.ActivityTracker.getInstance().inc()
   }
 
