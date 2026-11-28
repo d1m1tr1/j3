@@ -142,6 +142,11 @@ class ThreadSession(
 
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
+
+  /** The folder the agent of the open connection was started in; null without a connection. */
+  @Volatile
+  var connectionFolder: String? = null
+    private set
   @Volatile private var stopRequested = false
   /** What the keys of the running turn's tool calls begin with; null when no turn runs. */
   @Volatile private var subagentTurn: String? = null
@@ -698,7 +703,8 @@ class ThreadSession(
         store.append(threadId, reducer.notice("Stopped.", isError = false))
         return false
       }
-      val hadConnection = connection != null
+      // A connection in another folder than the thread's is not used again: see [connect].
+      val hadConnection = connection != null && connectionFolder == store.get(threadId)?.workDir
       val connection = connect(reducer) ?: return false
       turnConnection = connection
       if (stopRequested) {
@@ -1936,6 +1942,9 @@ class ThreadSession(
       }
       agent = now
     }
+    // An agent stays in the folder it was started in. When the thread works in another folder by now, for one
+    // because a clean-up took its worktree, that agent is let go: it must not work in a folder that can go away.
+    if (connection != null && connectionFolder != thread.workDir) dropConnection()
     connection?.let { return it }
     val fresh = try {
       agent.connect(scope)
@@ -1971,6 +1980,7 @@ class ThreadSession(
       if (wantedEffort != null && wantedEffort != info.currentEffortId) fresh.selectEffort(wantedEffort)
       store.update(threadId) { it.copy(sessionId = info.sessionId, modelId = model, effortId = wantedEffort ?: info.currentEffortId) }
       // Published before the mode is applied, so a mode picked from now on reaches this connection too.
+      connectionFolder = thread.workDir
       connection = fresh
       if (!applyMode(fresh, atStart = true)) {
         // Nothing has been sent yet, so this can still be refused cleanly: an agent left in the mode it started in
@@ -1999,6 +2009,7 @@ class ThreadSession(
     lastMismatch = null
     connection?.close()
     connection = null
+    connectionFolder = null
     _reportedModes.value = null
   }
 

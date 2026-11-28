@@ -369,8 +369,10 @@ class WorktreeCleaner(
   private val beforeRemove: () -> Unit = {},
   /** Runs when the thread no longer names the worktree, in the folder's turn, before the last look and the removal. For tests. */
   private val beforeGit: () -> Unit = {},
-  /** Ends the session of a thread whose worktree was removed. */
+  /** Ends the session of a thread whose worktree was taken from it. */
   private val closeSession: (threadId: String) -> Unit = {},
+  /** Whether a session's agent runs in the folder, a path as the rule compares it. */
+  private val sessionIn: (path: String) -> Boolean = { false },
 ) {
   /** What a clean-up for [causes] would do now. Nothing is changed. */
   fun plan(causes: Set<CleanupCause>): List<CleanupItem> =
@@ -401,11 +403,15 @@ class WorktreeCleaner(
     // A noted worktree is let go only while no thread names it: its thread is gone, or there and without it.
     if (worktree.cause != CleanupCause.SETTLED && threads.any { it.id == worktree.threadId && WorktreeCleanup.names(it, worktree.path, ::realFolder) }) return CleanupResult(item, false, IN_USE)
     WorktreeCleanup.recordReason(worktree, threads, projects(), ::realFolder)?.let { return CleanupResult(item, false, it) }
+    // A noted worktree has no thread that could be closed first. An agent that was started in it may still run.
+    if (worktree.cause != CleanupCause.SETTLED && sessionIn(worktree.path)) return CleanupResult(item, false, AGENT_INSIDE)
     // A settled thread lets go of its worktree first, in one step with the check that it is still settled. From
     // then on whoever brings the thread back works in the project folder, and never in a folder that goes away.
     var before: J3Thread? = null
     // The thread's file says that it has no worktree.
     var written = false
+    // The thread's session was ended after the thread let go.
+    var closed = false
     val problem = try {
       if (worktree.cause == CleanupCause.SETTLED) {
         val taken = synchronized(NOTES) {
@@ -419,6 +425,7 @@ class WorktreeCleaner(
         if (!taken) return CleanupResult(item, false, IN_USE)
         written = true
         closeSession(worktree.threadId)
+        closed = true
       }
       removeChecked(item)
     }
@@ -426,6 +433,9 @@ class WorktreeCleaner(
       if (e is InterruptedException) Thread.currentThread().interrupt()
       (e as? WorktreeException)?.message ?: "j3 could not remove it (${e.message ?: e.javaClass.simpleName})."
     }
+    // The thread was without its worktree in the running app, if only for a moment, and its record was not written.
+    // Its session is closed all the same: an agent that runs in the worktree is not used again.
+    if (before != null && !closed) try { closeSession(worktree.threadId) } catch (_: Exception) {}
     if (problem != null) {
       if (worktree.cause == CleanupCause.SETTLED) {
         // The note goes only when the thread names the worktree, again or still. A thread that is in use or gone
@@ -529,8 +539,9 @@ class WorktreeCleaner(
     }
   }
 
-  private companion object {
+  internal companion object {
     const val IN_USE = "The thread is in use again."
     const val CHANGED = "It changed since j3 looked at it."
+    const val AGENT_INSIDE = "An agent still runs in it."
   }
 }

@@ -29,6 +29,7 @@ class WorktreeCleanupService(private val scope: CoroutineScope) {
     val sessions = ThreadSessions.getInstance()
     return WorktreeCleaner(
       sessions.store, LeftWorktrees(), { J3Projects().list() }, log = { LOG.info("j3 worktree clean-up: $it") }, closeSession = { sessions.close(it) },
+      sessionIn = { path -> realFolder(path).let { folder -> sessions.runningIn().any { realFolder(it) == folder } } },
     )
   }
 

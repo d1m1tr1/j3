@@ -479,6 +479,39 @@ class WorktreeCleanupTest {
   }
 
   @Test
+  fun `the session of a thread whose worktree was taken is closed, also when the thread's record could not be written`() = withFixture {
+    val thread = settledThread("Disk full, session open")
+    val blocker = home.resolve("threads").resolve(thread.id).resolve("thread.json.tmp")
+    val closed = ArrayList<String>()
+    val failing = WorktreeCleaner(
+      store, records, { listOf(repo.toString()) }, manager, beforeRemove = { Files.createDirectories(blocker.resolve("x")) }, closeSession = { closed += it },
+    )
+    assertFalse(failing.clean(both).single().removed)
+    Files.delete(blocker.resolve("x"))
+    Files.delete(blocker)
+    // The thread was without its worktree for a moment: a connection that runs in the worktree is not used again.
+    assertEquals(listOf(thread.id), closed)
+  }
+
+  @Test
+  fun `a noted worktree that a session still runs in is kept`() = withFixture {
+    val thread = settledThread("Left, agent inside")
+    val path = thread.worktreePath!!
+    records.add(LeftWorktree(thread.id, thread.title, repo.toString(), path, thread.branch))
+    store.update(thread.id) { it.copy(state = ThreadState.IDLE, worktreePath = null) }
+    var inside = true
+    val watching = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, sessionIn = { folder -> inside && folder == path })
+    val kept = watching.clean(both).single()
+    assertEquals(listOf(false, WorktreeCleaner.AGENT_INSIDE), listOf(kept.removed, kept.problem))
+    assertTrue(Path.of(path).exists())
+    assertEquals(listOf(path), records.list().map { it.path })
+    // The session is over: the worktree goes.
+    inside = false
+    assertTrue(watching.clean(both).single().removed)
+    assertFalse(Path.of(path).exists())
+  }
+
+  @Test
   fun `a worktree that goes back to its thread in the running app only stays in j3's notes`() = withFixture {
     val thread = settledThread("Half back")
     val blocker = home.resolve("threads").resolve(thread.id).resolve("thread.json.tmp")

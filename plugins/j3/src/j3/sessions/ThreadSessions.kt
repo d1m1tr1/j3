@@ -45,6 +45,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     closeEvery(sessions)
   }
 
+  /** The folders in which the agents of the open sessions were started. */
+  fun runningIn(): List<String> = sessions.all().mapNotNull { it.connectionFolder }
+
   fun close(threadId: String) {
     sessions.remove(threadId)?.close()
   }

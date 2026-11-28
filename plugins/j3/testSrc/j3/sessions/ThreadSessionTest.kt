@@ -636,6 +636,47 @@ class ThreadSessionTest {
   }
 
   @Test
+  fun `a connection that runs in another folder than the thread works in is not used again`() = withTempHome { home ->
+    agentTest { background ->
+      val started = CopyOnWriteArrayList<String>()
+      val closed = CopyOnWriteArrayList<String>()
+      val agent = AgentDefinition("fake", "Fake") {
+        object : AgentConnection {
+          private var folder = ""
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+            folder = cwd.toString()
+            started += folder
+            return SessionInfo("s", emptyList(), null)
+          }
+          override fun prompt(text: String): Flow<AgentEvent> = flow { emit(AgentEvent.MessageChunk("in $folder")); emit(AgentEvent.TurnEnded("end_turn")) }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() { closed += folder }
+        }
+      }
+      val f = fixture(background, agent)
+      val worktree = java.nio.file.Files.createDirectories(home.resolve("worktree")).toString()
+      f.store.update(f.id) { it.copy(worktreePath = worktree) }
+      f.session.send("one")
+      assertEquals(worktree, f.session.connectionFolder)
+      f.session.send("two")
+      assertEquals(listOf(worktree), started.toList())
+      // The thread lost its worktree, as when a clean-up took it: the agent in the old folder is let go.
+      f.store.update(f.id) { it.copy(worktreePath = null) }
+      f.session.send("three")
+      assertEquals(listOf(worktree, "/tmp"), started.toList())
+      assertEquals(listOf(worktree), closed.toList())
+      assertEquals("/tmp", f.session.connectionFolder)
+      assertEquals("in /tmp", (f.store.transcript(f.id).last { it is TranscriptItem.AgentMessage } as TranscriptItem.AgentMessage).text)
+      f.session.close()
+      assertEquals(null, f.session.connectionFolder)
+    }
+  }
+
+  @Test
   fun `subagents puts the children under their parents in the transcript, also the one that came first`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
