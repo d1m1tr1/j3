@@ -286,6 +286,12 @@ inline fun ideaCommunityMacCustomizer(
   copyAdditionalFiles { targetDir, _, _ ->
     val infoPlist = targetDir.resolve("Info.plist")
     Files.writeString(infoPlist, j3InfoPlist(Files.readString(infoPlist)))
+    // macOS takes the line of Get Info from these files before Info.plist, in the language of the user
+    Files.newDirectoryStream(targetDir.resolve("Resources"), "*.lproj").use { languages ->
+      for (strings in languages.map { it.resolve("InfoPlist.strings") }.filter { Files.isRegularFile(it) }) {
+        Files.writeString(strings, j3InfoPlistStrings(Files.readString(strings)))
+      }
+    }
   }
 
   rootDirectoryName { _, _ -> "j3.app" }
@@ -314,6 +320,16 @@ fun j3InfoPlist(platformInfoPlist: String): String {
   val allDocuments = Regex("\\s*<dict>(?:(?!</?dict>).)*<string>All documents</string>(?:(?!</?dict>).)*</dict>", RegexOption.DOT_MATCHES_ALL)
   check(allDocuments.containsMatchIn(withInfo)) { "Info.plist has no \"All documents\" type" }
   return allDocuments.replace(withInfo, "")
+}
+
+/**
+ * An `InfoPlist.strings` of the j3 bundle, from the one the platform writes: without its own line for Get Info, so
+ * the line of `Info.plist` ([j3InfoPlist]) is shown in every language. Fails when the file has no such line.
+ */
+fun j3InfoPlistStrings(platformStrings: String): String {
+  val line = Regex("^CFBundleGetInfoString\\s*=.*\\R+", RegexOption.MULTILINE)
+  check(line.containsMatchIn(platformStrings)) { "InfoPlist.strings has no CFBundleGetInfoString" }
+  return line.replace(platformStrings, "")
 }
 
 inline fun ideaCommunityLinuxCustomizer(
