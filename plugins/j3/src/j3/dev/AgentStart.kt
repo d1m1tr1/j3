@@ -32,10 +32,12 @@ internal class AgentStartReport(
   val alive: Int?,
   /** How many processes the family had before the stop, the agent among them. */
   val family: Int = 0,
+  /** How long the stop was given. */
+  val limitMs: Long = STOP_LIMIT_MS,
 ) {
   fun line(): String =
     "started=${yesNo(started)} group-launcher=${yesNo(grouped)} handshake=[${if (failure == null) "ok: $handshake" else "failed: $failure"}] " +
-    (if (!started) "nothing to stop" else if (stopMs == null) "not stopped within $STOP_LIMIT_MS ms" else "family of $family stopped in $stopMs ms") + " alive-after=${alive ?: "not verified"}"
+    (if (!started) "nothing to stop" else if (stopMs == null) "not stopped within $limitMs ms" else "family of $family stopped in $stopMs ms") + " alive-after=${alive ?: "not verified"}"
 }
 
 private fun yesNo(value: Boolean) = if (value) "yes" else "no"
@@ -53,8 +55,14 @@ private val OWN_FAILURES = listOf("Agent process exited (code ", "Could not star
  * Starts [agent] in [folder] the way a thread does: the same connection, greeted and given a new session. No
  * message is sent to it. Then it is closed the way a thread closes it, and what is left of it is looked for: the
  * processes seen under it while it ran, and the members of its process group.
+ *
+ * For tests: [afterStart] runs when the session is open, [listGroup] lists the group in place of the system, and
+ * [stopLimitMs] is how long the stop is given.
  */
-internal suspend fun agentStart(agent: AgentDefinition, folder: Path, parent: CoroutineScope): AgentStartReport {
+internal suspend fun agentStart(
+  agent: AgentDefinition, folder: Path, parent: CoroutineScope,
+  afterStart: suspend () -> Unit = {}, listGroup: (leader: Long) -> Set<Long>? = { pidsInGroup(it) }, stopLimitMs: Long = STOP_LIMIT_MS,
+): AgentStartReport {
   val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[kotlinx.coroutines.Job]))
   var failure: String? = null
   var process: j3.agents.acp.StartedAgent? = null
@@ -78,6 +86,7 @@ internal suspend fun agentStart(agent: AgentDefinition, folder: Path, parent: Co
     }
     process = (connection as? ProcessAgentConnection)?.started
     implementation = (connection as? ProcessAgentConnection)?.implementation
+    if (failure == null) afterStart()
     // Looked at by a family of its own: the one that stops the agent sees what it would see in a thread.
     val family = process?.let { Family(it.process, it.grouped, it.began) }
     members = withContext(Dispatchers.IO) { family?.members() }.orEmpty()
@@ -96,16 +105,16 @@ internal suspend fun agentStart(agent: AgentDefinition, folder: Path, parent: Co
   if (started != null) {
     while (true) {
       // A list that could not be made says nothing: the group is then not known to be empty.
-      val inGroup = if (started.grouped && leader != null) withContext(Dispatchers.IO) { pidsInGroup(leader) } else emptySet()
+      val inGroup = if (started.grouped && leader != null) withContext(Dispatchers.IO) { listGroup(leader) } else emptySet()
       alive = inGroup?.let { (members.filter { it.isAlive }.map { it.pid() } + it).toSet().size }
       val took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - from)
       if (alive == 0) {
         stopMs = took
         break
       }
-      if (took >= STOP_LIMIT_MS) break
+      if (took >= stopLimitMs) break
       delay(50)
     }
   }
-  return AgentStartReport(started != null, started?.grouped == true, if (failure == null) "$name, version $version" else null, failure, stopMs, alive, members.size)
+  return AgentStartReport(started != null, started?.grouped == true, if (failure == null) "$name, version $version" else null, failure, stopMs, alive, members.size, stopLimitMs)
 }

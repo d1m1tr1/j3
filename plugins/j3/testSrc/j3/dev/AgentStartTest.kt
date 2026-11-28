@@ -3,6 +3,8 @@ package j3.dev
 import j3.agents.AgentDefinition
 import j3.agents.acp.ProcessAgentConnection
 import j3.agents.agentTest
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -46,6 +48,50 @@ while read line; do echo "${'$'}line" >> '${folder.resolve("extra.txt")}'; done
       assertFalse(Files.exists(folder.resolve("extra.txt")), "nothing is sent after the session is open")
       assertTrue(report.line().startsWith("started=yes group-launcher=yes handshake=[ok: test-agent, version 1.2.3] family of 2 stopped in "), report.line())
       assertTrue(report.line().endsWith(" alive-after=0"), report.line())
+    }
+    finally {
+      helper.ifPresent { it.destroyForcibly() }
+    }
+  }
+
+  @Test
+  fun `a cancel after the session is open stops the agent and its helper`(@TempDir folder: Path) = agentTest { background ->
+    val work = Files.createDirectory(folder.resolve("work"))
+    val open = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val command = launch {
+      agentStart(agent(folder, """{"name":"test-agent","version":"1.2.3"}"""), work, background, afterStart = {
+        open.complete(Unit)
+        kotlinx.coroutines.awaitCancellation()
+      })
+    }
+    open.await()
+    val helper = ProcessHandle.of(Files.readString(folder.resolve("helper.pid")).trim().toLong())
+    // The helper's parent is gone: the agent is found as the one that runs the script.
+    val agents = ProcessHandle.allProcesses().filter { it.info().commandLine().orElse("").contains(folder.resolve("agent.sh").toString()) }.toList()
+    try {
+      assertTrue(helper.map { it.isAlive }.orElse(false), "the helper must run before the cancel, or this test proves nothing")
+      assertTrue(agents.isNotEmpty(), "the agent must run before the cancel, or this test proves nothing")
+      command.cancelAndJoin()
+      kotlinx.coroutines.withTimeout(8_000) { while (helper.map { it.isAlive }.orElse(false) || agents.any { it.isAlive }) kotlinx.coroutines.delay(50) }
+    }
+    finally {
+      helper.ifPresent { it.destroyForcibly() }
+      agents.forEach { it.destroyForcibly() }
+    }
+  }
+
+  @Test
+  fun `when the group cannot be listed, the report does not say that nothing is left`(@TempDir folder: Path) = agentTest { background ->
+    val work = Files.createDirectory(folder.resolve("work"))
+    val report = agentStart(agent(folder, """{"name":"test-agent","version":"1.2.3"}"""), work, background, listGroup = { null }, stopLimitMs = 300)
+    val helper = ProcessHandle.of(Files.readString(folder.resolve("helper.pid")).trim().toLong())
+    try {
+      assertTrue(report.started)
+      assertEquals(null, report.alive)
+      assertEquals(null, report.stopMs)
+      assertTrue(report.line().endsWith(" not stopped within 300 ms alive-after=not verified"), report.line())
+      // The agent was stopped all the same: only the look afterwards failed.
+      kotlinx.coroutines.withTimeout(8_000) { while (helper.map { it.isAlive }.orElse(false)) kotlinx.coroutines.delay(50) }
     }
     finally {
       helper.ifPresent { it.destroyForcibly() }
