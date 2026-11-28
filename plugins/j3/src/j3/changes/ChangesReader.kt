@@ -7,11 +7,11 @@ import j3.threads.TranscriptItem
 import j3.threads.visibleItems
 import j3.worktrees.WorktreeManager
 import j3.checkpoints.Checkpoints
-import j3.git.gitQuoted
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 
 enum class ChangeKind { ADDED, MODIFIED, DELETED }
 
@@ -62,6 +62,8 @@ data class ThreadChanges(
   val uncounted: Int = 0,
   /** The commit the files were measured from. Null when the changes could not be read. */
   val base: String? = null,
+  /** Changed files that are left out of the list: their names are not valid UTF-8, and j3 can neither show nor open them. */
+  val unnamed: Int = 0,
 ) {
   val added: Int get() = files.sumOf { it.added }
   val removed: Int get() = files.sumOf { it.removed }
@@ -70,10 +72,10 @@ data class ThreadChanges(
 
 /**
  * The lines added and removed in all of [changes]; null when that is not known, or would be short: the changes could
- * not be read, some files are not listed, or the lines of a file could not be counted.
+ * not be read, some files are not listed or are left out, or the lines of a file could not be counted.
  */
 fun lineTotals(changes: ThreadChanges): Pair<Int, Int>? =
-  if (changes.problem != null || changes.notListed > 0 || changes.uncounted > 0) null else changes.added to changes.removed
+  if (changes.problem != null || changes.notListed > 0 || changes.uncounted > 0 || changes.unnamed > 0) null else changes.added to changes.removed
 
 /**
  * Reads what changed in a thread's folder since its starting commit, committed or not. Agents often commit on their
@@ -89,6 +91,12 @@ class ChangesReader(
   /** The most git may print for one list. A list that is longer is a problem, not a part of a list. */
   private val maxOutputBytes: Int = j3.git.GIT_MAX_OUTPUT_BYTES,
 ) {
+  /** A seam for tests: runs after the files were looked at and before they are read to be compared with a snapshot. */
+  internal var beforeHash: (() -> Unit)? = null
+
+  /** A seam for tests: the time the system last noted a change of a file. */
+  internal var changeTimeOf: (Path) -> FileTime? = { Files.getAttribute(it, "unix:ctime", LinkOption.NOFOLLOW_LINKS) as? FileTime }
+
   fun read(workDir: String, baseCommit: String?): ThreadChanges = oneGitAtATime(workDir) { readNow(workDir, baseCommit) }
 
   /**
@@ -155,13 +163,24 @@ class ChangesReader(
       if (!status.ok) return failed(status)
       val dirty = HashSet<String>()
       val untracked = ArrayList<String>()
-      for (entry in status.fields()) {
-        if (entry.length <= 3) continue
-        val path = entry.substring(3)
+      // The changed files whose names are not valid UTF-8, each by the bytes of its name. Such a name is neither
+      // shown nor used as a path: as text it can be the name of another file.
+      val unnamed = HashSet<String>()
+      fun name(bytes: ByteArray, from: Int): String? = j3.git.textOrNull(bytes, from)
+      fun raw(bytes: ByteArray, from: Int) = String(bytes, from, bytes.size - from, Charsets.ISO_8859_1)
+      for (bytes in status.rawFields()) {
+        if (bytes.size <= 3) continue
+        val untrackedEntry = bytes[0] == '?'.code.toByte() && bytes[1] == '?'.code.toByte()
+        val path = name(bytes, 3)
+        if (path == null) {
+          // Only a file that git does not track is a change by this list alone. A folder named as a whole is none.
+          if (untrackedEntry && !(snapshot && bytes.last() == '/'.code.toByte())) unnamed += raw(bytes, 3)
+          continue
+        }
         // A folder that git does not track and names as a whole is a repository of its own: no snapshot has it.
         if (snapshot && path.endsWith("/")) continue
         dirty += path
-        if (entry.startsWith("??")) untracked += path
+        if (untrackedEntry) untracked += path
       }
 
       // The trailing "--" tells git the id is a revision even if a file happens to have the same name.
@@ -174,22 +193,29 @@ class ChangesReader(
       val kinds = HashMap<String, ChangeKind>()
       val inSnapshot = HashMap<String, SnapshotEntry>()
       val repositories = HashSet<String>()
-      for (pair in names.fields().chunked(2)) {
-        if (pair.size < 2) continue
-        val facts = pair[0].removePrefix(":").split(' ')
+      for (rawPair in names.rawFields().chunked(2)) {
+        if (rawPair.size < 2) continue
+        val pair = listOf(rawPair[0].decodeToString(), name(rawPair[1], 0))
+        val facts = pair[0]!!.removePrefix(":").split(' ')
         val status = if (snapshot) facts.getOrNull(4) else pair[0]
         if (snapshot && facts.size < 5) return problem("git listed the changes in a form j3 does not know.")
-        kinds[pair[1]] = when (status?.firstOrNull()) { 'A' -> ChangeKind.ADDED; 'D' -> ChangeKind.DELETED; else -> ChangeKind.MODIFIED }
+        val path = pair[1]
+        if (path == null) {
+          // A repository inside the folder is not listed for a snapshot, whatever its name.
+          if (!(snapshot && (facts[0] == GITLINK || facts[1] == GITLINK))) unnamed += raw(rawPair[1], 0)
+          continue
+        }
+        kinds[path] = when (status?.firstOrNull()) { 'A' -> ChangeKind.ADDED; 'D' -> ChangeKind.DELETED; else -> ChangeKind.MODIFIED }
         if (snapshot) {
-          if (facts[0] == GITLINK || facts[1] == GITLINK) repositories += pair[1]
-          inSnapshot[pair[1]] = SnapshotEntry(facts[0], facts[2])
+          if (facts[0] == GITLINK || facts[1] == GITLINK) repositories += path
+          inSnapshot[path] = SnapshotEntry(facts[0], facts[2])
         }
       }
       val counts = showGit(workDir, "diff", *QUIET_DIFF, "--numstat", "-z", "--no-renames", baseCommit, "--", maxOutputBytes = maxOutputBytes)
       if (!counts.ok) return failed(counts)
 
       val byPath = HashMap<String, FileChange>()
-      for (record in counts.fields()) {
+      for (record in counts.rawFields().mapNotNull { name(it, 0) }) {
         val parts = record.split('\t', limit = 3)
         if (parts.size < 3) continue
         val (added, removed, path) = parts
@@ -202,7 +228,7 @@ class ChangesReader(
       if (snapshot) {
         byPath.keys.removeAll(repositories)
         val there = byPath.values.filter { it.kind != ChangeKind.ADDED }.mapNotNull { change -> inSnapshot[change.path]?.let { change.path to it } }
-        val same = sameAsSnapshot(workDir, there) ?: return problem("git could not list this thread's changes: it could not read the files that it does not track.")
+        val same = sameAsSnapshot(workDir, there) ?: return problem("j3 could not list this thread's changes: it could not read a file to compare it with the snapshot.")
         for ((path, _) in there) {
           when (same[path]) {
             true -> byPath.remove(path)
@@ -217,6 +243,7 @@ class ChangesReader(
       // Untracked files are not in the diff at all. Only as many as will be shown are opened to count their lines:
       // an unignored dependency folder can hold tens of thousands of files.
       val paths = (byPath.keys + untracked).distinct().sorted()
+      val root = Path.of(workDir)
       val listed = paths.take(MAX_LISTED)
       val files = ArrayList<FileChange>()
       var uncounted = 0
@@ -224,8 +251,8 @@ class ChangesReader(
         val tracked = byPath[path]
         if (path in rewritten) {
           // Only as many as are shown are read to count their lines.
-          val lines = changedLines(beforeNow(workDir, baseCommit, path, MAX_TEXT_BYTES), text(Path.of(workDir, path)))
-          if (lines == null && !knownBinary(Path.of(workDir, path))) uncounted++
+          val lines = changedLines(beforeNow(workDir, baseCommit, path, MAX_TEXT_BYTES), text(root, path))
+          if (lines == null && !knownBinary(root, path)) uncounted++
           files += FileChange(path, ChangeKind.MODIFIED, lines?.first ?: 0, lines?.second ?: 0, binary = lines == null, committed = false)
           continue
         }
@@ -233,8 +260,8 @@ class ChangesReader(
           tracked?.let { files += it }
           continue
         }
-        val lines = countLines(Path.of(workDir, path))
-        if (lines == null && !knownBinary(Path.of(workDir, path))) uncounted++
+        val lines = countLines(root, path)
+        if (lines == null && !knownBinary(root, path)) uncounted++
         files += if (tracked != null) {
           // Deleted in a commit and written again since: one changed file, not a deletion plus a new file.
           FileChange(path, ChangeKind.MODIFIED, lines ?: 0, tracked.removed, binary = lines == null, committed = false)
@@ -243,7 +270,7 @@ class ChangesReader(
           FileChange(path, ChangeKind.ADDED, lines ?: 0, 0, binary = lines == null, committed = false)
         }
       }
-      return ThreadChanges(files, null, notListed = paths.size - listed.size, uncounted = uncounted, base = baseCommit)
+      return ThreadChanges(files, null, notListed = paths.size - listed.size, uncounted = uncounted, base = baseCommit, unnamed = unnamed.size)
     }
     catch (_: GitUnavailable) {
       return problem("git was not found, so changes cannot be listed.")
@@ -274,31 +301,26 @@ class ChangesReader(
   /** What a snapshot has at a path: the [mode] of the entry and the [id] of its bytes. */
   private class SnapshotEntry(val mode: String, val id: String)
 
-  /** What was found when a file was last compared with a snapshot, and what the file looked like then. */
-  private class Compared(val size: Long, val modified: Long, val changed: Any?, val fileKey: Any?, val at: Long, val same: Boolean)
+  /** What was found when a file was last compared with a snapshot, and what the file looked like then. [changed] is the time the system noted its last change. */
+  private class Compared(val size: Long, val modified: Long, val changed: FileTime?, val fileKey: Any?, val at: Long, val same: Boolean)
 
   /** When the system last noted a change of [file], which no program can set; null where the system does not say. */
-  private fun changeTime(file: Path): Any? = try { Files.getAttribute(file, "unix:ctime", LinkOption.NOFOLLOW_LINKS) } catch (_: Exception) { null }
-
-  /** Whether every folder between the folder [root] and [file] is a real folder: a link there leads elsewhere. */
-  private fun leadsThroughFolders(root: Path, file: Path, known: MutableMap<Path, Boolean>): Boolean {
-    val folder = file.parent ?: return false
-    if (folder == root) return true
-    if (!folder.startsWith(root)) return false
-    return known.getOrPut(folder) { Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) && leadsThroughFolders(root, folder, known) }
-  }
+  private fun changeTime(file: Path): FileTime? = try { changeTimeOf(file) } catch (_: Exception) { null }
 
   /**
    * For each of [entries], a path and what a snapshot has there: whether what lies at the path now is what the
-   * snapshot has. A path with nothing there, or with a folder, is not in the answer. Null when git could not say.
+   * snapshot has. A path with nothing there, or with a folder, is not in the answer. Null when a file that is there
+   * could not be read.
    *
-   * A file is hashed as its bytes on disk, as a snapshot has it. `git hash-object` without `-w` writes no object.
-   * A link is compared by the place it names. A file that looks as it did when it was last compared is not read again.
+   * A file is compared as its bytes on disk, as a snapshot has it. j3 reads the bytes itself, with no link followed
+   * ([readInside]), and works out the id that git gives them: git would open the path, through a link that lies
+   * there by then. A link is compared by the place it names. A file that looks as it did when it was last compared
+   * is not read again.
    */
   private fun sameAsSnapshot(workDir: String, entries: List<Pair<String, SnapshotEntry>>): Map<String, Boolean>? {
     val answer = HashMap<String, Boolean>()
     val toHash = ArrayList<Triple<String, SnapshotEntry, BasicFileAttributes>>()
-    val changes = HashMap<String, Any?>()
+    val changes = HashMap<String, FileTime?>()
     val now = System.currentTimeMillis()
     val root = Path.of(workDir)
     val folders = HashMap<Path, Boolean>()
@@ -316,49 +338,64 @@ class ChangesReader(
         (was.mode == PROGRAM) != Files.isExecutable(file) -> answer[path] = false
         else -> {
           val known = compared["$workDir\u0000$path\u0000${was.id}"]
-          // A file written in the moment it was compared can have changed since without looking different.
+          val changed = changeTime(file)
+          // A file written in the moment it was compared can have changed since without looking different. A program
+          // can set the time of the last write, so the time the system noted counts too: the later of the two.
           val trusted = known != null && known.size == attributes.size() && known.modified == attributes.lastModifiedTime().toMillis() &&
-                        known.changed != null && known.changed == changeTime(file) && known.fileKey == attributes.fileKey() && known.at - known.modified > RACY_MS
+                        known.changed != null && known.changed == changed && known.fileKey == attributes.fileKey() &&
+                        known.at - maxOf(known.modified, known.changed.toMillis()) > RACY_MS
           if (trusted) answer[path] = known.same
           else {
-            changes[path] = changeTime(file)
+            changes[path] = changed
             toHash += Triple(path, was, attributes)
           }
         }
       }
     }
-    fun hash(files: List<Triple<String, SnapshotEntry, BasicFileAttributes>>): List<String>? {
-      if (files.isEmpty()) return emptyList()
-      val hashed = showGit(
-        workDir, "hash-object", "--no-filters", "--stdin-paths", stdin = files.joinToString("") { gitQuoted(Path.of(workDir, it.first).toString()) + "\n" }.toByteArray(),
-        maxOutputBytes = maxOutputBytes,
-      )
-      return hashed.takeIf { it.ok }?.output?.lines()?.takeIf { ids -> ids.size == files.size && ids.all { OBJECT_ID.matches(it) } }
-    }
-    for (part in toHash.chunked(HASHES_AT_ONCE)) {
-      // A file that went away while it was read fails them all. Once more then, without the files that are gone: they are deleted, as git said.
-      var read = part
-      val ids = hash(read) ?: run {
-        read = part.filter { Files.isRegularFile(Path.of(workDir, it.first), LinkOption.NOFOLLOW_LINKS) }
-        hash(read)
-      } ?: return null
-      if (compared.size > MAX_COMPARED) compared.clear()
-      read.forEachIndexed { n, (path, was, attributes) ->
-        answer[path] = ids[n] == was.id
-        // The change time as it was before the file was read: a write since then gives another one.
-        compared["$workDir\u0000$path\u0000${was.id}"] = Compared(attributes.size(), attributes.lastModifiedTime().toMillis(), changes[path], attributes.fileKey(), now, ids[n] == was.id)
+    beforeHash?.invoke()
+    if (compared.size > MAX_COMPARED) compared.clear()
+    for ((path, was, attributes) in toHash) {
+      val id = try {
+        readInside(root, path) { blobId(it, was.id) }
       }
+      catch (_: java.nio.file.NoSuchFileException) {
+        // Gone since it was looked at, or behind a link by now: deleted, as git said.
+        continue
+      }
+      catch (_: java.io.IOException) {
+        return null
+      }
+      answer[path] = id == was.id
+      // A file that changed while it was read is compared again the next time.
+      if (id == null) continue
+      // The change time as it was before the file was read: a write since then gives another one.
+      compared["$workDir\u0000$path\u0000${was.id}"] = Compared(attributes.size(), attributes.lastModifiedTime().toMillis(), changes[path], attributes.fileKey(), now, id == was.id)
     }
     return answer
   }
 
-  /** The text of [file]; null when it is not a file, is binary, is too large to treat as text, or cannot be read. */
-  private fun text(file: Path): String? = try {
-    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > MAX_TEXT_BYTES) null
-    else Files.readAllBytes(file).takeIf { !looksBinary(it) }?.decodeToString()
+  /**
+   * The bytes of the plain file at [path] of the folder [root], the first [max] at most, and whether that is all of
+   * them. Null when no plain file lies there or it cannot be read. No link is followed ([readInside]).
+   */
+  private fun bytes(root: Path, path: String, max: Int): Pair<ByteArray, Boolean>? = try {
+    readInside(root, path) { channel ->
+      val first = firstBytes(channel, max + 1)
+      first.copyOf(minOf(first.size, max)) to (first.size <= max)
+    }
   }
   catch (_: Exception) {
     null
+  }
+
+  /**
+   * What lies at [path] of the folder [root] as text: a file is its text, and a link is the place it names. Null
+   * when nothing of the two lies there, or the file is binary, too large to treat as text, or cannot be read.
+   */
+  private fun text(root: Path, path: String): String? {
+    linkPlace(root, path)?.let { return it }
+    val (bytes, whole) = bytes(root, path, MAX_TEXT_BYTES) ?: return null
+    return if (!whole || looksBinary(bytes)) null else bytes.decodeToString()
   }
 
   /** The lines added and removed from [before] to [after], counted as git counts them. Null when either is not known, or they are too large to compare. */
@@ -385,27 +422,15 @@ class ChangesReader(
     }
   }
 
-  /** Lines in a text file; null when the file is binary, too large to treat as text, or unreadable. */
-  private fun countLines(file: Path): Int? {
-    return try {
-      if (!Files.isRegularFile(file) || Files.size(file) > MAX_TEXT_BYTES) return null
-      val bytes = Files.readAllBytes(file)
-      if (looksBinary(bytes)) return null
-      val breaks = bytes.count { it == '\n'.code.toByte() }
-      if (bytes.isNotEmpty() && bytes.last() != '\n'.code.toByte()) breaks + 1 else breaks
-    }
-    catch (_: Exception) {
-      null
-    }
+  /** The lines of the text at [path] of the folder [root], as [text] gives it; null when that gives none. A link is the one line that names its place. */
+  private fun countLines(root: Path, path: String): Int? {
+    val text = text(root, path) ?: return null
+    val breaks = text.count { it == '\n' }
+    return if (text.isNotEmpty() && !text.endsWith('\n')) breaks + 1 else breaks
   }
 
   /** True when the start of the file can be read and shows it is not text. A file that cannot be read is not known to be. */
-  private fun knownBinary(file: Path): Boolean = try {
-    Files.isRegularFile(file) && Files.newInputStream(file).use { looksBinary(it.readNBytes(BINARY_SNIFF_BYTES)) }
-  }
-  catch (_: Exception) {
-    false
-  }
+  private fun knownBinary(root: Path, path: String): Boolean = bytes(root, path, BINARY_SNIFF_BYTES)?.let { looksBinary(it.first) } ?: false
 
   private fun looksBinary(bytes: ByteArray): Boolean {
     for (index in 0 until minOf(bytes.size, BINARY_SNIFF_BYTES)) if (bytes[index] == 0.toByte()) return true
@@ -424,7 +449,6 @@ class ChangesReader(
     const val LINK = "120000"
     const val PROGRAM = "100755"
     const val MAX_LINK_BYTES = 16 * 1024
-    const val HASHES_AT_ONCE = 2_000
     const val MAX_COMPARED = 50_000
     /** A file changed less than this long before it was compared is compared again the next time. */
     const val RACY_MS = 3_000L

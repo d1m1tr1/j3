@@ -219,4 +219,14 @@ class ChangesTabStateTest {
     assertEquals(TurnSnapshot.Taken(3), turnSnapshot(items.dropLast(1), turnRuns = false))
     assertEquals(TurnSnapshot.Taken(5), turnSnapshot(items + user(3, 5), turnRuns = true))
   }
+
+  @Test
+  fun `files with names that cannot be shown are counted in the note, and the totals are not given`() {
+    assertEquals("1 file with a name j3 cannot show is left out.", changesTabState(ChangeScope.SINCE_START, three.copy(unnamed = 1), null).note)
+    val state = changesTabState(ChangeScope.SINCE_START, three.copy(unnamed = 2), null)
+    assertEquals("2 files with names j3 cannot show are left out.", state.note)
+    assertEquals("", state.totals)
+    // Nothing else changed: the note does not say that nothing did.
+    assertEquals("2 files with names j3 cannot show are left out.", changesTabState(ChangeScope.THIS_TURN, ThreadChanges(emptyList(), null, base = "abc", unnamed = 2), null).note)
+  }
 }

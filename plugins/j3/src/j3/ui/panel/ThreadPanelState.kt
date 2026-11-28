@@ -134,9 +134,9 @@ fun threadPanelState(
     changesSummary = when {
       changes == null || scratch -> ""
       changes.problem != null -> changes.problem
-      changes.files.isEmpty() -> "No changes yet"
+      changes.files.isEmpty() && changes.unnamed == 0 -> "No changes yet"
       else -> "+${changes.added} −${changes.removed} · ${changes.files.size} ${if (changes.files.size == 1) "file" else "files"}" +
-              (if (changes.notListed > 0) " · ${changes.notListed} more not shown" else "")
+              (if (changes.notListed + changes.unnamed > 0) " · ${changes.notListed + changes.unnamed} more not shown" else "")
     },
     changesProblem = changes?.problem != null,
     baseCommit = thread.baseCommit,

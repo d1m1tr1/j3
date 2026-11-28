@@ -411,9 +411,9 @@ internal class ChangesTab(
       else -> ChangesReader().before(key.workDir, key.base, change.path)
     } ?: return problem("$name is too large to show as a text diff, or was binary before.")
     if (change.kind == ChangeKind.DELETED) return LoadedDiff(key, before, "", null)
-    // The path is git's: it is shown only when it is a file inside the thread's folder, links followed.
-    val file = insideFolder(Path.of(key.workDir), change.path) ?: return problem("${change.path} is not inside the thread's folder, so it is not shown.")
-    return when (val text = readText(file.file)) {
+    // The path is git's: a link is shown as the place it names, and a file only when it is inside the thread's folder.
+    val now = changedText(Path.of(key.workDir), change.path) ?: return problem("${change.path} is not inside the thread's folder, so it is not shown.")
+    return when (val text = now) {
       is FileText.Text -> LoadedDiff(key, before, text.text, null)
       FileText.TooLarge -> problem("$name is too large to show as a text diff.")
       FileText.Binary -> problem("$name is a binary file, so it cannot be shown as a text diff.")

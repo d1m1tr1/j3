@@ -40,15 +40,16 @@ fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: Strin
   val notes = listOfNotNull(
     notice,
     selected?.takeIf { it != shown }?.let { "$it is not among the changes." },
-    if (files.isEmpty()) when (scope) {
+    if (files.isEmpty() && changes.unnamed == 0) when (scope) {
       ChangeScope.UNCOMMITTED -> "Nothing is uncommitted."
       ChangeScope.THIS_TURN -> "Nothing changed in this turn."
       ChangeScope.SINCE_START -> "No changes yet."
     } else null,
     changes.notListed.takeIf { it > 0 }?.let { "Only the first ${files.size} files are listed: $it more are not shown." },
+    changes.unnamed.takeIf { it > 0 }?.let { if (it == 1) "1 file with a name j3 cannot show is left out." else "$it files with names j3 cannot show are left out." },
   )
-  // The totals of a list that was cut off are not the totals of the changes.
-  val totals = if (files.isEmpty() || changes.notListed > 0) "" else "+${changes.added} −${changes.removed}"
+  // The totals of a list that was cut off, or that leaves files out, are not the totals of the changes.
+  val totals = if (files.isEmpty() || changes.notListed > 0 || changes.unnamed > 0) "" else "+${changes.added} −${changes.removed}"
   return ChangesTabState(scope, files, totals, shown, notes.joinToString(" ").ifEmpty { null })
 }
 

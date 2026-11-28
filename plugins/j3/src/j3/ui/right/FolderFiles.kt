@@ -37,6 +37,16 @@ fun insideFolder(folder: Path, path: String): FolderFile? {
   }
 }
 
+/**
+ * What lies at git's [path] in [folder], as the new side of a diff; null when the path is not inside the folder.
+ * A link is the text of the place it names, as git has it: the file it leads to is not opened.
+ */
+fun changedText(folder: Path, path: String): FileText? {
+  j3.changes.linkPlace(folder, path)?.let { return FileText.Text(it) }
+  val file = insideFolder(folder, path) ?: return null
+  return readText(file.file)
+}
+
 /** What reading a file as text gave. */
 sealed interface FileText {
   data class Text(val text: String) : FileText

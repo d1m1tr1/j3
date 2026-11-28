@@ -12,8 +12,32 @@ internal class GitRun(val ok: Boolean, val stdout: ByteArray, val errors: String
   /** A NUL-separated answer (the `-z` forms), which is the only way paths with odd characters come through unchanged. */
   fun fields(): List<String> = stdout.decodeToString().split('\u0000').filter { it.isNotEmpty() }
 
+  /** The fields of a NUL-separated answer as git wrote them: a path is bytes, and not every path is text. */
+  fun rawFields(): List<ByteArray> {
+    val fields = ArrayList<ByteArray>()
+    var from = 0
+    for (at in 0..stdout.size) {
+      if (at < stdout.size && stdout[at] != 0.toByte()) continue
+      if (at > from) fields += stdout.copyOfRange(from, at)
+      from = at + 1
+    }
+    return fields
+  }
+
   /** The last line of what went wrong, for showing to the user. */
   fun reason(): String = (errors.lines() + output.lines()).lastOrNull { it.isNotBlank() }?.removePrefix("fatal: ")?.removePrefix("error: ") ?: "git failed."
+}
+
+/**
+ * The bytes of [bytes] from [from] on as text; null when they are not valid UTF-8. Text made from such bytes anyway
+ * names no file, or another file: two names can become one.
+ */
+internal fun textOrNull(bytes: ByteArray, from: Int = 0): String? = try {
+  Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+    .decode(java.nio.ByteBuffer.wrap(bytes, from, bytes.size - from)).toString()
+}
+catch (_: java.nio.charset.CharacterCodingException) {
+  null
 }
 
 /** git is not installed, or could not be started. */

@@ -674,4 +674,159 @@ class ChangesReaderTest {
     Files.writeString(repo.resolve("loose.txt"), "hello")
     assertEquals(listOf("loose.txt +1 -1"), thisTurn(repo, snapshot.index).files.map { "${it.path} +${it.added} -${it.removed}" })
   }
+
+  private fun counts(changes: ThreadChanges) = changes.files.map { "${it.path} ${it.kind} +${it.added} -${it.removed}" + if (it.binary) " binary" else "" }
+
+  /** Files beside the repository [repo] that no reading may open: a text, a file that is not text, and a pipe that nobody writes to. */
+  private fun outsideFiles(repo: Path): List<Path> {
+    val text = Files.writeString(repo.parent.resolve("outside.txt"), "one\ntwo\nthree\n")
+    val binary = Files.write(repo.parent.resolve("outside.bin"), byteArrayOf(1, 0, 2))
+    val pipe = repo.parent.resolve("outside.pipe")
+    check(ProcessBuilder("mkfifo", pipe.toString()).start().waitFor() == 0)
+    return listOf(text, binary, pipe)
+  }
+
+  private fun <T> soon(block: () -> T): T = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), org.junit.jupiter.api.function.ThrowingSupplier { block() })
+
+  @Test
+  fun `a new link is one line, the place it names, and what it leads to is not opened`() = withRepo { repo, base ->
+    val (text, binary, pipe) = outsideFiles(repo)
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    Files.createSymbolicLink(repo.resolve("to-text"), text)
+    Files.createSymbolicLink(repo.resolve("to-binary"), binary)
+    Files.createSymbolicLink(repo.resolve("to-pipe"), pipe)
+    Files.createSymbolicLink(repo.resolve("to-inside"), Path.of("other.txt"))
+    val expected = listOf("to-binary ADDED +1 -0", "to-inside ADDED +1 -0", "to-pipe ADDED +1 -0", "to-text ADDED +1 -0")
+    for (changes in listOf(soon { reader.read(repo.toString(), base) }, soon { thisTurn(repo, snapshot.index) }, soon { reader.readUncommitted(repo.toString()) })) {
+      assertNull(changes.problem)
+      assertEquals(expected, counts(changes))
+      assertEquals(0, changes.uncounted)
+    }
+  }
+
+  @Test
+  fun `a file that became a link in the turn is compared with the place the link names`() = withRepo { repo, _ ->
+    val (text) = outsideFiles(repo)
+    Files.writeString(repo.resolve("loose.txt"), "a\nb\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    Files.delete(repo.resolve("loose.txt"))
+    Files.createSymbolicLink(repo.resolve("loose.txt"), text)
+    val turn = soon { thisTurn(repo, snapshot.index) }
+    assertEquals(listOf("loose.txt MODIFIED +1 -2"), counts(turn))
+    assertEquals(0, turn.uncounted)
+  }
+
+  @Test
+  fun `the new side of a diff of a link is the place it names`() = withRepo { repo, _ ->
+    val (text, _, pipe) = outsideFiles(repo)
+    Files.createSymbolicLink(repo.resolve("to-text"), text)
+    Files.createSymbolicLink(repo.resolve("to-pipe"), pipe)
+    Files.createSymbolicLink(repo.resolve("to-inside"), Path.of("other.txt"))
+    Files.createDirectories(repo.resolve("deep"))
+    Files.createSymbolicLink(repo.resolve("deep/up"), Path.of("../other.txt"))
+    assertEquals(j3.ui.right.FileText.Text(text.toString()), soon { j3.ui.right.changedText(repo, "to-text") })
+    assertEquals(j3.ui.right.FileText.Text(pipe.toString()), soon { j3.ui.right.changedText(repo, "to-pipe") })
+    assertEquals(j3.ui.right.FileText.Text("other.txt"), j3.ui.right.changedText(repo, "to-inside"))
+    assertEquals(j3.ui.right.FileText.Text("../other.txt"), j3.ui.right.changedText(repo, "deep/up"))
+    // A file is its text, as before.
+    assertEquals(j3.ui.right.FileText.Text("one\ntwo\nthree\n"), j3.ui.right.changedText(repo, "other.txt"))
+    assertNull(j3.ui.right.changedText(repo, "../outside.txt"))
+  }
+
+  /** Puts two files into the index of [repo] whose names differ in one byte that is no text, and commits them. No file is written: not every disk takes such a name. */
+  private fun commitTwoNamesThatAreNoText(repo: Path): String {
+    val blob = git(repo, "rev-parse", "HEAD:README.md")
+    fun entry(byte: Int) = "100644 $blob\tbad".toByteArray() + byte.toByte() + ".txt".toByteArray() + 0
+    val added = j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = entry(0xff) + entry(0xfe), extraEnvironment = mapOf("GIT_CONFIG_GLOBAL" to "/dev/null"))
+    assertTrue(added.ok, added.errors)
+    git(repo, "commit", "-q", "-m", "two names that are no text")
+    return git(repo, "rev-parse", "HEAD")
+  }
+
+  @Test
+  fun `files with names that are not text are left out and counted`() = withRepo { repo, _ ->
+    val base = commitTwoNamesThatAreNoText(repo)
+    // A snapshot as a session would have it on a disk that takes such names.
+    git(repo, "update-ref", j3.checkpoints.Checkpoints.refOf("t1", 0)!!, base)
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\n")
+    for ((scope, changes) in listOf(
+      j3.ui.right.ChangeScope.SINCE_START to reader.read(repo.toString(), base), j3.ui.right.ChangeScope.THIS_TURN to thisTurn(repo, 0),
+      j3.ui.right.ChangeScope.UNCOMMITTED to reader.readUncommitted(repo.toString()),
+    )) {
+      assertNull(changes.problem)
+      assertEquals(listOf("other.txt MODIFIED +0 -1"), counts(changes), "$scope")
+      assertEquals(2, changes.unnamed, "$scope")
+      // The lines of the files that are left out are not in the total.
+      assertNull(lineTotals(changes))
+      val state = j3.ui.right.changesTabState(scope, changes, null)
+      assertEquals("2 files with names j3 cannot show are left out.", state.note)
+      assertEquals("", state.totals)
+    }
+  }
+
+  @Test
+  fun `a folder that becomes a link while its files are compared leads nowhere - the file behind it is not read`() = withRepo { repo, _ ->
+    Files.createDirectories(repo.resolve("dir"))
+    Files.writeString(repo.resolve("dir/file.txt"), "not tracked\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    val elsewhere = repo.parent.resolve("elsewhere")
+    val racing = ChangesReader()
+    // The folder goes elsewhere with the very same file after it was looked at, and a link to it lies in its place.
+    racing.beforeHash = {
+      Files.move(repo.resolve("dir"), elsewhere)
+      Files.createSymbolicLink(repo.resolve("dir"), elsewhere)
+    }
+    val turn = soon { racing.readThisTurn(repo.toString(), "t1", snapshot.index) }
+    assertNull(turn.problem)
+    // Read through the link, the file would be the file of the snapshot and would not be listed.
+    assertEquals(listOf("dir/file.txt"), turn.files.map { it.path })
+    assertEquals(0, turn.added)
+  }
+
+  @Test
+  fun `a file that becomes a link while it is compared is not read through the link`() = withRepo { repo, _ ->
+    Files.writeString(repo.resolve("loose.txt"), "not tracked\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    val elsewhere = repo.parent.resolve("elsewhere.txt")
+    val racing = ChangesReader()
+    racing.beforeHash = {
+      Files.move(repo.resolve("loose.txt"), elsewhere)
+      Files.createSymbolicLink(repo.resolve("loose.txt"), elsewhere)
+    }
+    val turn = soon { racing.readThisTurn(repo.toString(), "t1", snapshot.index) }
+    assertNull(turn.problem)
+    assertEquals(listOf("loose.txt"), turn.files.map { it.path })
+  }
+
+  @Test
+  fun `a file of the snapshot that cannot be read is a stated problem, not an unchanged file`() = withRepo { repo, _ ->
+    val file = repo.resolve("loose.txt")
+    Files.writeString(file, "not tracked\n")
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    Files.writeString(file, "changed\n")
+    file.toFile().setReadable(false)
+    try {
+      assertEquals("j3 could not list this thread's changes: it could not read a file to compare it with the snapshot.", thisTurn(repo, snapshot.index).problem)
+    }
+    finally {
+      file.toFile().setReadable(true)
+    }
+  }
+
+  @Test
+  fun `a file compared in the moment it changed is compared again, also when only the system's own time says so`() = withRepo { repo, _ ->
+    val file = repo.resolve("loose.txt")
+    val long = java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 60_000)
+    Files.writeString(file, "aaaa\n")
+    Files.setLastModifiedTime(file, long)
+    val snapshot = snapshots(repo).snapshot("before turn 1")!!
+    // A disk that keeps the time of a change to the second: two changes in one second have one time.
+    val coarse = ChangesReader()
+    val tick = java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis())
+    coarse.changeTimeOf = { tick }
+    repeat(2) { assertEquals(emptyList<FileChange>(), coarse.readThisTurn(repo.toString(), "t1", snapshot.index).files) }
+    Files.writeString(file, "bbbb\n")
+    Files.setLastModifiedTime(file, long)
+    assertEquals(listOf("loose.txt MODIFIED +1 -1"), counts(coarse.readThisTurn(repo.toString(), "t1", snapshot.index)))
+  }
 }
