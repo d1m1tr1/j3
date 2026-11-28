@@ -15,9 +15,13 @@ sealed interface ChatBlock {
    * [running] is true while the agent is still adding to it, which is when it is shown open.
    */
   data class Activity(
-    override val key: String, val steps: List<TranscriptItem>, val summary: String, val running: Boolean,
+    override val key: String, val steps: List<TranscriptItem>, val running: Boolean,
     /** How long the whole turn took, on the turn's first activity only; null while it runs and for old transcripts. */
     val seconds: Long? = null,
+    /** The number of the turn this work belongs to: see [turnOf]. */
+    val turn: Int = 1,
+    /** The turn has work before this: a notice, a question or a steered message stood between. */
+    val continued: Boolean = false,
   ) : ChatBlock
 }
 
@@ -28,11 +32,47 @@ fun clock(seconds: Long): String {
   return if (s < 3600) "${s / 60}:$tail" else "${s / 3600}:${"%02d".format(s % 3600 / 60)}:$tail"
 }
 
-/** The one line an activity is folded into. [elapsedSeconds] is how long the running turn has gone on, when known. */
-fun activityLabel(block: ChatBlock.Activity, elapsedSeconds: Long? = null): String = when {
-  block.running -> "Working · ${block.summary}" + (elapsedSeconds?.let { " · ${clock(it)}" } ?: "")
-  block.seconds != null -> "Worked for ${j3.ui.elapsed(block.seconds)} · ${block.summary}"
-  else -> "Worked · ${block.summary}"
+/** How long a turn took: `38s`, `4m 02s`, `1h 05m`. */
+fun turnTime(seconds: Long): String {
+  val s = seconds.coerceAtLeast(0)
+  return when {
+    s < 60 -> "${s}s"
+    s < 3600 -> "${s / 60}m ${"%02d".format(s % 60)}s"
+    else -> "${s / 3600}h ${"%02d".format(s % 3600 / 60)}m"
+  }
+}
+
+/** The steps of a turn's work: the lines seen when it is open. What the agent said, its plan and a request that waits are no steps. */
+fun stepCount(rows: List<WorkRow>): Int = rows.count { it is WorkRow.Step || it is WorkRow.Group || it is WorkRow.Agent }
+
+private fun counted(count: Int, one: String, many: String): String = if (count == 1) one else many.replace("N", "$count")
+
+/** What was done in a turn, by kind and in this order: `read 6 files, edited 1 file, ran 11 commands, searched 3 times, 2 subagents`. */
+private fun turnSummary(counts: List<Pair<StepKind, Int>>): String {
+  val by = counts.toMap()
+  return listOfNotNull(
+    by[StepKind.READ]?.takeIf { it > 0 }?.let { counted(it, "read 1 file", "read N files") },
+    by[StepKind.EDIT]?.takeIf { it > 0 }?.let { counted(it, "edited 1 file", "edited N files") },
+    by[StepKind.COMMAND]?.takeIf { it > 0 }?.let { counted(it, "ran 1 command", "ran N commands") },
+    by[StepKind.SEARCH]?.takeIf { it > 0 }?.let { counted(it, "searched 1 time", "searched N times") },
+    by[StepKind.AGENT]?.takeIf { it > 0 }?.let { counted(it, "1 subagent", "N subagents") },
+  ).joinToString(", ")
+}
+
+/**
+ * The line over a turn's work: `Turn 1 · 9 steps · 4m 02s · read 6 files, ran 11 commands`. [steps] is [stepCount]
+ * and [counts] the tool calls by kind. A running turn has a clock ([elapsed]), a finished one the time it took
+ * ([seconds]); a time that is not known is left out. The summary is said only while the work is folded ([open] is
+ * false). Later work of the same turn says `Turn 2, continued`. Work with no tool call says `thinking`.
+ */
+fun turnHead(turn: Int, continued: Boolean, steps: Int, running: Boolean, elapsed: Long?, seconds: Long?, counts: List<Pair<StepKind, Int>>, open: Boolean): String {
+  val time = if (running) elapsed?.let { clock(it) } else seconds?.let { turnTime(it) }
+  return listOfNotNull(
+    "Turn $turn" + if (continued) ", continued" else "",
+    if (counts.isEmpty()) "thinking" else if (steps == 1) "1 step" else "$steps steps",
+    time,
+    turnSummary(counts).takeIf { !open && it.isNotEmpty() },
+  ).joinToString(" · ")
 }
 
 /**
@@ -48,9 +88,14 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
   val said = ArrayList<TranscriptItem>()
   // The duration of the turn being read, until an activity has taken it.
   var turnSeconds: Long? = null
+  // The number of the turn being read, and whether an activity of it was made already.
+  var turn = 0
+  var turnHasWork = false
   fun closeRun() {
     if (run.isNotEmpty()) {
-      blocks += ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), summary(run), running = false, seconds = turnSeconds)
+      // Work before the first message, as an old transcript can have it, counts as the first turn's.
+      blocks += ChatBlock.Activity("activity:${run.first().key}", run.toTypedArray().asList(), running = false, seconds = turnSeconds, turn = turn.coerceAtLeast(1), continued = turnHasWork)
+      turnHasWork = true
       turnSeconds = null
       run.clear()
     }
@@ -61,7 +106,11 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
     if (item is TranscriptItem.UserMessage) {
       closeRun()
       // A steered message is part of the turn it went into; that turn's duration is on the message that started it.
-      if (!item.steer) turnSeconds = item.seconds
+      if (!item.steer) {
+        turnSeconds = item.seconds
+        turn++
+        turnHasWork = false
+      }
     }
     val isStep = item is TranscriptItem.Thought || item is TranscriptItem.Plan || item is TranscriptItem.ToolCall || item is TranscriptItem.Permission
     when {
@@ -86,16 +135,4 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
     }
   }
   return blocks
-}
-
-private fun summary(steps: List<TranscriptItem>): String {
-  val tools = steps.filterIsInstance<TranscriptItem.ToolCall>()
-  if (tools.isEmpty()) return "Thinking"
-  val files = tools.mapNotNull { it.diff?.path }.distinct().size
-  val stepsText = if (tools.size == 1) "1 step" else "${tools.size} steps"
-  return when (files) {
-    0 -> stepsText
-    1 -> "$stepsText · 1 file edited"
-    else -> "$stepsText · $files files edited"
-  }
 }

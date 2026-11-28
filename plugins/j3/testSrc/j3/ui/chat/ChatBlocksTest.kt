@@ -56,25 +56,38 @@ class ChatBlocksTest {
     assertEquals(listOf("UserMessage", "Activity(3)", "AgentMessage"), kinds(blocks))
   }
 
+  // --- the number of the turn -------------------------------------------------------------------------------------------
+
+  private fun turns(blocks: List<ChatBlock>) = blocks.filterIsInstance<ChatBlock.Activity>().map { it.turn to it.continued }
+
   @Test
-  fun `the summary counts tool calls and edited files`() {
-    val items = listOf(user(1), TranscriptItem.Thought("t1-th1", "hm"), tool("1", "src/a.kt"), tool("2", "src/b.kt"), tool("3", "src/a.kt"), tool("4"), message("t1-m1"))
-    val activity = chatBlocks(items, turnRunning = false)[1] as ChatBlock.Activity
-    assertEquals("4 steps · 2 files edited", activity.summary)
+  fun `the work of each turn carries the number of its turn`() {
+    val second = TranscriptItem.ToolCall("t2-tool-1", "Tool", "edit", ToolStatus.DONE, null, null)
+    val items = listOf(user(1), tool("1"), message("t1-m1"), user(2), second)
+    assertEquals(listOf(1 to false, 2 to false), turns(chatBlocks(items, turnRunning = true)))
+    // The number of the last one is the turn the info line and the bottom bar say.
+    assertEquals(turnOf(items), turns(chatBlocks(items, turnRunning = true)).last().first)
   }
 
   @Test
-  fun `one step and one file are singular`() {
-    val one = chatBlocks(listOf(user(1), tool("1", "src/a.kt"), message("t1-m1")), turnRunning = false)[1] as ChatBlock.Activity
-    assertEquals("1 step · 1 file edited", one.summary)
-    val none = chatBlocks(listOf(user(1), tool("1"), message("t1-m1")), turnRunning = false)[1] as ChatBlock.Activity
-    assertEquals("1 step", none.summary)
+  fun `a turn that a notice or a question split keeps one number, and its later work is marked as continued`() {
+    val question = TranscriptItem.Question("t1-q1", "Which one?", emptyList(), resolved = true)
+    val items = listOf(user(1), tool("1"), TranscriptItem.Notice("t1-n1", "Mode changed.", false), tool("2"), question, tool("3"), user(2), tool("4"))
+    assertEquals(listOf(1 to false, 1 to true, 1 to true, 2 to false), turns(chatBlocks(items, turnRunning = false)))
   }
 
   @Test
-  fun `an activity of thoughts only says thinking`() {
-    val activity = chatBlocks(listOf(user(1), TranscriptItem.Thought("t1-th1", "hm")), turnRunning = true)[1] as ChatBlock.Activity
-    assertEquals("Thinking", activity.summary)
+  fun `a steered message starts no turn - the work after it is the same turn, continued`() {
+    val items = listOf(user(1), tool("1"), user(9).copy(steer = true), tool("2"), user(2), tool("3"))
+    assertEquals(listOf(1 to false, 1 to true, 2 to false), turns(chatBlocks(items, turnRunning = false)))
+    assertEquals(2, turnOf(items))
+  }
+
+  @Test
+  fun `after the conversation was cut back the numbers are the ones of the messages that are left`() {
+    val items = j3.threads.visibleItems(listOf(user(1), tool("1"), user(2), tool("2"), TranscriptItem.Cut("cut-1", "t2-u", 0), user(3), tool("3")))
+    assertEquals(listOf(1 to false, 2 to false), turns(chatBlocks(items, turnRunning = false)))
+    assertEquals(2, turnOf(items))
   }
 
   @Test
@@ -131,14 +144,58 @@ class ChatBlocksTest {
     assertEquals(listOf(5L, null, 61L), activities(chatBlocks(items, turnRunning = false)).map { it.seconds })
   }
 
+  // --- the line over a turn's work --------------------------------------------------------------------------------------
+
+  private val counts = listOf(StepKind.AGENT to 2, StepKind.COMMAND to 11, StepKind.READ to 6, StepKind.EDIT to 1, StepKind.SEARCH to 3, StepKind.OTHER to 4)
+
+  private fun head(turn: Int = 1, continued: Boolean = false, steps: Int = 9, running: Boolean = false, elapsed: Long? = null, seconds: Long? = 242,
+                   counts: List<Pair<StepKind, Int>> = listOf(StepKind.COMMAND to 11, StepKind.READ to 6), open: Boolean = false) =
+    turnHead(turn, continued, steps, running, elapsed, seconds, counts, open)
+
   @Test
-  fun `the fold line says working, or worked and for how long`() {
-    val done = ChatBlock.Activity("k", emptyList(), "6 steps · 2 files edited", running = false, seconds = 48)
-    assertEquals("Worked for 48s · 6 steps · 2 files edited", activityLabel(done))
-    assertEquals("Worked for 1m 12s · 6 steps · 2 files edited", activityLabel(done.copy(seconds = 72)))
-    assertEquals("Worked · 6 steps · 2 files edited", activityLabel(done.copy(seconds = null)))
-    // While it runs the list of steps is what matters; the clock is in the thread list.
-    assertEquals("Working · 6 steps · 2 files edited", activityLabel(done.copy(running = true)))
+  fun `a folded turn says its number, its steps, how long it took and what was done`() {
+    assertEquals("Turn 1 · 9 steps · 4m 02s · read 6 files, ran 11 commands", head())
+    // In this order, each in the singular for one, and a kind with none is left out. A tool j3 does not know is not said.
+    assertEquals("Turn 3 · 9 steps · 4m 02s · read 6 files, edited 1 file, ran 11 commands, searched 3 times, 2 subagents", head(turn = 3, counts = counts))
+    assertEquals("Turn 1 · 1 step · 38s · read 1 file, ran 1 command, searched 1 time, 1 subagent",
+                 head(steps = 1, seconds = 38, counts = listOf(StepKind.AGENT to 1, StepKind.COMMAND to 1, StepKind.READ to 1, StepKind.SEARCH to 1)))
+    // How long it took is not known: it is left out.
+    assertEquals("Turn 1 · 9 steps · read 6 files, ran 11 commands", head(seconds = null))
+    assertEquals("Turn 1 · 2 steps", head(steps = 2, seconds = null, counts = listOf(StepKind.OTHER to 2)))
+  }
+
+  @Test
+  fun `an open turn says no summary, and a running one has a clock`() {
+    assertEquals("Turn 2 · 4 steps · 1:12", head(turn = 2, steps = 4, running = true, elapsed = 72, seconds = null, open = true))
+    assertEquals("Turn 2 · 4 steps", head(turn = 2, steps = 4, running = true, elapsed = null, seconds = null, open = true))
+    assertEquals("Turn 1 · 9 steps · 4m 02s", head(open = true))
+    // A finished turn says how long it took, never a clock. A running one never says a time it took.
+    assertEquals("Turn 1 · 9 steps · 4m 02s", head(open = true, elapsed = 99))
+    assertEquals("Turn 2 · 4 steps · 0:05 · ran 11 commands", head(turn = 2, steps = 4, running = true, elapsed = 5, seconds = 300, counts = listOf(StepKind.COMMAND to 11)))
+  }
+
+  @Test
+  fun `later work of the same turn says continued, and a turn of thoughts only says thinking`() {
+    assertEquals("Turn 2, continued · 3 steps · ran 2 commands", head(turn = 2, continued = true, steps = 3, seconds = null, counts = listOf(StepKind.COMMAND to 2)))
+    assertEquals("Turn 2 · thinking", head(turn = 2, steps = 2, seconds = null, counts = emptyList()))
+    assertEquals("Turn 2 · thinking · 0:07", head(turn = 2, steps = 1, running = true, elapsed = 7, seconds = null, counts = emptyList(), open = true))
+  }
+
+  @Test
+  fun `the time a turn took is in seconds, in minutes and seconds, or in hours and minutes`() {
+    assertEquals("38s", turnTime(38))
+    assertEquals("4m 02s", turnTime(242))
+    assertEquals("1h 05m", turnTime(3900))
+    assertEquals("0s", turnTime(-4))
+    assertEquals("1m 00s", turnTime(60))
+  }
+
+  @Test
+  fun `the steps of a turn are the lines seen when it is open`() {
+    val (_, rows) = workLog(listOf(tool("1"), TranscriptItem.Thought("t1-th1", "hm"), message("t1-m1"), tool("2"), permission("x", resolved = false)), null, "", 0, running = true)
+    // Two edits and a thought: what the agent said and the request that waits are no steps.
+    assertEquals(3, stepCount(rows))
+    assertEquals(0, stepCount(emptyList()))
   }
 
   // --- the clock on a running turn --------------------------------------------------------------------------------------
@@ -150,14 +207,5 @@ class ChatBlocksTest {
     assertEquals("12:05", clock(725))
     assertEquals("1:02:03", clock(3723))
     assertEquals("0:00", clock(-3))
-  }
-
-  @Test
-  fun `a running fold shows how long the turn has run so far`() {
-    val running = ChatBlock.Activity("k", emptyList(), "2 steps", running = true)
-    assertEquals("Working · 2 steps · 0:24", activityLabel(running, elapsedSeconds = 24))
-    assertEquals("Working · 2 steps", activityLabel(running, elapsedSeconds = null))
-    // A finished fold says how long the turn took, never a clock.
-    assertEquals("Worked for 48s · 2 steps", activityLabel(running.copy(running = false, seconds = 48), elapsedSeconds = 99))
   }
 }

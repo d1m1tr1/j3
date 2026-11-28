@@ -13,12 +13,14 @@ enum class StepEnd { RUNNING, DONE, FAILED, REJECTED, INTERRUPTED }
 
 /**
  * One step of the agent's work as one line. [verb] says what was done and how it ended, [target] to what, in one
- * line of plain text. [meta] is how it ended in numbers: the time it took, or a running clock, and the exit code
- * when it is not 0. [note] is what became of the request for permission. A part that is not known is empty or null.
+ * line of plain text. [meta] is how it ended: `ok` or the exit code of a command, and the time it took or a running
+ * clock. [note] is what became of the request for permission. A part that is not known is empty or null.
  */
 data class StepLine(
   val key: String, val kind: StepKind, val end: StepEnd, val verb: String, val target: String,
   val meta: String, val note: String?, val added: Int?, val removed: Int?, val canOpenDiff: Boolean,
+  /** The exit code of a command, when the agent said one. */
+  val exitCode: Int? = null,
 )
 
 /** A row of the work log. */
@@ -179,7 +181,8 @@ fun workLog(
     val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) tool.endedAt - tool.startedAt else null
     if (took != null) spent[tool.key] = took
     val meta = listOfNotNull(
-      tool.exitCode?.takeIf { it != 0 }?.let { "exit $it" },
+      // `ok` only for a command that ended: one that was cut off did not end well, whatever code it left.
+      tool.exitCode?.let { code -> if (code != 0) "exit $code" else "ok".takeIf { end == StepEnd.DONE } },
       "interrupted".takeIf { end == StepEnd.INTERRUPTED && kind != StepKind.AGENT },
       when (end) {
         StepEnd.DONE, StepEnd.FAILED, StepEnd.INTERRUPTED -> took?.let { span(it) }
@@ -195,7 +198,7 @@ fun workLog(
       else -> permissionNote(permission)
     }
     val lines = tool.diff?.takeIf { kind == StepKind.EDIT }?.let(counts)
-    return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null)
+    return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null, exitCode = tool.exitCode)
   }
 
   fun rows(container: String?, depth: Int): List<WorkRow> {

@@ -1,6 +1,5 @@
 package j3.ui.chat
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,15 +9,10 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
@@ -26,16 +20,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.font.FontStyle
+import j3.ui.J3Palette
+import j3.ui.ThemeKeys
+import j3.ui.shadeColor
+import j3.ui.themeColor
 import j3.agents.FileDiff
 import j3.threads.TranscriptItem
 import j3.ui.ThreadStatus
@@ -115,7 +112,6 @@ private class LogContext(
  * model looks at a bounded piece of each text, and reads no file. While the turn runs they are worked out once a
  * second as well, for the clocks.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WorkLogView(
   block: ChatBlock.Activity, open: Boolean, onToggle: () -> Unit, elapsed: Long?, workDir: String?,
@@ -126,20 +122,19 @@ internal fun WorkLogView(
     workLog(block.steps, workDir, System.getProperty("user.home").orEmpty(), System.currentTimeMillis(), block.running, counts::of)
   }
   val dim = JewelTheme.globalColors.text.info
+  val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
   val context = LogContext(block, toggled, onOpenDiff, item)
-  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-    // The counts go to a second line when the column is too narrow for them: none is cut off at the right.
-    FlowRow(Modifier.heightIn(min = 26.dp).clickable(onClick = onToggle), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.Center) {
-      Row(Modifier.height(26.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(if (open) "▾" else "▸", color = dim)
-        Text(activityLabel(block, elapsed), color = dim, maxLines = 1)
-      }
-      for ((kind, count) in log.first.counts) {
-        Row(Modifier.height(26.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Mark(kind, StepEnd.DONE)
-          Text("$count", color = dim, fontSize = 12.sp, maxLines = 1)
-        }
-      }
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    // Folded, the line stands for all the work under it, and is ruled off from what the agent said after it.
+    Row(
+      Modifier.fillMaxWidth().clickable(onClick = onToggle)
+        .then(if (open) Modifier else Modifier.drawBehind { drawLine(rule, Offset(0f, size.height - 0.5.dp.toPx()), Offset(size.width, size.height - 0.5.dp.toPx()), 1.dp.toPx()) })
+        .padding(vertical = 4.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text(if (open) "▾" else "▸", color = dim)
+      // A long summary goes on a second line when the column is too narrow for it: nothing is cut off at the right.
+      Text(turnHead(block.turn, block.continued, stepCount(log.second), block.running, elapsed, block.seconds, log.first.counts, open), color = dim, modifier = Modifier.weight(1f))
     }
     for (row in if (open) log.second else outsideFold(log.second)) WorkRowView(row, context)
   }
@@ -151,34 +146,35 @@ private fun WorkRowView(row: WorkRow, context: LogContext) {
   when (row) {
     is WorkRow.Say -> Box(Modifier.padding(vertical = 6.dp)) { context.item(row.item) }
     is WorkRow.Ask -> Box(Modifier.padding(vertical = 6.dp)) { context.item(row.item) }
-    is WorkRow.Plan -> Box(Modifier.padding(start = 30.dp, top = 4.dp, bottom = 4.dp)) { context.item(row.item) }
+    is WorkRow.Plan -> Box(Modifier.padding(start = LOG_INDENT + LABEL_WIDTH + LOG_GAP, top = 4.dp, bottom = 4.dp)) { context.item(row.item) }
     is WorkRow.Step -> StepView(row.line, context)
     is WorkRow.Group -> {
       val open = rowOpen(toggled, row.key, row.forcedOpen)
       val dim = JewelTheme.globalColors.text.info
-      LineRow(faded = context.block.running, onClick = { toggled[row.key] = !open }) {
-        Mark(row.kind, StepEnd.DONE)
-        Text(row.title, fontWeight = FontWeight.Medium, maxLines = 1)
+      // `Ran 3 commands`: the word is the label, as for one step, and the count starts what follows it.
+      val label = row.title.substringBefore(' ')
+      LineRow(label, dim, onClick = { toggled[row.key] = !open }) {
+        Text(row.title.substringAfter(' ', ""), maxLines = 1)
         Text(row.summary, color = dim, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (row.meta.isNotEmpty()) Text(row.meta, color = dim, fontSize = 12.sp, maxLines = 1)
         Text(if (open) "▾" else "▸", color = dim, fontSize = 11.sp)
       }
-      if (open) Column(Modifier.padding(start = 22.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      if (open) Column(Modifier.padding(start = LOG_INDENT), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         for (line in row.steps) StepView(line, context)
       }
     }
     is WorkRow.Agent -> {
       val open = rowOpen(toggled, row.line.key, row.forcedOpen)
       val steps = if (row.steps == 1) "1 step" else "${row.steps} steps"
-      StepRow(row.line, faded = context.block.running && row.line.end == StepEnd.DONE, open = open, extra = steps.takeIf { row.steps > 0 }, onOpenDiff = null) {
+      StepRow(row.line, fold = open, extra = steps.takeIf { row.steps > 0 }, onOpenDiff = null) {
         toggled[row.line.key] = !open
       }
       val children = childrenShown(row, open)
       if (children.isNotEmpty()) {
         val rail = JewelTheme.globalColors.borders.normal
         Column(
-          Modifier.padding(start = 12.dp).drawBehind { drawLine(rail, Offset(0f, 0f), Offset(0f, size.height), 1.dp.toPx()) }.padding(start = 10.dp),
-          verticalArrangement = Arrangement.spacedBy(2.dp),
+          Modifier.padding(start = LOG_INDENT + 4.dp).drawBehind { drawLine(rail, Offset(0f, 0f), Offset(0f, size.height), 1.dp.toPx()) },
+          verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
           for (child in children) WorkRowView(child, context)
         }
@@ -192,7 +188,7 @@ private fun WorkRowView(row: WorkRow, context: LogContext) {
 private fun StepView(line: StepLine, context: LogContext) {
   val open = rowOpen(context.toggled, line.key)
   val diff = if (line.canOpenDiff) (context.block.steps.firstOrNull { it.key == line.key } as? TranscriptItem.ToolCall)?.diff else null
-  StepRow(line, faded = context.block.running && line.end == StepEnd.DONE, open = open, extra = null, onOpenDiff = diff?.let { { context.onOpenDiff(it) } }) {
+  StepRow(line, fold = null, extra = null, onOpenDiff = diff?.let { { context.onOpenDiff(it) } }) {
     context.toggled[line.key] = !open
   }
   if (!open) return
@@ -200,11 +196,11 @@ private fun StepView(line: StepLine, context: LogContext) {
   val colors = JewelTheme.globalColors
   val dim = colors.text.info
   Column(
-    Modifier.padding(start = 30.dp, bottom = 4.dp).fillMaxWidth().background(colors.panelBackground, RoundedCornerShape(6.dp))
-      .border(1.dp, colors.borders.normal, RoundedCornerShape(6.dp)).padding(10.dp),
+    Modifier.padding(start = LOG_INDENT, bottom = 4.dp).fillMaxWidth().background(shadeColor(J3Palette.window), RoundedCornerShape(6.dp))
+      .border(1.dp, themeColor(ThemeKeys.HOVER, J3Palette.hover), RoundedCornerShape(6.dp)).padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Text(opened.detail.command, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    Text(opened.detail.command, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontStyle = if (line.kind == StepKind.THOUGHT) FontStyle.Italic else FontStyle.Normal)
     opened.detail.output?.let { output ->
       // The lines shown are the last ones: what is left out is above them.
       if (opened.detail.moreLines > 0) Text("… ${opened.detail.moreLines} more lines", color = dim, fontSize = 12.sp)
@@ -221,20 +217,33 @@ private fun StepView(line: StepLine, context: LogContext) {
   }
 }
 
+/**
+ * The line of a step: its word, then what it was done to, then how it ended. An edit says the lines it added and
+ * removed and has the link to its diff; a command is in the type of code. [fold] is whether the row is open, for a
+ * row with rows under it; null for a row that has none.
+ */
 @Composable
-private fun StepRow(line: StepLine, faded: Boolean, open: Boolean, extra: String?, onOpenDiff: (() -> Unit)?, onToggle: () -> Unit) {
+private fun StepRow(line: StepLine, fold: Boolean?, extra: String?, onOpenDiff: (() -> Unit)?, onToggle: () -> Unit) {
   val colors = JewelTheme.globalColors
   val dim = colors.text.info
   val red = statusColor(ThreadStatus.FAILED)
+  val green = statusColor(ThreadStatus.WORKING)
   val bad = line.end == StepEnd.FAILED || line.end == StepEnd.REJECTED
-  LineRow(faded, onToggle) {
-    Mark(line.kind, line.end)
-    if (line.target.isEmpty()) {
-      Text(line.verb, fontWeight = FontWeight.Medium, color = if (bad) red else colors.text.normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-    }
-    else {
-      Text(line.verb, fontWeight = FontWeight.Medium, color = if (bad) red else colors.text.normal, maxLines = 1)
-      Text(line.target, color = dim, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+  // A tool j3 has no word for is named by the agent, and that name is all the line says.
+  val label = if (line.target.isEmpty()) "" else line.verb
+  LineRow(label, if (bad) red else dim, onToggle) {
+    val target = line.target.ifEmpty { line.verb }
+    when {
+      line.kind == StepKind.THOUGHT -> Text(target, color = shadeColor(J3Palette.soft), fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      line.kind == StepKind.COMMAND -> Text(target, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      else -> Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(target, color = if (bad && label.isEmpty()) red else colors.text.normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        line.added?.takeIf { it > 0 }?.let { Text("+$it", color = green, maxLines = 1, softWrap = false) }
+        line.removed?.takeIf { it > 0 }?.let { Text("−$it", color = red, maxLines = 1, softWrap = false) }
+        if (onOpenDiff != null) DisableSelection {
+          Text("Diff", color = shadeColor(J3Palette.link), fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onOpenDiff))
+        }
+      }
     }
     line.note?.let { note ->
       val tint = when {
@@ -245,70 +254,32 @@ private fun StepRow(line: StepLine, faded: Boolean, open: Boolean, extra: String
       Text(note, color = tint, fontSize = 11.sp, maxLines = 1,
            modifier = Modifier.border(1.dp, tint.copy(alpha = 0.4f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
     }
-    if (onOpenDiff != null) DisableSelection {
-      Text("Open diff", color = colors.outlines.focused, fontSize = 12.sp, maxLines = 1, modifier = Modifier.clickable(onClick = onOpenDiff))
-    }
-    line.added?.takeIf { it > 0 }?.let { Text("+$it", color = statusColor(ThreadStatus.WORKING), fontSize = 12.sp, maxLines = 1) }
-    line.removed?.takeIf { it > 0 }?.let { Text("−$it", color = red, fontSize = 12.sp, maxLines = 1) }
     if (extra != null) Text(extra, color = dim, fontSize = 12.sp, maxLines = 1)
-    if (line.meta.isNotEmpty()) Text(line.meta, color = if (bad) red else dim, fontSize = 12.sp, maxLines = 1)
-    Text(if (open) "▾" else "▸", color = dim, fontSize = 11.sp)
+    if (line.meta.isNotEmpty()) Text(line.meta, color = if (bad) red else if (line.exitCode == 0 && line.end == StepEnd.DONE) green else dim, fontSize = 12.sp, maxLines = 1)
+    if (fold != null) Text(if (fold) "▾" else "▸", color = dim, fontSize = 11.sp)
   }
 }
 
-/** One line of the log, 26dp high: lighter under the pointer, and a click opens or closes it. */
+/** How far the rows of a log stand in from its head, how wide the column of their words is, and the space after it. */
+private val LOG_INDENT = 18.dp
+private val LABEL_WIDTH = 54.dp
+private val LOG_GAP = 10.dp
+
+/**
+ * One line of the log: its word in a column of its own, which a longer word makes wider, then [content]. Lighter
+ * under the pointer, and a click opens or closes it. A line with no word starts where the words do.
+ */
 @Composable
-private fun LineRow(faded: Boolean, onClick: () -> Unit, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+private fun LineRow(label: String, labelColor: Color, onClick: () -> Unit, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
   Row(
-    Modifier.fillMaxWidth().height(26.dp).alpha(if (faded) 0.62f else 1f)
-      .background(if (hovered) JewelTheme.globalColors.borders.normal.copy(alpha = 0.3f) else Color.Transparent, RoundedCornerShape(5.dp))
-      .hoverable(source).clickable(onClick = onClick).padding(horizontal = 4.dp),
-    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), content = content,
-  )
-}
-
-/** The mark of a kind: j3's own glyph in a tinted square. A step that runs has a dot; one that went wrong, `!` in red. */
-@Composable
-private fun Mark(kind: StepKind, end: StepEnd) {
-  val bad = end == StepEnd.FAILED || end == StepEnd.REJECTED
-  val blue = statusColor(ThreadStatus.DONE_UNREAD)
-  val tint = when {
-    bad -> statusColor(ThreadStatus.FAILED)
-    end == StepEnd.RUNNING -> blue
-    kind == StepKind.COMMAND -> statusColor(ThreadStatus.WORKING)
-    kind == StepKind.READ || kind == StepKind.AGENT -> blue
-    kind == StepKind.EDIT -> statusColor(ThreadStatus.APPROVAL)
-    else -> JewelTheme.globalColors.text.info
-  }
-  val glyph = when {
-    bad -> "!"
-    kind == StepKind.COMMAND -> "$"
-    kind == StepKind.READ -> "◎"
-    kind == StepKind.EDIT -> "✎"
-    kind == StepKind.SEARCH -> "⌕"
-    kind == StepKind.AGENT -> "⑂"
-    else -> "✳"
-  }
-  // One square for every kind. The fonts at hand draw `⌕` and `⑂` at half the size of the others, so these two are drawn as shapes.
-  Box(Modifier.size(18.dp).background(tint.copy(alpha = 0.16f), RoundedCornerShape(5.dp)), contentAlignment = Alignment.Center) {
-    when {
-      end == StepEnd.RUNNING -> Box(Modifier.size(7.dp).background(tint, CircleShape))
-      !bad && kind == StepKind.SEARCH -> Canvas(Modifier.size(12.dp)) {
-        val w = size.width
-        drawCircle(tint, radius = w * 0.30f, center = Offset(w * 0.42f, w * 0.42f), style = Stroke(width = w * 0.13f))
-        drawLine(tint, Offset(w * 0.65f, w * 0.65f), Offset(w * 0.92f, w * 0.92f), strokeWidth = w * 0.15f)
-      }
-      !bad && kind == StepKind.AGENT -> Canvas(Modifier.size(12.dp)) {
-        val w = size.width
-        val line = w * 0.12f
-        drawLine(tint, Offset(w * 0.5f, w * 0.92f), Offset(w * 0.5f, w * 0.55f), strokeWidth = line)
-        drawLine(tint, Offset(w * 0.5f, w * 0.55f), Offset(w * 0.2f, w * 0.2f), strokeWidth = line)
-        drawLine(tint, Offset(w * 0.5f, w * 0.55f), Offset(w * 0.8f, w * 0.2f), strokeWidth = line)
-        for (tip in listOf(Offset(w * 0.2f, w * 0.16f), Offset(w * 0.8f, w * 0.16f), Offset(w * 0.5f, w * 0.9f))) drawCircle(tint, radius = w * 0.11f, center = tip)
-      }
-      else -> Text(glyph, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-    }
+    Modifier.fillMaxWidth().heightIn(min = 20.dp)
+      .background(if (hovered) themeColor(ThemeKeys.HOVER, J3Palette.hover).copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(5.dp))
+      .hoverable(source).clickable(onClick = onClick).padding(start = LOG_INDENT),
+    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LOG_GAP),
+  ) {
+    if (label.isNotEmpty()) Text(label, color = labelColor, fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = LABEL_WIDTH))
+    content()
   }
 }

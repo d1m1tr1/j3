@@ -83,13 +83,17 @@ class WorkLogTest {
   }
 
   @Test
-  fun `the meta is the time and the exit code when it is not zero, and a fact that is missing is left out`() {
+  fun `the meta says ok or the exit code and then the time, the time alone when no exit code is known, and a fact that is missing is left out`() {
     assertEquals("0.3s", line(tool("1", "ls", "execute")).meta)
     assertEquals("12s", line(tool("1", "ls", "execute", ms = 12_400)).meta)
     assertEquals("3m 12s", line(tool("1", "ls", "execute", ms = 192_000)).meta)
     assertEquals("exit 1 · 3m 12s", line(tool("1", "ls", "execute", ToolStatus.FAILED, ms = 192_000, exit = 1)).meta)
-    assertEquals("0.3s", line(tool("1", "ls", "execute", exit = 0)).meta)
-    // An old transcript: no times. Nothing is said, not "0s".
+    assertEquals("ok · 41s", line(tool("1", "ls", "execute", exit = 0, ms = 41_000)).meta)
+    assertEquals("ok", line(tool("1", "ls", "execute", exit = 0, ms = null)).meta)
+    // The colour of the meta goes by the exit code the line carries.
+    assertEquals(listOf(0, 1, null), listOf(line(tool("1", "ls", "execute", exit = 0)), line(tool("1", "ls", "execute", exit = 1)), line(tool("1", "ls", "execute"))).map { it.exitCode })
+    // A command that was cut off did not end well, whatever code it left.
+    assertEquals("interrupted · 0.3s", line(tool("1", "ls", "execute", ToolStatus.FAILED, exit = 0, interrupted = true)).meta)
     assertEquals("", line(tool("1", "ls", "execute", ms = null)).meta)
     assertEquals("", line(tool("1", "ls", "execute", ToolStatus.RUNNING, ms = null), running = true).meta)
     assertEquals("", line(TranscriptItem.ToolCall("t1-tool-1", "ls", "execute", ToolStatus.DONE, startedAt = 9, endedAt = 3)).meta)
