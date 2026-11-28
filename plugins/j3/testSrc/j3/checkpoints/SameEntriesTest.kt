@@ -111,4 +111,35 @@ class SameEntriesTest {
     assertEquals(listOf(listOf("folds/New", "folds/new"), listOf("folds/gone/deep/New", "folds/gone/deep/new")), entries.conflicts(paths).values.toList())
     assertEquals(entries.key("folds/gone"), entries.key("folds/Gone"))
   }
+
+  @Test
+  fun `a link to a folder does not answer for the folder that is made in its place`() {
+    val dir = Files.createTempDirectory("j3-entries").toRealPath()
+    val root = Files.createDirectories(dir.resolve("root"))
+    // As a folder on another disk, one that keeps `A` and `a` apart: by its name here.
+    val elsewhere = Files.createDirectories(dir.resolve("elsewhere/sub")).parent
+    Files.createSymbolicLink(root.resolve("item"), elsewhere)
+    Files.writeString(elsewhere.resolve("There"), "x")
+    val asked = ArrayList<String>()
+    val entries = SameEntries(root) { folder ->
+      asked += root.relativize(folder).toString()
+      folder == root
+    }
+    // What is made at `item` is made in the folder above, which folds case. So is what is made in it.
+    assertEquals(
+      listOf(listOf("item/New", "item/new"), listOf("item/sub/New", "item/sub/new"), listOf("item/There", "item/there")),
+      entries.conflicts(listOf("item/New", "item/new", "item/sub/New", "item/sub/new", "item/There", "item/there", "other")).values.toList(),
+    )
+    assertEquals(listOf(""), asked)
+  }
+
+  @Test
+  fun `a name that cannot be looked up in other letters does not say that the disk keeps the two apart`() {
+    val dir = Files.createTempDirectory("j3-entries").toRealPath()
+    Files.writeString(dir.resolve("Name.txt"), "x")
+    assertEquals(null, foldsCase(dir) { path -> if (path.fileName.toString() == "Name.txt") "key" else throw java.io.IOException("not now") })
+    // Nothing is there under the other letters: the disk keeps the two apart. The same entry is there: it does not.
+    assertEquals(false, foldsCase(dir) { path -> "key".takeIf { path.fileName.toString() == "Name.txt" } })
+    assertEquals(true, foldsCase(dir) { "key" })
+  }
 }

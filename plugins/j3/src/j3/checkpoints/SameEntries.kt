@@ -36,18 +36,29 @@ catch (_: java.nio.file.DirectoryIteratorException) {
 /**
  * Whether [folder] takes `A` and `a` for one name. Nothing is made: an entry that is there is asked for in other
  * letters, and the disk says whether that is the same entry. The entry is `.git` when the folder has one, else one
- * of the first entries with a letter. Null when the folder cannot say: it has no such entry, or cannot be listed.
+ * of the first entries with a letter. Null when the folder cannot say: it has no such entry, cannot be listed, or
+ * the look fails. [keyAt] is a seam for tests: the file key at a path, null when nothing is there.
  */
-internal fun foldsCase(folder: Path): Boolean? = foldsCase(folder, listedIn(folder) ?: return null)
+internal fun foldsCase(folder: Path, keyAt: (Path) -> Any? = ::keyAt): Boolean? = foldsCase(folder, listedIn(folder) ?: return null, keyAt)
+
+/** The file key of the entry at [path], a link not followed; null when nothing is there. Fails when the system cannot tell. */
+private fun keyAt(path: Path): Any? = try {
+  Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() ?: throw IOException("the system gives no key for $path")
+}
+catch (_: java.nio.file.NoSuchFileException) {
+  null
+}
 
 /** [foldsCase] for a folder that lists [names]. */
-private fun foldsCase(folder: Path, names: Set<String>): Boolean? {
+private fun foldsCase(folder: Path, names: Set<String>, keyAt: (Path) -> Any? = ::keyAt): Boolean? {
   fun asked(name: String): Boolean? {
     val other = otherCase(name) ?: return null
     // Listed under both: two entries, also when they are two names for the same bytes.
     if (other in names) return false
-    val key = fileKey(folder.resolve(name)) ?: return null
-    return fileKey(folder.resolve(other)) == key
+    val key = try { keyAt(folder.resolve(name)) } catch (_: IOException) { null } ?: return null
+    // A look that fails says nothing about the disk.
+    val there = try { keyAt(folder.resolve(other)) } catch (_: IOException) { return null }
+    return there == key
   }
   return (sequenceOf(".git").filter { it in names } + names.asSequence().take(PROBE_ENTRIES)).firstNotNullOfOrNull { asked(it) }
 }
@@ -70,6 +81,8 @@ private val ONE_SPELLING = System.getProperty("os.name").startsWith("Mac", ignor
  *
  * Each folder is asked for itself whether it folds case ([foldsCase]): a folder can lie on another disk than the
  * folder above it. A folder that is not there yet is made in the folder above it and folds case as that one does.
+ * So does a link or a file at the path of a folder: it is not the folder that a restore makes there. No link is
+ * followed, and no name in such a folder is looked up on the disk.
  * A folder that cannot say counts as one that folds case: two names that may be one entry are then both left.
  * [folds] is a seam for tests: the answer of each folder.
  *
@@ -79,8 +92,11 @@ private val ONE_SPELLING = System.getProperty("os.name").startsWith("Mac", ignor
  * another that are one entry can: the file was given the other name, and a restore removes the one and writes the other.
  */
 internal class SameEntries(private val root: Path, private val folds: (Path) -> Boolean? = { null }) {
-  /** A folder: the names it [listed] when it was first asked about, whether it [folds] case, and the key of each name asked for. */
-  private class Folder(val listed: Set<String>?, val folds: Boolean) {
+  /**
+   * A folder: the names it [listed] when it was first asked about, whether it [folds] case, and the key of each name
+   * asked for. [real]: every step of its path is a folder, not a link and not a file.
+   */
+  private class Folder(val listed: Set<String>?, val folds: Boolean, val real: Boolean) {
     val keys = HashMap<String, String>()
     var byText: Map<String, List<String>>? = null
     var byFile: Map<Any, List<String>>? = null
@@ -107,14 +123,16 @@ internal class SameEntries(private val root: Path, private val folds: (Path) -> 
   /** The folder at the path [folder], the root for the empty path. Two paths that are one entry are one folder. */
   private fun folder(folder: String): Folder = folders.getOrPut(if (folder.isEmpty()) "" else key(folder)) {
     val at = at(folder)
-    val listed = listedIn(at)
+    val above = if (folder.isEmpty()) null else folder(folder.substringBeforeLast('/', ""))
+    val real = above == null || above.real && Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)
+    val listed = if (real) listedIn(at) else null
     val folds = when {
       listed != null -> folds(at) ?: foldsCase(at, listed) ?: true
       // No folder is there: when one is made, it is made in the folder above.
-      folder.isNotEmpty() && !Files.isDirectory(at) -> folder(folder.substringBeforeLast('/', "")).folds
+      above != null && !real -> above.folds
       else -> folds(at) ?: true
     }
-    Folder(listed?.mapTo(HashSet()) { spelled(it, folds) }, folds)
+    Folder(listed?.mapTo(HashSet()) { spelled(it, folds) }, folds, real)
   }
 
   /** The keys of the entries that [path] lies in, the outermost first. */
@@ -148,7 +166,7 @@ internal class SameEntries(private val root: Path, private val folds: (Path) -> 
     val spelled = spelled(name, folder.folds)
     val listed = folder.listed
     if (listed != null && spelled in listed) return@getOrPut "=$spelled"
-    val file = fileKey(at.resolve(name)) ?: return@getOrPut "~" + if (folder.folds) folded(name) else spelled
+    val file = (if (folder.real) fileKey(at.resolve(name)) else null) ?: return@getOrPut "~" + if (folder.folds) folded(name) else spelled
     // It is there, and the folder does not list it under this name: it is one of the listed entries.
     val alike = (folder.byText ?: listed.orEmpty().groupBy { folded(it) }.also { folder.byText = it })[folded(name)].orEmpty()
     // The disk may fold a letter that this text does not: then the listed entries are asked, once for the folder.

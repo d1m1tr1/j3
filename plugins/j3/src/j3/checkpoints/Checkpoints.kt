@@ -30,7 +30,8 @@ data class Checkpoint(val index: Int, val commit: String, val label: String, val
  * What a restore did. [restored] files were written and [deleted] files removed. [safety] is the snapshot of the folder
  * as it was before. [skipped] paths were left as they are: a file git ignores lies there, or a repository of its
  * own; a link there cannot be made, or something lies in the place of such a link; or a snapshot has the path and
- * another path that is the same entry on this disk.
+ * another path that is the same entry on this disk; or the folder it lies in stays as it is, because no path of the
+ * snapshot is made in that folder.
  * [problem] says why the restore stopped before its end; null when it did not. [unnamed] files were left as they
  * are too: their names are not valid UTF-8, and no snapshot of j3 has them.
  */
@@ -266,7 +267,8 @@ class Checkpoints(
    * (`A` and `a`) in one snapshot are both left: a change at one would be a change at the other. So are a file
    * and a path inside it. A file that has another case in [target] than in the folder is given that name back.
    * A file that would make way for a folder stays when a path in that folder is not made, and then nothing of that
-   * folder is made.
+   * folder is made. A folder in which no path of [target] is made stays as it is: nothing in it is removed. A folder
+   * in which some are made and some are not is not removed when it is empty.
    *
    * Null when nothing was done: [target] is not a snapshot of this thread, or the folder could not be snapshotted.
    * The caller makes sure that no turn runs.
@@ -351,6 +353,12 @@ class Checkpoints(
         deletions.removeAll { (path, _) -> entries.within(path, stays).also { if (it) skipped += path } }
         writes.removeAll { write -> entries.within(write.path, stays).also { if (it) skipped += write.path } }
       }
+      // A folder in which a path is not made, and no other is: it stays as it is. Nothing in it is removed.
+      val made = writes.flatMapTo(HashSet()) { entries.keysAbove(it.path) }
+      val untouched = aboveNotMade.filterTo(HashSet()) { it !in made }
+      deletions.removeAll { (path, _) -> entries.within(path, untouched).also { if (it) skipped += path } }
+      // Any other folder in which a path is not made is never removed, also when it is empty on the way.
+      val keeps = Keeps(entries, aboveNotMade)
       val top = openRoot(root, rootKey) ?: return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
       top.use {
         val native = try {
@@ -360,7 +368,7 @@ class Checkpoints(
           return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
         }
         try {
-          secure(Files.newDirectoryStream(scratch)).use { own -> change(settings, Hands(root, top, scratch, own, otherVolume, native), safety, deletions, writes, skipped) }
+          secure(Files.newDirectoryStream(scratch)).use { own -> change(settings, Hands(root, top, scratch, own, otherVolume, native, keeps), safety, deletions, writes, skipped) }
         }
         finally {
           native?.close()
@@ -425,8 +433,14 @@ class Checkpoints(
    */
   private class Hands(
     val root: Path, val top: SecureDirectoryStream<Path>, val scratch: Path, val own: SecureDirectoryStream<Path>, var byPath: Boolean, val native: FolderOps?,
+    val keeps: Keeps,
   ) {
     var made = 0
+  }
+
+  /** The folders that a restore does not remove when they are empty: the entries with the [keys]. */
+  private class Keeps(val entries: SameEntries, val keys: Set<String>) {
+    fun has(root: Path, folder: Path): Boolean = keys.isNotEmpty() && entries.key(root.relativize(folder).joinToString("/")) in keys
   }
 
   /** The changes of a restore, all through [hands]. */
@@ -740,11 +754,14 @@ class Checkpoints(
     return folder == root
   }
 
-  /** Removes [folder] and the folders above it, below [root], for as long as they are empty. Each through its opened parent. */
+  /**
+   * Removes [folder] and the folders above it, below [root], for as long as they are empty. Each through its opened
+   * parent. A folder that the restore keeps ([Hands.keeps]) ends it.
+   */
   private fun removeEmptyFolders(hands: Hands, folder: Path?) {
     val root = hands.root
     var current = folder
-    while (current != null && current != root && current.startsWith(root)) {
+    while (current != null && current != root && current.startsWith(root) && !hands.keeps.has(root, current)) {
       val name = current.fileName
       val gone = try {
         inFolder(hands, current.parent, make = false) { parent ->

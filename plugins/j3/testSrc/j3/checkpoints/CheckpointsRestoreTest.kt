@@ -877,6 +877,60 @@ class CheckpointsRestoreTest {
     assertEquals(3, result.skipped.size)
   }
 
+  /** A snapshot of the thread whose tree has `kept.txt`, `item/<a name that is no text>` and the files [more] of `item`. The folder has none of them. */
+  private fun snapshotWithNoTextIn(repo: Path, vararg more: String) {
+    val bytes = blob(repo, "x\n".toByteArray())
+    val entries = "100644 $bytes\titem/bad".toByteArray() + 0xff.toByte() + ".txt\u0000".toByteArray() + more.joinToString("") { "100644 $bytes\titem/$it\u0000" }.toByteArray()
+    assertTrue(j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = entries).ok)
+    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
+    git(repo, "add", "kept.txt")
+    git(repo, "commit", "-q", "-m", "hand-made")
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "rev-parse", "HEAD"))
+    git(repo, "read-tree", "HEAD~1")
+    Files.writeString(repo.resolve("kept.txt"), "changed since\n")
+  }
+
+  @Test
+  fun `a folder stays as it is where nothing of what the snapshot has in it is made`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    // The snapshot has only a name that is no text in `item`. The folder has `item/old` and `item/deep/old`.
+    snapshotWithNoTextIn(repo)
+    Files.createDirectories(repo.resolve("item/deep"))
+    Files.writeString(repo.resolve("item/old"), "made since\n")
+    Files.writeString(repo.resolve("item/deep/old"), "made since\n")
+    Files.writeString(repo.resolve("gone.txt"), "made since\n")
+    val checkpoints = Checkpoints(id, repo)
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    assertEquals(
+      mapOf("README.md" to "hello\n", "kept.txt" to "as the snapshot has it\n", "item/old" to "made since\n", "item/deep/old" to "made since\n"), files(repo),
+    )
+    assertNull(result.problem)
+    assertEquals(listOf(1, 1), listOf(result.restored, result.deleted))
+    assertEquals(setOf("item/old", "item/deep/old"), result.skipped.toSet())
+    assertEquals(2, result.skipped.size)
+    assertEquals(1, result.unnamed)
+  }
+
+  @Test
+  fun `a folder is not removed where a part of what the snapshot has in it is not made`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    // The snapshot has `item/new` and a name that is no text in `item`. The folder has `item/old`.
+    snapshotWithNoTextIn(repo, "new")
+    val item = Files.createDirectories(repo.resolve("item"))
+    Files.writeString(item.resolve("old"), "made since\n")
+    val checkpoints = Checkpoints(id, repo)
+    // The folder at each change: it is emptied on the way, and it must be there all the time.
+    val there = ArrayList<Boolean>()
+    checkpoints.beforeChange = { there += Files.isDirectory(item, LinkOption.NOFOLLOW_LINKS) }
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    assertEquals(mapOf("README.md" to "hello\n", "kept.txt" to "as the snapshot has it\n", "item/new" to "x\n"), files(repo))
+    assertNull(result.problem)
+    assertEquals(listOf(2, 1), listOf(result.restored, result.deleted))
+    assertEquals(emptyList<String>(), result.skipped)
+    assertEquals(1, result.unnamed)
+    assertEquals(listOf(true, true, true), there)
+  }
+
   /** The names the folder lists, as the disk has them. */
   private fun listed(folder: Path): List<String> = Files.list(folder).use { all -> all.map { it.fileName.toString() }.filter { it != ".git" }.sorted().toList() }
 
