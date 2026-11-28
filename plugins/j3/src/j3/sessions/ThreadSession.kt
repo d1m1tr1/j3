@@ -155,6 +155,9 @@ class ThreadSession(
   var connectionFolder: String? = null
     private set
   @Volatile private var stopRequested = false
+
+  /** Completed by a Stop: ends the wait of a turn for a folder that a clean-up has. Null when no turn is about to start an agent. */
+  @Volatile private var folderWait: CompletableDeferred<Unit>? = null
   /** What the keys of the running turn's tool calls begin with; null when no turn runs. */
   @Volatile private var subagentTurn: String? = null
   /** The running turn has a subagent: only then is the turn looked through for them. */
@@ -552,6 +555,7 @@ class ThreadSession(
         token = claim()
       }
     }
+    folderWait?.complete(Unit)
     token?.let { work(it) } ?: cancelTurn(stopTurn)
   }
 
@@ -1799,6 +1803,8 @@ class ThreadSession(
       preempt = false
       turnNumber
     }
+    // A turn that waits for its folder has no agent to cancel: its wait is ended.
+    folderWait?.complete(Unit)
     cancelTurn(turn)
   }
 
@@ -1956,18 +1962,36 @@ class ThreadSession(
     // The folder is noted before the agent is started in it, and until the session names it or the agent that did
     // not start is noted as ending: a clean-up never finds the folder without an agent in between.
     var before = thread
-    while (true) {
-      val noted = folders.starting(before.workDir)
-      try {
-        // A clean-up that had the folder can have taken it from the thread: the thread is read again.
-        val now = store.get(threadId) ?: return null
-        if (now.workDir == before.workDir) return start(now, reducer)
-        before = now
-      }
-      finally {
-        folders.started(noted)
+    try {
+      while (true) {
+        // Put in place before Stop is asked about: a Stop from here on either is seen below or ends the wait.
+        val stopped = CompletableDeferred<Unit>()
+        folderWait = stopped
+        if (stopRequested) return stoppedBeforeStart(reducer)
+        // Null: the wait was ended, by a Stop or by one that was meant for an earlier turn. Asked again above.
+        val noted = folders.starting(before.workDir, stopped) ?: continue
+        try {
+          // Stopped while a clean-up had the folder: the agent is not started.
+          if (stopRequested) return stoppedBeforeStart(reducer)
+          // A clean-up that had the folder can have taken it from the thread: the thread is read again.
+          val now = store.get(threadId) ?: return null
+          if (now.workDir == before.workDir) return start(now, reducer)
+          before = now
+        }
+        finally {
+          folders.started(noted)
+        }
       }
     }
+    finally {
+      folderWait = null
+    }
+  }
+
+  /** The turn was stopped before its agent was started: says so, and gives no connection. */
+  private fun stoppedBeforeStart(reducer: TranscriptReducer): AgentConnection? {
+    store.append(threadId, reducer.notice("Stopped.", isError = false))
+    return null
   }
 
   /** Starts an agent for [thread] in its folder. On failure writes an error notice and returns null. */

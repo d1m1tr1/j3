@@ -626,7 +626,7 @@ class WorktreeCleanupTest {
       val results = java.util.concurrent.CompletableFuture.supplyAsync { waiting.clean(both) }
       assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS), "$cause")
       // A session notes the folder: its agent is not started yet, and no session names the folder yet.
-      val start = kotlinx.coroutines.runBlocking { folders.starting(path) }
+      val start = kotlinx.coroutines.runBlocking { folders.starting(path) }!!
       end.complete(j3.agents.AgentEnd())
       val kept = results.get(20, java.util.concurrent.TimeUnit.SECONDS).single()
       assertEquals(listOf(false, WorktreeCleaner.AGENT_INSIDE, 0), listOf(kept.removed, kept.problem, git), "$cause")
@@ -655,7 +655,7 @@ class WorktreeCleanupTest {
           Thread({
             try {
               asking.countDown()
-              val start = kotlinx.coroutines.runBlocking { folders.starting(path) }
+              val start = kotlinx.coroutines.runBlocking { folders.starting(path) }!!
               found.complete(Path.of(path).exists())
               folders.started(start)
             }

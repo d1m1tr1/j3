@@ -794,6 +794,67 @@ class ThreadSessionTest {
   }
 
   @Test
+  fun `Stop ends a turn that waits for a folder a clean-up has, and no agent is started`() = withTempHome { home ->
+    agentTest { background ->
+      val started = CopyOnWriteArrayList<String>()
+      val store = ThreadStore()
+      val project = java.nio.file.Files.createDirectories(home.resolve("project")).toRealPath().toString()
+      val id = store.create(project, "fake", null, "New thread").id
+      val folders = j3.worktrees.AgentFolders()
+      val session = ThreadSession(id, store, startedIn(started, kotlinx.coroutines.CompletableDeferred(Unit)), background, folders = folders)
+      val taken = folders.take(project)!!
+      val turn = launch { session.send("one") }
+      kotlinx.coroutines.withTimeout(10_000) { while (store.get(id)?.turnStartedAt == null) delay(20) }
+      // The turn waits for the folder by now.
+      delay(300)
+      session.stop()
+      val ended = kotlinx.coroutines.withTimeoutOrNull(5_000) { turn.join() } != null
+      try {
+        assertTrue(ended, "the turn still waits for the folder after Stop")
+        assertEquals(emptyList<String>(), started.toList())
+        assertEquals(listOf("Stopped."), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+        assertEquals(ThreadState.IDLE, store.get(id)?.state)
+      }
+      finally {
+        folders.release(taken)
+        turn.join()
+      }
+      // Nothing of the stopped turn is left on the folder: a clean-up gets it, and the next message starts the agent.
+      folders.release(folders.take(project)!!)
+      session.send("two")
+      assertEquals(listOf(project), started.toList())
+    }
+  }
+
+  @Test
+  fun `a turn that was stopped as its wait for a folder ended does not start the agent`() = withTempHome { home ->
+    agentTest { background ->
+      val started = CopyOnWriteArrayList<String>()
+      val store = ThreadStore()
+      val project = java.nio.file.Files.createDirectories(home.resolve("project")).toRealPath().toString()
+      val id = store.create(project, "fake", null, "New thread").id
+      lateinit var session: ThreadSession
+      val waits = kotlinx.coroutines.CompletableDeferred<Unit>()
+      // The folder is given the moment Stop was asked for: the wait ends by itself, not by the Stop.
+      val folders = object : j3.worktrees.AgentFolders() {
+        override suspend fun starting(folder: String, giveUp: kotlinx.coroutines.Deferred<Unit>?): String? {
+          waits.complete(Unit)
+          kotlinx.coroutines.withTimeout(10_000) { while (!session.stopIsRequested) delay(20) }
+          return super.starting(folder, null)
+        }
+      }
+      session = ThreadSession(id, store, startedIn(started, kotlinx.coroutines.CompletableDeferred(Unit)), background, folders = folders)
+      val turn = launch { session.send("one") }
+      kotlinx.coroutines.withTimeout(10_000) { waits.await() }
+      session.stop()
+      kotlinx.coroutines.withTimeout(10_000) { turn.join() }
+      assertEquals(emptyList<String>(), started.toList())
+      assertEquals(listOf("Stopped."), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+      assertNotNull(folders.take(project))
+    }
+  }
+
+  @Test
   fun `an agent whose stop could not tell what is left, or failed, stays noted`() {
     val ending = EndingAgents()
     ending.note("/w/unsure", java.util.concurrent.CompletableFuture.completedFuture(j3.agents.AgentEnd(unsure = true)))

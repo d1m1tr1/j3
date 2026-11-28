@@ -1,6 +1,8 @@
 package j3.worktrees
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.selects.select
 
 /**
  * Who has a folder now: the starts of agents in it, or a clean-up that removes it. Never both. A session notes
@@ -8,15 +10,18 @@ import kotlinx.coroutines.CompletableDeferred
  * the removal. A start in a folder that is taken waits. A folder in which an agent starts is not taken.
  * One for the app. A folder is the same under any of its names ([real]).
  */
-class AgentFolders(private val real: (String) -> String = ::realFolder) {
+open class AgentFolders(private val real: (String) -> String = ::realFolder) {
   private val starts = HashMap<String, Int>()
   private val taken = HashMap<String, CompletableDeferred<Unit>>()
 
   /**
    * Notes that an agent is about to be started in [folder]. Waits while a clean-up has the folder: the folder can
    * be gone after that. What it returns is given to [started] when the start is over.
+   *
+   * Null when [giveUp] completed during the wait: nothing was noted then. A folder that is free is noted whatever
+   * [giveUp] says.
    */
-  suspend fun starting(folder: String): String {
+  open suspend fun starting(folder: String, giveUp: Deferred<Unit>? = null): String? {
     val key = real(folder)
     while (true) {
       val busy = synchronized(this) {
@@ -24,8 +29,9 @@ class AgentFolders(private val real: (String) -> String = ::realFolder) {
           starts.merge(key, 1, Int::plus)
           null
         }
-      }
-      busy?.await() ?: return key
+      } ?: return key
+      if (giveUp == null) busy.await()
+      else if (select { giveUp.onAwait { true }; busy.onAwait { false } }) return null
     }
   }
 
