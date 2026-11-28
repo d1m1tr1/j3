@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -754,5 +755,100 @@ class CheckpointsRestoreTest {
     // As text the place would be another place.
     assertFalse(Files.exists(repo.resolve("odd-link"), LinkOption.NOFOLLOW_LINKS), "a link to another place was made")
     assertEquals("as the snapshot has it\n", Files.readString(repo.resolve("kept.txt")))
+  }
+
+  @Test
+  fun `a link that a restore does not make keeps what lies under its path`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    // A snapshot whose tree has a link at `item` to a place that is no text, and one that is too long to be a link.
+    val place = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = "tar".toByteArray() + 0xff.toByte() + "get".toByteArray()).output
+    val long = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = ByteArray(20_000) { 'a'.code.toByte() }).output
+    assertTrue(j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = "120000 $place\titem\u0000120000 $long\tlong/link\u0000".toByteArray()).ok)
+    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
+    git(repo, "add", "kept.txt")
+    git(repo, "commit", "-q", "-m", "links that cannot be made")
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "rev-parse", "HEAD"))
+    // The folder as it is now: files where the links were.
+    git(repo, "update-index", "--force-remove", "item", "long/link")
+    Files.createDirectories(repo.resolve("item/deep"))
+    Files.writeString(repo.resolve("item/file"), "made since\n")
+    Files.writeString(repo.resolve("item/deep/file"), "made since\n")
+    Files.createDirectories(repo.resolve("long/link"))
+    Files.writeString(repo.resolve("long/link/file"), "made since\n")
+    Files.writeString(repo.resolve("gone.txt"), "made since\n")
+    Files.writeString(repo.resolve("kept.txt"), "changed since\n")
+    val checkpoints = Checkpoints(id, repo)
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    // What lies where a link is not made is still there.
+    assertEquals(
+      mapOf("README.md" to "hello\n", "kept.txt" to "as the snapshot has it\n", "item/file" to "made since\n", "item/deep/file" to "made since\n", "long/link/file" to "made since\n"),
+      files(repo),
+    )
+    assertNull(result.problem)
+    assertEquals(1, result.restored)
+    assertEquals(1, result.deleted)
+    assertEquals(setOf("item", "item/file", "item/deep/file", "long/link", "long/link/file"), result.skipped.toSet())
+    assertEquals(5, result.skipped.size)
+  }
+
+  /** The names the folder lists, as the disk has them. */
+  private fun listed(folder: Path): List<String> = Files.list(folder).use { all -> all.map { it.fileName.toString() }.filter { it != ".git" }.sorted().toList() }
+
+  @Test
+  fun `two names of a snapshot that are one file on this disk are not removed one for the other`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    Files.writeString(repo.resolve("A"), "one file\n")
+    assumeTrue(foldsCase(repo), "this disk keeps A and a apart")
+    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
+    git(repo, "add", "A", "kept.txt")
+    git(repo, "commit", "-q", "-m", "one name")
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "rev-parse", "HEAD"))
+    // An index as a disk that keeps the two apart leaves it: both names. On this disk both are the one file.
+    val blob = git(repo, "rev-parse", "HEAD:A")
+    assertTrue(j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = "100644 $blob\ta\u0000".toByteArray()).ok)
+    Files.writeString(repo.resolve("kept.txt"), "changed since\n")
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.list().single()
+    assertEquals(listOf("a", "kept.txt"), checkpoints.changedPaths(checkpoints.snapshot("now")!!, target).sorted())
+    val result = checkpoints.restore(target)!!
+    assertNull(result.problem)
+    assertEquals(0, result.deleted)
+    assertEquals(1, result.restored)
+    assertEquals(listOf("A", "a"), result.skipped)
+    assertEquals(listOf("A", "README.md", "kept.txt"), listed(repo))
+    assertEquals("one file\n", Files.readString(repo.resolve("A")))
+    assertEquals("as the snapshot has it\n", Files.readString(repo.resolve("kept.txt")))
+  }
+
+  @Test
+  fun `two names of a snapshot that are one file on this disk are not written one over the other`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    Files.createDirectories(repo.resolve("Dir"))
+    Files.writeString(repo.resolve("Dir/A"), "upper\n")
+    assumeTrue(foldsCase(repo), "this disk keeps A and a apart")
+    // A snapshot with both names, each with bytes of its own, and two more that are in no folder now.
+    val lower = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = "lower\n".toByteArray()).output
+    git(repo, "add", "Dir/A")
+    assertTrue(j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = "100644 $lower\tdir/a\u0000100644 $lower\tNew\u0000100644 $lower\tnew\u0000".toByteArray()).ok)
+    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
+    git(repo, "add", "kept.txt")
+    git(repo, "commit", "-q", "-m", "two names")
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "rev-parse", "HEAD"))
+    git(repo, "update-index", "--force-remove", "New", "new")
+    Files.writeString(repo.resolve("kept.txt"), "changed since\n")
+    val checkpoints = Checkpoints(id, repo)
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    // The one file has the bytes and the name it had, and neither of the two new names was made.
+    assertEquals("upper\n", Files.readString(repo.resolve("Dir/A")))
+    assertEquals(listOf("A"), listed(repo.resolve("Dir")))
+    assertEquals(listOf("Dir", "README.md", "kept.txt"), listed(repo))
+    assertNull(result.problem)
+    assertEquals(0, result.deleted)
+    assertEquals(1, result.restored)
+    assertEquals(listOf("Dir/A", "dir/a", "New", "new"), result.skipped)
+    // The same restore once more finds the same and changes nothing.
+    val again = checkpoints.restore(checkpoints.list().first())!!
+    assertEquals(listOf(0, 0), listOf(again.restored, again.deleted))
+    assertEquals("upper\n", Files.readString(repo.resolve("Dir/A")))
   }
 }

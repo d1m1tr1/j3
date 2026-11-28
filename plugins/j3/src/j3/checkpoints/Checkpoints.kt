@@ -28,7 +28,9 @@ data class Checkpoint(val index: Int, val commit: String, val label: String, val
 
 /**
  * What a restore did. [restored] files were written and [deleted] files removed. [safety] is the snapshot of the folder
- * as it was before. [skipped] paths were left as they are: a file git ignores lies there, or a repository of its own.
+ * as it was before. [skipped] paths were left as they are: a file git ignores lies there, or a repository of its
+ * own; a link there cannot be made, or something lies in the place of such a link; or the path is one entry on
+ * this disk with another path of a snapshot.
  * [problem] says why the restore stopped before its end; null when it did not. [unnamed] files were left as they
  * are too: their names are not valid UTF-8, and no snapshot of j3 has them.
  */
@@ -259,6 +261,10 @@ class Checkpoints(
    * from `git cat-file` and are written as they are. The repository's index and `HEAD` are not written.
    * A file whose name is not valid UTF-8 is neither written nor removed, whatever [target] has at that name.
    *
+   * What a restore leaves is settled before the first change. A link that cannot be made is read from the snapshot
+   * first, and nothing in its place is removed for it. Two paths of the snapshots that are one entry on this disk
+   * (`A` and `a`) are both left: a change at one would be a change at the other.
+   *
    * Null when nothing was done: [target] is not a snapshot of this thread, or the folder could not be snapshotted.
    * The caller makes sure that no turn runs.
    */
@@ -290,17 +296,29 @@ class Checkpoints(
     // A repository inside the folder, in either snapshot: nothing at it or below it is touched.
     val nested = changes.filter { (facts, _) -> facts.take(2).any { it == GITLINK } }.map { it.second }
     val repositories = HashMap<Path, Boolean>()
-    for ((facts, path) in changes) {
-      val file = inside(root, path)
-      when {
-        // A repository inside the folder is not j3's to change, and a path that leaves the folder is nobody's.
-        file == null || facts[0] == GITLINK || facts[1] == GITLINK || nested.any { path.startsWith("$it/") } || insideNested(root, file, repositories) -> skipped += path
-        facts[4] == "D" -> deletions += path to file
-        facts[1] != FILE && facts[1] != PROGRAM && facts[1] != LINK || !OBJECT_ID.matches(facts[3]) -> skipped += path
-        else -> writes += Write(path, file, facts[1], facts[3], facts[4] == "A")
-      }
-    }
     val done = withScratch { scratch ->
+      // What stays as it is, is settled before the first change: nothing is removed to make way for what is then not made.
+      val entries = SameEntries(root)
+      val left = try {
+        LinkedHashSet(sameOnDisk(settings, entries, safety, target, changes) + linksNotMade(settings, scratch, changes))
+      }
+      catch (e: IOException) {
+        return@withScratch RestoreResult(0, 0, safety, problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + ".")
+      }
+      skipped += left
+      val leftKeys = left.map { entries.key(it) }.toSet()
+      for ((facts, path) in changes) {
+        val file = inside(root, path)
+        when {
+          // A path that stays, and everything in it: neither removed nor written.
+          leftKeys.isNotEmpty() && leftKeys.any { entries.atOrIn(path, it) } -> if (path !in left) skipped += path
+          // A repository inside the folder is not j3's to change, and a path that leaves the folder is nobody's.
+          file == null || facts[0] == GITLINK || facts[1] == GITLINK || nested.any { path.startsWith("$it/") } || insideNested(root, file, repositories) -> skipped += path
+          facts[4] == "D" -> deletions += path to file
+          facts[1] != FILE && facts[1] != PROGRAM && facts[1] != LINK || !OBJECT_ID.matches(facts[3]) -> skipped += path
+          else -> writes += Write(path, file, facts[1], facts[3], facts[4] == "A")
+        }
+      }
       val top = openRoot(root, rootKey) ?: return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
       top.use {
         val native = try {
@@ -318,6 +336,54 @@ class Checkpoints(
       }
     }
     done.copy(unnamed = unnamed.size)
+  }
+
+  /**
+   * The paths of the two snapshots of a restore that are one entry on this disk with another path ([SameEntries]),
+   * where the restore would change that entry or something in it. Removing or writing one of them would remove or
+   * write the other. Fails when git cannot list a snapshot.
+   */
+  private fun sameOnDisk(settings: Map<String, String>, entries: SameEntries, safety: Checkpoint, target: Checkpoint, changes: List<Pair<List<String>, String>>): List<String> {
+    val names = LinkedHashSet<String>()
+    for (commit in listOf(safety.commit, target.commit)) {
+      val listed = git(settings, "ls-tree", "-r", "-z", "--name-only", commit, maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
+      if (!listed.ok) throw IOException(listed.reason())
+      listed.rawFields().mapNotNullTo(names) { j3.git.textOrNull(it) }
+    }
+    val groups = entries.groups(names)
+    if (groups.isEmpty()) return emptyList()
+    val changed = changes.map { entries.key(it.second) }
+    return groups.filter { group ->
+      val key = entries.key(group.first())
+      changed.any { it == key || it.startsWith("$key/") }
+    }.flatten()
+  }
+
+  /**
+   * The links among [changes] that a restore does not make: the place is not valid UTF-8, so as text it would be
+   * another place; or this system cannot name it; or it is longer than a link can be. Read from the snapshot before
+   * anything is changed. Fails when git does not hand over a link.
+   */
+  private fun linksNotMade(settings: Map<String, String>, scratch: Path, changes: List<Pair<List<String>, String>>): List<String> {
+    val links = changes.filter { (facts, _) -> facts[4] != "D" && facts[1] == LINK && OBJECT_ID.matches(facts[3]) }.map { (facts, path) -> path to facts[3] }
+    val not = ArrayList<String>()
+    val pack = scratch.resolve("links")
+    for (part in links.chunked(BLOBS_AT_ONCE)) {
+      val asked = git(settings, "cat-file", "--batch", stdin = part.joinToString("") { it.second + "\n" }.toByteArray(), stdoutTo = pack, timeoutSeconds = SLOW_GIT_SECONDS)
+      if (!asked.ok) throw IOException(asked.reason())
+      Files.newInputStream(pack).buffered().use { input ->
+        for ((path, id) in part) {
+          val header = readLine(input)
+          val size = header.removePrefix("$id blob ").toLongOrNull()
+          if (size == null || !header.startsWith("$id blob ")) throw IOException("the snapshot does not have the bytes of $path")
+          val place = if (size > MAX_LINK_BYTES) null.also { input.skipNBytes(size) } else j3.git.textOrNull(input.readNBytes(size.toInt()))
+          if (input.read() != '\n'.code) throw IOException("git ended the bytes of $path in a form j3 does not know")
+          val named = !place.isNullOrEmpty() && try { files.getPath(place); true } catch (_: java.nio.file.InvalidPathException) { false }
+          if (!named) not += path
+        }
+      }
+    }
+    return not
   }
 
   /**
