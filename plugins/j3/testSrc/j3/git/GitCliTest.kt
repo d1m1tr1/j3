@@ -416,7 +416,7 @@ class GitCliTest {
     val other = program(dir.resolve("bin2"))
     val swap = Files.createDirectories(dir.resolve("swap")).resolve("git")
     Files.createSymbolicLink(swap, other)
-    assertEquals(swap.toString() to false, found(swap.parent.toString()))
+    assertEquals(other.toString() to false, found(swap.parent.toString()))
     Files.delete(swap)
     Files.createSymbolicLink(swap, inside)
     assertEquals(null to true, found(swap.parent.toString()))
@@ -431,6 +431,46 @@ class GitCliTest {
     assertTrue(real != null && real != shim.toString() && Files.isExecutable(java.nio.file.Path.of(real)), "$real")
     // Without the program that finds the tools it is started as it is.
     assertEquals(shim.toString(), displayGit(work.toString(), "/usr/bin:$dir", xcrun = dir.resolve("no-xcrun")).path)
+  }
+
+  @Test
+  fun `a git that is reached through a link is started as the file the link leads to, and never through a link of the folder`() {
+    val dir = Files.createTempDirectory("j3-git").toRealPath()
+    val work = Files.createDirectories(dir.resolve("work"))
+    fun program(folder: java.nio.file.Path): java.nio.file.Path {
+      val git = Files.writeString(Files.createDirectories(folder).resolve("git"), "#!/bin/sh\n")
+      git.toFile().setExecutable(true)
+      return git
+    }
+    fun link(at: java.nio.file.Path, to: java.nio.file.Path): java.nio.file.Path = Files.createSymbolicLink(Files.createDirectories(at.parent).resolve(at.fileName), to)
+    fun found(path: String?) = displayGit(work.toString(), path).let { it.path to it.refused }
+    val trusted = program(dir.resolve("trusted"))
+    val inside = program(work.resolve("tools"))
+    // A link that leads on through a link of the folder: the folder can give that link another place at any time.
+    link(work.resolve("tool"), trusted)
+    val through = link(dir.resolve("opt/git"), work.resolve("tool"))
+    assertEquals(null to true, found(through.parent.toString()))
+    // A link of the folder that the search path names itself, and a folder of the search path that is a link of the folder.
+    assertEquals(null to true, found(link(work.resolve("bin/git"), trusted).parent.toString()))
+    assertEquals(null to true, found(link(work.resolve("way"), trusted.parent).toString()))
+    // The next git of the search path is taken then.
+    assertEquals(trusted.toString() to false, found("${through.parent}:${trusted.parent}"))
+    // Links that all lie outside the folder: the file they lead to is started, not a link.
+    val middle = link(dir.resolve("middle/tool"), trusted)
+    val outside = link(dir.resolve("opt2/git"), java.nio.file.Path.of("../middle/tool"))
+    assertEquals(trusted.toString() to false, found(outside.parent.toString()))
+    // A link on the way that is given a place in the folder is found the next time.
+    Files.delete(middle)
+    link(middle, inside)
+    assertEquals(null to true, found(outside.parent.toString()))
+    // The same file again, now through a link of the folder.
+    Files.delete(middle)
+    link(middle, work.resolve("tool"))
+    assertEquals(null to true, found(outside.parent.toString()))
+    // Links that lead round in a circle lead to no git.
+    Files.delete(middle)
+    link(middle, outside)
+    assertEquals(null to false, found(outside.parent.toString()))
   }
 
   @Test

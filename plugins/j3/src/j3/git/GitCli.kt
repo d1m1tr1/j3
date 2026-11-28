@@ -194,9 +194,42 @@ internal var searchPathForGit: String? = null
 
 /**
  * A `git` of the search path. [written] is its path as the search path names it, and [real] the same with every
- * link followed. [plain]: no folder on the way to [written] is a link.
+ * link followed. [links] has the folder of each link on the way from the one to the other, with every link followed.
  */
-private class GitOnPath(val written: Path, val real: Path, val plain: Boolean)
+private class GitOnPath(val written: Path, val real: Path, val links: List<Path>)
+
+/** More links than this on one way lead round in a circle. */
+private const val MAX_LINKS = 40
+
+/**
+ * Where [written] leads, one name at a time: the file, and each link that was followed on the way. Null when it
+ * leads to no file.
+ */
+private fun followed(written: Path): GitOnPath? {
+  val links = ArrayList<Path>()
+  var at = written.root ?: return null
+  val names = ArrayDeque(written.toList())
+  while (names.isNotEmpty()) {
+    val name = names.removeFirst()
+    if (name.toString() == ".") continue
+    if (name.toString() == "..") {
+      at = at.parent ?: at
+      continue
+    }
+    val next = at.resolve(name)
+    if (!Files.isSymbolicLink(next)) {
+      at = next
+      continue
+    }
+    if (links.size >= MAX_LINKS) return null
+    // No link is left in [at]: this only gives it the letters the disk has.
+    links.add(at.toRealPath())
+    val place = Files.readSymbolicLink(next)
+    place.root?.let { at = it }
+    names.addAll(0, place.toList())
+  }
+  return GitOnPath(written, at.toRealPath(), links)
+}
 
 /** Every git of [searchPath], first to last. [unsure]: the search path has an entry that is not a whole path, and what lies there is not known. */
 private class GitsOnPath(val searchPath: String?, val xcrun: Path, val gits: List<GitOnPath>, val unsure: Boolean)
@@ -222,7 +255,7 @@ private fun toolsGit(xcrun: Path): Path? {
 private fun gitOnPath(written: Path): GitOnPath? {
   if (!Files.isExecutable(written) || Files.isDirectory(written)) return null
   return try {
-    GitOnPath(written, written.toRealPath(), written.parent?.let { it.toRealPath() == it } == true)
+    followed(written)
   }
   catch (_: IOException) {
     null
@@ -234,12 +267,12 @@ private fun gitOnPath(written: Path): GitOnPath? {
  * command runs. The system's own git of macOS ([GIT_SHIM]) is listed as the git it becomes, when [xcrun] can say
  * which that is: under the limit the shim could not look for it.
  *
- * What was found is kept for as long as the search path is the same and each git leads to the same file. A git
- * that comes to lie earlier on the search path is found when one of these changes.
+ * What was found is kept for as long as the search path is the same and each git leads to the same file through
+ * the same links. A git that comes to lie earlier on the search path is found when one of these changes.
  */
 private fun gitsOnPath(searchPath: String?, xcrun: Path): GitsOnPath {
-  // Kept only while each git still leads to the file it led to: a link can be given another place.
-  fun asFound(git: GitOnPath) = Files.isExecutable(git.real) && try { git.written.toRealPath() == git.real } catch (_: IOException) { false }
+  // Kept only while each git still leads to the file it led to, the same way: a link can be given another place.
+  fun asFound(git: GitOnPath) = Files.isExecutable(git.real) && try { followed(git.written)?.let { it.real == git.real && it.links == git.links } == true } catch (_: IOException) { false }
   gitsFound?.let { kept -> if (kept.searchPath == searchPath && kept.xcrun == xcrun && kept.gits.isNotEmpty() && kept.gits.all(::asFound)) return kept }
   val entries = if (searchPath.isNullOrEmpty()) emptyList() else searchPath.split(java.io.File.pathSeparatorChar)
   val shim = try { GIT_SHIM.toRealPath() } catch (_: IOException) { null }
@@ -270,19 +303,21 @@ internal class DisplayGit(val path: String?, val refused: Boolean)
  * repository can hold a file called `git`, and a search path can name the folder a command runs in: looking at a
  * folder must not run that file.
  *
- * The path is the one the search path names. It is the path with every link followed when a folder on the way is a
- * link, or the written path lies in [dir]: a link in [dir] can lead elsewhere a moment later.
+ * A git that is reached through a link of [dir] is passed over too: [dir] can give that link another place at any time.
+ *
+ * The path is the one the search path names when no link is on the way. Else it is the path with every link
+ * followed, which is the file that was checked: a link can lead elsewhere a moment later.
  */
 internal fun displayGit(dir: String, searchPath: String? = searchPathForGit ?: System.getenv("PATH"), xcrun: Path = Path.of("/usr/bin/xcrun")): DisplayGit {
   val work = try { Path.of(dir).toRealPath() } catch (_: Exception) { return DisplayGit(null, true) }
   val found = gitsOnPath(searchPath, xcrun)
   var refused = found.unsure
   for (git in found.gits) {
-    if (git.real.startsWith(work)) {
+    if (git.real.startsWith(work) || git.links.any { it.startsWith(work) }) {
       refused = true
       continue
     }
-    return DisplayGit((if (git.plain && !git.written.startsWith(work)) git.written else git.real).toString(), false)
+    return DisplayGit((if (git.links.isEmpty()) git.written else git.real).toString(), false)
   }
   return DisplayGit(null, refused)
 }
