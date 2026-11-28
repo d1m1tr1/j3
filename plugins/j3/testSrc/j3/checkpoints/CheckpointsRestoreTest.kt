@@ -1019,7 +1019,7 @@ class CheckpointsRestoreTest {
     val before = files(repo)
     val checkpoints = Checkpoints(id, repo)
     val target = checkpoints.list().single()
-    assertTrue(entry in git(repo, "ls-tree", "-r", target.commit), "the snapshot does not have $entry")
+    assertTrue(entry in git(repo, "-c", "core.quotePath=false", "ls-tree", "-r", "-t", target.commit), "the snapshot does not have $entry")
     val result = checkpoints.restore(target)!!
     assertEquals(before, files(repo))
     assertEquals("This snapshot holds entries j3 never records, so nothing was changed.", result.problem)
@@ -1056,6 +1056,35 @@ class CheckpointsRestoreTest {
     Files.writeString(repo.resolve("item"), "made since\n")
     Files.writeString(repo.resolve("README.md"), "changed since\n")
     assertRefusedWhole(repo, "\titem/../file")
+  }
+
+  @Test
+  fun `a snapshot that holds a path inside a git folder in other letters is refused whole`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    val bytes = blob(repo, "x\n".toByteArray())
+    // A dotless i is an i when case does not count.
+    snapshotNotOfJ3(repo, "040000 tree ${tree(repo, "040000 tree ${tree(repo, "100644 blob $bytes\tconfig")}\t.g\u0131t")}\titem")
+    Files.writeString(repo.resolve("item"), "made since\n")
+    Files.writeString(repo.resolve("README.md"), "changed since\n")
+    assertRefusedWhole(repo, "\titem/.g\u0131t/config")
+  }
+
+  @Test
+  fun `a snapshot that holds a folder with nothing in it is refused whole`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    snapshotNotOfJ3(repo, "040000 tree ${tree(repo, "040000 tree ${tree(repo)}\t.git")}\titem", "040000 tree ${tree(repo)}\tlast")
+    Files.writeString(repo.resolve("item"), "made since\n")
+    Files.writeString(repo.resolve("README.md"), "changed since\n")
+    assertRefusedWhole(repo, "\titem/.git")
+  }
+
+  @Test
+  fun `a snapshot whose last entry is a folder with nothing in it is refused whole`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    snapshotNotOfJ3(repo, "040000 tree ${tree(repo)}\titem")
+    Files.writeString(repo.resolve("item"), "made since\n")
+    Files.writeString(repo.resolve("README.md"), "changed since\n")
+    assertRefusedWhole(repo, "\titem")
   }
 
   @Test

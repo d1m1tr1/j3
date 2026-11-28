@@ -275,7 +275,8 @@ class Checkpoints(
    * A file whose name is not valid UTF-8 is neither written nor removed, whatever [target] has at that name.
    *
    * A snapshot whose tree holds what j3 never records is refused whole, before any change: a repository of its own,
-   * a path with a `.git`, `.` or `..` in it, or an entry that is no file, program or link. Something else wrote that ref.
+   * a path with a `.git`, `.` or `..` in it, a folder with nothing in it, or an entry that is no file, program or
+   * link. Something else wrote that ref.
    *
    * What a restore leaves is settled before the first change. A link that cannot be made is read from the snapshot
    * first, and nothing in its place is removed for it. Two paths of the snapshots that are one entry on this disk
@@ -437,20 +438,34 @@ class Checkpoints(
 
   /**
    * Whether the tree of [target] holds only what a snapshot of j3 records ([treeOfNow]): files, programs and links,
-   * at paths that stay inside the folder and outside every `.git`. A tree with a repository of its own or with
-   * another path is of a ref that something else wrote. Fails when git cannot list the tree.
+   * at paths that stay inside the folder and outside every `.git`, and no folder with nothing in it. Another tree
+   * is of a ref that something else wrote. A name that is text is checked as [inside] checks it. Fails when git
+   * cannot list the tree.
    */
   private fun madeByJ3(settings: Map<String, String>, target: Checkpoint): Boolean {
-    val listed = git(settings, "ls-tree", "-r", "-z", target.commit, maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
+    val listed = git(settings, "ls-tree", "-r", "-t", "-z", target.commit, maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
     if (!listed.ok) throw IOException(listed.reason())
-    return listed.rawFields().all { field ->
-      // `<mode> <type> <object>`, a tab, the path. A name is bytes: each byte is one character here.
-      val entry = nameKey(field)
-      val mode = entry.substringBefore(' ')
-      val names = entry.substringAfter('\t', "").split('/')
-      (mode == FILE || mode == PROGRAM || mode == LINK) && names.none { it.isEmpty() || it == "." || it == ".." || it.equals(".git", ignoreCase = true) }
+    // The folder that was listed last, with the `/` after it: the next entry lies in it, or the folder is empty.
+    var folder: ByteArray? = null
+    for (field in listed.rawFields()) {
+      // `<mode> <type> <object>`, a tab, the path.
+      val tab = field.indexOf('\t'.code.toByte())
+      if (tab < 0) return false
+      val facts = String(field, 0, tab, Charsets.ISO_8859_1).split(' ')
+      val raw = field.copyOfRange(tab + 1, field.size)
+      val open = folder
+      if (open != null && !(raw.size > open.size && open.indices.all { raw[it] == open[it] })) return false
+      // A name that is no text is bytes: each byte is one character then.
+      if (!plainNames((j3.git.textOrNull(raw) ?: nameKey(raw)).split('/'))) return false
+      val isFolder = facts.getOrNull(1) == "tree"
+      if (!isFolder && facts[0] != FILE && facts[0] != PROGRAM && facts[0] != LINK) return false
+      folder = if (isFolder) raw + '/'.code.toByte() else null
     }
+    return folder == null
   }
+
+  /** Whether the [names] of a path are all names of files or folders of the thread: none is empty, `.`, `..` or a `.git`. */
+  private fun plainNames(names: List<String>): Boolean = names.none { it.isEmpty() || it == "." || it == ".." || it.equals(".git", ignoreCase = true) }
 
   /**
    * The entries that a snapshot of a restore cannot have on this disk as it names them, where the restore would
@@ -821,8 +836,7 @@ class Checkpoints(
 
   /** [path] of a snapshot as a file inside [root]; null when it is not a plain path that stays inside the folder. */
   private fun inside(root: Path, path: String): Path? {
-    val parts = path.split('/')
-    if (path.isEmpty() || path.startsWith("/") || parts.any { it.isEmpty() || it == "." || it == ".." || it.equals(".git", ignoreCase = true) }) return null
+    if (!plainNames(path.split('/'))) return null
     val file = try { root.resolve(path).normalize() } catch (_: java.nio.file.InvalidPathException) { return null }
     return file.takeIf { it.startsWith(root) && it != root }
   }
