@@ -55,7 +55,20 @@ fun copyToClipboard(text: String) {
 @OptIn(ExperimentalJewelApi::class)
 @Composable
 fun ProvideChatMarkdown(content: @Composable () -> Unit) {
-  val styling = remember(JewelTheme.instanceUuid) { MarkdownStyling.create() }
+  val dark = JewelTheme.isDark
+  val styling = remember(JewelTheme.instanceUuid, dark) {
+    val quote = quoteColors(dark)
+    // A quote and a rule in j3's own colours: the renderer's are those of a light page. The bar is 3 wide, the text
+    // stands 10 from it, and nothing is drawn behind a quote. A quote in a quote has one more bar and the same text.
+    MarkdownStyling.create(
+      blockQuote = MarkdownStyling.BlockQuote(
+        padding = androidx.compose.foundation.layout.PaddingValues(start = 13.dp), lineWidth = 3.dp,
+        lineColor = androidx.compose.ui.graphics.Color(0xFF000000L or quote.bar.toLong()), pathEffect = null,
+        strokeCap = androidx.compose.ui.graphics.StrokeCap.Butt, textColor = androidx.compose.ui.graphics.Color(0xFF000000L or quote.text.toLong()),
+      ),
+      thematicBreak = MarkdownStyling.ThematicBreak(androidx.compose.foundation.layout.PaddingValues(), 1.dp, androidx.compose.ui.graphics.Color(0xFF000000L or quote.bar.toLong())),
+    )
+  }
   val processor = remember { chatMarkdownProcessor() }
   val renderer = remember(styling) {
     MarkdownBlockRenderer.create(

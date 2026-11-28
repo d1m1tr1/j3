@@ -89,6 +89,12 @@ internal object ReplayScenarios {
     - [ ] Old links cleaned up
 
     > Links older than seven days are gone for good.
+    >
+    > > The rule before this one said thirty days.
+    >
+    > Read `expiresAt`, and see [the notes](https://example.com/docs/links).
+
+    ---
 
     ```kotlin
     fun resolve(token: String, now: Instant): Draft? =
