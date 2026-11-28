@@ -256,15 +256,16 @@ class AcpProcessTest {
   }
 
   @Test
-  fun `a stop whose listing of the family throws still ends the agent`() = agentTest { _ ->
+  fun `a stop whose listing of the family throws still ends the agent, and does not say that all ended`() = agentTest { _ ->
     val process = stubborn()
     try {
+      // No group that a later listing could show to be empty.
       val family = object : j3.git.Family(process) {
         override fun members(): List<ProcessHandle> = error("the listing failed")
       }
       val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
-      // The stop threw, and the agent's own process is seen dead.
-      assertEquals(listOf(false, true), listOf(process.isAlive, end.allEnded))
+      // The agent's own process is seen dead. What it started was not listed.
+      assertEquals(listOf(false, false, true), listOf(process.isAlive, end.allEnded, end.unsure))
     }
     finally {
       process.destroyForcibly()
@@ -283,7 +284,8 @@ class AcpProcessTest {
         override fun killGroup(): j3.git.GroupEnd = error("the listing failed")
       }
       val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
-      assertEquals(listOf(false, false, true), listOf(process.isAlive, helper.isAlive, end.allEnded))
+      // Killed all the same. The looks failed: what else the agent started is not known.
+      assertEquals(listOf(false, false, false, true), listOf(process.isAlive, helper.isAlive, end.allEnded, end.unsure))
     }
     finally {
       process.destroyForcibly()
@@ -374,6 +376,73 @@ class AcpProcessTest {
     finally {
       process.destroyForcibly()
       other.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a stop whose first listing failed says that all ended when the whole group was listed after it`() = agentTest { _ ->
+    val process = stubborn()
+    try {
+      val family = object : j3.git.Family(process, grouped = true, began = process.info().startInstant().get()) {
+        override fun members(): List<ProcessHandle> = error("the listing failed")
+        override fun killGroup() = j3.git.GroupEnd(true, 0)
+      }
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, true, false), listOf(process.isAlive, end.allEnded, end.unsure))
+    }
+    finally {
+      process.destroyForcibly()
+    }
+  }
+
+  /** [process] as a process that gives no handle of itself. */
+  private class NoHandle(private val process: Process) : Process() {
+    override fun getOutputStream() = process.outputStream
+    override fun getInputStream() = process.inputStream
+    override fun getErrorStream() = process.errorStream
+    override fun waitFor() = process.waitFor()
+    override fun exitValue() = process.exitValue()
+    override fun isAlive() = process.isAlive
+    override fun pid() = process.pid()
+    override fun toHandle(): ProcessHandle = throw UnsupportedOperationException("no handle")
+    override fun onExit(): java.util.concurrent.CompletableFuture<Process> = process.onExit().thenApply { this }
+    override fun destroy() = process.destroy()
+  }
+
+  @Test
+  fun `a stop that cannot get the handle of the agent's process still completes, and does not say that all ended`() = agentTest { _ ->
+    val process = stubborn()
+    try {
+      val ended = java.util.concurrent.CompletableFuture<AgentEnd>()
+      runCatching { j3.agents.acp.stop(j3.git.Family(NoHandle(process)), ended) }
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { ended.get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, true), listOf(end.allEnded, end.unsure))
+    }
+    finally {
+      process.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a start that fails after the process was made ends the process and completes its end`() = agentTest { background ->
+    val scope = CoroutineScope(background.coroutineContext + SupervisorJob())
+    var agent: j3.agents.acp.StartedAgent? = null
+    try {
+      val failure = runCatching {
+        startAgentProcess(scope, listOf("/bin/sleep", "60"), Path.of("/tmp"), emptyMap(), {
+          agent = it
+          error("the start was not noted")
+        }) {}
+      }.exceptionOrNull()
+      assertEquals("the start was not noted", failure?.message)
+      val started = agent!!
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { started.ended.get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      // Nothing stops this process later: no clean-up was put in place for it.
+      assertEquals(listOf(false, false), listOf(started.process.isAlive, end.allEnded))
+    }
+    finally {
+      agent?.process?.destroyForcibly()
+      scope.cancel()
     }
   }
 

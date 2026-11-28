@@ -802,6 +802,34 @@ class ThreadSessionTest {
   }
 
   @Test
+  fun `an agent that has ended is not kept, and of one whose stop could not tell only the folder is`() {
+    val ending = EndingAgents()
+    val ends = List(3) { java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>() }
+    ends.forEachIndexed { index, end -> ending.note("/w/$index", end) }
+    assertEquals(3, ending.noted())
+    // Dropped when its stop is over: nobody has to ask first.
+    ends[0].complete(j3.agents.AgentEnd())
+    assertEquals(2, ending.noted())
+    val process = ProcessBuilder("/bin/sleep", "60").start()
+    try {
+      // A stop that could not tell: the folder stays noted, and no process is held for it.
+      ends[1].complete(j3.agents.AgentEnd(listOf(process.toHandle()), unsure = true))
+      val kept = ending.endsIn { it == "/w/1" }.single().get()
+      assertEquals(listOf(true, emptyList<ProcessHandle>()), listOf(kept.unsure, kept.notEnded))
+      // A stop that left a process: dropped when another agent is noted after that process has ended.
+      ends[2].complete(j3.agents.AgentEnd(listOf(process.toHandle())))
+      assertEquals(2, ending.noted())
+      process.destroyForcibly().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS)
+      ending.note("/w/3", java.util.concurrent.CompletableFuture())
+      assertEquals(2, ending.noted())
+      assertEquals(listOf("/w/1", "/w/3"), ending.folders())
+    }
+    finally {
+      process.destroyForcibly()
+    }
+  }
+
+  @Test
   fun `an agent that failed to start is noted with its folder, also when its close throws`() = withTempHome {
     agentTest { background ->
       val end = java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>()

@@ -67,22 +67,30 @@ fun startAgentProcess(
     if (!Files.exists(Path.of(program))) throw IllegalStateException("Could not start the agent: $program was not found.")
     throw IllegalStateException("Could not start the agent: ${e.message}")
   }
-  // The exit is reported through the process itself, not from a coroutine in [scope]: a coroutine blocked waiting for
-  // the process would keep the scope from ever finishing, and the process would then never be told to stop.
-  process.onExit().thenAccept { onExit(it.exitValue()) }
-  // Asked now: a process that has ended does not say when it began.
-  val began = process.info().startInstant().orElse(null)
-  val family = j3.git.Family(process, grouped, began)
-  val started = StartedAgent(process, grouped, began)
-  onStarted(started)
-  // Undispatched: the clean-up is in place before this returns, also for a scope that ends before any coroutine of it runs.
-  scope.launch(start = CoroutineStart.UNDISPATCHED) {
-    try {
-      awaitCancellation()
+  val ended = CompletableFuture<AgentEnd>()
+  try {
+    // The exit is reported through the process itself, not from a coroutine in [scope]: a coroutine blocked waiting for
+    // the process would keep the scope from ever finishing, and the process would then never be told to stop.
+    process.onExit().thenAccept { onExit(it.exitValue()) }
+    // Asked now: a process that has ended does not say when it began.
+    val began = process.info().startInstant().orElse(null)
+    val family = j3.git.Family(process, grouped, began)
+    val started = StartedAgent(process, grouped, began, ended)
+    onStarted(started)
+    // Undispatched: the clean-up is in place before this returns, also for a scope that ends before any coroutine of it runs.
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      try {
+        awaitCancellation()
+      }
+      finally {
+        withContext(NonCancellable) { stop(family, started.ended) }
+      }
     }
-    finally {
-      withContext(NonCancellable) { stop(family, started.ended) }
-    }
+  }
+  catch (e: Throwable) {
+    // No clean-up is in place for the process: nothing stops it later.
+    endUnstopped(process, ended)
+    throw e
   }
 
   val lines: Flow<String> = callbackFlow {
@@ -113,6 +121,32 @@ fun startAgentProcess(
 }
 
 /**
+ * Ends a process that was started and that no stop was put in place for. [ended] completes in every case. It does
+ * not say that all ended: what the process started was listed once, and not while a stop watched it.
+ */
+private fun endUnstopped(process: Process, ended: CompletableFuture<AgentEnd>) {
+  val handles = try {
+    val below = ArrayList<ProcessHandle>()
+    process.descendants().forEach { below += it }
+    below + process.toHandle()
+  }
+  catch (_: Exception) {
+    emptyList()
+  }
+  for (handle in handles) try { handle.destroyForcibly() } catch (_: Exception) {}
+  try {
+    // For a process that gave no handle. Its streams are closed by this too.
+    if (handles.isEmpty()) process.destroyForcibly()
+    CompletableFuture.allOf(*(handles.map { it.onExit() } + process.onExit()).toTypedArray()).get(STOP_KILLED_MS, TimeUnit.MILLISECONDS)
+  }
+  catch (e: Exception) {
+    if (e is InterruptedException) Thread.currentThread().interrupt()
+  }
+  ended.complete(AgentEnd(handles.filter { try { it.isAlive } catch (_: Exception) { true } }, unsure = true))
+  for (stream in listOf(process.outputStream, process.inputStream, process.errorStream)) try { stream.close() } catch (_: Exception) {}
+}
+
+/**
  * Stops an agent and whatever it started. Agents run helper programs of their own, which do not die with their
  * parent. What the agent started is asked for while the agent still runs: its descendants, and the processes of the
  * group it leads. All of them are asked to end and have one time limit for it. While the agent ends, what it
@@ -125,21 +159,30 @@ fun startAgentProcess(
  *
  * A step that throws does not skip the steps after it. The agent's own process is killed and its streams are
  * closed in every case. [ended] names that process when it still runs after that.
+ *
+ * [ended] does not say that all ended when a listing of what the agent started failed. The one exception: the
+ * agent leads a group, and the whole group was listed at the end.
  */
 internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentEnd> = CompletableFuture()): CompletableFuture<AgentEnd> {
   val process = family.process
   // A step that throws is noted and does not skip the steps after it.
-  fun step(what: String, run: () -> Unit) {
+  fun step(what: String, run: () -> Unit): Boolean =
     try {
       run()
+      true
     }
     catch (e: Exception) {
       if (e is InterruptedException) Thread.currentThread().interrupt()
       LOG.warning("j3 agent stop: $what failed: ${e.message ?: e.javaClass.simpleName}")
+      false
     }
-  }
   var held: List<ProcessHandle> = emptyList()
   var end: j3.git.GroupEnd? = null
+  // A listing of what the agent started failed: a process of the agent can run that the stop does not know of.
+  val unlisted = java.util.concurrent.atomic.AtomicBoolean(false)
+  fun list(what: String, run: () -> Unit) {
+    if (!step(what, run)) unlisted.set(true)
+  }
   // Always runs, whatever was thrown before it. The agent's own process is ended through the handle j3 started it by.
   fun finish() {
     // The signal alone: the kill of a process as a whole also closes its streams, and that can wait for a writer.
@@ -153,15 +196,19 @@ internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentE
       }
     }
     val group = end
-    val left = try {
-      (held + group?.left.orEmpty()).filter { it.isAlive }.distinctBy { it.pid() }.filter { it.pid() != process.pid() } +
-      listOfNotNull(process.toHandle().takeIf { process.isAlive })
+    // A group that was not listed to its end: what it holds is not known, whatever became of the processes that are known.
+    // Without a group, nothing lists at the end what a failed listing missed.
+    val unsure = if (family.leadsGroup) group == null || !(group.empty || group.whole) else unlisted.get()
+    val result = try {
+      val left = (held + group?.left.orEmpty()).filter { it.isAlive }.distinctBy { it.pid() }.filter { it.pid() != process.pid() } +
+                 listOfNotNull(process.toHandle().takeIf { process.isAlive })
+      AgentEnd(left, unsure)
     }
     catch (_: Exception) {
-      listOf(process.toHandle())
+      // Not even the agent's own process could be asked about.
+      AgentEnd(try { listOf(process.toHandle()) } catch (_: Exception) { emptyList() }, unsure = true)
     }
-    // A group that was not listed to its end: what it holds is not known, whatever became of the processes that are known.
-    ended.complete(AgentEnd(left, unsure = family.leadsGroup && (group == null || !(group.empty || group.whole))))
+    ended.complete(result)
     // After the completion: a close can wait for a read of the stream that is under way.
     step("the close of the agent's input") { process.outputStream.close() }
     step("the close of the agent's output") { process.inputStream.close() }
@@ -173,7 +220,8 @@ internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentE
     }
     catch (e: Exception) {
       LOG.warning("j3 agent stop: the listing of the agent's processes failed: ${e.message ?: e.javaClass.simpleName}")
-      listOf(process.toHandle())
+      unlisted.set(true)
+      try { listOf(process.toHandle()) } catch (_: Exception) { emptyList() }
     }
     for (member in members) step("the request to end ${member.pid()}") { member.destroy() }
     Thread({
@@ -181,17 +229,17 @@ internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentE
         try {
           val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_GRACE_MS)
           while (System.nanoTime() < until && members.any { it.isAlive }) {
-            step("a look at the agent's processes") { family.look() }
-            step("a look at the agent's processes") { family.lookUnder() }
+            list("a look at the agent's processes") { family.look() }
+            list("a look at the agent's processes") { family.lookUnder() }
             Thread.sleep(STOP_LOOK_MS)
           }
         }
         catch (_: InterruptedException) {
         }
         // Once more, before anything is killed: what a helper started is tied to the agent through that helper only.
-        step("a look at the agent's processes") { family.lookUnder() }
+        list("a look at the agent's processes") { family.lookUnder() }
         held = members
-        step("the list of the agent's processes") { held = family.held() }
+        list("the list of the agent's processes") { held = family.held() }
         for (member in held) step("the kill of ${member.pid()}") { if (member.isAlive) member.destroyForcibly() }
         step("the end of the agent's group") {
           val group = family.killGroup()

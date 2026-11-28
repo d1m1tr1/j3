@@ -2136,14 +2136,34 @@ class ThreadSession(
  * An agent stays here until its stop is over and says that all of its processes ended.
  */
 class EndingAgents {
-  private class Entry(val folder: String, val ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>)
+  /** [ended] is the agent's own end, or [UNSURE] once that end is over and could not tell: no process is held then. */
+  private class Entry(val folder: String, @Volatile var ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>)
 
   private val entries = ArrayList<Entry>()
 
   /** Notes an agent that was started in [folder] and is let go now. Nothing is noted without [ended]. */
   fun note(folder: String, ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>?) {
     if (ended == null) return
-    synchronized(entries) { entries += Entry(folder, ended) }
+    val entry = Entry(folder, ended)
+    synchronized(entries) {
+      prune()
+      entries += entry
+    }
+    // When the stop is over: an agent that has ended is dropped, and of one that the stop could not tell about
+    // only the folder is kept.
+    ended.whenComplete { end, _ ->
+      synchronized(entries) {
+        if (end != null && end.allEnded) entries.remove(entry)
+        else if (end == null || end.unsure) entry.ended = UNSURE
+      }
+    }
+  }
+
+  /** Drops the agents whose stop left a process that has ended since. For a caller that holds [entries]. */
+  private fun prune() {
+    entries.removeAll { entry ->
+      entry.ended.isDone && try { entry.ended.join().allEnded } catch (_: Exception) { false }
+    }
   }
 
   /**
@@ -2151,11 +2171,12 @@ class EndingAgents {
    * ended. A stop that could not tell, or failed, keeps its agent here.
    */
   private fun open(): List<Entry> = synchronized(entries) {
-    entries.removeAll { entry ->
-      entry.ended.isDone && try { entry.ended.join().allEnded } catch (_: Exception) { false }
-    }
+    prune()
     ArrayList(entries)
   }
+
+  /** How many agents are noted, without a look at any of them. */
+  internal fun noted(): Int = synchronized(entries) { entries.size }
 
   /** The folders of the agents that are not known to have ended. */
   fun folders(): List<String> = open().map { it.folder }
@@ -2164,6 +2185,9 @@ class EndingAgents {
   fun endsIn(same: (folder: String) -> Boolean): List<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>> =
     open().filter { same(it.folder) }.map { it.ended }
 }
+
+/** The end of an agent whose stop could not tell what is left of it. */
+private val UNSURE: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd> = java.util.concurrent.CompletableFuture.completedFuture(j3.agents.AgentEnd(unsure = true))
 
 internal class SessionRegistry<S : Any>(private val make: (String) -> S) {
   private val sessions = HashMap<String, S>()
