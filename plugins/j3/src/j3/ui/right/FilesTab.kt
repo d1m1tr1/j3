@@ -295,7 +295,7 @@ internal class FilesTab(
   private fun read(key: FilesPreview): Preview {
     fun says(text: String) = Preview(key, null, text)
     val file = insideFolder(Path.of(key.folder), key.path) ?: return says("${key.path} is not inside the thread's folder, so it is not shown.")
-    return when (val text = readText(file.file)) {
+    return when (val text = readText(Path.of(key.folder), file)) {
       is FileText.Text -> Preview(key, text.text, "")
       FileText.TooLarge -> says(previewMessage(PreviewKind.TOO_LARGE)!!)
       FileText.Binary -> says(previewMessage(PreviewKind.BINARY)!!)

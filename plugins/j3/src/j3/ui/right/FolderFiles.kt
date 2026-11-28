@@ -46,19 +46,30 @@ fun insideFolder(folder: Path, path: String): FolderFile? {
 fun changedText(folder: Path, path: String, maxBytes: Long = MAX_SHOWN_BYTES): FileText? {
   if (j3.changes.namesOf(path) == null) return null
   j3.changes.linkPlace(folder, path)?.let { return FileText.Text(it) }
-  return try {
-    j3.changes.readInside(folder, path) { channel ->
-      if (channel.size() > maxBytes) return@readInside FileText.TooLarge
+  return textInside(folder, path, maxBytes)
+}
+
+/**
+ * The plain file at git's [path] in [folder] as text, opened from the folder down with no link followed and within
+ * a time limit ([j3.changes.readInside]). No more than [maxBytes] and one byte are read, whatever the file's size.
+ * A file larger than that is told by its size, and a binary file by its first bytes, before the rest is read.
+ */
+private fun textInside(folder: Path, path: String, maxBytes: Long): FileText = try {
+  j3.changes.readInside(folder, path) { channel ->
+    if (channel.size() > maxBytes) FileText.TooLarge
+    else {
       val start = j3.changes.firstBytes(channel, BINARY_SNIFF_BYTES)
-      if (start.any { it == 0.toByte() }) return@readInside FileText.Binary
-      // The file can grow after its size was asked: the read has its own limit.
-      val bytes = start + j3.changes.firstBytes(channel, (maxBytes + 1 - start.size).toInt().coerceAtLeast(0))
-      if (bytes.size > maxBytes) FileText.TooLarge else FileText.Text(bytes.decodeToString())
+      if (start.any { it == 0.toByte() }) FileText.Binary
+      else {
+        // The file can grow after its size was asked: the read has its own limit.
+        val bytes = start + j3.changes.firstBytes(channel, (maxBytes + 1 - start.size).toInt().coerceAtLeast(0))
+        if (bytes.size > maxBytes) FileText.TooLarge else FileText.Text(bytes.decodeToString())
+      }
     }
   }
-  catch (_: IOException) {
-    FileText.Missing
-  }
+}
+catch (_: IOException) {
+  FileText.Missing
 }
 
 /** What reading a file as text gave. */
@@ -75,34 +86,17 @@ sealed interface FileText {
 const val MAX_SHOWN_BYTES = 1_000_000L
 
 /**
- * [file] as text, when it is a plain file of [maxBytes] at most with no NUL in its first bytes. [file] is a path that
- * [insideFolder] gave: no part of it is a link. No link is followed here either, and after the read the path is
- * looked at again: a file or a folder on the way that was replaced by a link in the meantime gives [FileText.Missing],
- * and what was read is dropped. No more than [maxBytes] and one byte are read, whatever the file's size, and a
- * binary file is told by its first bytes before the rest is read. Reads the disk: not for the UI thread.
- * [betweenLooks] runs between the check and the read, for tests.
+ * [file] of [folder] as text, when it is a plain file of [maxBytes] at most with no NUL in its first bytes. [file]
+ * is what [insideFolder] gave for [folder]: no part of its path was a link then. The file is opened from the folder
+ * down with no link followed, and within a time limit ([j3.changes.readInside]). A file or a folder on the way that
+ * was replaced by a link in the meantime gives [FileText.Missing], and what the link leads to is not opened. So does
+ * a file that cannot be read in time. Reads the disk: not for the UI thread.
  */
-fun readText(file: Path, maxBytes: Long = MAX_SHOWN_BYTES, betweenLooks: () -> Unit = {}): FileText {
-  try {
-    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return FileText.Missing
-    if (previewKind(Files.size(file), false, maxBytes) == PreviewKind.TOO_LARGE) return FileText.TooLarge
-    betweenLooks()
-    // The file can grow between the two looks: the read has its own limit.
-    val bytes = Files.newByteChannel(file, java.nio.file.StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
-      java.nio.channels.Channels.newInputStream(channel).let { input ->
-        val start = input.readNBytes(BINARY_SNIFF_BYTES)
-        if (start.any { it == 0.toByte() }) return FileText.Binary
-        start + input.readNBytes((maxBytes + 1 - start.size).toInt().coerceAtLeast(0))
-      }
-    }
-    // What was opened is the file that was asked for only if the path still leads there with no link on the way.
-    if (file.toRealPath() != file) return FileText.Missing
-    if (bytes.size > maxBytes) return FileText.TooLarge
-    return FileText.Text(bytes.decodeToString())
-  }
-  catch (_: IOException) {
-    return FileText.Missing
-  }
+fun readText(folder: Path, file: FolderFile, maxBytes: Long = MAX_SHOWN_BYTES): FileText {
+  val root = try { folder.toRealPath() } catch (_: IOException) { return FileText.Missing }
+  // The file is named from the folder down: a path that does not lie in it names no file here.
+  if (!file.file.startsWith(root) || root.relativize(file.file).joinToString("/") != file.relative) return FileText.Missing
+  return textInside(root, file.relative, maxBytes)
 }
 
 private const val BINARY_SNIFF_BYTES = 8_000

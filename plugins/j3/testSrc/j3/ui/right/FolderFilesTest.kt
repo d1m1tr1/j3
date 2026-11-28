@@ -64,49 +64,81 @@ class FolderFilesTest {
     assertEquals(FolderFile(folder.resolve("src/a.kt"), "src/a.kt"), insideFolder(link, link.resolve("src/a.kt").toString()))
   }
 
+  /** Reads [path] of [folder] as the Files tab does: the path is checked first, then read. */
+  private fun read(folder: Path, path: String, maxBytes: Long = MAX_SHOWN_BYTES): FileText = readText(folder, insideFolder(folder, path)!!, maxBytes)
+
+  private fun <T> soon(block: () -> T): T = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(30), org.junit.jupiter.api.function.ThrowingSupplier { block() })
+
   @Test
   fun `text is read up to the limit, and a binary, a large or a missing file is named as such without being read whole`() = withFolder { folder, _ ->
-    assertEquals(FileText.Text("fun a() = 1\n"), readText(folder.resolve("src/a.kt")))
+    assertEquals(FileText.Text("fun a() = 1\n"), read(folder, "src/a.kt"))
     Files.write(folder.resolve("picture.bin"), byteArrayOf(1, 0, 2, 0))
-    assertEquals(FileText.Binary, readText(folder.resolve("picture.bin")))
+    assertEquals(FileText.Binary, read(folder, "picture.bin"))
     Files.writeString(folder.resolve("big.txt"), "x".repeat(2_000))
-    assertEquals(FileText.TooLarge, readText(folder.resolve("big.txt"), maxBytes = 1_000))
-    assertEquals(2_000, (readText(folder.resolve("big.txt"), maxBytes = 2_000) as FileText.Text).text.length)
-    // A large binary file is large first: its size is known without opening it.
+    assertEquals(FileText.TooLarge, read(folder, "big.txt", maxBytes = 1_000))
+    assertEquals(2_000, (read(folder, "big.txt", maxBytes = 2_000) as FileText.Text).text.length)
+    // A large binary file is large first: its size is known without reading it.
     Files.write(folder.resolve("big.bin"), ByteArray(5_000))
-    assertEquals(FileText.TooLarge, readText(folder.resolve("big.bin"), maxBytes = 1_000))
-    assertEquals(FileText.Missing, readText(folder.resolve("gone.txt")))
-    assertEquals(FileText.Missing, readText(folder.resolve("src")))
-    assertTrue(readText(folder.resolve("empty").also { Files.writeString(it, "") }) == FileText.Text(""))
+    assertEquals(FileText.TooLarge, read(folder, "big.bin", maxBytes = 1_000))
+    assertEquals(FileText.Missing, read(folder, "gone.txt"))
+    assertEquals(FileText.Missing, read(folder, "src"))
+    assertTrue(read(folder, "empty".also { Files.writeString(folder.resolve(it), "") }) == FileText.Text(""))
+    // A link that stays inside the folder is the file it leads to, and that file is read by its own path.
+    Files.createSymbolicLink(folder.resolve("alias.kt"), folder.resolve("src/a.kt"))
+    assertEquals(FileText.Text("fun a() = 1\n"), read(folder, "alias.kt"))
+    // The folder reached through a link is the same folder.
+    val link = Files.createSymbolicLink(folder.resolveSibling("by-link"), folder)
+    assertEquals(FileText.Text("fun a() = 1\n"), read(link, "src/a.kt"))
+    // A file that was checked for another folder is no file of this one.
+    val other = Files.createDirectories(folder.resolveSibling("other").resolve("src")).parent
+    Files.writeString(other.resolve("src/a.kt"), "another folder's\n")
+    assertEquals(FileText.Missing, readText(folder, insideFolder(other, "src/a.kt")!!))
+    assertEquals(FileText.Missing, readText(folder, FolderFile(other.resolve("src/a.kt"), "src/a.kt")))
+    assertEquals(FileText.Missing, readText(folder, FolderFile(folder.resolve("src/a.kt"), "../other/src/a.kt")))
   }
 
   @Test
-  fun `a file that turns into a way out of the folder between the check and the read is not shown`() = withFolder { folder, outside ->
+  fun `a file that turns into a way out of the folder between the check and the read is not opened`() = withFolder { folder, outside ->
     val checked = insideFolder(folder, "src/a.kt")!!
     // The file itself is replaced by a link.
-    assertEquals(FileText.Missing, readText(checked.file, betweenLooks = {
-      Files.delete(folder.resolve("src/a.kt"))
-      Files.createSymbolicLink(folder.resolve("src/a.kt"), outside)
-    }))
-    assertEquals(FileText.Missing, readText(folder.resolve("src/a.kt")))
+    Files.delete(folder.resolve("src/a.kt"))
+    Files.createSymbolicLink(folder.resolve("src/a.kt"), outside)
+    assertEquals(FileText.Missing, readText(folder, checked))
     // A folder on the way is replaced by a link to a folder that has a file of the same name.
     Files.delete(folder.resolve("src/a.kt"))
     Files.writeString(folder.resolve("src/a.kt"), "fun a() = 1\n")
     val elsewhere = Files.createDirectories(outside.resolveSibling("elsewhere"))
     Files.writeString(elsewhere.resolve("a.kt"), "secret\n")
-    assertEquals(FileText.Missing, readText(checked.file, betweenLooks = {
-      Files.move(folder.resolve("src"), folder.resolve("src-moved"))
-      Files.createSymbolicLink(folder.resolve("src"), elsewhere)
-    }))
+    Files.move(folder.resolve("src"), folder.resolve("src-moved"))
+    Files.createSymbolicLink(folder.resolve("src"), elsewhere)
+    assertEquals(FileText.Missing, readText(folder, checked))
+  }
+
+  @Test
+  fun `what a link leads to is never opened - a pipe behind it does not hold the read`() = withFolder { folder, outside ->
+    val checked = insideFolder(folder, "src/a.kt")!!
+    // A pipe that nobody writes to: whoever opens it waits for good.
+    val elsewhere = Files.createDirectories(outside.resolveSibling("elsewhere"))
+    check(ProcessBuilder("mkfifo", elsewhere.resolve("a.kt").toString()).start().waitFor() == 0)
+    Files.move(folder.resolve("src"), folder.resolve("src-moved"))
+    Files.createSymbolicLink(folder.resolve("src"), elsewhere)
+    assertEquals(FileText.Missing, soon { readText(folder, checked) })
+  }
+
+  @Test
+  fun `a pipe that takes the place of a file is not opened`() = withFolder { folder, _ ->
+    val checked = insideFolder(folder, "src/a.kt")!!
+    Files.delete(folder.resolve("src/a.kt"))
+    check(ProcessBuilder("mkfifo", folder.resolve("src/a.kt").toString()).start().waitFor() == 0)
+    assertEquals(FileText.Missing, soon { readText(folder, checked) })
   }
 
   @Test
   fun `a binary file is told by its first bytes`() = withFolder { folder, _ ->
-    val file = folder.resolve("late.bin")
-    Files.write(file, ByteArray(20_000) { if (it == 10) 0 else 65 })
-    assertEquals(FileText.Binary, readText(file))
+    Files.write(folder.resolve("late.bin"), ByteArray(20_000) { if (it == 10) 0 else 65 })
+    assertEquals(FileText.Binary, read(folder, "late.bin"))
     // A NUL far into the file does not make it binary: as for the lines git counts.
-    Files.write(file, ByteArray(20_000) { if (it == 15_000) 0 else 65 })
-    assertTrue(readText(file) is FileText.Text)
+    Files.write(folder.resolve("late.bin"), ByteArray(20_000) { if (it == 15_000) 0 else 65 })
+    assertTrue(read(folder, "late.bin") is FileText.Text)
   }
 }
