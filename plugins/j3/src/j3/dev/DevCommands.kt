@@ -67,6 +67,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("settings ")) return@watched settings(project, command.removePrefix("settings ").trim())
         // `frame <name>` writes `dev-frame-<name>.png`, so one run can keep several pictures.
         if (command.startsWith("frame ")) return@watched frame(project, command.removePrefix("frame ").trim().filter { it.isLetterOrDigit() || it == '-' })
+        // `threads-width <px>` makes the Threads window that wide, as dragging its edge does.
+        if (command.startsWith("threads-width ")) return@watched threadsWidth(project, command.removePrefix("threads-width ").trim().toIntOrNull() ?: return@watched)
         when (command) {
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -494,6 +496,18 @@ internal class DevCommands : ProjectActivity {
     val state = project.service<j3.ui.ThreadsController>().state.value
     LOG.info("j3 dev inbox: " + state.groups.joinToString("; ") { group -> "${group.title} ${group.rows.size}=" + group.rows.map { "${it.title} [${it.chip}] ${it.subtitle} ${it.time}".trim() } } +
              " needsYou=${state.needsYouCount} working=${state.workingCount}")
+  }
+
+  /** Makes the Threads window [width] wide, to see its page at that width. The line says the width it has then. */
+  private suspend fun threadsWidth(project: Project, width: Int) {
+    withContext(Dispatchers.EDT) {
+      val window = ToolWindowManager.getInstance(project).getToolWindow("Threads") as? com.intellij.openapi.wm.ex.ToolWindowEx ?: return@withContext
+      window.show()
+      window.stretchWidth(width - window.component.width)
+    }
+    delay(1500)
+    val now = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Threads")?.component?.width }
+    LOG.info("j3 dev threads-width: asked=$width now=$now threads=${ThreadSessions.getInstance().store.list().size}")
   }
 
   /** Brings a tool window of the j3 window up, as a click on its stripe button does. */

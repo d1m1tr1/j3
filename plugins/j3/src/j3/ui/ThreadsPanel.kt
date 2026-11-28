@@ -138,13 +138,14 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
     FilterField(query, Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp))
     if (state.groups.isEmpty()) {
       // Nothing to list: the two ways to begin, in the middle of the panel.
-      Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("What should we work on?", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        Text("A thread works in a project folder, or in a folder of its own.", color = dim, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          DefaultButton(onClick = actions.addProject) { Text("Add project") }
-          OutlinedButton(onClick = actions.startWithoutProject) { Text("Start without a project") }
-        }
+      // Everything is inside the width there is, with a margin at the sides: the window can be narrow.
+      Column(
+        Modifier.weight(1f).fillMaxWidth().padding(horizontal = START_PADDING),
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        StartText("What should we work on?", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        StartText("A thread works in a project folder, or in a folder of its own.", color = dim, fontSize = 12.sp)
+        StartButtons("Add project", actions.addProject, actions.startWithoutProject)
       }
     }
     else if (shown.groups.isEmpty()) {
