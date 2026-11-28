@@ -106,7 +106,11 @@ data class ChatState(
 )
 
 /** A `j3.json` as it was read for the user to change: the [folder] it is in, its [text] (null for no file), and what it declares. */
-class CommandsFile(val folder: String, val text: String?, val actions: j3.actions.ProjectActions)
+class CommandsFile(
+  val folder: String, val text: String?, val actions: j3.actions.ProjectActions,
+  /** The folder as it really was when the file was read: a write goes there or nowhere. Null when it could not be told. */
+  val realFolder: Path? = null,
+)
 
 /** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
 class Attached(val attachments: List<Attachment>, val sizes: Map<String, Long>, val refusal: String?)
@@ -140,7 +144,7 @@ class ChatViewModel(
   private val projectChanged: () -> Unit = {},
 ) {
   /** What `j3.json` declares for the thread, read for the folder [workDir] the thread worked in then. Off the UI thread. */
-  private class Quick(val workDir: String, val scratch: Boolean, val actions: j3.actions.ProjectActions?)
+  private class Quick(val workDir: String, val scratch: Boolean, val actions: j3.actions.ProjectActions?, val stamp: String?)
   @Volatile private var quick: Quick? = null
   /** The scripts are read one at a time: a later reading is never replaced by an earlier one. */
   private val quickQueue = Dispatchers.IO.limitedParallelism(1)
@@ -207,23 +211,54 @@ class ChatViewModel(
     reloadQuick()
     // The thread gets its worktree with its first message: the scripts are then the ones of that folder.
     scope.launch { store.revision.collect { if (quick?.let { it.workDir != store.get(threadId)?.workDir } == true) reloadQuick() } }
+    // The file can change with nobody telling j3: an agent edits it, a rewind puts it back, the user saves it. A
+    // button must not run a command the file no longer has. One look at the file's date and size, off the UI thread.
+    scope.launch(quickQueue) {
+      while (true) {
+        delay(QUICK_WATCH_MS)
+        val seen = quick ?: continue
+        val thread = store.get(threadId) ?: continue
+        if (seen.scratch) continue
+        if (thread.workDir != seen.workDir || runCatching { commandsStamp(thread) }.getOrNull() != seen.stamp) loadQuick()
+      }
+    }
   }
 
   /** Reads the thread's `j3.json` again, off the caller's thread: when the tab opens, when it gets the focus, and after the file was written. */
-  fun reloadQuick(): Job = scope.launch(quickQueue) {
-    val thread = store.get(threadId) ?: return@launch
-    val scratch = Scratch.isScratch(thread.projectPath)
-    quick = Quick(thread.workDir, scratch, if (scratch) null else runCatching { readCommands(thread).actions }.getOrNull())
-    refresh()
+  fun reloadQuick(): Job = scope.launch(quickQueue) { loadQuick() }
+
+  /** One reading, on [quickQueue] only. A thread that moved to another folder while it was read is read again. */
+  private fun loadQuick() {
+    repeat(3) {
+      val thread = store.get(threadId) ?: return
+      val scratch = Scratch.isScratch(thread.projectPath)
+      // The stamp is taken before the file is read: a change after it is seen at the next look.
+      val stamp = if (scratch) null else runCatching { commandsStamp(thread) }.getOrNull()
+      quick = Quick(thread.workDir, scratch, if (scratch) null else runCatching { readCommands(thread).actions }.getOrNull(), stamp)
+      refresh()
+      if (store.get(threadId)?.workDir == thread.workDir) return
+    }
+  }
+
+  private fun commandsFolderOf(thread: J3Thread): String {
+    fun has(folder: String?) = folder != null && Files.isRegularFile(Path.of(folder, j3.actions.ProjectActions.FILE_NAME))
+    return commandsFolder(thread.projectPath, thread.worktreePath, has(thread.worktreePath), has(thread.projectPath))
+  }
+
+  /** Which file the thread's commands are in and how it stands: its folder, its date and its size. Another stamp means it may have changed. */
+  private fun commandsStamp(thread: J3Thread): String {
+    val folder = commandsFolderOf(thread)
+    val file = Path.of(folder, j3.actions.ProjectActions.FILE_NAME)
+    return if (!Files.isRegularFile(file)) "$folder:none" else "$folder:${Files.getLastModifiedTime(file).toMillis()}:${Files.size(file)}"
   }
 
   private fun readCommands(thread: J3Thread): CommandsFile {
-    fun has(folder: String?) = folder != null && Files.isRegularFile(Path.of(folder, j3.actions.ProjectActions.FILE_NAME))
-    val folder = commandsFolder(thread.projectPath, thread.worktreePath, has(thread.worktreePath), has(thread.projectPath))
+    val folder = commandsFolderOf(thread)
     val file = Path.of(folder, j3.actions.ProjectActions.FILE_NAME)
     // Read once: what is shown to the user and what is compared at the time of writing is the same text.
     val text = if (Files.isRegularFile(file)) Files.readString(file) else null
-    return CommandsFile(folder, text, if (text == null) j3.actions.ProjectActions.load(folder) else j3.actions.ProjectActions.parse(text))
+    return CommandsFile(folder, text, if (text == null) j3.actions.ProjectActions.load(folder) else j3.actions.ProjectActions.parse(text),
+                        realFolder = runCatching { Path.of(folder).toRealPath() }.getOrNull())
   }
 
   /** The thread's `j3.json` as it is now, for a dialog that changes it. Null for a thread with no project. Reads a file. */
@@ -237,7 +272,7 @@ class ChatViewModel(
    * buttons are read again either way.
    */
   suspend fun addQuickAction(file: CommandsFile, name: String, command: String): String? {
-    val refusal = withContext(Dispatchers.IO) { j3.actions.ProjectActions.add(file.folder, name, command, file.text) }
+    val refusal = withContext(Dispatchers.IO) { j3.actions.ProjectActions.add(file.folder, name, command, file.text, file.realFolder) }
     reloadQuick().join()
     return refusal
   }
@@ -693,6 +728,7 @@ class ChatViewModel(
   private companion object {
     const val DRAFT_WRITE_MS = 500L
     const val LIMIT_TICK_MS = 20_000L
+    const val QUICK_WATCH_MS = 2_000L
   }
 
   private fun read(): ChatState {

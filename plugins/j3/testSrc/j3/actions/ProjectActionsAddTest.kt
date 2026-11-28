@@ -107,4 +107,54 @@ class ProjectActionsAddTest {
     assertEquals("""{"scripts":[]}""", Files.readString(target))
     assertTrue(Files.isSymbolicLink(file))
   }
+
+  @Test
+  fun `add does not write into a folder that is a link, and not into a folder that is no longer the one that was read`() {
+    val real = Files.createTempDirectory("j3-add-real")
+    val link = Files.createTempDirectory("j3-add-links").resolve("repo")
+    Files.createSymbolicLink(link, real)
+    assertEquals("j3.json was not written: its folder is a link.", ProjectActions.add(link.toString(), "a", "b", readText = null))
+    assertFalse(Files.exists(real.resolve("j3.json")))
+    // The folder the dialog read was another one: a folder of the same name stands in its place now.
+    val other = Files.createTempDirectory("j3-add-other").toRealPath()
+    assertEquals("j3.json changed on disk. Try again.", ProjectActions.write(real.toString(), null, expectedFolder = other) { withScript(it, "a", "b") })
+    assertFalse(Files.exists(real.resolve("j3.json")))
+    assertNull(ProjectActions.write(real.toString(), null, expectedFolder = real.toRealPath()) { withScript(it, "a", "b") })
+    assertEquals(listOf(ProjectScript("a", "b")), ProjectActions.load(real.toString()).scripts)
+  }
+
+  @Test
+  fun `of several adds that read the same file at the same time one is written and the others are refused`() {
+    val dir = Files.createTempDirectory("j3-add-race")
+    Files.writeString(dir.resolve("j3.json"), """{"scripts":[]}""")
+    val start = java.util.concurrent.CountDownLatch(1)
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+    try {
+      val results = (1..8).map { n -> pool.submit<String?> { start.await(); ProjectActions.add(dir.toString(), "s$n", "c$n", readText = """{"scripts":[]}""") } }
+      start.countDown()
+      val answers = results.map { it.get() }
+      assertEquals(1, answers.count { it == null }) { "$answers" }
+      assertEquals(7, answers.count { it == "j3.json changed on disk. Try again." }) { "$answers" }
+      assertEquals(1, ProjectActions.load(dir.toString()).scripts.size)
+      assertEquals(listOf("j3.json"), Files.list(dir).use { files -> files.map { it.fileName.toString() }.toList() })
+    }
+    finally {
+      pool.shutdownNow()
+    }
+  }
+
+  @Test
+  fun `a file that changes while its new text is made ready is not written over`() {
+    val dir = Files.createTempDirectory("j3-add-late")
+    val file = dir.resolve("j3.json")
+    Files.writeString(file, """{"scripts":[]}""")
+    val answer = ProjectActions.write(dir.toString(), """{"scripts":[]}""") { text ->
+      // Somebody else saves the file after it was compared and before its new text takes its place.
+      Files.writeString(file, """{"scripts":[],"theirs":true}""")
+      withScript(text, "a", "b")
+    }
+    assertEquals("j3.json changed on disk. Try again.", answer)
+    assertEquals("""{"scripts":[],"theirs":true}""", Files.readString(file))
+    assertEquals(listOf("j3.json"), Files.list(dir).use { files -> files.map { it.fileName.toString() }.toList() })
+  }
 }

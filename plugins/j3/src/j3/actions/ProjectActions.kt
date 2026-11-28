@@ -72,42 +72,59 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
      * is the file as it was when the user was asked: null for no file. Returns why nothing was written, or null
      * when the file was written. Reads and writes a file: not for the UI thread.
      */
-    fun add(repository: String, name: String, command: String, readText: String?): String? = write(repository, readText) { withScript(it, name, command) }
+    fun add(repository: String, name: String, command: String, readText: String?, expectedFolder: Path? = null): String? =
+      write(repository, readText, expectedFolder) { withScript(it, name, command) }
 
     /**
      * Writes the `j3.json` of [repository] as [change] makes it from the file's text. Nothing is written when the
-     * file is a link, when it is no longer [readText], or when [change] refuses. The new text goes to a file beside
-     * it first and takes its place in one step: the file is never half written.
+     * folder or the file is a link, when the folder is no longer [expectedFolder] (the real path it had when the
+     * user was asked; null for not known), when the file is no longer [readText], or when [change] refuses. The
+     * new text goes to a file beside it first and takes its place in one step: the file is never half written.
+     *
+     * Writes of j3 to one file happen one at a time, and the file is compared again just before its new text takes
+     * its place. Another program that saves the file in that last moment is not seen: no file system offers that.
      */
-    fun write(repository: String, readText: String?, change: (String?) -> AddScript): String? {
-      val folder = Path.of(repository)
+    fun write(repository: String, readText: String?, expectedFolder: Path? = null, change: (String?) -> AddScript): String? {
+      val given = Path.of(repository)
+      if (!Files.isDirectory(given)) return "$FILE_NAME was not written: $repository is not a folder."
+      if (Files.isSymbolicLink(given)) return "$FILE_NAME was not written: its folder is a link."
+      // Everything from here on is done in the folder as it really is: a link that takes the place of a folder
+      // above it afterwards does not move the write.
+      val folder = try { given.toRealPath() } catch (_: Exception) { return "$FILE_NAME was not written: $repository is not a folder." }
+      if (expectedFolder != null && folder != expectedFolder) return CHANGED_ON_DISK
       val file = folder.resolve(FILE_NAME)
-      if (!Files.isDirectory(folder)) return "$FILE_NAME was not written: $repository is not a folder."
-      if (Files.isSymbolicLink(file)) return "$FILE_NAME is a link, and j3 does not write through a link."
-      if (Files.exists(file) && !Files.isRegularFile(file)) return "$FILE_NAME is not a file, so it was not written."
-      val now = try {
-        if (Files.exists(file)) Files.readString(file) else null
-      }
-      catch (_: Exception) {
-        return "$FILE_NAME could not be read, so it was not written."
-      }
-      if (now != readText) return CHANGED_ON_DISK
-      val text = when (val changed = change(now)) {
-        is AddScript.Refused -> return changed.reason
-        is AddScript.Ok -> changed.text
-      }
-      var temporary: Path? = null
-      return try {
-        temporary = Files.createTempFile(folder, ".$FILE_NAME.", ".tmp")
-        Files.writeString(temporary, text)
-        Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        null
-      }
-      catch (e: Exception) {
-        temporary?.let { runCatching { Files.deleteIfExists(it) } }
-        "$FILE_NAME could not be written."
+      fun now(): Result<String?> = runCatching { if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.readString(file) else null }
+      synchronized(lockOf(file)) {
+        if (Files.isSymbolicLink(file)) return "$FILE_NAME is a link, and j3 does not write through a link."
+        if (Files.exists(file) && !Files.isRegularFile(file)) return "$FILE_NAME is not a file, so it was not written."
+        val before = now().getOrElse { return "$FILE_NAME could not be read, so it was not written." }
+        if (before != readText) return CHANGED_ON_DISK
+        val text = when (val changed = change(before)) {
+          is AddScript.Refused -> return changed.reason
+          is AddScript.Ok -> changed.text
+        }
+        var temporary: Path? = null
+        return try {
+          temporary = Files.createTempFile(folder, ".$FILE_NAME.", ".tmp")
+          Files.writeString(temporary, text)
+          // Once more, as late as can be: what was saved meanwhile is not written over.
+          if (Files.isSymbolicLink(file) || now().getOrNull() != readText || !now().isSuccess) {
+            Files.deleteIfExists(temporary)
+            return CHANGED_ON_DISK
+          }
+          Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+          null
+        }
+        catch (e: Exception) {
+          temporary?.let { runCatching { Files.deleteIfExists(it) } }
+          "$FILE_NAME could not be written."
+        }
       }
     }
+
+    /** One lock for each file j3 writes, by its real path, for as long as the app runs. */
+    private val locks = java.util.concurrent.ConcurrentHashMap<Path, Any>()
+    private fun lockOf(file: Path): Any = locks.computeIfAbsent(file) { Any() }
 
     const val CHANGED_ON_DISK = "$FILE_NAME changed on disk. Try again."
   }

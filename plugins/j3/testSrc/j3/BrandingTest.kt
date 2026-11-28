@@ -28,8 +28,11 @@ class BrandingTest {
   /** The one place where j3 names the platform: the line of the About page that says what j3 is built on. */
   private val attribution = "IntelliJ Platform, Compose Multiplatform and Jewel (Apache License 2.0), Agent Client Protocol Kotlin SDK (Apache License 2.0)."
 
-  /** Every file j3 is made of, as it is packed: its classes and its resources. Found from one class and one resource of j3. */
-  private fun <T> j3Files(use: (List<Path>) -> T): T {
+  /**
+   * Every file j3 is made of, as it is packed: its classes and its resources. Found from one class and one resource
+   * of j3. Each with its place from the top of what is packed, written with `/`: `j3/BrandingKt.class`.
+   */
+  private fun <T> j3Files(use: (List<Pair<String, Path>>) -> T): T {
     val marks = listOf("/j3/J3Paths.class", "/themes/j3Dark.theme.json").map { J3Paths::class.java.getResource(it)!!.toString() to it }
     val opened = ArrayList<java.nio.file.FileSystem>()
     try {
@@ -37,7 +40,9 @@ class BrandingTest {
         if (address.startsWith("jar:")) FileSystems.newFileSystem(Path.of(java.net.URI(address.removePrefix("jar:").substringBefore("!/")))).also { opened += it }.getPath("/")
         else Path.of(java.net.URI(address.removeSuffix(mark)))
       }
-      return use(roots.distinctBy { it.toUri() }.flatMap { root -> Files.walk(root).use { paths -> paths.filter { it.isRegularFile() }.toList() } })
+      return use(roots.distinctBy { it.toUri() }.flatMap { root ->
+        Files.walk(root).use { paths -> paths.filter { it.isRegularFile() }.toList() }.map { root.relativize(it).joinToString("/") to it }
+      })
     }
     finally {
       opened.forEach { it.close() }
@@ -67,17 +72,18 @@ class BrandingTest {
     return quoted.mapNotNull { texts[it] }
   }
 
-  /** The class that looks for the four names, and so writes them. */
+  /** The class that looks for the four names, and so writes them; and the class that writes the line of the About page. */
   private val namesClass = "j3/BrandingKt.class"
+  private val aboutClass = "j3/settings/SettingsPagesKt.class"
 
   /**
    * A text of the code that is a name of the platform's, not something said to a person: the name of a class, a
    * package, a module or a setting, written without a space, or one of the two ids listed here. The four names
-   * themselves are let through in [namesClass] only ([classFile] is the path of the class).
+   * themselves are let through in [namesClass] only ([classFile] is the place of the class from the top of what is packed).
    */
   private fun isPlatformName(text: String, classFile: String): Boolean =
     // The four names as the search for them writes them.
-    (text in setOf("IntelliJ", "JetBrains", "IDEA", "Rebased", "intellij", "jetbrains", "\\bIDEA\\b", "\\bRebased\\b|detachhead") && classFile.replace('\\', '/').endsWith("/$namesClass")) ||
+    (text in setOf("IntelliJ", "JetBrains", "IDEA", "Rebased", "intellij", "jetbrains", "\\bIDEA\\b", "\\bRebased\\b|detachhead") && classFile == namesClass) ||
     // The ids the platform gave to a theme and to an action.
     text in setOf("JetBrainsHighContrastTheme", "Help.JetBrainsTV") ||
     // What the compiler writes for a piece of code handed on: its name and the kinds of what it takes.
@@ -87,31 +93,36 @@ class BrandingTest {
 
   /** The texts among [texts] of the class at [classFile] that name another product to a person. */
   private fun namedByClass(classFile: String, texts: List<String>): List<String> =
-    texts.filter { !isPlatformName(it, classFile) && !(it == attribution && classFile.endsWith("SettingsPagesKt.class")) }.filter { foreignNames(it).isNotEmpty() }
+    texts.filter { !isPlatformName(it, classFile) && !(it == attribution && classFile == aboutClass) }.filter { foreignNames(it).isNotEmpty() }
 
   @Test
   fun `the four names are let through in the class that looks for them, and reported in any other class`() {
     val names = listOf("IntelliJ", "JetBrains", "IDEA", "Rebased", "intellij", "jetbrains")
-    assertEquals(emptyList<String>(), namedByClass("/j3/BrandingKt.class", names))
-    assertEquals(names, namedByClass("/j3/ui/TitleBarKt.class", names))
-    assertEquals(names, namedByClass("/other/j3/BrandingKt2.class", names))
-    assertEquals(listOf("JetBrains"), namedByClass("/j3/ui/chat/ComposerKt.class", listOf("JetBrains", "com.intellij.openapi.Project", "JetBrainsHighContrastTheme")))
+    assertEquals(emptyList<String>(), namedByClass("j3/BrandingKt.class", names))
+    assertEquals(names, namedByClass("j3/ui/TitleBarKt.class", names))
+    assertEquals(names, namedByClass("j3/BrandingKt2.class", names))
+    // A class of the same name in another package is another class.
+    assertEquals(names, namedByClass("other/j3/BrandingKt.class", names))
+    assertEquals(names, namedByClass("j3/ui/j3/BrandingKt.class", names))
+    assertEquals(listOf("JetBrains"), namedByClass("j3/ui/chat/ComposerKt.class", listOf("JetBrains", "com.intellij.openapi.Project", "JetBrainsHighContrastTheme")))
     // The line of the About page is let through where it is written, and nowhere else.
-    assertEquals(emptyList<String>(), namedByClass("/j3/settings/SettingsPagesKt.class", listOf(attribution)))
-    assertEquals(listOf(attribution), namedByClass("/j3/BrandingKt.class", listOf(attribution)))
+    assertEquals(emptyList<String>(), namedByClass("j3/settings/SettingsPagesKt.class", listOf(attribution)))
+    assertEquals(listOf(attribution), namedByClass("j3/BrandingKt.class", listOf(attribution)))
+    assertEquals(listOf(attribution), namedByClass("j3/settings/OtherSettingsPagesKt.class", listOf(attribution)))
+    assertEquals(listOf(attribution), namedByClass("j3/SettingsPagesKt.class", listOf(attribution)))
   }
 
   @Test
   fun `nothing j3 says to its user names IntelliJ, IDEA, JetBrains or Rebased, but the line that says what j3 is built on`() {
     val found = j3Files { files ->
-      assertTrue(files.any { it.toString().endsWith("META-INF/plugin.xml") && "<id>j3</id>" in it.readText() }) { "j3's plugin.xml was not found" }
-      assertTrue(files.count { it.extension == "class" } > 100) { "j3's classes were not found" }
-      files.flatMap { file ->
+      assertTrue(files.any { (place, file) -> place == "META-INF/plugin.xml" && "<id>j3</id>" in file.readText() }) { "j3's plugin.xml was not found" }
+      assertTrue(files.count { it.second.extension == "class" } > 100) { "j3's classes were not found" }
+      assertTrue(files.any { it.first == namesClass } && files.any { it.first == aboutClass }) { "the two classes that may name the platform were not found" }
+      files.flatMap { (place, file) ->
         val said: List<String> = when {
-          // The line of the About page is let through where it is written, and nowhere else.
-          file.extension == "class" -> namedByClass(file.toString(), literals(file.readBytes()))
+          file.extension == "class" -> namedByClass(place, literals(file.readBytes()))
           // Of the plugin's declaration, what the app shows: names, descriptions, the texts of actions and the names of tool windows.
-          file.toString().endsWith("META-INF/plugin.xml") -> shownByPluginXml(file.readText())
+          place == "META-INF/plugin.xml" -> shownByPluginXml(file.readText())
           file.extension == "properties" -> java.util.Properties().apply { load(file.readText().reader()) }.values.map { it.toString() }
           file.extension in setOf("json", "svg", "txt", "html", "md", "xml") -> listOf(file.readText())
           else -> emptyList()

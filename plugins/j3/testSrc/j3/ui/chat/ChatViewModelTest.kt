@@ -789,4 +789,21 @@ class ChatViewModelTest {
       assertEquals("{ not json", java.nio.file.Files.readString(folder.resolve("j3.json")))
     }
   }
+
+  @Test
+  fun `the quick actions follow the file when it changes on disk, with nobody asking`() = withTempHome {
+    agentTest { background ->
+      val folder = java.nio.file.Files.createTempDirectory("j3-quick")
+      java.nio.file.Files.writeString(folder.resolve("j3.json"), """{"scripts":[{"name":"test","command":"make test"}]}""")
+      val store = ThreadStore()
+      val id = store.create(folder.toString(), "replay", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      model.await { it.quick.scripts.size == 1 }
+      // Another command under the same name, and a file of another length: a button must not run the old command.
+      java.nio.file.Files.writeString(folder.resolve("j3.json"), """{"scripts":[{"name":"test","command":"rm -rf build && make test"}]}""")
+      assertEquals("rm -rf build && make test", model.await { s -> s.quick.scripts.any { it.command.startsWith("rm") } }.quick.scripts.single().command)
+      java.nio.file.Files.delete(folder.resolve("j3.json"))
+      assertEquals(QuickActions(emptyList(), canAdd = true), model.await { it.quick.scripts.isEmpty() }.quick)
+    }
+  }
 }
