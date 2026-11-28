@@ -46,3 +46,30 @@ internal fun applyJ3Theme() {
   if (themeDecided(wanted, manager.currentUIThemeLookAndFeel?.id)) properties.setValue(APPLIED_KEY, true)
   Logger.getInstance("j3.ui.J3Theme").info("j3 theme: was=$current applied=${theme?.id} now=${manager.currentUIThemeLookAndFeel?.id}")
 }
+
+/** The ids of the themes j3 offers, in the order of the list: j3 Dark, Light, Dark, High Contrast. */
+private val OFFERED_THEMES = listOf(J3_DARK, "ExperimentalLight", "ExperimentalDark", "JetBrainsHighContrastTheme")
+
+/** What the list of themes shows: the themes j3 [offered], and the theme the user is on when it is none of those ([kept]). */
+data class ThemeOffer(val offered: List<String>, val kept: String?)
+
+/**
+ * The themes of the list, by id, out of the [installed] ones. The platform's other themes carry the names of other
+ * products and are not offered. A user who is on one of them ([current]) keeps it, and sees it in their own list
+ * until they pick another: nobody's theme is changed for them.
+ */
+fun offeredThemes(installed: List<String>, current: String?): ThemeOffer {
+  val offered = OFFERED_THEMES.filter { it in installed }
+  return ThemeOffer(offered, current?.takeIf { it in installed && it !in offered })
+}
+
+/** The list of themes of the Appearance page and of the quick switch: [offeredThemes] in place of all the platform has. */
+internal class J3ThemeListProvider : com.intellij.ide.ui.ThemeListProvider {
+  override fun getShownThemes(): com.intellij.openapi.editor.colors.Groups<com.intellij.ide.ui.laf.UIThemeLookAndFeelInfo> {
+    val manager = LafManager.getInstance()
+    val installed = manager.installedThemes.toList()
+    val offer = offeredThemes(installed.map { it.id }, manager.currentUIThemeLookAndFeel?.id)
+    fun themes(ids: List<String>) = ids.mapNotNull { id -> installed.firstOrNull { it.id == id } }
+    return com.intellij.openapi.editor.colors.Groups.create(listOf(themes(offer.offered), themes(listOfNotNull(offer.kept))).filter { it.isNotEmpty() })
+  }
+}
