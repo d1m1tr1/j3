@@ -320,4 +320,42 @@ class GitCliTest {
     assertEquals(null, groupLauncher(there, dir.resolve("no-ps")))
     assertTrue(groupLauncher(there, there) != null)
   }
+
+  @Test
+  fun `a command that only shows something can start no process`() {
+    org.junit.jupiter.api.Assumptions.assumeTrue(startsNothing(), "this system cannot keep a command from starting a process")
+    val dir = Files.createTempDirectory("j3-git").toRealPath()
+    val marker = dir.resolve("ran")
+    // An alias that is a command of the shell: git starts it for any other caller.
+    val alias = arrayOf("-c", "alias.j3-probe=!touch '$marker'", "j3-probe")
+    assertTrue(runGit(dir.toString(), *alias).ok)
+    assertTrue(Files.deleteIfExists(marker), "the probe itself does not work")
+    val shown = showGit(dir.toString(), *alias)
+    assertFalse(shown.ok)
+    assertFalse(Files.exists(marker), "the command started a process")
+    // The command itself runs as ever.
+    assertTrue(showGit(dir.toString(), "--version").output.startsWith("git version"))
+    assertEquals(null, gitFields(dir.toString(), 5, *alias))
+    assertFalse(Files.exists(marker), "the list command started a process")
+  }
+
+  @Test
+  fun `where no process limit can be set a command is started as it is`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val there = Files.createFile(dir.resolve("there"))
+    there.toFile().setExecutable(true)
+    assertEquals(null, aloneLauncher(dir.resolve("no-sh"), java.nio.file.Path.of("/usr/bin/perl"), mac = true))
+    assertEquals(null, aloneLauncher(java.nio.file.Path.of("/bin/sh"), dir.resolve("no-perl"), mac = true))
+    assertEquals(null, aloneLauncher(java.nio.file.Path.of("/bin/sh"), java.nio.file.Path.of("/usr/bin/perl"), mac = false))
+    // A shell that sets no limit: the launcher is not used.
+    Files.writeString(there, "#!/bin/sh\nshift 3\nexec \"\$@\"\n")
+    assertEquals(null, aloneLauncher(there, java.nio.file.Path.of("/usr/bin/perl"), mac = true))
+  }
+
+  @Test
+  fun `git that is not installed is told apart from a failure, also for a command that only shows something`() {
+    org.junit.jupiter.api.Assumptions.assumeTrue(startsNothing())
+    val dir = Files.createTempDirectory("j3-git").toString()
+    org.junit.jupiter.api.Assertions.assertThrows(GitUnavailable::class.java) { runProcess(dir, listOf("j3-no-such-program", "x"), timeoutSeconds = 10, alone = true) }
+  }
 }

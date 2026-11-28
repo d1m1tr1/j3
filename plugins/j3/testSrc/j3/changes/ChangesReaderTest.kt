@@ -368,6 +368,78 @@ class ChangesReaderTest {
     assertTrue(!Files.exists(marker), "the filter ran")
   }
 
+  /**
+   * Runs [block] with filters that are written into the settings of [repo] each time j3 has listed the filters there,
+   * and taken out again before the next listing: no listing has them. Gives the programs of the filters that ran.
+   */
+  private fun withLateFilters(repo: Path, required: Boolean = false, block: () -> Unit): List<String> {
+    val spies = listOf("clean", "smudge", "process").associateWith { spy(repo.parent, "late-$it") }
+    val settings = listOf(
+      "filter.late.clean" to spies.getValue("clean").first.toString(), "filter.late.smudge" to spies.getValue("smudge").first.toString(),
+      "filter.piped.process" to spies.getValue("process").first.toString(),
+    ) + if (required) listOf("filter.late.required" to "true") else emptyList()
+    // Every place git reads attributes from names the filters.
+    Files.writeString(repo.resolve(".git/info/attributes"), "*.txt filter=late\n")
+    Files.writeString(repo.resolve(".gitattributes"), "*.md filter=piped\n")
+    val real = repo.toRealPath().toString()
+    fun mine(dir: String) = try { Path.of(dir).toRealPath().toString() == real } catch (_: Exception) { false }
+    j3.git.listingFilters = { dir, list ->
+      if (!mine(dir)) list()
+      else {
+        for (name in listOf("late", "piped")) if (git(repo, "config", "--name-only", "--list").lines().any { it.startsWith("filter.$name.") }) git(repo, "config", "--remove-section", "filter.$name")
+        list().also { for ((key, value) in settings) git(repo, "config", key, value) }
+      }
+    }
+    try {
+      block()
+    }
+    finally {
+      j3.git.listingFilters = null
+    }
+    return spies.filter { Files.exists(it.value.second) }.keys.toList()
+  }
+
+  @Test
+  fun `a filter added after the filters were listed is not started by a command that shows something`() = withRepo { repo, base ->
+    org.junit.jupiter.api.Assumptions.assumeTrue(j3.git.startsNothing(), "this system cannot keep a command from starting a process")
+    val snapshot = snapshots(repo).snapshot("before")!!
+    // The same size and another time: git has to read each file to know whether it changed, and that is where a filter runs.
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\nthreE\n")
+    Files.writeString(repo.resolve("README.md"), "hellO\n")
+    val shown = HashMap<String, j3.git.GitRun>()
+    val ran = withLateFilters(repo) {
+      val dir = repo.toString()
+      shown["status"] = j3.git.showGit(dir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+      shown["raw"] = j3.git.showGit(dir, "diff", "--no-ext-diff", "--no-textconv", "--raw", "-z", base, "--")
+      shown["numstat"] = j3.git.showGit(dir, "diff", "--no-ext-diff", "--no-textconv", "--numstat", base, "--")
+      shown["show"] = j3.git.showGit(dir, "show", "--no-ext-diff", "--no-textconv", "$base:other.txt")
+      assertEquals(listOf(".gitattributes", "README.md", "other.txt"), reader.read(dir, base).files.map { it.path })
+      assertEquals(listOf(".gitattributes", "README.md", "other.txt"), thisTurn(repo, snapshot.index).files.map { it.path })
+      assertEquals(listOf(".gitattributes", "README.md", "other.txt"), reader.readUncommitted(dir).files.map { it.path })
+      assertEquals("one\ntwo\nthree\n", reader.before(dir, base, "other.txt"))
+      assertEquals(listOf(".gitattributes", "README.md", "other.txt"), j3.ui.chat.listFiles(repo))
+    }
+    assertEquals(emptyList<String>(), ran)
+    for ((name, run) in shown) assertTrue(run.ok, "$name: ${run.errors}")
+    // Each file as it is in the folder: no filter converted it.
+    assertEquals(" M README.md\u0000 M other.txt\u0000?? .gitattributes\u0000", shown.getValue("status").stdout.decodeToString())
+    assertEquals("1\t1\tREADME.md\n1\t1\tother.txt", shown.getValue("numstat").output)
+    assertEquals("one\ntwo\nthree", shown.getValue("show").output)
+  }
+
+  @Test
+  fun `a filter added late that must not fail makes the command fail, and is not started`() = withRepo { repo, base ->
+    org.junit.jupiter.api.Assumptions.assumeTrue(j3.git.startsNothing(), "this system cannot keep a command from starting a process")
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\nthreE\n")
+    var changes: ThreadChanges? = null
+    val ran = withLateFilters(repo, required = true) { changes = reader.read(repo.toString(), base) }
+    assertEquals(emptyList<String>(), ran)
+    assertTrue(changes!!.problem!!.startsWith("git could not list this thread's changes:"), changes!!.problem)
+    assertEquals(emptyList<FileChange>(), changes!!.files)
+    // The next look lists the filter and switches it off.
+    assertEquals(listOf(".gitattributes", "other.txt"), reader.read(repo.toString(), base).files.map { it.path })
+  }
+
   /** The snapshots of a thread in [repo], as a session takes them. */
   private fun snapshots(repo: Path) = j3.checkpoints.Checkpoints("t1", repo)
 
