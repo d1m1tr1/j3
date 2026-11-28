@@ -122,41 +122,92 @@ fun startAgentProcess(
  * The family is listed on the IO dispatcher: the listing runs programs and waits for them. The rest runs on a
  * thread of its own. Nobody has to wait for it: [ended] completes when it is over, at most [STOP_LIMIT_MS] after
  * this was called, and says what still runs.
+ *
+ * A step that throws does not skip the steps after it. The agent's own process is killed and its streams are
+ * closed in every case. [ended] names that process when it still runs after that.
  */
 internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentEnd> = CompletableFuture()): CompletableFuture<AgentEnd> {
-  val members = withContext(Dispatchers.IO) { family.members() }
-  for (member in members) member.destroy()
-  Thread({
+  val process = family.process
+  // A step that throws is noted and does not skip the steps after it.
+  fun step(what: String, run: () -> Unit) {
     try {
-      val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_GRACE_MS)
-      while (System.nanoTime() < until && members.any { it.isAlive }) {
-        family.look()
-        family.lookUnder()
-        Thread.sleep(STOP_LOOK_MS)
+      run()
+    }
+    catch (e: Exception) {
+      if (e is InterruptedException) Thread.currentThread().interrupt()
+      LOG.warning("j3 agent stop: $what failed: ${e.message ?: e.javaClass.simpleName}")
+    }
+  }
+  var held: List<ProcessHandle> = emptyList()
+  var end: j3.git.GroupEnd? = null
+  // Always runs, whatever was thrown before it. The agent's own process is ended through the handle j3 started it by.
+  fun finish() {
+    step("the kill of the agent") { if (process.isAlive) process.destroyForcibly() }
+    // A killed process takes a moment to go.
+    step("the wait for the agent") {
+      try {
+        CompletableFuture.allOf(*(held.map { it.onExit() } + process.onExit()).toTypedArray()).get(STOP_KILLED_MS, TimeUnit.MILLISECONDS)
+      }
+      catch (_: java.util.concurrent.TimeoutException) {
       }
     }
-    catch (_: InterruptedException) {
+    val group = end
+    val left = try {
+      (held + group?.left.orEmpty()).filter { it.isAlive }.distinctBy { it.pid() }.filter { it.pid() != process.pid() } +
+      listOfNotNull(process.toHandle().takeIf { process.isAlive })
     }
-    // Once more, before anything is killed: what a helper started is tied to the agent through that helper only.
-    family.lookUnder()
-    val held = family.held()
-    for (member in held) if (member.isAlive) member.destroyForcibly()
-    val end = family.killGroup()
-    if (end.untied > 0) LOG.info("j3 agent stop: ${end.untied} ${if (end.untied == 1) "process" else "processes"} not ended: could not be tied to the agent")
-    // A killed process takes a moment to go.
-    try {
-      CompletableFuture.allOf(*held.map { it.onExit() }.toTypedArray()).get(STOP_KILLED_MS, TimeUnit.MILLISECONDS)
+    catch (_: Exception) {
+      listOf(process.toHandle())
     }
-    catch (_: InterruptedException) {
+    // A group that was listed and not as empty, with nothing left that is known: what it holds is not known.
+    ended.complete(AgentEnd(left, unsure = group != null && family.leadsGroup && !group.empty && left.isEmpty()))
+    // After the completion: a close can wait for a read of the stream that is under way.
+    step("the close of the agent's input") { process.outputStream.close() }
+    step("the close of the agent's output") { process.inputStream.close() }
+    step("the close of the agent's errors") { process.errorStream.close() }
+  }
+  try {
+    val members = try {
+      withContext(Dispatchers.IO) { family.members() }
     }
-    catch (_: java.util.concurrent.TimeoutException) {
+    catch (e: Exception) {
+      LOG.warning("j3 agent stop: the listing of the agent's processes failed: ${e.message ?: e.javaClass.simpleName}")
+      listOf(process.toHandle())
     }
-    catch (_: java.util.concurrent.ExecutionException) {
-    }
-    val left = (held + end.left).filter { it.isAlive }.distinct()
-    // A group that was not listed as empty, with nothing left that is known: what it holds is not known.
-    ended.complete(AgentEnd(left, unsure = family.leadsGroup && !end.empty && left.isEmpty()))
-  }, "j3-agent-stop").apply { isDaemon = true }.start()
+    for (member in members) step("the request to end ${member.pid()}") { member.destroy() }
+    Thread({
+      try {
+        try {
+          val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_GRACE_MS)
+          while (System.nanoTime() < until && members.any { it.isAlive }) {
+            step("a look at the agent's processes") { family.look() }
+            step("a look at the agent's processes") { family.lookUnder() }
+            Thread.sleep(STOP_LOOK_MS)
+          }
+        }
+        catch (_: InterruptedException) {
+        }
+        // Once more, before anything is killed: what a helper started is tied to the agent through that helper only.
+        step("a look at the agent's processes") { family.lookUnder() }
+        held = members
+        step("the list of the agent's processes") { held = family.held() }
+        for (member in held) step("the kill of ${member.pid()}") { if (member.isAlive) member.destroyForcibly() }
+        step("the end of the agent's group") {
+          val group = family.killGroup()
+          end = group
+          if (group.untied > 0) LOG.info("j3 agent stop: ${group.untied} ${if (group.untied == 1) "process" else "processes"} not ended: could not be tied to the agent")
+        }
+      }
+      finally {
+        finish()
+      }
+    }, "j3-agent-stop").apply { isDaemon = true }.start()
+  }
+  catch (e: Throwable) {
+    // The thread that ends the agent did not start.
+    finish()
+    throw e
+  }
   return ended
 }
 

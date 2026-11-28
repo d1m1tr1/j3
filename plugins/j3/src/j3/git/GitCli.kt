@@ -311,7 +311,7 @@ internal fun pidsInGroup(group: Long, ps: List<String> = PS_LIST): Set<Long>? {
     return null
   }
   try {
-    lister.outputStream.close()
+    try { lister.outputStream.close() } catch (_: IOException) {}
     val text = java.util.concurrent.atomic.AtomicReference<String>()
     // Read on the side: a read here would have no time limit.
     val reader = Thread({
@@ -362,7 +362,7 @@ private const val MAX_ANCESTORS = 64
  * is not it. After the command has ended nothing is looked for: a number of a process or of a group can by then
  * belong to another program.
  */
-internal class Family(
+internal open class Family(
   val process: Process, private val grouped: Boolean = false, private val began: java.time.Instant? = null,
   /** The command that lists every process with its group. */
   private val ps: List<String> = PS_LIST,
@@ -382,7 +382,7 @@ internal class Family(
   private fun runs(): Boolean = process.isAlive && process.toHandle().isAlive
 
   /** Notes what the command has started by now. Nothing is noted once the command has ended. */
-  fun look() {
+  open fun look() {
     if (!runs()) return
     val found = ArrayList<ProcessHandle>()
     process.descendants().forEach { found += it }
@@ -420,7 +420,7 @@ internal class Family(
    * command: it, or a process above it, is the command or one that was seen while the command ran. Every other
    * process is left alone and counted. The rounds end at the first listing that is empty.
    */
-  fun killGroup(): GroupEnd {
+  open fun killGroup(): GroupEnd {
     if (!grouped || began == null) return GroupEnd(false, 0)
     val leader = process.pid()
     val left = LinkedHashSet<ProcessHandle>()
@@ -470,7 +470,7 @@ internal class Family(
    * one that was seen and still runs is the command's. Asked before such a process is killed: after that nothing
    * ties what it started to the command.
    */
-  fun lookUnder() {
+  open fun lookUnder() {
     val held = synchronized(seen) { ArrayList(seen) }
     val found = ArrayList<ProcessHandle>()
     for (handle in held) {
@@ -484,10 +484,10 @@ internal class Family(
   }
 
   /** What was seen by now, then the command itself. Nothing is looked for. */
-  fun held(): List<ProcessHandle> = synchronized(seen) { ArrayList(seen) + process.toHandle() }
+  open fun held(): List<ProcessHandle> = synchronized(seen) { ArrayList(seen) + process.toHandle() }
 
   /** What the command was seen to start, by now and before, then the command itself. */
-  fun members(): List<ProcessHandle> {
+  open fun members(): List<ProcessHandle> {
     look()
     val group = inGroup()
     return synchronized(seen) {

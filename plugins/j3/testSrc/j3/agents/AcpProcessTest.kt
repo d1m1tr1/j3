@@ -209,6 +209,132 @@ class AcpProcessTest {
     }
   }
 
+  /** A process that does not end when it is asked to: it has to be killed. */
+  private fun stubborn(): Process {
+    val process = ProcessBuilder("/bin/sh", "-c", "trap '' TERM; echo ready; while :; do /bin/sleep 0.05; done").start()
+    process.inputStream.read()
+    return process
+  }
+
+  /** [process] with a kill that throws when [fails], and streams that say whether they were closed. */
+  private class Watched(private val process: Process, private val fails: Boolean) : Process() {
+    val closed = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private val output = object : java.io.OutputStream() {
+      override fun write(b: Int) {}
+      override fun close() { closed += "output" }
+    }
+    private fun input(name: String) = object : java.io.InputStream() {
+      override fun read() = -1
+      // A close that fails does not skip the streams after it.
+      override fun close() { closed += name; throw java.io.IOException("close of $name failed") }
+    }
+    private val input = input("input")
+    private val error = input("error")
+    override fun getOutputStream() = output
+    override fun getInputStream() = input
+    override fun getErrorStream() = error
+    override fun waitFor() = process.waitFor()
+    override fun exitValue() = process.exitValue()
+    override fun isAlive() = process.isAlive
+    override fun pid() = process.pid()
+    override fun toHandle(): ProcessHandle = if (fails) Unkillable(process.toHandle()) else process.toHandle()
+    override fun onExit(): java.util.concurrent.CompletableFuture<Process> = process.onExit().thenApply { this }
+    override fun destroy() { if (fails) error("the kill failed") else process.destroy() }
+    override fun destroyForcibly(): Process { if (fails) error("the kill failed") else process.destroyForcibly(); return this }
+  }
+
+  /** A process whose every kill throws. */
+  private class Unkillable(private val handle: ProcessHandle) : ProcessHandle by handle {
+    override fun destroy(): Boolean = error("the kill failed")
+    override fun destroyForcibly(): Boolean = error("the kill failed")
+  }
+
+  @Test
+  fun `a stop whose listing of the family throws still ends the agent`() = agentTest { _ ->
+    val process = stubborn()
+    try {
+      val family = object : j3.git.Family(process) {
+        override fun members(): List<ProcessHandle> = error("the listing failed")
+      }
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      // The stop threw, and the agent's own process is seen dead.
+      assertEquals(listOf(false, true), listOf(process.isAlive, end.allEnded))
+    }
+    finally {
+      process.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a look that throws while an agent is stopped does not skip the kills`() = agentTest { _ ->
+    val process = stubborn()
+    val helper = stubborn()
+    try {
+      val family = object : j3.git.Family(process) {
+        override fun look() = error("the look failed")
+        override fun lookUnder() = error("the look failed")
+        override fun held(): List<ProcessHandle> = listOf(helper.toHandle(), process.toHandle())
+        override fun killGroup(): j3.git.GroupEnd = error("the listing failed")
+      }
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, false, true), listOf(process.isAlive, helper.isAlive, end.allEnded))
+    }
+    finally {
+      process.destroyForcibly()
+      helper.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `one process whose kill throws does not save the others, and the stop names it`() = agentTest { _ ->
+    val process = stubborn()
+    val first = stubborn()
+    val second = stubborn()
+    try {
+      val family = object : j3.git.Family(process) {
+        override fun members(): List<ProcessHandle> = held()
+        override fun held(): List<ProcessHandle> = listOf(Unkillable(first.toHandle()), second.toHandle(), process.toHandle())
+      }
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, false, true), listOf(process.isAlive, second.isAlive, first.isAlive))
+      assertEquals(listOf(false, listOf(first.pid())), listOf(end.allEnded, end.notEnded.map { it.pid() }))
+    }
+    finally {
+      process.destroyForcibly()
+      first.destroyForcibly()
+      second.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a stop that could not kill the agent's own process says that it has not ended, and closes its streams`() = agentTest { _ ->
+    val process = stubborn()
+    try {
+      val watched = Watched(process, fails = true)
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(j3.git.Family(watched)).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(true, false, listOf(process.pid())), listOf(process.isAlive, end.allEnded, end.notEnded.map { it.pid() }))
+      withTimeout(5_000) { while (watched.closed.size < 3) delay(20) }
+      assertEquals(setOf("output", "input", "error"), watched.closed.toSet())
+    }
+    finally {
+      process.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a stop closes the streams of the agent's process`() = agentTest { _ ->
+    val process = stubborn()
+    try {
+      val watched = Watched(process, fails = false)
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(j3.git.Family(watched)).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, true), listOf(process.isAlive, end.allEnded))
+      withTimeout(5_000) { while (watched.closed.size < 3) delay(20) }
+    }
+    finally {
+      process.destroyForcibly()
+    }
+  }
+
   @Test
   fun `a missing command fails with a plain message`() = agentTest { background ->
     val error = runCatching { startAgentProcess(background, listOf("/nonexistent/agent"), Path.of("/tmp"), emptyMap()) {} }.exceptionOrNull()
