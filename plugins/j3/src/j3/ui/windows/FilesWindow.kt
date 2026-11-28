@@ -1,6 +1,10 @@
 package j3.ui.windows
 
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.components.service
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
@@ -20,5 +24,19 @@ internal class FilesWindowFactory : ToolWindowFactory, DumbAware {
     content.setDisposer(files)
     content.isCloseable = false
     toolWindow.contentManager.addContent(content)
+    toolWindow.setTitleActions(listOf(object : DumbAwareAction("Locate Open File", "Select the file of the editor tab in front", J3Icons.Locate) {
+      override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+      /** The file of the editor tab in front, when it is a file on disk. */
+      private fun inFront() = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.takeIf { it.isInLocalFileSystem && !it.isDirectory }
+
+      override fun update(e: AnActionEvent) {
+        e.presentation.isEnabled = controller.state.value != null && inFront() != null
+      }
+
+      override fun actionPerformed(e: AnActionEvent) {
+        inFront()?.let { files.locate(it.path) }
+      }
+    }))
   }
 }

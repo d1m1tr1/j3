@@ -142,3 +142,12 @@ fun changesEmptyText(thread: Boolean, scratch: Boolean): String? = when {
  * when it is a thread's. A file or a diff keeps the thread [before] it. With no tab at all there is none.
  */
 fun threadAfterTabChange(before: String?, threadTab: String?, anyTab: Boolean): String? = threadTab ?: if (anyTab) before else null
+
+/** The most characters of a thread's title that a window's header shows beside the window's name. */
+private const val HEADER_WORDS = 28
+
+/** [title] as a header shows it: one line, and cut with `…` when it is long. The header is as narrow as its window. */
+fun headerWords(title: String): String {
+  val line = title.replace(Regex("\\s+"), " ").trim()
+  return if (line.length <= HEADER_WORDS) line else line.take(HEADER_WORDS - 1).trimEnd() + "…"
+}

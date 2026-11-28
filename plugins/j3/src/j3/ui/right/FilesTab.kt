@@ -186,6 +186,24 @@ internal class FilesTab(
     removeAll()
   }
 
+  /**
+   * Selects the file at [absolutePath] in the tree, when it is inside the folder of the thread that is shown. The
+   * disk is asked off the UI thread. A file of another place is said in the line under the tree.
+   */
+  fun locate(absolutePath: String) {
+    val now = thread ?: return
+    scope.launch {
+      val inside = withContext(Dispatchers.IO) { insideFolder(Path.of(now.folder), absolutePath) }
+      // The window may have gone on to another thread while the disk was read.
+      if (thread?.threadId != now.threadId || thread?.folder != now.folder) return@launch
+      if (inside == null) status.text = "${absolutePath.substringAfterLast('/')} is not inside the thread's folder."
+      else {
+        status.text = ""
+        choices.pickFile(now.threadId, inside.relative)
+      }
+    }
+  }
+
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
     "files=${paths.size} rows=${rows?.map { it.name + (it.mark?.let { mark -> " $mark" } ?: "") }} selected=${thread?.threadId?.let { choices.fileOf(it) }} " +

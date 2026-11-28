@@ -65,6 +65,7 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
         WindowRule.PLACED -> if (dressed.add(id)) J3Window.of(id)?.let { known ->
           window.stripeTitle = known.title
           window.setIcon(J3Icons.of(known))
+          keepHeaderIcons(window)
           TOGGLE_ACTIONS[known]?.let { ActionManagerEx.getInstanceEx().bindShortcuts(it, com.intellij.ide.actions.ActivateToolWindowAction.Manager.getActionIdForToolWindow(id)) }
         }
       }

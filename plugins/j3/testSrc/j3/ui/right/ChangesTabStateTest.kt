@@ -232,4 +232,42 @@ class ChangesTabStateTest {
     // Nothing else changed: the note does not say that nothing did.
     assertEquals("2 files with names j3 cannot show are left out.", changesTabState(ChangeScope.THIS_TURN, ThreadChanges(emptyList(), null, base = "abc", unnamed = 2), null).note)
   }
+
+  // --- the header of the Changes window -----------------------------------------------------------------------------
+
+  @Test
+  fun `the scope drop-down says the scope that is shown and offers the scopes of the thread`() {
+    val taken = TurnSnapshot.Taken(3)
+    assertEquals(ScopeMenu("This turn", listOf(ChangeScope.SINCE_START, ChangeScope.THIS_TURN, ChangeScope.UNCOMMITTED)), scopeMenu(ChangeScope.THIS_TURN, taken))
+    assertEquals("Uncommitted", scopeMenu(ChangeScope.UNCOMMITTED, taken).label)
+    assertEquals("Since start", scopeMenu(ChangeScope.SINCE_START, taken).label)
+    // A thread whose last turn has no snapshot has no "This turn": the drop-down says what is shown in its place.
+    assertEquals(ScopeMenu("Since start", listOf(ChangeScope.SINCE_START, ChangeScope.UNCOMMITTED)), scopeMenu(ChangeScope.THIS_TURN, TurnSnapshot.None))
+  }
+
+  @Test
+  fun `the line under the header counts the files and the lines, and says how many files the branch changed`() {
+    val branch = ThreadChanges((1..18).map { change("f$it.kt") }, null, base = "abc")
+    val two = ThreadChanges(listOf(change("src/Composer.kt", 14, 2), change("test/ComposerPasteTest.kt", 88, 0, ChangeKind.ADDED)), null, base = "abc")
+    assertEquals(ChangesSummary("2 files", "+102", "−2", "branch: 18 files"), changesSummary(ChangeScope.THIS_TURN, two, branch))
+    val one = ThreadChanges(listOf(change("a.kt", 3, 1)), null, base = "abc")
+    assertEquals(ChangesSummary("1 file", "+3", "−1", "branch: 1 file"), changesSummary(ChangeScope.UNCOMMITTED, one, one))
+    // Nothing changed: no counts of lines.
+    assertEquals(ChangesSummary("0 files", null, null, "branch: 18 files"), changesSummary(ChangeScope.THIS_TURN, ThreadChanges(emptyList(), null, base = "abc"), branch))
+    // Since start is the branch: it is not said twice.
+    assertEquals(ChangesSummary("18 files", "+18", "−0", null), changesSummary(ChangeScope.SINCE_START, branch, branch))
+    // The branch is not read yet, or cannot be read.
+    assertEquals(ChangesSummary("2 files", "+102", "−2", null), changesSummary(ChangeScope.THIS_TURN, two, null))
+    assertEquals(ChangesSummary("2 files", "+102", "−2", null), changesSummary(ChangeScope.THIS_TURN, two, ThreadChanges(emptyList(), "not a git repository")))
+  }
+
+  @Test
+  fun `the line counts the files that are not listed, and gives no line totals for a list that is cut`() {
+    val cut = ThreadChanges(listOf(change("a.kt", 3, 1), change("b.kt", 1, 0)), null, notListed = 40, base = "abc", unnamed = 1)
+    assertEquals(ChangesSummary("43 files", null, null, null), changesSummary(ChangeScope.SINCE_START, cut, cut))
+    assertEquals(ChangesSummary("1 file", "+3", "−1", "branch: 43 files"), changesSummary(ChangeScope.THIS_TURN, ThreadChanges(listOf(change("a.kt", 3, 1)), null), cut))
+    // Not read yet, or a problem: the line is not there, and the note says the problem.
+    assertNull(changesSummary(ChangeScope.THIS_TURN, null, cut))
+    assertNull(changesSummary(ChangeScope.THIS_TURN, ThreadChanges(emptyList(), SNAPSHOT_GONE), cut))
+  }
 }

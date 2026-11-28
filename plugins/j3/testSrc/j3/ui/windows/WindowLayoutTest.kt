@@ -119,4 +119,13 @@ class WindowLayoutTest {
     // The last tab closed: the welcome page is in front, and nothing is about the thread that was.
     assertNull(threadAfterTabChange(before = "A", threadTab = null, anyTab = false))
   }
+
+  @Test
+  fun `a header shows a thread's title on one line, cut when it is long`() {
+    assertEquals("Worktree cleanup", headerWords("Worktree cleanup"))
+    assertEquals("Fix paste into composer", headerWords("  Fix paste\n into   composer "))
+    assertEquals("Add expiring draft share li…", headerWords("Add expiring draft share links to posts"))
+    assertEquals(28, headerWords("Add expiring draft share links to posts").length)
+    assertEquals("", headerWords(" "))
+  }
 }

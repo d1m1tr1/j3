@@ -14,6 +14,34 @@ fun scopesFor(turn: TurnSnapshot): List<ChangeScope> = if (turn == TurnSnapshot.
 /** The scope the tab shows for the scope [picked]: "This turn" gives way to since start while the last turn has no snapshot. */
 fun scopeShown(picked: ChangeScope, turn: TurnSnapshot): ChangeScope = if (picked in scopesFor(turn)) picked else ChangeScope.SINCE_START
 
+/** The scope drop-down beside the title of Changes: the scope that is shown, and the scopes it offers. */
+data class ScopeMenu(val label: String, val entries: List<ChangeScope>)
+
+fun scopeMenu(picked: ChangeScope, turn: TurnSnapshot): ScopeMenu = ScopeMenu(scopeShown(picked, turn).label, scopesFor(turn))
+
+/**
+ * The line under the header of Changes: `2 files  +102  −2` at the left, `branch: 18 files` at the right. [added]
+ * and [removed] are null when nothing changed, and for a list that is cut: its totals are not those of the changes.
+ */
+data class ChangesSummary(val files: String, val added: String?, val removed: String?, val branch: String?)
+
+private fun filesText(count: Int): String = if (count == 1) "1 file" else "$count files"
+
+/** Every changed file of [changes], listed or not. */
+private fun fileCount(changes: ThreadChanges): Int = changes.files.size + changes.notListed + changes.unnamed
+
+/**
+ * The line for [changes] read in [scope]. [sinceStart] is what the thread's branch changed since the thread started.
+ * It is not said for the scope Since start, which is that list, or while it is not read. Null while [changes] are
+ * not read, and when they cannot be read.
+ */
+fun changesSummary(scope: ChangeScope, changes: ThreadChanges?, sinceStart: ThreadChanges?): ChangesSummary? {
+  if (changes == null || changes.problem != null) return null
+  val whole = changes.files.isNotEmpty() && changes.notListed == 0 && changes.unnamed == 0
+  val branch = sinceStart?.takeIf { scope != ChangeScope.SINCE_START && it.problem == null }?.let { "branch: ${filesText(fileCount(it))}" }
+  return ChangesSummary(filesText(fileCount(changes)), if (whole) "+${changes.added}" else null, if (whole) "−${changes.removed}" else null, branch)
+}
+
 /**
  * What the user picked in a thread's Changes tab. [selected] is a path relative to the thread's folder. [notice] is a
  * line about a file that was asked for and cannot be shown.

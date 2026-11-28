@@ -32,6 +32,7 @@ import j3.changes.ChangeKind
 import j3.changes.ChangesReader
 import j3.changes.FileChange
 import j3.review.ReviewComments
+import j3.ui.J3Colors
 import j3.review.commentTarget
 import j3.ui.chat.J3_DIFF_PATH
 import j3.ui.chat.J3_DIFF_THREAD
@@ -102,35 +103,6 @@ internal fun plainText(): JBTextArea = JBTextArea().apply {
   isFocusable = false
 }
 
-/** A button of a strip of choices: plain text, and an outline round the one that is shown. */
-internal class StripButton(text: String) : JButton(text) {
-  var shown: Boolean = false
-    set(value) {
-      field = value
-      restyle()
-    }
-
-  init {
-    isOpaque = false
-    isContentAreaFilled = false
-    isFocusPainted = false
-    isRolloverEnabled = false
-    restyle()
-  }
-
-  // The look and feel's own button is a filled one: this one stays plain when the theme changes.
-  override fun updateUI() {
-    setUI(javax.swing.plaf.basic.BasicButtonUI())
-    restyle()
-  }
-
-  private fun restyle() {
-    val outline = if (shown) JBUI.Borders.customLine(JBColor.border(), 1, 1, 0, 1) else JBUI.Borders.empty(1, 1, 0, 1)
-    border = JBUI.Borders.compound(outline, JBUI.Borders.empty(5, 11))
-    foreground = if (shown) UIUtil.getLabelForeground() else UIUtil.getContextHelpForeground()
-  }
-}
-
 /** One changed file as a row: its name, the folder dim, and its counts at the right. */
 private class ChangeRow : JPanel(BorderLayout()), ListCellRenderer<FileChange> {
   private val name = SimpleColoredComponent()
@@ -186,8 +158,16 @@ internal class ChangesTab(
   private val pushes: StateFlow<Map<String, j3.git.PushState>> = MutableStateFlow(emptyMap()),
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
-  private val chips = ChangeScope.entries.associateWith { scope -> StripButton(scope.label).also { it.addActionListener { _ -> pickScope(scope) } } }
-  private val totals = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
+  private val counts = SimpleColoredComponent().apply { isOpaque = false; font = JBUI.Fonts.smallFont() }
+  private val branchCount = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+  private val summaryLine = JPanel(BorderLayout()).apply {
+    isOpaque = false
+    add(counts, BorderLayout.WEST)
+    add(branchCount, BorderLayout.EAST)
+  }
+
+  /** What [summaryLine] says, for whoever checks the window without looking at it. */
+  private var summaryText = ""
   private val note = plainText()
   private val files = CollectionListModel<FileChange>()
   private val row = ChangeRow()
@@ -240,14 +220,8 @@ internal class ChangesTab(
 
   init {
     Disposer.register(this, diff)
-    val header = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(2), 0)).apply {
-      isOpaque = false
-      for (chip in chips.values) add(chip)
-      add(totals.apply { border = JBUI.Borders.emptyLeft(10) })
-    }
     val top = JPanel(VerticalLayout(JBUI.scale(4))).apply {
-      border = JBUI.Borders.emptyTop(6)
-      add(header.apply { border = JBUI.Borders.empty(0, 8) })
+      add(summaryLine.apply { border = JBUI.Borders.empty(0, 12, 2, 12) })
       add(note.apply { border = JBUI.Borders.empty(0, 12) })
       add(listScroll)
     }
@@ -316,7 +290,7 @@ internal class ChangesTab(
 
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
-    "files=${files.items.map { it.path }} selected=${state?.selected} scope=${state?.scope} chips=${chips.filter { it.value.isVisible }.keys.map { it.label }} " +
+    "files=${files.items.map { it.path }} selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { it.label }}" }} summary='$summaryText' " +
     "note=${state?.note} diff=${shown?.path} viewer=${viewer != null} " +
     "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' comment='${commentButton.text}' enabled=${commentButton.isEnabled} message='${message.text}' status='${status.text}'"
 
@@ -329,7 +303,31 @@ internal class ChangesTab(
     addComment()
   }
 
-  private fun pickScope(scope: ChangeScope) {
+  /** The scope drop-down of the header, for the thread that is shown. Null when there is none: no thread, or one with no repository. */
+  fun scopeMenu(): ScopeMenu? = thread?.let { scopeMenu(choices.choiceOf(it.threadId).scope, it.turnSnapshot) }
+
+  /** The scope that is shown now. */
+  fun scopeShownNow(): ChangeScope? = thread?.let { scopeShown(choices.choiceOf(it.threadId).scope, it.turnSnapshot) }
+
+  /** Reads the folder of the thread in front again. */
+  fun refresh() = actions.refresh()
+
+  /** Fills the line under the header. */
+  private fun showSummary(summary: ChangesSummary?, busy: Boolean) {
+    counts.clear()
+    val dim = SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)
+    if (summary != null) {
+      counts.append(summary.files, dim)
+      summary.added?.let { counts.append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.green)) }
+      summary.removed?.let { counts.append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.red)) }
+    }
+    if (busy) counts.append(if (summary == null) "refreshing…" else "  refreshing…", dim)
+    branchCount.text = summary?.branch.orEmpty()
+    summaryText = listOfNotNull(summary?.files, summary?.added, summary?.removed, if (busy) "refreshing…" else null, summary?.branch).joinToString(" ")
+    summaryLine.isVisible = summary != null || busy
+  }
+
+  fun pickScope(scope: ChangeScope) {
     val id = thread?.threadId ?: return
     choices.choose(id) { it.copy(scope = scope, notice = null) }
     // The other scope may not be read yet.
@@ -345,7 +343,7 @@ internal class ChangesTab(
     pushButton.isEnabled = !running
     pushText.text = line?.text.orEmpty()
     pushText.isVisible = line != null
-    pushText.foreground = if (line?.problem == true) JBColor.RED else UIUtil.getLabelForeground()
+    pushText.foreground = if (line?.problem == true) J3Colors.red else UIUtil.getLabelForeground()
     pushConfirm.isVisible = line?.confirm == true
     shownLink = line?.link
     pullRequest.isVisible = line?.link != null
@@ -370,8 +368,7 @@ internal class ChangesTab(
     if (now == null) {
       state = null
       fill(emptyList(), null)
-      for (chip in chips.values) chip.isVisible = false
-      totals.text = ""
+      showSummary(null, false)
       note.text = ""
       note.isVisible = false
       commitButton.isEnabled = false
@@ -381,7 +378,6 @@ internal class ChangesTab(
       return
     }
     val choice = choices.choiceOf(now.threadId)
-    val offered = scopesFor(now.turnSnapshot)
     val changes = when (scopeShown(choice.scope, now.turnSnapshot)) {
       ChangeScope.SINCE_START -> now.sinceStart
       ChangeScope.THIS_TURN -> now.thisTurn
@@ -389,14 +385,10 @@ internal class ChangesTab(
     }
     val state = changesTabState(scopeShown(choice.scope, now.turnSnapshot), changes, choice.selected, choice.notice)
     this.state = state
-    for ((scope, chip) in chips) {
-      chip.isVisible = scope in offered
-      chip.shown = scope == state.scope
-    }
-    totals.text = listOf(state.totals, if (busy || changes == null) "refreshing…" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+    showSummary(changesSummary(state.scope, changes, now.sinceStart), busy || changes == null)
     note.text = state.note.orEmpty()
     note.isVisible = state.note != null
-    note.foreground = if (state.problem) JBColor.RED else UIUtil.getContextHelpForeground()
+    note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
     row.dots = state.scope == ChangeScope.SINCE_START
     fill(state.files, state.selected)
     commitButton.isEnabled = true

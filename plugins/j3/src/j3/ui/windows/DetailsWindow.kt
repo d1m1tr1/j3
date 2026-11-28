@@ -7,6 +7,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.openapi.wm.ex.ToolWindowEx
 import j3.ui.panel.ThreadPanel
 import j3.ui.panel.ThreadPanelController
 import j3.workspace.J3Workspace
@@ -23,5 +24,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val state by controller.state.collectAsState()
       ThreadPanel(state, controller.actions)
     }
+    // Beside the title, dim: the thread the details are of.
+    (toolWindow as? ToolWindowEx)?.setTabActions(DimTitleAction { controller.state.value?.title })
   }
 }
