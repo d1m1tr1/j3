@@ -75,6 +75,12 @@ private fun typeOf(file: VirtualFile): String? {
   return typeWord(type.displayName, known = type !is com.intellij.openapi.fileTypes.UnknownFileType)
 }
 
+/**
+ * True when the bar keeps [own] for a place of it. The parent of [own] does not say this: the bar takes a component
+ * out of the window while its place is hidden, and puts it back when the place is shown again.
+ */
+internal fun holdsPlace(inPlace: JComponent?, own: JComponent): Boolean = inPlace === own
+
 private class J3StatusWidget(private val project: Project, private val scope: CoroutineScope) : CustomStatusBarWidget {
   private val crumbs = JBLabel().apply {
     foreground = J3Colors.dim
@@ -131,6 +137,17 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
         front.value = event.newFile
       }
     })
+    // When the application ends, what [dispose] hands to the UI thread is not done any more. The closing of the
+    // project is said on the UI thread before that: the place is given back there.
+    com.intellij.openapi.application.ApplicationManager.getApplication().messageBus.connect(own)
+      .subscribe(com.intellij.openapi.project.ProjectCloseListener.TOPIC, object : com.intellij.openapi.project.ProjectCloseListener {
+        override fun projectClosing(project: Project) {
+          if (project !== this@J3StatusWidget.project) return
+          disposed = true
+          val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+          onUi(application.isDispatchThread, later = { step -> application.invokeLater(step, ModalityState.any()) }) { giveBack(statusBar) }
+        }
+      })
     // The place is taken again when the platform puts its own path there, which it does when the window's settings change.
     crumbs.addHierarchyListener { event ->
       if (!disposed && event.changeFlags and java.awt.event.HierarchyEvent.PARENT_CHANGED.toLong() != 0L && crumbs.parent == null) {
@@ -157,10 +174,13 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     bar = null
     // The bar is Swing's: looked at and changed on the UI thread only, and not through the scope that has just ended.
     val application = com.intellij.openapi.application.ApplicationManager.getApplication()
-    onUi(application.isDispatchThread, later = { step -> application.invokeLater(step, ModalityState.any()) }) {
-      // The place is given back only if these words are in it.
-      if (crumbs.parent != null) (statusBar as? IdeStatusBarImpl)?.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, null)
-    }
+    onUi(application.isDispatchThread, later = { step -> application.invokeLater(step, ModalityState.any()) }) { giveBack(statusBar) }
+  }
+
+  /** Gives the place at the left back to the bar, if the bar keeps these words for it. On the UI thread. */
+  private fun giveBack(statusBar: StatusBar?) {
+    val impl = statusBar as? IdeStatusBarImpl ?: return
+    if (holdsPlace(impl.getWidgetComponent(IdeStatusBarImpl.NAVBAR_WIDGET_KEY), crumbs)) impl.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, null)
   }
 
   /**
