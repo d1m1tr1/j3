@@ -75,6 +75,11 @@ class HeldKey<K> {
     held = key
   }
 
+  /** Forgets the press that was taken: the focus left, and the release of the key will not be seen here. */
+  fun letGo() {
+    held = null
+  }
+
   /** True when this event belongs to the press that was taken; letting the key go ends it. */
   fun swallows(key: K, released: Boolean): Boolean {
     if (held == null || held != key) return false

@@ -128,15 +128,20 @@ fun readFacts(a: Attachment): AttachmentFacts? {
 }
 
 private const val THUMBNAIL_MAX_POINTS = 400_000_000L
+private const val THUMBNAIL_READ_POINTS = 4_000_000L
 
 /**
  * Every how many points of a picture of [width] by [height] are read for a small picture of [targetWidth] by
- * [targetHeight]: as few as still fill it. Null for a picture that is not read at all: one with no size, or with
+ * [targetHeight]: as few as still fill it, and so few that no more than four million points are read. Null for a picture that is not read at all: one with no size, or with
  * more points than any picture a person attaches.
  */
 fun thumbnailSampling(width: Int, height: Int, targetWidth: Int, targetHeight: Int): Int? {
   if (width <= 0 || height <= 0 || width.toLong() * height > THUMBNAIL_MAX_POINTS) return null
-  return minOf(width / targetWidth.coerceAtLeast(1), height / targetHeight.coerceAtLeast(1)).coerceAtLeast(1)
+  val fill = minOf(width / targetWidth.coerceAtLeast(1), height / targetHeight.coerceAtLeast(1)).coerceAtLeast(1)
+  // A long and thin picture fills the frame at every point of its short side: it is thinned out until what is read is small.
+  var sampling = fill
+  while (width.toLong() / sampling * (height.toLong() / sampling).coerceAtLeast(1) > THUMBNAIL_READ_POINTS) sampling++
+  return sampling
 }
 
 /** The start of a text, as much as is drawn at once, and whether the text goes on after it ([cut]). */

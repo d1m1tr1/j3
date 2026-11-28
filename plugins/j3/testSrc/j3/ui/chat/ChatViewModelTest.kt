@@ -812,6 +812,10 @@ class ChatViewModelTest {
       assertEquals("rm -rf other && make test", model.await { s -> s.quick.scripts.any { "other" in it.command } }.quick.scripts.single().command)
       java.nio.file.Files.delete(file)
       assertEquals(QuickActions(emptyList(), canAdd = true), model.await { it.quick.scripts.isEmpty() }.quick)
+      // What the watcher keeps of a file is a short mark of its text, however long the file is.
+      assertEquals(64, textMark(folder.resolve("big").also { java.nio.file.Files.writeString(it, "x".repeat(300_000)) }).length)
+      assertEquals(textMark(folder.resolve("big")), textMark(folder.resolve("big")))
+      assertEquals(false, textMark(folder.resolve("big")) == textMark(folder.resolve("other").also { java.nio.file.Files.writeString(it, "x".repeat(299_999) + "y") }))
     }
   }
 
@@ -827,6 +831,12 @@ class ChatViewModelTest {
       val comment = comments.add(id, "README.md", 2, 2, "quoted", "Say why.")
       assertEquals(false, model.approveByEnter(waiting.enter!!))
       comments.remove(id, comment.id)
+      // A long paste that is still on its way into the box: Enter is for the message it belongs to.
+      model.pastePending("a long paste")
+      assertEquals(true, model.pastePending)
+      assertEquals(false, model.approveByEnter(waiting.enter!!))
+      model.pasteSettled("a long paste")
+      assertEquals(false, model.pastePending)
       assertEquals(true, model.approveByEnter(waiting.enter!!))
     }
   }

@@ -249,7 +249,7 @@ fun Composer(
             }
             if (longPaste(agentTakesFiles = true, saved = added?.attachments?.isNotEmpty() == true) != LongPaste.CHIP) {
               // At the caret, and in place of nothing: what is selected by now is not what the paste was for.
-              input.edit { replace(selection.max, selection.max, pasted.text) }
+              input.edit { replace(selection.end, selection.end, pasted.text) }
               refusal = "The pasted text could not be made into a file, so it stays in the message."
             }
           }
@@ -298,6 +298,11 @@ fun Composer(
     touched()
     // Nobody would answer: what was typed stays in the box.
     if (state.missingAgent != null) return
+    // A long paste is still being made into a file: the message would go without it.
+    if (model.pastePending) {
+      refusal = "The pasted text is still being attached. Send again in a moment."
+      return
+    }
     val text = input.text.toString()
     if (text.isBlank() && state.comments.isEmpty() && attachments.isEmpty()) return
     if (attachments.isEmpty()) {
@@ -508,7 +513,7 @@ fun Composer(
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
         .fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).focusRequester(boxFocus)
         // The focus coming to the box is a touch of it: a key held down elsewhere is not a press for a request here.
-        .onFocusChanged { if (it.isFocused) quietSince = monotonicMs() }.onPreviewKeyEvent { event ->
+        .onFocusChanged { if (it.isFocused) quietSince = monotonicMs() else heldKey.letGo() }.onPreviewKeyEvent { event ->
         // A key held down after it picked from a menu repeats; the repeats are not for the box.
         if (heldKey.swallows(event.key, released = event.type == KeyEventType.KeyUp)) return@onPreviewKeyEvent true
         // Any other key is a touch of the box, at once: Enter just after it was not meant for a request.

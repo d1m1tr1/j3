@@ -137,4 +137,13 @@ class ComposerTriggersTest {
     // Let go and pressed again: an ordinary key.
     assertFalse(held.swallows("Enter", released = false))
   }
+
+  @Test
+  fun `a key that was taken is let go when the focus leaves, so a later press of it is a press again`() {
+    val held = HeldKey<String>()
+    held.take("Tab")
+    assertEquals(true, held.swallows("Tab", released = false))
+    held.letGo()
+    assertEquals(false, held.swallows("Tab", released = false))
+  }
 }

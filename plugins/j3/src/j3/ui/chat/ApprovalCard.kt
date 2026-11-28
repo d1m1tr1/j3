@@ -46,14 +46,12 @@ fun openRequests(items: List<TranscriptItem>, running: Boolean, question: Boolea
 }
 
 /**
- * Whether the card of a request can be seen: all of it lies in the window of the list. A card taller than the window
- * counts when its end, where the buttons are, is in the window and the card fills the window above them. All four
- * are places down the window, in the same measure. A card or a window with no height was not measured, and is not seen.
+ * Whether the card of a request can be seen: all of it lies in the window of the list, what it is about and its
+ * buttons. A card taller than the window never does. All four are places down the window, in the same measure, the
+ * card's as it is laid out and not as it is cut off. A card or a window with no height was not measured, and is not seen.
  */
-fun cardInView(cardTop: Int, cardBottom: Int, viewTop: Int, viewBottom: Int): Boolean {
-  if (cardBottom <= cardTop || viewBottom <= viewTop || cardBottom > viewBottom) return false
-  return cardTop >= viewTop || (cardBottom - cardTop > viewBottom - viewTop && cardBottom - viewTop >= (viewBottom - viewTop) / 2)
-}
+fun cardInView(cardTop: Int, cardBottom: Int, viewTop: Int, viewBottom: Int): Boolean =
+  cardBottom > cardTop && viewBottom > viewTop && cardTop >= viewTop && cardBottom <= viewBottom
 
 /**
  * Where the card of the request Enter is for, and the list it is in, were last drawn: the top and the bottom of

@@ -109,6 +109,20 @@ data class ChatState(
   val placeHasBranch: Boolean = false,
 )
 
+/** A short mark of what [file] holds: another text has another mark. Read through a small buffer, whatever the size of the file. */
+fun textMark(file: Path): String {
+  val digest = java.security.MessageDigest.getInstance("SHA-256")
+  Files.newInputStream(file).use { input ->
+    val buffer = ByteArray(8192)
+    while (true) {
+      val read = input.read(buffer)
+      if (read < 0) break
+      digest.update(buffer, 0, read)
+    }
+  }
+  return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
 /** A pasted text as it was read for its chip's View: [text], and whether that is the [whole] of the file. */
 class PastedRead(val text: String, val whole: Boolean)
 
@@ -258,7 +272,7 @@ class ChatViewModel(
     val file = Path.of(folder, j3.actions.ProjectActions.FILE_NAME)
     if (!Files.isRegularFile(file)) return "$folder:none"
     // The text itself: a change that keeps the size and the date is a change.
-    return "$folder:text:" + Files.readString(file)
+    return "$folder:text:" + textMark(file)
   }
 
   private fun readCommands(thread: J3Thread): CommandsFile {
@@ -301,12 +315,17 @@ class ChatViewModel(
     if (openRequests(items, running, openQuestion(items, running) != null, thread.permissionMode).enter != seen) return false
     // A review comment that waits to go out is a chip of the box, whether the view has drawn it yet or not.
     if (comments.pending(threadId).isNotEmpty()) return false
+    // So is a long paste that is still being made into a file: Enter is for the message it belongs to.
+    if (pastePending) return false
     answer(seen.key, seen.choiceId)
     return true
   }
 
   /** Long pastes that are being made into files: not in the box yet, as text or as a chip. */
   private val pendingPastes = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+  /** A long paste is on its way into the box: a message sent now would go without it. */
+  val pastePending: Boolean get() = pendingPastes.isNotEmpty()
 
   /** A long paste was taken out of the clipboard and is being made into a file: until [pasteSettled] it is nowhere but here. */
   fun pastePending(text: String) {

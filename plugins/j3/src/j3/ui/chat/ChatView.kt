@@ -38,6 +38,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.positionInWindow
 import org.jetbrains.jewel.ui.component.TextField
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -483,7 +484,11 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
   val sight = LocalApprovalSight.current?.takeIf { state.enter?.key == item.key }
   androidx.compose.runtime.DisposableEffect(sight) { onDispose { sight?.card = null } }
   Column(
-    (if (sight == null) Modifier else Modifier.onGloballyPositioned { sight.card = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }).fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.askGround), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.askLine), shape).padding(12.dp),
+    (if (sight == null) Modifier else Modifier.onGloballyPositioned {
+      // Where the whole card is laid out, also the part of it that the list cuts off: a card that is half hidden is not seen.
+      val top = it.positionInWindow().y.toInt()
+      sight.card = top to top + it.size.height
+    }).fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.askGround), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.askLine), shape).padding(12.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

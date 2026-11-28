@@ -179,6 +179,9 @@ class AttachmentsTest {
     assertEquals(10, thumbnailSampling(1280, 720, 96, 68))
     assertEquals(104, thumbnailSampling(10_000, 10_000, 96, 68))
     assertEquals(1, thumbnailSampling(4_000, 20, 96, 68))
+    // Long and thin: read at a part of its points all the same, so what is read stays small.
+    assertEquals(5, thumbnailSampling(1_000_000, 100, 96, 68))
+    assertEquals(10, thumbnailSampling(4_000_000, 100, 96, 68))
     assertNull(thumbnailSampling(30_000, 30_000, 96, 68))
     assertNull(thumbnailSampling(0, 10, 96, 68))
   }

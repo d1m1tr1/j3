@@ -265,11 +265,11 @@ class ApprovalCardTest {
   }
 
   @Test
-  fun `a card counts as seen when all of it is in the list's window, and a card taller than the window when its buttons are`() {
+  fun `a card counts as seen only when all of it is in the list's window`() {
     assertEquals(true, cardInView(cardTop = 100, cardBottom = 400, viewTop = 0, viewBottom = 600))
     assertEquals(true, cardInView(cardTop = 0, cardBottom = 600, viewTop = 0, viewBottom = 600))
-    // Taller than the window: its end, where the buttons are, is in the window and it fills the window above them.
-    assertEquals(true, cardInView(cardTop = -900, cardBottom = 580, viewTop = 0, viewBottom = 600))
+    // Taller than the window: never all of it. Its buttons are pressed by hand.
+    assertEquals(false, cardInView(cardTop = -900, cardBottom = 580, viewTop = 0, viewBottom = 600))
     // Part of it is above the window, or below it; all of it is.
     assertEquals(false, cardInView(cardTop = -50, cardBottom = 300, viewTop = 0, viewBottom = 600))
     assertEquals(false, cardInView(cardTop = 300, cardBottom = 700, viewTop = 0, viewBottom = 600))
