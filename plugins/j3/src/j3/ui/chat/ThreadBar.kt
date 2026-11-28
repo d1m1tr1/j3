@@ -67,6 +67,28 @@ fun placeLine(projectPath: String, scratch: Boolean, worktree: Boolean, branch: 
   return listOfNotNull(project, "worktree" + (branch?.let { " $it" } ?: ""), baseBranch?.let { "from $it" })
 }
 
+/**
+ * What a thread's tab says when the folder the thread works in is gone: [text], the word of the button that makes it
+ * again ([recreate]; null when it cannot be made again), and then why not ([whyNot]).
+ */
+data class GoneFolder(val text: String, val recreate: String?, val whyNot: String?)
+
+/**
+ * [GoneFolder] for a thread that works in [folder]; null while the folder is there ([exists]), and for a settled
+ * thread, which is done with it. Only a worktree j3 made ([worktree]) can be made again, from the thread's [branch]
+ * when that is still there ([branchExists]): the project's own folder and a folder with no project are not j3's to make.
+ */
+fun goneFolder(folder: String, worktree: Boolean, exists: Boolean, branch: String?, branchExists: Boolean, settled: Boolean): GoneFolder? {
+  if (exists || settled) return null
+  val text = "This thread's folder is gone: $folder"
+  return when {
+    !worktree -> GoneFolder(text, null, "j3 did not make this folder, so it cannot make it again.")
+    branch == null -> GoneFolder(text, null, "The thread has no branch to make the folder from.")
+    !branchExists -> GoneFolder(text, null, "The branch $branch is gone too, so the folder cannot be made again.")
+    else -> GoneFolder(text, "Recreate from branch $branch", null)
+  }
+}
+
 /** The quick actions of a thread's tab: a button per script, and whether a script can be added from the tab. */
 data class QuickActions(val scripts: List<ProjectScript>, val canAdd: Boolean) {
   companion object {
@@ -97,6 +119,8 @@ class ThreadTabActions(
   val addQuickAction: (() -> Unit)? = null,
   /** Shows where the thread works: the popup of the branch in the title bar. Null where there is none. */
   val showPlace: (() -> Unit)? = null,
+  /** Settles the thread, as its row in the list does. Null where there is no list. */
+  val settle: (() -> Unit)? = null,
 )
 
 /**

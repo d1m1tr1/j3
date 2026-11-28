@@ -80,6 +80,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       runScript = { script -> project.service<j3.ui.panel.ThreadPanelController>().openTerminal(threadId, script.name, script.command) },
       addQuickAction = { addQuickAction(project, model) },
       showPlace = { j3.ui.showBranchPopup(project) },
+      settle = { project.service<j3.ui.ThreadsController>().actions.settle(threadId, true) },
     )
   }
   ChatView(model, chooseFiles = {
@@ -274,6 +275,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     state.question?.let { question -> QuestionPanel(question, state.agentName) { answers -> model.answerQuestion(question.key, answers) } }
     // Since when the card of the request Enter is for can be seen: the end of its block is in the list's window, and
     // this window has the focus. Null while it cannot: Enter then approves nothing.
+    state.gone?.let { gone -> GoneFolderBar(gone, model, tab.settle) }
     val enterKey = state.enter?.key
     val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
     var seenSince by remember { mutableStateOf<Long?>(null) }
@@ -292,6 +294,36 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   }
   }
   }
+  }
+}
+
+/**
+ * Over the box of a thread whose folder is gone: what is gone, and what can be done. A worktree j3 made is made
+ * again from its branch, on a click. Either way the thread can be settled.
+ */
+@Composable
+private fun GoneFolderBar(gone: GoneFolder, model: ChatViewModel, settle: (() -> Unit)?) {
+  val colors = JewelTheme.globalColors
+  val red = j3.ui.shadeColor(j3.ui.J3Palette.red)
+  val shape = RoundedCornerShape(10.dp)
+  var working by remember { mutableStateOf(false) }
+  var problem by remember(gone) { mutableStateOf<String?>(null) }
+  Column(Modifier.fillMaxWidth().border(1.dp, red.copy(alpha = 0.5f), shape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    SelectionContainer { Text(gone.text) }
+    gone.whyNot?.let { Text(it, color = colors.text.info) }
+    problem?.let { Text(it, color = colors.text.error) }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      gone.recreate?.let { label ->
+        PillButton(label, primary = true, tip = "Checks the branch out into the folder again. What was not committed in the folder that is gone is not brought back.", enabled = !working) {
+          working = true
+          model.launch {
+            problem = model.recreateFolder()
+            working = false
+          }
+        }
+      }
+      if (settle != null) PillButton("Settle", primary = false, tip = "The thread is done: it moves to Settled", onClick = settle)
+    }
   }
 }
 

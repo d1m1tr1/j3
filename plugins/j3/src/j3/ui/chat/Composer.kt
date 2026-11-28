@@ -298,6 +298,11 @@ fun Composer(
     touched()
     // Nobody would answer: what was typed stays in the box.
     if (state.missingAgent != null) return
+    // No agent is started where there is no folder: what was typed stays in the box.
+    if (state.gone != null) {
+      refusal = "Not sent: this thread's folder is gone."
+      return
+    }
     // A long paste is still being made into a file: the message would go without it.
     if (model.pastePending) {
       refusal = "The pasted text is still being attached. Send again in a moment."

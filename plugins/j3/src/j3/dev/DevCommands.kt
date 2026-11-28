@@ -148,6 +148,7 @@ internal class DevCommands : ProjectActivity {
           "layout" -> layout(project)
           "board1" -> board1(project)
           "press-enter" -> pressEnter(project)
+          "gone-folder" -> goneFolder(project)
           "project-commands" -> projectCommands(project)
           "inbox" -> inbox(project)
           "locate" -> {
@@ -637,6 +638,34 @@ internal class DevCommands : ProjectActivity {
     val notWritten = withContext(Dispatchers.IO) { j3.actions.saveTarget(broken, rows, alsoMain = false).problem }
     LOG.info("j3 dev project-commands: dialog=$size heading='${heading.replace(J3Paths.home().toString(), "~dev")}' rows=${rows.map { "${it.name}=${it.command}${if (it.runOnWorktreeCreate) " [worktree]" else ""}" }} " +
              "saved=$saved scripts=${written.scripts.map { it.name }} setupApproved=$approved broken=$brokenSize problem='${broken.actions.problem}' saveOnBroken='$notWritten'")
+  }
+
+  /**
+   * A Replay thread in a worktree of the dev repository whose folder is deleted, as a clean-up of a disk does: the
+   * tab must say so and offer to make it again. The picture is `dev-tab-gone.png`. Then the folder is made again
+   * from the thread's branch, and the line says what was there before and after. Only ever in the dev home.
+   */
+  private suspend fun goneFolder(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "Folder that goes", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    sessions.get(thread.id).send("pwd")
+    val folder = sessions.store.get(thread.id)?.worktreePath
+    if (folder == null || !Files.exists(devRepositoryMarker()) || !liesIn(folder, J3Paths.home().toString())) {
+      LOG.info("j3 dev gone-folder: no worktree in the dev home, nothing was deleted (folder=${folder != null})")
+      return
+    }
+    withContext(Dispatchers.IO) { java.io.File(folder).deleteRecursively() }
+    delay(4000)
+    frameTab(project, "gone", say = false)
+    sessions.get(thread.id).send("pwd")
+    val refused = (sessions.store.transcript(thread.id).last() as? TranscriptItem.Notice)?.text
+    val branch = sessions.store.get(thread.id)?.branch.orEmpty()
+    val problem = withContext(Dispatchers.IO) { runCatching { WorktreeManager().recreate(repository, folder, branch) }.exceptionOrNull()?.message }
+    delay(3000)
+    LOG.info("j3 dev gone-folder: refused='${refused?.replace(J3Paths.home().toString(), "~dev")}' recreated=${Files.isDirectory(java.nio.file.Path.of(folder))} problem=$problem branch=$branch")
   }
 
   /** The component of the tab in front. On the UI thread only. */

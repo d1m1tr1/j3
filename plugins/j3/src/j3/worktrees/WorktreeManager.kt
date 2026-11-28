@@ -109,6 +109,25 @@ class WorktreeManager(
     return if (listed.ok) listed.output.lines().filter { it.isNotBlank() }.take(BRANCH_LIMIT) else emptyList()
   }
 
+  /** Whether [repository] has the local branch [branch]. False for a folder that is not a repository. */
+  fun branchExists(repository: String, branch: String): Boolean =
+    Files.isDirectory(Path.of(repository)) && isRepository(repository) && branchCommit(repository, branch) != null
+
+  /**
+   * Makes the worktree at [path] again, on its [branch], after its folder was deleted outside j3. Git still lists
+   * the worktree that is gone: such entries are pruned first, which removes no folder and no commit. Nothing is made
+   * where something is: a folder that is there is never touched. The branch is checked out as it is; what was not
+   * committed in the folder that is gone went with it.
+   */
+  fun recreate(repository: String, path: String, branch: String) {
+    if (!isRepository(repository)) throw WorktreeException("$repository is not a git repository, so the folder cannot be made from it.")
+    if (Files.exists(Path.of(path), java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw WorktreeException("$path is there, so nothing was made.")
+    if (branchCommit(repository, branch) == null) throw WorktreeException("The branch $branch no longer exists, so the folder cannot be made from it.")
+    git(repository, "worktree", "prune").orThrow()
+    Path.of(path).parent?.let { Files.createDirectories(it) }
+    git(repository, "worktree", "add", path, branch).orThrow()
+  }
+
   /**
    * Creates a worktree named after [title], on a new branch that starts from [baseBranch], or from where the
    * checkout is when that is null. A name already taken by a folder or a branch gets a number appended.

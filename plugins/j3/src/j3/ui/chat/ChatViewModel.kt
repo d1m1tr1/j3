@@ -93,6 +93,8 @@ data class ChatState(
   val continueLabel: String? = null,
   /** The mode menu as it is drawn: for an agent the user added it follows what the agent's session says. */
   val shownModes: j3.sessions.ShownModes = j3.sessions.ShownModes(permissionModes.map { j3.sessions.ModeEntry(it.label, it) }, permissionModes.indexOf(permissionMode).coerceAtLeast(0)),
+  /** The folder the thread works in is gone: what the tab says and offers. Null while it is there. */
+  val gone: GoneFolder? = null,
   /** How many requests wait for the user: approvals that are not answered, and the agent's question. */
   val openRequests: Int = 0,
   /** The request and the choice that a press of Enter in an empty box approves; null when there is none: see [ApprovalCard.enterChoice]. */
@@ -167,6 +169,8 @@ class ChatViewModel(
   /** What `j3.json` declares for the thread, read for the folder [workDir] the thread worked in then. Off the UI thread. */
   private class Quick(val workDir: String, val scratch: Boolean, val actions: j3.actions.ProjectActions?, val stamp: String?)
   @Volatile private var quick: Quick? = null
+  /** What was found the last time the thread's folder was looked for. Off the UI thread. */
+  @Volatile private var gone: GoneFolder? = null
   /** The scripts are read one at a time: a later reading is never replaced by an earlier one. */
   private val quickQueue = Dispatchers.IO.limitedParallelism(1)
 
@@ -237,6 +241,7 @@ class ChatViewModel(
     scope.launch(quickQueue) {
       while (true) {
         delay(QUICK_WATCH_MS)
+        checkFolder()
         val seen = quick ?: continue
         val thread = store.get(threadId) ?: continue
         if (seen.scratch) continue
@@ -245,8 +250,50 @@ class ChatViewModel(
     }
   }
 
+  /**
+   * Looks whether the folder the thread works in is there: when the tab opens and every two seconds. On [quickQueue]
+   * only. A folder that is gone is said in the tab, with what can be done.
+   */
+  private fun checkFolder() {
+    val thread = store.get(threadId) ?: return
+    val found = runCatching {
+      val exists = Files.isDirectory(Path.of(thread.workDir))
+      val branch = thread.branch
+      val branchThere = !exists && thread.worktreePath != null && branch != null && worktrees.branchExists(thread.projectPath, branch)
+      goneFolder(thread.workDir, thread.worktreePath != null, exists, branch, branchThere, thread.state == ThreadState.SETTLED)
+    }.getOrNull()
+    if (found != gone) {
+      gone = found
+      refresh()
+    }
+  }
+
+  /**
+   * Makes the thread's worktree again from its branch, after its folder was deleted outside j3: see
+   * [WorktreeManager.recreate]. Returns why it was not made, or null when it was.
+   */
+  suspend fun recreateFolder(): String? = withContext(quickQueue) {
+    val thread = store.get(threadId) ?: return@withContext "The thread is gone."
+    val path = thread.worktreePath
+    val branch = thread.branch
+    if (path == null || branch == null) return@withContext "This thread has no worktree of its own."
+    val problem = try {
+      worktrees.recreate(thread.projectPath, path, branch)
+      null
+    }
+    catch (e: Exception) {
+      e.message ?: "The folder could not be made."
+    }
+    checkFolder()
+    loadQuick()
+    problem
+  }
+
   /** Reads the thread's `j3.json` again, off the caller's thread: when the tab opens, when it gets the focus, and after the file was written. */
-  fun reloadQuick(): Job = scope.launch(quickQueue) { loadQuick() }
+  fun reloadQuick(): Job = scope.launch(quickQueue) {
+    checkFolder()
+    loadQuick()
+  }
 
   /** One reading, on [quickQueue] only. A thread that moved to another folder while it was read is read again. */
   private fun loadQuick() {
@@ -868,6 +915,7 @@ class ChatViewModel(
     val question = openQuestion(items, running)
     val requests = openRequests(items, running, question != null, thread?.permissionMode ?: PermissionMode.SUPERVISED)
     return ChatState(
+      gone = gone,
       openRequests = requests.count,
       enter = requests.enter,
       turn = turnOf(items),

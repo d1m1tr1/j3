@@ -334,4 +334,51 @@ class ThreadSessionWorktreeTest {
       }
     }
   }
+
+  @Test
+  fun `no agent is started in a worktree folder that is gone, and after the folder was made again from its branch the thread goes on in it`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      f.session.send("pwd")
+      val folder = Path.of(f.thread().worktreePath!!)
+      Files.writeString(folder.resolve("work.txt"), "kept on the branch")
+      git(folder, "add", "-A")
+      git(folder, "-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "commit", "-q", "-m", "work")
+      // Deleted outside j3, as a clean-up of a disk does.
+      folder.toFile().deleteRecursively()
+      f.session.send("pwd")
+      assertEquals("This thread's folder is gone: $folder. Nothing was sent to the agent.", f.notices().last().text)
+      assertTrue(f.notices().last().isError)
+      assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.AgentMessage })
+      assertFalse(folder.exists())
+      val worktrees = WorktreeManager(f.home.resolve("worktrees"))
+      assertTrue(worktrees.branchExists(f.repo.toString(), "j3/pwd"))
+      assertFalse(worktrees.branchExists(f.repo.toString(), "j3/none"))
+      worktrees.recreate(f.repo.toString(), folder.toString(), "j3/pwd")
+      assertEquals("kept on the branch", Files.readString(folder.resolve("work.txt")))
+      assertEquals("j3/pwd", git(folder, "branch", "--show-current"))
+      f.session.send("pwd")
+      assertEquals(folder.toString(), f.answer())
+      assertEquals(2, f.store.transcript(f.id).count { it is TranscriptItem.AgentMessage })
+    }
+  }
+
+  @Test
+  fun `a folder is made again only where none is, only from a branch that exists, and a path with a space works`() = withTempHome { home ->
+    val real = home.toRealPath()
+    val repo = real.resolve("my repo")
+    gitRepo(repo)
+    val worktrees = WorktreeManager(real.resolve("work trees"))
+    val made = worktrees.create(repo.toString(), "Fix the paste")
+    val folder = Path.of(made.path)
+    // The folder is there: nothing is made, and nothing in it is touched.
+    Files.writeString(folder.resolve("mine.txt"), "uncommitted")
+    assertEquals("${made.path} is there, so nothing was made.", runCatching { worktrees.recreate(repo.toString(), made.path, made.branch) }.exceptionOrNull()?.message)
+    assertEquals("uncommitted", Files.readString(folder.resolve("mine.txt")))
+    folder.toFile().deleteRecursively()
+    assertEquals("The branch j3/none no longer exists, so the folder cannot be made from it.", runCatching { worktrees.recreate(repo.toString(), made.path, "j3/none") }.exceptionOrNull()?.message)
+    assertFalse(folder.exists())
+    worktrees.recreate(repo.toString(), made.path, made.branch)
+    assertEquals(made.branch, git(folder, "branch", "--show-current"))
+  }
 }

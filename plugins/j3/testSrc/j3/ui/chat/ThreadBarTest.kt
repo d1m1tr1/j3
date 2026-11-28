@@ -63,4 +63,21 @@ class ThreadBarTest {
     // A file that was never committed is in the project's folder only: its buttons are not lost in a worktree.
     assertEquals("/p", commandsFolder("/p", "/w", inWorktree = false, inProject = true))
   }
+
+  @Test
+  fun `a thread whose folder is gone says so, and offers to make a worktree again from its branch`() {
+    assertEquals(null, goneFolder("/w/x", worktree = true, exists = true, branch = "j3/x", branchExists = true, settled = false))
+    assertEquals(GoneFolder("This thread's folder is gone: /w/paste fix", "Recreate from branch j3/paste-fix", null),
+                 goneFolder("/w/paste fix", worktree = true, exists = false, branch = "j3/paste-fix", branchExists = true, settled = false))
+    // The branch went with it: nothing to make the folder from.
+    assertEquals(GoneFolder("This thread's folder is gone: /w/x", null, "The branch j3/x is gone too, so the folder cannot be made again."),
+                 goneFolder("/w/x", worktree = true, exists = false, branch = "j3/x", branchExists = false, settled = false))
+    assertEquals(GoneFolder("This thread's folder is gone: /w/x", null, "The thread has no branch to make the folder from."),
+                 goneFolder("/w/x", worktree = true, exists = false, branch = null, branchExists = false, settled = false))
+    // The project's own folder, a folder with no project: j3 did not make it and does not make it again.
+    assertEquals(GoneFolder("This thread's folder is gone: /p", null, "j3 did not make this folder, so it cannot make it again."),
+                 goneFolder("/p", worktree = false, exists = false, branch = "main", branchExists = true, settled = false))
+    // A settled thread is done with its folder.
+    assertEquals(null, goneFolder("/w/x", worktree = true, exists = false, branch = "j3/x", branchExists = true, settled = true))
+  }
 }
