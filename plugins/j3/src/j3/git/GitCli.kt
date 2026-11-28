@@ -284,10 +284,9 @@ private val GROUP_LAUNCHER: List<String>? = groupLauncher(Path.of("/usr/bin/perl
 /** [command] as it is started to lead a process group of its own, and whether it does: see [Family]. */
 internal fun inOwnGroup(command: List<String>): Pair<List<String>, Boolean> = GROUP_LAUNCHER?.let { (it + command) to true } ?: (command to false)
 
-/** Kills every process of the group whose number it is given, in one step. Run by the program that made the group. */
-private val GROUP_KILLER: List<String>? = GROUP_LAUNCHER?.let { listOf(it.first(), "-e", "kill 'KILL', -\$ARGV[0];", "--") }
-
-private const val GROUP_KILL_LIMIT_MS = 2_000L
+/** How often the group of a stopped command is listed and what is in it killed, and how long each round waits for the ends. */
+private const val GROUP_ROUNDS = 5
+private const val GROUP_ROUND_MS = 400L
 
 internal fun groupLauncher(perl: Path, ps: Path): List<String>? =
   if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || !Files.isExecutable(perl) || !Files.isExecutable(ps)) null
@@ -391,46 +390,43 @@ internal class Family(
   }
 
   /**
-   * Kills what is left of the group the command leads, in one step and by the group's number: also a process that
-   * was started after the last look, which no list has. For the end of a stop, when the command is gone or about
-   * to be. True when the group was signalled.
+   * Kills what is left of the group the command leads: also a process that was started after the last look, which
+   * no list has. For the end of a stop, when the command is gone or about to be. True when the group is empty
+   * after this.
    *
-   * A group's number is not given to another group while one of its processes runs. So the group is signalled only
-   * when the system lists processes in it, and none of them is another program: each began no earlier than the
-   * command, and the one with the command's own number, if there is one, is the command. Between that look and the
-   * signal the last of them can end and the number pass on: that takes a new process leading a new group of that
-   * number within the same instant, and is not ruled out.
+   * No signal goes to the group by its number: once the command has ended, the number can pass to a group of
+   * another program, and a signal by number would reach whatever has it then. Each process is killed by a handle
+   * of its own, which knows when the process began and signals no later process of the same number. Nothing is
+   * killed unless every process listed can be the command's: each began no earlier than the command, and the one
+   * with the command's own number, if there is one, is the command. What was started between a list and its kills
+   * is in the next list, for a few rounds.
    */
   fun killGroup(): Boolean {
-    val killer = GROUP_KILLER ?: return false
     if (!grouped || began == null) return false
     val leader = process.pid()
-    val listed = pidsInGroup(leader, ps) ?: return false
-    if (listed.isEmpty()) return false
-    val own = listed.all { pid ->
-      val handle = ProcessHandle.of(pid).orElse(null)
+    repeat(GROUP_ROUNDS) {
+      val listed = pidsInGroup(leader, ps) ?: return false
       // One that ended since the list was made is nobody's by now.
-      handle == null || (if (pid == leader) handle == process.toHandle() else handle.info().startInstant().map { !it.isBefore(began) }.orElse(false))
+      val handles = listed.mapNotNull { ProcessHandle.of(it).orElse(null) }
+      if (handles.isEmpty()) return true
+      val own = handles.all { handle ->
+        if (handle.pid() == leader) handle == process.toHandle() else handle.info().startInstant().map { !it.isBefore(began) }.orElse(false)
+      }
+      if (!own) return false
+      for (handle in handles) handle.destroyForcibly()
+      try {
+        java.util.concurrent.CompletableFuture.allOf(*handles.map { it.onExit() }.toTypedArray()).get(GROUP_ROUND_MS, TimeUnit.MILLISECONDS)
+      }
+      catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        return false
+      }
+      catch (_: java.util.concurrent.TimeoutException) {
+      }
+      catch (_: java.util.concurrent.ExecutionException) {
+      }
     }
-    if (!own) return false
-    val kill = try {
-      ProcessBuilder(killer + leader.toString()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
-    }
-    catch (_: IOException) {
-      return false
-    }
-    try {
-      kill.outputStream.close()
-      if (!kill.waitFor(GROUP_KILL_LIMIT_MS, TimeUnit.MILLISECONDS)) return false
-      return kill.exitValue() == 0
-    }
-    catch (e: InterruptedException) {
-      Thread.currentThread().interrupt()
-      return false
-    }
-    finally {
-      kill.destroyForcibly()
-    }
+    return false
   }
 
   /** What the command was seen to start, by now and before, then the command itself. */

@@ -28,14 +28,14 @@ internal class AgentStartReport(
   val failure: String?,
   /** How long the agent and what it started took to be gone after the stop; null when something still ran at the time limit. */
   val stopMs: Long?,
-  /** How many processes of the agent's family still ran at the end. */
-  val alive: Int,
+  /** How many processes of the agent's family still ran at the end; null when the system could not say. */
+  val alive: Int?,
   /** How many processes the family had before the stop, the agent among them. */
   val family: Int = 0,
 ) {
   fun line(): String =
     "started=${yesNo(started)} group-launcher=${yesNo(grouped)} handshake=[${if (failure == null) "ok: $handshake" else "failed: $failure"}] " +
-    (if (!started) "nothing to stop" else if (stopMs == null) "not stopped within $STOP_LIMIT_MS ms" else "family of $family stopped in $stopMs ms") + " alive-after=$alive"
+    (if (!started) "nothing to stop" else if (stopMs == null) "not stopped within $STOP_LIMIT_MS ms" else "family of $family stopped in $stopMs ms") + " alive-after=${alive ?: "not verified"}"
 }
 
 private fun yesNo(value: Boolean) = if (value) "yes" else "no"
@@ -55,38 +55,49 @@ private val OWN_FAILURES = listOf("Agent process exited (code ", "Could not star
  * processes seen under it while it ran, and the members of its process group.
  */
 internal suspend fun agentStart(agent: AgentDefinition, folder: Path, parent: CoroutineScope): AgentStartReport {
-  val scope = CoroutineScope(parent.coroutineContext + SupervisorJob())
-  val connection = agent.connect(scope)
+  val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[kotlinx.coroutines.Job]))
   var failure: String? = null
+  var process: j3.agents.acp.StartedAgent? = null
+  var implementation: Pair<String, String>? = null
+  var members: List<ProcessHandle> = emptyList()
+  var from = System.nanoTime()
+  // Closed whatever happens, a cancel of this command too: the agent is never left running.
+  val connection = try { agent.connect(scope) } catch (e: Throwable) { scope.cancel(); throw e }
   try {
-    withTimeout(START_LIMIT_MS) { connection.start(folder, null) }
-  }
-  catch (e: Exception) {
-    if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) {
-      connection.close()
-      scope.cancel()
+    try {
+      withTimeout(START_LIMIT_MS) { connection.start(folder, null) }
+    }
+    catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+      failure = "no session within $START_LIMIT_MS ms"
+    }
+    catch (e: CancellationException) {
       throw e
     }
-    val own = e.message?.takeIf { message -> e is IllegalStateException && OWN_FAILURES.any { message.startsWith(it) } }
-    failure = if (e is kotlinx.coroutines.TimeoutCancellationException) "no session within $START_LIMIT_MS ms" else own ?: errorForLog(e)
+    catch (e: Exception) {
+      failure = e.message?.takeIf { message -> e is IllegalStateException && OWN_FAILURES.any { message.startsWith(it) } } ?: errorForLog(e)
+    }
+    process = (connection as? ProcessAgentConnection)?.started
+    implementation = (connection as? ProcessAgentConnection)?.implementation
+    // Looked at by a family of its own: the one that stops the agent sees what it would see in a thread.
+    val family = process?.let { Family(it.process, it.grouped, it.began) }
+    members = withContext(Dispatchers.IO) { family?.members() }.orEmpty()
   }
-  val process = (connection as? ProcessAgentConnection)?.started
-  val implementation = (connection as? ProcessAgentConnection)?.implementation
+  finally {
+    from = System.nanoTime()
+    connection.close()
+    scope.cancel()
+  }
   val name = implementation?.first?.takeIf { PLAIN_NAME.matches(it) } ?: "an agent"
   val version = implementation?.second?.takeIf { VERSION.matches(it) } ?: "not shown"
-  // Looked at by a family of its own: the one that stops the agent sees what it would see in a thread.
-  val family = process?.let { Family(it.process, it.grouped, it.began) }
-  val members = withContext(Dispatchers.IO) { family?.members() }.orEmpty()
-  val leader = process?.process?.pid()
-  val from = System.nanoTime()
-  connection.close()
-  scope.cancel()
+  val started = process
+  val leader = started?.process?.pid()
   var stopMs: Long? = null
-  var alive = 0
-  if (process != null) {
+  var alive: Int? = 0
+  if (started != null) {
     while (true) {
-      val inGroup = if (process.grouped && leader != null) withContext(Dispatchers.IO) { pidsInGroup(leader) }.orEmpty() else emptySet()
-      alive = (members.filter { it.isAlive }.map { it.pid() } + inGroup).toSet().size
+      // A list that could not be made says nothing: the group is then not known to be empty.
+      val inGroup = if (started.grouped && leader != null) withContext(Dispatchers.IO) { pidsInGroup(leader) } else emptySet()
+      alive = inGroup?.let { (members.filter { it.isAlive }.map { it.pid() } + it).toSet().size }
       val took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - from)
       if (alive == 0) {
         stopMs = took
@@ -96,5 +107,5 @@ internal suspend fun agentStart(agent: AgentDefinition, folder: Path, parent: Co
       delay(50)
     }
   }
-  return AgentStartReport(process != null, process?.grouped == true, if (failure == null) "$name, version $version" else null, failure, stopMs, alive, members.size)
+  return AgentStartReport(started != null, started?.grouped == true, if (failure == null) "$name, version $version" else null, failure, stopMs, alive, members.size)
 }

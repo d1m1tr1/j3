@@ -104,7 +104,8 @@ fun startAgentProcess(
  * Stops an agent and whatever it started. Agents run helper programs of their own, which do not die with their
  * parent. What the agent started is asked for while the agent still runs: its descendants, and the processes of the
  * group it leads. All of them are asked to end and have one time limit for it. What still runs then is killed,
- * and so is the group as a whole: a helper that was started while the agent was ending is in no list, and in the group.
+ * and so is what the group holds by then: a helper that was started while the agent was ending is in no list, and
+ * in the group. No signal is sent to the group by its number, which can be another program's once the agent is gone.
  */
 private fun stop(family: j3.git.Family) {
   val members = family.members()
