@@ -97,10 +97,11 @@ fun answersOf(fields: List<QuestionField>, draft: QuestionDraft): Map<String, Li
 /** One quiet line for an answered question: `Which date library? → java.time.Instant`. */
 fun answeredLine(field: QuestionField, answers: Map<String, List<String>>?): String {
   val chosen = answers?.get(field.id).orEmpty()
+  // One line: what the agent wrote is shown without its marks. What the user typed is shown as typed.
   val parts = if (field.options.isEmpty()) chosen.take(1)
-              else field.options.filter { it.value in chosen }.map { it.label } + field.freeTextId?.let { answers?.get(it) }.orEmpty().take(1)
+              else field.options.filter { it.value in chosen }.map { plainLine(it.label) } + field.freeTextId?.let { answers?.get(it) }.orEmpty().take(1)
   val said = parts.map { it.trim().replace(Regex("\\s+"), " ") }.filter { it.isNotEmpty() }
-  return "${field.title} → ${if (said.isEmpty()) "(no answer)" else said.joinToString(", ")}"
+  return "${plainLine(field.title)} → ${if (said.isEmpty()) "(no answer)" else said.joinToString(", ")}"
 }
 
 /**
@@ -108,9 +109,9 @@ fun answeredLine(field: QuestionField, answers: Map<String, List<String>>?): Str
  * A question left open by a turn that is over can no longer be answered, and reads as dismissed.
  */
 fun questionLines(item: TranscriptItem.Question, turnRunning: Boolean): List<String> = when {
-  item.dismissed || (!item.resolved && !turnRunning) -> listOf("${item.message} → Dismissed")
-  !item.resolved -> listOf("${item.message} → waiting for your answer")
-  item.fields.isEmpty() -> listOf("${item.message} → Answered")
+  item.dismissed || (!item.resolved && !turnRunning) -> listOf("${plainLine(item.message)} → Dismissed")
+  !item.resolved -> listOf("${plainLine(item.message)} → waiting for your answer")
+  item.fields.isEmpty() -> listOf("${plainLine(item.message)} → Answered")
   else -> item.fields.map { answeredLine(it, item.answers) }
 }
 
@@ -181,7 +182,7 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, onAnswer
       if (fields.size > 1) Text("${index + 1} of ${fields.size}", color = colors.text.info)
     }
     if (field != null) {
-      if (field.title != question.message) Text(styled(field.title), fontWeight = FontWeight.Medium)
+      if (field.title != question.message) MarkdownMessage(field.title)
       field.description?.takeIf { it != question.message }?.let { MarkdownMessage(it) }
       val chosen = draft.choices[field.id].orEmpty()
       Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -195,7 +196,8 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, onAnswer
             // A round mark for one answer, a square one for several.
             Text(if (field.multiple) (if (on) "☑" else "☐") else (if (on) "◉" else "○"), color = if (on) colors.outlines.focused else colors.text.info)
             Column(Modifier.weight(1f)) {
-              Text(styled(option.label), fontWeight = FontWeight.Medium)
+              // One line: the label without its marks. What it says at length is under it, as markdown.
+              Text(plainLine(option.label), fontWeight = FontWeight.Medium)
               option.description?.let { MarkdownMessage(it) }
             }
             if (place < DIGITS.size) Text("${place + 1}", color = colors.text.info)

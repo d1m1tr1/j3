@@ -40,7 +40,7 @@ private val LINE_START = Regex("^(#{1,6}\\s+|>\\s?|[-*+]\\s+(\\[[ xX]]\\s+)?|\\d
 private val LINK = Regex("!?\\[([^\\]]*)]\\([^)\\s]*\\)")
 private val STRONG = Regex("(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\1")
 private val STRUCK = Regex("~~(?=\\S)(.+?)(?<=\\S)~~")
-private val CODE = Regex("`([^`]+)`")
+private val CODE = Regex("(`+)(.+?)\\1(?!`)")
 private val EMPHASIS = Regex("(?<![\\w*_])([*_])(?=\\S)(.+?)(?<=\\S)\\1(?![\\w*_])")
 
 /**
@@ -53,12 +53,21 @@ fun plainLine(markdown: String): String {
   val head = if (markdown.length > PLAIN_LINE_SCAN) markdown.substring(0, PLAIN_LINE_SCAN) else markdown
   var line = head.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: return ""
   line = LINE_START.replace(line, "")
-  line = LINK.replace(line) { it.groupValues[1] }
-  line = CODE.replace(line) { it.groupValues[1] }
+  // What stands in code is shown as it is: the marks are taken off the text between the pieces of code only.
+  val out = StringBuilder(line.length)
+  var at = 0
+  for (code in CODE.findAll(line)) {
+    out.append(unmarked(line.substring(at, code.range.first))).append(code.groupValues[2].trim())
+    at = code.range.last + 1
+  }
+  return out.append(unmarked(line.substring(at))).toString()
+}
+
+private fun unmarked(text: String): String {
+  var line = LINK.replace(text) { it.groupValues[1] }
   line = STRONG.replace(line) { it.groupValues[2] }
   line = STRUCK.replace(line) { it.groupValues[1] }
-  line = EMPHASIS.replace(line) { it.groupValues[2] }
-  return line
+  return EMPHASIS.replace(line) { it.groupValues[2] }
 }
 
 private val TASK_ITEM = Regex("^(\\s*(?:[-*+]|\\d+[.)])\\s+)\\[([ xX])]\\s+")
@@ -70,18 +79,51 @@ private val TASK_ITEM = Regex("^(\\s*(?:[-*+]|\\d+[.)])\\s+)\\[([ xX])]\\s+")
  */
 fun taskMarks(markdown: String): String {
   if (!markdown.contains("[ ]") && !markdown.contains("[x]") && !markdown.contains("[X]")) return markdown
-  var fence: String? = null
+  // The fence that is open: its sign and how many of it. It ends at a line of that sign alone, at least as many.
+  var fence: Pair<Char, Int>? = null
+  // Whether the lines stand under an item of a list: there, four spaces in is an item of the list and not code.
+  var inList = false
+  var blankBefore = false
   return markdown.split('\n').joinToString("\n") { line ->
     val start = line.trimStart()
-    val mark = if (start.startsWith("```")) "```" else if (start.startsWith("~~~")) "~~~" else null
+    val indent = line.length - start.length
+    val sign = start.firstOrNull()?.takeIf { it == '`' || it == '~' }
+    val run = if (sign == null) 0 else start.takeWhile { it == sign }.length
+    val open = fence
     when {
-      fence != null -> { if (mark == fence) fence = null; line }
-      mark != null -> { fence = mark; line }
-      else -> TASK_ITEM.replace(line) { found -> found.groupValues[1] + (if (found.groupValues[2] == " ") "☐ " else "☑ ") }
+      open != null -> {
+        if (sign == open.first && run >= open.second && start.substring(run).isBlank()) fence = null
+        line
+      }
+      run >= 3 && (indent < 4 || inList) -> {
+        fence = sign!! to run
+        line
+      }
+      start.isEmpty() -> {
+        blankBefore = true
+        line
+      }
+      else -> {
+        val item = TASK_ITEM.containsMatchIn(line) || LIST_ITEM.containsMatchIn(line)
+        // A line at the margin that is no item, after an empty line, ends the list.
+        if (indent == 0 && !item && blankBefore) inList = false
+        blankBefore = false
+        val code = indent >= 4 && !inList
+        if (item && !code) inList = true
+        if (code) line else TASK_ITEM.replace(line) { found -> found.groupValues[1] + (if (found.groupValues[2] == " ") "☐ " else "☑ ") }
+      }
     }
   }
 }
 
-/** The agent's list of what it will do, as a task list in Markdown: what each entry says is drawn as Markdown. */
-fun planMarkdown(entries: List<j3.agents.PlanEntry>): String =
-  entries.joinToString("\n") { entry -> "- [${if (entry.done) "x" else " "}] " + entry.text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ") }
+private val LIST_ITEM = Regex("^\\s*(?:[-*+]|\\d+[.)])\\s+")
+
+/**
+ * The agent's list of what it will do, as a task list in Markdown: what each entry says is drawn as Markdown. The
+ * lines of an entry after its first stand under its box, set in as a list item's lines are.
+ */
+fun planMarkdown(entries: List<j3.agents.PlanEntry>): String = entries.joinToString("\n") { entry ->
+  val lines = entry.text.trim().split('\n').map { it.trimEnd() }
+  val first = lines.first().ifEmpty { "(nothing)" }
+  "- [${if (entry.done) "x" else " "}] " + (listOf(first) + lines.drop(1).map { if (it.isEmpty()) "" else "  $it" }).joinToString("\n")
+}

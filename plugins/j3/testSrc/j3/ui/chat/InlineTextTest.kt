@@ -61,6 +61,33 @@ class InlineTextTest {
 
   @Test
   fun `a list of what the agent will do is a task list in markdown`() {
-    assertEquals("- [x] Add the **column**\n- [ ] Test it", planMarkdown(listOf(j3.agents.PlanEntry("Add the **column**", true), j3.agents.PlanEntry("Test it\nwith care", false))).replace("Test it with care", "Test it"))
+    assertEquals("- [x] Add the **column**\n- [ ] Test it\n  with care", planMarkdown(listOf(j3.agents.PlanEntry("Add the **column**", true), j3.agents.PlanEntry("Test it\nwith care", false))))
+  }
+
+  @Test
+  fun `what stands in code is shown as it is in a one-line place`() {
+    assertEquals("**literal** and bold", plainLine("`**literal**` and **bold**"))
+    assertEquals("[name](url) is how a link is written, see docs", plainLine("`[name](url)` is how a link is written, see [docs](https://example.com)"))
+    assertEquals("a ` b", plainLine("``a ` b``"))
+    assertEquals("_x_ is emphasis", plainLine("`_x_` is *emphasis*"))
+  }
+
+  @Test
+  fun `a fence ends only at a line of its own kind that is as long, and code that is set in is not touched`() {
+    val longer = "````\n- [ ] a\n```\n- [x] still code\n````\n- [ ] after"
+    assertEquals("````\n- [ ] a\n```\n- [x] still code\n````\n- ☐ after", taskMarks(longer))
+    // Another kind of fence, or a fence with words after it, does not end it.
+    assertEquals("```\n~~~\n- [ ] code\n``` not the end\n- [x] code\n```\n- ☑ list", taskMarks("```\n~~~\n- [ ] code\n``` not the end\n- [x] code\n```\n- [x] list"))
+    // Four spaces in, after a paragraph: code. Four spaces in, under a list item: an item of the list.
+    assertEquals("text\n\n    - [ ] code", taskMarks("text\n\n    - [ ] code"))
+    assertEquals("- ☐ top\n    - ☑ under it\n\n    - ☐ still under it", taskMarks("- [ ] top\n    - [x] under it\n\n    - [ ] still under it"))
+    assertEquals("- ☐ top\n\nparagraph\n\n    - [x] code again", taskMarks("- [ ] top\n\nparagraph\n\n    - [x] code again"))
+  }
+
+  @Test
+  fun `an entry of the agent's list keeps its lines under its box`() {
+    val entry = j3.agents.PlanEntry("Add the column\n\n- with an index\n\n```sql\nALTER TABLE x;\n```", false)
+    assertEquals("- [ ] Add the column\n\n  - with an index\n\n  ```sql\n  ALTER TABLE x;\n  ```\n- [x] Test it", planMarkdown(listOf(entry, j3.agents.PlanEntry("  Test it  \n", true))))
+    assertEquals("- [ ] (nothing)", planMarkdown(listOf(j3.agents.PlanEntry(" \n ", false))))
   }
 }

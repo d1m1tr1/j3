@@ -186,4 +186,13 @@ class QuestionPanelTest {
     assertEquals(fresh, openQuestion(steered, turnRunning = true))
     assertEquals(listOf("Please answer the following questions. → Dismissed"), questionLines(stale, inRunningTurn(steered, stale.key, turnRunning = true)))
   }
+
+  @Test
+  fun `the lines of a question in the conversation show what the agent wrote without its marks, and what the user typed as typed`() {
+    val field = j3.agents.QuestionField("q", "Which **date** library?", null, listOf(j3.agents.QuestionOption("a", "`java.time` *recommended*")), freeTextId = "q-text")
+    assertEquals("Which date library? → java.time recommended, my **own** words", answeredLine(field, mapOf("q" to listOf("a"), "q-text" to listOf("my **own** words"))))
+    val open = TranscriptItem.Question("k", "## Please answer", listOf(field))
+    assertEquals(listOf("Please answer → waiting for your answer"), questionLines(open, turnRunning = true))
+    assertEquals(listOf("Please answer → Dismissed"), questionLines(open, turnRunning = false))
+  }
 }
