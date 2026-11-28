@@ -305,19 +305,23 @@ internal fun pageIn(groups: List<ConfigurableGroup>, page: SettingsPage): Config
 
 /**
  * Shows the settings. In the j3 window the settings are j3's own pages and nothing else, whoever asks for them:
- * the key, the menu of the application, or a link of the platform to one of its pages. Any other project gets the
- * settings of the platform.
+ * the key, the menu of the application, or a link of the platform to one of its pages. The same when no project is
+ * open: the window that is shown then asks for the settings of no project. Any other project gets the settings of
+ * the platform.
  */
 internal class J3ShowSettingsUtil : ShowSettingsUtilImpl() {
-  private fun groupsOf(project: Project): List<ConfigurableGroup> = listOf(J3SettingsGroup(j3SettingsPages(project)))
+  private fun groupsOf(project: Project?): List<ConfigurableGroup> =
+    listOf(J3SettingsGroup(j3SettingsPages(project ?: com.intellij.openapi.project.ProjectManager.getInstance().defaultProject)))
+
+  private fun isJ3s(project: Project?) = showsJ3Settings(project == null, project?.isDefault == true, project != null && J3Workspace.isWorkspace(project))
 
   override fun doShow(project: Project?, groups: () -> List<ConfigurableGroup>, toSelect: (List<ConfigurableGroup>) -> Configurable?, filter: String?) {
-    if (project == null || !J3Workspace.isWorkspace(project)) return super.doShow(project, groups, toSelect, filter)
+    if (!isJ3s(project)) return super.doShow(project, groups, toSelect, filter)
     // A link of the platform to a page that is not j3's finds none: the window then opens on its first page.
     super.doShow(project, { groupsOf(project) }, { groups -> try { toSelect(groups) } catch (_: IllegalStateException) { null } }, filter)
   }
 
   override suspend fun showSettingsDialog(project: Project, groups: List<ConfigurableGroup>) {
-    super.showSettingsDialog(project, if (J3Workspace.isWorkspace(project)) groupsOf(project) else groups)
+    super.showSettingsDialog(project, if (isJ3s(project)) groupsOf(project) else groups)
   }
 }

@@ -204,6 +204,13 @@ fun aboutLines(version: String, build: String, home: String): List<Pair<String, 
   "Agents" to "Claude Code and Codex are their makers' programs under their makers' terms. j3 starts them on this machine and is not part of them.",
 )
 
+/**
+ * Whether the settings that are asked for are j3's own pages. They are in the j3 window ([workspace]), and when no
+ * project is open: the platform then asks with no project ([none]) or with the one it keeps for defaults
+ * ([default]). A folder opened as a project of its own gets the settings of the platform.
+ */
+fun showsJ3Settings(none: Boolean, default: Boolean, workspace: Boolean): Boolean = none || default || workspace
+
 /** The ids of the pages, in the order of the list. */
 enum class SettingsPage(val id: String, val title: String) {
   GENERAL("j3.settings", "General"), AGENTS("j3.settings.agents", "Agents"), WORKTREES("j3.settings.worktrees", "Worktrees"),

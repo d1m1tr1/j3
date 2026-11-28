@@ -11,13 +11,33 @@ import com.intellij.openapi.wm.WelcomeTabFactory
  */
 val FOREIGN_ACTIONS: List<String> = listOf(
   // Help: no help pages, no videos, no list of keys, no news, nobody to write to.
-  "HelpTopics", "OnlineDocAction", "Help.JetBrainsTV", "Help.KeymapReference", "WhatsNewAction",
+  "OnlineDocAction", "Help.JetBrainsTV", "Help.KeymapReference", "WhatsNewAction",
   "TechnicalSupport", "ReportProblem", "SendFeedback",
   // The shop of plugins, and what asks it.
   "ShowPlugins", "CheckSuggestedPlugins", "ResetPluginPermissions", "WelcomeScreen.Plugins",
+  // The keeping of settings in an account of JetBrains.
+  "SettingsSyncStatusAction", "SettingsSyncOpenSettingsAction", "SettingsSyncSeparator",
   // Licences and accounts of JetBrains.
   "Register", "ManageLicenses", "LicenseServer",
 )
+
+/**
+ * The platform's actions that stay in name only: the platform's own code asks for them by id and fails without
+ * them. j3 puts an action in their place that is never shown and does nothing. "Help" opened the help pages of
+ * JetBrains, and the menu of the window for a single file is built with it.
+ */
+val HIDDEN_ACTIONS: List<String> = listOf("HelpTopics")
+
+/** Stands where an action of [HIDDEN_ACTIONS] was. */
+private class NoAction : com.intellij.openapi.project.DumbAwareAction() {
+  override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+
+  override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+    e.presentation.isEnabledAndVisible = false
+  }
+
+  override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {}
+}
 
 /** The names j3 gives to actions of the platform whose own name carries the name of another product. */
 val J3_ACTION_NAMES: Map<String, String> = mapOf(
@@ -45,6 +65,7 @@ private val FOREIGN_WELCOME_CLASSES = setOf(
 internal fun removeForeignEntries() {
   val actions = ActionManager.getInstance()
   for (id in FOREIGN_ACTIONS) if (actions.getAction(id) != null) actions.unregisterAction(id)
+  for (id in HIDDEN_ACTIONS) if (actions.getAction(id) != null) actions.replaceAction(id, NoAction())
   for ((id, name) in J3_ACTION_NAMES) actions.getAction(id)?.templatePresentation?.text = name
   for ((id, description) in J3_ACTION_DESCRIPTIONS) actions.getAction(id)?.templatePresentation?.description = description
   WelcomeTabFactory.WELCOME_TAB_FACTORY_EP.point.unregisterExtensions({ name, _ -> name !in FOREIGN_WELCOME_CLASSES }, false)

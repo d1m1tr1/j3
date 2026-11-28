@@ -179,6 +179,14 @@ class SettingsPagesTest {
     assertEquals(listOf("Built on"), named.map { it.first })
   }
 
+  @Test
+  fun `the settings are j3's pages in the j3 window and when no project is open, and the platform's for a folder opened on its own`() {
+    assertEquals(true, showsJ3Settings(none = false, default = false, workspace = true))
+    assertEquals(true, showsJ3Settings(none = true, default = false, workspace = false))
+    assertEquals(true, showsJ3Settings(none = false, default = true, workspace = false))
+    assertEquals(false, showsJ3Settings(none = false, default = false, workspace = false))
+  }
+
   private fun agent(id: String) = AgentDefinition(id, id) { error("not started") }
 
   @Test
