@@ -115,6 +115,7 @@ internal class DevCommands : ProjectActivity {
           "settle-last" -> settleLast()
           "panel" -> panel(project)
           "changes" -> changes(project)
+          "changes-turn" -> changesTurn(project)
           "dev-clean" -> devClean(project)
           "comment" -> comment(project)
           "queue" -> queue(project)
@@ -495,6 +496,59 @@ internal class DevCommands : ProjectActivity {
     delay(3000)
     val setupRan = after.worktreePath?.let { Files.exists(java.nio.file.Path.of(it, "setup-ran")) }
     LOG.info("j3 dev panel: setupRan=$setupRan scripts=${ProjectActions.load(repository).scripts.map { it.name }} worktree=${after.worktreePath}")
+  }
+
+  /**
+   * A Replay thread in its own worktree of the dev repository, with two turns. A file is written during each turn,
+   * while the agent waits for an approval, as an agent's own edit would be. Then each scope of the Changes tab is
+   * picked, "This turn" last, and one line says the chips and the files of each. The tab is left on "This turn".
+   */
+  private suspend fun changesTurn(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    val session = sessions.get(thread.id)
+    for (name in listOf("first-turn.txt", "second-turn.txt")) coroutineScope {
+      val turn = launch { session.send("two-asks") }
+      var written = false
+      while (turn.isActive) {
+        val open = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
+        if (open != null) {
+          val folder = sessions.store.get(thread.id)?.worktreePath
+          if (!written && folder != null) withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(folder, name), "written in a turn\n") }
+          written = true
+          session.answer(open.key, "allow")
+        }
+        delay(20)
+      }
+    }
+    session.awaitSnapshots()
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.right.select(thread.id, j3.ui.right.RightTab.CHANGES)
+    val seen = ArrayList<String>()
+    var chips: List<String>? = null
+    for (scope in listOf(j3.ui.right.ChangeScope.SINCE_START, j3.ui.right.ChangeScope.UNCOMMITTED, j3.ui.right.ChangeScope.THIS_TURN)) {
+      controller.right.choose(thread.id) { it.copy(scope = scope, selected = null, notice = null) }
+      controller.refresh()
+      delay(3500)
+      val state = controller.state.value?.takeIf { it.threadId == thread.id }
+      chips = state?.let { j3.ui.right.scopesFor(it.turnSnapshot).map { offered -> offered.label } }
+      val files = when (scope) {
+        j3.ui.right.ChangeScope.SINCE_START -> state?.sinceStart
+        j3.ui.right.ChangeScope.THIS_TURN -> state?.thisTurn
+        j3.ui.right.ChangeScope.UNCOMMITTED -> state?.uncommitted
+      }
+      seen += "${scope.label}=${files?.problem ?: files?.files?.map { it.path }}"
+    }
+    val tab = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }?.describe()
+    }
+    LOG.info("j3 dev changes-turn: chips=$chips ${seen.joinToString(" ")} tab=[${tab?.substringBefore(" push=")}]")
   }
 
   /** A thread on the dev repository with one edited and one new file: lists them and opens the edit as a diff. */
