@@ -70,8 +70,9 @@ val START_PADDING = 16.dp
 @Composable
 fun StartButtons(addLabel: String, onAdd: () -> Unit, onStartWithout: () -> Unit, modifier: Modifier = Modifier, centred: Boolean = true) {
   RowOrStack(modifier, centred = centred) {
-    DefaultButton(onClick = onAdd) { Text(addLabel, maxLines = 1, softWrap = false) }
-    OutlinedButton(onClick = onStartWithout) { Text("Start without a project", maxLines = 1, softWrap = false) }
+    // One line each. A label wider than the whole width, as with a very large font, ends in `…` and is not cut through.
+    DefaultButton(onClick = onAdd) { Text(addLabel, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+    OutlinedButton(onClick = onStartWithout) { Text("Start without a project", maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
   }
 }
 

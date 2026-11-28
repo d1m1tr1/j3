@@ -95,7 +95,7 @@ internal fun WelcomeCard(rows: List<Pair<AgentRowView, List<WelcomeAction>>>, us
       }
       AgentRow(AgentRowView("custom", "Custom agent", AgentDot.OFF, CUSTOM_AGENT_LINE), stacked = true) { OutlinedButton(onClick = actions.addAgent) { Text("Add…") } }
       signInNote?.let { Text(it, color = colors.text.info) }
-      j3.ui.StartButtons("Add a project", actions.addProject, actions.startWithoutProject, centred = false)
+      j3.ui.StartButtons("Add a project", actions.addProject, actions.startWithoutProject)
     }
     Text(WELCOME_FOOT, color = colors.text.info)
   }

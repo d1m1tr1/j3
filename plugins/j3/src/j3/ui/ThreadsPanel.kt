@@ -1,6 +1,7 @@
 package j3.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
@@ -140,7 +141,8 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       // Nothing to list: the two ways to begin, in the middle of the panel.
       // Everything is inside the width there is, with a margin at the sides: the window can be narrow.
       Column(
-        Modifier.weight(1f).fillMaxWidth().padding(horizontal = START_PADDING),
+        // In a window too low for the page, the page scrolls: the buttons are reached.
+        Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = START_PADDING),
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
       ) {
         StartText("What should we work on?", fontSize = 15.sp, fontWeight = FontWeight.Medium)
