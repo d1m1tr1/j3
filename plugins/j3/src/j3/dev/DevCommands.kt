@@ -227,6 +227,7 @@ internal class DevCommands : ProjectActivity {
           "markdown-cut" -> say(project, "markdown-cut")
           "draft" -> draft(project)
           "attach" -> attach(project)
+          "paste-picture" -> pastePicture(project)
           "new-row" -> newRow(project)
           "queue-edit" -> queueEdit(project)
           "steer" -> steer(project)
@@ -1086,6 +1087,65 @@ internal class DevCommands : ProjectActivity {
     }
     delay(1500)
     LOG.info("j3 dev attach: draft=${withContext(Dispatchers.IO) { drafts.readDraft(thread.id) }.attachments.map { it.name to it.kind }} made=${attached.size}")
+  }
+
+  /**
+   * A picture on the clipboard, the caret in the box of a new Replay thread, and the platform's Paste action run from
+   * the component that has the focus: the way a press of the paste key gets there. The box must end up with the
+   * picture attached, and a paste of text after it must still put the text in the box. What was on the clipboard is
+   * put back.
+   */
+  private suspend fun pastePicture(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    val drafts = j3.ui.chat.Drafts()
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    delay(1500)
+    j3.ui.chat.ComposerRequests.focus(thread.id)
+    delay(500)
+    val clipboard = com.intellij.openapi.ide.CopyPasteManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { runCatching { clipboard.contents }.getOrNull() }
+    /** Puts [contents] on the clipboard and runs Paste from the component that has the focus. */
+    suspend fun paste(contents: java.awt.datatransfer.Transferable): String = withContext(Dispatchers.EDT) {
+      clipboard.setContents(contents)
+      val frame = WindowManager.getInstance().getFrame(project)
+      val focused = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner?.takeIf { frame != null && javax.swing.SwingUtilities.isDescendingFrom(it, frame) }
+      // Without the keyboard focus (the dev window is not the one in front) the chat's own component stands in.
+      val chat = FileEditorManager.getInstance(project).selectedEditor?.component
+        ?.let { com.intellij.util.ui.UIUtil.findComponentsOfType(it, androidx.compose.ui.awt.ComposePanel::class.java).firstOrNull() }
+      val from = focused ?: chat?.components?.firstOrNull() ?: chat
+      val context = com.intellij.ide.DataManager.getInstance().getDataContext(from ?: frame?.rootPane)
+      val provider = com.intellij.openapi.actionSystem.PlatformDataKeys.PASTE_PROVIDER.getData(context)
+      val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(com.intellij.openapi.actionSystem.IdeActions.ACTION_PASTE)
+      val event = com.intellij.openapi.actionSystem.AnActionEvent.createEvent(action, context, null, "j3.dev", com.intellij.openapi.actionSystem.ActionUiKind.NONE, null)
+      com.intellij.openapi.actionSystem.ex.ActionUtil.updateAction(action, event)
+      val enabled = event.presentation.isEnabled
+      if (enabled) com.intellij.openapi.actionSystem.ex.ActionUtil.performAction(action, event)
+      "hadFocus=${focused != null} provider=${provider?.javaClass?.simpleName} pasteEnabled=$enabled"
+    }
+    try {
+      val picture = BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB)
+      val seen = paste(object : java.awt.datatransfer.Transferable {
+        override fun getTransferDataFlavors() = arrayOf(java.awt.datatransfer.DataFlavor.imageFlavor)
+        override fun isDataFlavorSupported(flavor: java.awt.datatransfer.DataFlavor) = flavor == java.awt.datatransfer.DataFlavor.imageFlavor
+        override fun getTransferData(flavor: java.awt.datatransfer.DataFlavor): Any =
+          if (isDataFlavorSupported(flavor)) picture else throw java.awt.datatransfer.UnsupportedFlavorException(flavor)
+      })
+      delay(1500)
+      paste(java.awt.datatransfer.StringSelection("pasted words"))
+      delay(2000)
+      val saved = withContext(Dispatchers.IO) {
+        runCatching { Files.list(drafts.attachmentsFolder(thread.id)).use { files -> files.map { it.fileName.toString() }.filter { it.startsWith("pasted-") }.count() } }.getOrDefault(0L)
+      }
+      val draft = withContext(Dispatchers.IO) { drafts.readDraft(thread.id) }
+      LOG.info("j3 dev paste-picture: $seen saved=$saved attached=${draft.attachments.map { it.kind }} text='${draft.text}'")
+    }
+    finally {
+      withContext(Dispatchers.EDT) { before?.let { runCatching { clipboard.setContents(it) } } }
+    }
   }
 
   /** An empty Replay thread on the dev repository, asking for a worktree: the row above the text must offer project, where and branch. */

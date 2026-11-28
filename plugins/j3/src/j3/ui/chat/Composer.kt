@@ -25,7 +25,14 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.awtTransferable
+import com.intellij.ide.PasteProvider
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.ide.CopyPasteManager
+import org.jetbrains.jewel.bridge.actionSystem.ComposePasteProvider
+import org.jetbrains.jewel.foundation.InternalJewelApi
+import org.jetbrains.jewel.foundation.actionSystem.provideData
 import j3.agents.Attachment
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -33,6 +40,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import java.awt.Image
 import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.Transferable
 import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.file.Path
@@ -105,15 +113,18 @@ fun editedDraft(box: Draft, queued: QueuedMessage): Draft = Draft(
 )
 
 /** What a paste holds that is not for the text: files copied in a file manager, or a picture. Null when it is text. */
-private sealed interface Pasted {
+internal sealed interface Pasted {
   class Files(val files: List<Path>) : Pasted
   class Picture(val image: Image) : Pasted
   class LongText(val text: String) : Pasted
 }
 
-/** Reads the clipboard for [Pasted]. Text wins over a picture: programs that copy text often add a picture of it. */
-private fun pasted(): Pasted? {
-  val contents = try { CopyPasteManager.getInstance().contents } catch (_: Exception) { null } ?: return null
+/** Reads the clipboard for [Pasted]. */
+private fun pasted(): Pasted? = pastedFrom(try { CopyPasteManager.getInstance().contents } catch (_: Exception) { null })
+
+/** What [contents] hold for the box. Text wins over a picture: programs that copy text often add a picture of it. */
+internal fun pastedFrom(contents: Transferable?): Pasted? {
+  if (contents == null) return null
   return try {
     when {
       contents.isDataFlavorSupported(DataFlavor.javaFileListFlavor) ->
@@ -127,6 +138,23 @@ private fun pasted(): Pasted? {
   catch (_: Exception) {
     null
   }
+}
+
+/** One paste in the box: what the box takes for itself (files, a picture) is not also pasted as text. */
+internal fun pasteInBox(takenByBox: () -> Boolean, pasteText: () -> Unit) {
+  if (!takenByBox()) pasteText()
+}
+
+/**
+ * The paste of the box, as the platform's Paste action finds it. The panel j3 is drawn in answers that action itself
+ * and pastes text only, and the key never reaches the box: so the box answers it first, and hands text on to [text].
+ */
+private class BoxPasteProvider(private val text: PasteProvider, private val takenByBox: () -> Boolean) : PasteProvider {
+  override fun performPaste(dataContext: DataContext) = pasteInBox(takenByBox) { if (text.isPastePossible(dataContext)) text.performPaste(dataContext) }
+  // A picture may be there when no text is: what is there is only looked at when the paste happens.
+  override fun isPastePossible(dataContext: DataContext): Boolean = true
+  override fun isPasteEnabled(dataContext: DataContext): Boolean = true
+  override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
 }
 
 /** A clipboard picture as one that can be written to a file. */
@@ -193,6 +221,14 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       }
     }
   }
+  /** A paste in the box: true when the box took it for itself, so it is not pasted as text too. */
+  val takePaste by rememberUpdatedState<() -> Boolean> {
+    val pasted = pasted()
+    if (pasted != null) paste(pasted)
+    pasted != null && pasted !is Pasted.LongText
+  }
+  @OptIn(InternalJewelApi::class)
+  val pasteProvider = remember { BoxPasteProvider(ComposePasteProvider()) { takePaste() } }
   val onDrop by rememberUpdatedState<(List<Path>) -> Unit> { attach(it) }
   val dropTarget = remember {
     object : DragAndDropTarget {
@@ -436,15 +472,16 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
       placeholder = { Text(if (state.question != null) "Answer above, or type a message to queue" else "Ask for a change", color = colors.text.info) },
       undecorated = true,
-      modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).focusRequester(boxFocus).onPreviewKeyEvent { event ->
+      // Before everything that takes the focus, so that it is asked while the caret is in the box.
+      modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
+        .fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).focusRequester(boxFocus).onPreviewKeyEvent { event ->
         // A key held down after it picked from a menu repeats; the repeats are not for the box.
         if (heldKey.swallows(event.key, released = event.type == KeyEventType.KeyUp)) return@onPreviewKeyEvent true
         if (menuKey(event)) return@onPreviewKeyEvent true
         if (event.type == KeyEventType.KeyDown && event.key == Key.V && (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed) {
-          // Files and pictures become attachments; text goes into the box as usual, a long one with an offer under it.
-          val pasted = pasted()
-          if (pasted != null) paste(pasted)
-          if (pasted != null && pasted !is Pasted.LongText) return@onPreviewKeyEvent true
+          // Only where the platform's Paste action did not take the key first (see BoxPasteProvider). Files and
+          // pictures become attachments; text goes into the box as usual, a long one with an offer under it.
+          if (takePaste()) return@onPreviewKeyEvent true
         }
         val plain = !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
         when {
