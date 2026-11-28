@@ -711,9 +711,7 @@ class ThreadSession(
       // again with the number of its snapshot.
       snapshotBefore(turn)?.let { taken ->
         (store.transcript(threadId).lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { store.append(threadId, it.copy(checkpoint = taken.snapshot.index)) }
-        // Said when the number changes, not before every turn.
-        if (taken.unnamed > 0 && taken.unnamed != unnamedSaid) store.append(threadId, TranscriptItem.Notice("t$turn-unnamed", j3.checkpoints.notInSnapshot(taken.unnamed), isError = false))
-        unnamedSaid = taken.unnamed
+        sayUnnamed(taken, "t$turn-unnamed")
       }
       if (stopRequested) {
         // Stopped while the worktree was being set up: the agent is not even started.
@@ -908,7 +906,14 @@ class ThreadSession(
   }
 
   /** How many files the thread last said were not in a snapshot because j3 cannot show their names. */
+  @Volatile
   private var unnamedSaid = 0
+
+  /** Says in the thread, under [key], how many files [taken] does not have. Said when the number changes, not for every snapshot. */
+  private fun sayUnnamed(taken: Checkpoints.Taken, key: String) {
+    if (taken.unnamed > 0 && taken.unnamed != unnamedSaid) store.append(threadId, TranscriptItem.Notice(key, j3.checkpoints.notInSnapshot(taken.unnamed), isError = false))
+    unnamedSaid = taken.unnamed
+  }
 
   /** The snapshot before turn [turn]. It comes after the snapshot that follows the turn before. Null when none was taken. */
   private suspend fun snapshotBefore(turn: Int): Checkpoints.Taken? {
@@ -946,7 +951,8 @@ class ThreadSession(
           val taken = withTimeoutOrNull(snapshotLimitMs) {
             kotlinx.coroutines.runInterruptible {
               val snapshots = checkpoints(folder)
-              snapshots.snapshot("after turn $turn")
+              // A file the turn made is said to be missing now: no later turn may come to say it.
+              snapshots.take("after turn $turn")?.let { if (!synchronized(gate) { retired } && store.get(threadId) != null) sayUnnamed(it, "t$turn-unnamed-after") }
               snapshots.prune(referredCheckpoints())
             }
           }

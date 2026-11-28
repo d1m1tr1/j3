@@ -340,16 +340,57 @@ class GitCliTest {
   }
 
   @Test
-  fun `where no process limit can be set a command is started as it is`() {
+  fun `a launcher that sets no limit is not used`() {
     val dir = Files.createTempDirectory("j3-git")
-    val there = Files.createFile(dir.resolve("there"))
+    val sh = java.nio.file.Path.of("/bin/sh")
+    val perl = java.nio.file.Path.of("/usr/bin/perl")
+    assertEquals(null, aloneLauncher(dir.resolve("no-sh"), perl))
+    assertEquals(null, aloneLauncher(sh, dir.resolve("no-perl")))
+    // A shell that sets no limit.
+    val there = Files.writeString(dir.resolve("there"), "#!/bin/sh\nshift 3\nexec \"\$@\"\n")
     there.toFile().setExecutable(true)
-    assertEquals(null, aloneLauncher(dir.resolve("no-sh"), java.nio.file.Path.of("/usr/bin/perl"), mac = true))
-    assertEquals(null, aloneLauncher(java.nio.file.Path.of("/bin/sh"), dir.resolve("no-perl"), mac = true))
-    assertEquals(null, aloneLauncher(java.nio.file.Path.of("/bin/sh"), java.nio.file.Path.of("/usr/bin/perl"), mac = false))
-    // A shell that sets no limit: the launcher is not used.
-    Files.writeString(there, "#!/bin/sh\nshift 3\nexec \"\$@\"\n")
-    assertEquals(null, aloneLauncher(there, java.nio.file.Path.of("/usr/bin/perl"), mac = true))
+    assertEquals(null, aloneLauncher(there, perl))
+    // One that never ends does not hold the caller for good.
+    val stuck = Files.writeString(dir.resolve("stuck"), "#!/bin/sh\nexec sleep 600\n")
+    stuck.toFile().setExecutable(true)
+    assertEquals(null, org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), org.junit.jupiter.api.function.ThrowingSupplier { aloneLauncher(stuck, perl) }))
+  }
+
+  @Test
+  fun `where the limit should hold and cannot be set, a command that only shows something is not run`() {
+    org.junit.jupiter.api.Assumptions.assumeTrue(startsNothing(), "this system cannot keep a command from starting a process")
+    val dir = Files.createTempDirectory("j3-git").toRealPath().toString()
+    noAloneLauncher = true
+    try {
+      val shown = showGit(dir, "--version")
+      assertFalse(shown.ok)
+      assertEquals(NOT_ALONE, shown.errors)
+      assertEquals(0, shown.stdout.size)
+      assertEquals(null, gitFields(dir, 5, "--version"))
+      // What the user asks git to do is not held to the limit.
+      assertTrue(runGit(dir, "--version").ok)
+    }
+    finally {
+      noAloneLauncher = false
+    }
+    assertTrue(showGit(dir, "--version").ok)
+  }
+
+  @Test
+  fun `a command that may start no process is started as the git the system's own git would become`() {
+    val dir = Files.createTempDirectory("j3-git")
+    val bin = Files.createDirectories(dir.resolve("bin"))
+    val own = Files.writeString(bin.resolve("git"), "#!/bin/sh\n")
+    own.toFile().setExecutable(true)
+    // Another git comes first on the search path: it is used as it is.
+    assertEquals(null, toolsGit("$bin:/usr/bin"))
+    assertEquals(null, toolsGit(dir.resolve("empty").toString()))
+    val shim = java.nio.file.Path.of("/usr/bin/git")
+    org.junit.jupiter.api.Assumptions.assumeTrue(startsNothing() && Files.isExecutable(shim))
+    val real = toolsGit("/usr/bin:$bin")
+    assertTrue(real != null && real != shim.toString() && Files.isExecutable(java.nio.file.Path.of(real)), "$real")
+    // Without the program that finds the tools nothing is known.
+    assertEquals(null, toolsGit("/usr/bin:$dir", xcrun = dir.resolve("no-xcrun")))
   }
 
   @Test

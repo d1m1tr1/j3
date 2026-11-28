@@ -164,4 +164,28 @@ class ThreadSessionSnapshotsTest {
       )
     }
   }
+
+  @Test
+  fun `a file with a name that is no text that a turn made is said to be missing after that turn`() = checkpointTest { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = j3.worktrees.gitRepo(real.resolve("src").resolve("postplan"))
+      val store = j3.threads.ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread").id
+      val session = ThreadSession(id, store, j3.agents.AgentDefinitions.replay, background, j3.worktrees.WorktreeManager(real.resolve("worktrees")), checkpoints = {
+        j3.checkpoints.Checkpoints(id, java.nio.file.Path.of(it)).also { snapshots -> snapshots.holdsEveryName = true }
+      })
+      val f = ThreadSessionCheckpointsTest.Fixture(store, id, session, project)
+      f.turnWith(this) {
+        val blob = j3.git.runGit(project.toString(), "rev-parse", "HEAD:README.md").output
+        val entry = "100644 $blob\tbad".toByteArray() + 0xff.toByte() + ".txt".toByteArray() + 0
+        assertTrue(j3.git.runGit(project.toString(), "update-index", "-z", "--index-info", stdin = entry).ok)
+      }
+      val note = "1 file with a name j3 cannot show is not in this snapshot."
+      assertEquals(listOf("t1-unnamed-after"), f.notices().filter { it.text == note }.map { it.key })
+      // The next turn has nothing new to say.
+      f.turnWith(this) {}
+      assertEquals(1, f.notices().count { it.text == note })
+    }
+  }
 }

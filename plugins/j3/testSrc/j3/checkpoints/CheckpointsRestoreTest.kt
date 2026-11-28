@@ -734,4 +734,25 @@ class CheckpointsRestoreTest {
     // Neither snapshot has the two, so nothing was done about them: the index names them as before.
     assertEquals(2, j3.git.runGit(repo.toString(), "ls-files", "-z", "--cached").rawFields().count { j3.git.textOrNull(it) == null })
   }
+
+  @Test
+  fun `a restore does not make a link whose place is no text`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    // A snapshot whose tree has a link to a place with a byte that is no text, and a file beside it.
+    val place = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = "tar".toByteArray() + 0xff.toByte() + "get".toByteArray()).output
+    assertTrue(j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = "120000 $place\todd-link\u0000".toByteArray()).ok)
+    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
+    git(repo, "add", "kept.txt")
+    git(repo, "commit", "-q", "-m", "a link to a place that is no text")
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "rev-parse", "HEAD"))
+    Files.writeString(repo.resolve("kept.txt"), "changed since\n")
+    val checkpoints = Checkpoints(id, repo)
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    assertNull(result.problem)
+    assertEquals(1, result.restored)
+    assertEquals(listOf("odd-link"), result.skipped)
+    // As text the place would be another place.
+    assertFalse(Files.exists(repo.resolve("odd-link"), LinkOption.NOFOLLOW_LINKS), "a link to another place was made")
+    assertEquals("as the snapshot has it\n", Files.readString(repo.resolve("kept.txt")))
+  }
 }

@@ -119,6 +119,33 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `what is not committed inside a submodule is counted, and nothing the submodule names is run`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val seed = gitRepo(home.toRealPath().resolve("sub-seed"))
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", seed.toString(), "sub")
+    git(repo, "commit", "-q", "-m", "with a submodule")
+    assertEquals(WorktreeStatus(true, 0, 0), manager.status(repo.toString()).copy(unsavedCommits = 0))
+    val sub = repo.resolve("sub")
+    val marker = home.toRealPath().resolve("fsmonitor.ran")
+    val program = Files.writeString(home.toRealPath().resolve("fsmonitor.sh"), "#!/bin/sh\ntouch '$marker'\n")
+    program.toFile().setExecutable(true)
+    git(sub, "config", "core.fsmonitor", program.toString())
+    Files.writeString(sub.resolve("README.md"), "changed in the submodule\n")
+    Files.writeString(sub.resolve("new.txt"), "x")
+    Files.deleteIfExists(marker)
+    val status = manager.status(repo.toString())
+    assertEquals(2, status.uncommittedFiles)
+    assertFalse(status.safeToRemove)
+    assertFalse(Files.exists(marker), "the submodule's program ran")
+    // A submodule at another commit is one more change of the checkout itself.
+    git(sub, "-c", "core.fsmonitor=false", "add", "-A")
+    git(sub, "-c", "core.fsmonitor=false", "commit", "-q", "-m", "in the submodule")
+    Files.deleteIfExists(marker)
+    assertEquals(1, manager.status(repo.toString()).uncommittedFiles)
+    assertFalse(Files.exists(marker), "the submodule's program ran")
+  }
+
+  @Test
   fun `untracked files count even when the user's git hides them`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     val path = Path.of(manager.create(repo.toString(), "t").path)

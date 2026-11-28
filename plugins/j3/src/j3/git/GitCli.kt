@@ -123,36 +123,97 @@ internal var listingFilters: ((dir: String, list: () -> GitRun) -> GitRun)? = nu
  * Whether a command that only shows something is kept from starting a process on this system. Where it is, no
  * filter, hook or other program runs, whatever the repository names and whenever it was written there.
  */
-internal fun startsNothing(): Boolean = ALONE_LAUNCHER != null
+internal fun startsNothing(): Boolean = ALONE_HERE && aloneLauncherNow() != null
 
 /**
- * What a command is started through so that it can start no process; null where that cannot be done. The shell
+ * Whether this is a system where a command can be kept from starting a process. Only macOS: there the limit counts
+ * processes. Linux counts threads too, and git starts threads. On another system a command that only shows
+ * something runs without the limit.
+ */
+private val ALONE_HERE = System.getProperty("os.name").startsWith("Mac", ignoreCase = true)
+
+/** A seam for tests: the launcher counts as one that could not be made. */
+@Volatile
+internal var noAloneLauncher = false
+
+/** What a command that only shows something answers where the limit should hold and could not be set: it is not run. */
+internal const val NOT_ALONE = "j3 could not keep git from starting a program here, so it did not run git."
+
+@Volatile
+private var aloneLauncherMade: List<String>? = null
+
+/**
+ * What a command is started through so that it can start no process; null when that could not be done. The shell
  * sets the number of processes the user may have to zero for itself and becomes the command. The system then
  * refuses every process the command asks for. The command cannot raise the number again.
  *
- * Only macOS: there the number counts processes. Linux counts threads too, and git starts threads.
- * The user `root` has no such limit: [aloneLauncher] finds that out and gives null.
+ * The user `root` has no such limit: [aloneLauncher] finds that out and gives null. A launcher that could not be
+ * made is tried again the next time.
  */
-private val ALONE_LAUNCHER: List<String>? by lazy { aloneLauncher(Path.of("/bin/sh"), Path.of("/usr/bin/perl")) }
+private fun aloneLauncherNow(): List<String>? {
+  if (noAloneLauncher) return null
+  aloneLauncherMade?.let { return it }
+  return synchronized(ALONE_LOCK) { aloneLauncherMade ?: aloneLauncher(Path.of("/bin/sh"), Path.of("/usr/bin/perl")).also { aloneLauncherMade = it } }
+}
+
+private val ALONE_LOCK = Any()
 
 /** The launcher that [sh] makes, when a command started through it runs and can start nothing; null otherwise. [perl] is the command it is tried with. */
-internal fun aloneLauncher(sh: Path, perl: Path, mac: Boolean = System.getProperty("os.name").startsWith("Mac", ignoreCase = true)): List<String>? {
-  if (!mac || !Files.isExecutable(sh) || !Files.isExecutable(perl)) return null
+internal fun aloneLauncher(sh: Path, perl: Path): List<String>? {
+  if (!Files.isExecutable(sh) || !Files.isExecutable(perl)) return null
   // A command that is not there is told apart from one that failed, as for the group launcher.
   val script = "command -v \"\$1\" >/dev/null 2>&1 || { echo '$NOT_STARTED' >&2; exit $NOT_STARTED_EXIT; }; ulimit -u 0 || exit $NO_LIMIT_EXIT; exec \"\$@\""
   val launcher = listOf(sh.toString(), "-c", script, "sh")
+  // With a time limit for the command and for what it prints.
   fun says(command: List<String>): String? = try {
-    val probe = ProcessBuilder(launcher + command).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-    probe.outputStream.close()
-    val said = probe.inputStream.bufferedReader().readText().trim()
-    if (probe.waitFor(10, TimeUnit.SECONDS)) said else null.also { probe.destroyForcibly() }
+    runProcess("/", launcher + command, PROBE_SECONDS, maxOutputBytes = 1024).takeIf { it.ok }?.output
   }
-  catch (_: IOException) {
+  catch (_: GitUnavailable) {
     null
   }
   // The command itself runs, and a process it asks for is refused.
   val asks = "my \$child = fork(); if (!defined \$child) { print 'refused' } elsif (\$child) { waitpid(\$child, 0); print 'started' }"
   return launcher.takeIf { says(listOf(perl.toString(), "-e", "print 'ran'")) == "ran" && says(listOf(perl.toString(), "-e", asks)) == "refused" }
+}
+
+private const val PROBE_SECONDS = 10L
+
+/** The program at `/usr/bin/git` on macOS: it finds the developer tools and becomes their git. To find them it may start a program. */
+private val GIT_SHIM = Path.of("/usr/bin/git")
+
+/** The search path that [toolsGit] was last found for, and what was found. */
+@Volatile
+private var toolsGitFound: Pair<String?, String>? = null
+
+/**
+ * The git that [GIT_SHIM] becomes, when `git` on the search path is that program; null otherwise, and when it
+ * cannot be told. A command that may start no process is started as this one: under the limit the shim could not
+ * look for it.
+ */
+internal fun toolsGit(searchPath: String? = System.getenv("PATH"), xcrun: Path = Path.of("/usr/bin/xcrun")): String? {
+  toolsGitFound?.let { (path, found) -> if (path == searchPath && Files.isExecutable(Path.of(found))) return found }
+  val first = searchPath.orEmpty().split(java.io.File.pathSeparatorChar).filter { it.isNotEmpty() }.map { Path.of(it).resolve("git") }.firstOrNull { Files.isExecutable(it) } ?: return null
+  val isShim = try { first.toRealPath() == GIT_SHIM.toRealPath() } catch (_: IOException) { false }
+  if (!isShim || !Files.isExecutable(xcrun)) return null
+  val found = try {
+    runProcess("/", listOf(xcrun.toString(), "-f", "git"), 30, maxOutputBytes = 4096).takeIf { it.ok }?.output?.takeIf { it.startsWith("/") && Files.isExecutable(Path.of(it)) }
+  }
+  catch (_: GitUnavailable) {
+    null
+  } ?: return null
+  toolsGitFound = searchPath to found
+  return found
+}
+
+/**
+ * [command] as it is started so that it can start no process. The command as it is on a system without the limit
+ * ([ALONE_HERE]). Null where the limit should hold and could not be set: the command is then not run.
+ */
+private fun aloneCommand(command: List<String>): List<String>? {
+  if (!ALONE_HERE) return command
+  val launcher = aloneLauncherNow() ?: return null
+  val git = if (command.firstOrNull() == "git") toolsGit() else null
+  return launcher + if (git == null) command else listOf(git) + command.drop(1)
 }
 
 /** The shell could not set the limit: the command was not started. */
@@ -170,7 +231,8 @@ private val SHOW_UNSET = setOf("GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_EXTER
  * The filters are listed and then switched off by name. git has no setting that switches off a filter it was not
  * told the name of. A filter that is written into the settings after the listing is not switched off: it is
  * not started all the same, because the command can start no process ([startsNothing]). git then takes the file
- * as it is, or fails when the filter says it must not fail.
+ * as it is, or fails when the filter says it must not fail. On macOS a command that cannot be kept from starting a
+ * process is not run ([NOT_ALONE]).
  */
 private fun showSettings(dir: String, environment: Map<String, String>): Map<String, String>? {
   fun list() = runGit(dir, "config", "--name-only", "--list", "-z", extraEnvironment = environment - "GIT_CONFIG_COUNT", unset = SHOW_UNSET, alone = true)
@@ -201,6 +263,7 @@ internal fun showGit(
   /** What the command reads as its input; null for none. */
   stdin: ByteArray? = null,
 ): GitRun = oneGitAtATime(dir) {
+  if (ALONE_HERE && aloneLauncherNow() == null) return@oneGitAtATime GitRun(false, ByteArray(0), NOT_ALONE)
   val settings = showSettings(dir, extraEnvironment) ?: return@oneGitAtATime GitRun(false, ByteArray(0), "git could not list its settings.")
   runGit(dir, *args, extraEnvironment = extraEnvironment + settings, maxOutputBytes = maxOutputBytes, unset = SHOW_UNSET, stdin = stdin, alone = true)
 }
@@ -235,8 +298,9 @@ internal fun runProcess(
   alone: Boolean = false,
 ): GitRun {
   run {
-    val limiter = if (alone) ALONE_LAUNCHER else null
-    val builder = ProcessBuilder((GROUP_LAUNCHER ?: emptyList()) + (limiter ?: emptyList()) + command).directory(Path.of(dir).toFile())
+    val limited = alone && ALONE_HERE
+    val started = if (alone) aloneCommand(command) ?: return GitRun(false, ByteArray(0), NOT_ALONE) else command
+    val builder = ProcessBuilder((GROUP_LAUNCHER ?: emptyList()) + started).directory(Path.of(dir).toFile())
     val grouped = GROUP_LAUNCHER != null
     // By its name: a path that is not of the default file system has no `toFile`, and a restore works with such paths in the app.
     if (stdoutTo != null) builder.redirectOutput(java.io.File(stdoutTo.toString()))
@@ -347,7 +411,7 @@ internal fun runProcess(
     val stdout = kept.toByteArray()
     errorReader.join(10_000)
     val errors = if (errorReader.isAlive) "" else keptErrors.toString(Charsets.UTF_8).trim()
-    if ((grouped || limiter != null) && process.exitValue() == NOT_STARTED_EXIT && errors.endsWith(NOT_STARTED)) throw GitUnavailable()
+    if ((grouped || limited) && process.exitValue() == NOT_STARTED_EXIT && errors.endsWith(NOT_STARTED)) throw GitUnavailable()
     return GitRun(process.exitValue() == 0, stdout, errors)
   }
 }
@@ -635,7 +699,8 @@ private const val KILL_WAIT_SECONDS = 5L
  */
 internal fun gitFields(dir: String, limit: Int, vararg args: String): List<String>? = oneGitAtATime(dir) {
   val settings = showSettings(dir, emptyMap()) ?: return@oneGitAtATime null
-  runFields(dir, (ALONE_LAUNCHER ?: emptyList()) + "git" + args, limit, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + settings, SHOW_UNSET)
+  val command = aloneCommand(listOf("git") + args) ?: return@oneGitAtATime null
+  runFields(dir, command, limit, GIT_TIMEOUT_SECONDS, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + settings, SHOW_UNSET)
 }
 
 /** Runs [command] and returns the first [limit] NUL-separated fields it prints; null when it failed or took longer than [timeoutSeconds]. */

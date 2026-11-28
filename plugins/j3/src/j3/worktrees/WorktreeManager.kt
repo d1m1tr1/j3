@@ -132,9 +132,11 @@ class WorktreeManager(
     if (!Files.isDirectory(Path.of(worktree))) return WorktreeStatus(false, 0, 0)
     if (!isRepository(worktree)) throw WorktreeException("$worktree is not a git worktree, so j3 cannot tell what is in it.")
     // Every untracked file, whatever the user's own git settings hide, and ignored entries marked "!!".
-    val entries = read(worktree, "status", "--porcelain", "--untracked-files=all", "--ignored").orThrow().lines().filter { it.isNotBlank() }
+    // What is changed inside a submodule is counted below: for that git would start a git of its own in the
+    // submodule, and a command that only reads starts no process.
+    val entries = read(worktree, "status", "--porcelain", "--untracked-files=all", "--ignored", SUBMODULES).orThrow().lines().filter { it.isNotBlank() }
     val ignored = entries.count { it.startsWith("!!") }
-    val uncommitted = entries.size - ignored
+    val uncommitted = entries.size - ignored + uncommittedInSubmodules(Path.of(worktree), MAX_SUBMODULE_DEPTH)
     val branch = read(worktree, "branch", "--show-current").output
     // Commits that only this worktree's branch has: gone for practical purposes if the branch is later cleaned up,
     // and the thing a user most regrets losing. A commit that any other branch or any remote has is safe.
@@ -143,6 +145,40 @@ class WorktreeManager(
     val unsaved = read(worktree, "rev-list", "--count", "HEAD", "--not", *others).orThrow().toIntOrNull()
                   ?: throw WorktreeException("git could not say which commits in $worktree exist nowhere else.")
     return WorktreeStatus(true, uncommitted, unsaved, ignored)
+  }
+
+  /**
+   * How many files are not committed inside the submodules of the checkout [folder], and inside theirs, [depth]
+   * levels down. Each submodule that is checked out is asked by a command of its own, which runs nothing the
+   * submodule is set up to run. A submodule that cannot be asked fails the count: it must not read as "nothing there".
+   */
+  private fun uncommittedInSubmodules(folder: Path, depth: Int): Int {
+    val staged = try {
+      showGit(folder.toString(), "ls-files", "--stage", "-z", maxOutputBytes = MAX_INDEX_LIST_BYTES)
+    }
+    catch (_: GitUnavailable) {
+      throw WorktreeException("git was not found. Install git to use worktrees.")
+    }
+    if (!staged.ok) throw WorktreeException(staged.reason())
+    var count = 0
+    for (entry in staged.rawFields()) {
+      // `<mode> <id> <stage>`, a tab, the path.
+      val tab = entry.indexOf('\t'.code.toByte())
+      if (tab < 0 || !entry.decodeToString(0, tab).startsWith("$GITLINK ")) continue
+      val path = j3.git.textOrNull(entry, tab + 1)
+      if (path == null) {
+        // A name that is no text names no folder j3 can open: counted, so the checkout is not called clean.
+        count++
+        continue
+      }
+      val submodule = folder.resolve(path)
+      // Not checked out: nothing can be changed in it.
+      if (!Files.isDirectory(submodule, java.nio.file.LinkOption.NOFOLLOW_LINKS) || !Files.exists(submodule.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+      if (depth <= 0) throw WorktreeException("$folder has submodules inside submodules, deeper than j3 looks.")
+      count += read(submodule.toString(), "status", "--porcelain", "--untracked-files=all", SUBMODULES).orThrow().lines().count { it.isNotBlank() }
+      count += uncommittedInSubmodules(submodule, depth - 1)
+    }
+    return count
   }
 
   /**
@@ -205,5 +241,10 @@ class WorktreeManager(
   private companion object {
     const val MAX_ATTEMPTS = 50
     const val BRANCH_LIMIT = 200
+    const val SUBMODULES = "--ignore-submodules=dirty"
+    const val GITLINK = "160000"
+    const val MAX_SUBMODULE_DEPTH = 8
+    /** The most the list of a checkout's index may take: a large checkout has many files. */
+    const val MAX_INDEX_LIST_BYTES = 128 * 1024 * 1024
   }
 }

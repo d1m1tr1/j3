@@ -398,9 +398,9 @@ class Checkpoints(
               val header = readLine(input)
               val size = header.removePrefix("${write.id} blob ").toLongOrNull()
               if (size == null || !header.startsWith("${write.id} blob ")) throw IOException("the snapshot does not have the bytes of ${write.path}")
-              put(hands, write, input, size)
+              val made = put(hands, write, input, size)
               if (input.read() != '\n'.code) throw IOException("git ended the bytes of ${write.path} in a form j3 does not know")
-              restored++
+              if (made) restored++ else skipped += write.path
             }
           }
         }
@@ -542,13 +542,16 @@ class Checkpoints(
    * not written into: a link is not followed, and another name for the same file keeps its bytes. A file that
    * replaces a file keeps who may read and write it. Everything happens through the file's folder as [inFolder]
    * opens it. A link is made as [make] says.
+   *
+   * False, and nothing at the path is changed, for a link that names a place whose bytes are not valid UTF-8: as
+   * text they would name another place.
    */
-  private fun put(hands: Hands, write: Write, input: InputStream, size: Long) {
+  private fun put(hands: Hands, write: Write, input: InputStream, size: Long): Boolean {
     val file = write.file
     val name = file.fileName
     val place = if (write.mode != LINK) null else {
       if (size > MAX_LINK_BYTES) throw IOException("the link ${write.path} is longer than a link can be")
-      files.getPath(String(input.readNBytes(size.toInt()), Charsets.UTF_8))
+      files.getPath(j3.git.textOrNull(input.readNBytes(size.toInt())) ?: return false)
     }
     beforeChange?.invoke()
     inFolder(hands, file.parent, make = true) { folder ->
@@ -592,6 +595,7 @@ class Checkpoints(
       else wanted -= setOf(PosixFilePermission.OWNER_EXECUTE, PosixFilePermission.GROUP_EXECUTE, PosixFilePermission.OTHERS_EXECUTE)
       view.setPermissions(wanted)
     }
+    return true
   }
 
   private fun posix(folder: SecureDirectoryStream<Path>, name: Path): PosixFileAttributeView? = try {
