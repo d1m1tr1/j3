@@ -44,6 +44,9 @@ fun breadcrumbText(parts: List<String>): String = parts.joinToString(" › ")
 /** The kind of the file in front, as board 3 says it: `Markdown`. Empty for a thread, for a page that is no file, and for nothing. */
 fun fileTypeText(front: Front?): String = (front as? Front.File)?.type.orEmpty()
 
+/** The word for a file's type named [name]; none for a type the platform does not know ([known] is false). */
+fun typeWord(name: String, known: Boolean): String? = name.trim().takeIf { known && it.isNotEmpty() }
+
 /** `1 needs you`, `2 need you`; empty for none, and then it is not shown. */
 fun needsYouText(count: Int): String = when {
   count <= 0 -> ""

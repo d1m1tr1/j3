@@ -31,6 +31,8 @@
     "Island": {
       "arc": 20,
       "borderWidth": 6
-    }
+    },
+    "ToolWindow.Button.selectedBackground": "#2E436E",
+    "ToolWindow.Button.selectedForeground": "#FFFFFF"
   }
 }

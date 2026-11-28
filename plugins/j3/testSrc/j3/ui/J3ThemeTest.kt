@@ -55,4 +55,19 @@ class J3ThemeTest {
     assertEquals(0x4A3D1C, J3Palette.amberGround.dark)
     assertEquals(0x131416, J3Palette.window.dark)
   }
+
+  @Test
+  fun `the change counts as done only when the theme that was wanted is on, or none was wanted`() {
+    assertEquals(true, themeDecided(wanted = null, now = "Islands Light"))
+    assertEquals(true, themeDecided(wanted = J3_DARK, now = J3_DARK))
+    // The platform did not put the theme on: it is tried again at the next start.
+    assertEquals(false, themeDecided(wanted = J3_DARK, now = "Islands Dark"))
+    assertEquals(false, themeDecided(wanted = J3_DARK, now = null))
+  }
+
+  @Test
+  fun `the button of an open tool window has the selection colour of the boards, stated in the theme`() {
+    val text = javaClass.getResource("/themes/j3Dark.theme.json")!!.readText()
+    assertEquals("#2E436E", Regex("\"ToolWindow.Button.selectedBackground\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1))
+  }
 }

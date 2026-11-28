@@ -63,6 +63,8 @@ private fun windowLook() {
     navBarLocation = com.intellij.ide.ui.NavBarLocation.BOTTOM
     // j3 has one window: its top bar is the ground of the window, as the boards draw it, with no colour of a project.
     differentiateProjects = false
+    // The grounds of the window and of its panels are the theme's own, as the boards have them, not its other pair.
+    differentToolwindowBackground = false
     fireUISettingsChanged()
   }
   // A fresh j3 is in its own dark theme, which has the colours of the boards.

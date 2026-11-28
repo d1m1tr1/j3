@@ -60,10 +60,19 @@ internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?): Front? = whe
   file == null -> null
   // The windows follow the tab by a moment: nothing of the thread before is said for this one.
   file is ThreadVirtualFile -> state?.takeIf { it.threadId == file.threadId }?.let { Front.Thread(it.project, it.title, it.turns, it.planning) }
-  file.isInLocalFileSystem -> Front.File(state?.project, state?.folder, file.path, type = file.fileType.displayName)
+  file.isInLocalFileSystem -> Front.File(state?.project, state?.folder, file.path, type = typeOf(file))
   // A diff, or another page that is no file on disk: its name, under the project of the thread it came from.
   state != null -> Front.File(state.project, state.folder, state.folder.trimEnd('/') + "/" + file.name)
   else -> Front.File(null, null, "/" + file.name)
+}
+
+/**
+ * The kind of [file], from its name alone. The file's own type is not asked: for a name that says nothing the
+ * platform reads the file to find it out, and this runs on the UI thread.
+ */
+private fun typeOf(file: VirtualFile): String? {
+  val type = com.intellij.openapi.fileTypes.FileTypeManager.getInstance().getFileTypeByFileName(file.name)
+  return typeWord(type.displayName, known = type !is com.intellij.openapi.fileTypes.UnknownFileType)
 }
 
 private class J3StatusWidget(private val project: Project, private val scope: CoroutineScope) : CustomStatusBarWidget {

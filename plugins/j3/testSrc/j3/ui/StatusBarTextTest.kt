@@ -85,4 +85,11 @@ class StatusBarTextTest {
     assertEquals("", fileTypeText(Front.Thread("j3", "Fix paste", 2, false)))
     assertEquals("", fileTypeText(null))
   }
+
+  @Test
+  fun `the kind of a file is said by the name of its type, and a type that is not known is not said`() {
+    assertEquals("Markdown", typeWord("Markdown", known = true))
+    assertEquals(null, typeWord("Unknown", known = false))
+    assertEquals(null, typeWord("  ", known = true))
+  }
 }

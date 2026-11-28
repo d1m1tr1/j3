@@ -27,6 +27,9 @@ fun themeToApply(current: String?, userChose: Boolean, applied: Boolean): String
 fun userChoseTheme(current: String?, platformDefault: String, followsSystem: Boolean): Boolean =
   followsSystem || (current != null && current != platformDefault && current != J3_DARK)
 
+/** Whether the question of the theme is settled: no theme was [wanted], or the wanted one is the theme that is on [now]. */
+fun themeDecided(wanted: String?, now: String?): Boolean = wanted == null || wanted == now
+
 /** Puts [J3_DARK] on when [themeToApply] says so. Done at the start of the app, before its window is built. On the UI thread only. */
 internal fun applyJ3Theme() {
   val manager = LafManager.getInstance()
@@ -38,8 +41,8 @@ internal fun applyJ3Theme() {
     manager.setCurrentLookAndFeel(theme, false)
     manager.updateUI()
   }
-  // Decided once, whatever was decided: a user who goes back to the platform's theme later keeps it. Written after
-  // the change: a change that failed is tried again at the next start.
-  properties.setValue(APPLIED_KEY, true)
+  // Decided once, whatever was decided: a user who goes back to the platform's theme later keeps it. A change that
+  // the platform did not make is tried again at the next start: it reports a failed change and leaves the old theme on.
+  if (themeDecided(wanted, manager.currentUIThemeLookAndFeel?.id)) properties.setValue(APPLIED_KEY, true)
   Logger.getInstance("j3.ui.J3Theme").info("j3 theme: was=$current applied=${theme?.id} now=${manager.currentUIThemeLookAndFeel?.id}")
 }
