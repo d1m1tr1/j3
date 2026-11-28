@@ -1324,7 +1324,14 @@ internal class DevCommands : ProjectActivity {
       ImageIO.write(BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", picture.toFile())
       val log = folder.resolve("error.log")
       Files.writeString(log, "NullPointerException at ShareLink.kt:41\n".repeat(350))
-      val checks = listOf(picture, log).map { j3.ui.chat.checkAttachment(it, emptyList(), j3.agents.PromptCapabilities(images = true)) }
+      // What a paste leaves: a picture and a text of 42 lines, under the names j3 gives them.
+      val pastedPicture = folder.resolve("pasted-1-1.png")
+      val drawn = BufferedImage(1280, 720, BufferedImage.TYPE_INT_RGB)
+      drawn.createGraphics().apply { color = java.awt.Color(0x35, 0x74, 0xF0); fillRect(0, 0, 640, 720); color = java.awt.Color(0x7E, 0xC4, 0x82); fillRect(640, 0, 640, 720); dispose() }
+      ImageIO.write(drawn, "png", pastedPicture.toFile())
+      val pastedText = folder.resolve("pasted-1-2.txt")
+      Files.writeString(pastedText, (1..42).joinToString("\n") { "at j3.ui.chat.Composer.paste(Composer.kt:${118 + it})" })
+      val checks = listOf(pastedPicture, pastedText, picture, log).map { j3.ui.chat.checkAttachment(it, emptyList(), j3.agents.PromptCapabilities(images = true)) }
       val attachments = checks.mapNotNull { (it as? j3.ui.chat.AttachCheck.Ok)?.attachment }
       drafts.write(thread.id, "attached", attachments)
       attachments

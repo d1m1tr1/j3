@@ -41,13 +41,122 @@ fun checkAttachment(file: Path, already: List<Attachment>, capabilities: PromptC
   return AttachCheck.Ok(Attachment(path.toString(), name, if (mime != null) AttachmentKind.IMAGE else AttachmentKind.FILE, mime))
 }
 
-/** A chip's text: `screenshot.png`, or with a size `error.log · 14 KB`. */
-fun attachmentChip(a: Attachment, sizeBytes: Long?): String = if (sizeBytes == null) a.name else "${a.name} · ${sizeText(sizeBytes)}"
+/**
+ * What a chip says about its file, as read from the disk. A part that is not known is null: the bytes of a file that
+ * is gone, the points of a file that is no picture, the lines of a file that is no pasted text.
+ */
+data class AttachmentFacts(val bytes: Long?, val width: Int?, val height: Int?, val lines: Int?, val firstLine: String?)
+
+/** The two lines of a chip. [detail] is empty when there is nothing to say. */
+data class ChipText(val title: String, val detail: String)
+
+/**
+ * The chip of an attachment. A picture: `Pasted image` or the file's name, and `PNG · 1280×720 · 214 KB`. A text
+ * that was pasted ([pasted], see [isPasted]): `Pasted text · 42 lines`, and its first line that says something. Any
+ * other file: its name, and its size. What [facts] do not know is left out.
+ */
+fun attachmentChip(a: Attachment, facts: AttachmentFacts?, pasted: Boolean): ChipText = when {
+  a.kind == AttachmentKind.IMAGE -> ChipText(
+    if (pasted) "Pasted image" else a.name,
+    listOfNotNull(
+      (a.mimeType?.substringAfter('/', "")?.takeIf { it.isNotEmpty() } ?: a.name.substringAfterLast('.', "")).uppercase().takeIf { it.isNotEmpty() },
+      facts?.width?.let { width -> facts.height?.let { "$width×$it" } },
+      facts?.bytes?.let { sizeText(it) },
+    ).joinToString(" · "),
+  )
+  pasted -> ChipText("Pasted text" + (facts?.lines?.let { " · $it ${if (it == 1) "line" else "lines"}" } ?: ""), facts?.firstLine.orEmpty())
+  else -> ChipText(a.name, facts?.bytes?.let { sizeText(it) }.orEmpty())
+}
+
+private val PASTED_NAME = Regex("pasted-\\d+-\\d+\\.(png|txt)")
+
+/**
+ * Whether [a] is a file j3 made from a paste: it lies directly in the thread's own [attachmentsFolder] and has the
+ * name j3 gives such a file. Worked out from the path alone, so a draft that is shown again after a restart has the
+ * same chip.
+ */
+fun isPasted(a: Attachment, attachmentsFolder: Path): Boolean {
+  val path = try { Path.of(a.path) } catch (_: Exception) { return false }
+  return path.parent == attachmentsFolder && PASTED_NAME.matches(path.fileName?.toString().orEmpty())
+}
+
+private const val FACTS_TEXT_LIMIT = 2L * 1024 * 1024
+private const val FIRST_LINE_LIMIT = 200
+
+/**
+ * [AttachmentFacts] of [a] as the disk has it now; null when the file is not there. The points of a picture are read
+ * from its head: the picture is not decoded. The lines are counted for a text file of at most 2 MB. Reads the file:
+ * not for the UI thread.
+ */
+fun readFacts(a: Attachment): AttachmentFacts? {
+  val file = try { Path.of(a.path) } catch (_: Exception) { return null }
+  val bytes = try { if (Files.isRegularFile(file)) Files.size(file) else return null } catch (_: Exception) { return null }
+  if (a.kind == AttachmentKind.IMAGE) {
+    val size = try {
+      javax.imageio.ImageIO.createImageInputStream(file.toFile())?.use { input ->
+        val readers = javax.imageio.ImageIO.getImageReaders(input)
+        if (!readers.hasNext()) null
+        else {
+          val reader = readers.next()
+          try {
+            reader.input = input
+            reader.getWidth(0) to reader.getHeight(0)
+          }
+          finally {
+            reader.dispose()
+          }
+        }
+      }
+    }
+    catch (_: Exception) {
+      null
+    }
+    return AttachmentFacts(bytes, size?.first, size?.second, null, null)
+  }
+  if (!a.name.endsWith(".txt") || bytes > FACTS_TEXT_LIMIT) return AttachmentFacts(bytes, null, null, null, null)
+  val text = try { Files.readString(file) } catch (_: Exception) { return AttachmentFacts(bytes, null, null, null, null) }
+  val first = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.let { plain(it, FIRST_LINE_LIMIT, oneLine = true) }
+  return AttachmentFacts(bytes, null, null, lineCount(text), first)
+}
+
+/** The lines of [text]. A line break at its end adds none. */
+fun lineCount(text: String): Int {
+  if (text.isEmpty()) return 0
+  val breaks = text.count { it == '\n' }
+  return if (text.endsWith("\n")) breaks else breaks + 1
+}
+
+/**
+ * Whether a pasted text becomes a chip and not text in the box: more than [CHIP_LINES] lines, or more than
+ * [LONG_PASTE] characters, as one line of a file that was made small has them.
+ */
+fun becomesTextChip(pasted: String): Boolean = lineCount(pasted) > CHIP_LINES || pasted.length > LONG_PASTE
+
+/** What becomes of a long paste. */
+enum class LongPaste {
+  /** It was written to a file, and the file is attached. */
+  CHIP,
+  /** It goes into the box as text. */
+  TEXT,
+  /** It goes into the box as text, and a line says that it could not be made into a file. */
+  TEXT_WITH_NOTE,
+}
+
+/**
+ * What becomes of a long paste: a chip when the agent takes files and the file was written ([saved]). An agent that
+ * takes no files gets it as text. A file that could not be written leaves the text in the box, with a line that
+ * says so: a paste is never lost.
+ */
+fun longPaste(agentTakesFiles: Boolean, saved: Boolean): LongPaste = when {
+  !agentTakesFiles -> LongPaste.TEXT
+  saved -> LongPaste.CHIP
+  else -> LongPaste.TEXT_WITH_NOTE
+}
+
+const val PASTE_HINT = "Pastes over 20 lines become a text chip. Images and copied files become attachments."
 
 /** Checked again at the moment of sending; the first problem found, or null. Not for the UI thread. */
 fun firstProblem(attachments: List<Attachment>): String? = attachmentsProblem(attachments)
 
-/** A paste of this much text is offered as a file instead. */
-fun offeredAsFile(pasted: String): Boolean = pasted.length > LONG_PASTE
-
 private const val LONG_PASTE = 5_000
+private const val CHIP_LINES = 20

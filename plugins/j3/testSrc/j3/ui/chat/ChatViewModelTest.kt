@@ -435,7 +435,9 @@ class ChatViewModelTest {
       val added = f.model.attach(listOf(image, home.resolve("gone.txt"), log, image), emptyList())
       assertEquals(listOf("shot.png", "error.log"), added.attachments.map { it.name })
       assertEquals("gone.txt was not found.", added.refusal)
-      assertEquals(mapOf(log.toString() to 4L), added.sizes)
+      // What the chips say: the bytes of each, and nothing more for a picture that is none and a file that is no pasted text.
+      assertEquals(mapOf(image.toString() to AttachmentFacts(3, null, null, null, null), log.toString() to AttachmentFacts(4, null, null, null, null)), added.facts)
+      assertEquals(added.facts, f.model.facts(added.attachments))
       assertEquals(null, f.model.sendProblem(added.attachments))
       f.model.send("attached", added.attachments)
       val done = f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }

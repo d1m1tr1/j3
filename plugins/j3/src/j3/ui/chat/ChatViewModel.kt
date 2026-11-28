@@ -116,8 +116,8 @@ class CommandsFile(
   val folderId: j3.actions.FolderId? = null,
 )
 
-/** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
-class Attached(val attachments: List<Attachment>, val sizes: Map<String, Long>, val refusal: String?)
+/** What came of attaching some files: the ones taken, what their chips say about them, and why the first refused one was. */
+class Attached(val attachments: List<Attachment>, val facts: Map<String, AttachmentFacts>, val refusal: String?)
 
 /**
  * The chat tab without its drawing: turns the store and the session into one [ChatState] and passes the user's
@@ -438,23 +438,54 @@ class ChatViewModel(
   suspend fun attach(files: List<Path>, already: List<Attachment>): Attached = withContext(Dispatchers.IO) {
     val takes = _state.value.takes
     val added = ArrayList<Attachment>()
-    val sizes = HashMap<String, Long>()
+    val facts = HashMap<String, AttachmentFacts>()
     var refusal: String? = null
     for (file in files) {
       when (val check = try { checkAttachment(file, already + added, takes) } catch (e: Exception) { AttachCheck.Refused("${file.fileName} cannot be read.") }) {
         is AttachCheck.Ok -> {
           added += check.attachment
-          if (check.attachment.kind == AttachmentKind.FILE) runCatching { Files.size(file) }.getOrNull()?.let { sizes[check.attachment.path] = it }
+          runCatching { readFacts(check.attachment) }.getOrNull()?.let { facts[check.attachment.path] = it }
         }
         is AttachCheck.Refused -> if (refusal == null) refusal = check.reason
       }
     }
-    Attached(added, sizes, refusal)
+    Attached(added, facts, refusal)
   }
 
-  /** The sizes of the plain files among [attachments], by path, for their chips. */
-  suspend fun sizes(attachments: List<Attachment>): Map<String, Long> = withContext(Dispatchers.IO) {
-    attachments.filter { it.kind == AttachmentKind.FILE }.mapNotNull { a -> runCatching { a.path to Files.size(Path.of(a.path)) }.getOrNull() }.toMap()
+  /** What the chips of [attachments] say about their files, by path. A file that is gone has no entry. */
+  suspend fun facts(attachments: List<Attachment>): Map<String, AttachmentFacts> = withContext(Dispatchers.IO) {
+    attachments.mapNotNull { a -> runCatching { readFacts(a) }.getOrNull()?.let { a.path to it } }.toMap()
+  }
+
+  /** The folder j3 writes this thread's pasted files into: see [isPasted]. Asks nothing of the disk. */
+  val attachmentsFolder: Path get() = drafts.attachmentsFolder(threadId)
+
+  /** The whole of a pasted text, for its chip's View; null when the file is no longer there. At most the first 2 MB. */
+  suspend fun pastedText(attachment: Attachment): String? = withContext(Dispatchers.IO) {
+    runCatching {
+      val file = Path.of(attachment.path)
+      if (!Files.isRegularFile(file)) null
+      else Files.newInputStream(file).use { String(it.readNBytes(PASTED_VIEW_LIMIT), Charsets.UTF_8) }
+    }.getOrNull()
+  }
+
+  /** A small picture of an attached picture for its chip; null when it cannot be read. Decoded and made small off the UI thread. */
+  suspend fun thumbnail(attachment: Attachment, width: Int, height: Int): java.awt.image.BufferedImage? = withContext(Dispatchers.IO) {
+    runCatching {
+      val file = Path.of(attachment.path)
+      if (!Files.isRegularFile(file) || Files.size(file) > j3.agents.MAX_IMAGE_BYTES) return@runCatching null
+      val full = javax.imageio.ImageIO.read(file.toFile()) ?: return@runCatching null
+      // Fills the frame and keeps its shape: the middle of the picture is what is seen.
+      val scale = maxOf(width.toDouble() / full.width, height.toDouble() / full.height)
+      val w = (full.width * scale).toInt().coerceAtLeast(1)
+      val h = (full.height * scale).toInt().coerceAtLeast(1)
+      val small = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+      val graphics = small.createGraphics()
+      graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+      graphics.drawImage(full, (width - w) / 2, (height - h) / 2, w, h, null)
+      graphics.dispose()
+      small
+    }.getOrNull()
   }
 
   /** Why [attachments] cannot go out as they are on disk now; null when they can. */
@@ -752,6 +783,7 @@ class ChatViewModel(
     const val DRAFT_WRITE_MS = 500L
     const val LIMIT_TICK_MS = 20_000L
     const val QUICK_WATCH_MS = 2_000L
+    const val PASTED_VIEW_LIMIT = 2 * 1024 * 1024
     const val STAMP_TEXT_LIMIT = 262_144L
   }
 

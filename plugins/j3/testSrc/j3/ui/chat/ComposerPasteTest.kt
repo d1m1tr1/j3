@@ -28,6 +28,18 @@ class ComposerPasteTest {
   fun `text wins over a picture of it, and short text is not for the box at all`() {
     assertNull(pastedFrom(clipboard(DataFlavor.stringFlavor to "hello", DataFlavor.imageFlavor to picture)))
     assertTrue(pastedFrom(clipboard(DataFlavor.stringFlavor to "x".repeat(6000))) is Pasted.LongText)
+    // A text of many lines is for the box too, and wins over a picture of it as any text does.
+    val trace = (1..42).joinToString("\n") { "at j3.Composer.paste(Composer.kt:$it)" }
+    assertEquals(trace, (pastedFrom(clipboard(DataFlavor.stringFlavor to trace, DataFlavor.imageFlavor to picture)) as Pasted.LongText).text)
+    assertNull(pastedFrom(clipboard(DataFlavor.stringFlavor to (1..20).joinToString("\n") { "l" })))
+  }
+
+  @Test
+  fun `a long paste goes to a file when the agent takes files, and into the box when it does not or the file could not be written`() {
+    assertEquals(LongPaste.CHIP, longPaste(agentTakesFiles = true, saved = true))
+    assertEquals(LongPaste.TEXT_WITH_NOTE, longPaste(agentTakesFiles = true, saved = false))
+    assertEquals(LongPaste.TEXT, longPaste(agentTakesFiles = false, saved = false))
+    assertEquals(LongPaste.TEXT, longPaste(agentTakesFiles = false, saved = true))
   }
 
   @Test

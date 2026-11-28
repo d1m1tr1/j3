@@ -98,6 +98,38 @@ internal fun DrawScope.plusGlyph(ink: Color) {
   stroke24(ink, 5f, 12f, 19f, 12f)
 }
 
+/** A picture: a frame, a sun and a hill. */
+internal fun DrawScope.pictureGlyph(ink: Color) {
+  val unit = size.width / 24f
+  drawRoundRect(ink, Offset(3 * unit, 5 * unit), androidx.compose.ui.geometry.Size(18 * unit, 14 * unit), androidx.compose.ui.geometry.CornerRadius(2 * unit), style = androidx.compose.ui.graphics.drawscope.Stroke(1.8f * unit))
+  drawCircle(ink, 1.5f * unit, Offset(9 * unit, 10 * unit), style = androidx.compose.ui.graphics.drawscope.Stroke(1.8f * unit))
+  stroke24(ink, 21f, 16f, 16f, 11f)
+  stroke24(ink, 16f, 11f, 8f, 19f)
+}
+
+/** Lines of text. */
+internal fun DrawScope.linesGlyph(ink: Color) {
+  stroke24(ink, 4f, 6f, 20f, 6f)
+  stroke24(ink, 4f, 10f, 20f, 10f)
+  stroke24(ink, 4f, 14f, 14f, 14f)
+  stroke24(ink, 4f, 18f, 16f, 18f)
+}
+
+/** A sheet. */
+internal fun DrawScope.fileGlyph(ink: Color) {
+  val unit = size.width / 24f
+  drawRoundRect(ink, Offset(6 * unit, 3 * unit), androidx.compose.ui.geometry.Size(12 * unit, 18 * unit), androidx.compose.ui.geometry.CornerRadius(2 * unit), style = androidx.compose.ui.graphics.drawscope.Stroke(1.8f * unit))
+  stroke24(ink, 9f, 9f, 15f, 9f)
+  stroke24(ink, 9f, 13f, 15f, 13f)
+}
+
+/** An eye: "look at it". */
+internal fun DrawScope.eyeGlyph(ink: Color) {
+  val unit = size.width / 24f
+  drawOval(ink, Offset(2 * unit, 6 * unit), androidx.compose.ui.geometry.Size(20 * unit, 12 * unit), style = androidx.compose.ui.graphics.drawscope.Stroke(2f * unit))
+  drawCircle(ink, 3 * unit, Offset(12 * unit, 12 * unit), style = androidx.compose.ui.graphics.drawscope.Stroke(2f * unit))
+}
+
 /** `×`. */
 internal fun DrawScope.crossGlyph(ink: Color) {
   stroke24(ink, 6f, 6f, 18f, 18f, 2f)

@@ -68,12 +68,59 @@ class AttachmentsTest {
     assertEquals("error.log is already attached.", refusal(checkAttachment(dir.resolve("src/../error.log"), already, all)))
   }
 
+  private val folder = java.nio.file.Path.of("/h/drafts/t1/attachments")
+  private fun image(path: String, mime: String? = "image/png") = Attachment(path, path.substringAfterLast('/'), AttachmentKind.IMAGE, mime)
+  private fun plain(path: String) = Attachment(path, path.substringAfterLast('/'), AttachmentKind.FILE)
+
   @Test
-  fun `a chip names the file, with its size when that is known`() {
-    assertEquals("screenshot.png", attachmentChip(Attachment("/x/screenshot.png", "screenshot.png", AttachmentKind.IMAGE, "image/png"), null))
-    assertEquals("error.log · 14 KB", attachmentChip(Attachment("/x/error.log", "error.log", AttachmentKind.FILE), 14 * 1024))
-    assertEquals("a.bin · 2.5 MB", attachmentChip(Attachment("/x/a.bin", "a.bin", AttachmentKind.FILE), 5 * 512 * 1024))
-    assertEquals("tiny · 12 B", attachmentChip(Attachment("/x/tiny", "tiny", AttachmentKind.FILE), 12))
+  fun `the chip of a picture says its kind, its size in points and in bytes, and a pasted one is called so`() {
+    val facts = AttachmentFacts(bytes = 214 * 1024, width = 1280, height = 720, lines = null, firstLine = null)
+    assertEquals(ChipText("Pasted image", "PNG · 1280×720 · 214 KB"), attachmentChip(image("/h/drafts/t1/attachments/pasted-17-1.png"), facts, pasted = true))
+    assertEquals(ChipText("screenshot.png", "PNG · 1280×720 · 214 KB"), attachmentChip(image("/x/screenshot.png"), facts, pasted = false))
+    assertEquals(ChipText("photo.jpeg", "JPEG · 12 B"), attachmentChip(image("/x/photo.jpeg", "image/jpeg"), AttachmentFacts(12, null, null, null, null), pasted = false))
+    // Nothing is known yet, or the file is gone: what is not known is left out.
+    assertEquals(ChipText("Pasted image", "PNG"), attachmentChip(image("/x/pasted-1-1.png"), null, pasted = true))
+    assertEquals(ChipText("a.webp", "WEBP"), attachmentChip(image("/x/a.webp", null), null, pasted = false))
+  }
+
+  @Test
+  fun `the chip of a pasted text says its lines and shows its first line, and any other file its name and size`() {
+    val text = plain("/h/drafts/t1/attachments/pasted-17-2.txt")
+    assertEquals(ChipText("Pasted text · 42 lines", "at j3.ui.chat.Composer.paste(Composer.kt:119)"),
+                 attachmentChip(text, AttachmentFacts(2_000, null, null, 42, "at j3.ui.chat.Composer.paste(Composer.kt:119)"), pasted = true))
+    assertEquals(ChipText("Pasted text · 1 line", ""), attachmentChip(text, AttachmentFacts(9_000, null, null, 1, null), pasted = true))
+    assertEquals(ChipText("Pasted text", ""), attachmentChip(text, null, pasted = true))
+    assertEquals(ChipText("error.log", "14 KB"), attachmentChip(plain("/x/error.log"), AttachmentFacts(14 * 1024, null, null, 350, "NullPointerException"), pasted = false))
+    assertEquals(ChipText("a.bin", "2.5 MB"), attachmentChip(plain("/x/a.bin"), AttachmentFacts(5 * 512 * 1024, null, null, null, null), pasted = false))
+    assertEquals(ChipText("tiny", ""), attachmentChip(plain("/x/tiny"), null, pasted = false))
+  }
+
+  @Test
+  fun `a pasted file is one j3 wrote into the thread's own folder of attachments under its own name`() {
+    assertEquals(true, isPasted(image("/h/drafts/t1/attachments/pasted-1795699441965-3.png"), folder))
+    assertEquals(true, isPasted(plain("/h/drafts/t1/attachments/pasted-1795699441965-12.txt"), folder))
+    // Another folder, a folder under it, another name, another ending.
+    assertEquals(false, isPasted(plain("/elsewhere/pasted-1-1.txt"), folder))
+    assertEquals(false, isPasted(plain("/h/drafts/t1/attachments/sub/pasted-1-1.txt"), folder))
+    assertEquals(false, isPasted(plain("/h/drafts/t1/attachments/pasted-notes.txt"), folder))
+    assertEquals(false, isPasted(plain("/h/drafts/t1/attachments/pasted-1-1.log"), folder))
+    assertEquals(false, isPasted(plain("/h/drafts/t1/attachments/../attachments/x/pasted-1-1.txt"), folder))
+  }
+
+  @Test
+  fun `the facts of a file are read from the file - bytes, the points of a picture, the lines of a text and its first line that says something`() {
+    val picture = dir.resolve("shot.png")
+    javax.imageio.ImageIO.write(java.awt.image.BufferedImage(40, 30, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", picture.toFile())
+    val shot = readFacts(image(picture.toString()))!!
+    assertEquals(AttachmentFacts(Files.size(picture), 40, 30, null, null), shot)
+    val text = dir.resolve("pasted-1-1.txt")
+    Files.writeString(text, "\n  \n   at j3.Composer.paste(Composer.kt:119)  \nsecond\nthird\n")
+    assertEquals(AttachmentFacts(Files.size(text), null, null, 5, "at j3.Composer.paste(Composer.kt:119)"), readFacts(plain(text.toString())))
+    // A picture that is none, and a file that is gone.
+    val broken = dir.resolve("broken.png")
+    Files.writeString(broken, "not a picture")
+    assertEquals(AttachmentFacts(13, null, null, null, null), readFacts(image(broken.toString())))
+    assertNull(readFacts(plain(dir.resolve("gone.txt").toString())))
   }
 
   @Test
@@ -96,9 +143,20 @@ class AttachmentsTest {
   }
 
   @Test
-  fun `a long paste is offered as a file`() {
-    assertEquals(false, offeredAsFile("x".repeat(5_000)))
-    assertEquals(true, offeredAsFile("x".repeat(5_001)))
+  fun `a paste of more than 20 lines, or of more than 5000 characters, becomes a text chip`() {
+    fun lines(n: Int, end: String = "\n") = (1..n).joinToString(end) { "line $it" }
+    assertEquals(false, becomesTextChip(lines(20)))
+    assertEquals(true, becomesTextChip(lines(21)))
+    // A line break at the end adds no line.
+    assertEquals(false, becomesTextChip(lines(20) + "\n"))
+    assertEquals(false, becomesTextChip(lines(20, "\r\n") + "\r\n"))
+    assertEquals(true, becomesTextChip(lines(21, "\r\n")))
+    // One long line, as a file that was made small has it.
+    assertEquals(false, becomesTextChip("x".repeat(5_000)))
+    assertEquals(true, becomesTextChip("x".repeat(5_001)))
+    assertEquals(false, becomesTextChip(""))
+    assertEquals(42, lineCount((1..42).joinToString("\n") { "l" } + "\n"))
+    assertEquals(0, lineCount(""))
   }
 
   @Test

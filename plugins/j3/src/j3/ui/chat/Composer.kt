@@ -73,6 +73,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.drawBehind
 import j3.permissions.description
@@ -136,7 +141,7 @@ internal fun pastedFrom(contents: Transferable?): Pasted? {
       contents.isDataFlavorSupported(DataFlavor.javaFileListFlavor) ->
         (contents.getTransferData(DataFlavor.javaFileListFlavor) as? List<*>)?.filterIsInstance<File>()?.map { it.toPath() }?.takeIf { it.isNotEmpty() }?.let { Pasted.Files(it) }
       contents.isDataFlavorSupported(DataFlavor.stringFlavor) ->
-        (contents.getTransferData(DataFlavor.stringFlavor) as? String)?.takeIf(::offeredAsFile)?.let { Pasted.LongText(it) }
+        (contents.getTransferData(DataFlavor.stringFlavor) as? String)?.takeIf(::becomesTextChip)?.let { Pasted.LongText(it) }
       contents.isDataFlavorSupported(DataFlavor.imageFlavor) -> (contents.getTransferData(DataFlavor.imageFlavor) as? Image)?.let { Pasted.Picture(it) }
       else -> null
     }
@@ -193,12 +198,10 @@ fun Composer(
   var recall by remember { mutableStateOf(Recall()) }
   val scope = rememberCoroutineScope()
   var attachments by remember { mutableStateOf(emptyList<Attachment>()) }
-  /** Sizes of the attached plain files, by path, for their chips. */
-  var sizes by remember { mutableStateOf(emptyMap<String, Long>()) }
+  /** What the chips say about the attached files, by path. */
+  var facts by remember { mutableStateOf(emptyMap<String, AttachmentFacts>()) }
   /** Why something was not attached or not sent; shown for a few seconds. */
   var refusal by remember { mutableStateOf<String?>(null) }
-  /** A long text that was just pasted, while it is still in the box: it is offered as a file. */
-  var longPaste by remember { mutableStateOf<String?>(null) }
   var sending by remember { mutableStateOf(false) }
   LaunchedEffect(refusal) {
     if (refusal != null) {
@@ -216,7 +219,7 @@ fun Composer(
       attaching.withLock {
         val result = model.attach(files, attachments)
         attachments = (attachments + result.attachments).distinctBy { it.path }
-        sizes = sizes + result.sizes
+        facts = facts + result.facts
         result.refusal?.let { refusal = it }
       }
     }
@@ -224,7 +227,17 @@ fun Composer(
   fun paste(pasted: Pasted) {
     when (pasted) {
       is Pasted.Files -> attach(pasted.files)
-      is Pasted.LongText -> longPaste = pasted.text
+      // Written to a file and shown as a chip at once: nothing is put in the box. Where that cannot be, it is pasted as text.
+      is Pasted.LongText -> scope.launch {
+        val file = model.savePastedText(pasted.text)
+        when (longPaste(agentTakesFiles = true, saved = file != null)) {
+          LongPaste.CHIP -> attach(listOf(file!!))
+          else -> {
+            input.edit { replace(selection.min, selection.max, pasted.text) }
+            refusal = "The pasted text could not be made into a file, so it stays in the message."
+          }
+        }
+      }
       is Pasted.Picture -> scope.launch {
         val file = withContext(Dispatchers.Default) { buffered(pasted.image) }?.let { model.savePastedImage(it) }
         if (file == null) refusal = "The picture on the clipboard could not be saved, so it was not attached." else attach(listOf(file))
@@ -234,8 +247,10 @@ fun Composer(
   /** A paste in the box: true when the box took it for itself, so it is not pasted as text too. */
   val takePaste by rememberUpdatedState<() -> Boolean> {
     val pasted = pasted()
-    if (pasted != null) paste(pasted)
-    pasted != null && pasted !is Pasted.LongText
+    // A long text goes to the agent as a file. An agent that takes no files gets it as text: the paste is then not the box's.
+    val mine = pasted != null && (pasted !is Pasted.LongText || longPaste(state.takes.files, saved = true) == LongPaste.CHIP)
+    if (mine) paste(pasted!!)
+    mine
   }
   @OptIn(InternalJewelApi::class)
   val pasteProvider = remember { BoxPasteProvider(ComposePasteProvider()) { takePaste() } }
@@ -302,7 +317,7 @@ fun Composer(
       show(draft.text)
       attachments = draft.attachments
       // On the side: the box is watched for changes from the next line on, and must not wait for file sizes first.
-      scope.launch { sizes = sizes + model.sizes(draft.attachments) }
+      scope.launch { facts = facts + model.facts(draft.attachments) }
     }
     draftShown.complete(Unit)
     snapshotFlow { input.text.toString() to attachments }.drop(1).collect { (text, files) -> model.saveDraft(text, files) }
@@ -386,7 +401,7 @@ fun Composer(
     show(merged.text)
     attachments = merged.attachments
     recall = Recall()
-    scope.launch { sizes = sizes + model.sizes(taken.attachments) }
+    scope.launch { facts = facts + model.facts(taken.attachments) }
   }
   // Enter approves the open request only when it cannot have been meant for anything else: see [enterApproves].
   var enterHeld by remember { mutableStateOf(false) }
@@ -430,37 +445,11 @@ fun Composer(
       Text("$count ${if (count == 1) "comment goes" else "comments go"} with your next message", color = colors.text.info)
     }
     if (attachments.isNotEmpty()) {
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (attachment in attachments) {
-          Row(
-            Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(attachmentChip(attachment, sizes[attachment.path]), maxLines = 1)
-            Text("  ✕", color = colors.text.info, modifier = Modifier.clickable { attachments = attachments - attachment })
-          }
-        }
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (attachment in attachments) AttachmentChip(attachment, facts[attachment.path], model) { attachments = attachments - attachment }
       }
     }
     refusal?.let { Text(it, color = colors.text.warning) }
-    longPaste?.takeIf { text.contains(it) }?.let { pastedText ->
-      Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("You pasted ${pastedText.length} characters.", color = colors.text.info)
-        Text("Attach as a file instead", color = colors.outlines.focused, modifier = Modifier.clickable {
-          longPaste = null
-          scope.launch {
-            val file = model.savePastedText(pastedText)
-            val at = input.text.toString().indexOf(pastedText)
-            if (file == null || at < 0) {
-              refusal = "The pasted text could not be made into a file, so it stays in the message."
-              return@launch
-            }
-            input.edit { replace(at, at + pastedText.length, "") }
-            attach(listOf(file))
-          }
-        })
-      }
-    }
     state.missingAgent?.let { missing ->
       Text("$missing. Add it again in Settings, or go on in a new thread.", color = j3.ui.statusColor(j3.ui.ThreadStatus.FAILED), maxLines = 2)
     }
@@ -558,6 +547,7 @@ fun Composer(
       color = if (state.permissionMode.warning != null) colors.text.warning else colors.text.info,
     )
   }
+  if (attachments.isNotEmpty()) Text(PASTE_HINT, color = colors.text.info, fontSize = 11.sp)
   if (state.queued.isNotEmpty()) Text("Queued messages are not saved if j3 is closed.", color = colors.text.info, fontSize = 11.sp)
   }
 }
@@ -641,5 +631,82 @@ object ComposerRequests {
   /** Opens the agent, model and effort picker. */
   fun openPicker(threadId: String) {
     _requests.tryEmit(ComposerRequest(threadId, openPicker = true))
+  }
+}
+
+/**
+ * An attachment in the box: a picture with a small picture of it, a pasted text with its first line and a way to
+ * read all of it, any other file with its name and size. Each can be taken out again.
+ */
+@Composable
+private fun AttachmentChip(attachment: Attachment, facts: AttachmentFacts?, model: ChatViewModel, onRemove: () -> Unit) {
+  val pasted = isPasted(attachment, model.attachmentsFolder)
+  val chip = attachmentChip(attachment, facts, pasted)
+  val picture = attachment.kind == j3.agents.AttachmentKind.IMAGE
+  val text = pasted && !picture
+  val dim = JewelTheme.globalColors.text.info
+  val shape = RoundedCornerShape(8.dp)
+  var viewing by remember(attachment.path) { mutableStateOf(false) }
+  Row(
+    Modifier.widthIn(max = 360.dp).background(j3.ui.themeColor(j3.ui.ThemeKeys.PANEL, j3.ui.J3Palette.panel), shape).border(1.dp, j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), shape)
+      .padding(start = if (picture) 4.dp else 8.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    if (picture) {
+      val small by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, attachment.path) {
+        value = model.thumbnail(attachment, THUMB_WIDTH * 2, THUMB_HEIGHT * 2)?.toComposeImageBitmap()
+      }
+      Box(Modifier.size(THUMB_WIDTH.dp, THUMB_HEIGHT.dp).clip(RoundedCornerShape(5.dp)).background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover)), contentAlignment = Alignment.Center) {
+        // The picture of "a picture" until the file is read, and for one that cannot be read.
+        small?.let { androidx.compose.foundation.Image(it, contentDescription = "${chip.title} preview", modifier = Modifier.size(THUMB_WIDTH.dp, THUMB_HEIGHT.dp)) }
+          ?: androidx.compose.foundation.Canvas(Modifier.size(18.dp)) { pictureGlyph(dim) }
+      }
+    }
+    else androidx.compose.foundation.Canvas(Modifier.size(16.dp)) { if (text) linesGlyph(dim) else fileGlyph(dim) }
+    Column(Modifier.weight(1f, fill = false)) {
+      Text(chip.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+      if (chip.detail.isNotEmpty()) {
+        Text(chip.detail, color = dim, fontSize = 11.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+             fontFamily = if (text) androidx.compose.ui.text.font.FontFamily.Monospace else null)
+      }
+    }
+    if (text) IconBox("View pasted text", onClick = { viewing = true }, size = 22.dp) { ink -> eyeGlyph(ink) }
+    IconBox(if (picture) "Remove image" else if (text) "Remove pasted text" else "Remove file", onClick = onRemove, size = 22.dp) { ink -> crossGlyph(ink) }
+    if (viewing) PastedTextPopup(attachment, model) { viewing = false }
+  }
+}
+
+private const val THUMB_WIDTH = 48
+private const val THUMB_HEIGHT = 34
+
+/** The whole of a pasted text, to read and to copy. Nothing in it can be changed. */
+@Composable
+private fun PastedTextPopup(attachment: Attachment, model: ChatViewModel, onClose: () -> Unit) {
+  val colors = JewelTheme.globalColors
+  // Null while it is read; then the text, or the word that it is gone.
+  val read by androidx.compose.runtime.produceState<Pair<Boolean, String?>>(false to null, attachment.path) { value = true to model.pastedText(attachment) }
+  androidx.compose.ui.window.Popup(
+    alignment = Alignment.BottomStart, onDismissRequest = onClose, properties = androidx.compose.ui.window.PopupProperties(focusable = true),
+    onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) onClose(); true } else false },
+  ) {
+    val shape = RoundedCornerShape(8.dp)
+    Column(
+      Modifier.widthIn(min = 320.dp, max = 640.dp).background(colors.panelBackground, shape).border(1.dp, colors.borders.normal, shape).padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      val text = read.second
+      when {
+        !read.first -> Text("Reading…", color = colors.text.info)
+        text == null -> Text("The file is no longer there.", color = colors.text.info)
+        else -> androidx.compose.foundation.text.selection.SelectionContainer {
+          Text(text, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp,
+               modifier = Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()).horizontalScroll(androidx.compose.foundation.rememberScrollState()))
+        }
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (text != null) PillButton("Copy", primary = false, tip = null) { copyToClipboard(text) }
+        PillButton("Close", primary = false, tip = null, onClick = onClose)
+      }
+    }
   }
 }
