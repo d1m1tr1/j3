@@ -200,6 +200,31 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `a very long line from an agent costs no more than a short one`() {
+    // Each of these made the shortening look through the whole line again and again.
+    val hostile = listOf("[".repeat(200_000), "[a](".repeat(50_000), "*_".repeat(100_000), "word ".repeat(100_000))
+    val started = System.nanoTime()
+    for (text in hostile) {
+      assertTrue(firstWords(text, 48).length <= 49)
+      assertTrue(commandWords(text).length <= 49)
+    }
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 2_000, "took ${(System.nanoTime() - started) / 1_000_000} ms")
+    // What is shown of a long line is the same as before.
+    assertEquals("One two three…", firstWords("One two three four five " + "x".repeat(10_000), 15))
+    assertEquals("gradlew test", commandWords("./gradlew test " + "--tests X ".repeat(50_000)))
+  }
+
+  @Test
+  fun `the controls of a row are there under the pointer and on the thread in front, so the keyboard reaches them`() {
+    assertEquals(emptyList<RowControl>(), rowControls(RowKind.DONE, hovered = false, selected = false))
+    assertEquals(listOf(RowControl.MENU), rowControls(RowKind.DONE, hovered = true, selected = false))
+    // Opened with Next thread, the pointer elsewhere: the menu is still on the row.
+    for (kind in RowKind.entries.filter { it != RowKind.SETTLED }) assertEquals(listOf(RowControl.MENU), rowControls(kind, hovered = false, selected = true), "$kind")
+    assertEquals(listOf(RowControl.REOPEN, RowControl.MENU), rowControls(RowKind.SETTLED, hovered = false, selected = true))
+    assertEquals(listOf(RowControl.REOPEN, RowControl.MENU), rowControls(RowKind.SETTLED, hovered = true, selected = false))
+  }
+
+  @Test
   fun `an idle row carries the lines its thread added and removed, a working row and a row without counts carry none`() {
     fun rows(vararg threads: J3Thread) = threadsPanelState(threads.toList()).groups.flatMap { it.rows }.associate { it.threadId to it.lines }
     val counted = thread("A", "/x/alpha", ThreadState.IDLE).copy(linesAdded = 48, linesRemoved = 6, branch = "j3/site-favourites")

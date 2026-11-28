@@ -46,6 +46,22 @@ enum class RowKind {
 /** What a waiting thread waits for: the word of its mark, and what the second line of its row says. */
 data class Waiting(val chip: String, val what: String?)
 
+/** The most characters of a line that are looked at for the words of a row. */
+private const val LINE_LOOKED_AT = 400
+
+/** A control on a row of the list. */
+enum class RowControl { REOPEN, MENU }
+
+/**
+ * The controls drawn on a row of [kind]: under the pointer, and on the row of the thread in front, where the
+ * keyboard reaches them after Next or Previous thread. A settled row has Reopen before its menu.
+ */
+fun rowControls(kind: RowKind, hovered: Boolean, selected: Boolean): List<RowControl> = when {
+  !hovered && !selected -> emptyList()
+  kind == RowKind.SETTLED -> listOf(RowControl.REOPEN, RowControl.MENU)
+  else -> listOf(RowControl.MENU)
+}
+
 /** The most characters of a question that a row shows. */
 private const val QUESTION_SHOWN = 48
 
@@ -85,7 +101,8 @@ fun waitingOf(thread: J3Thread, items: List<TranscriptItem>): Waiting? {
  * `./gradlew test --tests ComposerPasteTest` is `gradlew test`.
  */
 fun commandWords(command: String): String {
-  val words = command.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+  // Cut before it is taken apart: a command can be as long as an agent likes.
+  val words = command.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().take(LINE_LOOKED_AT).split(Regex("\\s+"), limit = 3).filter { it.isNotEmpty() }
   if (words.isEmpty()) return ""
   val program = words.first().trimEnd('/').substringAfterLast('/')
   return j3.ui.chat.plain((listOf(program) + words.drop(1).take(1)).joinToString(" "), QUESTION_SHOWN, oneLine = true)
@@ -96,7 +113,8 @@ fun commandWords(command: String): String {
  * has more than [limit] characters.
  */
 fun firstWords(text: String, limit: Int): String {
-  val line = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return ""
+  // Cut before the marks are looked for: the cost does not grow with what an agent wrote.
+  val line = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(LINE_LOOKED_AT) ?: return ""
   val bare = line
     .replace(Regex("^(#{1,6}\\s+|>\\s*|[-*+]\\s+|\\d+[.)]\\s+)"), "")
     .replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")

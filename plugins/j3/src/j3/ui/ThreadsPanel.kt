@@ -288,6 +288,7 @@ private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: B
     else -> Color.Transparent
   }
   val oneLine = row.kind == RowKind.SETTLED
+  val controls = rowControls(row.kind, hovered, row.selected)
   Column(Modifier.fillMaxWidth().background(fill, shape).hoverable(source).clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = if (oneLine) 5.dp else 6.dp)) {
     // The lines are as high as the boards have them: 19.5 for the title, 18 for the second line.
     Row(Modifier.heightIn(min = 19.5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -309,12 +310,14 @@ private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: B
           if (row.status == ThreadStatus.DONE_UNREAD) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
           if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
-        RowKind.SETTLED -> if (hovered) {
-          RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }
-          RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
+        RowKind.SETTLED -> for (control in controls) when (control) {
+          RowControl.REOPEN -> RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }
+          RowControl.MENU -> RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
         }
         RowKind.FOUND -> {
-          if (row.statusLabel.isNotEmpty()) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          // A thread that works keeps its clock here too.
+          if (row.status == ThreadStatus.WORKING) Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          else if (row.statusLabel.isNotEmpty()) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
           else if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
       }
@@ -331,8 +334,8 @@ private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: B
         }
       }
       if (row.kind == RowKind.NEEDS_YOU && row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-      // Everything else a thread can do is in its menu, on the row under the pointer.
-      if (hovered) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
+      // Everything else a thread can do is in its menu.
+      if (RowControl.MENU in controls) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
       // Always there, not only under the pointer: settling is what a done thread waits for.
       if (row.kind == RowKind.DONE) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text("Mark as dealt with; moves to Settled") }) {
         Text(
