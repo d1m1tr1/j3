@@ -13,6 +13,7 @@ import org.jetbrains.intellij.build.productLayout.CommunityModuleSets
 import org.jetbrains.intellij.build.productLayout.CommunityProductFragments.platformCoreFragment
 import org.jetbrains.intellij.build.productLayout.ProductModulesContentSpec
 import org.jetbrains.intellij.build.productLayout.productModules
+import java.nio.file.Files
 import java.nio.file.Path
 
 val MAVEN_ARTIFACTS_ADDITIONAL_MODULES: PersistentList<String> = persistentListOf(
@@ -266,8 +267,8 @@ inline fun ideaCommunityWindowsCustomizer(
 ): WindowsDistributionCustomizer = windowsCustomizer(projectHome) {
   fileAssociations = emptyList()
 
-  fullName { "Rebased" }
-  installDirNameHandler { "Rebased" }
+  fullName { "j3" }
+  installDirNameHandler { "j3" }
 
   configure()
 }
@@ -277,9 +278,15 @@ inline fun ideaCommunityMacCustomizer(
   configure: MacCustomizerBuilder.() -> Unit = {},
 ): MacDistributionCustomizer = macCustomizer(projectHome) {
   urlSchemes = listOf("j3")
-  associateIpr = true
+  associateIpr = false
   fileAssociations = emptyList()
   bundleIdentifier = "dev.j3.app"
+
+  // j3: runs after the platform has written Info.plist from its template
+  copyAdditionalFiles { targetDir, _, _ ->
+    val infoPlist = targetDir.resolve("Info.plist")
+    Files.writeString(infoPlist, j3InfoPlist(Files.readString(infoPlist)))
+  }
 
   rootDirectoryName { _, _ -> "j3.app" }
 
@@ -292,12 +299,29 @@ inline fun ideaCommunityMacCustomizer(
   configure()
 }
 
+/**
+ * The `Info.plist` of the j3 bundle, from the one the platform writes for every product. The line that Finder shows
+ * in Get Info names j3 and keeps the copyright of the platform. The bundle does not claim every kind of document.
+ * Fails when the platform's template no longer has what is rewritten here.
+ */
+fun j3InfoPlist(platformInfoPlist: String): String {
+  val version = Regex("<key>CFBundleShortVersionString</key>\\s*<string>([^<]*)</string>").find(platformInfoPlist)?.groupValues?.get(1)
+                ?: error("Info.plist has no CFBundleShortVersionString")
+  val infoString = Regex("(<key>CFBundleGetInfoString</key>\\s*<string>)[^<]*(</string>)")
+  check(infoString.containsMatchIn(platformInfoPlist)) { "Info.plist has no CFBundleGetInfoString" }
+  val info = "j3 $version. Built on the IntelliJ Platform, Copyright JetBrains s.r.o. and contributors; see LICENSE.txt and NOTICE.txt."
+  val withInfo = infoString.replace(platformInfoPlist) { it.groupValues[1] + info + it.groupValues[2] }
+  val allDocuments = Regex("\\s*<dict>(?:(?!</?dict>).)*<string>All documents</string>(?:(?!</?dict>).)*</dict>", RegexOption.DOT_MATCHES_ALL)
+  check(allDocuments.containsMatchIn(withInfo)) { "Info.plist has no \"All documents\" type" }
+  return allDocuments.replace(withInfo, "")
+}
+
 inline fun ideaCommunityLinuxCustomizer(
   projectHome: Path,
   configure: LinuxCustomizerBuilder.() -> Unit = {},
 ): LinuxDistributionCustomizer = linuxCustomizer(projectHome) {
 
-  rootDirectoryName { _, _ -> "idea-oss" }
+  rootDirectoryName { _, _ -> "j3" }
 
   // Rebased bundles no Kotlin plugin / kotlinc binaries, so don't declare executable patterns for them
   // (os_specific_distributions fails the build on patterns that match no files).

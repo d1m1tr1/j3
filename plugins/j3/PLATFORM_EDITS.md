@@ -23,6 +23,7 @@ Every change j3 makes to files it does not own. Check this list when merging a n
 | `platform/build-scripts/src/org/jetbrains/intellij/build/impl/BuildTasksImpl.kt` | `ideaPropertiesSettingsDir` removes the version at the end of the selector, not the first digits it finds | With the selector `J3App263.7307` the first digits are the `3` of the name, and the path examples in `idea.properties` came out as `JApp263.7307` |
 | `plugins/terminal/src/org/jetbrains/plugins/terminal/AbstractTerminalRunner.java` | The handoff of a new `TtyConnector` to its widget closes the connector when the widget or the project is disposed, and runs also for a disposed project | The shell is made off the UI thread before the handoff. A terminal that was ended meanwhile dropped the connector unclosed, and the shell ran on. j3 ends terminals with their threads, so it meets this |
 | `build/idea-community-images/mac/dmg_background.tiff` | Redrawn by `plugins/j3/build/dmg-background.swift`: j3's dark ground, a panel behind the two icons, an arrow, a grey band behind each name. No words | The picture of the installer window named JetBrains. Redraw it with `swift plugins/j3/build/dmg-background.swift build/idea-community-images/mac/dmg_background.tiff` |
+| `build/src/org/jetbrains/intellij/build/RebasedProperties.kt` | macOS: no `.ipr` association; `j3InfoPlist` rewrites the bundle's `Info.plist` after the platform wrote it: `CFBundleGetInfoString` names j3 and keeps the platform's copyright, and the "All documents" type is removed. Windows name and folder `j3`; Linux folder `j3` | The bundle said "Copyright JetBrains" as if j3 were theirs, and claimed IDEA project files and every document. The template `platform/build-scripts/resources/mac/Contents/Info.plist` is shared by all products and is not edited. `j3InfoPlist` fails the build when the template no longer has what it rewrites |
 
 Note on `dev_dist_content_sets.bzl`: regenerating also removed `intellij.grid.plugin` from the bundled set. That is not a j3 change. Rebased had already commented it out of the bundle (`ProductModulesLayout.kt:97`) and its committed generated file was stale.
 
@@ -30,9 +31,7 @@ Note: `IDEA_BUNDLED_PLUGINS` extends `REBASED_BUNDLED_PLUGINS`, so `intellij.j3`
 
 ## Not yet rebranded (packaging, later plan)
 
-A packaged j3 built today would still identify as Rebased in these places, and on macOS would replace or collide with an installed Rebased:
-- `build/src/org/jetbrains/intellij/build/RebasedProperties.kt`: mac `bundleIdentifier = "io.github.detachhead.rebased"`, `urlSchemes = listOf("rebased")`, root `Rebased.app`; Windows full name and install folder `Rebased`; Linux root `idea-oss`; `getOutputDirectoryName` = `idea-ce`.
-- `getSystemSelector` gives `J3263.7307`: the `3` runs into the version digits and one build step already shortens the prefix to `J`. Pick a prefix that does not end in a digit before packaging.
-- `build/idea-community-images/` (app icons for installers).
-- `LICENSE.txt` copied into the app (JetBrains' build terms).
-- `productPageUrl` still points at the Rebased repository.
+A packaged j3 built today would still identify as Rebased or IDEA in these places:
+- `build/src/org/jetbrains/intellij/build/RebasedProperties.kt`: `getOutputDirectoryName` = `idea-ce` (a folder of the build, not of the app); `baseDownloadUrl` is JetBrains' (written to the bill of materials only).
+- The build number keeps the product code `IC-`. It is shown by `CFBundleVersion` (System Information, not Finder's Get Info), `product-info.json`, `build.txt` and the log.
+- `LICENSE.txt` and `NOTICE.txt` copied into the app are the platform's, and stay so.
