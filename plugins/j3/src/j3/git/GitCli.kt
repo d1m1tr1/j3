@@ -340,6 +340,12 @@ internal fun pidsInGroup(group: Long, ps: List<String> = PS_LIST): Set<Long>? {
   }
 }
 
+/** How [Family.killGroup] ended: whether the group was listed as empty, and how many listed processes were left alone and still run. */
+internal class GroupEnd(val empty: Boolean, val untied: Int)
+
+/** How far up from a process its parents are followed. */
+private const val MAX_ANCESTORS = 64
+
 /**
  * A command and what it was seen to start. A process counts as started by the command only when that was seen while
  * the command ran: it was a descendant of the command, or in the group the command leads ([grouped]). A handle
@@ -351,6 +357,9 @@ internal class Family(
   val process: Process, private val grouped: Boolean = false, private val began: java.time.Instant? = null,
   /** The command that lists every process with its group. */
   private val ps: List<String> = PS_LIST,
+  /** The process that has a number now. For tests. */
+  private val handleOf: (Long) -> ProcessHandle? = { ProcessHandle.of(it).orElse(null) },
+  private val now: () -> java.time.Instant = java.time.Instant::now,
 ) {
   private val seen = LinkedHashSet<ProcessHandle>()
 
@@ -390,44 +399,62 @@ internal class Family(
   }
 
   /**
-   * Kills what is left of the group the command leads: also a process that was started after the last look, which
-   * no list has. For the end of a stop, when the command is gone or about to be. True when the group is empty
-   * after this.
+   * Kills what is left of the group the command leads and what is tied to the command: also a process that was
+   * started after the last look. For the end of a stop, when the command is gone or about to be.
    *
-   * No signal goes to the group by its number: once the command has ended, the number can pass to a group of
-   * another program, and a signal by number would reach whatever has it then. Each process is killed by a handle
-   * of its own, which knows when the process began and signals no later process of the same number. Nothing is
-   * killed unless every process listed can be the command's: each began no earlier than the command, and the one
-   * with the command's own number, if there is one, is the command. What was started between a list and its kills
-   * is in the next list, for a few rounds.
+   * No signal goes to the group by its number, and a number alone ends no process: once the command has ended,
+   * the number of a process or of the group can pass to another program. A listed process is killed only when both
+   * hold. It began no earlier than the command and no later than the listing that named it. And it is tied to the
+   * command: it, or a process above it, is the command or one that was seen while the command ran. Every other
+   * process is left alone and counted. The rounds end at the first listing that is empty.
    */
-  fun killGroup(): Boolean {
-    if (!grouped || began == null) return false
+  fun killGroup(): GroupEnd {
+    if (!grouped || began == null) return GroupEnd(false, 0)
     val leader = process.pid()
+    val left = LinkedHashSet<ProcessHandle>()
+    fun end(empty: Boolean) = GroupEnd(empty, left.count { it.isAlive })
     repeat(GROUP_ROUNDS) {
-      val listed = pidsInGroup(leader, ps) ?: return false
+      val listed = pidsInGroup(leader, ps) ?: return end(false)
+      val listedAt = now()
+      if (listed.isEmpty()) return end(true)
       // One that ended since the list was made is nobody's by now.
-      val handles = listed.mapNotNull { ProcessHandle.of(it).orElse(null) }
-      if (handles.isEmpty()) return true
-      val own = handles.all { handle ->
-        if (handle.pid() == leader) handle == process.toHandle() else handle.info().startInstant().map { !it.isBefore(began) }.orElse(false)
-      }
-      if (!own) return false
-      for (handle in handles) handle.destroyForcibly()
+      val handles = listed.mapNotNull(handleOf)
+      val (own, other) = handles.partition { tied(it, began, listedAt) }
+      left += other
+      if (own.isEmpty() && other.isNotEmpty()) return end(false)
+      for (handle in own) handle.destroyForcibly()
       try {
-        java.util.concurrent.CompletableFuture.allOf(*handles.map { it.onExit() }.toTypedArray()).get(GROUP_ROUND_MS, TimeUnit.MILLISECONDS)
+        java.util.concurrent.CompletableFuture.allOf(*own.map { it.onExit() }.toTypedArray()).get(GROUP_ROUND_MS, TimeUnit.MILLISECONDS)
       }
       catch (e: InterruptedException) {
         Thread.currentThread().interrupt()
-        return false
+        return end(false)
       }
       catch (_: java.util.concurrent.TimeoutException) {
       }
       catch (_: java.util.concurrent.ExecutionException) {
       }
     }
+    return end(false)
+  }
+
+  /** Whether [handle], named by a listing made no later than [listedAt], is a process the command started. */
+  private fun tied(handle: ProcessHandle, began: java.time.Instant, listedAt: java.time.Instant): Boolean {
+    val start = handle.info().startInstant().orElse(null) ?: return false
+    if (start.isBefore(began) || start.isAfter(listedAt)) return false
+    val held = synchronized(seen) { HashSet(seen) }
+    val command = process.toHandle()
+    var at: ProcessHandle? = handle
+    repeat(MAX_ANCESTORS) {
+      val here = at ?: return false
+      if (here == command || here in held) return true
+      at = here.parent().orElse(null)
+    }
     return false
   }
+
+  /** What was seen by now, then the command itself. Nothing is looked for. */
+  fun held(): List<ProcessHandle> = synchronized(seen) { ArrayList(seen) + process.toHandle() }
 
   /** What the command was seen to start, by now and before, then the command itself. */
   fun members(): List<ProcessHandle> {

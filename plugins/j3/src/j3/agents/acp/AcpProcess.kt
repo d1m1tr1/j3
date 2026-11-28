@@ -9,6 +9,7 @@ import j3.agents.SteerOutcome
 import j3.agents.SessionInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -65,7 +66,8 @@ fun startAgentProcess(
   val began = process.info().startInstant().orElse(null)
   val family = j3.git.Family(process, grouped, began)
   onStarted(StartedAgent(process, grouped, began))
-  scope.launch {
+  // Undispatched: the clean-up is in place before this returns, also for a scope that ends before any coroutine of it runs.
+  scope.launch(start = CoroutineStart.UNDISPATCHED) {
     try {
       awaitCancellation()
     }
@@ -104,22 +106,34 @@ fun startAgentProcess(
 /**
  * Stops an agent and whatever it started. Agents run helper programs of their own, which do not die with their
  * parent. What the agent started is asked for while the agent still runs: its descendants, and the processes of the
- * group it leads. All of them are asked to end and have one time limit for it. What still runs then is killed,
- * and so is what the group holds by then: a helper that was started while the agent was ending is in no list, and
- * in the group. No signal is sent to the group by its number, which can be another program's once the agent is gone.
+ * group it leads. All of them are asked to end and have one time limit for it. While the agent ends, what it
+ * starts is noted. What still runs at the limit is killed, and so is what the group holds by then and is tied to
+ * the agent. A process that cannot be tied to the agent is left alone: see [j3.git.Family.killGroup].
  *
- * The family is listed on the IO dispatcher: the listing runs programs and waits for them.
+ * The family is listed on the IO dispatcher: the listing runs programs and waits for them. The rest runs on a
+ * thread of its own, and nobody waits for it.
  */
 internal suspend fun stop(family: j3.git.Family) {
   val members = withContext(Dispatchers.IO) { family.members() }
   for (member in members) member.destroy()
-  java.util.concurrent.CompletableFuture.allOf(*members.map { it.onExit() }.toTypedArray()).orTimeout(STOP_GRACE_MS, TimeUnit.MILLISECONDS).whenComplete { _, _ ->
-    for (member in members) if (member.isAlive) member.destroyForcibly()
-    // Off the thread that tells of the end of processes: the look at the group runs programs and waits for them.
-    Thread({ family.killGroup() }, "j3-agent-stop").apply { isDaemon = true }.start()
-  }
+  Thread({
+    try {
+      val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_GRACE_MS)
+      while (System.nanoTime() < until && members.any { it.isAlive }) {
+        family.look()
+        Thread.sleep(STOP_LOOK_MS)
+      }
+    }
+    catch (_: InterruptedException) {
+    }
+    for (member in family.held()) if (member.isAlive) member.destroyForcibly()
+    val end = family.killGroup()
+    if (end.untied > 0) LOG.info("j3 agent stop: ${end.untied} ${if (end.untied == 1) "process" else "processes"} not ended: could not be tied to the agent")
+  }, "j3-agent-stop").apply { isDaemon = true }.start()
 }
 
+private const val STOP_LOOK_MS = 10L
+private val LOG: java.util.logging.Logger = java.util.logging.Logger.getLogger("j3.agents.acp")
 private const val STOP_GRACE_MS = 2_000L
 private const val EXIT_NOTICED_MS = 1_000L
 

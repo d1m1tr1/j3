@@ -241,6 +241,76 @@ class GitCliTest {
     assertFalse(ProcessHandle.of(lister).map { it.isAlive }.orElse(false), "the lister is still running")
   }
 
+  /** A command that starts one child and waits, the child's handle, and a listing that names [listed] and the child as the command's group. */
+  private class Grouped(dir: java.nio.file.Path, clock: (java.time.Instant) -> java.time.Instant = { java.time.Instant.now() }, listed: (Process) -> List<Long> = { emptyList() }) {
+    val process: Process = ProcessBuilder("/bin/sh", "-c", "/bin/sleep 30 & echo $! > child; wait").directory(dir.toFile()).start()
+    val child: ProcessHandle
+    val family: Family
+
+    init {
+      val note = dir.resolve("child")
+      val until = System.currentTimeMillis() + 5_000
+      while ((!Files.exists(note) || Files.readString(note).isBlank()) && System.currentTimeMillis() < until) Thread.sleep(20)
+      child = ProcessHandle.of(Files.readString(note).trim().toLong()).get()
+      val began = process.info().startInstant().get()
+      val lines = (listed(process) + child.pid()).joinToString("; ") { "echo $it ${process.pid()}" }
+      // The listing names them once: what was killed is not listed again.
+      val ps = listOf("/bin/sh", "-c", "if [ -e '$dir/listed' ]; then exit 0; fi; : > '$dir/listed'; $lines")
+      family = Family(process, grouped = true, began = began, ps = ps, now = { clock(began) })
+    }
+
+    fun end() {
+      child.destroyForcibly()
+      process.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `the end of a group kills a process the command started`() {
+    val grouped = Grouped(Files.createTempDirectory("j3-git"))
+    try {
+      val end = grouped.family.killGroup()
+      grouped.child.onExit().get(5, java.util.concurrent.TimeUnit.SECONDS)
+      assertEquals(listOf(true, 0), listOf(end.empty, end.untied))
+    }
+    finally {
+      grouped.end()
+    }
+  }
+
+  @Test
+  fun `the end of a group leaves a process that began after the listing that names it`() {
+    // The listing was made before the child began: the number it names was another process's then.
+    val grouped = Grouped(Files.createTempDirectory("j3-git"), clock = { it.minusMillis(1) })
+    try {
+      grouped.family.look()
+      val end = grouped.family.killGroup()
+      assertTrue(grouped.child.isAlive, "a process that began after the listing was killed")
+      assertEquals(listOf(false, 1), listOf(end.empty, end.untied))
+    }
+    finally {
+      grouped.end()
+    }
+  }
+
+  @Test
+  fun `the end of a group leaves a listed process that the command did not start`() {
+    val dir = Files.createTempDirectory("j3-git")
+    var other: Process? = null
+    // Started after the command, and named by the listing as one of its group: a number that passed to another program.
+    val grouped = Grouped(dir, listed = { ProcessBuilder("/bin/sleep", "30").start().also { made -> other = made }.let { listOf(it.pid()) } })
+    try {
+      val end = grouped.family.killGroup()
+      grouped.child.onExit().get(5, java.util.concurrent.TimeUnit.SECONDS)
+      assertTrue(other!!.isAlive, "a process that the command did not start was killed")
+      assertEquals(1, end.untied)
+    }
+    finally {
+      other?.destroyForcibly()
+      grouped.end()
+    }
+  }
+
   @Test
   fun `without perl or ps a command is started as it is`() {
     val dir = Files.createTempDirectory("j3-git")

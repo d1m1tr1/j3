@@ -68,8 +68,8 @@ class AcpProcessTest {
     val exit = CompletableDeferred<Int>()
     val note = folder.resolve("helper.pid")
     val ready = folder.resolve("ready")
-    // Asked to end, the agent starts a helper and ends: the helper was not there when the agent's family was looked at.
-    val script = "trap '/bin/sleep 60 & echo \$! > \"$note\"; exit 0' TERM; : > '$ready'; while :; do /bin/sleep 0.05; done"
+    // Asked to end, the agent starts a helper and ends a moment later: the helper was not there when the agent's family was looked at.
+    val script = "trap '/bin/sleep 60 & echo \$! > \"$note\"; /bin/sleep 0.3; exit 0' TERM; : > '$ready'; while :; do /bin/sleep 0.05; done"
     startAgentProcess(scope, listOf("/bin/sh", "-c", script), Path.of("/tmp"), emptyMap()) { exit.complete(it) }
     withTimeout(5_000) { while (!java.nio.file.Files.exists(ready)) delay(20) }
     delay(200)
@@ -82,6 +82,27 @@ class AcpProcessTest {
     }
     finally {
       helper.ifPresent { it.destroyForcibly() }
+    }
+  }
+
+  @Test
+  fun `a scope that ends before any of its coroutines ran still stops the process`() = agentTest { _ ->
+    val single = java.util.concurrent.Executors.newSingleThreadExecutor()
+    val busy = java.util.concurrent.CountDownLatch(1)
+    single.execute { busy.await() }
+    val scope = CoroutineScope(single.asCoroutineDispatcher() + SupervisorJob())
+    val exit = CompletableDeferred<Int>()
+    var started: Process? = null
+    try {
+      startAgentProcess(scope, listOf("/bin/sleep", "60"), Path.of("/tmp"), emptyMap(), { started = it.process }) { exit.complete(it) }
+      scope.cancel()
+      busy.countDown()
+      withTimeout(5_000) { exit.await() }
+    }
+    finally {
+      busy.countDown()
+      started?.destroyForcibly()
+      single.shutdown()
     }
   }
 
