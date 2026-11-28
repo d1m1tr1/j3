@@ -116,11 +116,26 @@ class ProjectActionsAddTest {
     assertEquals("j3.json was not written: its folder is a link.", ProjectActions.add(link.toString(), "a", "b", readText = null))
     assertFalse(Files.exists(real.resolve("j3.json")))
     // The folder the dialog read was another one: a folder of the same name stands in its place now.
-    val other = Files.createTempDirectory("j3-add-other").toRealPath()
+    val other = folderId(Files.createTempDirectory("j3-add-other").toString())!!
     assertEquals("j3.json changed on disk. Try again.", ProjectActions.write(real.toString(), null, expectedFolder = other) { withScript(it, "a", "b") })
     assertFalse(Files.exists(real.resolve("j3.json")))
-    assertNull(ProjectActions.write(real.toString(), null, expectedFolder = real.toRealPath()) { withScript(it, "a", "b") })
+    assertNull(ProjectActions.write(real.toString(), null, expectedFolder = folderId(real.toString())) { withScript(it, "a", "b") })
     assertEquals(listOf(ProjectScript("a", "b")), ProjectActions.load(real.toString()).scripts)
+  }
+
+  @Test
+  fun `a folder that was removed and made again under the same name is another folder`() {
+    val parent = Files.createTempDirectory("j3-add-again")
+    val folder = Files.createDirectory(parent.resolve("repo"))
+    val read = folderId(folder.toString())!!
+    assertEquals(read, folderId(folder.toString()))
+    // Kept, so the new folder cannot get the place on the disk that the old one had.
+    Files.move(folder, parent.resolve("old"))
+    Files.createDirectory(folder)
+    assertEquals(read.real, folderId(folder.toString())!!.real)
+    assertEquals("j3.json changed on disk. Try again.", ProjectActions.write(folder.toString(), null, expectedFolder = read) { withScript(it, "a", "b") })
+    assertFalse(Files.exists(folder.resolve("j3.json")))
+    assertNull(folderId(parent.resolve("none").toString()))
   }
 
   @Test

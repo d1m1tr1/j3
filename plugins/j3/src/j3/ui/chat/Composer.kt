@@ -64,6 +64,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -182,7 +183,11 @@ private fun buffered(image: Image): BufferedImage? {
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
-fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Path>)? = null) {
+fun Composer(
+  state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Path>)? = null,
+  /** Since when the card of the request Enter is for has been seen, as [System.nanoTime] in milliseconds; null while it is not seen. */
+  approvalSeenSince: () -> Long? = { null },
+) {
   val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
   var recall by remember { mutableStateOf(Recall()) }
@@ -385,10 +390,13 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
   }
   // Enter approves the open request only when it cannot have been meant for anything else: see [enterApproves].
   var enterHeld by remember { mutableStateOf(false) }
-  /** When the card of the open request appeared, or the box last held or sent something: whichever is later. */
-  var quietSince by remember { mutableStateOf(System.currentTimeMillis()) }
-  LaunchedEffect(state.enter?.key) { quietSince = System.currentTimeMillis() }
-  LaunchedEffect(Unit) { snapshotFlow { input.text.isEmpty() to attachments.isEmpty() }.collect { quietSince = System.currentTimeMillis() } }
+  /**
+   * When the box was last touched: a key in it, a change of its text, its chips or its review comments, a message
+   * sent, the focus coming to it. On a clock that only goes forward.
+   */
+  var quietSince by remember { mutableStateOf(monotonicMs()) }
+  LaunchedEffect(state.enter?.key, state.comments.size, attachments.size) { quietSince = monotonicMs() }
+  LaunchedEffect(Unit) { snapshotFlow { input.text.toString() }.collect { quietSince = monotonicMs() } }
   /** ↑ and ↓ through the thread's earlier messages; false when the key is not for recall. */
   fun recallKey(up: Boolean): Boolean {
     val (place, text) = recallStep(recall, input.text.toString(), model.recall(), up) ?: return false
@@ -478,9 +486,13 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       undecorated = true,
       // Before everything that takes the focus, so that it is asked while the caret is in the box.
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
-        .fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).focusRequester(boxFocus).onPreviewKeyEvent { event ->
+        .fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).focusRequester(boxFocus)
+        // The focus coming to the box is a touch of it: a key held down elsewhere is not a press for a request here.
+        .onFocusChanged { if (it.isFocused) quietSince = monotonicMs() }.onPreviewKeyEvent { event ->
         // A key held down after it picked from a menu repeats; the repeats are not for the box.
         if (heldKey.swallows(event.key, released = event.type == KeyEventType.KeyUp)) return@onPreviewKeyEvent true
+        // Any other key is a touch of the box, at once: Enter just after it was not meant for a request.
+        if (event.key != Key.Enter) quietSince = monotonicMs()
         if (menuKey(event)) return@onPreviewKeyEvent true
         if (event.type == KeyEventType.KeyDown && event.key == Key.V && (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed) {
           // Only where the platform's Paste action did not take the key first (see BoxPasteProvider). Files and
@@ -495,13 +507,13 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
               val repeat = enterHeld
               enterHeld = true
               val approve = state.enter?.takeIf {
-                plain && enterApproves(input.text.isEmpty(), attachments.size + state.comments.size, menu, state.openRequests, System.currentTimeMillis() - quietSince, repeat)
+                plain && enterApproves(input.text.isEmpty(), attachments.size + state.comments.size, menu, state.openRequests,
+                                       enterQuietMs(monotonicMs(), approvalSeenSince(), quietSince), repeat)
               }
-              if (approve != null) model.answer(approve.key, approve.choiceId)
-              else {
-                quietSince = System.currentTimeMillis()
-                send()
-              }
+              // Every press counts as a touch of the box: a key that is held down, here or before the focus came, never gets through.
+              quietSince = monotonicMs()
+              // The view may be a moment behind the thread: the model looks again before it answers.
+              if (approve == null || !model.approveByEnter(approve)) send()
             }
             true
           }
@@ -549,6 +561,9 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
   if (state.queued.isNotEmpty()) Text("Queued messages are not saved if j3 is closed.", color = colors.text.info, fontSize = 11.sp)
   }
 }
+
+/** Milliseconds on a clock that only goes forward, whatever is done to the clock of the day. */
+internal fun monotonicMs(): Long = System.nanoTime() / 1_000_000
 
 /** A message that waits behind the running turn: one line in an outline of dashes, and at its right what can be done with it. */
 @Composable

@@ -441,4 +441,17 @@ class WorkLogTest {
     assertEquals(listOf(StepKind.READ to 2, StepKind.EDIT to 1), again.said)
     assertEquals(listOf(StepKind.READ to 1, StepKind.EDIT to 2), again.counts)
   }
+
+  @Test
+  fun `a file named in two ways is one file, a long list of files is counted, and a path too long to work on is one file of its call`() {
+    val (head, _) = log(
+      tool("1", "Edit", "edit", diff = FileDiff("$dir/src/a.kt", "x", "y"), paths = listOf("src/a.kt")),
+      tool("2", "Edit", "edit", paths = listOf("./src/a.kt", "$dir/src/../src/a.kt")),
+      tool("3", "Read", "read", paths = (1..120).map { "$dir/f$it.kt" }),
+      tool("4", "Read", "read", paths = listOf("f1.kt", "x".repeat(5_000), "y".repeat(5_000))),
+      tool("5", "Read", "read", paths = listOf("x".repeat(5_000))),
+    )
+    // 120 files, and one for each of the two calls that name a path that is not worked on.
+    assertEquals(listOf(StepKind.READ to 122, StepKind.EDIT to 1), head.said)
+  }
 }

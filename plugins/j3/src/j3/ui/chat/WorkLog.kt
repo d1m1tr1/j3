@@ -53,7 +53,8 @@ data class WorkHead(
   val title: String, val counts: List<Pair<StepKind, Int>>, val live: Boolean,
   /**
    * [counts] as the line over the log says them: for reading and editing, the files and not the calls. A file read
-   * twice is one file; a call that names no file counts as one.
+   * twice is one file, however its path was spelled; a call that names no file counts as one. A call counts as one
+   * more file when it names more paths than are looked at (1,000), or a path too long to work on.
    */
   val said: List<Pair<StepKind, Int>> = counts,
 )
@@ -71,6 +72,7 @@ private const val TAIL_SCAN = 262_144
 private const val HEAD = TARGET_LIMIT * 8
 private const val OTHER_PATHS = 50
 private const val PATH_LIMIT = 4_096
+private const val COUNTED_PATHS = 1_000
 private const val MAX_DEPTH = 16
 private val GROUPED = setOf(StepKind.COMMAND, StepKind.READ, StepKind.SEARCH, StepKind.THOUGHT)
 private val AGENT_TOOLS = j3.threads.SUBAGENT_TOOLS
@@ -257,8 +259,16 @@ fun workLog(
     val kind = if (tool.key in agents || tool.toolName in AGENT_TOOLS) StepKind.AGENT else stepKind(tool.kind)
     byKind[kind] = (byKind[kind] ?: 0) + 1
     if (kind == StepKind.READ || kind == StepKind.EDIT) {
-      val named = tool.paths.take(OTHER_PATHS) + listOfNotNull(tool.diff?.path)
-      if (named.isEmpty()) unnamed[kind] = (unnamed[kind] ?: 0) + 1 else files.getOrPut(kind) { HashSet() } += named
+      // A file is told by its place, however the call spelled it. At most [COUNTED_PATHS] paths of a call are looked
+      // at, and a path too long to work on at a small cost is not: a call with such paths counts as one more file.
+      var named = 0
+      var other = false
+      val seen = files.getOrPut(kind) { HashSet() }
+      for (path in tool.paths.asSequence().take(COUNTED_PATHS) + listOfNotNull(tool.diff?.path)) {
+        named++
+        if (path.length > PATH_LIMIT) other = true else seen += shownPath(path, workDir, home)
+      }
+      if (named == 0 || other || tool.paths.size > COUNTED_PATHS) unnamed[kind] = (unnamed[kind] ?: 0) + 1
     }
   }
   fun said(kind: StepKind, calls: Int) = if (kind == StepKind.READ || kind == StepKind.EDIT) (files[kind]?.size ?: 0) + (unnamed[kind] ?: 0) else calls

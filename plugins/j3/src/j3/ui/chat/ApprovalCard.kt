@@ -25,6 +25,38 @@ data class ApprovalCard(
   val enterChoice: String? = null,
 )
 
+/** The one-time allow [choiceId] of the request [key]. */
+data class EnterApproval(val key: String, val choiceId: String)
+
+/** How many requests wait for the user, and the one Enter is for, when there is one: see [ApprovalCard.enterChoice]. */
+data class OpenRequests(val count: Int, val enter: EnterApproval?)
+
+/**
+ * The requests of [items] that wait: approvals that are not answered, and the agent's question ([question]). Enter
+ * is for the one approval of a turn that runs, when nothing else waits and it is no plan review. A request that a
+ * turn left behind when it was cut off ([running] is false) is answered by hand.
+ */
+fun openRequests(items: List<TranscriptItem>, running: Boolean, question: Boolean, mode: PermissionMode): OpenRequests {
+  val asked = items.filter { it is TranscriptItem.Permission && !it.resolved }.map { it as TranscriptItem.Permission }
+  val enter = asked.singleOrNull()?.takeIf { running && !question }?.let { request ->
+    val tool = items.firstOrNull { it.key == request.toolCallKey } as? TranscriptItem.ToolCall
+    if (planCard(request, tool) != null) null else approvalCard(request, tool, mode).enterChoice?.let { EnterApproval(request.key, it) }
+  }
+  return OpenRequests(asked.size + (if (question) 1 else 0), enter)
+}
+
+/**
+ * Whether the card of a request can be seen: the end of the block that holds it, where the card is, lies in the
+ * window of the list. All four are places along the list, in the same measure.
+ */
+fun cardInView(blockStart: Int, blockEnd: Int, viewStart: Int, viewEnd: Int): Boolean = blockEnd in (viewStart + 1)..viewEnd && blockStart < viewEnd
+
+/**
+ * The time [enterApproves] goes by: how long the card has been seen ([seenSince]: in the list's window, in the window
+ * that has the focus) or the box left alone ([quietSince]), whichever is shorter. -1 while the card is not seen.
+ */
+fun enterQuietMs(now: Long, seenSince: Long?, quietSince: Long): Long = if (seenSince == null) -1 else minOf(now - seenSince, now - quietSince)
+
 /** How long a card must have been on show, and the box left alone, before Enter approves. */
 const val ENTER_APPROVES_AFTER_MS = 1_000L
 
@@ -32,8 +64,8 @@ const val ENTER_APPROVES_AFTER_MS = 1_000L
  * Whether a press of Enter in the message box approves the open request. Only when nothing could be meant to be
  * sent or picked: the box is empty ([boxEmpty]) and holds no chip ([chips]: attachments and review comments), no
  * menu is open, exactly one request is open and it has a one-time allow for Enter ([oneTimeAllow]: see
- * [ApprovalCard.enterChoice]). [shownForMs] is how long the card has been on show and the box has been empty and
- * untouched, whichever is shorter: a press just after the card appeared, or just after a message was sent, was not
+ * [ApprovalCard.enterChoice]). [shownForMs] is [enterQuietMs]: how long the card has been seen and the box has been
+ * empty and untouched, whichever is shorter: a press just after the card appeared, or just after a message was sent, was not
  * meant for the card. [repeat] is a key that is held down. In every other case Enter does what it did before.
  */
 fun enterApproves(boxEmpty: Boolean, chips: Int, menuOpen: Boolean, openRequests: Int, shownForMs: Long, repeat: Boolean, oneTimeAllow: Boolean = true): Boolean =
@@ -70,7 +102,8 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
   val decline = item.choices.firstOrNull { !it.allows && it.once }?.takeIf { default != null }
   val one = when (kind) {
     "execute" -> true
-    "edit" -> paths.size <= 1
+    // Exactly one file that is named: an edit that does not say what it is for may be for many.
+    "edit" -> paths.distinct().size == 1
     else -> false
   }
   val enter = default?.id?.takeIf { !item.resolved && alone && one && !mismatch && tool != null }

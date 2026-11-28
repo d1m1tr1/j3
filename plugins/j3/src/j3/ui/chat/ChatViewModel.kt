@@ -109,14 +109,11 @@ data class ChatState(
   val placeHasBranch: Boolean = false,
 )
 
-/** The one-time allow [choiceId] of the request [key]. */
-data class EnterApproval(val key: String, val choiceId: String)
-
 /** A `j3.json` as it was read for the user to change: the [folder] it is in, its [text] (null for no file), and what it declares. */
 class CommandsFile(
   val folder: String, val text: String?, val actions: j3.actions.ProjectActions,
-  /** The folder as it really was when the file was read: a write goes there or nowhere. Null when it could not be told. */
-  val realFolder: Path? = null,
+  /** The folder as it was when the file was read: a write goes to that folder or nowhere. Null when it could not be told: then nothing is written. */
+  val folderId: j3.actions.FolderId? = null,
 )
 
 /** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
@@ -252,20 +249,24 @@ class ChatViewModel(
     return commandsFolder(thread.projectPath, thread.worktreePath, has(thread.worktreePath), has(thread.projectPath))
   }
 
-  /** Which file the thread's commands are in and how it stands: its folder, its date and its size. Another stamp means it may have changed. */
+  /** Which file the thread's commands are in and what it holds. Another stamp means it changed. */
   private fun commandsStamp(thread: J3Thread): String {
     val folder = commandsFolderOf(thread)
     val file = Path.of(folder, j3.actions.ProjectActions.FILE_NAME)
-    return if (!Files.isRegularFile(file)) "$folder:none" else "$folder:${Files.getLastModifiedTime(file).toMillis()}:${Files.size(file)}"
+    if (!Files.isRegularFile(file)) return "$folder:none"
+    // The text itself: a change that keeps the size and the date is a change. A file too large to be a list of commands goes by its date and size.
+    return if (Files.size(file) > STAMP_TEXT_LIMIT) "$folder:${Files.getLastModifiedTime(file).toMillis()}:${Files.size(file)}" else "$folder:text:" + Files.readString(file)
   }
 
   private fun readCommands(thread: J3Thread): CommandsFile {
     val folder = commandsFolderOf(thread)
-    val file = Path.of(folder, j3.actions.ProjectActions.FILE_NAME)
+    // Which folder it is, before the file is read and again after it: the text is then that folder's.
+    val id = j3.actions.folderId(folder)
+    val file = (id?.real ?: Path.of(folder)).resolve(j3.actions.ProjectActions.FILE_NAME)
     // Read once: what is shown to the user and what is compared at the time of writing is the same text.
     val text = if (Files.isRegularFile(file)) Files.readString(file) else null
     return CommandsFile(folder, text, if (text == null) j3.actions.ProjectActions.load(folder) else j3.actions.ProjectActions.parse(text),
-                        realFolder = runCatching { Path.of(folder).toRealPath() }.getOrNull())
+                        folderId = id?.takeIf { it == j3.actions.folderId(folder) })
   }
 
   /** The thread's `j3.json` as it is now, for a dialog that changes it. Null for a thread with no project. Reads a file. */
@@ -279,9 +280,24 @@ class ChatViewModel(
    * buttons are read again either way.
    */
   suspend fun addQuickAction(file: CommandsFile, name: String, command: String): String? {
-    val refusal = withContext(Dispatchers.IO) { j3.actions.ProjectActions.add(file.folder, name, command, file.text, file.realFolder) }
+    val refusal = if (file.folderId == null) "j3.json could not be read, so it was not written."
+                  else withContext(Dispatchers.IO) { j3.actions.ProjectActions.add(file.folder, name, command, file.text, file.folderId) }
     reloadQuick().join()
     return refusal
+  }
+
+  /**
+   * Answers the request [seen] with its one-time allow, for a press of Enter. The view may be a moment behind: the
+   * thread is looked at again as it is now, and nothing is answered unless [seen] is still the one request Enter is
+   * for. Another request or a question that arrived meanwhile leaves it to the buttons. Returns whether it answered.
+   */
+  fun approveByEnter(seen: EnterApproval): Boolean {
+    val thread = store.get(threadId) ?: return false
+    val running = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
+    val items = visibleItems(store.transcript(threadId))
+    if (openRequests(items, running, openQuestion(items, running) != null, thread.permissionMode).enter != seen) return false
+    answer(seen.key, seen.choiceId)
+    return true
   }
 
   /** Runs [work] for the tab, for as long as the tab is open. */
@@ -736,6 +752,7 @@ class ChatViewModel(
     const val DRAFT_WRITE_MS = 500L
     const val LIMIT_TICK_MS = 20_000L
     const val QUICK_WATCH_MS = 2_000L
+    const val STAMP_TEXT_LIMIT = 262_144L
   }
 
   private fun read(): ChatState {
@@ -752,16 +769,10 @@ class ChatViewModel(
     val scripts = quick?.takeIf { it.workDir == thread?.workDir }
     val scratch = facts?.scratch ?: scripts?.scratch
     val question = openQuestion(items, running)
-    val asked = items.filter { it is TranscriptItem.Permission && !it.resolved }.map { it as TranscriptItem.Permission }
-    val mode = thread?.permissionMode ?: PermissionMode.SUPERVISED
-    // Only in a turn that runs: a request that a turn left behind when it was cut off is answered by hand.
-    val enter = asked.singleOrNull()?.takeIf { running && question == null }?.let { request ->
-      val tool = items.firstOrNull { it.key == request.toolCallKey } as? TranscriptItem.ToolCall
-      if (planCard(request, tool) != null) null else approvalCard(request, tool, mode).enterChoice?.let { EnterApproval(request.key, it) }
-    }
+    val requests = openRequests(items, running, question != null, thread?.permissionMode ?: PermissionMode.SUPERVISED)
     return ChatState(
-      openRequests = asked.size + (if (question != null) 1 else 0),
-      enter = enter,
+      openRequests = requests.count,
+      enter = requests.enter,
       turn = turnOf(items),
       modeBeforePlan = thread?.modeBeforePlan,
       quick = if (scripts == null) QuickActions.NONE else quickActions(scripts.actions, scripts.scratch),

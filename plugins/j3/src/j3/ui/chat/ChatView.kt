@@ -267,7 +267,19 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     }
     // The agent's question sits above the composer while the turn waits. The composer stays usable under it.
     state.question?.let { question -> QuestionPanel(question, state.agentName) { answers -> model.answerQuestion(question.key, answers) } }
-    Composer(state, model, chooseFiles)
+    // Since when the card of the request Enter is for can be seen: the end of its block is in the list's window, and
+    // this window has the focus. Null while it cannot: Enter then approves nothing.
+    val enterKey = state.enter?.key
+    val cardSeen by remember(enterKey, state.blocks) {
+      androidx.compose.runtime.derivedStateOf {
+        val index = if (enterKey == null) -1 else blockOf(enterKey)
+        val layout = list.layoutInfo
+        layout.visibleItemsInfo.firstOrNull { it.index == index }?.let { cardInView(it.offset, it.offset + it.size, layout.viewportStartOffset, layout.viewportEndOffset) } == true
+      }
+    }
+    var seenSince by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(enterKey, cardSeen, inFront) { seenSince = if (enterKey != null && cardSeen && inFront) monotonicMs() else null }
+    Composer(state, model, chooseFiles, approvalSeenSince = { seenSince })
   }
   }
   }

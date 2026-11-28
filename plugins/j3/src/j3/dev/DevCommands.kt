@@ -145,6 +145,7 @@ internal class DevCommands : ProjectActivity {
           }
           "layout" -> layout(project)
           "board1" -> board1(project)
+          "press-enter" -> pressEnter(project)
           "inbox" -> inbox(project)
           "locate" -> {
             // Asks for the row of the thread in front, as the button of the header does.
@@ -516,6 +517,38 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     val now = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Threads")?.component?.width }
     LOG.info("j3 dev threads-width: asked=$width now=$now threads=${ThreadSessions.getInstance().store.list().size}")
+  }
+
+  /**
+   * Puts the caret in the box of the thread in front and presses Enter there, as the keyboard does, twice: at once,
+   * and after the time a request must have been seen. The line says how many requests of the thread were answered
+   * before, after the first press and after the second. A press in an empty box sends nothing.
+   */
+  private suspend fun pressEnter(project: Project) {
+    val id = project.service<j3.ui.ThreadsController>().visibleId()
+    if (id == null) {
+      LOG.info("j3 dev press-enter: no thread in front")
+      return
+    }
+    val store = ThreadSessions.getInstance().store
+    fun answered() = store.transcript(id).count { it is TranscriptItem.Permission && it.resolved }
+    suspend fun press(): String = withContext(Dispatchers.EDT) {
+      val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner ?: return@withContext "no focus"
+      val now = System.currentTimeMillis()
+      owner.dispatchEvent(java.awt.event.KeyEvent(owner, java.awt.event.KeyEvent.KEY_PRESSED, now, 0, java.awt.event.KeyEvent.VK_ENTER, '\n'))
+      owner.dispatchEvent(java.awt.event.KeyEvent(owner, java.awt.event.KeyEvent.KEY_RELEASED, now, 0, java.awt.event.KeyEvent.VK_ENTER, '\n'))
+      owner.javaClass.simpleName
+    }
+    val before = answered()
+    j3.ui.chat.ComposerRequests.focus(id)
+    delay(300)
+    val first = press()
+    delay(700)
+    val afterFirst = answered()
+    delay(1500)
+    press()
+    delay(1500)
+    LOG.info("j3 dev press-enter: focus=$first answered before=$before afterFirstPress=$afterFirst afterSecondPress=${answered()} userMessages=${store.transcript(id).count { it is TranscriptItem.UserMessage }}")
   }
 
   /** The component of the tab in front. On the UI thread only. */

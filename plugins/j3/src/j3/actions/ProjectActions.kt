@@ -72,26 +72,29 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
      * is the file as it was when the user was asked: null for no file. Returns why nothing was written, or null
      * when the file was written. Reads and writes a file: not for the UI thread.
      */
-    fun add(repository: String, name: String, command: String, readText: String?, expectedFolder: Path? = null): String? =
+    fun add(repository: String, name: String, command: String, readText: String?, expectedFolder: FolderId? = null): String? =
       write(repository, readText, expectedFolder) { withScript(it, name, command) }
 
     /**
      * Writes the `j3.json` of [repository] as [change] makes it from the file's text. Nothing is written when the
-     * folder or the file is a link, when the folder is no longer [expectedFolder] (the real path it had when the
+     * folder or the file is a link, when the folder is no longer [expectedFolder] (the folder it was when the
      * user was asked; null for not known), when the file is no longer [readText], or when [change] refuses. The
      * new text goes to a file beside it first and takes its place in one step: the file is never half written.
      *
      * Writes of j3 to one file happen one at a time, and the file is compared again just before its new text takes
-     * its place. Another program that saves the file in that last moment is not seen: no file system offers that.
+     * its place. Another program that saves the file, or puts another folder in the folder's place, in that last
+     * moment is not seen. Whoever can do that can write the file itself: j3 does not defend the user's folder
+     * against a program that has the user's rights in it.
      */
-    fun write(repository: String, readText: String?, expectedFolder: Path? = null, change: (String?) -> AddScript): String? {
+    fun write(repository: String, readText: String?, expectedFolder: FolderId? = null, change: (String?) -> AddScript): String? {
       val given = Path.of(repository)
       if (!Files.isDirectory(given)) return "$FILE_NAME was not written: $repository is not a folder."
       if (Files.isSymbolicLink(given)) return "$FILE_NAME was not written: its folder is a link."
       // Everything from here on is done in the folder as it really is: a link that takes the place of a folder
       // above it afterwards does not move the write.
-      val folder = try { given.toRealPath() } catch (_: Exception) { return "$FILE_NAME was not written: $repository is not a folder." }
-      if (expectedFolder != null && folder != expectedFolder) return CHANGED_ON_DISK
+      val id = folderId(repository) ?: return "$FILE_NAME was not written: $repository is not a folder."
+      if (expectedFolder != null && id != expectedFolder) return CHANGED_ON_DISK
+      val folder = id.real
       val file = folder.resolve(FILE_NAME)
       fun now(): Result<String?> = runCatching { if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.readString(file) else null }
       synchronized(lockOf(file)) {
@@ -108,7 +111,9 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
           temporary = Files.createTempFile(folder, ".$FILE_NAME.", ".tmp")
           Files.writeString(temporary, text)
           // Once more, as late as can be: what was saved meanwhile is not written over.
-          if (Files.isSymbolicLink(file) || now().getOrNull() != readText || !now().isSuccess) {
+          // One reading, which must have worked and must be the text that was read. And the folder is still that folder.
+          val last = now()
+          if (Files.isSymbolicLink(file) || last.isFailure || last.getOrNull() != readText || folderId(repository) != id) {
             Files.deleteIfExists(temporary)
             return CHANGED_ON_DISK
           }
@@ -129,6 +134,19 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
     const val CHANGED_ON_DISK = "$FILE_NAME changed on disk. Try again."
   }
 }
+
+/**
+ * A folder as it was at one moment: where it really is, and which folder of the disk it is ([key], as the file
+ * system names it). A folder that was removed and made again under the same name has another key.
+ */
+data class FolderId(val real: Path, val key: Any?)
+
+/** [FolderId] of [folder] now; null when it is no folder, or cannot be asked. Asks the file system: not for the UI thread. */
+fun folderId(folder: String): FolderId? = runCatching {
+  val real = Path.of(folder).toRealPath()
+  val attributes = Files.readAttributes(real, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+  if (attributes.isDirectory) FolderId(real, attributes.fileKey()) else null
+}.getOrNull()
 
 /** What came of changing the text of a `j3.json`: the new text, or why it was not changed. */
 sealed interface AddScript {

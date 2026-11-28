@@ -802,7 +802,13 @@ class ChatViewModelTest {
       // Another command under the same name, and a file of another length: a button must not run the old command.
       java.nio.file.Files.writeString(folder.resolve("j3.json"), """{"scripts":[{"name":"test","command":"rm -rf build && make test"}]}""")
       assertEquals("rm -rf build && make test", model.await { s -> s.quick.scripts.any { it.command.startsWith("rm") } }.quick.scripts.single().command)
-      java.nio.file.Files.delete(folder.resolve("j3.json"))
+      // A change that leaves the file's size and date as they were is seen too.
+      val file = folder.resolve("j3.json")
+      val date = java.nio.file.Files.getLastModifiedTime(file)
+      java.nio.file.Files.writeString(file, java.nio.file.Files.readString(file).replace("rm -rf build", "rm -rf other"))
+      java.nio.file.Files.setLastModifiedTime(file, date)
+      assertEquals("rm -rf other && make test", model.await { s -> s.quick.scripts.any { "other" in it.command } }.quick.scripts.single().command)
+      java.nio.file.Files.delete(file)
       assertEquals(QuickActions(emptyList(), canAdd = true), model.await { it.quick.scripts.isEmpty() }.quick)
     }
   }
@@ -819,9 +825,14 @@ class ChatViewModelTest {
       val choice = request.choices.first { it.id == waiting.enter!!.choiceId }
       // Never a choice that keeps applying.
       assertTrue(choice.allows && choice.once)
-      f.model.answer(waiting.enter!!.key, waiting.enter!!.choiceId)
+      // What the view saw is checked against the thread as it is at the press: a request that is not the open one is not answered.
+      assertEquals(false, f.model.approveByEnter(waiting.enter!!.copy(key = "gone")))
+      assertEquals(false, f.model.approveByEnter(waiting.enter!!.copy(choiceId = "always")))
+      assertEquals(false, (f.store.transcript(f.id).first { it.key == request.key } as TranscriptItem.Permission).resolved)
+      assertEquals(true, f.model.approveByEnter(waiting.enter!!))
       // The request that was answered is no longer the one Enter is for.
       f.model.await { it.enter?.key != request.key }
+      assertEquals(false, f.model.approveByEnter(waiting.enter!!))
     }
   }
 }

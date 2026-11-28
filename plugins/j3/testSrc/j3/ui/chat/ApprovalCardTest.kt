@@ -239,4 +239,45 @@ class ApprovalCardTest {
   fun `the note of an ordinary card names plan mode`() {
     assertEquals("Plan · asks for everything", approvalCard(ask(allow, reject), tool("execute", "Run x"), PermissionMode.PLAN).modeNote)
   }
+
+  @Test
+  fun `an edit that does not say which file it is for is not for Enter`() {
+    assertNull(approvalCard(ask(allow, reject), tool("edit", "Edit something"), PermissionMode.SUPERVISED).enterChoice)
+    // The same file named twice is one file.
+    assertEquals("allow", approvalCard(ask(allow, reject), tool("edit", "Edit a", "/r/a.kt", "/r/a.kt"), PermissionMode.SUPERVISED).enterChoice)
+  }
+
+  private fun waiting(id: String, kind: String = "execute") = listOf(
+    TranscriptItem.ToolCall("t1-tool-$id", "Run $id", kind, ToolStatus.PENDING),
+    TranscriptItem.Permission("p-$id", "t1-tool-$id", "Run it?", listOf(always, allow, reject)),
+  )
+
+  @Test
+  fun `Enter is for the one request a running turn waits on, and for none when there are two, a question, a plan, or no turn`() {
+    val one = waiting("1")
+    assertEquals(OpenRequests(1, EnterApproval("p-1", "allow")), openRequests(one, running = true, question = false, PermissionMode.SUPERVISED))
+    assertEquals(OpenRequests(2, null), openRequests(one + waiting("2"), running = true, question = false, PermissionMode.SUPERVISED))
+    assertEquals(OpenRequests(2, null), openRequests(one, running = true, question = true, PermissionMode.SUPERVISED))
+    // A request that a turn left behind when it was cut off is answered by hand.
+    assertEquals(OpenRequests(1, null), openRequests(one, running = false, question = false, PermissionMode.SUPERVISED))
+    assertEquals(OpenRequests(1, null), openRequests(waiting("1", kind = "switch_mode"), running = true, question = false, PermissionMode.PLAN))
+    assertEquals(OpenRequests(0, null), openRequests(emptyList(), running = true, question = false, PermissionMode.SUPERVISED))
+  }
+
+  @Test
+  fun `a card counts as seen when the end of its block is in the list's window`() {
+    assertEquals(true, cardInView(blockStart = 100, blockEnd = 400, viewStart = 0, viewEnd = 600))
+    // A block taller than the window whose end, where the card is, is in it.
+    assertEquals(true, cardInView(blockStart = -900, blockEnd = 580, viewStart = 0, viewEnd = 600))
+    // The card is below the window, or above it.
+    assertEquals(false, cardInView(blockStart = 300, blockEnd = 700, viewStart = 0, viewEnd = 600))
+    assertEquals(false, cardInView(blockStart = -500, blockEnd = -10, viewStart = 0, viewEnd = 600))
+  }
+
+  @Test
+  fun `the time Enter goes by is the shorter of how long the card was seen and how long the box was left alone, and none while the card is not seen`() {
+    assertEquals(400L, enterQuietMs(now = 10_000, seenSince = 9_600, quietSince = 2_000))
+    assertEquals(300L, enterQuietMs(now = 10_000, seenSince = 2_000, quietSince = 9_700))
+    assertEquals(-1L, enterQuietMs(now = 10_000, seenSince = null, quietSince = 2_000))
+  }
 }
