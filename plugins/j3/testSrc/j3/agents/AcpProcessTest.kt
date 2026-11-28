@@ -407,16 +407,20 @@ class AcpProcessTest {
     override fun toHandle(): ProcessHandle = throw UnsupportedOperationException("no handle")
     override fun onExit(): java.util.concurrent.CompletableFuture<Process> = process.onExit().thenApply { this }
     override fun destroy() = process.destroy()
+    override fun destroyForcibly(): Process {
+      process.destroyForcibly()
+      return this
+    }
   }
 
   @Test
-  fun `a stop that cannot get the handle of the agent's process still completes, and does not say that all ended`() = agentTest { _ ->
+  fun `a stop that cannot get the handle of the agent's process still ends it and completes, and does not say that all ended`() = agentTest { _ ->
     val process = stubborn()
     try {
       val ended = java.util.concurrent.CompletableFuture<AgentEnd>()
       runCatching { j3.agents.acp.stop(j3.git.Family(NoHandle(process)), ended) }
       val end = withContext(kotlinx.coroutines.Dispatchers.IO) { ended.get(15, java.util.concurrent.TimeUnit.SECONDS) }
-      assertEquals(listOf(false, true), listOf(end.allEnded, end.unsure))
+      assertEquals(listOf(false, false, true), listOf(process.isAlive, end.allEnded, end.unsure))
     }
     finally {
       process.destroyForcibly()

@@ -125,18 +125,15 @@ fun startAgentProcess(
  * not say that all ended: what the process started was listed once, and not while a stop watched it.
  */
 private fun endUnstopped(process: Process, ended: CompletableFuture<AgentEnd>) {
-  val handles = try {
-    val below = ArrayList<ProcessHandle>()
-    process.descendants().forEach { below += it }
-    below + process.toHandle()
-  }
-  catch (_: Exception) {
-    emptyList()
-  }
+  // What a listing found before it failed is kept.
+  val handles = ArrayList<ProcessHandle>()
+  try { process.descendants().forEach { handles += it } } catch (_: Exception) {}
+  val own = try { process.toHandle() } catch (_: Exception) { null }
+  if (own != null) handles += own
   for (handle in handles) try { handle.destroyForcibly() } catch (_: Exception) {}
   try {
     // For a process that gave no handle. Its streams are closed by this too.
-    if (handles.isEmpty()) process.destroyForcibly()
+    if (own == null) process.destroyForcibly()
     CompletableFuture.allOf(*(handles.map { it.onExit() } + process.onExit()).toTypedArray()).get(STOP_KILLED_MS, TimeUnit.MILLISECONDS)
   }
   catch (e: Exception) {
@@ -186,7 +183,13 @@ internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentE
   // Always runs, whatever was thrown before it. The agent's own process is ended through the handle j3 started it by.
   fun finish() {
     // The signal alone: the kill of a process as a whole also closes its streams, and that can wait for a writer.
-    step("the kill of the agent") { if (process.isAlive) process.toHandle().destroyForcibly() }
+    step("the kill of the agent") {
+      if (process.isAlive) {
+        val own = try { process.toHandle() } catch (_: UnsupportedOperationException) { null }
+        // A process that gives no handle of itself is killed as a whole: there is no other way to end it.
+        if (own != null) own.destroyForcibly() else process.destroyForcibly()
+      }
+    }
     // A killed process takes a moment to go.
     step("the wait for the agent") {
       try {

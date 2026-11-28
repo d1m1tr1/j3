@@ -757,6 +757,8 @@ class ThreadSessionTest {
       val session = ThreadSession(id, store, startedIn(started, kotlinx.coroutines.CompletableDeferred(Unit)), background, folders = folders)
       val taken = folders.take(worktree)!!
       val turn = launch { session.send("one") }
+      // The turn is on its way before the folder is looked at.
+      kotlinx.coroutines.withTimeout(10_000) { while (store.get(id)?.turnStartedAt == null) delay(20) }
       delay(300)
       assertEquals(emptyList<String>(), started.toList(), "the agent was started in a folder that a clean-up has")
       // The clean-up took the worktree from the thread and removed it.

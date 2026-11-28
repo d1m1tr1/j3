@@ -648,11 +648,13 @@ class WorktreeCleanupTest {
       // What the start found when it could go on: whether the folder was there.
       val found = java.util.concurrent.CompletableFuture<Boolean>()
       var passedInTime: Boolean? = null
+      val asking = java.util.concurrent.CountDownLatch(1)
       val removing = WorktreeCleaner(
         store, records, { listOf(repo.toString()) }, manager, folders = folders,
         beforeGit = {
           Thread({
             try {
+              asking.countDown()
               val start = kotlinx.coroutines.runBlocking { folders.starting(path) }
               found.complete(Path.of(path).exists())
               folders.started(start)
@@ -661,6 +663,8 @@ class WorktreeCleanupTest {
               found.completeExceptionally(e)
             }
           }, "start in $cause").start()
+          // The start is on its way before the removal goes on.
+          asking.await(10, java.util.concurrent.TimeUnit.SECONDS)
           Thread.sleep(300)
           passedInTime = found.isDone
         },
@@ -721,6 +725,20 @@ class WorktreeCleanupTest {
     assertEquals(listOf(first.worktreePath, second.worktreePath), listOf(store.get(first.id)?.worktreePath, store.get(second.id)?.worktreePath))
     assertTrue(Path.of(first.worktreePath!!).exists() && Path.of(second.worktreePath!!).exists())
     assertEquals(emptyList<String>(), records.list().map { it.path })
+  }
+
+  @Test
+  fun `the file of the notes goes with its last note`() = withFixture {
+    val file = home.resolve("left-worktrees.json")
+    records.add(LeftWorktree("a", "A", repo.toString(), "/w/a", "j3/a"))
+    records.add(LeftWorktree("b", "B", repo.toString(), "/w/b", "j3/b"))
+    records.remove("/w/a")
+    assertEquals(listOf(true, listOf("/w/b")), listOf(file.exists(), records.list().map { it.path }))
+    records.remove("/w/b")
+    assertEquals(listOf(false, emptyList<String>()), listOf(file.exists(), records.list().map { it.path }))
+    // A note after that makes the file anew.
+    assertTrue(records.add(LeftWorktree("c", "C", repo.toString(), "/w/c", "j3/c")))
+    assertEquals(listOf("/w/c"), records.list().map { it.path })
   }
 
   @Test

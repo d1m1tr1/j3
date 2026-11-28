@@ -264,7 +264,12 @@ class LeftWorktrees(private val file: Path = J3Paths.home().resolve("left-worktr
     }
   }
 
+  /** The file goes with its last note: no notes and no file are the same. */
   private fun write(notes: List<LeftWorktree>) {
+    if (notes.isEmpty()) {
+      Files.deleteIfExists(file)
+      return
+    }
     Files.createDirectories(file.parent)
     val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
     Files.writeString(temp, json.encodeToString(serializer, notes))
