@@ -38,13 +38,27 @@ fun insideFolder(folder: Path, path: String): FolderFile? {
 }
 
 /**
- * What lies at git's [path] in [folder], as the new side of a diff; null when the path is not inside the folder.
- * A link is the text of the place it names, as git has it: the file it leads to is not opened.
+ * What lies at git's [path] in [folder], as the new side of a diff; null when [path] is not a path below the folder.
+ * A link is the text of the place it names, as git has it: the file it leads to is not opened. A file is opened
+ * from the folder down with no link followed ([j3.changes.readInside]): a folder on the way that is a link, also one
+ * that becomes a link while the file is read, gives [FileText.Missing]. Reads the disk: not for the UI thread.
  */
-fun changedText(folder: Path, path: String): FileText? {
+fun changedText(folder: Path, path: String, maxBytes: Long = MAX_SHOWN_BYTES): FileText? {
+  if (j3.changes.namesOf(path) == null) return null
   j3.changes.linkPlace(folder, path)?.let { return FileText.Text(it) }
-  val file = insideFolder(folder, path) ?: return null
-  return readText(file.file)
+  return try {
+    j3.changes.readInside(folder, path) { channel ->
+      if (channel.size() > maxBytes) return@readInside FileText.TooLarge
+      val start = j3.changes.firstBytes(channel, BINARY_SNIFF_BYTES)
+      if (start.any { it == 0.toByte() }) return@readInside FileText.Binary
+      // The file can grow after its size was asked: the read has its own limit.
+      val bytes = start + j3.changes.firstBytes(channel, (maxBytes + 1 - start.size).toInt().coerceAtLeast(0))
+      if (bytes.size > maxBytes) FileText.TooLarge else FileText.Text(bytes.decodeToString())
+    }
+  }
+  catch (_: IOException) {
+    FileText.Missing
+  }
 }
 
 /** What reading a file as text gave. */

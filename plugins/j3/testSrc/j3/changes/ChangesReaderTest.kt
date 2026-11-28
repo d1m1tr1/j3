@@ -829,4 +829,33 @@ class ChangesReaderTest {
     Files.setLastModifiedTime(file, long)
     assertEquals(listOf("loose.txt MODIFIED +1 -1"), counts(coarse.readThisTurn(repo.toString(), "t1", snapshot.index)))
   }
+
+  @Test
+  fun `the new side of a diff is not read through a folder that is a link, and a read that does not end is given up`() = withRepo { repo, _ ->
+    val elsewhere = Files.createDirectories(repo.parent.resolve("elsewhere"))
+    Files.writeString(elsewhere.resolve("file.txt"), "outside\n")
+    Files.createSymbolicLink(repo.resolve("dir"), elsewhere)
+    assertEquals(j3.ui.right.FileText.Missing, j3.ui.right.changedText(repo, "dir/file.txt"))
+    assertEquals(j3.ui.right.FileText.TooLarge, j3.ui.right.changedText(repo, "other.txt", maxBytes = 5))
+    Files.write(repo.resolve("picture.bin"), byteArrayOf(1, 0, 2))
+    assertEquals(j3.ui.right.FileText.Binary, j3.ui.right.changedText(repo, "picture.bin"))
+    // A read that hangs, as the open of a pipe does, holds the caller for the limit and no longer.
+    val stopped = java.util.concurrent.CountDownLatch(1)
+    val failure = org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) {
+      soon { readInside(repo, "other.txt", timeoutMs = 200) { try { Thread.sleep(600_000) } catch (e: InterruptedException) { stopped.countDown() } } }
+    }
+    assertEquals("other.txt could not be read in time", failure.message)
+    assertTrue(stopped.await(10, java.util.concurrent.TimeUnit.SECONDS))
+  }
+
+  @Test
+  fun `the id of a file is the id git gives it, and a file that grows while it is read has none`() = withRepo { repo, _ ->
+    val file = repo.resolve("other.txt")
+    assertEquals(git(repo, "hash-object", "--no-filters", "other.txt"), readInside(repo, "other.txt") { blobId(it, "0".repeat(40)) })
+    assertNull(readInside(repo, "other.txt") { channel ->
+      val size = channel.size()
+      Files.writeString(file, "more\n".repeat(100_000), java.nio.file.StandardOpenOption.APPEND)
+      blobId(channel, "0".repeat(40), size)
+    })
+  }
 }

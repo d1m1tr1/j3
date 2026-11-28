@@ -3,6 +3,7 @@ package j3.ui.panel
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -104,6 +105,8 @@ internal class ThreadPanelController(private val project: Project, private val s
     val thisTurn: j3.changes.ThreadChanges? = null, val thisTurnOf: Int? = null,
     /** The folder those changes were read in. */
     val thisTurnIn: String? = null,
+    /** The folder of the thread when all of this was read. */
+    val folder: String? = null,
   )
 
   /** What the transcript of [threadId] says about the snapshot from before its last turn. */
@@ -193,7 +196,8 @@ internal class ThreadPanelController(private val project: Project, private val s
         combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }, facts) { id, _, read -> id to read },
         make = { (id, read) -> state(id, read?.takeIf { it.threadId == id }) },
         still = { (id, _), made -> stillShown(id, made) },
-        publish = { _state.value = it },
+        // On the UI thread, where a thread is selected: no other thread is selected between the last look and the publishing.
+        publish = { (id, _), made -> withContext(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { if (selected.value == id) _state.value = made } },
       )
     }
     // A tab that comes to the front shows the folder as it is now.
@@ -378,7 +382,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     return withContext(Dispatchers.IO) {
       val turns = j3.threads.visibleItems(sessions.store.peekTranscript(thread.id)).count { it is j3.threads.TranscriptItem.UserMessage && !it.steer }
-      if (Scratch.isScratch(thread.projectPath)) return@withContext FolderFacts(thread.id, null, null, null, null, turns, reads)
+      if (Scratch.isScratch(thread.projectPath)) return@withContext FolderFacts(thread.id, null, null, null, null, turns, reads, folder = thread.workDir)
       val actions = ProjectActions.load(thread.projectPath)
       val status = thread.worktreePath?.let { path -> runCatching { WorktreeManager().status(path) }.getOrNull() }
       // A thread that has not had its first message yet has no starting point, and nothing to list.
@@ -396,7 +400,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       val details = right.tabOf(thread.id) == RightTab.DETAILS
       val repository = !details || runCatching { WorktreeManager().isRepository(thread.workDir) }.getOrDefault(false)
       val snapshots = if (!details) null else if (!repository) emptyList() else runCatching { snapshotFacts(thread) }.getOrNull()
-      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder)
+      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir)
     }
   }
 
@@ -411,8 +415,10 @@ internal class ThreadPanelController(private val project: Project, private val s
     return made.threadId == thread.id && made.folder == thread.workDir && (made.scratch || made.turnSnapshot == turnSnapshotOf(thread.id))
   }
 
-  private suspend fun state(threadId: String?, read: FolderFacts?): ThreadPanelState? {
+  private suspend fun state(threadId: String?, facts: FolderFacts?): ThreadPanelState? {
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
+    // What was read in another folder is not this folder's: the thread got its worktree since. The next read is of this one.
+    val read = facts?.takeIf { it.folder == thread.workDir }
     // Whether a thread has a project is asked of the file system.
     return withContext(Dispatchers.IO) {
       val turn = turnSnapshotOf(thread.id)
@@ -448,14 +454,14 @@ private const val MAKE_AGAIN = 3
  * the state of what was asked for. A state that is not is made again, [MAKE_AGAIN] times at most: the next ask
  * makes it then.
  */
-internal suspend fun <A, S> publishLatest(asked: kotlinx.coroutines.flow.Flow<A>, make: suspend (A) -> S, still: (A, S) -> Boolean, publish: (S) -> Unit) {
+internal suspend fun <A, S> publishLatest(asked: kotlinx.coroutines.flow.Flow<A>, make: suspend (A) -> S, still: (A, S) -> Boolean, publish: suspend (A, S) -> Unit) {
   asked.collectLatest { ask ->
     repeat(MAKE_AGAIN) {
       val made = make(ask)
       // A making that does not stop when it is told to still ends here.
       currentCoroutineContext().ensureActive()
       if (still(ask, made)) {
-        publish(made)
+        publish(ask, made)
         return@collectLatest
       }
     }

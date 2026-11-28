@@ -13,7 +13,7 @@ import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
 
 /** The names of git's [path], which has `/` between them; null when it is not a path below a folder. */
-private fun namesOf(path: String): List<String>? =
+internal fun namesOf(path: String): List<String>? =
   path.split('/').takeIf { parts -> path.isNotEmpty() && parts.none { it.isEmpty() || it == "." || it == ".." } }
 
 /** Whether every folder between the folder [root] and [file] is a real folder: a link there leads elsewhere. */
@@ -50,8 +50,36 @@ fun linkPlace(root: Path, path: String): String? {
  *
  * A system that cannot open a folder that way gets the file by its path, the last name not followed. What [block]
  * gave is then dropped when a folder on the way is a link after the read.
+ *
+ * The file is opened and read on a thread of its own, and [block] runs there. After [timeoutMs] the caller goes on
+ * with an [IOException]: a pipe that took the place of the file after it was looked at would hold the open for good.
  */
-internal fun <T> readInside(root: Path, path: String, block: (SeekableByteChannel) -> T): T {
+internal fun <T> readInside(root: Path, path: String, timeoutMs: Long = READ_LIMIT_MS, block: (SeekableByteChannel) -> T): T {
+  val reading = readers.submit(java.util.concurrent.Callable { readInsideNow(root, path, block) })
+  try {
+    return reading.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+  }
+  catch (e: java.util.concurrent.ExecutionException) {
+    throw e.cause ?: e
+  }
+  catch (_: java.util.concurrent.TimeoutException) {
+    reading.cancel(true)
+    throw IOException("$path could not be read in time")
+  }
+  catch (_: InterruptedException) {
+    // Whoever asked was told to stop: the flag is kept for it.
+    reading.cancel(true)
+    Thread.currentThread().interrupt()
+    throw java.io.InterruptedIOException("the read of $path was stopped")
+  }
+}
+
+/** How long one file may take to open and read: as long as a git command may take. */
+private const val READ_LIMIT_MS = 60_000L
+
+private val readers = java.util.concurrent.Executors.newCachedThreadPool { work -> Thread(work, "j3-folder-read").also { it.isDaemon = true } }
+
+private fun <T> readInsideNow(root: Path, path: String, block: (SeekableByteChannel) -> T): T {
   val names = namesOf(path) ?: throw NoSuchFileException(path)
   val files = jdkFileSystem()
   val read = setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
@@ -69,12 +97,14 @@ internal fun <T> readInside(root: Path, path: String, block: (SeekableByteChanne
   try {
     for (name in names.dropLast(1)) {
       // A link or a file where a folder was: nothing lies behind it.
-      val next = try { opened!!.newDirectoryStream(files.getPath(name), LinkOption.NOFOLLOW_LINKS) } catch (e: java.nio.file.AccessDeniedException) { throw e } catch (_: IOException) { gone() }
-      opened!!.close()
+      val above = opened!!
+      val next = try { above.newDirectoryStream(files.getPath(name), LinkOption.NOFOLLOW_LINKS) } catch (e: java.nio.file.AccessDeniedException) { throw e } catch (_: IOException) { gone() }
+      // Held from here on: the folder below is closed at the end, also when the close of the one above fails.
       opened = next as? SecureDirectoryStream<Path> ?: run {
         next.close()
         throw IOException("this system cannot open a folder without following links")
       }
+      above.close()
     }
     val name = files.getPath(names.last())
     // Looked at first: a pipe or a folder is not opened.
@@ -105,11 +135,11 @@ internal fun firstBytes(channel: SeekableByteChannel, max: Int): ByteArray = jav
 
 /**
  * The id git gives the bytes of [channel] as a file, in the form of [like], another id of the same repository.
- * Nothing is written, and git is not run. Null when the file changed its size while it was read.
+ * Nothing is written, and git is not run. [size] is the size of the file when the read began. Null when the file
+ * changed its size while it was read.
  */
-internal fun blobId(channel: SeekableByteChannel, like: String): String? {
+internal fun blobId(channel: SeekableByteChannel, like: String, size: Long = channel.size()): String? {
   val digest = java.security.MessageDigest.getInstance(if (like.length == 64) "SHA-256" else "SHA-1")
-  val size = channel.size()
   digest.update("blob $size\u0000".toByteArray())
   val buffer = java.nio.ByteBuffer.allocate(64 * 1024)
   var read = 0L
@@ -118,6 +148,8 @@ internal fun blobId(channel: SeekableByteChannel, like: String): String? {
     val count = channel.read(buffer)
     if (count < 0) break
     read += count
+    // It grows while it is read: a file that never stops growing is not read without end.
+    if (read > size) return null
     buffer.flip()
     digest.update(buffer)
   }

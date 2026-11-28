@@ -28,7 +28,7 @@ class PublishLatestTest {
         // The state of "a" is made to its end, whatever happens meanwhile.
         if (id == "a") withContext(NonCancellable) { gate.await() }
         "state of $id"
-      }, still = { id, _ -> id == selected.get() }, publish = { published.trySend(it) })
+      }, still = { id, _ -> id == selected.get() }, publish = { _, state -> published.trySend(state) })
     }
     withTimeout(10_000) {
       asked.send("a")
@@ -52,7 +52,7 @@ class PublishLatestTest {
         started.send(id)
         if (id == "a") awaitCancellation()
         "state of $id"
-      }, still = { _, _ -> true }, publish = { published.trySend(it) })
+      }, still = { _, _ -> true }, publish = { _, state -> published.trySend(state) })
     }
     withTimeout(10_000) {
       asked.send("a")
@@ -70,7 +70,7 @@ class PublishLatestTest {
     val made = AtomicInteger()
     val job = launch(Dispatchers.Default) {
       // The folder of the thread changed while the first state was made.
-      publishLatest(asked.receiveAsFlow(), make = { id -> "state ${made.incrementAndGet()} of $id" }, still = { _, state -> !state.startsWith("state 1 ") }, publish = { published.trySend(it) })
+      publishLatest(asked.receiveAsFlow(), make = { id -> "state ${made.incrementAndGet()} of $id" }, still = { _, state -> !state.startsWith("state 1 ") }, publish = { _, state -> published.trySend(state) })
     }
     withTimeout(10_000) {
       asked.send("a")
