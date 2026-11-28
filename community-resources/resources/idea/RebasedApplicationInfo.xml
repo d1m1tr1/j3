@@ -2,8 +2,8 @@
   <version major="__MAJOR_VERSION__" minor="__MINOR_VERSION__"/>
   <company name="j3" url=""/>
   <build number="IC-__BUILD__" date="__BUILD_DATE__"/>
-  <logo url="/idea_community_logo.png"/>
+  <logo url="/j3_logo.png"/>
   <icon svg="/j3.svg" svg-small="/j3_16.svg"/>
   <icon-eap svg="/j3.svg" svg-small="/j3_16.svg"/>
-  <names product="j3" fullname="j3" script="j3" motto="Coding agents on the IntelliJ platform"/>
+  <names product="j3" fullname="j3" script="j3" motto="A desk for coding agents"/>
 </component>

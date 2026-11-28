@@ -189,6 +189,12 @@ fun droppedAgentWarning(count: Int): String =
 fun editedAgents(agents: List<CustomAgent>, entry: CustomAgent): List<CustomAgent> =
   if (agents.any { it.id == entry.id }) agents.map { if (it.id == entry.id) entry else it } else agents + entry
 
+/**
+ * The number of a build as j3 shows it. The platform writes the letters of a product before the number, and those
+ * of this build are another product's.
+ */
+fun buildShown(build: String): String = build.replaceFirst(Regex("^[A-Za-z]+-"), "")
+
 /** The lines of the About page. */
 fun aboutLines(version: String, build: String, home: String): List<Pair<String, String>> = listOf(
   // A build that was not packaged has no version, only the places where one is filled in.

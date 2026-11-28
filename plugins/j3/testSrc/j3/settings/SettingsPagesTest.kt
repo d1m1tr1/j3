@@ -165,6 +165,20 @@ class SettingsPagesTest {
     assertEquals("Version" to "J3-263.1", aboutLines("__MAJOR_VERSION__.__MINOR_VERSION__", "J3-263.1", "/h")[0])
   }
 
+  @Test
+  fun `About shows the number of the build without the letters of another product before it`() {
+    assertEquals("Version" to "1.0 (263.7307.12)", aboutLines("1.0", buildShown("IC-263.7307.12"), "/h")[0])
+    assertEquals("263.7307.SNAPSHOT", buildShown("IC-263.7307.SNAPSHOT"))
+    // A number that has no letters before it is shown as it is.
+    assertEquals("263.1", buildShown("263.1"))
+  }
+
+  @Test
+  fun `About names the platform once, in the line that says what j3 is built on`() {
+    val named = aboutLines("1.0", "263.1", "/h").filter { j3.foreignNames(it.second).isNotEmpty() }
+    assertEquals(listOf("Built on"), named.map { it.first })
+  }
+
   private fun agent(id: String) = AgentDefinition(id, id) { error("not started") }
 
   @Test

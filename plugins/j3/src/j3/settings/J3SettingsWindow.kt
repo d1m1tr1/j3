@@ -248,7 +248,7 @@ internal class J3AboutConfigurable(private val project: Project? = null) : Searc
     val home = J3Paths.home()
     return panel {
       group("j3") {
-        for ((name, text) in aboutLines(info.fullVersion, info.build.asString(), home.toString())) {
+        for ((name, text) in aboutLines(info.fullVersion, buildShown(info.build.asString()), home.toString())) {
           row("$name:") { text(text, 70) }
         }
         row {
