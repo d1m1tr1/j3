@@ -67,17 +67,39 @@ class BrandingTest {
     return quoted.mapNotNull { texts[it] }
   }
 
+  /** The class that looks for the four names, and so writes them. */
+  private val namesClass = "j3/BrandingKt.class"
+
   /**
    * A text of the code that is a name of the platform's, not something said to a person: the name of a class, a
-   * package, a module or a setting, written without a space, or one of the few names listed here.
+   * package, a module or a setting, written without a space, or one of the two ids listed here. The four names
+   * themselves are let through in [namesClass] only ([classFile] is the path of the class).
    */
-  private fun isPlatformName(text: String): Boolean =
-    // The four names as the search for them writes them, and the ids the platform gave to a theme and to an action.
-    text in setOf("IntelliJ", "JetBrains", "IDEA", "Rebased", "intellij", "jetbrains", "\\bRebased\\b|detachhead", "JetBrainsHighContrastTheme", "Help.JetBrainsTV") ||
+  private fun isPlatformName(text: String, classFile: String): Boolean =
+    // The four names as the search for them writes them.
+    (text in setOf("IntelliJ", "JetBrains", "IDEA", "Rebased", "intellij", "jetbrains", "\\bIDEA\\b", "\\bRebased\\b|detachhead") && classFile.replace('\\', '/').endsWith("/$namesClass")) ||
+    // The ids the platform gave to a theme and to an action.
+    text in setOf("JetBrainsHighContrastTheme", "Help.JetBrainsTV") ||
     // What the compiler writes for a piece of code handed on: its name and the kinds of what it takes.
     (text.none { it.isWhitespace() } && "Lcom/intellij/" in text) ||
-    Regex("(com\\.intellij|org\\.jetbrains|intellij)[.\\w$-]*").matches(text) ||
+    Regex("(com\\.intellij|org\\.jetbrains)[.\\w$-]*|intellij\\.[.\\w$-]+").matches(text) ||
     text.startsWith("null cannot be cast to non-null type ")
+
+  /** The texts among [texts] of the class at [classFile] that name another product to a person. */
+  private fun namedByClass(classFile: String, texts: List<String>): List<String> =
+    texts.filter { !isPlatformName(it, classFile) && !(it == attribution && classFile.endsWith("SettingsPagesKt.class")) }.filter { foreignNames(it).isNotEmpty() }
+
+  @Test
+  fun `the four names are let through in the class that looks for them, and reported in any other class`() {
+    val names = listOf("IntelliJ", "JetBrains", "IDEA", "Rebased", "intellij", "jetbrains")
+    assertEquals(emptyList<String>(), namedByClass("/j3/BrandingKt.class", names))
+    assertEquals(names, namedByClass("/j3/ui/TitleBarKt.class", names))
+    assertEquals(names, namedByClass("/other/j3/BrandingKt2.class", names))
+    assertEquals(listOf("JetBrains"), namedByClass("/j3/ui/chat/ComposerKt.class", listOf("JetBrains", "com.intellij.openapi.Project", "JetBrainsHighContrastTheme")))
+    // The line of the About page is let through where it is written, and nowhere else.
+    assertEquals(emptyList<String>(), namedByClass("/j3/settings/SettingsPagesKt.class", listOf(attribution)))
+    assertEquals(listOf(attribution), namedByClass("/j3/BrandingKt.class", listOf(attribution)))
+  }
 
   @Test
   fun `nothing j3 says to its user names IntelliJ, IDEA, JetBrains or Rebased, but the line that says what j3 is built on`() {
@@ -87,7 +109,7 @@ class BrandingTest {
       files.flatMap { file ->
         val said: List<String> = when {
           // The line of the About page is let through where it is written, and nowhere else.
-          file.extension == "class" -> literals(file.readBytes()).filter { !isPlatformName(it) && !(it == attribution && file.fileName.toString() == "SettingsPagesKt.class") }
+          file.extension == "class" -> namedByClass(file.toString(), literals(file.readBytes()))
           // Of the plugin's declaration, what the app shows: names, descriptions, the texts of actions and the names of tool windows.
           file.toString().endsWith("META-INF/plugin.xml") -> shownByPluginXml(file.readText())
           file.extension == "properties" -> java.util.Properties().apply { load(file.readText().reader()) }.values.map { it.toString() }

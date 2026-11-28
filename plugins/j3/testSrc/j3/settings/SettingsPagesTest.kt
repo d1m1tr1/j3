@@ -181,10 +181,19 @@ class SettingsPagesTest {
 
   @Test
   fun `the settings are j3's pages in the j3 window and when no project is open, and the platform's for a folder opened on its own`() {
-    assertEquals(true, showsJ3Settings(none = false, default = false, workspace = true))
-    assertEquals(true, showsJ3Settings(none = true, default = false, workspace = false))
-    assertEquals(true, showsJ3Settings(none = false, default = true, workspace = false))
-    assertEquals(false, showsJ3Settings(none = false, default = false, workspace = false))
+    assertEquals(true, showsJ3Settings(none = false, default = false, workspace = true, ordinaryInFront = false))
+    assertEquals(true, showsJ3Settings(none = true, default = false, workspace = false, ordinaryInFront = false))
+    assertEquals(true, showsJ3Settings(none = false, default = true, workspace = false, ordinaryInFront = false))
+    assertEquals(false, showsJ3Settings(none = false, default = false, workspace = false, ordinaryInFront = true))
+    assertEquals(false, showsJ3Settings(none = false, default = false, workspace = false, ordinaryInFront = false))
+  }
+
+  @Test
+  fun `the settings for new projects asked from the window of a folder opened on its own are the platform's`() {
+    assertEquals(false, showsJ3Settings(none = false, default = true, workspace = false, ordinaryInFront = true))
+    assertEquals(false, showsJ3Settings(none = true, default = false, workspace = false, ordinaryInFront = true))
+    // The j3 window is asked for whatever window is in front.
+    assertEquals(true, showsJ3Settings(none = false, default = false, workspace = true, ordinaryInFront = true))
   }
 
   private fun agent(id: String) = AgentDefinition(id, id) { error("not started") }

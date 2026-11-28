@@ -207,9 +207,11 @@ fun aboutLines(version: String, build: String, home: String): List<Pair<String, 
 /**
  * Whether the settings that are asked for are j3's own pages. They are in the j3 window ([workspace]), and when no
  * project is open: the platform then asks with no project ([none]) or with the one it keeps for defaults
- * ([default]). A folder opened as a project of its own gets the settings of the platform.
+ * ([default]). A folder opened as a project of its own gets the settings of the platform, also when its window asks
+ * for the settings of new projects ([ordinaryInFront]: the window in front is such a folder's).
  */
-fun showsJ3Settings(none: Boolean, default: Boolean, workspace: Boolean): Boolean = none || default || workspace
+fun showsJ3Settings(none: Boolean, default: Boolean, workspace: Boolean, ordinaryInFront: Boolean): Boolean =
+  workspace || ((none || default) && !ordinaryInFront)
 
 /** The ids of the pages, in the order of the list. */
 enum class SettingsPage(val id: String, val title: String) {

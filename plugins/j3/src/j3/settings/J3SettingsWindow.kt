@@ -307,13 +307,18 @@ internal fun pageIn(groups: List<ConfigurableGroup>, page: SettingsPage): Config
  * Shows the settings. In the j3 window the settings are j3's own pages and nothing else, whoever asks for them:
  * the key, the menu of the application, or a link of the platform to one of its pages. The same when no project is
  * open: the window that is shown then asks for the settings of no project. Any other project gets the settings of
- * the platform.
+ * the platform, and so does its window when it asks for the settings of new projects.
  */
 internal class J3ShowSettingsUtil : ShowSettingsUtilImpl() {
   private fun groupsOf(project: Project?): List<ConfigurableGroup> =
     listOf(J3SettingsGroup(j3SettingsPages(project ?: com.intellij.openapi.project.ProjectManager.getInstance().defaultProject)))
 
-  private fun isJ3s(project: Project?) = showsJ3Settings(project == null, project?.isDefault == true, project != null && J3Workspace.isWorkspace(project))
+  private fun isJ3s(project: Project?): Boolean {
+    // The window the request comes from: the one that had the focus last. The welcome window has no project.
+    val front = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().lastFocusedFrame?.project
+    val ordinaryInFront = front != null && !front.isDisposed && !front.isDefault && !J3Workspace.isWorkspace(front)
+    return showsJ3Settings(project == null, project?.isDefault == true, project != null && J3Workspace.isWorkspace(project), ordinaryInFront)
+  }
 
   override fun doShow(project: Project?, groups: () -> List<ConfigurableGroup>, toSelect: (List<ConfigurableGroup>) -> Configurable?, filter: String?) {
     if (!isJ3s(project)) return super.doShow(project, groups, toSelect, filter)

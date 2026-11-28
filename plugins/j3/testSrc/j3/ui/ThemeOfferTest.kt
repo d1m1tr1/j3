@@ -45,4 +45,15 @@ class SchemeOfferTest {
     assertEquals(listOf("Islands Dark", "Light", "Dark", "High contrast", "Darcula", "My colours"), offeredSchemes(schemes, current = "Darcula"))
     assertEquals(listOf("Islands Dark", "Light", "Dark", "High contrast", "IntelliJ Light", "My colours"), offeredSchemes(schemes, current = "IntelliJ Light"))
   }
+
+  @Test
+  fun `colours the user made or imported stay whatever their name, also before they are the colours that are on`() {
+    val withOwn = schemes + listOf("Darcula copy", "IntelliJ Light imported")
+    assertEquals(
+      listOf("Islands Dark", "Light", "Dark", "High contrast", "My colours", "Darcula copy", "IntelliJ Light imported"),
+      offeredSchemes(withOwn, current = "Islands Dark", own = setOf("My colours", "Darcula copy", "IntelliJ Light imported")),
+    )
+    // Colours of the platform under such a name are still left out.
+    assertEquals(listOf("Islands Dark", "Light", "Dark", "High contrast", "My colours"), offeredSchemes(withOwn, current = "Islands Dark", own = setOf("My colours")))
+  }
 }

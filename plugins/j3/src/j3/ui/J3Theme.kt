@@ -80,21 +80,34 @@ internal class J3ThemeListProvider : com.intellij.ide.ui.ThemeListProvider {
 }
 
 /**
- * The colours of the editor that j3 offers, by name, out of [names] and in their order. The ones named after another
- * product are not offered: Darcula and its kin, and what carries one of the four names. A user who is on one of
- * them ([current]) keeps it in their own list.
+ * The colours of the editor that j3 offers, by name, out of [names] and in their order. Of the platform's own, the
+ * ones named after another product are not offered: Darcula and its kin, and what carries one of the four names. A
+ * user who is on one of them ([current]) keeps it in their own list. Colours the user made or imported ([own]) always
+ * stay, whatever their name: also the ones just made, which are not the colours that are on yet.
  */
-fun offeredSchemes(names: List<String>, current: String?): List<String> =
-  names.filter { it == current || (j3.foreignNames(it).isEmpty() && !it.contains("Darcula", ignoreCase = true)) }
+fun offeredSchemes(names: List<String>, current: String?, own: Set<String> = emptySet()): List<String> =
+  names.filter { it == current || it in own || (j3.foreignNames(it).isEmpty() && !it.contains("Darcula", ignoreCase = true)) }
 
 /** The colours of the editor in the lists of the Appearance page and of the quick switch: the platform's order, and [offeredSchemes] of it. */
 internal class J3EditorSchemesSorter : com.intellij.openapi.editor.colors.EditorColorSchemesSorter {
   private val platform = com.intellij.openapi.editor.colors.impl.EditorColorSchemesSorterImpl()
 
+  /**
+   * Whether [scheme] is the user's own: not one the platform or a theme brought, which cannot be changed, and not
+   * the user's changed copy of one, which goes by its name.
+   */
+  private fun isOwn(scheme: com.intellij.openapi.editor.colors.EditorColorsScheme): Boolean {
+    val base = com.intellij.openapi.options.Scheme.getBaseName(scheme.name)
+    // Colours that were just made or imported are not known to the manager yet: they are the user's.
+    val original = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().getScheme(base) ?: return true
+    return !original.isReadOnly
+  }
+
   override fun getOrderedSchemes(schemesMap: Map<String, com.intellij.openapi.editor.colors.EditorColorsScheme>): com.intellij.openapi.editor.colors.Groups<com.intellij.openapi.editor.colors.EditorColorsScheme> {
     val groups = platform.getOrderedSchemes(schemesMap)
     val current = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme.displayName
-    val offered = offeredSchemes(groups.items.map { it.displayName }, current).toSet()
+    val own = groups.items.filter { isOwn(it) }.map { it.displayName }.toSet()
+    val offered = offeredSchemes(groups.items.map { it.displayName }, current, own).toSet()
     return com.intellij.openapi.editor.colors.Groups(
       groups.infos.map { com.intellij.openapi.editor.colors.Groups.GroupInfo(it.items.filter { scheme -> scheme.displayName in offered }, it.title) }.filter { it.items.isNotEmpty() })
   }
