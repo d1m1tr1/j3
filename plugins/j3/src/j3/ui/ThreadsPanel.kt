@@ -355,8 +355,40 @@ private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: B
   }
   val oneLine = row.kind == RowKind.SETTLED
   val controls = rowControls(row.kind, hovered, row.selected)
-  Column(Modifier.fillMaxWidth().background(fill, shape).hoverable(source).clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = if (oneLine) 5.dp else 6.dp)) {
-    // The lines are as high as the boards have them: 19.5 for the title, 18 for the second line.
+  // Three lines that read as one block: the project and the status, the title alone, then the branch or what is more urgent.
+  Column(
+    Modifier.fillMaxWidth().background(fill, shape).hoverable(source).clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = if (oneLine) 5.dp else 8.dp),
+    verticalArrangement = Arrangement.spacedBy(2.dp),
+  ) {
+    if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      // The name gives way to the status: it is cut where the status begins.
+      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        ProjectDot(row.projectDot, soft)
+        Text(row.projectLabel, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (row.pinMark) Canvas(Modifier.size(10.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
+      }
+      when (row.kind) {
+        RowKind.NEEDS_YOU -> {
+          Chip(row.chip, red = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED)
+          if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+        }
+        RowKind.WORKING -> Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+        RowKind.DONE -> {
+          // An unread result is the one thing among the done threads that asks to be looked at.
+          if (row.status == ThreadStatus.DONE_UNREAD) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+        }
+        RowKind.DRAFT -> Text(row.chip, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+        RowKind.FOUND -> {
+          // A thread that works keeps its clock here too.
+          if (row.status == ThreadStatus.WORKING) Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          else if (row.statusLabel.isNotEmpty()) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          else if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+        }
+        RowKind.SETTLED -> {}
+      }
+    }
+    // The title alone, so it has the whole width. In a settled row it shares its one line with the controls.
     Row(Modifier.heightIn(min = 19.5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The mark that closes and opens the subagents under the row.
       if (row.children.isNotEmpty()) Text(
@@ -367,40 +399,26 @@ private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: B
         row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontSize = TITLE, lineHeight = TITLE_LINE,
         color = if (oneLine) soft else JewelTheme.globalColors.text.normal, fontWeight = if (oneLine) null else FontWeight.Medium,
       )
-      if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
-      when (row.kind) {
-        RowKind.NEEDS_YOU -> Chip(row.chip, red = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED)
-        RowKind.DRAFT -> Text(row.chip, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-        RowKind.WORKING -> Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-        RowKind.DONE -> {
-          // An unread result is the one thing among the done threads that asks to be looked at.
-          if (row.status == ThreadStatus.DONE_UNREAD) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-          if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-        }
-        RowKind.SETTLED -> for (control in controls) when (control) {
+      if (oneLine) {
+        if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
+        for (control in controls) when (control) {
           RowControl.REOPEN -> RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }
           RowControl.MENU -> RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
-        }
-        RowKind.FOUND -> {
-          // A thread that works keeps its clock here too.
-          if (row.status == ThreadStatus.WORKING) Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-          else if (row.statusLabel.isNotEmpty()) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
-          else if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
       }
     }
     if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      // The second line and the counts share what the row's right side leaves; the words give way first.
+      // The words give way to what is at the right: they are cut, and the counts, Settle and the agent's mark stay.
       Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(row.subtitle, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (row.worktree) Canvas(Modifier.size(12.dp).semantics { contentDescription = "Worktree" }) { worktreeGlyph(soft) }
+        if (row.subtitle.isNotEmpty()) Text(row.subtitle, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         if (row.kind == RowKind.DONE) row.lines?.let { lines ->
           val (added, removed) = linesText(lines)
-          Text("·", color = soft, fontSize = SMALL, lineHeight = SMALL_LINE)
+          if (row.subtitle.isNotEmpty()) Text("·", color = soft, fontSize = SMALL, lineHeight = SMALL_LINE)
           Text(added, color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
           Text(removed, color = statusColor(ThreadStatus.FAILED), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
       }
-      if (row.kind == RowKind.NEEDS_YOU && row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
       // Everything else a thread can do is in its menu.
       if (RowControl.MENU in controls) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
       // Always there, not only under the pointer: settling is what a done thread waits for.
@@ -410,6 +428,38 @@ private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: B
           modifier = Modifier.semantics { contentDescription = "Settle thread"; role = Role.Button }.clickable { actions.settle(row.threadId, true) },
         )
       }
+      if (row.agentMark.isNotEmpty()) AgentMark(row.agentMark, row.agentTip, soft)
     }
   }
+}
+
+/** The dot of a project in its colour; an outline of dashes for a thread with no project. */
+@Composable
+private fun ProjectDot(place: Int?, ink: Color) {
+  val color = place?.let { J3Palette.projects.getOrNull(it) }?.let { shadeColor(it) }
+  Canvas(Modifier.size(8.dp)) {
+    if (color != null) drawCircle(color)
+    else drawCircle(ink, radius = size.width / 2 - 0.75f, style = Stroke(width = 1.5f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(2.5f, 2f))))
+  }
+}
+
+/** The mark of the agent of a thread: two letters in a thin outline. Its tooltip says the agent and the model. */
+@Composable
+private fun AgentMark(mark: String, tip: String, ink: Color) {
+  org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) {
+    Text(
+      mark, color = ink, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1, fontWeight = FontWeight.Medium,
+      modifier = Modifier.semantics { contentDescription = tip }.border(1.dp, ink.copy(alpha = 0.45f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+    )
+  }
+}
+
+/** A branch that leaves a line and comes to a point of its own: the mark of a worktree. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.worktreeGlyph(ink: Color) {
+  val w = size.width
+  val stroke = Stroke(width = w * 1.8f / 24f)
+  for ((x, y) in listOf(6f to 5f, 6f to 19f, 18f to 7f)) drawCircle(ink, radius = w * 2f / 24f, center = Offset(w * x / 24f, w * y / 24f), style = stroke)
+  drawLine(ink, Offset(w * 6f / 24f, w * 7f / 24f), Offset(w * 6f / 24f, w * 17f / 24f), strokeWidth = stroke.width)
+  val path = Path().apply { moveTo(w * 18f / 24f, w * 9f / 24f); cubicTo(w * 18f / 24f, w * 14f / 24f, w * 12f / 24f, w * 13f / 24f, w * 6f / 24f, w * 17f / 24f) }
+  drawPath(path, ink, style = stroke)
 }

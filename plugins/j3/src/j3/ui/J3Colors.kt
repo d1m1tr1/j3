@@ -56,6 +56,12 @@ object J3Palette {
   /** The ground of the mark of a thread that needs the user; its text is [amber]. */
   val amberGround = Shade(0xFBEFD0, 0x4A3D1C)
 
+  /** The colours of the dots of the projects. A project has one of them, by its name: see [projectColor]. */
+  val projects = listOf(
+    Shade(0x2E7D32, 0x7EC482), Shade(0x9A6700, 0xF2C55C), Shade(0x2F5BD3, 0xA8C4FF), Shade(0xC62828, 0xF08C8C),
+    Shade(0x6B4FBB, 0xC7B0FA), Shade(0xB5651D, 0xE8A25C), Shade(0x1F7A8C, 0x7FC8D6), Shade(0xA83279, 0xE39AC4),
+  )
+
   /** The ground of the mark of a thread that failed or met a limit; its text is [red]. */
   val redGround = Shade(0xFBE0E0, 0x4D2A2C)
 }

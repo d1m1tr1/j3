@@ -198,6 +198,15 @@ data class ThreadRow(
   /** The word of the mark at the right of the title of a thread that needs the user: `Approval`, `Question`, `Plan`, `Failed`, `Limited`. */
   val chip: String = "",
   val kind: RowKind = RowKind.DONE,
+  /** The first line: the project's name, and `No project` for a thread without one. */
+  val projectLabel: String = project,
+  /** The colour of the project's dot, as its place in [J3Palette.projects]. Null for a thread with no project: its dot is an outline. */
+  val projectDot: Int? = null,
+  /** The third line ([subtitle]) is the branch of a worktree that j3 made: it is drawn with the mark of a worktree. */
+  val worktree: Boolean = false,
+  /** The agent's mark at the right of the third line, and what its tooltip says: the agent and the model. */
+  val agentMark: String = "",
+  val agentTip: String = "",
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -527,6 +536,21 @@ fun elapsed(seconds: Long): String {
   }
 }
 
+/** What a row says for a thread with no project. */
+const val NO_PROJECT = "No project"
+
+/**
+ * The colour of the dot of the project called [name], as its place in [J3Palette.projects]. It comes from the name
+ * alone, so a project has the same colour in every list and at every start.
+ */
+fun projectColor(name: String): Int = Math.floorMod(name.fold(7) { sum, c -> sum * 31 + c.code }, J3Palette.projects.size)
+
+/** The mark of the agent called [name]: its first two letters, the first one a capital. `?` for no name. */
+fun agentMark(name: String): String {
+  val letters = name.trim().take(2)
+  return if (letters.isEmpty()) "?" else letters.replaceFirstChar { it.uppercase() }
+}
+
 /** How long a turn has run, as a row says it: `48s` under a minute, then `6m`, then `1h 5m`. No seconds past a minute. */
 fun shortElapsed(seconds: Long): String {
   val s = seconds.coerceAtLeast(0)
@@ -572,30 +596,31 @@ fun threadsPanelState(
   val statuses = threads.associate { it.id to threadStatus(it, selected = it.id == selectedId, nowMs = nowMs) }
   fun status(thread: J3Thread) = statuses.getValue(thread.id)
   fun since(atMs: Long?) = atMs?.let { age(((nowMs - it) / 1000).coerceAtLeast(0)) } ?: ""
-  fun row(thread: J3Thread, kind: RowKind, inPinned: Boolean = false, underProject: Boolean = false): ThreadRow {
+  fun row(thread: J3Thread, kind: RowKind, inPinned: Boolean = false): ThreadRow {
     val status = status(thread)
     val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
     val lines = if (live) null else thread.linesAdded?.let { added -> thread.linesRemoved?.let { removed -> (added to removed).takeIf { added > 0 || removed > 0 } } }
     val note = if (status == ThreadStatus.LIMITED) thread.limitedUntil?.let { "resets in ${duration(it - nowMs / 1000)}" } ?: "" else ""
     val waits = waiting[thread.id].takeIf { thread.state == ThreadState.WAITING }
-    // After the project: what the row is about.
-    val about: List<String?> = when (kind) {
-      RowKind.NEEDS_YOU -> listOf(project(thread), when (status) {
-        ThreadStatus.FAILED -> thread.problem
-        ThreadStatus.LIMITED -> note.ifEmpty { null }
-        else -> waits?.what
-      } ?: agent(thread))
-      RowKind.WORKING -> listOf(project(thread), thread.branch, agent(thread))
-      // Under its project's heading a row does not say the project again.
-      RowKind.DONE -> if (underProject) listOf(thread.branch, agent(thread)) else listOf(project(thread), agent(thread).takeIf { lines == null })
-      RowKind.SETTLED, RowKind.FOUND -> listOf(project(thread), agent(thread))
-      RowKind.DRAFT -> listOf(project(thread), "not started")
+    val scratch = thread.id in scratchIds
+    // The third line: what is more urgent than the branch, or the branch. A thread with no project has no branch to say.
+    val branch = thread.branch?.takeIf { !scratch }
+    val urgent = if (kind != RowKind.NEEDS_YOU) null else when (status) {
+      ThreadStatus.FAILED -> thread.problem
+      ThreadStatus.LIMITED -> note.ifEmpty { null }
+      else -> waits?.what
     }
+    val detail = if (kind == RowKind.DRAFT) "not started" else urgent ?: branch
     return ThreadRow(
       threadId = thread.id,
       title = thread.title,
       // The count comes first: the end of a long subtitle is cut off.
-      subtitle = (listOf(subagentsText(thread)) + about).filterNotNull().joinToString(" · "),
+      subtitle = listOfNotNull(subagentsText(thread), detail).joinToString(" · "),
+      projectLabel = if (scratch) NO_PROJECT else project(thread),
+      projectDot = if (scratch) null else projectColor(project(thread)),
+      worktree = urgent == null && kind != RowKind.DRAFT && branch != null && thread.worktreePath != null,
+      agentMark = agentMark(agent(thread)),
+      agentTip = listOfNotNull(agent(thread), thread.modelId).joinToString(" · "),
       children = subagentRows(thread, nowMs),
       status = status,
       selected = thread.id == selectedId,
@@ -638,9 +663,9 @@ fun threadsPanelState(
   else {
     val (scratch, inProjects) = done.partition { it.id in scratchIds }
     // A project's section goes by an id of its own kind: its name may be that of one of the list's own sections.
-    for ((name, ofProject) in inProjects.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, RowKind.DONE, underProject = true) }, id = "project:$name")
+    for ((name, ofProject) in inProjects.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, RowKind.DONE) }, id = "project:$name")
     // Threads with no project have nothing to be grouped by, so they share one group after the projects.
-    if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, RowKind.DONE, underProject = true) }, id = "scratch")
+    if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, RowKind.DONE) }, id = "scratch")
   }
   val settled = threads.filter { it.state == ThreadState.SETTLED }
   if (settled.isNotEmpty()) groups += ThreadGroup("Settled", settled.map { row(it, RowKind.SETTLED) }, SETTLED_ID)

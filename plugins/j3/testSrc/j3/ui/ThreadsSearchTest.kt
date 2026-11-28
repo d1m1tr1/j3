@@ -40,7 +40,7 @@ class ThreadsSearchTest {
   fun `each thread is shown once - by its title when that matches, and once for many messages`() {
     val found = state.search("share", listOf(hit("A", "t1-u", "share one"), hit("B", "t3-a", "share newest"), hit("B", "t1-u", "share oldest")))
     assertEquals(listOf("A", "B"), found.groups.flatMap { it.rows }.map { it.threadId })
-    assertEquals("alpha · Replay", found.groups[0].rows.single().subtitle)
+    assertEquals("", found.groups[0].rows.single().subtitle)
     assertEquals("share newest", found.groups[1].rows.single().subtitle)
   }
 
