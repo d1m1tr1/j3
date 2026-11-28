@@ -201,6 +201,7 @@ internal class DevCommands : ProjectActivity {
             val states = AgentDefinitions.all().map { it to j3.agents.AgentProbe().probe(it) }
             LOG.info("j3 dev probe: " + states.joinToString("; ") { (agent, state) -> "${agent.id}=[${j3.agents.agentStateLine(state)}] $state" })
           }
+          "agent-start" -> agentStartCommand()
           "markdown" -> say(project, "markdown")
           "find" -> {
             say(project, "markdown")
@@ -282,6 +283,20 @@ internal class DevCommands : ProjectActivity {
       connection.close()
       scope.cancel()
       Files.deleteIfExists(folder)
+    }
+  }
+
+  /**
+   * Starts Codex as a thread would, in an empty folder of the dev home, greets it, opens a session and stops it.
+   * Sends no prompt. Says how it was started, how long the stop took and whether anything of it was left running.
+   */
+  private suspend fun agentStartCommand() = coroutineScope {
+    val folder = withContext(Dispatchers.IO) { Files.createTempDirectory(Files.createDirectories(J3Paths.home()), "dev-agent-start") }
+    try {
+      LOG.info("j3 dev agent-start: codex " + agentStart(AgentDefinitions.codex, folder, this).line())
+    }
+    finally {
+      withContext(Dispatchers.IO) { folder.toFile().deleteRecursively() }
     }
   }
 

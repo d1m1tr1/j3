@@ -316,6 +316,11 @@ class AcpAgentConnection(
   /** Ids of the tool calls announced so far in the running turn. */
   private val announcedToolCalls = MutableStateFlow<Set<String>>(emptySet())
 
+  /** The name and the version the agent gave of itself when greeted: its own words. Null before that, and when it gave none. */
+  @Volatile
+  internal var implementation: Pair<String, String>? = null
+    private set
+
   @OptIn(UnstableApi::class)
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
     val protocol = Protocol(scope, transport(scope))
@@ -324,6 +329,7 @@ class AcpAgentConnection(
     protocol.start()
     // Without this the agents do not ask: Claude switches its question tool off, Codex answers itself with nothing.
     val agent = client.initialize(ClientInfo(capabilities = ClientCapabilities(elicitation = ElicitationCapabilities(form = ElicitationFormCapabilities()))))
+    implementation = agent.implementation?.let { it.name to it.version }
     canSteer = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
     val takes = PromptCapabilities(images = agent.capabilities.promptCapabilities.image, files = true)
     val parameters = SessionCreationParameters(cwd.toString(), emptyList())

@@ -299,7 +299,7 @@ private const val PS_LIMIT_MS = 2_000L
  * The ids of the processes whose group has the number [group], as [ps] lists them now. Null when the listing failed
  * or took longer than [PS_LIMIT_MS]: the lister is then stopped.
  */
-private fun pidsInGroup(group: Long, ps: List<String>): Set<Long>? {
+internal fun pidsInGroup(group: Long, ps: List<String> = PS_LIST): Set<Long>? {
   val lister = try {
     ProcessBuilder(ps).redirectError(ProcessBuilder.Redirect.DISCARD).start()
   }

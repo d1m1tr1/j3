@@ -30,11 +30,16 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
+/** The process of an agent that was started: whether it leads a process group of its own, and when it began. */
+class StartedAgent(val process: Process, val grouped: Boolean, val began: java.time.Instant?)
+
 /**
  * Starts an agent as a child process and returns a transport over its standard input and output.
  * The process is killed when [scope] ends. [onExit] is called once with the exit code, however the process ends.
  */
-fun startAgentProcess(scope: CoroutineScope, command: List<String>, cwd: Path, env: Map<String, String>, onExit: (Int) -> Unit): Transport {
+fun startAgentProcess(
+  scope: CoroutineScope, command: List<String>, cwd: Path, env: Map<String, String>, onStarted: (StartedAgent) -> Unit = {}, onExit: (Int) -> Unit,
+): Transport {
   if (!Files.isDirectory(cwd)) throw IllegalStateException("Could not start the agent: the folder $cwd does not exist.")
   // In a process group of its own: the group holds what the agent started, also a helper that is no longer its
   // descendant. Only for a program named by its whole path that the system can start: every other command is
@@ -56,7 +61,9 @@ fun startAgentProcess(scope: CoroutineScope, command: List<String>, cwd: Path, e
   // the process would keep the scope from ever finishing, and the process would then never be told to stop.
   process.onExit().thenAccept { onExit(it.exitValue()) }
   // Asked now: a process that has ended does not say when it began.
-  val family = j3.git.Family(process, grouped, process.info().startInstant().orElse(null))
+  val began = process.info().startInstant().orElse(null)
+  val family = j3.git.Family(process, grouped, began)
+  onStarted(StartedAgent(process, grouped, began))
   scope.launch {
     try {
       awaitCancellation()
@@ -124,13 +131,21 @@ class ProcessAgentConnection(
   private val exit = CompletableDeferred<Int>()
   @Volatile private var delegate: AcpAgentConnection? = null
 
+  /** The agent's process, once it was started. */
+  @Volatile
+  internal var started: StartedAgent? = null
+    private set
+
+  /** The name and the version the agent gave of itself: its own words. */
+  internal val implementation: Pair<String, String>? get() = delegate?.implementation
+
   /** Of the started agent. Empty for a connection that was not started when this is collected. */
   override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = kotlinx.coroutines.flow.flow { delegate?.modeAnnouncements?.let { emitAll(it) } }
 
   override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
     val resolved = command(cwd, onStatus)
     val connection = AcpAgentConnection(scope) { connectionScope ->
-      startAgentProcess(connectionScope, resolved, cwd, env) { exit.complete(it) }
+      startAgentProcess(connectionScope, resolved, cwd, env, { started = it }) { exit.complete(it) }
     }
     delegate = connection
     return coroutineScope {
