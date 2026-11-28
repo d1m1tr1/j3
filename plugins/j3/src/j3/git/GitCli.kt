@@ -284,6 +284,11 @@ private val GROUP_LAUNCHER: List<String>? = groupLauncher(Path.of("/usr/bin/perl
 /** [command] as it is started to lead a process group of its own, and whether it does: see [Family]. */
 internal fun inOwnGroup(command: List<String>): Pair<List<String>, Boolean> = GROUP_LAUNCHER?.let { (it + command) to true } ?: (command to false)
 
+/** Kills every process of the group whose number it is given, in one step. Run by the program that made the group. */
+private val GROUP_KILLER: List<String>? = GROUP_LAUNCHER?.let { listOf(it.first(), "-e", "kill 'KILL', -\$ARGV[0];", "--") }
+
+private const val GROUP_KILL_LIMIT_MS = 2_000L
+
 internal fun groupLauncher(perl: Path, ps: Path): List<String>? =
   if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || !Files.isExecutable(perl) || !Files.isExecutable(ps)) null
   else listOf(perl.toString(), "-e", "setpgrp(0,0); exec { \$ARGV[0] } @ARGV; print STDERR \"$NOT_STARTED\"; exit $NOT_STARTED_EXIT;", "--")
@@ -383,6 +388,49 @@ internal class Family(
     val second = pidsInGroup(leader, ps) ?: return emptyList()
     if (!runs()) return emptyList()
     return handles.filter { it.pid() in second }
+  }
+
+  /**
+   * Kills what is left of the group the command leads, in one step and by the group's number: also a process that
+   * was started after the last look, which no list has. For the end of a stop, when the command is gone or about
+   * to be. True when the group was signalled.
+   *
+   * A group's number is not given to another group while one of its processes runs. So the group is signalled only
+   * when the system lists processes in it, and none of them is another program: each began no earlier than the
+   * command, and the one with the command's own number, if there is one, is the command. Between that look and the
+   * signal the last of them can end and the number pass on: that takes a new process leading a new group of that
+   * number within the same instant, and is not ruled out.
+   */
+  fun killGroup(): Boolean {
+    val killer = GROUP_KILLER ?: return false
+    if (!grouped || began == null) return false
+    val leader = process.pid()
+    val listed = pidsInGroup(leader, ps) ?: return false
+    if (listed.isEmpty()) return false
+    val own = listed.all { pid ->
+      val handle = ProcessHandle.of(pid).orElse(null)
+      // One that ended since the list was made is nobody's by now.
+      handle == null || (if (pid == leader) handle == process.toHandle() else handle.info().startInstant().map { !it.isBefore(began) }.orElse(false))
+    }
+    if (!own) return false
+    val kill = try {
+      ProcessBuilder(killer + leader.toString()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+    }
+    catch (_: IOException) {
+      return false
+    }
+    try {
+      kill.outputStream.close()
+      if (!kill.waitFor(GROUP_KILL_LIMIT_MS, TimeUnit.MILLISECONDS)) return false
+      return kill.exitValue() == 0
+    }
+    catch (e: InterruptedException) {
+      Thread.currentThread().interrupt()
+      return false
+    }
+    finally {
+      kill.destroyForcibly()
+    }
   }
 
   /** What the command was seen to start, by now and before, then the command itself. */

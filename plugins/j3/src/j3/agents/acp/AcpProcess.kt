@@ -103,13 +103,16 @@ fun startAgentProcess(
 /**
  * Stops an agent and whatever it started. Agents run helper programs of their own, which do not die with their
  * parent. What the agent started is asked for while the agent still runs: its descendants, and the processes of the
- * group it leads. All of them are asked to end and have one time limit for it. What still runs then is killed.
+ * group it leads. All of them are asked to end and have one time limit for it. What still runs then is killed,
+ * and so is the group as a whole: a helper that was started while the agent was ending is in no list, and in the group.
  */
 private fun stop(family: j3.git.Family) {
   val members = family.members()
   for (member in members) member.destroy()
   java.util.concurrent.CompletableFuture.allOf(*members.map { it.onExit() }.toTypedArray()).orTimeout(STOP_GRACE_MS, TimeUnit.MILLISECONDS).whenComplete { _, _ ->
     for (member in members) if (member.isAlive) member.destroyForcibly()
+    // Off the thread that tells of the end of processes: the look at the group runs programs and waits for them.
+    Thread({ family.killGroup() }, "j3-agent-stop").apply { isDaemon = true }.start()
   }
 }
 

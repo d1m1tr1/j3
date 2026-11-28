@@ -135,6 +135,18 @@ class WorktreeCleanupTest {
   }
 
   @Test
+  fun `a note is a candidate when its thread is gone or no longer names the worktree, and not while the thread names it`() {
+    val named = thread("a", ThreadState.IDLE, "/w/a")
+    val letGo = thread("b", ThreadState.IDLE, null)
+    val elsewhere = thread("c", ThreadState.IDLE, "/w/other")
+    val found = WorktreeCleanup.candidates(listOf(named, letGo, elsewhere), listOf(left("a", "/w/a"), left("b", "/w/b"), left("c", "/w/c"), left("d", "/w/d")), both)
+    assertEquals(listOf("/w/b" to CleanupCause.LEFT, "/w/c" to CleanupCause.LEFT, "/w/d" to CleanupCause.DELETED), found.map { it.path to it.cause })
+    // A thread that works in the folder keeps it, whatever the note says.
+    val working = thread("b", ThreadState.IDLE, null, project = "/w/b")
+    assertEquals("It is the folder of the project /w/b.", plan(listOf(working), listOf(left("b", "/w/b"))).single().keep)
+  }
+
+  @Test
   fun `only what the settings ask for is a candidate`() {
     val threads = listOf(thread("a", ThreadState.SETTLED, "/w/a"))
     val records = listOf(left("d", "/w/d"))
@@ -506,7 +518,28 @@ class WorktreeCleanupTest {
     assertNull(store.get(reopened.id)?.worktreePath)
     assertEquals(listOf(reopened.worktreePath), records.list().map { it.path })
     assertEquals(listOf(reopened.id to "j3/reopened"), records.list().map { it.threadId to it.branch })
+    // The thread is there and no longer names the worktree: the note is what lists it, also after a restart.
+    assertEquals(listOf(reopened.worktreePath to CleanupCause.LEFT), cleaner.plan(both).map { it.worktree.path to it.worktree.cause })
+    assertTrue(cleaner.plan(both).single().keep.orEmpty().contains("uncommitted or untracked file"))
+    val restarted = WorktreeCleaner(ThreadStore(), LeftWorktrees(home.resolve("left-worktrees.json")), { listOf(repo.toString()) }, manager)
+    assertEquals(listOf(reopened.worktreePath), restarted.plan(setOf(CleanupCause.DELETED)).map { it.worktree.path })
+    assertEquals(emptyList<String>(), restarted.plan(setOf(CleanupCause.SETTLED)).map { it.worktree.path })
+    // Once nothing in it would be lost it is removed, with the thread still there, and the note goes.
+    Files.delete(Path.of(reopened.worktreePath!!, "late.txt"))
+    val again = settledThread("Left clean")
+    val leaving = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
+      Files.writeString(Path.of(again.worktreePath!!, "late.txt"), "x\n")
+      store.update(again.id) { it.copy(state = ThreadState.IDLE) }
+    })
+    assertEquals(listOf(true, false), leaving.clean(both).sortedBy { it.item.worktree.path != reopened.worktreePath }.map { it.removed })
+    assertFalse(Path.of(reopened.worktreePath!!).exists())
+    assertEquals(listOf(again.worktreePath), records.list().map { it.path })
+    Files.delete(Path.of(again.worktreePath!!, "late.txt"))
+    assertEquals(listOf(true), cleaner.clean(both).map { it.removed })
+    assertEquals(emptyList<LeftWorktree>(), records.list())
+    assertTrue(store.get(reopened.id) != null && store.get(again.id) != null)
     store.delete(reopened.id)
+    store.delete(again.id)
 
     val deleted = settledThread("Deleted meanwhile")
     val deleting = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = {
@@ -514,9 +547,10 @@ class WorktreeCleanupTest {
       store.delete(deleted.id)
     })
     assertFalse(deleting.clean(setOf(CleanupCause.SETTLED)).single().removed)
-    assertEquals(setOf(reopened.worktreePath, deleted.worktreePath), records.list().map { it.path }.toSet())
-    // Both are worktrees of deleted threads now: a clean-up lists them, and keeps them for what is in them.
-    assertEquals(setOf(reopened.worktreePath, deleted.worktreePath), cleaner.plan(both).map { it.worktree.path }.toSet())
+    assertEquals(listOf(deleted.worktreePath), records.list().map { it.path })
+    // It is the worktree of a deleted thread now: a clean-up lists it, and keeps it for what is in it.
+    assertEquals(listOf(deleted.worktreePath to CleanupCause.DELETED), cleaner.plan(both).map { it.worktree.path to it.worktree.cause })
+    assertTrue(cleaner.plan(both).single().keep != null)
   }
 
   @Test

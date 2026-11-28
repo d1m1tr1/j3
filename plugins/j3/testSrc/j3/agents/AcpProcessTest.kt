@@ -60,6 +60,29 @@ class AcpProcessTest {
   }
 
   @Test
+  fun `ending the scope stops a helper that the agent starts when it is asked to end`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val scope = CoroutineScope(background.coroutineContext + SupervisorJob())
+    val exit = CompletableDeferred<Int>()
+    val note = folder.resolve("helper.pid")
+    val ready = folder.resolve("ready")
+    // Asked to end, the agent starts a helper and ends: the helper was not there when the agent's family was looked at.
+    val script = "trap '/bin/sleep 60 & echo \$! > \"$note\"; exit 0' TERM; : > '$ready'; while :; do /bin/sleep 0.05; done"
+    startAgentProcess(scope, listOf("/bin/sh", "-c", script), Path.of("/tmp"), emptyMap()) { exit.complete(it) }
+    withTimeout(5_000) { while (!java.nio.file.Files.exists(ready)) delay(20) }
+    delay(200)
+    scope.cancel()
+    withTimeout(5_000) { exit.await() }
+    withTimeout(5_000) { while (!java.nio.file.Files.exists(note) || java.nio.file.Files.readString(note).isBlank()) delay(20) }
+    val helper = ProcessHandle.of(java.nio.file.Files.readString(note).trim().toLong())
+    try {
+      withTimeout(8_000) { while (helper.map { it.isAlive }.orElse(false)) delay(50) }
+    }
+    finally {
+      helper.ifPresent { it.destroyForcibly() }
+    }
+  }
+
+  @Test
   fun `a missing command fails with a plain message`() = agentTest { background ->
     val error = runCatching { startAgentProcess(background, listOf("/nonexistent/agent"), Path.of("/tmp"), emptyMap()) {} }.exceptionOrNull()
     assertEquals("Could not start the agent: /nonexistent/agent was not found.", error?.message)

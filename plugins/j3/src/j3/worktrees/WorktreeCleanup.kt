@@ -14,9 +14,16 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
 /** Why a worktree is no longer needed. */
-enum class CleanupCause(val text: String) { SETTLED("settled thread"), DELETED("deleted thread") }
+enum class CleanupCause(val text: String) {
+  SETTLED("settled thread"), DELETED("deleted thread"),
+  /**
+   * A clean-up took the worktree from its thread and could not remove it, and the thread did not take it back: the
+   * thread is there and no longer names it. Listed and removed with the worktrees of deleted threads.
+   */
+  LEFT("thread that no longer uses it"),
+}
 
-/** A worktree j3 made for a thread, as j3's own records have it: a thread, or the note a deleted thread left. */
+/** A worktree j3 made for a thread, as j3's own records have it: a thread, or a note of a worktree that no thread names. */
 data class MadeWorktree(val threadId: String, val title: String, val repository: String, val path: String, val branch: String?, val cause: CleanupCause)
 
 /** The worktree of a thread that was deleted: what j3 keeps of it, so the worktree can be removed later. */
@@ -98,20 +105,31 @@ fun cleanupCauses(settings: j3.settings.WorktreeSettings): Set<CleanupCause> =
  */
 object WorktreeCleanup {
   /**
-   * The worktrees of settled threads with no turn running, and of deleted threads ([left]); each path once. [real]
-   * gives the folder that a path with a step up in it leads to ([realFolder]).
+   * The worktrees of settled threads with no turn running, and the noted ones that no thread names ([left]): of a
+   * deleted thread, and of a thread that is there and no longer names the worktree. Each path once. [real] gives
+   * the folder that a path with a step up in it leads to ([realFolder]).
    */
   fun candidates(threads: List<J3Thread>, left: List<LeftWorktree>, causes: Set<CleanupCause>, real: (String) -> String = { it }): List<MadeWorktree> {
     val settled = if (CleanupCause.SETTLED !in causes) emptyList() else threads
       .filter { it.state == ThreadState.SETTLED && it.turnStartedAt == null && it.worktreePath != null }
       .map { MadeWorktree(it.id, it.title, recorded(it.projectPath, real), recorded(it.worktreePath!!, real), it.branch, CleanupCause.SETTLED) }
-    val ids = threads.map { it.id }.toSet()
-    val deleted = if (CleanupCause.DELETED !in causes) emptyList() else left
-      // A thread that is there is not deleted, whatever a note says.
-      .filter { it.threadId !in ids }
-      .map { MadeWorktree(it.threadId, it.title, recorded(it.repository, real), recorded(it.path, real), it.branch, CleanupCause.DELETED) }
-    return (settled + deleted).distinctBy { it.path }
+    val byId = threads.associateBy { it.id }
+    val noted = if (CleanupCause.DELETED !in causes) emptyList() else left.mapNotNull { note ->
+      val path = recorded(note.path, real)
+      val thread = byId[note.threadId]
+      val cause = when {
+        thread == null -> CleanupCause.DELETED
+        // A thread that is there and names the worktree has it, whatever a note says.
+        names(thread, path, real) -> return@mapNotNull null
+        else -> CleanupCause.LEFT
+      }
+      MadeWorktree(note.threadId, note.title, recorded(note.repository, real), path, note.branch, cause)
+    }
+    return (settled + noted).distinctBy { it.path }
   }
+
+  /** Whether [thread] names the worktree at [path], a path as the rule compares it. */
+  fun names(thread: J3Thread, path: String, real: (String) -> String = { it }): Boolean = thread.worktreePath?.let { recorded(it, real) } == path
 
   /**
    * Why the records say that [worktree] stays; null when they do not. [real] gives the folder a path names
@@ -359,14 +377,14 @@ class WorktreeCleaner(
     WorktreeCleanup.plan(store.list(), records.list(), projects(), causes, { lookAt(it, manager) }, ::realFolder)
 
   /**
-   * Cleans up for [causes]. With [only], no worktree but these is removed: the ones the user was shown. The note of
-   * a deleted thread whose worktree is gone is dropped.
+   * Cleans up for [causes]. With [only], no worktree but these is removed: the ones the user was shown. A note
+   * whose worktree is gone is dropped.
    */
   fun clean(causes: Set<CleanupCause>, only: Set<String>? = null): List<CleanupResult> = synchronized(CLEANING) {
     plan(causes).map { item ->
       when {
         item.gone -> {
-          if (item.worktree.cause == CleanupCause.DELETED) records.remove(item.worktree.path)
+          if (item.worktree.cause != CleanupCause.SETTLED) records.remove(item.worktree.path)
           CleanupResult(item, false)
         }
         item.keep != null || (only != null && item.worktree.path !in only.map { recorded(it, ::realFolder) }) -> CleanupResult(item, false)
@@ -380,7 +398,8 @@ class WorktreeCleaner(
     beforeRemove()
     // The look took its time. The records are asked again: a thread may have been brought back meanwhile.
     val threads = store.list()
-    if (worktree.cause == CleanupCause.DELETED && threads.any { it.id == worktree.threadId }) return CleanupResult(item, false, IN_USE)
+    // A noted worktree is let go only while no thread names it: its thread is gone, or there and without it.
+    if (worktree.cause != CleanupCause.SETTLED && threads.any { it.id == worktree.threadId && WorktreeCleanup.names(it, worktree.path, ::realFolder) }) return CleanupResult(item, false, IN_USE)
     WorktreeCleanup.recordReason(worktree, threads, projects(), ::realFolder)?.let { return CleanupResult(item, false, it) }
     // A settled thread lets go of its worktree first, in one step with the check that it is still settled. From
     // then on whoever brings the thread back works in the project folder, and never in a folder that goes away.
