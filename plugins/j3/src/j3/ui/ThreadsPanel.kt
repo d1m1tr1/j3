@@ -142,13 +142,6 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
         }
       }
     }
-    if (state.summary.isNotEmpty()) {
-      // Where to look next: leads to the first thread that is waiting for an answer.
-      Text(
-        state.summary, color = if (state.needsYouId != null) statusColor(ThreadStatus.APPROVAL) else dim,
-        modifier = Modifier.clickable(enabled = state.needsYouId != null) { state.needsYouId?.let(actions.open) },
-      )
-    }
     if (clone != null) {
       Row(
         Modifier.fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),

@@ -137,6 +137,13 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev $command: ${windowLine(project, window.id)}")
           }
           "layout" -> layout(project)
+          "statusbar" -> {
+            // What the bottom bar says, and which of the platform's widgets are still on.
+            delay(1500)
+            val settings = com.intellij.openapi.wm.impl.status.widget.StatusBarWidgetSettings.getInstance()
+            val on = com.intellij.openapi.wm.StatusBarWidgetFactory.EP_NAME.extensionList.filter { settings.isEnabled(it) && it.isAvailable(project) }.map { it.id }
+            LOG.info("j3 dev statusbar: ${j3.ui.J3StatusWidgetFactory.describe(project)} widgets=$on")
+          }
           "files" -> files(project)
           "terminal-tab" -> terminalTab(project)
           "push" -> push(project)

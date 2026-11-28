@@ -127,6 +127,9 @@ data class ThreadsPanelState(
   val summary: String = "",
   /** The first thread waiting for the user, for the summary to lead to. */
   val needsYouId: String? = null,
+  /** How many threads need the user and how many work, for the bottom bar. */
+  val needsYouCount: Int = 0,
+  val workingCount: Int = 0,
 ) {
   /**
    * The rows whose title or project contains [query], whatever the case; groups left without rows are dropped.
@@ -415,5 +418,5 @@ fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeM
     workingCount.takeIf { it > 0 }?.let { "$it working" },
     needsYou.size.takeIf { it > 0 }?.let { if (it == 1) "1 needs you" else "$it need you" },
   ).joinToString(" · ")
-  return ThreadsPanelState(groups, summary, needsYou.firstOrNull()?.id)
+  return ThreadsPanelState(groups, summary, needsYou.firstOrNull()?.id, needsYou.size, workingCount)
 }

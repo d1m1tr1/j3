@@ -406,6 +406,9 @@ class ThreadsPanelStateTest {
     val state = threadsPanelState(threads, now)
     assertEquals("2 working · 1 needs you", state.summary)
     assertEquals("C", state.needsYouId)
+    // The same as numbers, for the bottom bar.
+    assertEquals(2 to 1, state.workingCount to state.needsYouCount)
+    assertEquals(0 to 0, threadsPanelState(listOf(thread("D", "/x", ThreadState.IDLE)), now).let { it.workingCount to it.needsYouCount })
   }
 
   @Test

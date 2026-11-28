@@ -49,7 +49,9 @@
     <postStartupActivity implementation="j3.dev.DevCommands"/>
     <fileEditorProvider implementation="j3.ui.chat.ThreadEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
-    <statusBarWidgetFactory id="j3.Usage" implementation="j3.ui.UsageWidgetFactory" order="first"/>
+    <!-- At the right of the bottom bar, as the boards draw it: needs you, working, context, then the agents' limits. -->
+    <statusBarWidgetFactory id="j3.Status" implementation="j3.ui.J3StatusWidgetFactory" order="before j3.Usage"/>
+    <statusBarWidgetFactory id="j3.Usage" implementation="j3.ui.UsageWidgetFactory" order="last"/>
     <notificationGroup displayType="BALLOON" id="j3.threads"/>
     <actionPromoter implementation="j3.ui.J3KeyPromoter" order="last"/>
     <!-- The j3 window shows these pages through j3.settings.J3ShowSettingsUtil. Declared here for any other project. -->

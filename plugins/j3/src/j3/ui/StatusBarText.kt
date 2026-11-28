@@ -1,0 +1,61 @@
+package j3.ui
+
+/** What is in front in the editor area, as the bottom bar says it. */
+sealed interface Front {
+  /** A thread's conversation. [turns] is how many messages started a turn; [planning] says the thread is in plan mode. */
+  data class Thread(val project: String, val title: String, val turns: Int, val planning: Boolean) : Front
+
+  /**
+   * A file or a diff of one. [path] is absolute. [folder] is the folder of the thread the windows are about and
+   * [project] its project's name; both null when there is no such thread.
+   */
+  data class File(val project: String?, val folder: String?, val path: String) : Front
+}
+
+/**
+ * Where the user is, part by part: `j3 › Fix paste into composer › turn 2` for a thread, `j3 › src › j3 › Composer.kt`
+ * for a file of the thread's folder. A thread in plan mode says `planning` in place of the turn, and a thread before
+ * its first turn says neither. A file of another place is said by its own path. Nothing in front gives no parts.
+ */
+fun breadcrumb(front: Front?, home: String = System.getProperty("user.home")): List<String> = when (front) {
+  null -> emptyList()
+  is Front.Thread -> listOfNotNull(
+    front.project, front.title,
+    when {
+      front.planning -> "planning"
+      front.turns > 0 -> "turn ${front.turns}"
+      else -> null
+    },
+  )
+  is Front.File -> {
+    val folder = front.folder?.trimEnd('/')
+    val names = { path: String -> path.split('/').filter { it.isNotEmpty() } }
+    when {
+      folder != null && front.project != null && front.path.startsWith("$folder/") -> listOf(front.project) + names(front.path.removePrefix("$folder/"))
+      front.path.startsWith("$home/") -> listOf("~") + names(front.path.removePrefix("$home/"))
+      else -> names(front.path)
+    }
+  }
+}
+
+/** The parts of [breadcrumb] as one line. */
+fun breadcrumbText(parts: List<String>): String = parts.joinToString(" › ")
+
+/** `1 needs you`, `2 need you`; empty for none, and then it is not shown. */
+fun needsYouText(count: Int): String = when {
+  count <= 0 -> ""
+  count == 1 -> "1 needs you"
+  else -> "$count need you"
+}
+
+/** `2 working`; empty for none, and then it is not shown. */
+fun workingText(count: Int): String = if (count <= 0) "" else "$count working"
+
+/** `Context 16%` for the thread in front; empty while its agent has not said how full the context is. */
+fun contextText(percent: Int?): String = if (percent == null) "" else "Context $percent%"
+
+/** The platform's widgets the boards draw, on a file tab: the caret's place, the line ends, the encoding, the lock. And the mark of an internal error. */
+private val PLATFORM_WIDGETS = setOf("Position", "LineSeparator", "Encoding", "ReadOnlyAttribute", "FatalError")
+
+/** Whether the bottom bar of the j3 window has the widget [id]: j3's own, and the few of the platform that the boards draw. */
+fun keptWidget(id: String): Boolean = id.startsWith("j3.") || id in PLATFORM_WIDGETS

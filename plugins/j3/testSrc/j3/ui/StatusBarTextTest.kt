@@ -1,0 +1,65 @@
+package j3.ui
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+class StatusBarTextTest {
+  @Test
+  fun `a thread before its first turn is said by its project and its title`() {
+    assertEquals(listOf("j3", "New thread"), breadcrumb(Front.Thread("j3", "New thread", turns = 0, planning = false)))
+  }
+
+  @Test
+  fun `a thread in its second turn says so`() {
+    val parts = breadcrumb(Front.Thread("j3", "Fix paste into composer", turns = 2, planning = false))
+    assertEquals(listOf("j3", "Fix paste into composer", "turn 2"), parts)
+    assertEquals("j3 › Fix paste into composer › turn 2", breadcrumbText(parts))
+  }
+
+  @Test
+  fun `a thread in plan mode says planning in place of the turn`() {
+    assertEquals(listOf("j3", "Expiring share links", "planning"), breadcrumb(Front.Thread("j3", "Expiring share links", turns = 3, planning = true)))
+    assertEquals(listOf("j3", "Expiring share links", "planning"), breadcrumb(Front.Thread("j3", "Expiring share links", turns = 0, planning = true)))
+  }
+
+  @Test
+  fun `a file three folders deep is said from the project down`() {
+    val file = Front.File("j3", "/Users/me/j3", "/Users/me/j3/src/j3/ui/chat/Composer.kt")
+    assertEquals("j3 › src › j3 › ui › chat › Composer.kt", breadcrumbText(breadcrumb(file, home = "/Users/me")))
+    // The folder as it is written, with or without a slash at its end.
+    assertEquals(listOf("j3", "README.md"), breadcrumb(Front.File("j3", "/Users/me/j3/", "/Users/me/j3/README.md"), home = "/Users/me"))
+  }
+
+  @Test
+  fun `a file of another place is said by its own path`() {
+    // A folder whose name only starts like the thread's is another folder.
+    assertEquals(listOf("~", "j3-old", "a.kt"), breadcrumb(Front.File("j3", "/Users/me/j3", "/Users/me/j3-old/a.kt"), home = "/Users/me"))
+    assertEquals(listOf("etc", "hosts"), breadcrumb(Front.File(null, null, "/etc/hosts"), home = "/Users/me"))
+  }
+
+  @Test
+  fun `nothing in front gives nothing`() {
+    assertEquals(emptyList<String>(), breadcrumb(null))
+    assertEquals("", breadcrumbText(emptyList()))
+  }
+
+  @Test
+  fun `the counts are said for one and for many, and not for none`() {
+    assertEquals(listOf("", "1 needs you", "3 need you"), listOf(0, 1, 3).map(::needsYouText))
+    assertEquals(listOf("", "1 working", "2 working"), listOf(0, 1, 2).map(::workingText))
+    assertEquals("", needsYouText(-1))
+  }
+
+  @Test
+  fun `the context is said only when the agent reported it`() {
+    assertEquals("Context 16%", contextText(16))
+    assertEquals("Context 0%", contextText(0))
+    assertEquals("", contextText(null))
+  }
+
+  @Test
+  fun `the bar keeps j3's widgets and the four of a file tab, and no other of the platform`() {
+    for (id in listOf("j3.Status", "j3.Usage", "Position", "LineSeparator", "Encoding", "ReadOnlyAttribute", "FatalError")) assertEquals(true, keptWidget(id), id)
+    for (id in listOf("git", "CodeStyleStatusBarWidget", "InsertOverwrite", "Memory", "PowerSaveMode", "Notifications")) assertEquals(false, keptWidget(id), id)
+  }
+}

@@ -43,12 +43,16 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
     // Rebased shows the git log as a tab in the editor area and opens it whenever a repository is attached. In j3 the
     // editor area belongs to threads and diffs, so the log goes back to its tool window, one click away from the panel.
     service<VcsLogApplicationSettings>().set(CommonUiProperties.SHOW_IN_EDITOR, false)
-    // The window is j3's own, not an IDE's: no project and version-control menus in the top bar and no file path
-    // along the bottom. The stripes down the sides have one button for each of j3's tool windows.
+    // The window is j3's own, not an IDE's: no project and version-control menus in the top bar. The stripes down the sides have one button for each of j3's tool windows.
     j3.ui.removePlatformToolbarEntries()
+    // The bottom bar is j3's too: of the platform's widgets only the ones the boards draw stay.
+    j3.ui.keepOnlyJ3Widgets()
     UISettings.getInstance().apply {
       hideToolStripes = false
-      showNavigationBar = false
+      // The left of the bottom bar is shown only with the platform's path of the file set to be there. j3 puts its
+      // own words in that place (j3.ui.J3StatusWidget).
+      showNavigationBar = true
+      navBarLocation = com.intellij.ide.ui.NavBarLocation.BOTTOM
       fireUISettingsChanged()
     }
     service<J3WorkspaceOpener>().open()

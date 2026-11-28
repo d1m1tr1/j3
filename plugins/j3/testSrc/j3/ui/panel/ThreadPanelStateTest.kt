@@ -31,6 +31,18 @@ class ThreadPanelStateTest {
   }
 
   @Test
+  fun `the panel says the project, the turns and plan mode, for the bars of the window`() {
+    val state = threadPanelState(thread(worktree = "/x/wt", branch = "j3/a"), null, null, turns = 2)!!
+    assertEquals("postplan", state.project)
+    assertEquals(2, state.turns)
+    assertEquals(false, state.planning)
+    assertTrue(state.worktree)
+    assertTrue(threadPanelState(thread().copy(permissionMode = j3.permissions.PermissionMode.PLAN), null, null)!!.planning)
+    assertEquals(0, threadPanelState(thread(), null, null)!!.turns)
+    assertEquals("main", threadPanelState(thread(), null, null, headBranch = "main")!!.headBranch)
+  }
+
+  @Test
   fun `a thread that will get a worktree says so`() {
     val state = threadPanelState(thread(wants = true), null, null)!!
     assertEquals("Project folder", state.folderLabel)

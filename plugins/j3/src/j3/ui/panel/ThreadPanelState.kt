@@ -61,6 +61,12 @@ data class ThreadPanelState(
   val worktree: Boolean = false,
   /** The branch the thread's worktree started from, when the user picked one. */
   val baseBranch: String? = null,
+  /** The name of the thread's project: its folder's name, or `Scratch`. */
+  val project: String = "",
+  /** How many messages started a turn. */
+  val turns: Int = 0,
+  /** The thread is in plan mode. */
+  val planning: Boolean = false,
 )
 
 /** When a thread started, as the panel says it: `today 13:40 · 6 turns`. Turns are left out when there were none. */
@@ -163,5 +169,8 @@ fun threadPanelState(
     headBranch = if (scratch) null else headBranch,
     worktree = thread.worktreePath != null,
     baseBranch = thread.baseBranch,
+    project = if (scratch) "Scratch" else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath },
+    turns = turns,
+    planning = thread.permissionMode == j3.permissions.PermissionMode.PLAN,
   )
 }

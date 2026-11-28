@@ -131,7 +131,7 @@ internal class ThreadsController(private val project: Project, private val scope
     if (projectFilter.value == null) return shown
     // What needs the user is about every thread, whichever project is being looked at.
     val everything = threadsPanelState(all, selectedId = selected)
-    return shown.copy(summary = everything.summary, needsYouId = everything.needsYouId)
+    return shown.copy(summary = everything.summary, needsYouId = everything.needsYouId, needsYouCount = everything.needsYouCount, workingCount = everything.workingCount)
   }
 
   private val _choices = MutableStateFlow(listOf(ProjectChoice(null, "All projects", 0)))
