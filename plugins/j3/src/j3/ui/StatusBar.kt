@@ -188,6 +188,8 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
    * while the platform's path of the file in front is set to be at the bottom: j3 sets that, and takes the place.
    */
   private fun claimLeft(statusBar: StatusBar) {
+    // Not after the place was given back: the first taking is handed to the UI thread, and can come late.
+    if (disposed) return
     (statusBar as? IdeStatusBarImpl)?.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, crumbs)
   }
 
