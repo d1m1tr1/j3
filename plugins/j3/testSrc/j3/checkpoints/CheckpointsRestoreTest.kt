@@ -931,6 +931,65 @@ class CheckpointsRestoreTest {
     assertEquals(listOf(true, true, true), there)
   }
 
+  /** A folder with a snapshot, and since then a file in a new folder and a file that is changed. */
+  private fun removalThenWrite(home: Path): Triple<Path, Checkpoints, Checkpoint> {
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("first")!!
+    Files.createDirectories(repo.resolve("gone/deep"))
+    Files.writeString(repo.resolve("gone/deep/file"), "made since\n")
+    Files.writeString(repo.resolve("README.md"), "changed since\n")
+    return Triple(repo, checkpoints, target)
+  }
+
+  @Test
+  fun `a folder that cannot be listed after its file was removed ends the restore with a result that has the snapshot of before`() = checkpointTest { home ->
+    val (repo, checkpoints, target) = removalThenWrite(home)
+    val before = files(repo)
+    checkpoints.beforeListing = { throw java.nio.file.DirectoryIteratorException(java.io.IOException("the disk did not answer")) }
+    var told: Checkpoint? = null
+    val result = checkpoints.restore(target) { told = it }!!
+    assertEquals("the disk did not answer.", result.problem)
+    assertEquals(listOf(0, 1), listOf(result.restored, result.deleted))
+    assertEquals(told, result.safety)
+    assertEquals("before restore", result.safety.label)
+    assertEquals(mapOf("README.md" to "changed since\n"), files(repo))
+    // The snapshot it names has the folder as it was.
+    checkpoints.beforeListing = null
+    assertNull(checkpoints.restore(result.safety)!!.problem)
+    assertEquals(before, files(repo))
+  }
+
+  @Test
+  fun `git that cannot be started after files were removed ends the restore with a result that has the snapshot of before`() = checkpointTest { home ->
+    val (repo, checkpoints, target) = removalThenWrite(home)
+    checkpoints.beforeBytes = { throw j3.git.GitUnavailable() }
+    val result = checkpoints.restore(target)
+    assertTrue(result != null, "the restore removed a file and gave no result")
+    assertEquals("git was not found.", result!!.problem)
+    assertEquals(listOf(0, 1), listOf(result.restored, result.deleted))
+    assertEquals("before restore", result.safety.label)
+    assertEquals(mapOf("README.md" to "changed since\n"), files(repo))
+  }
+
+  @Test
+  fun `a failure after the snapshot of before was taken and before any change ends the restore with a result too`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    val own = home.toRealPath().resolve("own-tmp")
+    val checkpoints = Checkpoints(id, repo, tmp = own)
+    val target = checkpoints.snapshot("first")!!
+    Files.writeString(repo.resolve("README.md"), "changed since\n")
+    // j3's own folder is a file by the time the restore needs it.
+    val result = checkpoints.restore(target) {
+      own.deleteRecursively()
+      Files.writeString(own, "in the way")
+    }
+    assertTrue(result?.problem != null, "$result")
+    assertEquals("before restore", result!!.safety.label)
+    assertEquals(listOf(0, 0), listOf(result.restored, result.deleted))
+    assertEquals(mapOf("README.md" to "changed since\n"), files(repo))
+  }
+
   /** The names the folder lists, as the disk has them. */
   private fun listed(folder: Path): List<String> = Files.list(folder).use { all -> all.map { it.fileName.toString() }.filter { it != ".git" }.sorted().toList() }
 

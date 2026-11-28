@@ -106,6 +106,12 @@ class Checkpoints(
   /** A seam for tests: runs in a restore at the last moment before a folder or link is made, after every check. */
   internal var lastMoment: (() -> Unit)? = null
 
+  /** A seam for tests: runs in a restore before a folder is asked whether it is empty. */
+  internal var beforeListing: (() -> Unit)? = null
+
+  /** A seam for tests: runs in a restore before git is asked for the bytes of the files to write. */
+  internal var beforeBytes: (() -> Unit)? = null
+
   /** A seam for tests: the restore makes folders and links as it does on a system without [NativeFolders]. */
   internal var onlyJdk = false
 
@@ -271,7 +277,8 @@ class Checkpoints(
    * in which some are made and some are not is not removed when it is empty.
    *
    * Null when nothing was done: [target] is not a snapshot of this thread, or the folder could not be snapshotted.
-   * The caller makes sure that no turn runs.
+   * Once the snapshot of the folder as it is was taken, a restore has a result whatever fails: [RestoreResult.problem]
+   * says what, and [RestoreResult.safety] is that snapshot. The caller makes sure that no turn runs.
    */
   fun restore(target: Checkpoint, onSafety: (Checkpoint) -> Unit = {}): RestoreResult? = guarded(null) { settings ->
     // The folder as git was told it, and what tells it from another folder that lies at its path later.
@@ -279,10 +286,29 @@ class Checkpoints(
     val rootKey = folderKey(root) ?: return@guarded null
     if (list(settings).none { it == target }) return@guarded null
     val taken = snapshot(settings, "before restore", protect = target.index) ?: return@guarded null
+    onSafety(taken.snapshot)
+    // From here on a restore always has a result, whatever fails: the result names the snapshot of the folder as it was.
+    try {
+      putBack(settings, root, rootKey, taken, target)
+    }
+    catch (e: Exception) {
+      RestoreResult(0, 0, taken.snapshot, problem = stopped(e), unnamed = taken.unnamed)
+    }
+  }
+
+  /** Why a restore ended at [e], for the user. An interruption stays one for the thread. */
+  private fun stopped(e: Exception): String {
+    if (e is InterruptedException) Thread.currentThread().interrupt()
+    // These two only carry the failure of a listing.
+    val cause = if (e is java.nio.file.DirectoryIteratorException || e is java.io.UncheckedIOException) e.cause ?: e else e
+    return (cause.message ?: cause.javaClass.simpleName).trimEnd('.') + "."
+  }
+
+  /** The restore itself, after the snapshot [taken] of the folder as it is. */
+  private fun putBack(settings: Map<String, String>, root: Path, rootKey: Any, taken: Taken, target: Checkpoint): RestoreResult {
     val safety = taken.snapshot
-    onSafety(safety)
     val raw = git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", safety.commit, target.commit, maxOutputBytes = MAX_LIST_BYTES)
-    if (!raw.ok) return@guarded RestoreResult(0, 0, safety, problem = raw.reason())
+    if (!raw.ok) return RestoreResult(0, 0, safety, problem = raw.reason())
     val skipped = ArrayList<String>()
     val deletions = ArrayList<Pair<String, Path>>()
     val writes = ArrayList<Write>()
@@ -295,7 +321,7 @@ class Checkpoints(
     for (n in 0 until fields.size - 1 step 2) {
       // ":<mode before> <mode after> <id before> <id after> <status>", then the path.
       val facts = fields[n].decodeToString().removePrefix(":").split(' ')
-      if (facts.size < 5) return@guarded RestoreResult(0, 0, safety, problem = "git listed the changes in a form j3 does not know.", unnamed = unnamed.size)
+      if (facts.size < 5) return RestoreResult(0, 0, safety, problem = "git listed the changes in a form j3 does not know.", unnamed = unnamed.size)
       val path = j3.git.textOrNull(fields[n + 1])
       // As text the name would be the name of another file: nothing is written or removed there.
       if (path == null) {
@@ -375,7 +401,7 @@ class Checkpoints(
         }
       }
     }
-    done.copy(unnamed = unnamed.size)
+    return done.copy(unnamed = unnamed.size)
   }
 
   /**
@@ -449,82 +475,89 @@ class Checkpoints(
   ): RestoreResult {
     val root = hands.root
     var deleted = 0
-    for ((path, file) in deletions) {
-      try {
-        beforeChange?.invoke()
-        val gone = inFolder(hands, file.parent, make = false) { folder ->
-          val there = kind(folder, file.fileName)
-          when {
-            there == null -> true
-            // A folder where the snapshot of now had a file: it holds something else by now. It stays.
-            there.isDirectory -> false
-            else -> {
-              folder.deleteFile(file.fileName)
-              deleted++
-              true
-            }
-          }
-        }
-        if (gone) removeEmptyFolders(hands, file.parent) else skipped += path
-      }
-      catch (_: java.nio.file.NoSuchFileException) {
-        // The folder it was in is gone, and the file with it.
-      }
-      catch (_: IOException) {
-        skipped += path
-      }
-    }
-    val clear = ArrayList<Write>()
-    for (write in writes) {
-      val file = write.file
-      // Only looked at here. What is in the way is taken away when the file is made, through the folder as it is opened then.
-      val free = try {
-        when {
-          !leadsThroughFolders(root, file) -> false
-          // An empty folder where a file goes makes way. One that still holds something holds files git ignores.
-          Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS) -> Files.list(file).use { it.findAny().isEmpty }
-          // The snapshot of the folder as it is does not have this file, and it is there: git ignores it. It stays.
-          write.added -> !Files.exists(file, LinkOption.NOFOLLOW_LINKS)
-          else -> true
-        }
-      }
-      catch (_: IOException) {
-        false
-      }
-      if (free) clear += write else skipped += write.path
-    }
     var restored = 0
     var problem: String? = null
-    if (clear.isNotEmpty()) run {
-      val pack = hands.scratch.resolve("blobs")
-      // A part at a time: what git hands over for one part lies in a file of j3's own until it is written out.
-      for (part in clear.chunked(BLOBS_AT_ONCE)) {
-        val asked = git(settings, "cat-file", "--batch", stdin = part.joinToString("") { it.id + "\n" }.toByteArray(), stdoutTo = pack, timeoutSeconds = SLOW_GIT_SECONDS)
-        if (!asked.ok) {
-          problem = asked.reason()
-          return@run
-        }
+    // Files are changed from here on. Whatever fails, the restore ends with what it did, and never without a result.
+    try {
+      for ((path, file) in deletions) {
         try {
-          Files.newInputStream(pack).buffered().use { input ->
-            for (write in part) {
-              val header = readLine(input)
-              val size = header.removePrefix("${write.id} blob ").toLongOrNull()
-              if (size == null || !header.startsWith("${write.id} blob ")) throw IOException("the snapshot does not have the bytes of ${write.path}")
-              val made = put(hands, write, input, size)
-              if (input.read() != '\n'.code) throw IOException("git ended the bytes of ${write.path} in a form j3 does not know")
-              if (made) restored++ else skipped += write.path
+          beforeChange?.invoke()
+          val gone = inFolder(hands, file.parent, make = false) { folder ->
+            val there = kind(folder, file.fileName)
+            when {
+              there == null -> true
+              // A folder where the snapshot of now had a file: it holds something else by now. It stays.
+              there.isDirectory -> false
+              else -> {
+                folder.deleteFile(file.fileName)
+                deleted++
+                true
+              }
             }
           }
+          if (gone) removeEmptyFolders(hands, file.parent) else skipped += path
         }
-        catch (e: IOException) {
-          problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + "."
-          return@run
+        catch (_: java.nio.file.NoSuchFileException) {
+          // The folder it was in is gone, and the file with it.
         }
-        catch (e: java.nio.file.InvalidPathException) {
-          problem = "A link of the snapshot names a place this system cannot name (${e.reason})."
-          return@run
+        catch (_: IOException) {
+          skipped += path
         }
       }
+      val clear = ArrayList<Write>()
+      for (write in writes) {
+        val file = write.file
+        // Only looked at here. What is in the way is taken away when the file is made, through the folder as it is opened then.
+        val free = try {
+          when {
+            !leadsThroughFolders(root, file) -> false
+            // An empty folder where a file goes makes way. One that still holds something holds files git ignores.
+            Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS) -> Files.list(file).use { it.findAny().isEmpty }
+            // The snapshot of the folder as it is does not have this file, and it is there: git ignores it. It stays.
+            write.added -> !Files.exists(file, LinkOption.NOFOLLOW_LINKS)
+            else -> true
+          }
+        }
+        catch (_: IOException) {
+          false
+        }
+        if (free) clear += write else skipped += write.path
+      }
+      if (clear.isNotEmpty()) run {
+        val pack = hands.scratch.resolve("blobs")
+        // A part at a time: what git hands over for one part lies in a file of j3's own until it is written out.
+        for (part in clear.chunked(BLOBS_AT_ONCE)) {
+          beforeBytes?.invoke()
+          val asked = git(settings, "cat-file", "--batch", stdin = part.joinToString("") { it.id + "\n" }.toByteArray(), stdoutTo = pack, timeoutSeconds = SLOW_GIT_SECONDS)
+          if (!asked.ok) {
+            problem = asked.reason()
+            return@run
+          }
+          try {
+            Files.newInputStream(pack).buffered().use { input ->
+              for (write in part) {
+                val header = readLine(input)
+                val size = header.removePrefix("${write.id} blob ").toLongOrNull()
+                if (size == null || !header.startsWith("${write.id} blob ")) throw IOException("the snapshot does not have the bytes of ${write.path}")
+                val made = put(hands, write, input, size)
+                if (input.read() != '\n'.code) throw IOException("git ended the bytes of ${write.path} in a form j3 does not know")
+                if (made) restored++ else skipped += write.path
+              }
+            }
+          }
+          catch (e: IOException) {
+            problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + "."
+            return@run
+          }
+          catch (e: java.nio.file.InvalidPathException) {
+            problem = "A link of the snapshot names a place this system cannot name (${e.reason})."
+            return@run
+          }
+        }
+      }
+    }
+    catch (e: Exception) {
+      problem = stopped(e)
     }
     return RestoreResult(restored, deleted, safety, skipped, problem)
   }
@@ -765,7 +798,10 @@ class Checkpoints(
       val name = current.fileName
       val gone = try {
         inFolder(hands, current.parent, make = false) { parent ->
-          val empty = parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { !it.iterator().hasNext() }
+          val empty = parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use {
+            beforeListing?.invoke()
+            !it.iterator().hasNext()
+          }
           if (empty) parent.deleteDirectory(name)
           empty
         }
