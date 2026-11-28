@@ -13,15 +13,16 @@ fun meterColor(level: MeterLevel): Color = when (level) {
   MeterLevel.FULL -> statusColor(ThreadStatus.FAILED)
 }
 
-/** The colour of a status word. The only colours j3 defines itself; everything else comes from the theme. */
+/** [shade] for Compose, in the shade of the theme that is on. */
 @Composable
-fun statusColor(status: ThreadStatus): Color {
-  val dark = JewelTheme.isDark
-  return when (status) {
-    ThreadStatus.WORKING -> if (dark) Color(0xFF7EC482) else Color(0xFF2E7D32)
-    ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> if (dark) Color(0xFFF2C55C) else Color(0xFF9A6700)
-    ThreadStatus.DONE_UNREAD -> if (dark) Color(0xFFA8C4FF) else Color(0xFF2F5BD3)
-    ThreadStatus.FAILED, ThreadStatus.LIMITED -> if (dark) Color(0xFFF08A8A) else Color(0xFFC62828)
-    ThreadStatus.IDLE, ThreadStatus.SETTLED -> JewelTheme.globalColors.text.info
-  }
+fun shadeColor(shade: Shade): Color = Color(shade.argb(JewelTheme.isDark))
+
+/** The colour of a status word, from [J3Palette]; a status that says nothing new is in the theme's dim text. */
+@Composable
+fun statusColor(status: ThreadStatus): Color = when (status) {
+  ThreadStatus.WORKING -> shadeColor(J3Palette.green)
+  ThreadStatus.APPROVAL, ThreadStatus.QUESTION -> shadeColor(J3Palette.amber)
+  ThreadStatus.DONE_UNREAD -> shadeColor(J3Palette.blue)
+  ThreadStatus.FAILED, ThreadStatus.LIMITED -> shadeColor(J3Palette.red)
+  ThreadStatus.IDLE, ThreadStatus.SETTLED -> JewelTheme.globalColors.text.info
 }

@@ -137,6 +137,7 @@ internal class DevCommands : ProjectActivity {
             LOG.info("j3 dev $command: ${windowLine(project, window.id)}")
           }
           "layout" -> layout(project)
+          "board1" -> board1(project)
           "statusbar" -> {
             // What the bottom bar says, and which of the platform's widgets are still on.
             delay(1500)
@@ -394,6 +395,65 @@ internal class DevCommands : ProjectActivity {
     delay(4000)
     val window = withContext(Dispatchers.EDT) { java.awt.Window.getWindows().count { it.isShowing && com.intellij.openapi.options.newEditor.SettingsNonModalDialog.isSettingsWindow(it) } }
     LOG.info("j3 dev settings: page=${page.title} pages=$listed windows=$window util=${com.intellij.openapi.options.ShowSettingsUtil.getInstance().javaClass.simpleName}")
+  }
+
+  /**
+   * The state of board 1, "Working in a thread", from Replay threads on the dev repository: a thread in a worktree
+   * whose second turn waits for an approval, with a message queued behind it; two threads that work; Changes on
+   * "This turn". Nothing is answered. The picture is `dev-frame-shell.png`; `dev-clean` ends it.
+   */
+  private suspend fun board1(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val busy = listOf("Worktree cleanup", "Expiring share links").map { title ->
+      val thread = sessions.store.create(repository, AgentDefinitions.replay.id, "replay-slow", title)
+      rememberDevThread(thread.id)
+      thread.id to title
+    }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "Fix paste into composer", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    val session = sessions.get(thread.id)
+    // The first turn, answered: it writes a file.
+    coroutineScope {
+      val turn = launch { session.send("two-asks") }
+      var written = false
+      while (turn.isActive) {
+        val open = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
+        if (open != null) {
+          val folder = sessions.store.get(thread.id)?.worktreePath
+          if (!written && folder != null) withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(folder, "Composer.kt"), "class Composer\n") }
+          written = true
+          session.answer(open.key, "allow")
+        }
+        delay(20)
+      }
+    }
+    session.awaitSnapshots()
+    sessions.store.update(thread.id) { it.copy(title = "Fix paste into composer") }
+    // The second turn stays at its first question, with a file written in it and a message waiting behind it.
+    session.start("two-asks")
+    while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+    sessions.store.get(thread.id)?.worktreePath?.let { folder ->
+      withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(folder, "ComposerPasteTest.kt"), "class ComposerPasteTest\n") }
+    }
+    session.queue("Also cover drag-and-drop of images.")
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    controller.right.choose(thread.id) { it.copy(scope = j3.ui.right.ChangeScope.THIS_TURN, selected = null, notice = null) }
+    controller.refresh()
+    delay(3000)
+    // The two that work are started last and the picture is taken here: their turns are short.
+    for ((id, title) in busy) {
+      sessions.get(id).start("long")
+      while (sessions.store.get(id)?.state != ThreadState.WORKING) delay(20)
+      sessions.store.update(id) { it.copy(title = title) }
+    }
+    delay(1500)
+    val states = (busy.map { it.first } + thread.id).map { id -> sessions.store.get(id)?.let { "${it.title}=${it.state}" } }
+    LOG.info("j3 dev board1: threads=$states queued=${session.queued.value.size} bar=[${j3.ui.J3StatusWidgetFactory.describe(project)}] run=${controller.runBar.value?.widget}")
+    frame(project, "shell")
   }
 
   /** Brings a tool window of the j3 window up, as a click on its stripe button does. */

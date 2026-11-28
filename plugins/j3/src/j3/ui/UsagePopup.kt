@@ -41,8 +41,8 @@ internal object UsagePopup {
   /** The agents that have a panel whether or not anything is known about them. */
   val AGENTS = listOf("Claude", "Codex")
 
-  private val AMBER = JBColor(0x9A6700, 0xF2C55C)
-  private val RED = JBColor(0xC62828, 0xF08A8A)
+  private val AMBER = J3Colors.amber
+  private val RED = J3Colors.red
 
   /** Opens the popup above [anchor] and returns its panel. Call on the UI thread. */
   fun show(anchor: Component, scope: CoroutineScope, service: AccountUsageService = AccountUsageService.getInstance()): JPanel {
