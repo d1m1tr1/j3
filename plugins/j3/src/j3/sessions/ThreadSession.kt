@@ -96,6 +96,8 @@ class ThreadSession(
   private val currentAgent: ((id: String) -> AgentDefinition?)? = null,
   /** Where the session notes an agent that it let go and that has not ended yet. */
   private val ending: EndingAgents = EndingAgents(),
+  /** Where the session notes the folder in which it is about to start an agent. The same one as the clean-up has. */
+  private val folders: j3.worktrees.AgentFolders = j3.worktrees.AgentFolders(),
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -1951,6 +1953,25 @@ class ThreadSession(
     // because a clean-up took its worktree, that agent is let go: it must not work in a folder that can go away.
     if (connection != null && connectionFolder != thread.workDir) dropConnection()
     connection?.let { return it }
+    // The folder is noted before the agent is started in it, and until the session names it or the agent that did
+    // not start is noted as ending: a clean-up never finds the folder without an agent in between.
+    var before = thread
+    while (true) {
+      val noted = folders.starting(before.workDir)
+      try {
+        // A clean-up that had the folder can have taken it from the thread: the thread is read again.
+        val now = store.get(threadId) ?: return null
+        if (now.workDir == before.workDir) return start(now, reducer)
+        before = now
+      }
+      finally {
+        folders.started(noted)
+      }
+    }
+  }
+
+  /** Starts an agent for [thread] in its folder. On failure writes an error notice and returns null. */
+  private suspend fun start(thread: j3.threads.J3Thread, reducer: TranscriptReducer): AgentConnection? {
     val fresh = try {
       agent.connect(scope)
     }

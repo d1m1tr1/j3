@@ -377,6 +377,10 @@ class WorktreeCleaner(
   private val ending: (path: String) -> List<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>> = { emptyList() },
   /** How long the end of such an agent is waited for. */
   private val endWaitMs: Long = j3.agents.acp.STOP_LIMIT_MS + END_MARGIN_MS,
+  /** The folders in which agents are being started. The same one as the sessions have. */
+  private val folders: AgentFolders = AgentFolders(),
+  /** Completes when the clean-up is to stop: nothing is waited for after that, and no further worktree is looked at. */
+  private val stopped: java.util.concurrent.CompletableFuture<Unit> = java.util.concurrent.CompletableFuture(),
 ) {
   /** What a clean-up for [causes] would do now. Nothing is changed. */
   fun plan(causes: Set<CleanupCause>): List<CleanupItem> =
@@ -388,6 +392,8 @@ class WorktreeCleaner(
    */
   fun clean(causes: Set<CleanupCause>, only: Set<String>? = null): List<CleanupResult> = synchronized(CLEANING) {
     plan(causes).map { item ->
+      // Between two worktrees: what was begun is at its end, and its records are written.
+      if (stopped.isDone) throw java.util.concurrent.CancellationException("The clean-up was stopped.")
       when {
         item.gone -> {
           if (item.worktree.cause != CleanupCause.SETTLED) records.remove(item.worktree.path)
@@ -431,7 +437,7 @@ class WorktreeCleaner(
       }
       // Asked before the folder's turn is taken, and after the session of a settled thread was closed. A noted
       // worktree has no thread that could be closed first: an agent that was started in it may still run.
-      if (!agentsEnded(worktree.path) || sessionIn(worktree.path)) AGENT_INSIDE else removeChecked(item)
+      if (!agentsEnded(worktree.path)) AGENT_INSIDE else removeAlone(item)
     }
     catch (e: Exception) {
       if (e is InterruptedException) Thread.currentThread().interrupt()
@@ -471,15 +477,36 @@ class WorktreeCleaner(
   }
 
   /**
-   * Waits for the agents that are being stopped in the folder, [endWaitMs] at most. False when one of them has not
-   * ended by then, or its stop left a process or could not tell.
+   * The last checks and the removal, with the folder taken from the agents: none is started in it from the take to
+   * the end of the removal. Why the worktree stays; null when it was removed. The wait for the agents took its
+   * time: the sessions and the records are asked again here.
+   */
+  private fun removeAlone(item: CleanupItem): String? {
+    val worktree = item.worktree
+    val taken = folders.take(worktree.path) ?: return AGENT_INSIDE
+    try {
+      if (sessionIn(worktree.path)) return AGENT_INSIDE
+      val threads = store.list()
+      if (worktree.cause != CleanupCause.SETTLED && threads.any { it.id == worktree.threadId && WorktreeCleanup.names(it, worktree.path, ::realFolder) }) return IN_USE
+      WorktreeCleanup.recordReason(worktree, threads, projects(), ::realFolder)?.let { return it }
+      return removeChecked(item)
+    }
+    finally {
+      folders.release(taken)
+    }
+  }
+
+  /**
+   * Waits for the agents that are being stopped in the folder, [endWaitMs] at most, and no longer than until the
+   * clean-up is stopped. False when one of them has not ended by then, or its stop left a process or could not tell.
    */
   private fun agentsEnded(path: String): Boolean {
     val ends = ending(path)
     if (ends.isEmpty()) return true
     return try {
-      java.util.concurrent.CompletableFuture.allOf(*ends.toTypedArray()).get(endWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-      ends.all { it.getNow(null)?.allEnded == true }
+      val all = java.util.concurrent.CompletableFuture.allOf(*ends.toTypedArray())
+      java.util.concurrent.CompletableFuture.anyOf(all, stopped).get(endWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+      ends.all { it.isDone && it.getNow(null)?.allEnded == true }
     }
     catch (_: java.util.concurrent.TimeoutException) {
       false

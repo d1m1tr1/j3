@@ -608,6 +608,122 @@ class WorktreeCleanupTest {
   }
 
   @Test
+  fun `a worktree stays when an agent is being started in it while the cleaner waits for the end of another`() = withFixture {
+    for (cause in CleanupCause.entries) {
+      val thread = worktreeFor(cause)
+      val path = thread.worktreePath!!
+      val folders = AgentFolders()
+      val end = java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>()
+      val asked = java.util.concurrent.CountDownLatch(1)
+      var git = 0
+      val waiting = WorktreeCleaner(
+        store, records, { listOf(repo.toString()) }, manager, beforeGit = { git++ }, folders = folders,
+        ending = {
+          asked.countDown()
+          listOf(end)
+        },
+      )
+      val results = java.util.concurrent.CompletableFuture.supplyAsync { waiting.clean(both) }
+      assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS), "$cause")
+      // A session notes the folder: its agent is not started yet, and no session names the folder yet.
+      val start = kotlinx.coroutines.runBlocking { folders.starting(path) }
+      end.complete(j3.agents.AgentEnd())
+      val kept = results.get(20, java.util.concurrent.TimeUnit.SECONDS).single()
+      assertEquals(listOf(false, WorktreeCleaner.AGENT_INSIDE, 0), listOf(kept.removed, kept.problem, git), "$cause")
+      assertTrue(Path.of(path).exists(), "$cause")
+      if (cause == CleanupCause.SETTLED) assertEquals(listOf(path, emptyList<String>()), listOf(store.get(thread.id)?.worktreePath, records.list().map { it.path }))
+      else assertEquals(listOf(path), records.list().map { it.path }, "$cause")
+      // The start is over and no agent runs: the worktree goes.
+      folders.started(start)
+      assertEquals(listOf(true), waiting.clean(both).map { it.removed }, "$cause")
+    }
+  }
+
+  @Test
+  fun `the start of an agent in a worktree that is being removed waits, and finds the folder gone`() = withFixture {
+    for (cause in CleanupCause.entries) {
+      val thread = worktreeFor(cause)
+      val path = thread.worktreePath!!
+      val folders = AgentFolders()
+      // What the start found when it could go on: whether the folder was there.
+      val found = java.util.concurrent.CompletableFuture<Boolean>()
+      var passedInTime: Boolean? = null
+      val removing = WorktreeCleaner(
+        store, records, { listOf(repo.toString()) }, manager, folders = folders,
+        beforeGit = {
+          Thread({
+            try {
+              val start = kotlinx.coroutines.runBlocking { folders.starting(path) }
+              found.complete(Path.of(path).exists())
+              folders.started(start)
+            }
+            catch (e: Throwable) {
+              found.completeExceptionally(e)
+            }
+          }, "start in $cause").start()
+          Thread.sleep(300)
+          passedInTime = found.isDone
+        },
+      )
+      assertEquals(listOf(true), removing.clean(both).map { it.removed }, "$cause")
+      assertEquals(listOf<Any?>(false, false), listOf(passedInTime, found.get(10, java.util.concurrent.TimeUnit.SECONDS)), "$cause")
+      // The folder is free again: a start in it does not wait.
+      assertEquals(true, kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(5_000) { folders.starting(path) } } != null, "$cause")
+    }
+  }
+
+  @Test
+  fun `a thread that works in the worktree by the end of the cleaner's wait keeps it`() = withFixture {
+    val thread = worktreeFor(CleanupCause.LEFT)
+    val path = thread.worktreePath!!
+    val end = java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>()
+    var git = 0
+    val waiting = WorktreeCleaner(
+      store, records, { listOf(repo.toString()) }, manager, beforeGit = { git++ },
+      ending = {
+        // While the cleaner waits, the thread takes the worktree back.
+        store.update(thread.id) { it.copy(worktreePath = path) }
+        end.complete(j3.agents.AgentEnd())
+        listOf(end)
+      },
+    )
+    val kept = waiting.clean(both).single()
+    assertEquals(listOf(false, WorktreeCleaner.IN_USE, 0), listOf(kept.removed, kept.problem, git))
+    assertTrue(Path.of(path).exists())
+  }
+
+  @Test
+  fun `a clean-up that is stopped does not wait for an agent any longer and looks at no further worktree`() = withFixture {
+    val first = settledThread("Stopped one")
+    val second = settledThread("Stopped two")
+    val never = java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>()
+    val stopped = java.util.concurrent.CompletableFuture<Unit>()
+    val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val waiting = WorktreeCleaner(
+      store, records, { listOf(repo.toString()) }, manager, endWaitMs = 60_000, stopped = stopped,
+      ending = {
+        asked += it
+        listOf(never)
+      },
+    )
+    val results = java.util.concurrent.CompletableFuture.supplyAsync { waiting.clean(both) }
+    val until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20)
+    while (asked.isEmpty() && System.nanoTime() < until) Thread.sleep(20)
+    Thread.sleep(300)
+    assertEquals(listOf(1, false), listOf(asked.size, results.isDone))
+    val from = System.nanoTime()
+    stopped.complete(Unit)
+    val failure = org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException::class.java) { results.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+    assertTrue(failure.cause is java.util.concurrent.CancellationException, failure.cause.toString())
+    assertTrue(java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - from) < 5_000)
+    assertEquals(1, asked.size)
+    // Both worktrees are there, each with its thread, and nothing is left in the notes.
+    assertEquals(listOf(first.worktreePath, second.worktreePath), listOf(store.get(first.id)?.worktreePath, store.get(second.id)?.worktreePath))
+    assertTrue(Path.of(first.worktreePath!!).exists() && Path.of(second.worktreePath!!).exists())
+    assertEquals(emptyList<String>(), records.list().map { it.path })
+  }
+
+  @Test
   fun `a worktree that goes back to its thread in the running app only stays in j3's notes`() = withFixture {
     val thread = settledThread("Half back")
     val blocker = home.resolve("threads").resolve(thread.id).resolve("thread.json.tmp")

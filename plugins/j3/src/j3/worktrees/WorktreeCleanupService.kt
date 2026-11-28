@@ -25,12 +25,13 @@ private val LOG = logger<WorktreeCleanupService>()
  */
 @Service(Service.Level.APP)
 class WorktreeCleanupService(private val scope: CoroutineScope) {
-  private fun cleaner(): WorktreeCleaner {
+  private fun cleaner(stopped: java.util.concurrent.CompletableFuture<Unit> = java.util.concurrent.CompletableFuture()): WorktreeCleaner {
     val sessions = ThreadSessions.getInstance()
     return WorktreeCleaner(
       sessions.store, LeftWorktrees(), { J3Projects().list() }, log = { LOG.info("j3 worktree clean-up: $it") }, closeSession = { sessions.close(it) },
       sessionIn = { path -> realFolder(path).let { folder -> sessions.runningIn().any { realFolder(it) == folder } } },
       ending = { path -> realFolder(path).let { folder -> sessions.endingIn { realFolder(it) == folder } } },
+      folders = sessions.folders, stopped = stopped,
     )
   }
 
@@ -38,7 +39,22 @@ class WorktreeCleanupService(private val scope: CoroutineScope) {
   suspend fun plan(): List<CleanupItem> = withContext(Dispatchers.IO) { cleaner().plan(CleanupCause.entries.toSet()) }
 
   suspend fun clean(causes: Set<CleanupCause>, only: Set<String>? = null): List<CleanupResult> = withContext(Dispatchers.IO) {
-    val results = cleaner().clean(causes, only)
+    // A clean-up waits for agents to end. When this is cancelled, as when the app closes, it waits no longer.
+    val stopped = java.util.concurrent.CompletableFuture<Unit>()
+    val watch = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+      try {
+        kotlinx.coroutines.awaitCancellation()
+      }
+      finally {
+        stopped.complete(Unit)
+      }
+    }
+    val results = try {
+      cleaner(stopped).clean(causes, only)
+    }
+    finally {
+      watch.cancel()
+    }
     for (result in results) {
       if (!result.removed && (result.problem ?: result.item.keep) != null) {
         LOG.info("j3 worktree clean-up: kept ${result.item.worktree.path}: ${result.problem ?: result.item.keep}")

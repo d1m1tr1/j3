@@ -726,6 +726,71 @@ class ThreadSessionTest {
     }
   }
 
+  /** An agent that says in which folder it was started, and whose start waits for [mayStart]. */
+  private fun startedIn(folders: MutableList<String>, mayStart: kotlinx.coroutines.CompletableDeferred<Unit>): AgentDefinition = AgentDefinition("fake", "Fake") {
+    object : AgentConnection {
+      override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+        folders += cwd.toString()
+        mayStart.await()
+        return SessionInfo("s", emptyList(), null)
+      }
+      override fun prompt(text: String): Flow<AgentEvent> = flow { emit(AgentEvent.TurnEnded("end_turn")) }
+      override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+      override suspend fun selectModel(modelId: String) {}
+      override suspend fun selectEffort(effortId: String) {}
+      override suspend fun selectMode(modeId: String) = true
+      override suspend fun cancel() {}
+      override fun close() {}
+    }
+  }
+
+  @Test
+  fun `an agent is not started in a folder that a clean-up has, and then starts where the thread works by then`() = withTempHome { home ->
+    agentTest { background ->
+      val started = CopyOnWriteArrayList<String>()
+      val store = ThreadStore()
+      val project = java.nio.file.Files.createDirectories(home.resolve("project")).toRealPath().toString()
+      val worktree = java.nio.file.Files.createDirectories(home.resolve("worktree")).toRealPath().toString()
+      val id = store.create(project, "fake", null, "New thread").id
+      store.update(id) { it.copy(worktreePath = worktree) }
+      val folders = j3.worktrees.AgentFolders()
+      val session = ThreadSession(id, store, startedIn(started, kotlinx.coroutines.CompletableDeferred(Unit)), background, folders = folders)
+      val taken = folders.take(worktree)!!
+      val turn = launch { session.send("one") }
+      delay(300)
+      assertEquals(emptyList<String>(), started.toList(), "the agent was started in a folder that a clean-up has")
+      // The clean-up took the worktree from the thread and removed it.
+      store.update(id) { it.copy(worktreePath = null) }
+      java.nio.file.Files.delete(Path.of(worktree))
+      folders.release(taken)
+      kotlinx.coroutines.withTimeout(10_000) { turn.join() }
+      assertEquals(listOf(project), started.toList())
+      assertEquals(project, session.connectionFolder)
+    }
+  }
+
+  @Test
+  fun `a folder in which an agent is being started is not given to a clean-up, and is once the session names it`() = withTempHome { home ->
+    agentTest { background ->
+      val started = CopyOnWriteArrayList<String>()
+      val mayStart = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val store = ThreadStore()
+      val project = java.nio.file.Files.createDirectories(home.resolve("project")).toRealPath().toString()
+      val id = store.create(project, "fake", null, "New thread").id
+      val folders = j3.worktrees.AgentFolders()
+      val session = ThreadSession(id, store, startedIn(started, mayStart), background, folders = folders)
+      val turn = launch { session.send("one") }
+      kotlinx.coroutines.withTimeout(10_000) { while (started.isEmpty()) delay(20) }
+      // The agent is starting: no session names the folder yet.
+      assertEquals(listOf<Any?>(null, null), listOf(session.connectionFolder, folders.take(project)))
+      mayStart.complete(Unit)
+      kotlinx.coroutines.withTimeout(10_000) { turn.join() }
+      // From here the session names the folder, and whoever cleans up asks the sessions.
+      assertEquals(project, session.connectionFolder)
+      assertNotNull(folders.take(project))
+    }
+  }
+
   @Test
   fun `an agent whose stop could not tell what is left, or failed, stays noted`() {
     val ending = EndingAgents()

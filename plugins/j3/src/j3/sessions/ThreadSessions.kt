@@ -25,6 +25,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 
   private val ending = EndingAgents()
 
+  /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */
+  val folders = j3.worktrees.AgentFolders()
+
   private val sessions = SessionRegistry { id ->
     val thread = store.get(id) ?: error("Thread $id does not exist.")
     val agent = AgentDefinitions.orMissing(thread.agentId)
@@ -35,6 +38,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       // The login shell's environment, as for agents: a script must find the same PATH as it would in a terminal.
       setupRunner = SetupRunner(environment = EnvironmentUtil.getEnvironmentMap()),
       ending = ending,
+      folders = folders,
     )
   }
 
