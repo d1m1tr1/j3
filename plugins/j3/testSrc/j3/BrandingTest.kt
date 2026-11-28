@@ -44,26 +44,40 @@ class BrandingTest {
     }
   }
 
-  /** The texts a class file holds: what the code writes in quotes, and the names it uses. */
-  private fun texts(classFile: ByteArray): List<String> {
+  /** The texts the code of a class file writes in quotes. The names of classes, members and types are other entries, and are not read. */
+  private fun literals(classFile: ByteArray): List<String> {
     val input = DataInputStream(classFile.inputStream())
     input.skipBytes(8)
     val count = input.readUnsignedShort()
-    val texts = ArrayList<String>()
+    val texts = HashMap<Int, String>()
+    val quoted = ArrayList<Int>()
     var index = 1
     while (index < count) {
       when (val tag = input.readUnsignedByte()) {
-        1 -> texts += input.readUTF()
+        1 -> texts[index] = input.readUTF()
+        8 -> quoted += input.readUnsignedShort()
         3, 4, 9, 10, 11, 12, 17, 18 -> input.skipBytes(4)
         5, 6 -> { input.skipBytes(8); index++ }
-        7, 8, 16, 19, 20 -> input.skipBytes(2)
+        7, 16, 19, 20 -> input.skipBytes(2)
         15 -> input.skipBytes(3)
         else -> error("unknown entry $tag in a class file")
       }
       index++
     }
-    return texts
+    return quoted.mapNotNull { texts[it] }
   }
+
+  /**
+   * A text of the code that is a name of the platform's, not something said to a person: the name of a class, a
+   * package, a module or a setting, written without a space, or one of the few names listed here.
+   */
+  private fun isPlatformName(text: String): Boolean =
+    // The four names as the search for them writes them, and the ids the platform gave to a theme and to an action.
+    text in setOf("IntelliJ", "JetBrains", "IDEA", "Rebased", "intellij", "jetbrains", "\\bRebased\\b|detachhead", "JetBrainsHighContrastTheme", "Help.JetBrainsTV") ||
+    // What the compiler writes for a piece of code handed on: its name and the kinds of what it takes.
+    (text.none { it.isWhitespace() } && "Lcom/intellij/" in text) ||
+    Regex("(com\\.intellij|org\\.jetbrains|intellij)[.\\w$-]*").matches(text) ||
+    text.startsWith("null cannot be cast to non-null type ")
 
   @Test
   fun `nothing j3 says to its user names IntelliJ, IDEA, JetBrains or Rebased, but the line that says what j3 is built on`() {
@@ -72,20 +86,41 @@ class BrandingTest {
       assertTrue(files.count { it.extension == "class" } > 100) { "j3's classes were not found" }
       files.flatMap { file ->
         val said: List<String> = when {
-          // What is said to a person has words with spaces between them. The names of classes and packages have none.
-          // The compiler's own texts are not said to anyone: its map of the lines of a file, and its message for a failed cast, which names a class.
-          file.extension == "class" -> texts(file.readBytes()).filter { ' ' in it.trim() && !it.startsWith("SMAP\n") && !it.startsWith("null cannot be cast to non-null type ") }
-          // Of the plugin's declaration, what the app shows: names, descriptions and the texts of actions.
-          file.toString().endsWith("META-INF/plugin.xml") ->
-            Regex("(?:\\b(?:text|description|displayName)=\"([^\"]*)\")|<(?:name|vendor|description)>(.*?)</", RegexOption.DOT_MATCHES_ALL)
-              .findAll(file.readText()).map { it.groupValues[1] + it.groupValues[2] }.toList()
-          file.extension in setOf("json", "svg", "properties", "txt", "html", "md") -> listOf(file.readText())
+          // The line of the About page is let through where it is written, and nowhere else.
+          file.extension == "class" -> literals(file.readBytes()).filter { !isPlatformName(it) && !(it == attribution && file.fileName.toString() == "SettingsPagesKt.class") }
+          // Of the plugin's declaration, what the app shows: names, descriptions, the texts of actions and the names of tool windows.
+          file.toString().endsWith("META-INF/plugin.xml") -> shownByPluginXml(file.readText())
+          file.extension == "properties" -> java.util.Properties().apply { load(file.readText().reader()) }.values.map { it.toString() }
+          file.extension in setOf("json", "svg", "txt", "html", "md", "xml") -> listOf(file.readText())
           else -> emptyList()
         }
-        said.filter { it != attribution && foreignNames(it).isNotEmpty() }.map { "${file.fileName}: ${it.take(160)}" }
+        said.filter { foreignNames(it).isNotEmpty() }.map { "${file.fileName}: ${it.take(160)}" }
       }.distinct()
     }
     assertEquals(emptyList<String>(), found)
+  }
+
+  /** What a plugin.xml shows to a person: the texts of its elements for names, and the attributes that are shown. */
+  private fun shownByPluginXml(xml: String): List<String> {
+    val document = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml.byteInputStream())
+    val shown = ArrayList<String>()
+    fun read(node: org.w3c.dom.Node) {
+      if (node is org.w3c.dom.Element) {
+        if (node.tagName in setOf("name", "vendor", "description")) shown += node.textContent
+        for (attribute in listOf("text", "description", "displayName")) node.getAttribute(attribute).takeIf { it.isNotEmpty() }?.let { shown += it }
+        if (node.tagName == "toolWindow") shown += node.getAttribute("id")
+      }
+      val children = node.childNodes
+      for (n in 0 until children.length) read(children.item(n))
+    }
+    read(document.documentElement)
+    return shown
+  }
+
+  @Test
+  fun `what a plugin declaration shows is read whatever its quotes, and the name of a tool window with it`() {
+    val shown = shownByPluginXml("<idea-plugin><name>a</name><actions><action id='x' text = 'IntelliJ &amp; co'/></actions><extensions><toolWindow id=\"Threads\"/></extensions></idea-plugin>")
+    assertEquals(listOf("a", "IntelliJ & co", "Threads"), shown)
   }
 
   @Test
