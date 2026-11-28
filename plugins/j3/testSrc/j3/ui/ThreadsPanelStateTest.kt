@@ -12,51 +12,191 @@ class ThreadsPanelStateTest {
   private fun thread(id: String, project: String, state: ThreadState, updatedAt: Long = 0) =
     J3Thread(id, "Title $id", project, "replay", null, state, null, 0, updatedAt)
 
+  // --- the inbox: sections ---------------------------------------------------------------------------------------------
+
+  private val now = 1_800_000_000_000L
+  private fun idle(change: (J3Thread) -> J3Thread = { it }) = change(thread("A", "/x/alpha", ThreadState.IDLE))
+  private fun failed(id: String = "A") = thread(id, "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.FAILED, finishedAt = now - 60_000, problem = "Agent process exited (code 1)")
+  private fun limited(until: Long? = now / 1000 + 72 * 60) = idle { it.copy(outcome = TurnOutcome.LIMITED, finishedAt = 5, readAt = 0, limitedUntil = until) }
+
   @Test
-  fun `threads are grouped working first, then by project, then settled`() {
+  fun `the list is an inbox - pinned, needs you, working, done and not settled, settled - and an empty section is left out`() {
     val state = threadsPanelState(listOf(
       thread("A", "/x/alpha", ThreadState.WORKING),
       thread("B", "/x/alpha", ThreadState.IDLE),
       thread("C", "/x/beta", ThreadState.IDLE),
       thread("D", "/x/beta", ThreadState.SETTLED),
       thread("E", "/x/beta", ThreadState.WAITING),
-    ))
-    assertEquals(listOf("Working", "alpha", "beta", "Settled"), state.groups.map { it.title })
-    assertEquals(listOf("A", "E"), state.groups[0].rows.map { it.threadId })
-    assertEquals(listOf("Working", "Approval"), state.groups[0].rows.map { it.statusLabel })
+      thread("P", "/x/beta", ThreadState.IDLE).copy(pinned = true),
+    ), now)
+    assertEquals(listOf("Pinned", "Needs you", "Working", "Done, not settled", "Settled"), state.groups.map { it.title })
+    assertEquals(listOf(PINNED_ID, NEEDS_YOU_ID, WORKING_ID, DONE_ID, SETTLED_ID), state.groups.map { it.id })
+    assertEquals(listOf("pinned", "needs-you", "working", "done", "settled"), state.groups.map { it.id })
+    assertEquals(listOf(listOf("P"), listOf("E"), listOf("A"), listOf("B", "C"), listOf("D")), state.groups.map { group -> group.rows.map { it.threadId } })
+    assertEquals(listOf(RowKind.DONE, RowKind.NEEDS_YOU, RowKind.WORKING, RowKind.DONE, RowKind.SETTLED), state.groups.map { it.rows.first().kind })
+    // A project is not a section by default: the done threads of every project are together.
+    assertEquals(listOf("Working", "Settled"), threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.WORKING), thread("D", "/x/beta", ThreadState.SETTLED)), now).groups.map { it.title })
+    assertEquals(setOf(SETTLED_ID), INITIALLY_COLLAPSED)
+  }
+
+  @Test
+  fun `a thread that waits for an approval and one that waits for a question need the user, and are not also working`() {
+    val threads = listOf(
+      thread("A", "/x/alpha", ThreadState.WAITING).copy(turnStartedAt = now - 13 * 60_000),
+      thread("Q", "/x/alpha", ThreadState.WAITING).copy(question = true),
+      thread("W", "/x/alpha", ThreadState.WORKING),
+    )
+    val waiting = mapOf("A" to Waiting("Approval", "gradlew test"), "Q" to Waiting("Question", "Which port should the server use?"))
+    val state = threadsPanelState(threads, now, waiting = waiting)
+    assertEquals(listOf(NEEDS_YOU_ID, WORKING_ID), state.groups.map { it.id })
+    assertEquals(listOf("A", "Q"), state.groups[0].rows.map { it.threadId })
+    assertEquals(listOf("W"), state.groups[1].rows.map { it.threadId })
+    assertEquals(listOf("Approval", "Question"), state.groups[0].rows.map { it.chip })
+    // The second line: the project, then what the thread waits for. At its right, how long the turn has run.
+    assertEquals(listOf("alpha · gradlew test", "alpha · Which port should the server use?"), state.groups[0].rows.map { it.subtitle })
+    assertEquals(listOf("13m", ""), state.groups[0].rows.map { it.time })
+    // The bottom bar counts what the sections hold.
+    assertEquals(2 to 1, state.needsYouCount to state.workingCount)
+    assertEquals(listOf(state.needsYouCount, state.workingCount), state.groups.map { it.rows.size })
+    assertEquals("A", state.needsYouId)
+    // What a thread waits for is not known yet: the row says who works there.
+    assertEquals("alpha · Replay", threadsPanelState(threads, now).groups[0].rows.first().subtitle)
+    assertEquals("Approval", threadsPanelState(threads, now).groups[0].rows.first().chip)
+  }
+
+  @Test
+  fun `a plan to review is marked Plan`() {
+    val row = threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.WAITING)), now, waiting = mapOf("A" to Waiting("Plan", "plan ready for review"))).groups.single().rows.single()
+    assertEquals(listOf("Plan", "alpha · plan ready for review"), listOf(row.chip, row.subtitle))
+    // The mark is of a thread that waits: what was known of an earlier wait is not shown for a thread that works.
+    val works = threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.WORKING)), now, waiting = mapOf("A" to Waiting("Plan", "plan ready for review"))).groups.single().rows.single()
+    assertEquals("" to "alpha · Replay", works.chip to works.subtitle)
+  }
+
+  @Test
+  fun `a thread that failed or met a limit needs the user and is not done, looked at or not`() {
+    val state = threadsPanelState(listOf(failed("F"), limited().copy(id = "L"), thread("B", "/x/alpha", ThreadState.IDLE)), now)
+    assertEquals(listOf(NEEDS_YOU_ID, DONE_ID), state.groups.map { it.id })
+    assertEquals(listOf("F" to "Failed", "L" to "Limited"), state.groups[0].rows.map { it.threadId to it.chip })
+    // The second line says the problem, and when the limit resets. At the right, how long ago the turn ended.
+    assertEquals(listOf("alpha · Agent process exited (code 1)", "alpha · resets in 1h 12m"), state.groups[0].rows.map { it.subtitle })
+    assertEquals("1m", state.groups[0].rows.first().time)
     assertEquals(listOf("B"), state.groups[1].rows.map { it.threadId })
-    assertEquals(listOf("D"), state.groups[3].rows.map { it.threadId })
-    assertEquals("Settled", state.groups[3].rows.single().statusLabel)
-    assertEquals("", state.groups[1].rows.single().statusLabel)
+    assertEquals(2, state.needsYouCount)
+    // Looked at, and in front: still what the thread needs.
+    val seen = threadsPanelState(listOf(failed("F").copy(readAt = now)), now, selectedId = "F")
+    assertEquals(listOf(NEEDS_YOU_ID), seen.groups.map { it.id })
+    assertEquals(1 to "F", seen.needsYouCount to seen.needsYouId)
+    assertEquals("1 needs you", seen.summary)
+    // A failure with nothing said about it, and a limit with no time: the row says who worked there.
+    assertEquals("alpha · Replay", threadsPanelState(listOf(failed().copy(problem = null)), now).groups.single().rows.single().subtitle)
+    assertEquals("alpha · Replay", threadsPanelState(listOf(limited(until = null)), now).groups.single().rows.single().subtitle)
+    // Once the limit has reset the thread is done. A settled thread that failed is settled.
+    assertEquals(listOf(DONE_ID), threadsPanelState(listOf(limited(until = now / 1000 - 1)), now).groups.map { it.id })
+    assertEquals(listOf(SETTLED_ID), threadsPanelState(listOf(failed().copy(state = ThreadState.SETTLED)), now).groups.map { it.id })
   }
 
   @Test
-  fun `rows show the title and the agent's name`() {
-    val row = threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.IDLE))).groups.single().rows.single()
-    assertEquals("Title A", row.title)
-    assertEquals("Replay", row.subtitle)
+  fun `an unread finished thread and a read one are both done and not settled, and the unread one keeps its mark`() {
+    val unread = thread("U", "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, finishedAt = now - 60_000, readAt = 0)
+    val read = thread("R", "/x/alpha", ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, finishedAt = now - 7 * 60_000, readAt = now)
+    val state = threadsPanelState(listOf(unread, read), now)
+    assertEquals(listOf(DONE_ID), state.groups.map { it.id })
+    assertEquals(listOf("U" to ThreadStatus.DONE_UNREAD, "R" to ThreadStatus.IDLE), state.groups.single().rows.map { it.threadId to it.status })
+    assertEquals(listOf("Done", ""), state.groups.single().rows.map { it.statusLabel })
+    // At the right of the title, how long ago the turn ended. Nothing of it needs the user.
+    assertEquals(listOf("1m", "7m"), state.groups.single().rows.map { it.time })
+    assertEquals(0, state.needsYouCount)
   }
 
   @Test
-  fun `working rows say which project they belong to`() {
-    val row = threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.WORKING))).groups.single().rows.single()
-    assertEquals("alpha · Replay", row.subtitle)
+  fun `a working row says how long, and its second line the project, the branch of its worktree and the agent`() {
+    fun row(t: J3Thread) = threadsPanelState(listOf(t), now).groups.single().rows.single()
+    val own = row(thread("A", "/x/alpha", ThreadState.WORKING).copy(turnStartedAt = now - 48_000))
+    assertEquals(listOf("48s", "alpha · Replay"), listOf(own.time, own.subtitle))
+    // No seconds past a minute.
+    val tree = row(thread("A", "/x/alpha", ThreadState.WORKING).copy(turnStartedAt = now - 6 * 60_000 - 31_000, branch = "wt/cleanup"))
+    assertEquals(listOf("6m", "alpha · wt/cleanup · Replay"), listOf(tree.time, tree.subtitle))
+    assertEquals(listOf("0s", "59s", "1m", "59m", "1h 0m", "26h 3m"), listOf(-5L, 59, 60, 3599, 3600, 26 * 3600 + 3 * 60 + 9).map(::shortElapsed))
   }
 
   @Test
-  fun `threads without a project are grouped as scratch after the projects`() = j3.withTempHome { home ->
+  fun `a done row says the project and the lines it changed, and with none the agent`() {
+    fun row(t: J3Thread) = threadsPanelState(listOf(t), now).groups.single().rows.single()
+    val counted = row(thread("A", "/x/alpha", ThreadState.IDLE).copy(linesAdded = 486, linesRemoved = 5, branch = "j3/paste-fix", finishedAt = now - 60_000))
+    // The counts are drawn after the project, in their own colours.
+    assertEquals(listOf("alpha", 486 to 5, "1m"), listOf(counted.subtitle, counted.lines, counted.time))
+    assertEquals("alpha · Replay", row(thread("A", "/x/alpha", ThreadState.IDLE)).subtitle)
+    assertEquals("Title A", row(thread("A", "/x/alpha", ThreadState.IDLE)).title)
+  }
+
+  @Test
+  fun `grouped by project, the done threads are under their project and the other sections stay`() = j3.withTempHome { home ->
     val scratch = home.resolve("scratch/2026-11-26-abc").toString()
-    val state = threadsPanelState(listOf(
+    val threads = listOf(
       thread("S", scratch, ThreadState.IDLE),
       thread("W", scratch, ThreadState.WORKING),
-      thread("B", "/x/beta", ThreadState.IDLE),
+      thread("B", "/x/beta", ThreadState.IDLE).copy(branch = "j3/site-favourites"),
+      thread("A", "/x/alpha", ThreadState.IDLE),
       thread("D", scratch, ThreadState.SETTLED),
-    ))
-    assertEquals(listOf("Working", "beta", "Scratch", "Settled"), state.groups.map { it.title })
-    assertEquals(listOf("S"), state.groups[2].rows.map { it.threadId })
-    // Where a row is not under its project's heading it says where it belongs; for a scratch thread that is "Scratch".
-    assertEquals("Scratch · Replay", state.groups[0].rows.single().subtitle)
-    assertEquals("Scratch · Replay", state.groups[3].rows.single().subtitle)
+      thread("E", "/x/beta", ThreadState.WAITING),
+    )
+    val state = threadsPanelState(threads, now, byProject = true)
+    assertEquals(listOf("Needs you", "Working", "alpha", "beta", "Scratch", "Settled"), state.groups.map { it.title })
+    assertEquals(listOf("E", "W", "A", "B", "S", "D"), state.groups.flatMap { it.rows }.map { it.threadId })
+    // Under its project's heading a row says its branch and the agent, as before.
+    assertEquals("j3/site-favourites · Replay", state.groups[3].rows.single().subtitle)
+    // Where a row is not under its project's heading it says where it belongs; for a thread with no project that is "Scratch".
+    assertEquals("Scratch · Replay", state.groups[1].rows.single().subtitle)
+    // Not grouped: one section, and each row says its project.
+    val flat = threadsPanelState(threads, now)
+    assertEquals(listOf("Needs you", "Working", "Done, not settled", "Settled"), flat.groups.map { it.title })
+    assertEquals(listOf("Scratch · Replay", "beta · Replay", "alpha · Replay"), flat.groups[2].rows.map { it.subtitle })
+  }
+
+  // --- what a waiting thread waits for --------------------------------------------------------------------------------
+
+  private val allow = listOf(j3.agents.PermissionChoice("allow", "Allow", true))
+  private fun tool(key: String, title: String, kind: String) = j3.threads.TranscriptItem.ToolCall(key, title, kind, j3.agents.ToolStatus.PENDING)
+  private fun ask(key: String, toolKey: String, title: String, kind: String?) = j3.threads.TranscriptItem.Permission(key, toolKey, title, allow, kind = kind)
+
+  @Test
+  fun `an approval names the command by its first two words, without the folder and the dot-slash`() {
+    val waits = thread("A", "/x/alpha", ThreadState.WAITING)
+    val items = listOf(tool("t1", "./gradlew test --tests ComposerPasteTest", "execute"), ask("p1", "t1", "Run the new test?", "execute"))
+    assertEquals(Waiting("Approval", "gradlew test"), waitingOf(waits, items))
+    assertEquals(listOf("gradlew test", "git status", "ls", "npm run", "", "bazel.cmd test"),
+                 listOf("./gradlew test --tests X", "/usr/bin/git status --short", "ls", "  npm   run build\nrm -rf /", "  ", "./bazel.cmd test //x").map(::commandWords))
+    // A command the request does not match is not named by the tool call's words.
+    assertEquals(Waiting("Approval", "run a command"), waitingOf(waits, listOf(tool("t1", "ls", "read"), ask("p1", "t1", "Run?", "execute").copy(kindMismatch = true))))
+    // An older request that was answered is not what the thread waits for.
+    val two = listOf(tool("t1", "./gradlew test", "execute"), ask("p1", "t1", "Run?", "execute").copy(resolved = true), tool("t2", "Edit Composer.kt", "edit"), ask("p2", "t2", "Edit a file?", "edit"))
+    assertEquals(Waiting("Approval", "Edit Composer.kt"), waitingOf(waits, two))
+    // Nothing open in the transcript yet: the mark alone.
+    assertEquals(Waiting("Approval", null), waitingOf(waits, emptyList()))
+    assertEquals(null, waitingOf(thread("A", "/x/alpha", ThreadState.WORKING), items))
+  }
+
+  @Test
+  fun `a question is said by its first words, without the marks of Markdown, and a plan to review as a plan`() {
+    val asks = thread("A", "/x/alpha", ThreadState.WAITING).copy(question = true)
+    val question = j3.threads.TranscriptItem.Question("q1", "## Which **port** should the `server` use?\nThe default is 8080.", emptyList())
+    assertEquals(Waiting("Question", "Which port should the server use?"), waitingOf(asks, listOf(question)))
+    assertEquals(Waiting("Question", null), waitingOf(asks, listOf(question.copy(resolved = true))))
+    // j3's own question about the setup scripts is a question too.
+    val setup = j3.threads.TranscriptItem.Permission("setup-t1", "", "Run this repository's setup scripts in the new worktree?", allow)
+    assertEquals(Waiting("Question", "Run this repository's setup scripts in the new…"), waitingOf(asks, listOf(setup)))
+    val plan = listOf(tool("t1", "Ready to code?", "switch_mode"), ask("p1", "t1", "Ready to code?\n1. The plan", "switch_mode"))
+    assertEquals(Waiting("Plan", "plan ready for review"), waitingOf(thread("A", "/x/alpha", ThreadState.WAITING), plan))
+  }
+
+  @Test
+  fun `the first words of a text are one line, cut at a word`() {
+    assertEquals("Fix the build", firstWords("\n  Fix the build\nand more", 48))
+    assertEquals("Read the link and the code", firstWords("- Read [the link](https://example.com/x) and *the* _code_", 48))
+    assertEquals("snake_case stays, 2 * 3 too", firstWords("snake_case stays, 2 * 3 too", 48))
+    assertEquals("One two three…", firstWords("One two three four five", 15))
+    assertEquals("", firstWords("  \n ", 48))
   }
 
   @Test
@@ -64,8 +204,6 @@ class ThreadsPanelStateTest {
     fun rows(vararg threads: J3Thread) = threadsPanelState(threads.toList()).groups.flatMap { it.rows }.associate { it.threadId to it.lines }
     val counted = thread("A", "/x/alpha", ThreadState.IDLE).copy(linesAdded = 48, linesRemoved = 6, branch = "j3/site-favourites")
     assertEquals(48 to 6, rows(counted)["A"])
-    // The subtitle stays what it was: the counts are drawn beside it, in their own colours.
-    assertEquals("j3/site-favourites · Replay", threadsPanelState(listOf(counted)).groups.single().rows.single().subtitle)
     assertEquals(null, rows(thread("A", "/x/alpha", ThreadState.IDLE))["A"])
     // Nothing changed: nothing to show.
     assertEquals(null, rows(counted.copy(linesAdded = 0, linesRemoved = 0))["A"])
@@ -90,28 +228,31 @@ class ThreadsPanelStateTest {
       thread("E", "/x/beta", ThreadState.SETTLED),
     )
     val state = threadsPanelState(threads)
-    assertEquals(listOf("Pinned", "Working", "beta", "Settled"), state.groups.map { it.title })
+    assertEquals(listOf("Pinned", "Working", "Done, not settled", "Settled"), state.groups.map { it.title })
     assertEquals(listOf("B", "D"), state.groups[0].rows.map { it.threadId })
-    // Not under its project's heading, a row says where it belongs.
+    // A row says where it belongs.
     assertEquals(listOf("alpha · Replay", "beta · Replay"), state.groups[0].rows.map { it.subtitle })
     assertEquals(listOf("C"), state.groups[2].rows.map { it.threadId })
     // In its own section the heading says it; the row carries no mark.
     assertEquals(listOf(false, false), state.groups[0].rows.map { it.pinMark })
-    // Without a pinned thread the list is as before.
-    assertEquals(listOf("Working", "alpha", "beta", "Settled"), threadsPanelState(threads.map { it.copy(pinned = false) }).groups.map { it.title })
+    // Without a pinned thread the section is not there.
+    assertEquals(listOf("Working", "Done, not settled", "Settled"), threadsPanelState(threads.map { it.copy(pinned = false) }).groups.map { it.title })
   }
 
   @Test
-  fun `a pinned thread that works is in Working, a settled one in Settled, and both carry the pin mark`() {
+  fun `a pinned thread that works is in Working, one that needs the user in Needs you, a settled one in Settled, and all carry the pin mark`() {
     val state = threadsPanelState(listOf(
       thread("A", "/x/alpha", ThreadState.WORKING).copy(pinned = true),
       thread("B", "/x/alpha", ThreadState.WAITING).copy(pinned = true),
       thread("C", "/x/alpha", ThreadState.SETTLED).copy(pinned = true),
       thread("D", "/x/alpha", ThreadState.SETTLED),
-    ))
-    assertEquals(listOf("Working", "Settled"), state.groups.map { it.title })
-    assertEquals(listOf("A" to true, "B" to true), state.groups[0].rows.map { it.threadId to it.pinMark })
-    assertEquals(listOf("C" to true, "D" to false), state.groups[1].rows.map { it.threadId to it.pinMark })
+      failed("F").copy(pinned = true),
+    ), now)
+    assertEquals(listOf("Needs you", "Working", "Settled"), state.groups.map { it.title })
+    // Each thread is in one section.
+    assertEquals(listOf("B" to true, "F" to true), state.groups[0].rows.map { it.threadId to it.pinMark })
+    assertEquals(listOf("A" to true), state.groups[1].rows.map { it.threadId to it.pinMark })
+    assertEquals(listOf("C" to true, "D" to false), state.groups[2].rows.map { it.threadId to it.pinMark })
   }
 
   @Test
@@ -122,7 +263,7 @@ class ThreadsPanelStateTest {
       thread("C", "/x/alpha", ThreadState.IDLE).copy(title = "Share again"),
     ))
     val found = state.search("share")
-    assertEquals(listOf("Pinned", "alpha"), found.groups.map { it.title })
+    assertEquals(listOf("Pinned", "Done, not settled"), found.groups.map { it.title })
     assertEquals(listOf("A"), found.groups[0].rows.map { it.threadId })
     assertEquals(listOf("Pinned"), state.search("other").groups.map { it.title })
   }
@@ -136,7 +277,7 @@ class ThreadsPanelStateTest {
       thread("D", "/x/Working", ThreadState.WORKING),
       thread("E", "/x/Working", ThreadState.IDLE),
       thread("F", "/x/alpha", ThreadState.SETTLED),
-    ))
+    ), byProject = true)
     assertEquals(listOf("Pinned", "Working", "Pinned", "Settled", "Working", "Settled"), state.groups.map { it.title })
     // What the list tells sections apart by, for its rows and for what is closed.
     assertEquals(state.groups.size, state.groups.map { it.id }.toSet().size, state.groups.map { it.id }.toString())
@@ -155,7 +296,7 @@ class ThreadsPanelStateTest {
     )
     assertEquals(listOf("A", "B"), shownInProject(threads, "/x/alpha").map { it.id })
     assertEquals(threads, shownInProject(threads, null))
-    assertEquals(listOf("Pinned", "alpha"), threadsPanelState(shownInProject(threads, "/x/alpha")).groups.map { it.title })
+    assertEquals(listOf("Pinned", "Done, not settled"), threadsPanelState(shownInProject(threads, "/x/alpha")).groups.map { it.title })
   }
 
   @Test
@@ -164,9 +305,6 @@ class ThreadsPanelStateTest {
   }
 
   // --- status vocabulary ---------------------------------------------------------------------------------------------
-
-  private val now = 1_800_000_000_000L
-  private fun idle(change: (J3Thread) -> J3Thread = { it }) = change(thread("A", "/x/alpha", ThreadState.IDLE))
 
   @Test
   fun `the status of a thread comes from what it is doing and how its last turn ended`() {
@@ -203,7 +341,7 @@ class ThreadsPanelStateTest {
   fun `a running thread shows how long its turn has run, an idle one how long ago it last did something`() {
     fun time(t: J3Thread) = threadsPanelState(listOf(t), now).groups.single().rows.single().time
     assertEquals("24s", time(thread("A", "/x", ThreadState.WORKING).copy(turnStartedAt = now - 24_000)))
-    assertEquals("1m 12s", time(thread("A", "/x", ThreadState.WAITING).copy(turnStartedAt = now - 72_000)))
+    assertEquals("1m", time(thread("A", "/x", ThreadState.WAITING).copy(turnStartedAt = now - 72_000)))
     assertEquals("", time(thread("A", "/x", ThreadState.WORKING)))
     assertEquals("7m", time(idle { it.copy(finishedAt = now - 7 * 60_000 - 30_000) }))
     assertEquals("4h", time(idle { it.copy(finishedAt = now - 4 * 3_600_000L - 100) }))
@@ -221,14 +359,6 @@ class ThreadsPanelStateTest {
     assertEquals("59m 59s", elapsed(3599))
     assertEquals("1h 0m", elapsed(3600))
     assertEquals("26h 3m", elapsed(26 * 3600 + 3 * 60 + 9))
-  }
-
-  @Test
-  fun `an idle row shows its branch, a failed row what went wrong`() {
-    fun subtitle(t: J3Thread) = threadsPanelState(listOf(t), now).groups.single().rows.single().subtitle
-    assertEquals("j3/site-favourites · Replay", subtitle(idle { it.copy(branch = "j3/site-favourites") }))
-    assertEquals("Agent process exited (code 1)", subtitle(idle { it.copy(outcome = TurnOutcome.FAILED, problem = "Agent process exited (code 1)", branch = "j3/x") }))
-    assertEquals("Replay", subtitle(idle { it.copy(outcome = TurnOutcome.FAILED, problem = null) }))
   }
 
   // --- undo after settling --------------------------------------------------------------------------------------------
@@ -406,6 +536,8 @@ class ThreadsPanelStateTest {
     val state = threadsPanelState(threads, now)
     assertEquals("2 working · 1 needs you", state.summary)
     assertEquals("C", state.needsYouId)
+    // The heads of the sections say the same numbers.
+    assertEquals(listOf(NEEDS_YOU_ID to 1, WORKING_ID to 2, DONE_ID to 1), state.groups.map { it.id to it.rows.size })
     // The same as numbers, for the bottom bar.
     assertEquals(2 to 1, state.workingCount to state.needsYouCount)
     assertEquals(0 to 0, threadsPanelState(listOf(thread("D", "/x", ThreadState.IDLE)), now).let { it.workingCount to it.needsYouCount })
@@ -419,16 +551,6 @@ class ThreadsPanelStateTest {
     assertEquals("", quiet.summary)
     assertEquals(null, quiet.needsYouId)
   }
-
-  @Test
-  fun `a failed turn also needs the user, but only until they have seen it`() {
-    val failed = idle { it.copy(outcome = TurnOutcome.FAILED, finishedAt = 5, readAt = 0) }
-    assertEquals("1 needs you", threadsPanelState(listOf(failed), now).summary)
-    assertEquals("", threadsPanelState(listOf(failed.copy(readAt = 9)), now).summary)
-    assertEquals("", threadsPanelState(listOf(failed), now, selectedId = "A").summary)
-  }
-
-  private fun limited(until: Long? = now / 1000 + 72 * 60) = idle { it.copy(outcome = TurnOutcome.LIMITED, finishedAt = 5, readAt = 0, limitedUntil = until) }
 
   @Test
   fun `a thread a limit stopped is limited until the limit resets, seen or not`() {
@@ -447,7 +569,7 @@ class ThreadsPanelStateTest {
   @Test
   fun `a limited row says Limited and when the limit resets`() {
     val row = threadsPanelState(listOf(limited()), now).groups.single().rows.single()
-    assertEquals(listOf("Limited", "resets in 1h 12m", "Replay"), listOf(row.statusLabel, row.note, row.subtitle))
+    assertEquals(listOf("Limited", "resets in 1h 12m", "alpha · resets in 1h 12m"), listOf(row.statusLabel, row.note, row.subtitle))
     assertEquals(false, row.live)
     assertEquals("", threadsPanelState(listOf(limited(until = null)), now).groups.single().rows.single().note)
     val over = threadsPanelState(listOf(limited(until = now / 1000 - 1)), now).groups.single().rows.single()
@@ -456,10 +578,8 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `a limited thread needs the user until they have seen it`() {
+  fun `a limited thread needs the user until the limit resets`() {
     assertEquals("1 needs you" to "A", threadsPanelState(listOf(limited()), now).let { it.summary to it.needsYouId })
-    assertEquals("", threadsPanelState(listOf(limited().copy(readAt = 9)), now).summary)
-    assertEquals("", threadsPanelState(listOf(limited()), now, selectedId = "A").summary)
     // Once the limit has reset there is nothing left to do about it.
     assertEquals("", threadsPanelState(listOf(limited(until = now / 1000 - 1)), now).summary)
   }
@@ -500,7 +620,7 @@ class ThreadsPanelStateTest {
       thread("C", "/x/beta", ThreadState.SETTLED).copy(title = "Share page copy"),
     ), now)
     val found = state.search("SHARE")
-    assertEquals(listOf("alpha", "Settled"), found.groups.map { it.title })
+    assertEquals(listOf("Done, not settled", "Settled"), found.groups.map { it.title })
     assertEquals(listOf("A", "C"), found.groups.flatMap { it.rows }.map { it.threadId })
     assertEquals(listOf("C"), state.search("beta").groups.flatMap { it.rows }.map { it.threadId })
     assertEquals(state, state.search("  "))
@@ -593,12 +713,12 @@ class ThreadsPanelStateTest {
   fun `after the turn the row says how many subagents ran, and a thread that had none says nothing`() {
     val done = thread("A", "/x/alpha", ThreadState.IDLE).copy(subagentsRan = 3)
     val row = threadsPanelState(listOf(done, thread("B", "/x/alpha", ThreadState.IDLE).copy(subagentsRan = 1), thread("C", "/x/alpha", ThreadState.IDLE))).groups.single().rows
-    assertEquals(listOf("3 subagents ran · Replay", "1 subagent ran · Replay", "Replay"), row.map { it.subtitle })
+    assertEquals(listOf("3 subagents ran · alpha · Replay", "1 subagent ran · alpha · Replay", "alpha · Replay"), row.map { it.subtitle })
     assertTrue(row.all { it.children.isEmpty() })
     // One that failed stays under the thread after the turn; a settled thread shows none.
     val failed = thread("D", "/x/alpha", ThreadState.IDLE).copy(subagents = listOf(sub("k1", j3.threads.SubagentState.FAILED, endedAt = 2_000), sub("k2", j3.threads.SubagentState.DONE, endedAt = 2_000)))
     assertEquals(listOf("k1"), threadsPanelState(listOf(failed)).groups.single().rows.single().children.map { it.key })
-    assertEquals("2 subagents · Replay", threadsPanelState(listOf(failed)).groups.single().rows.single().subtitle)
+    assertEquals("2 subagents · alpha · Replay", threadsPanelState(listOf(failed)).groups.single().rows.single().subtitle)
     assertEquals(emptyList<SubagentRow>(), threadsPanelState(listOf(failed.copy(state = ThreadState.SETTLED))).groups.single().rows.single().children)
   }
 
@@ -624,7 +744,7 @@ class ThreadsPanelStateTest {
     val state = threadsPanelState(listOf(left), nowMs = 61_000)
     val row = state.groups.single().rows.single()
     assertEquals(emptyList<SubagentRow>(), row.children)
-    assertEquals("j3 was closed.", row.subtitle)
+    assertEquals("alpha · j3 was closed.", row.subtitle)
     assertTrue(!state.ticking)
   }
 }

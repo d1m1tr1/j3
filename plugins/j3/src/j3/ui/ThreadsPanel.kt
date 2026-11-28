@@ -43,6 +43,7 @@ import org.jetbrains.jewel.foundation.theme.JewelTheme
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.em
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.TextField
@@ -103,8 +104,8 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   // Next and Previous go through the rows that are on show, so the list says which those are.
   val shownIds = remember(shown, typed, collapsed) { idsOfShown(shown, typed, collapsed) }
   LaunchedEffect(shownIds) { actions.shown(shownIds) }
-  Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+  Column(Modifier.fillMaxSize()) {
+    Row(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       TextField(state = query, placeholder = { Text("Search threads", color = dim) }, modifier = Modifier.weight(1f))
       DefaultButton(onClick = actions.newThread) { Text("New") }
     }
@@ -120,18 +121,14 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
       }
     }
     else if (shown.groups.isEmpty()) {
-      Text("No thread matches.", color = dim)
+      Text("No thread matches.", color = dim, modifier = Modifier.padding(horizontal = 12.dp))
     }
-    if (state.groups.isNotEmpty()) LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-      for (group in shown.groups) {
+    if (state.groups.isNotEmpty()) LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      for ((at, group) in shown.groups.withIndex()) {
         // While searching, everything found is shown: a match hidden in a closed group would look like no match.
         val isCollapsed = isCollapsed(group.id, query.text.toString(), collapsed)
         item(key = "group:${group.id}") {
-          SectionLabel(
-            group.title, "${group.rows.size}" + if (isCollapsed) " ▸" else "",
-            Modifier.clickable { collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id }
-              .padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 2.dp),
-          )
+          SectionHead(group, first = at == 0, closed = isCollapsed) { collapsed = if (group.id in collapsed) collapsed - group.id else collapsed + group.id }
         }
         if (!isCollapsed) {
           items(group.rows, key = { "${group.id}:${it.threadId}" }) { row ->
@@ -144,7 +141,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
     }
     if (clone != null) {
       Row(
-        Modifier.fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(
@@ -156,7 +153,7 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
     }
     if (bar != null) {
       Row(
-        Modifier.fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().background(JewelTheme.globalColors.borders.normal, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         // The line cuts a long text short: the whole of it is in the tooltip.
@@ -169,15 +166,45 @@ fun ThreadsPanel(state: ThreadsPanelState, actions: ThreadsPanelActions = Thread
   }
 }
 
+/** The size and the line of the title of a row, and of the smaller words of it, as the boards have them. */
+private val TITLE = 13.sp
+private val TITLE_LINE = 19.5.sp
+private val SMALL = 12.sp
+private val SMALL_LINE = 18.sp
+
+/** The head of a section of the list: small capitals with the count at the right. Needs you is amber. A click closes and opens the section. */
+@Composable
+private fun SectionHead(group: ThreadGroup, first: Boolean, closed: Boolean, onClick: () -> Unit) {
+  val ink = if (group.id == NEEDS_YOU_ID) statusColor(ThreadStatus.APPROVAL) else JewelTheme.globalColors.text.info
+  Row(
+    Modifier.fillMaxWidth().semantics { contentDescription = "${group.title}, ${group.rows.size}"; role = Role.Button }.clickable(onClick = onClick)
+      .padding(start = 6.dp, end = 6.dp, top = if (first) 8.dp else 10.dp, bottom = 2.dp).heightIn(min = 16.5.dp),
+    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
+  ) {
+    for (words in listOf(group.title.uppercase(), "${group.rows.size}" + if (closed) " ▸" else "")) {
+      Text(words, color = ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.04.em, lineHeight = 16.5.sp, maxLines = 1)
+    }
+  }
+}
+
+/** The mark of a thread that needs the user: the cause, on a ground of its colour. */
+@Composable
+private fun Chip(text: String, red: Boolean) {
+  Text(
+    text, color = shadeColor(if (red) J3Palette.red else J3Palette.amber), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1,
+    modifier = Modifier.background(shadeColor(if (red) J3Palette.redGround else J3Palette.amberGround), RoundedCornerShape(9.dp)).padding(horizontal = 7.dp),
+  )
+}
+
 /** A small square button with a drawn glyph: the row's controls are buttons, not words. */
 @Composable
 private fun RowButton(label: String, onClick: () -> Unit, glyph: androidx.compose.ui.graphics.drawscope.DrawScope.(Color) -> Unit) {
   val colors = JewelTheme.globalColors
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
-  val shape = RoundedCornerShape(6.dp)
+  val shape = RoundedCornerShape(5.dp)
   Box(
-    Modifier.size(width = 26.dp, height = 22.dp)
+    Modifier.size(width = 22.dp, height = 18.dp)
       .background(if (hovered) colors.borders.normal else colors.panelBackground, shape)
       .border(1.dp, colors.borders.normal, shape)
       .hoverable(source)
@@ -186,7 +213,7 @@ private fun RowButton(label: String, onClick: () -> Unit, glyph: androidx.compos
     contentAlignment = Alignment.Center,
   ) {
     val ink = colors.text.normal
-    Canvas(Modifier.size(14.dp)) { glyph(ink) }
+    Canvas(Modifier.size(12.dp)) { glyph(ink) }
   }
 }
 
@@ -249,52 +276,69 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions, closed: 
 @Composable
 private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
   val dim = JewelTheme.globalColors.text.info
+  // The second line, and the title of a settled thread: quieter than a title.
+  val soft = shadeColor(if (row.selected) J3Palette.onSelection else J3Palette.soft)
   val shape = RoundedCornerShape(6.dp)
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
-  // The thread in front has a filled background; the row under the pointer a fainter one.
+  // The thread in front has the ground of what is picked; the row under the pointer a fainter one.
   val fill = when {
     row.selected -> themeColor(ThemeKeys.SELECTION, J3Palette.selection)
     hovered -> JewelTheme.globalColors.borders.normal.copy(alpha = 0.35f)
     else -> Color.Transparent
   }
-  Column(
-    Modifier.fillMaxWidth().background(fill, shape).hoverable(source).clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = 6.dp),
-    verticalArrangement = Arrangement.spacedBy(2.dp),
-  ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+  val oneLine = row.kind == RowKind.SETTLED
+  Column(Modifier.fillMaxWidth().background(fill, shape).hoverable(source).clickable { actions.open(row.threadId) }.padding(horizontal = 8.dp, vertical = if (oneLine) 5.dp else 6.dp)) {
+    // The lines are as high as the boards have them: 19.5 for the title, 18 for the second line.
+    Row(Modifier.heightIn(min = 19.5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The mark that closes and opens the subagents under the row.
       if (row.children.isNotEmpty()) Text(
         if (closed) "▸" else "▾", color = dim,
         modifier = Modifier.semantics { contentDescription = if (closed) "Show subagents" else "Hide subagents"; role = Role.Button }.clickable(onClick = onToggleChildren),
       )
-      // An unread result is the one thing in the list that asks to be looked at, so its title stands out.
       Text(
-        row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-        fontWeight = if (row.status == ThreadStatus.DONE_UNREAD || row.selected) FontWeight.Medium else null,
+        row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontSize = TITLE, lineHeight = TITLE_LINE,
+        color = if (oneLine) soft else JewelTheme.globalColors.text.normal, fontWeight = if (oneLine) null else FontWeight.Medium,
       )
       if (row.pinMark) Canvas(Modifier.size(11.dp).semantics { contentDescription = "Pinned" }) { pin(dim) }
-      if (row.status != ThreadStatus.IDLE && row.status != ThreadStatus.SETTLED) Text(row.statusLabel, color = statusColor(row.status))
-      else if (row.time.isNotEmpty()) Text(row.time, color = dim)
-    }
-    Row(Modifier.heightIn(min = 22.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      // The subtitle and the counts share what the row's right side leaves; the subtitle gives way first.
-      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(row.subtitle, color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        row.lines?.let { lines ->
-          val (added, removed) = linesText(lines)
-          Text("·", color = dim, fontSize = 12.sp)
-          Text(added, color = statusColor(ThreadStatus.WORKING), fontSize = 12.sp, maxLines = 1)
-          Text(removed, color = statusColor(ThreadStatus.FAILED), fontSize = 12.sp, maxLines = 1)
+      when (row.kind) {
+        RowKind.NEEDS_YOU -> Chip(row.chip, red = row.status == ThreadStatus.FAILED || row.status == ThreadStatus.LIMITED)
+        RowKind.WORKING -> Text(if (row.time.isEmpty()) "●" else "● ${row.time}", color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+        RowKind.DONE -> {
+          // An unread result is the one thing among the done threads that asks to be looked at.
+          if (row.status == ThreadStatus.DONE_UNREAD) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+        }
+        RowKind.SETTLED -> if (hovered) {
+          RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }
+          RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
+        }
+        RowKind.FOUND -> {
+          if (row.statusLabel.isNotEmpty()) Text(row.statusLabel, color = statusColor(row.status), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          else if (row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
         }
       }
-      if (row.live) Text(row.time, color = dim, fontSize = 12.sp)
-      else if (row.note.isNotEmpty()) Text(row.note, color = dim, fontSize = 12.sp, maxLines = 1)
-      // Controls on the row under the pointer and on the one in front; everything else is in the menu.
-      if (hovered || row.selected) {
-        if (row.status == ThreadStatus.SETTLED) RowButton("Reopen thread", { actions.settle(row.threadId, false) }) { back(it) }
-        else if (!row.live) RowButton("Settle thread", { actions.settle(row.threadId, true) }) { check(it) }
-        RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
+    }
+    if (!oneLine) Row(Modifier.heightIn(min = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      // The second line and the counts share what the row's right side leaves; the words give way first.
+      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(row.subtitle, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (row.kind == RowKind.DONE) row.lines?.let { lines ->
+          val (added, removed) = linesText(lines)
+          Text("·", color = soft, fontSize = SMALL, lineHeight = SMALL_LINE)
+          Text(added, color = statusColor(ThreadStatus.WORKING), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+          Text(removed, color = statusColor(ThreadStatus.FAILED), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+        }
+      }
+      if (row.kind == RowKind.NEEDS_YOU && row.time.isNotEmpty()) Text(row.time, color = soft, fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1)
+      // Everything else a thread can do is in its menu, on the row under the pointer.
+      if (hovered) RowButton("More actions", { actions.menu(row.threadId) }) { dots(it) }
+      // Always there, not only under the pointer: settling is what a done thread waits for.
+      if (row.kind == RowKind.DONE) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text("Mark as dealt with; moves to Settled") }) {
+        Text(
+          "Settle", color = shadeColor(J3Palette.blue), fontSize = SMALL, lineHeight = SMALL_LINE, maxLines = 1,
+          modifier = Modifier.semantics { contentDescription = "Settle thread"; role = Role.Button }.clickable { actions.settle(row.threadId, true) },
+        )
       }
     }
   }

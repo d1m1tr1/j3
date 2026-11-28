@@ -1,12 +1,13 @@
 package j3.ui
 
 import j3.agents.AgentDefinitions
-import j3.attention.needsYou
 import j3.palette.PaletteItem
+import j3.permissions.isPlanReview
 import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.threads.SubagentState
 import j3.threads.ThreadState
+import j3.threads.TranscriptItem
 import j3.threads.TurnOutcome
 import j3.usage.duration
 import j3.usage.isLimited
@@ -16,6 +17,98 @@ private const val SCRATCH = "Scratch"
 
 /** The heading of the section of pinned threads. */
 const val PINNED = "Pinned"
+
+/** The ids of the list's own sections, in the order they are shown. */
+const val PINNED_ID = "pinned"
+const val NEEDS_YOU_ID = "needs-you"
+const val WORKING_ID = "working"
+const val DONE_ID = "done"
+const val SETTLED_ID = "settled"
+
+/** How a row of the list is drawn. */
+enum class RowKind {
+  /** Two lines: the title with a mark for the cause, then what the thread waits for and for how long. */
+  NEEDS_YOU,
+
+  /** Two lines: the title with the running time, then where and who. */
+  WORKING,
+
+  /** Two lines: the title with its age, then the project and the lines changed, with Settle at the end. */
+  DONE,
+
+  /** One line: the title, dim. */
+  SETTLED,
+
+  /** A thread that a search found by a message: the title, then the words that were found. */
+  FOUND,
+}
+
+/** What a waiting thread waits for: the word of its mark, and what the second line of its row says. */
+data class Waiting(val chip: String, val what: String?)
+
+/** The most characters of a question that a row shows. */
+private const val QUESTION_SHOWN = 48
+
+/**
+ * What the thread [thread], which waits, waits for, from its transcript [items]: a plan to review, a question with
+ * its first words, or an approval with the short name of the command or the tool. Null for a thread with nothing open.
+ */
+fun waitingOf(thread: J3Thread, items: List<TranscriptItem>): Waiting? {
+  if (thread.state != ThreadState.WAITING) return null
+  if (thread.question) {
+    val open = items.lastOrNull { (it is TranscriptItem.Question && !it.resolved) || (it is TranscriptItem.Permission && !it.resolved && it.toolCallKey.isEmpty()) }
+    val text = when (open) {
+      is TranscriptItem.Question -> open.message
+      is TranscriptItem.Permission -> open.title
+      else -> return Waiting(ThreadStatus.QUESTION.label, null)
+    }
+    return Waiting(ThreadStatus.QUESTION.label, firstWords(text, QUESTION_SHOWN).ifEmpty { null })
+  }
+  val open = items.lastOrNull { it is TranscriptItem.Permission && !it.resolved } as? TranscriptItem.Permission ?: return Waiting(ThreadStatus.APPROVAL.label, null)
+  val tool = items.firstOrNull { it.key == open.toolCallKey } as? TranscriptItem.ToolCall
+  if (isPlanReview(open.kind) || isPlanReview(tool?.kind)) return Waiting("Plan", "plan ready for review")
+  // The tool call says what is asked only when the request is about that call.
+  val title = tool?.takeIf { !open.kindMismatch }?.title.orEmpty()
+  val what = when (open.kind ?: tool?.kind) {
+    "execute" -> commandWords(title).ifEmpty { "run a command" }
+    "edit" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "edit a file" }
+    "delete" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "delete a file" }
+    "move" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "move a file" }
+    "read" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "read a file" }
+    else -> firstWords(title.ifEmpty { open.title }, QUESTION_SHOWN).ifEmpty { null }
+  }
+  return Waiting(ThreadStatus.APPROVAL.label, what)
+}
+
+/**
+ * The short name of a command: its first two words, the program without its folder and without `./`.
+ * `./gradlew test --tests ComposerPasteTest` is `gradlew test`.
+ */
+fun commandWords(command: String): String {
+  val words = command.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+  if (words.isEmpty()) return ""
+  val program = words.first().trimEnd('/').substringAfterLast('/')
+  return j3.ui.chat.plain((listOf(program) + words.drop(1).take(1)).joinToString(" "), QUESTION_SHOWN, oneLine = true)
+}
+
+/**
+ * The first line of [text] for a row of one line: without the marks of Markdown, and cut at a word with `…` when it
+ * has more than [limit] characters.
+ */
+fun firstWords(text: String, limit: Int): String {
+  val line = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return ""
+  val bare = line
+    .replace(Regex("^(#{1,6}\\s+|>\\s*|[-*+]\\s+|\\d+[.)]\\s+)"), "")
+    .replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+    .replace(Regex("(\\*\\*|__|~~|`)"), "")
+    .replace(Regex("(?<![\\w*])[*_](?=\\S)|(?<=\\S)[*_](?![\\w*])"), "")
+    .trim()
+  val plain = j3.ui.chat.plain(bare, limit + 1, oneLine = true)
+  if (bare.length <= limit) return plain
+  val cut = bare.take(limit)
+  val atWord = cut.substringBeforeLast(' ', cut).trimEnd()
+  return j3.ui.chat.plain(atWord.ifEmpty { cut }, limit, oneLine = true).trimEnd('…') + "…"
+}
 
 /** What a thread is to the person looking at the list. */
 enum class ThreadStatus(val label: String) {
@@ -67,6 +160,9 @@ data class ThreadRow(
   val pinMark: Boolean = false,
   /** The thread's subagents that run, wait for the user or failed, under the row. */
   val children: List<SubagentRow> = emptyList(),
+  /** The word of the mark at the right of the title of a thread that needs the user: `Approval`, `Question`, `Plan`, `Failed`, `Limited`. */
+  val chip: String = "",
+  val kind: RowKind = RowKind.DONE,
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -151,7 +247,7 @@ data class ThreadsPanelState(
     for (hit in messageHits) {
       // A thread the list does not show (another project is picked, or it is gone) is not found here either.
       val row = rows[hit.threadId] ?: continue
-      if (found.add(hit.threadId)) byMessage += row.copy(subtitle = hit.snippet, lines = null)
+      if (found.add(hit.threadId)) byMessage += row.copy(subtitle = hit.snippet, lines = null, kind = RowKind.FOUND)
     }
     return copy(groups = if (byMessage.isEmpty()) kept else kept + ThreadGroup("In messages", byMessage, MESSAGES_ID))
   }
@@ -351,6 +447,16 @@ fun elapsed(seconds: Long): String {
   }
 }
 
+/** How long a turn has run, as a row says it: `48s` under a minute, then `6m`, then `1h 5m`. No seconds past a minute. */
+fun shortElapsed(seconds: Long): String {
+  val s = seconds.coerceAtLeast(0)
+  return when {
+    s < 60 -> "${s}s"
+    s < 3600 -> "${s / 60}m"
+    else -> "${s / 3600}h ${s % 3600 / 60}m"
+  }
+}
+
 /** How long ago something happened, roughly: `now`, `7m`, `4h`, `1d`. */
 private fun age(seconds: Long): String = when {
   seconds < 60 -> "now"
@@ -360,63 +466,99 @@ private fun age(seconds: Long): String = when {
 }
 
 /**
- * How the thread list is laid out: the idle threads the user pinned, then what is running, whatever project either
- * belongs to, then each project's other idle threads under the project's folder name, then everything the user has
- * settled. A pinned thread that works is with what is running, and a settled one with the settled. Empty groups are
- * left out.
+ * Whether [thread], whose status is [status], is in Needs you: it waits for an answer, or its last turn failed or
+ * met a limit that has not reset. A failure is there whether or not it was looked at: it stays what the thread
+ * needs until the thread goes on or is settled.
  */
-fun threadsPanelState(threads: List<J3Thread>, nowMs: Long = System.currentTimeMillis(), selectedId: String? = null): ThreadsPanelState {
+fun needsUser(thread: J3Thread, status: ThreadStatus): Boolean =
+  thread.state == ThreadState.WAITING || status == ThreadStatus.FAILED || status == ThreadStatus.LIMITED
+
+/**
+ * How the thread list is laid out, as an inbox: the idle threads the user pinned, then the threads that need the
+ * user, the threads that work, the threads that are done and not settled, and the settled ones. Each thread is in
+ * one section: a pinned thread that needs the user or works is with those, and a settled one with the settled.
+ * Empty sections are left out. [waiting] says what each waiting thread waits for: see [waitingOf]. With [byProject]
+ * the done threads are under their project's folder name, threads without a project last.
+ */
+fun threadsPanelState(
+  threads: List<J3Thread>, nowMs: Long = System.currentTimeMillis(), selectedId: String? = null,
+  waiting: Map<String, Waiting> = emptyMap(), byProject: Boolean = false,
+): ThreadsPanelState {
   // Asked once per thread and not once per use: the answer comes from the file system.
   val scratchIds = threads.filter { Scratch.isScratch(it.projectPath) }.map { it.id }.toSet()
   fun project(thread: J3Thread) =
     if (thread.id in scratchIds) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
   fun agent(thread: J3Thread) = AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
-  fun row(thread: J3Thread, withProject: Boolean, inPinned: Boolean = false): ThreadRow {
-    val status = threadStatus(thread, selected = thread.id == selectedId, nowMs = nowMs)
+  val statuses = threads.associate { it.id to threadStatus(it, selected = it.id == selectedId, nowMs = nowMs) }
+  fun status(thread: J3Thread) = statuses.getValue(thread.id)
+  fun since(atMs: Long?) = atMs?.let { age(((nowMs - it) / 1000).coerceAtLeast(0)) } ?: ""
+  fun row(thread: J3Thread, kind: RowKind, inPinned: Boolean = false, underProject: Boolean = false): ThreadRow {
+    val status = status(thread)
     val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-    val about = when {
-      withProject -> "${project(thread)} · ${agent(thread)}"
-      status == ThreadStatus.FAILED && thread.problem != null -> thread.problem
-      thread.branch != null -> "${thread.branch} · ${agent(thread)}"
-      else -> agent(thread)
+    val lines = if (live) null else thread.linesAdded?.let { added -> thread.linesRemoved?.let { removed -> (added to removed).takeIf { added > 0 || removed > 0 } } }
+    val note = if (status == ThreadStatus.LIMITED) thread.limitedUntil?.let { "resets in ${duration(it - nowMs / 1000)}" } ?: "" else ""
+    val waits = waiting[thread.id].takeIf { thread.state == ThreadState.WAITING }
+    // After the project: what the row is about.
+    val about: List<String?> = when (kind) {
+      RowKind.NEEDS_YOU -> listOf(project(thread), when (status) {
+        ThreadStatus.FAILED -> thread.problem
+        ThreadStatus.LIMITED -> note.ifEmpty { null }
+        else -> waits?.what
+      } ?: agent(thread))
+      RowKind.WORKING -> listOf(project(thread), thread.branch, agent(thread))
+      // Under its project's heading a row does not say the project again.
+      RowKind.DONE -> if (underProject) listOf(thread.branch, agent(thread)) else listOf(project(thread), agent(thread).takeIf { lines == null })
+      RowKind.SETTLED, RowKind.FOUND -> listOf(project(thread), agent(thread))
     }
     return ThreadRow(
       threadId = thread.id,
       title = thread.title,
       // The count comes first: the end of a long subtitle is cut off.
-      subtitle = listOfNotNull(subagentsText(thread), about).joinToString(" · "),
+      subtitle = (listOf(subagentsText(thread)) + about).filterNotNull().joinToString(" · "),
       children = subagentRows(thread, nowMs),
       status = status,
       selected = thread.id == selectedId,
       project = project(thread),
       pinMark = thread.pinned && !inPinned,
-      lines = if (live) null else thread.linesAdded?.let { added -> thread.linesRemoved?.let { removed -> (added to removed).takeIf { added > 0 || removed > 0 } } },
-      note = if (status == ThreadStatus.LIMITED) thread.limitedUntil?.let { "resets in ${duration(it - nowMs / 1000)}" } ?: "" else "",
+      lines = lines,
+      note = note,
+      chip = if (kind != RowKind.NEEDS_YOU) "" else waits?.chip ?: status.label,
+      kind = kind,
       time = when {
-        live -> thread.turnStartedAt?.let { elapsed((nowMs - it) / 1000) } ?: ""
-        else -> thread.finishedAt?.let { age(((nowMs - it) / 1000).coerceAtLeast(0)) } ?: ""
+        thread.state == ThreadState.WORKING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
+        // How long the turn that waits has run.
+        thread.state == ThreadState.WAITING -> thread.turnStartedAt?.let { shortElapsed((nowMs - it) / 1000) } ?: ""
+        else -> since(thread.finishedAt)
       },
     )
   }
 
   val groups = ArrayList<ThreadGroup>()
-  val pinned = threads.filter { it.pinned && it.state == ThreadState.IDLE }
-  if (pinned.isNotEmpty()) groups += ThreadGroup(PINNED, pinned.map { row(it, withProject = true, inPinned = true) })
-  val working = threads.filter { it.state == ThreadState.WORKING || it.state == ThreadState.WAITING }
-  if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, withProject = true) })
-  val idle = threads.filter { it.state == ThreadState.IDLE && !it.pinned }
-  val (scratch, inProjects) = idle.partition { it.id in scratchIds }
-  // A project's section goes by an id of its own kind: its name may be that of one of the list's own sections.
-  for ((name, ofProject) in inProjects.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, withProject = false) }, id = "project:$name")
-  // Threads with no project have nothing to be grouped by, so they share one group after the projects.
-  if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, withProject = false) })
+  val needing = threads.filter { it.state != ThreadState.SETTLED && needsUser(it, status(it)) }
+  val needingIds = needing.mapTo(HashSet()) { it.id }
+  val idle = threads.filter { it.state == ThreadState.IDLE && it.id !in needingIds }
+  val pinned = idle.filter { it.pinned }
+  if (pinned.isNotEmpty()) groups += ThreadGroup(PINNED, pinned.map { row(it, RowKind.DONE, inPinned = true) }, PINNED_ID)
+  if (needing.isNotEmpty()) groups += ThreadGroup("Needs you", needing.map { row(it, RowKind.NEEDS_YOU) }, NEEDS_YOU_ID)
+  val working = threads.filter { it.state == ThreadState.WORKING }
+  if (working.isNotEmpty()) groups += ThreadGroup("Working", working.map { row(it, RowKind.WORKING) }, WORKING_ID)
+  val done = idle.filter { !it.pinned }
+  if (!byProject) {
+    if (done.isNotEmpty()) groups += ThreadGroup("Done, not settled", done.map { row(it, RowKind.DONE) }, DONE_ID)
+  }
+  else {
+    val (scratch, inProjects) = done.partition { it.id in scratchIds }
+    // A project's section goes by an id of its own kind: its name may be that of one of the list's own sections.
+    for ((name, ofProject) in inProjects.groupBy(::project).toSortedMap()) groups += ThreadGroup(name, ofProject.map { row(it, RowKind.DONE, underProject = true) }, id = "project:$name")
+    // Threads with no project have nothing to be grouped by, so they share one group after the projects.
+    if (scratch.isNotEmpty()) groups += ThreadGroup(SCRATCH, scratch.map { row(it, RowKind.DONE, underProject = true) }, id = "scratch")
+  }
   val settled = threads.filter { it.state == ThreadState.SETTLED }
-  if (settled.isNotEmpty()) groups += ThreadGroup("Settled", settled.map { row(it, withProject = true) })
-  val needsYou = needsYou(threads, selectedId, nowMs)
-  val workingCount = threads.count { it.state == ThreadState.WORKING }
+  if (settled.isNotEmpty()) groups += ThreadGroup("Settled", settled.map { row(it, RowKind.SETTLED) }, SETTLED_ID)
+  // The bottom bar counts what the sections hold: its numbers and the heads of the sections agree.
   val summary = listOfNotNull(
-    workingCount.takeIf { it > 0 }?.let { "$it working" },
-    needsYou.size.takeIf { it > 0 }?.let { if (it == 1) "1 needs you" else "$it need you" },
+    working.size.takeIf { it > 0 }?.let { "$it working" },
+    needing.size.takeIf { it > 0 }?.let { if (it == 1) "1 needs you" else "$it need you" },
   ).joinToString(" · ")
-  return ThreadsPanelState(groups, summary, needsYou.firstOrNull()?.id, needsYou.size, workingCount)
+  return ThreadsPanelState(groups, summary, needing.firstOrNull()?.id, needing.size, working.size)
 }

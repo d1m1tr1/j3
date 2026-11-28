@@ -64,6 +64,12 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
     toolWindow.setTitleActions(listOf(object : DumbAwareAction("New Thread", "Start a new thread", AllIcons.General.Add) {
       override fun actionPerformed(e: AnActionEvent) = controller.actions.newThread()
     }))
+    // In the menu of the header's three dots.
+    toolWindow.setAdditionalGearActions(DefaultActionGroup(object : com.intellij.openapi.project.DumbAwareToggleAction("Group by Project", "Show the done threads under their projects", null) {
+      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+      override fun isSelected(e: AnActionEvent) = controller.byProject.value
+      override fun setSelected(e: AnActionEvent, state: Boolean) = controller.groupByProject(state)
+    }))
     // The tool window is already titled "Threads"; an untitled single tab avoids showing the word twice.
     toolWindow.addComposeTab("") {
       val state by controller.state.collectAsState()
@@ -86,6 +92,24 @@ internal class ThreadsController(private val project: Project, private val scope
 
   // Declared before `_state`: reading the list fills it.
   private val _front = MutableStateFlow<FrontThread?>(null)
+
+  /**
+   * What each waiting thread waits for, as its row says it. Read from the transcripts off the UI thread when the
+   * threads change, and kept: the list is also read on the UI thread. Declared before `_state`: reading the list uses it.
+   */
+  private val waiting = MutableStateFlow<Map<String, Waiting>>(emptyMap())
+
+  private fun readWaiting(): Map<String, Waiting> = sessions.store.list().filter { it.state == ThreadState.WAITING }
+    .mapNotNull { thread -> waitingOf(thread, sessions.store.peekTranscript(thread.id))?.let { thread.id to it } }.toMap()
+
+  /** Whether the done threads are shown under their projects. Kept between starts. Declared before `_state`: reading the list uses it. */
+  val byProject = MutableStateFlow(com.intellij.ide.util.PropertiesComponent.getInstance().getBoolean(GROUP_BY_PROJECT_KEY))
+
+  fun groupByProject(on: Boolean) {
+    byProject.value = on
+    com.intellij.ide.util.PropertiesComponent.getInstance().setValue(GROUP_BY_PROJECT_KEY, on)
+    refresh()
+  }
 
   /** The thread whose tab is in front, for the actions with a key. Kept here so that they read nothing else. */
   val front: StateFlow<FrontThread?> = _front
@@ -127,7 +151,7 @@ internal class ThreadsController(private val project: Project, private val scope
     val all = sessions.store.list().filter { !sessions.isDeleting(it.id) }
     val selected = project.service<ThreadPanelController>().visible.value
     _front.value = frontThread(all.firstOrNull { it.id == selected })
-    val shown = threadsPanelState(shownInProject(all, projectFilter.value), selectedId = selected)
+    val shown = threadsPanelState(shownInProject(all, projectFilter.value), selectedId = selected, waiting = waiting.value, byProject = byProject.value)
     if (projectFilter.value == null) return shown
     // What needs the user is about every thread, whichever project is being looked at.
     val everything = threadsPanelState(all, selectedId = selected)
@@ -271,6 +295,8 @@ internal class ThreadsController(private val project: Project, private val scope
   init {
     scope.launch {
       sessions.store.revision.collect {
+        // Before the list is read: a thread that began to wait is shown with what it waits for.
+        waiting.value = readWaiting()
         refresh()
         project.service<ThreadFiles>().refreshTitles()
       }
@@ -471,6 +497,7 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 }
 
+private const val GROUP_BY_PROJECT_KEY = "j3.threads.groupByProject"
 private const val BAR_MS = 8_000L
 private const val SEARCH_PAUSE_MS = 150L
 
@@ -478,4 +505,4 @@ private const val SEARCH_PAUSE_MS = 150L
 private const val MESSAGE_HITS = 50
 
 /** The groups the list shows closed until the user opens them. */
-internal val INITIALLY_COLLAPSED = setOf("Settled")
+internal val INITIALLY_COLLAPSED = setOf(SETTLED_ID)

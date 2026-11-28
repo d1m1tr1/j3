@@ -138,6 +138,7 @@ internal class DevCommands : ProjectActivity {
           }
           "layout" -> layout(project)
           "board1" -> board1(project)
+          "inbox" -> inbox(project)
           "statusbar" -> {
             // What the bottom bar says, and which of the platform's widgets are still on.
             delay(1500)
@@ -454,6 +455,35 @@ internal class DevCommands : ProjectActivity {
     val states = (busy.map { it.first } + thread.id).map { id -> sessions.store.get(id)?.let { "${it.title}=${it.state}" } }
     LOG.info("j3 dev board1: threads=$states queued=${session.queued.value.size} bar=[${j3.ui.J3StatusWidgetFactory.describe(project)}] run=${controller.runBar.value?.widget}")
     frame(project, "shell")
+  }
+
+  /**
+   * Every section of the thread list with rows in it, from Replay threads on the dev repository, and then the state
+   * of board 1: a pinned thread, one that failed and one that met a limit, an unread and a read done thread, three
+   * settled ones. No turn is played for them: their records are written as such turns leave them. The line says
+   * each section with its rows; the picture is `dev-frame-shell.png`. `dev-clean` ends it.
+   */
+  private suspend fun inbox(project: Project) {
+    val store = ThreadSessions.getInstance().store
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val now = System.currentTimeMillis()
+    fun make(title: String, change: (j3.threads.J3Thread) -> j3.threads.J3Thread) {
+      val thread = store.create(repository, AgentDefinitions.replay.id, null, title)
+      rememberDevThread(thread.id)
+      store.update(thread.id) { change(it.copy(title = title)) }
+    }
+    val done = j3.threads.TurnOutcome.DONE
+    for (title in listOf("Stop button and bar", "This turn scope", "ACP notes")) make(title) { it.copy(state = ThreadState.SETTLED, outcome = done, finishedAt = now - 3 * 3_600_000L, readAt = now) }
+    make("Usage popup") { it.copy(outcome = done, finishedAt = now - 60_000, readAt = 0, linesAdded = 486, linesRemoved = 5) }
+    make("Clone a project") { it.copy(outcome = done, finishedAt = now - 7 * 60_000, readAt = now) }
+    make("Snapshot restore") { it.copy(outcome = j3.threads.TurnOutcome.FAILED, finishedAt = now - 2 * 60_000, readAt = now, problem = "Agent process exited (code 1)") }
+    make("Rewind from here") { it.copy(outcome = j3.threads.TurnOutcome.LIMITED, finishedAt = now - 5 * 60_000, readAt = now, limitedUntil = now / 1000 + 72 * 60) }
+    make("Palette search") { it.copy(pinned = true, outcome = done, finishedAt = now - 2 * 3_600_000L, readAt = now) }
+    board1(project)
+    val state = project.service<j3.ui.ThreadsController>().state.value
+    LOG.info("j3 dev inbox: " + state.groups.joinToString("; ") { group -> "${group.title} ${group.rows.size}=" + group.rows.map { "${it.title} [${it.chip}] ${it.subtitle} ${it.time}".trim() } } +
+             " needsYou=${state.needsYouCount} working=${state.workingCount}")
   }
 
   /** Brings a tool window of the j3 window up, as a click on its stripe button does. */

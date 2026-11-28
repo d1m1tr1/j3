@@ -24,13 +24,15 @@ class ThreadsSearchTest {
   @Test
   fun `threads found by title or project come first, then the threads found only by a message, with the snippet under the title`() {
     val found = state.search("share", listOf(hit("C", "t2-a", "…we share the token…"), hit("B", "t1-u", "share it")))
-    assertEquals(listOf("alpha", "In messages"), found.groups.map { it.title })
+    assertEquals(listOf("Done, not settled", "In messages"), found.groups.map { it.title })
     assertEquals(listOf("A"), found.groups[0].rows.map { it.threadId })
     // In the order the hits came: the index gives the newest first.
     assertEquals(listOf("C" to "…we share the token…", "B" to "share it"), found.groups[1].rows.map { it.threadId to it.subtitle })
     // The row is the thread's own row otherwise: its title, status and project.
     assertEquals(listOf("Dark mode" to ThreadStatus.SETTLED, "Billing page" to ThreadStatus.IDLE), found.groups[1].rows.map { it.title to it.status })
     assertEquals(MESSAGES_ID, found.groups[1].id)
+    // A thread found by a message is drawn with the words that were found under its title, a settled one too.
+    assertEquals(listOf(RowKind.FOUND, RowKind.FOUND), found.groups[1].rows.map { it.kind })
     assertTrue(found.groups.map { it.id }.toSet().size == 2)
   }
 
@@ -38,7 +40,7 @@ class ThreadsSearchTest {
   fun `each thread is shown once - by its title when that matches, and once for many messages`() {
     val found = state.search("share", listOf(hit("A", "t1-u", "share one"), hit("B", "t3-a", "share newest"), hit("B", "t1-u", "share oldest")))
     assertEquals(listOf("A", "B"), found.groups.flatMap { it.rows }.map { it.threadId })
-    assertEquals("Replay", found.groups[0].rows.single().subtitle)
+    assertEquals("alpha · Replay", found.groups[0].rows.single().subtitle)
     assertEquals("share newest", found.groups[1].rows.single().subtitle)
   }
 
