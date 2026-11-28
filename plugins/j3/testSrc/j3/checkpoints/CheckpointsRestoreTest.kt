@@ -1001,6 +1001,79 @@ class CheckpointsRestoreTest {
     assertEquals(mapOf("README.md" to "hello\n"), files(repo))
   }
 
+  private fun tree(repo: Path, vararg entries: String): String {
+    val made = j3.git.runGit(repo.toString(), "mktree", "-z", "--missing", stdin = entries.joinToString("") { "$it\u0000" }.toByteArray())
+    assertTrue(made.ok, made.reason())
+    return made.output
+  }
+
+  /** Makes snapshot 0 of the thread from a tree that has `README.md` and the [entries]: a ref that something else than j3 wrote. */
+  private fun snapshotNotOfJ3(repo: Path, vararg entries: String): String {
+    val top = tree(repo, "100644 blob ${git(repo, "rev-parse", "HEAD:README.md")}\tREADME.md", *entries)
+    val commit = git(repo, "commit-tree", top, "-m", "not made by j3")
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, commit)
+    return commit
+  }
+
+  private fun assertRefusedWhole(repo: Path, entry: String) {
+    val before = files(repo)
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.list().single()
+    assertTrue(entry in git(repo, "ls-tree", "-r", target.commit), "the snapshot does not have $entry")
+    val result = checkpoints.restore(target)!!
+    assertEquals(before, files(repo))
+    assertEquals("This snapshot holds entries j3 never records, so nothing was changed.", result.problem)
+    assertEquals(listOf(0, 0), listOf(result.restored, result.deleted))
+    assertEquals(emptyList<String>(), result.skipped)
+    assertEquals("before restore", result.safety.label)
+  }
+
+  @Test
+  fun `a snapshot that holds a repository of its own is refused whole`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    snapshotNotOfJ3(repo, "160000 commit ${"1".repeat(40)}\tItem")
+    Files.createDirectories(repo.resolve("item"))
+    Files.writeString(repo.resolve("item/file"), "made since\n")
+    Files.writeString(repo.resolve("README.md"), "changed since\n")
+    assertRefusedWhole(repo, "160000 commit ${"1".repeat(40)}\tItem")
+  }
+
+  @Test
+  fun `a snapshot that holds a path inside a git folder is refused whole`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    val bytes = blob(repo, "x\n".toByteArray())
+    snapshotNotOfJ3(repo, "040000 tree ${tree(repo, "040000 tree ${tree(repo, "100644 blob $bytes\tconfig")}\t.Git")}\titem")
+    Files.writeString(repo.resolve("item"), "made since\n")
+    Files.writeString(repo.resolve("README.md"), "changed since\n")
+    assertRefusedWhole(repo, "\titem/.Git/config")
+  }
+
+  @Test
+  fun `a snapshot that holds a path that leaves its folder is refused whole`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    val bytes = blob(repo, "x\n".toByteArray())
+    snapshotNotOfJ3(repo, "040000 tree ${tree(repo, "040000 tree ${tree(repo, "100644 blob $bytes\tfile")}\t..")}\titem")
+    Files.writeString(repo.resolve("item"), "made since\n")
+    Files.writeString(repo.resolve("README.md"), "changed since\n")
+    assertRefusedWhole(repo, "\titem/../file")
+  }
+
+  @Test
+  fun `a file that was written counts also when its folder fails to close`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    Files.createDirectories(repo.resolve("dir"))
+    Files.writeString(repo.resolve("dir/file"), "as the snapshot has it\n")
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("first")!!
+    Files.writeString(repo.resolve("dir/file"), "changed since\n")
+    checkpoints.afterClose = { throw java.io.IOException("the folder did not close") }
+    val result = checkpoints.restore(target)!!
+    assertEquals("the folder did not close.", result.problem)
+    assertEquals("as the snapshot has it\n", Files.readString(repo.resolve("dir/file")))
+    assertEquals(listOf(1, 0), listOf(result.restored, result.deleted))
+    assertEquals(emptyList<String>(), result.skipped)
+  }
+
   /** The names the folder lists, as the disk has them. */
   private fun listed(folder: Path): List<String> = Files.list(folder).use { all -> all.map { it.fileName.toString() }.filter { it != ".git" }.sorted().toList() }
 

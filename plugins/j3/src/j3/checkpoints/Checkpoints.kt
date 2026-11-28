@@ -115,6 +115,9 @@ class Checkpoints(
   /** A seam for tests: runs in a restore after the last change, before the folders it held open are closed. */
   internal var afterChanges: (() -> Unit)? = null
 
+  /** A seam for tests: runs in a restore after a folder below the thread's folder was closed. What it throws is a close that failed. */
+  internal var afterClose: (() -> Unit)? = null
+
   /** A seam for tests: the restore makes folders and links as it does on a system without [NativeFolders]. */
   internal var onlyJdk = false
 
@@ -271,6 +274,9 @@ class Checkpoints(
    * from `git cat-file` and are written as they are. The repository's index and `HEAD` are not written.
    * A file whose name is not valid UTF-8 is neither written nor removed, whatever [target] has at that name.
    *
+   * A snapshot whose tree holds what j3 never records is refused whole, before any change: a repository of its own,
+   * a path with a `.git`, `.` or `..` in it, or an entry that is no file, program or link. Something else wrote that ref.
+   *
    * What a restore leaves is settled before the first change. A link that cannot be made is read from the snapshot
    * first, and nothing in its place is removed for it. Two paths of the snapshots that are one entry on this disk
    * (`A` and `a`) in one snapshot are both left: a change at one would be a change at the other. So are a file
@@ -312,6 +318,13 @@ class Checkpoints(
   /** The restore itself, after the snapshot [taken] of the folder as it is. */
   private fun putBack(settings: Map<String, String>, root: Path, rootKey: Any, taken: Taken, target: Checkpoint): RestoreResult {
     val safety = taken.snapshot
+    val own = try {
+      madeByJ3(settings, target)
+    }
+    catch (e: IOException) {
+      return RestoreResult(0, 0, safety, problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + ".")
+    }
+    if (!own) return RestoreResult(0, 0, safety, problem = NOT_OF_J3)
     val raw = git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", safety.commit, target.commit, maxOutputBytes = MAX_LIST_BYTES)
     if (!raw.ok) return RestoreResult(0, 0, safety, problem = raw.reason())
     val skipped = ArrayList<String>()
@@ -420,6 +433,23 @@ class Checkpoints(
       did.copy(problem = did.problem ?: stopped(e))
     }
     return done.copy(unnamed = unnamed.size)
+  }
+
+  /**
+   * Whether the tree of [target] holds only what a snapshot of j3 records ([treeOfNow]): files, programs and links,
+   * at paths that stay inside the folder and outside every `.git`. A tree with a repository of its own or with
+   * another path is of a ref that something else wrote. Fails when git cannot list the tree.
+   */
+  private fun madeByJ3(settings: Map<String, String>, target: Checkpoint): Boolean {
+    val listed = git(settings, "ls-tree", "-r", "-z", target.commit, maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
+    if (!listed.ok) throw IOException(listed.reason())
+    return listed.rawFields().all { field ->
+      // `<mode> <type> <object>`, a tab, the path. A name is bytes: each byte is one character here.
+      val entry = nameKey(field)
+      val mode = entry.substringBefore(' ')
+      val names = entry.substringAfter('\t', "").split('/')
+      (mode == FILE || mode == PROGRAM || mode == LINK) && names.none { it.isEmpty() || it == "." || it == ".." || it.equals(".git", ignoreCase = true) }
+    }
   }
 
   /**
@@ -557,9 +587,10 @@ class Checkpoints(
                 val header = readLine(input)
                 val size = header.removePrefix("${write.id} blob ").toLongOrNull()
                 if (size == null || !header.startsWith("${write.id} blob ")) throw IOException("the snapshot does not have the bytes of ${write.path}")
-                val made = put(hands, write, input, size)
+                // Counted when the file is there: a failure after that does not take it out of the count.
+                val made = put(hands, write, input, size) { restored++ }
                 if (input.read() != '\n'.code) throw IOException("git ended the bytes of ${write.path} in a form j3 does not know")
-                if (made) restored++ else skipped += write.path
+                if (!made) skipped += write.path
               }
             }
           }
@@ -649,7 +680,10 @@ class Checkpoints(
       return block(opened)
     }
     finally {
-      if (opened !== hands.top) opened.close()
+      if (opened !== hands.top) {
+        opened.close()
+        afterClose?.invoke()
+      }
     }
   }
 
@@ -715,12 +749,12 @@ class Checkpoints(
    * Makes the file or link of [write] anew from the next [size] bytes of [input]. What lies there is removed first,
    * not written into: a link is not followed, and another name for the same file keeps its bytes. A file that
    * replaces a file keeps who may read and write it. Everything happens through the file's folder as [inFolder]
-   * opens it. A link is made as [make] says.
+   * opens it. A link is made as [make] says. [done] runs when the file or link is complete, before its folder is closed.
    *
    * False, and nothing at the path is changed, for a link that names a place whose bytes are not valid UTF-8: as
    * text they would name another place.
    */
-  private fun put(hands: Hands, write: Write, input: InputStream, size: Long): Boolean {
+  private fun put(hands: Hands, write: Write, input: InputStream, size: Long, done: () -> Unit): Boolean {
     val file = write.file
     val name = file.fileName
     val place = if (write.mode != LINK) null else {
@@ -747,6 +781,7 @@ class Checkpoints(
       if (place != null) {
         make(hands, folder, file, link = place)
         if (kind(folder, name)?.isSymbolicLink != true) throw IOException("${write.path} no longer lies in the folder")
+        done()
         return@inFolder
       }
       java.nio.channels.Channels.newOutputStream(folder.newByteChannel(name, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))).use { out ->
@@ -759,7 +794,11 @@ class Checkpoints(
           left -= read
         }
       }
-      val view = posix(folder, name) ?: return@inFolder
+      val view = posix(folder, name)
+      if (view == null) {
+        done()
+        return@inFolder
+      }
       val wanted = HashSet(permissions ?: view.readAttributes().permissions())
       if (write.mode == PROGRAM) {
         wanted += PosixFilePermission.OWNER_EXECUTE
@@ -768,6 +807,7 @@ class Checkpoints(
       }
       else wanted -= setOf(PosixFilePermission.OWNER_EXECUTE, PosixFilePermission.GROUP_EXECUTE, PosixFilePermission.OTHERS_EXECUTE)
       view.setPermissions(wanted)
+      done()
     }
     return true
   }
@@ -1035,6 +1075,7 @@ class Checkpoints(
       "GIT_ATTR_SOURCE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_EXTERNAL_DIFF",
     )
     private const val GITLINK = "160000"
+    private const val NOT_OF_J3 = "This snapshot holds entries j3 never records, so nothing was changed."
     private val SAFE_ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
     private val OBJECT_ID = Regex("[0-9a-f]{40,64}")
   }
