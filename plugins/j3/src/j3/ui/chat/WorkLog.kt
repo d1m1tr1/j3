@@ -217,7 +217,8 @@ fun workLog(
         is TranscriptItem.AgentMessage -> if (item.text.length > HEAD || item.text.isNotBlank()) out += WorkRow.Say(item)
         is TranscriptItem.Thought -> out += WorkRow.Step(StepLine(
           item.key, StepKind.THOUGHT, StepEnd.DONE, "Thought",
-          plain(item.text.take(TARGET_LIMIT * 4).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim(), TARGET_LIMIT, oneLine = true),
+          // One line: the marks of markdown are taken off. Opened, the thought is drawn as markdown.
+          plain(plainLine(item.text.take(TARGET_LIMIT * 4)), TARGET_LIMIT, oneLine = true),
           "", null, null, null, false,
         ))
         is TranscriptItem.Plan -> out += WorkRow.Plan(item)

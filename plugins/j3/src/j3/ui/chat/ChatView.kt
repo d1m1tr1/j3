@@ -365,15 +365,16 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
       // The markdown as the agent wrote it, which is what pastes well elsewhere.
       CopyLink(item.text)
     }
-    is TranscriptItem.Thought -> Text(item.text, color = colors.text.info, fontStyle = FontStyle.Italic)
+    is TranscriptItem.Thought -> MarkdownMessage(item.text)
     is TranscriptItem.Plan -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
       Text("Plan", color = colors.text.info)
-      for (entry in item.entries) Text((if (entry.done) "☑ " else "☐ ") + entry.text)
+      MarkdownMessage(planMarkdown(item.entries))
     }
     is TranscriptItem.ToolCall -> ToolCallView(item, onOpenDiff)
     is TranscriptItem.Permission -> PermissionView(item, model)
     is TranscriptItem.Question -> QuestionView(item, model)
-    is TranscriptItem.Notice -> Text(item.text, color = if (item.isError) colors.text.error else colors.text.info)
+    // One quiet line, in its colour. What it says in bold or as code is drawn so; an error is shown as it came.
+    is TranscriptItem.Notice -> if (item.isError) Text(item.text, color = colors.text.error) else Text(styled(item.text), color = colors.text.info)
     is TranscriptItem.Cut -> CutView(item, model)
   }
 }
@@ -534,7 +535,7 @@ private fun PlanCardView(card: PlanCard, onAnswer: (String) -> Unit) {
   }
 }
 
-private fun styled(text: String): AnnotatedString = buildAnnotatedString {
+internal fun styled(text: String): AnnotatedString = buildAnnotatedString {
   for (span in inlineSpans(text)) {
     when (span.style) {
       InlineStyle.PLAIN -> append(span.text)

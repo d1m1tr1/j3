@@ -73,7 +73,9 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
  */
 @OptIn(ExperimentalJewelApi::class)
 @Composable
-fun MarkdownMessage(text: String, modifier: Modifier = Modifier) {
+fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier) {
+  // The boxes of task lists as marks: see [taskMarks]. What is copied from a message is the text as the agent wrote it.
+  val text = remember(markdown) { taskMarks(markdown) }
   val processor = JewelTheme.markdownProcessor
   var parts by remember { mutableStateOf(ParsedMessages.get(text)) }
   LaunchedEffect(text) {

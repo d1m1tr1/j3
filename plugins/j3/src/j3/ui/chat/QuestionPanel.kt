@@ -176,12 +176,13 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, onAnswer
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(question.message, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+      // The agent's own words: drawn as markdown, as its messages are.
+      MarkdownMessage(question.message, Modifier.weight(1f))
       if (fields.size > 1) Text("${index + 1} of ${fields.size}", color = colors.text.info)
     }
     if (field != null) {
-      if (field.title != question.message) Text(field.title, fontWeight = FontWeight.Medium)
-      field.description?.takeIf { it != question.message }?.let { Text(it, color = colors.text.info) }
+      if (field.title != question.message) Text(styled(field.title), fontWeight = FontWeight.Medium)
+      field.description?.takeIf { it != question.message }?.let { MarkdownMessage(it) }
       val chosen = draft.choices[field.id].orEmpty()
       Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         field.options.forEachIndexed { place, option ->
@@ -194,8 +195,8 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, onAnswer
             // A round mark for one answer, a square one for several.
             Text(if (field.multiple) (if (on) "☑" else "☐") else (if (on) "◉" else "○"), color = if (on) colors.outlines.focused else colors.text.info)
             Column(Modifier.weight(1f)) {
-              Text(option.label, fontWeight = FontWeight.Medium)
-              option.description?.let { Text(it, color = colors.text.info) }
+              Text(styled(option.label), fontWeight = FontWeight.Medium)
+              option.description?.let { MarkdownMessage(it) }
             }
             if (place < DIGITS.size) Text("${place + 1}", color = colors.text.info)
           }

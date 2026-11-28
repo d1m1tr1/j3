@@ -208,7 +208,8 @@ private fun StepView(line: StepLine, context: LogContext) {
       .border(1.dp, themeColor(ThemeKeys.HOVER, J3Palette.hover), RoundedCornerShape(6.dp)).padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Text(opened.detail.command, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontStyle = if (line.kind == StepKind.THOUGHT) FontStyle.Italic else FontStyle.Normal)
+    // A thought is the agent's own text: drawn as markdown. A command is a command.
+    if (line.kind == StepKind.THOUGHT) MarkdownMessage(opened.command.take(THOUGHT_DRAWN)) else Text(opened.detail.command, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
     opened.detail.output?.let { output ->
       // The lines shown are the last ones: what is left out is above them.
       if (opened.detail.moreLines > 0) Text("… ${opened.detail.moreLines} more lines", color = dim, fontSize = 12.sp)
@@ -277,6 +278,7 @@ private fun StepRow(line: StepLine, fold: Boolean?, extra: String?, onOpenDiff: 
 }
 
 /** How far the rows of a log stand in from its head, how wide the column of their words is, and the space after it. */
+private const val THOUGHT_DRAWN = 20_000
 private val LOG_INDENT = 18.dp
 private val LABEL_WIDTH = 54.dp
 private val LOG_GAP = 10.dp

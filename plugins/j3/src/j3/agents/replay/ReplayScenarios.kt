@@ -66,9 +66,40 @@ internal object ReplayScenarios {
     "subagents" -> subagents
     "worklog" -> workLog
     "markdown" -> message(MARKDOWN, 6)
+    "markdown-all" -> listOf(ReplayStep.Send(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("Check the **resolver** first, then `ShareLink.kt`.\n\n- [x] read it\n- [ ] change it")))) + message(MARKDOWN_ALL, 8)
     "markdown-cut" -> message(MARKDOWN.substringBefore("  links.find"), 3)
     else -> showcase
   }
+
+  /** An answer with every construct of markdown that j3 draws, each once. */
+  private val MARKDOWN_ALL = """
+    ## What changed
+
+    Links carry an `expiresAt` now. The resolver **refuses** them after that time, *whoever* asks. ~~Old links keep working.~~ See [the notes](https://example.com/docs/links).
+
+    - New column in migration `0042`
+      - with an index
+      - and a default
+    - A check in `ShareLink.resolve`
+
+    1. Run the migration
+    2. Restart
+
+    - [x] Column added
+    - [ ] Old links cleaned up
+
+    > Links older than seven days are gone for good.
+
+    ```kotlin
+    fun resolve(token: String, now: Instant): Draft? =
+      links.find(token)?.takeIf { it.expiresAt > now }?.draft()
+    ```
+
+    | Case | Result |
+    |---|---|
+    | Link younger than 7 days | opens the draft |
+    | Older | 404 |
+  """.trimIndent()
 
   /** An answer with every kind of markdown the chat draws. */
   private val MARKDOWN = """

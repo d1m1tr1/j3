@@ -249,6 +249,7 @@ internal class DevCommands : ProjectActivity {
           }
           "agent-start" -> agentStartCommand()
           "markdown" -> say(project, "markdown")
+          "markdown-all" -> say(project, "markdown-all")
           "find" -> {
             say(project, "markdown")
             ThreadSessions.getInstance().store.list().firstOrNull()?.let { j3.ui.chat.FindRequests.open(it.id, "link") }
