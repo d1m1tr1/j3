@@ -800,20 +800,25 @@ class ThreadSessionTest {
       val store = ThreadStore()
       val project = java.nio.file.Files.createDirectories(home.resolve("project")).toRealPath().toString()
       val id = store.create(project, "fake", null, "New thread").id
-      val folders = j3.worktrees.AgentFolders()
+      val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val folders = object : j3.worktrees.AgentFolders() {
+        override suspend fun starting(folder: String, giveUp: kotlinx.coroutines.Deferred<Unit>?): String? {
+          asked.complete(Unit)
+          return super.starting(folder, giveUp)
+        }
+      }
       val session = ThreadSession(id, store, startedIn(started, kotlinx.coroutines.CompletableDeferred(Unit)), background, folders = folders)
       val taken = folders.take(project)!!
       val turn = launch { session.send("one") }
-      kotlinx.coroutines.withTimeout(10_000) { while (store.get(id)?.turnStartedAt == null) delay(20) }
-      // The turn waits for the folder by now.
-      delay(300)
+      // The turn has asked for the folder: it is past every look at Stop that comes before the wait.
+      kotlinx.coroutines.withTimeout(10_000) { asked.await() }
       session.stop()
       val ended = kotlinx.coroutines.withTimeoutOrNull(5_000) { turn.join() } != null
       try {
         assertTrue(ended, "the turn still waits for the folder after Stop")
         assertEquals(emptyList<String>(), started.toList())
         assertEquals(listOf("Stopped."), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
-        assertEquals(ThreadState.IDLE, store.get(id)?.state)
+        assertEquals(listOf<Any?>(ThreadState.IDLE, j3.threads.TurnOutcome.STOPPED), listOf(store.get(id)?.state, store.get(id)?.outcome))
       }
       finally {
         folders.release(taken)
