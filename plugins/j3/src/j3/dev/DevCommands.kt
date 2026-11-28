@@ -738,11 +738,22 @@ internal class DevCommands : ProjectActivity {
     fun pids() = terminals.of(thread.id).mapNotNull { com.intellij.terminal.JBTerminalWidget.asJediTermWidget(it.widget.widget)?.processTtyConnector?.process?.pid() }
     val shells = withContext(Dispatchers.EDT) { pids() }
     frame(project)
+    // Another thread comes to the front and this one comes back: its terminals and their shells must still be there.
+    val other = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(other.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(other.id), true) }
+    delay(2500)
+    val away = withContext(Dispatchers.EDT) { tab?.describe() }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(2500)
+    val back = withContext(Dispatchers.EDT) { tab?.describe() }
+    val survived = shells.count { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) }
+    val switched = "afterSwitch=[away=[$away] back=[$back] shellsAlive=$survived of ${shells.size} connected=${withContext(Dispatchers.EDT) { pids().size }}]"
     sessions.store.update(thread.id) { it.copy(state = ThreadState.SETTLED) }
     delay(3000)
     val left = withContext(Dispatchers.EDT) { terminals.of(thread.id).size }
     val alive = shells.count { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) }
-    LOG.info("j3 dev terminal-tab: tab=[$seen] wrote=$wrote workDir=$repository userShell=${System.getenv("SHELL")} shells=${shells.size} afterSettle=[terminals=$left shellsAlive=$alive]")
+    LOG.info("j3 dev terminal-tab: tab=[$seen] wrote=$wrote workDir=$repository userShell=${System.getenv("SHELL")} shells=${shells.size} $switched afterSettle=[terminals=$left shellsAlive=$alive]")
   }
 
   /**

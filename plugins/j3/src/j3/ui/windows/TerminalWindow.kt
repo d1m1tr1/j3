@@ -33,6 +33,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import javax.swing.JComponent
 
 /** The Terminal window, in the bottom group of the left stripe: the terminals of the thread in front. */
 internal class TerminalWindowFactory : ToolWindowFactory, DumbAware {
@@ -50,6 +51,22 @@ private const val WINDOW = "j3.terminal.window"
 
 /** The id of the terminal that a tab of the window shows. */
 private val TERMINAL_ID: Key<Int> = Key.create("j3.terminal.id")
+
+/** The id of the terminal that [tab] shows; null for a tab that shows none. */
+internal fun terminalIdOf(tab: Content): Int? = tab.getUserData(TERMINAL_ID)
+
+/**
+ * A tab for the terminal [id], drawn by [component] and named [name]. [make] makes the platform's tab. The terminal
+ * is not the tab's: it goes on when the tab is taken away.
+ */
+internal fun terminalTab(make: (JComponent, String) -> Content, component: JComponent, name: String, id: Int): Content {
+  val tab = make(component, name)
+  tab.putUserData(TERMINAL_ID, id)
+  tab.isCloseable = true
+  // The platform ends a tab's component with the tab. The terminal is ended by the one who started it.
+  tab.setShouldDisposeContent(false)
+  return tab
+}
 
 /**
  * What the Terminal window holds: one tab for each terminal of the thread in front, a button for a new one, and a
@@ -153,10 +170,7 @@ internal class TerminalWindow(
       }
       for (entry in entries) {
         if (tabs().any { it.getUserData(TERMINAL_ID) == entry.id }) continue
-        val tab = manager.factory.createContent(entry.widget.widget.component, entry.name, false)
-        tab.putUserData(TERMINAL_ID, entry.id)
-        tab.isCloseable = true
-        manager.addContent(tab)
+        manager.addContent(terminalTab({ component, name -> manager.factory.createContent(component, name, false) }, entry.widget.widget.component, entry.name, entry.id))
       }
       val wanted = tabs().firstOrNull { it.getUserData(TERMINAL_ID) == shown?.id }
       if (wanted != null && manager.selectedContent !== wanted) manager.setSelectedContent(wanted)

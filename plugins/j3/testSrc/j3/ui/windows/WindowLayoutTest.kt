@@ -128,4 +128,11 @@ class WindowLayoutTest {
     assertEquals(28, headerWords("Add expiring draft share links to posts").length)
     assertEquals("", headerWords(" "))
   }
+
+  @Test
+  fun `a hidden Changes window asks for no diff`() {
+    assertEquals("key", diffWanted(showing = true, key = "key"))
+    assertNull(diffWanted(showing = false, key = "key"))
+    assertNull(diffWanted<String>(showing = true, key = null))
+  }
 }

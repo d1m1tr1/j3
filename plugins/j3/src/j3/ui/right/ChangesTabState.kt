@@ -21,7 +21,8 @@ fun scopeMenu(picked: ChangeScope, turn: TurnSnapshot): ScopeMenu = ScopeMenu(sc
 
 /**
  * The line under the header of Changes: `2 files  +102  −2` at the left, `branch: 18 files` at the right. [added]
- * and [removed] are null when nothing changed, and for a list that is cut: its totals are not those of the changes.
+ * and [removed] are null when nothing changed, for a list that is cut, and when the lines of a file could not be
+ * counted: such totals are not those of the changes.
  */
 data class ChangesSummary(val files: String, val added: String?, val removed: String?, val branch: String?)
 
@@ -37,7 +38,8 @@ private fun fileCount(changes: ThreadChanges): Int = changes.files.size + change
  */
 fun changesSummary(scope: ChangeScope, changes: ThreadChanges?, sinceStart: ThreadChanges?): ChangesSummary? {
   if (changes == null || changes.problem != null) return null
-  val whole = changes.files.isNotEmpty() && changes.notListed == 0 && changes.unnamed == 0
+  // A new file whose lines could not be counted makes the totals too small.
+  val whole = changes.files.isNotEmpty() && changes.notListed == 0 && changes.unnamed == 0 && changes.uncounted == 0
   val branch = sinceStart?.takeIf { scope != ChangeScope.SINCE_START && it.problem == null }?.let { "branch: ${filesText(fileCount(it))}" }
   return ChangesSummary(filesText(fileCount(changes)), if (whole) "+${changes.added}" else null, if (whole) "−${changes.removed}" else null, branch)
 }

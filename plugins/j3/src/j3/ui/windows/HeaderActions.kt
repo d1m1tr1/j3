@@ -39,6 +39,15 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
     font = JBUI.Fonts.smallFont()
     border = JBUI.Borders.empty(1, 8)
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    // As a button is: reached with Tab, opened with Space, Enter or the down arrow.
+    isFocusable = true
+    for (key in listOf(java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.VK_ENTER, java.awt.event.KeyEvent.VK_DOWN)) {
+      registerKeyboardAction({ if (isEnabled) onClick(this) }, javax.swing.KeyStroke.getKeyStroke(key, 0), WHEN_FOCUSED)
+    }
+    addFocusListener(object : java.awt.event.FocusAdapter() {
+      override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
+      override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
+    })
     addMouseListener(object : MouseAdapter() {
       override fun mousePressed(e: MouseEvent) {
         if (isEnabled) onClick(this@HeaderChoice)
@@ -50,7 +59,7 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
     val g2 = g.create() as Graphics2D
     try {
       g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-      g2.color = J3Colors.line
+      g2.color = if (isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.line
       val arc = JBUI.scale(6) * 2
       g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
     }

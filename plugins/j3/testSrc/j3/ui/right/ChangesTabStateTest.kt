@@ -270,4 +270,10 @@ class ChangesTabStateTest {
     assertNull(changesSummary(ChangeScope.THIS_TURN, null, cut))
     assertNull(changesSummary(ChangeScope.THIS_TURN, ThreadChanges(emptyList(), SNAPSHOT_GONE), cut))
   }
+
+  @Test
+  fun `the line gives no line totals when the lines of a new file could not be counted`() {
+    val uncounted = ThreadChanges(listOf(change("big.txt", 0, 0, ChangeKind.ADDED)), null, uncounted = 1, base = "abc")
+    assertEquals(ChangesSummary("1 file", null, null, null), changesSummary(ChangeScope.SINCE_START, uncounted, uncounted))
+  }
 }

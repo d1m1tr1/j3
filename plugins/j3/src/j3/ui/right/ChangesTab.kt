@@ -166,6 +166,9 @@ internal class ChangesTab(
     add(branchCount, BorderLayout.EAST)
   }
 
+  /** Whether the folder was being read when the window was last filled. */
+  private var lastBusy = false
+
   /** What [summaryLine] says, for whoever checks the window without looking at it. */
   private var summaryText = ""
   private val note = plainText()
@@ -265,6 +268,9 @@ internal class ChangesTab(
       val picked = list.selectedValue ?: return@addListSelectionListener
       thread?.threadId?.let { id -> choices.choose(id) { it.copy(selected = picked.path, notice = null) } }
     }
+    addHierarchyListener { event ->
+      if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) render(threadState.value, lastBusy)
+    }
     scope.launch {
       combine(threadState, choices.changes, refreshing, pushes) { thread, _, busy, _ -> thread to busy }.collect { (thread, busy) -> render(thread, busy) }
     }
@@ -355,6 +361,7 @@ internal class ChangesTab(
   }
 
   private fun render(thread: ThreadPanelState?, busy: Boolean) {
+    lastBusy = busy
     val before = this.thread
     this.thread = thread?.takeIf { !it.scratch }
     val now = this.thread
@@ -400,7 +407,8 @@ internal class ChangesTab(
       clearDiff(if (changes == null) "" else "No file is selected.")
     }
     else {
-      wanted.value = DiffKey(now.threadId, now.folder, base, change, now.folderReads)
+      // A hidden window reads no file: the diff is read when the window is back on screen.
+      wanted.value = j3.ui.windows.diffWanted(isShowing, DiffKey(now.threadId, now.folder, base, change, now.folderReads))
     }
     revalidate()
     repaint()

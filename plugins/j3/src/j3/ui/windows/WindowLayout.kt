@@ -151,3 +151,6 @@ fun headerWords(title: String): String {
   val line = title.replace(Regex("\\s+"), " ").trim()
   return if (line.length <= HEADER_WORDS) line else line.take(HEADER_WORDS - 1).trimEnd() + "…"
 }
+
+/** The diff that Changes reads: [key] while the window is [showing], none while it is hidden. */
+fun <K> diffWanted(showing: Boolean, key: K?): K? = key.takeIf { showing }

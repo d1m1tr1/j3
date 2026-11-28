@@ -199,6 +199,8 @@ internal class FilesTab(
       if (inside == null) status.text = "${absolutePath.substringAfterLast('/')} is not inside the thread's folder."
       else {
         status.text = ""
+        // The file may not be among what the filter finds.
+        if (filter.text.isNotEmpty()) filter.text = ""
         choices.pickFile(now.threadId, inside.relative)
       }
     }
