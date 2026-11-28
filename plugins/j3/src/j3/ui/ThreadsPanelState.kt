@@ -261,13 +261,30 @@ class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private v
   /** The number of the showing in force. Under [lock]. */
   private var shown = 0L
 
-  fun show(bar: SettleBar) {
-    put { bar }
+  /** The settling in force of each thread that has one, by its number. Under [lock]. */
+  private val settlements = HashMap<String, Long>()
+  private var settled = 0L
+
+  /** Shows the bar of a thread that was settled now. Gives the number of this settling, for [showLater]. */
+  fun show(bar: SettleBar): Long {
+    var settlement = 0L
+    // One step with the showing: no news of an earlier settling of the thread comes between them.
+    synchronized(lock) {
+      put {
+        settlement = ++settled
+        settlements[bar.threadId] = settlement
+        bar
+      }
+    }
+    return settlement
   }
 
-  /** News of the settling of a thread that comes some time after it: see [barAfter]. */
-  fun showLater(bar: SettleBar) {
-    put { current -> barAfter(current, bar).takeIf { it === bar } }
+  /**
+   * News of the settling [settlement] of a thread that comes some time after it: see [barAfter]. News of a settling
+   * that is over is not shown: the thread was brought back since, or settled once more.
+   */
+  fun showLater(bar: SettleBar, settlement: Long) {
+    put { current -> if (settlements[bar.threadId] != settlement) null else barAfter(current, bar).takeIf { it === bar } }
   }
 
   /**
@@ -287,10 +304,22 @@ class SettleBars(private val scope: kotlinx.coroutines.CoroutineScope, private v
     }
   }
 
-  /** The thread was brought back: a bar of it has nothing left to offer. */
+  /** The thread was brought back: a bar of it has nothing left to offer, and news of its settling is no longer shown. */
   fun takeAway(threadId: String) {
-    synchronized(lock) { if (_bar.value?.threadId == threadId) _bar.value = null }
+    synchronized(lock) {
+      settlements.remove(threadId)
+      if (_bar.value?.threadId == threadId) _bar.value = null
+    }
   }
+}
+
+/**
+ * The automatic clean-up that followed the settling [settlement] of a thread has ended. When it removed the
+ * thread's worktree and the thread is [stillSettled], the bar says so. That is late news: it does not take the
+ * place of the bar of a thread that was settled meanwhile.
+ */
+fun cleanedAfterSettle(bars: SettleBars, settlement: Long, threadId: String, title: String, removed: Boolean, stillSettled: Boolean) {
+  if (removed && stillSettled) bars.showLater(settleBar(threadId, title, worktreeRemoved = true), settlement)
 }
 
 /**

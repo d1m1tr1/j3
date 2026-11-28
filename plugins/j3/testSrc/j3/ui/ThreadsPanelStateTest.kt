@@ -290,8 +290,9 @@ class ThreadsPanelStateTest {
       val newer = settleBar("B", "Second", worktreeRemoved = false)
       repeat(20_000) { round ->
         val bars = SettleBars(scope, 60_000)
+        val settlement = bars.show(settleBar("A", "First", worktreeRemoved = false))
         val start = java.util.concurrent.CyclicBarrier(2)
-        val one = pool.submit { start.await(); bars.showLater(late) }
+        val one = pool.submit { start.await(); bars.showLater(late, settlement) }
         val two = pool.submit { start.await(); bars.show(newer) }
         one.get(10, java.util.concurrent.TimeUnit.SECONDS)
         two.get(10, java.util.concurrent.TimeUnit.SECONDS)
@@ -301,6 +302,53 @@ class ThreadsPanelStateTest {
     }
     finally {
       pool.shutdownNow()
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun `news of an automatic clean-up does not take the place of a newer Undo bar`() {
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val bars = SettleBars(scope, 60_000)
+      val first = bars.show(settleBar("A", "First", worktreeRemoved = false))
+      val newer = settleBar("B", "Second", worktreeRemoved = false)
+      val second = bars.show(newer)
+      // The clean-up of the first thread's worktree ends after the second thread was settled.
+      cleanedAfterSettle(bars, first, "A", "First", removed = true, stillSettled = true)
+      assertEquals(newer, bars.bar.value)
+      // News of the thread whose bar is on show is shown, and only news of a removal.
+      cleanedAfterSettle(bars, second, "B", "Second", removed = false, stillSettled = true)
+      cleanedAfterSettle(bars, second, "B", "Second", removed = true, stillSettled = false)
+      assertEquals(newer, bars.bar.value)
+      cleanedAfterSettle(bars, second, "B", "Second", removed = true, stillSettled = true)
+      assertEquals(settleBar("B", "Second", worktreeRemoved = true), bars.bar.value)
+    }
+    finally {
+      scope.cancel()
+    }
+  }
+
+  @Test
+  fun `late news of a settling does not bring the bar back after the thread was brought back or settled again`() {
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+    try {
+      val bars = SettleBars(scope, 60_000)
+      val removed = settleBar("A", "First", worktreeRemoved = true)
+      val first = bars.show(settleBar("A", "First", worktreeRemoved = false))
+      // Undo, or Reopen.
+      bars.takeAway("A")
+      bars.showLater(removed, first)
+      assertEquals(null, bars.bar.value)
+      // Settled once more: news of the first settling is not news of this one.
+      val again = settleBar("A", "First", worktreeRemoved = false)
+      val second = bars.show(again)
+      bars.showLater(removed, first)
+      assertEquals(again, bars.bar.value)
+      bars.showLater(removed, second)
+      assertEquals(removed, bars.bar.value)
+    }
+    finally {
       scope.cancel()
     }
   }
