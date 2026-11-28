@@ -72,6 +72,8 @@ internal class ThreadPanelController(private val project: Project, private val s
     val thisTurnIn: String? = null,
     /** The folder of the thread when all of this was read. */
     val folder: String? = null,
+    /** The branch the folder is on, read for a thread that has no branch of its own. */
+    val headBranch: String? = null,
   )
 
   /** What the transcript of [threadId] says about the snapshot from before its last turn. */
@@ -168,6 +170,11 @@ internal class ThreadPanelController(private val project: Project, private val s
       override fun stateChanged(toolWindowManager: ToolWindowManager) = readShownWindows()
     })
     scope.launch(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { readShownWindows() }
+    // The title bar is drawn from actions, which the platform asks again only after something was done in the window.
+    // A thread changes without that: the platform is told, so the run widget and Stop follow the thread.
+    scope.launch {
+      combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { _, _ -> }.collect { com.intellij.ide.ActivityTracker.getInstance().inc() }
+    }
     // A window that comes on screen shows the folder as it is now.
     scope.launch { shownWindows.collect { refresh() } }
     scope.launch(Dispatchers.IO) {
@@ -367,7 +374,9 @@ internal class ThreadPanelController(private val project: Project, private val s
       val details = wanted.snapshots
       val repository = !details || runCatching { WorktreeManager().isRepository(thread.workDir) }.getOrDefault(false)
       val snapshots = if (!details) null else if (!repository) emptyList() else runCatching { snapshotFacts(thread) }.getOrNull()
-      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir)
+      // For the title bar, which is always on screen: one short command, and none for a thread with a branch of its own.
+      val head = if (thread.branch != null) null else runCatching { j3.git.runGit(thread.workDir, "symbolic-ref", "--short", "-q", "HEAD").takeIf { it.ok }?.output?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir, headBranch = head)
     }
   }
 
@@ -398,7 +407,8 @@ internal class ThreadPanelController(private val project: Project, private val s
         refresh()
       }
       threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch,
-                       snapshots = read?.snapshots, repository = read?.repository ?: true, turnSnapshot = turn, thisTurn = read?.thisTurn?.takeIf { current })
+                       snapshots = read?.snapshots, repository = read?.repository ?: true, turnSnapshot = turn, thisTurn = read?.thisTurn?.takeIf { current },
+                       headBranch = read?.headBranch)
     }
   }
 

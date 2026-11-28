@@ -77,8 +77,11 @@ fun searchCommands(commands: List<PaletteItem.CommandItem>, query: String, limit
   return commands.mapNotNull { command -> rank(command.name, wanted)?.let { it to command } }.sortedBy { it.first }.take(limit).map { it.second }
 }
 
-/** The pieces of the top bar are not things to run, and the palette does not list itself. */
-private val NOT_COMMANDS = setOf("j3.Logo", "j3.Project", "j3.Title", "j3.Palette")
+/**
+ * The pieces of the top bar are not things to run, or have a command of their own already (Stop Turn, New Thread).
+ * The palette does not list itself.
+ */
+private val NOT_COMMANDS = setOf("j3.Project", "j3.Branch", "j3.RunWidget", "j3.StopInBar", "j3.NewThreadInBar", "j3.SearchInBar", "j3.Palette")
 
 /**
  * Whether the action is listed in the palette: one of j3's own, with a name. The palette asks each action on the

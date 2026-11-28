@@ -29,6 +29,9 @@ object J3Colors {
   /** The ground of a raised part: the run widget, a tab that is in front. */
   val panel: JBColor = JBColor(0xFFFFFF, 0x1E1F22)
 
+  /** The ground of a button of the title bar under the pointer. */
+  val hover: JBColor = JBColor(0xEBECF0, 0x2B2D30)
+
   /** The ground and the text of the `worktree` mark beside a branch. */
   val markGround: JBColor = JBColor(0xDCE6FB, 0x25324D)
   val markText: JBColor = JBColor(0x2F5BD3, 0xA8C4FF)

@@ -120,11 +120,19 @@
       <keyboard-shortcut keymap="$default" first-keystroke="control PERIOD"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta PERIOD" replace-all="true"/>
     </action>
+    <!-- The title bar as the boards draw it: project, branch · run widget, Stop, New thread, search. Settings is the platform's. -->
     <group id="j3.TitleBar">
-      <action id="j3.Logo" class="j3.ui.J3LogoAction" text="j3"/>
       <action id="j3.Project" class="j3.ui.J3ProjectAction" text="Project"/>
-      <action id="j3.Title" class="j3.ui.J3TitleAction" text="Thread"/>
+      <action id="j3.Branch" class="j3.ui.J3BranchAction" text="Branch"/>
       <add-to-group group-id="MainToolbarLeft" anchor="first"/>
+    </group>
+    <group id="j3.TitleBarRight">
+      <action id="j3.RunWidget" class="j3.ui.J3RunWidgetAction" text="Thread in Front"/>
+      <action id="j3.StopInBar" class="j3.ui.J3StopBarAction" text="Stop"/>
+      <separator/>
+      <action id="j3.NewThreadInBar" class="j3.ui.J3NewThreadBarAction" text="New Thread"/>
+      <action id="j3.SearchInBar" class="j3.ui.J3SearchBarAction" text="Search Everywhere"/>
+      <add-to-group group-id="MainToolbarRight" anchor="first"/>
     </group>
     <!-- The keys of the tool windows. The stripes have their buttons. -->
     <action id="j3.ToggleThreads" class="j3.ui.ToggleThreadsAction" text="Threads" description="Show or hide the thread list">

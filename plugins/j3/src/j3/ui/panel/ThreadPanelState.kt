@@ -55,6 +55,12 @@ data class ThreadPanelState(
   val folderReads: Long = 0,
   /** The thread's snapshots; null while they are not read. */
   val snapshots: SnapshotsSection? = null,
+  /** The branch the folder is on, for a thread that works in the checkout itself; null while not read, and when it is on none. */
+  val headBranch: String? = null,
+  /** The thread works in a worktree j3 made. */
+  val worktree: Boolean = false,
+  /** The branch the thread's worktree started from, when the user picked one. */
+  val baseBranch: String? = null,
 )
 
 /** When a thread started, as the panel says it: `today 13:40 · 6 turns`. Turns are left out when there were none. */
@@ -104,6 +110,7 @@ fun threadPanelState(
   /** The thread's snapshots as read, oldest first, and whether its folder is the top of a git checkout. */
   snapshots: List<SnapshotFacts>? = null, repository: Boolean = true,
   turnSnapshot: j3.changes.TurnSnapshot = j3.changes.TurnSnapshot.None, thisTurn: ThreadChanges? = null,
+  headBranch: String? = null,
 ): ThreadPanelState? {
   if (thread == null) return null
   val scratch = Scratch.isScratch(thread.projectPath)
@@ -153,5 +160,8 @@ fun threadPanelState(
     folderReads = folderReads,
     branchState = if (scratch) null else branchState,
     snapshots = snapshotsSection(thread, snapshots, nowSeconds * 1000, scratch, repository),
+    headBranch = if (scratch) null else headBranch,
+    worktree = thread.worktreePath != null,
+    baseBranch = thread.baseBranch,
   )
 }
