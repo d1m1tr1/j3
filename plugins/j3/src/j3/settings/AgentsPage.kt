@@ -110,12 +110,12 @@ private fun WarningRow(text: String, onDismiss: () -> Unit) {
 /** What the Agents page can do. */
 internal class AgentsPageActions(
   val check: (agentId: String?) -> Unit, val add: () -> Unit, val edit: (CustomAgent) -> Unit, val remove: (CustomAgent) -> Unit,
-  val dismiss: (name: String) -> Unit,
+  val dismiss: () -> Unit,
 )
 
 @Composable
 internal fun AgentsPageContent(
-  rows: List<AgentRowView>, custom: List<CustomAgent>, dropped: List<String>, actions: AgentsPageActions,
+  rows: List<AgentRowView>, custom: List<CustomAgent>, dropped: Int, actions: AgentsPageActions,
   /** The custom agents can be changed: false until the settings were read, when a change would not be kept. */
   editable: Boolean = true,
 ) {
@@ -128,7 +128,7 @@ internal fun AgentsPageContent(
     for (row in rows) AgentRow(row) { OutlinedButton(onClick = { actions.check(row.id) }) { Text("Check again") } }
     Text("j3 uses the sign-in of each agent's own program. It asks for no key and stores none. Checking an agent sends it no prompt.", color = colors.text.info)
     SectionHeading("Custom agents")
-    for (name in dropped) WarningRow(droppedAgentWarning(name)) { actions.dismiss(name) }
+    if (dropped > 0) WarningRow(droppedAgentWarning(dropped)) { actions.dismiss() }
     for (agent in custom) {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(agent.name, fontWeight = FontWeight.Medium, modifier = Modifier.width(110.dp))
@@ -208,19 +208,19 @@ internal class CustomAgentDialog(parent: JComponent?, private val taken: Set<Str
 }
 
 /**
- * The page "Agents": every agent with its state, and the agents the user added. [dropped] gives the names of the
- * agents that were taken out of the settings for a key in their command; each gets a warning that the user can close.
+ * The page "Agents": every agent with its state, and the agents the user added. [dropped] gives the number of the
+ * agents that were taken out of the settings for a key in their command; one warning says so, and the user can close it.
  */
 internal class J3AgentsConfigurable(
-  private val dropped: () -> List<String> = { emptyList() },
-  /** Told the name of a warning the user closed. */
-  private val dismissed: (name: String) -> Unit = {},
+  private val dropped: () -> Int = { 0 },
+  /** Told that the user closed the warning. */
+  private val dismissed: () -> Unit = {},
 ) : SearchableConfigurable, com.intellij.openapi.options.Configurable.NoScroll {
   private val service = J3SettingsService.getInstance()
   private val states = AgentStatesService.getInstance().states
   private val model = PageModel({ service.values.value.customAgents }, { service.isLoaded }) { agents -> service.change { it.copy(customAgents = agents) } }
   private val edited = mutableStateOf(model.edited)
-  private val warnings = mutableStateOf(emptyList<String>())
+  private val warnings = mutableStateOf(0)
   private val loaded = mutableStateOf(service.isLoaded)
   private var open = false
   private var component: JComponent? = null
@@ -257,9 +257,9 @@ internal class J3AgentsConfigurable(
     val actions = AgentsPageActions(
       check = { states.refresh(it) }, add = { form(null) }, edit = { form(it) },
       remove = { agent -> set(model.edited.filterNot { it.id == agent.id }) },
-      dismiss = { name ->
-        warnings.value = warnings.value - name
-        dismissed(name)
+      dismiss = {
+        warnings.value = 0
+        dismissed()
       },
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()

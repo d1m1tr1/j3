@@ -70,10 +70,10 @@ data class SettingsValues(
   /** The welcome page was shown and left. */
   val welcomed: Boolean = false,
   /**
-   * The names of the agents that were taken out because their command names a key. Names only, never a command.
-   * They stay, in the file too, until the user closes the warning about them.
+   * How many agents were taken out because their command names a key. A number only: a name can hold the key.
+   * It stays, in the file too, until the user closes the warning about them.
    */
-  val droppedAgents: List<String> = emptyList(),
+  val droppedAgentCount: Int = 0,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */
@@ -144,8 +144,8 @@ class J3Settings(
         // A second read replaces nothing: what is in memory is newer than the file.
         if (loaded != null && before != null) {
           put(loaded.values)
-          // As the file holds them: a name that was noted now is not in the file, and the next write puts it there.
-          base = encoded(_values.value.copy(droppedAgents = loaded.values.droppedAgents))
+          // As the file holds them: an agent that was counted now is not in the file's count, and the next write puts it there.
+          base = encoded(_values.value.copy(droppedAgentCount = loaded.values.droppedAgentCount))
           put(before.fold(_values.value) { values, change -> change(values) })
         }
       }
@@ -172,9 +172,20 @@ class J3Settings(
   }
 
   /**
+   * [whole] without the names that an earlier j3 wrote for the agents it took out, and with their number added to
+   * the count. A name can hold a key: it is not kept, and so not in what is written.
+   */
+  private fun withoutNames(whole: JsonObject): JsonObject {
+    if (DROPPED_NAMES !in whole) return whole
+    val names = (whole[DROPPED_NAMES] as? JsonArray)?.size ?: 0
+    val counted = (whole[DROPPED_COUNT] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull() ?: 0
+    return JsonObject(whole - DROPPED_NAMES + (DROPPED_COUNT to JsonPrimitive(maxOf(0, counted) + names)))
+  }
+
+  /**
    * The file and what this version reads in it. Null, with the file moved aside, when it cannot be used. What is
-   * kept of the file as a whole has no agent with a key ([withoutKeyed]). The settings read from it still have:
-   * whoever takes them notes the names.
+   * kept of the file as a whole has no agent with a key ([withoutKeyed]) and no name of one that was taken out
+   * ([withoutNames]). The settings read from it still have the agents with a key: whoever takes them counts them.
    */
   private fun readFile(): Loaded? {
     var why = "could not be read"
@@ -186,7 +197,7 @@ class J3Settings(
         why = "was written by a newer j3 (version $version)"
         null
       }
-      else Loaded(withoutKeyed(whole), json.decodeFromJsonElement(SettingsValues.serializer(), whole), hashOf(bytes))
+      else withoutNames(whole).let { Loaded(withoutKeyed(it), json.decodeFromJsonElement(SettingsValues.serializer(), it), hashOf(bytes)) }
     }
     catch (_: Exception) {
       null
@@ -204,39 +215,19 @@ class J3Settings(
   }
 
   /**
-   * Under [lock]. An agent whose command names a key or a token is not kept in memory: its name goes to
-   * [SettingsValues.droppedAgents], where it stays until the user closes the warning about it. The agent itself
-   * leaves the file at the next write.
+   * Under [lock]. An agent whose command names a key or a token is not kept in memory: it is counted in
+   * [SettingsValues.droppedAgentCount], where the count stays until the user closes the warning about it. Nothing
+   * of the agent is kept, its name neither: a name can hold the key. The agent itself leaves the file at the next write.
    */
   private fun put(values: SettingsValues) {
     val bad = values.customAgents.filter { j3.agents.carriesSecret(it.command) }
     val fresh = bad.count { it.id !in droppedIds }
     for (agent in bad) droppedIds += agent.id
-    // The agents are not named: this goes to the log, and a name could be the key.
+    // The agents are not named: a name could be the key.
     if (fresh > 0) notice("$fresh custom ${if (fresh == 1) "agent was" else "agents were"} not kept: the command carries a key or a token, and j3 does not keep those.")
     _values.value = if (bad.isEmpty()) values
-                    else values.copy(customAgents = values.customAgents - bad.toSet(), droppedAgents = (values.droppedAgents + bad.map(::shownName)).distinct())
+                    else values.copy(customAgents = values.customAgents - bad.toSet(), droppedAgentCount = maxOf(0, values.droppedAgentCount) + fresh)
     _notify.value = values.notify
-  }
-
-  /**
-   * The name a warning gives an agent that was taken out, and the name that is written. Its own name only when
-   * that name has nothing of a key of the command in it: no value the command gives under the name of a key, of
-   * whatever length, stands in the name, and the name stands in none. Not its own name either when it shares a
-   * longer word with the rest of the command, or looks like a key itself.
-   */
-  private fun shownName(agent: CustomAgent): String {
-    val name = agent.name.trim()
-    if (name.isEmpty()) return UNNAMED
-    if (KEY_LIKE.matches(name) && name.any { it.isDigit() } && name.any { it.isLetter() }) return UNNAMED
-    // Quotes part words too: a script holds its values in them.
-    val parted = Regex("[=:\\s'\"]+")
-    // A key as a whole and each part of it: `Cookie: session=abc` gives the name nothing of `abc`.
-    val keys = j3.agents.secretValues(agent.command).flatMap { listOf(it.trim()) + it.split(parted) }.filter { it.isNotEmpty() }
-    if (keys.any { name.contains(it, ignoreCase = true) || it.contains(name, ignoreCase = true) }) return UNNAMED
-    val parts = agent.command.drop(1).flatMap { it.split(parted) }.filter { it.length >= SHARED_LENGTH }
-    val shared = parts.any { it in name } || name.length >= SHARED_LENGTH && agent.command.drop(1).any { name in it }
-    return if (shared) UNNAMED else name
   }
 
   /** Changes the settings in memory only. [save] writes them. Gives the settings as they are afterwards. */
@@ -262,7 +253,7 @@ class J3Settings(
     if (hash != null && hash == readHash) return read ?: JsonObject(emptyMap())
     // Moved aside when it cannot be read, as at the start: it is never written over.
     val loaded = readFile() ?: return if (blocked) null else noFile()
-    // An agent with a key that came into the file meanwhile is not in what is written. Its name is noted for the warning.
+    // An agent with a key that came into the file meanwhile is not in what is written. It is counted for the warning.
     val keyed = loaded.values.customAgents.filter { j3.agents.carriesSecret(it.command) }
     if (keyed.isNotEmpty()) synchronized(lock) { put(_values.value.copy(customAgents = _values.value.customAgents + keyed)) }
     return loaded.whole
@@ -359,7 +350,7 @@ class J3Settings(
       val there = fileNow() ?: return false
       while (true) {
         val mine = _values.value
-        // The agents that were taken out for a key leave the file with this write. Their names stay in it.
+        // The agents that were taken out for a key leave the file with this write. Their count stays in it.
         val dropped = synchronized(lock) { droppedIds.toSet() }
         val whole = merged(there, encoded(mine), dropped)
         val taken = try {
@@ -388,8 +379,8 @@ class J3Settings(
         synchronized(lock) { droppedIds -= dropped }
         read = whole
         readHash = hashOf(text.toByteArray(Charsets.UTF_8))
-        // As the file holds them: a name that was noted in this write's last step is not in the file yet.
-        base = encoded(settled.copy(droppedAgents = taken.droppedAgents))
+        // As the file holds them: an agent that was counted in this write's last step is not in the file's count yet.
+        base = encoded(settled.copy(droppedAgentCount = taken.droppedAgentCount))
         return settled != mine
       }
     }
@@ -404,14 +395,9 @@ class J3Settings(
   }
 }
 
-/** How long a word must be that a name and a command share for the name to count as a possible key. */
-private const val SHARED_LENGTH = 8
-
-/** A name that is one word of some length, as a key is. With a letter and a digit in it, it is taken for one. */
-private val KEY_LIKE = Regex("\\S{16,}")
-
-/** What a warning calls an agent whose own name is not shown. */
-private const val UNNAMED = "An agent"
+/** The field an earlier j3 wrote the names of the agents it took out into. It is never written, and leaves the file at the next write. */
+private const val DROPPED_NAMES = "droppedAgents"
+private const val DROPPED_COUNT = "droppedAgentCount"
 
 /** Moves [file] to `<name>.bad`, or to `<name>.bad.1` and so on when that name is taken. */
 private fun moveAside(file: Path) {

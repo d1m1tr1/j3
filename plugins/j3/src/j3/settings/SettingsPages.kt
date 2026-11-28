@@ -181,8 +181,9 @@ fun argumentLines(commandLine: String): List<String>? {
 
 const val COMMAND_NOTE = "j3 stores this command as written. Do not put keys in it. The agent runs with the environment j3 was started with."
 
-/** The warning for an agent that was taken out of the settings when they were read. */
-fun droppedAgentWarning(name: String): String = "“$name” was removed: its command contained a key."
+/** The warning for the [count] agents that were taken out of the settings. No agent is named: a name can hold the key. */
+fun droppedAgentWarning(count: Int): String =
+  if (count == 1) "An agent was removed: its command contained a key." else "$count agents were removed: their commands contained a key."
 
 /** The custom agents as the page edits them. Nothing is stored until the page is applied. */
 fun editedAgents(agents: List<CustomAgent>, entry: CustomAgent): List<CustomAgent> =

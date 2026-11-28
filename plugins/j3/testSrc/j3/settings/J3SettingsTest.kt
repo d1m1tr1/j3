@@ -456,48 +456,49 @@ class J3SettingsTest {
   private fun json(home: java.nio.file.Path) = kotlinx.serialization.json.Json.parseToJsonElement(file(home)) as kotlinx.serialization.json.JsonObject
 
   @Test
-  fun `an agent that the file holds with a key leaves the file at the next write, and only its name is kept for the warning`() = withTempHome { home ->
+  fun `an agent that the file holds with a key leaves the file at the next write, and only a count is kept for the warning`() = withTempHome { home ->
     val fine = CustomAgent("custom:fine", "Fine", listOf("fine", "--acp"))
     Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"Keyed","command":["env","OPENAI_API_KEY=$fake","agent"]},{"id":"custom:fine","name":"Fine","command":["fine","--acp"]}]}""")
     val notices = ArrayList<String>()
     val settings = J3Settings(notice = { notices += it }).also { it.load() }
     assertEquals(listOf(fine), settings.values.value.customAgents)
-    assertEquals(listOf("Keyed"), settings.values.value.droppedAgents)
-    // The key is in nothing j3 holds or says. The name is not in what goes to the log.
-    assertFalse(settings.values.value.toString().contains(fake))
+    assertEquals(1, settings.values.value.droppedAgentCount)
+    // The key and the name are in nothing j3 holds or says.
+    assertFalse(settings.values.value.toString().contains(fake) || settings.values.value.toString().contains("Keyed"))
     assertEquals(1, notices.size, notices.toString())
     assertFalse(notices.single().contains(fake) || notices.single().contains("Keyed"), notices.toString())
-    // The next write, of whatever setting, takes the agent and its key out of the file. The name stays, and nothing else of it.
+    // The next write, of whatever setting, takes the agent and its key out of the file. The count stays, and nothing of the agent.
     settings.updateAll { it.copy(welcomed = true) }
     assertFalse(file(home).contains(fake))
     assertFalse(file(home).contains("custom:k"))
     assertFalse(file(home).contains("OPENAI_API_KEY"))
-    assertEquals("[\"Keyed\"]", json(home)["droppedAgents"].toString())
+    assertFalse(file(home).contains("Keyed"))
+    assertEquals("1", json(home)["droppedAgentCount"].toString())
     assertEquals(listOf("\"custom:fine\""), agentsIn(home).map { it["id"].toString() })
-    assertEquals(listOf("Keyed"), settings.values.value.droppedAgents)
+    assertEquals(1, settings.values.value.droppedAgentCount)
     assertEquals(listOf(fine), settings.values.value.customAgents)
     // Said once, not at every write.
     assertEquals(1, notices.size, notices.toString())
-    // The warning is there again after a restart: the name is in the file.
-    assertEquals(listOf("Keyed"), J3Settings().also { it.load() }.values.value.droppedAgents)
-    // Closed: the name leaves the file.
-    settings.updateAll { it.copy(droppedAgents = it.droppedAgents - "Keyed") }
-    assertFalse(file(home).contains("Keyed"))
-    assertEquals(emptyList<String>(), settings.values.value.droppedAgents)
+    // The warning is there again after a restart: the count is in the file.
+    assertEquals(1, J3Settings().also { it.load() }.values.value.droppedAgentCount)
+    // Closed: the count goes back to nothing.
+    settings.updateAll { it.copy(droppedAgentCount = 0) }
+    assertEquals("0", json(home)["droppedAgentCount"].toString())
+    assertEquals(0, settings.values.value.droppedAgentCount)
     val next = J3Settings().also { it.load() }
     assertEquals(listOf(fine), next.values.value.customAgents)
-    assertEquals(emptyList<String>(), next.values.value.droppedAgents)
+    assertEquals(0, next.values.value.droppedAgentCount)
     assertTrue(next.values.value.welcomed)
   }
 
   @Test
-  fun `a warning that is closed before any write leaves no name in the file, and the agent leaves it all the same`() = withTempHome { home ->
+  fun `a warning that is closed before any write leaves nothing in the file, and the agent leaves it all the same`() = withTempHome { home ->
     Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"Keyed","command":["agent","--api-key","$fake"]}]}""")
     val settings = J3Settings().also { it.load() }
-    settings.updateAll { it.copy(droppedAgents = emptyList()) }
+    settings.updateAll { it.copy(droppedAgentCount = 0) }
     assertFalse(file(home).contains(fake))
     assertFalse(file(home).contains("Keyed"))
-    assertEquals(emptyList<String>(), J3Settings().also { it.load() }.values.value.droppedAgents)
+    assertEquals(0, J3Settings().also { it.load() }.values.value.droppedAgentCount)
   }
 
   @Test
@@ -509,8 +510,9 @@ class J3SettingsTest {
     settings.updateAll { it.copy(notify = it.notify.copy(sound = true)) }
     assertFalse(file(home).contains(fake))
     assertFalse(file(home).contains("custom:k"))
-    assertEquals("[\"Keyed\"]", json(home)["droppedAgents"].toString())
-    assertEquals(listOf("Keyed"), settings.values.value.droppedAgents)
+    assertFalse(file(home).contains("Keyed"))
+    assertEquals("1", json(home)["droppedAgentCount"].toString())
+    assertEquals(1, settings.values.value.droppedAgentCount)
     assertEquals(emptyList<CustomAgent>(), settings.values.value.customAgents)
   }
 
@@ -525,38 +527,28 @@ class J3SettingsTest {
   }
 
   @Test
-  fun `a name that holds the key of a quoted script is not shown`() = withTempHome { home ->
-    val key = "abcdefghijklmnop"
-    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"My $key agent","command":["sh","-c","agent --api-key '$key'"]}]}""")
+  fun `nothing of the name of an agent that was taken out is kept or written`() = withTempHome { home ->
+    // The name holds one value of a cookie: no rule about names finds every such value.
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"my abc123 agent","command":["agent","-H","Cookie: session=abc123;other=def"]}]}""")
     val settings = J3Settings().also { it.load() }
-    assertEquals(listOf("An agent"), settings.values.value.droppedAgents)
+    assertEquals(emptyList<CustomAgent>(), settings.values.value.customAgents)
+    assertFalse(settings.values.value.toString().contains("abc123"), settings.values.value.toString())
+    settings.updateAll { it.copy(welcomed = true) }
+    assertFalse(file(home).contains("abc123"), file(home))
   }
 
   @Test
-  fun `a name that holds a short password is not shown and not written`() = withTempHome { home ->
-    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[
-      {"id":"custom:a","name":"hunter2","command":["agent","--password","hunter2"]},
-      {"id":"custom:b","name":"My Hunter2 agent","command":["agent","--password","hunter2"]},
-      {"id":"custom:c","name":"pw","command":["sh","-c","agent --password='xpwx'"]},
-      {"id":"custom:d","name":"Second h2 one","command":["agent","-H","Authorization: Bearer h2"]},
-      {"id":"custom:e","name":"Plain","command":["agent","--password","hunter2"]}]}""")
+  fun `names that an earlier j3 wrote for the agents it took out become a count and leave the file`() = withTempHome { home ->
+    Files.writeString(home.resolve("settings.json"), """{"version":1,"droppedAgents":["my abc123 agent","Other"],"customAgents":[{"id":"custom:k","name":"Keyed","command":["agent","--api-key","$fake"]}]}""")
     val settings = J3Settings().also { it.load() }
-    assertEquals(listOf("An agent", "Plain"), settings.values.value.droppedAgents)
-    assertFalse(settings.values.value.toString().contains("hunter2", ignoreCase = true))
+    assertEquals(3, settings.values.value.droppedAgentCount)
+    val kept = J3Settings::class.java.getDeclaredField("read").also { it.isAccessible = true }.get(settings).toString()
+    assertFalse(kept.contains("abc123") || kept.contains("Other"), kept)
     settings.updateAll { it.copy(welcomed = true) }
-    assertFalse(file(home).contains("hunter2", ignoreCase = true), file(home))
-    assertEquals("[\"An agent\",\"Plain\"]", json(home)["droppedAgents"].toString())
-  }
-
-  @Test
-  fun `a name that looks like a key is not written and not shown`() = withTempHome { home ->
-    val looks = "ghp0123456789abcdefABCDEF"
-    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"$looks","command":["agent","--api-key","$fake"]}]}""")
-    val settings = J3Settings().also { it.load() }
-    assertEquals(listOf("An agent"), settings.values.value.droppedAgents)
-    settings.updateAll { it.copy(welcomed = true) }
-    assertFalse(file(home).contains(looks))
-    assertEquals("[\"An agent\"]", json(home)["droppedAgents"].toString())
+    assertFalse(file(home).contains("abc123") || file(home).contains("Other") || file(home).contains("\"droppedAgents\""), file(home))
+    assertEquals("3", json(home)["droppedAgentCount"].toString())
+    // Counted once: the next read adds nothing.
+    assertEquals(3, J3Settings().also { it.load() }.values.value.droppedAgentCount)
   }
 
   @Test
@@ -703,7 +695,7 @@ class J3SettingsTest {
   fun `a warning that was closed stays closed when the write fails and is made again`() = withTempHome { home ->
     Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"Keyed","command":["agent","--api-key","$fake"]}]}""")
     val settings = J3Settings().also { it.load() }
-    settings.change { it.copy(droppedAgents = emptyList()) }
+    settings.change { it.copy(droppedAgentCount = 0) }
     home.toFile().setWritable(false)
     try {
       assertTrue(runCatching { settings.save() }.isFailure)
@@ -714,7 +706,7 @@ class J3SettingsTest {
     assertTrue(file(home).contains(fake))
     settings.save()
     assertFalse(file(home).contains(fake))
-    assertEquals(emptyList<String>(), settings.values.value.droppedAgents)
+    assertEquals(0, settings.values.value.droppedAgentCount)
   }
 
   @Test
@@ -724,22 +716,11 @@ class J3SettingsTest {
     val settings = J3Settings().also { it.load() }
     settings.updateAll { it.copy(customAgents = listOf(safe.copy(command = listOf("x", "--api-key", fake)))) }
     assertEquals(emptyList<CustomAgent>(), settings.values.value.customAgents)
-    assertEquals(listOf("X"), settings.values.value.droppedAgents)
+    assertEquals(1, settings.values.value.droppedAgentCount)
     assertFalse(file(home).contains(fake))
     assertEquals(emptyList<String>(), agentsIn(home).map { it["id"].toString() })
-    assertEquals("[\"X\"]", json(home)["droppedAgents"].toString())
-    settings.updateAll { it.copy(droppedAgents = emptyList()) }
-    assertEquals("[]", json(home)["droppedAgents"].toString())
-  }
-
-  @Test
-  fun `a name that is the key is not shown`() = withTempHome { home ->
-    Files.writeString(home.resolve("settings.json"), """{"version":1,"customAgents":[{"id":"custom:k","name":"$fake","command":["agent","--api-key","$fake"]},{"id":"custom:l","name":"my $fake agent","command":["env","MY_TOKEN=$fake","agent"]}]}""")
-    val settings = J3Settings().also { it.load() }
-    assertEquals(listOf("An agent"), settings.values.value.droppedAgents)
-    assertFalse(settings.values.value.toString().contains(fake))
-    // Closed once for both of that name.
-    settings.updateAll { it.copy(droppedAgents = emptyList()) }
-    assertFalse(file(home).contains(fake))
+    assertEquals("1", json(home)["droppedAgentCount"].toString())
+    settings.updateAll { it.copy(droppedAgentCount = 0) }
+    assertEquals("0", json(home)["droppedAgentCount"].toString())
   }
 }

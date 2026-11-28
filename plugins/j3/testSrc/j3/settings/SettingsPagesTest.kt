@@ -149,7 +149,8 @@ class SettingsPagesTest {
     val b = CustomAgent("custom:b", "B", listOf("b"))
     assertEquals(listOf(a.copy(name = "A2"), b), editedAgents(listOf(a, b), a.copy(name = "A2")))
     assertEquals(listOf(a, b), editedAgents(listOf(a), b))
-    assertEquals("“A” was removed: its command contained a key.", droppedAgentWarning("A"))
+    assertEquals("An agent was removed: its command contained a key.", droppedAgentWarning(1))
+    assertEquals("2 agents were removed: their commands contained a key.", droppedAgentWarning(2))
   }
 
   @Test

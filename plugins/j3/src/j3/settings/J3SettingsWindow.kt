@@ -276,9 +276,9 @@ internal fun j3SettingsPages(project: Project): List<Configurable> {
     when (page) {
       SettingsPage.GENERAL -> J3GeneralConfigurable()
       SettingsPage.AGENTS -> J3AgentsConfigurable(
-        dropped = { J3SettingsService.getInstance().values.value.droppedAgents },
+        dropped = { J3SettingsService.getInstance().values.value.droppedAgentCount },
         // Closed for good, and at once: a warning is no setting that waits for Apply.
-        dismissed = { name -> J3SettingsService.getInstance().change { it.copy(droppedAgents = it.droppedAgents - name) } },
+        dismissed = { J3SettingsService.getInstance().change { it.copy(droppedAgentCount = 0) } },
       )
       SettingsPage.WORKTREES -> J3WorktreesConfigurable(project)
       SettingsPage.NOTIFICATIONS -> J3SettingsConfigurable()
