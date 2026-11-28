@@ -1998,13 +1998,14 @@ class ThreadSession(
       return fresh
     }
     catch (e: CancellationException) {
-      fresh.close()
+      // Noted before the close: a close that throws leaves the agent noted.
       ending.note(thread.workDir, fresh.ended)
+      fresh.close()
       throw e
     }
     catch (e: Throwable) {
-      fresh.close()
       ending.note(thread.workDir, fresh.ended)
+      fresh.close()
       reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
       return null
     }
@@ -2111,7 +2112,7 @@ class ThreadSession(
  */
 /**
  * The agents that sessions let go and that are not known to have ended, each with the folder it was started in.
- * An agent stays here until its stop is over and no process that the stop left runs.
+ * An agent stays here until its stop is over and says that all of its processes ended.
  */
 class EndingAgents {
   private class Entry(val folder: String, val ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>)
@@ -2124,10 +2125,13 @@ class EndingAgents {
     synchronized(entries) { entries += Entry(folder, ended) }
   }
 
-  /** The agents that are not known to have ended. One whose stop is over and left no process that runs is dropped. */
+  /**
+   * The agents that are not known to have ended. One is dropped only when its stop is over and says that all
+   * ended. A stop that could not tell, or failed, keeps its agent here.
+   */
   private fun open(): List<Entry> = synchronized(entries) {
     entries.removeAll { entry ->
-      entry.ended.isDone && try { entry.ended.join().notEnded.none { it.isAlive } } catch (_: Exception) { true }
+      entry.ended.isDone && try { entry.ended.join().allEnded } catch (_: Exception) { false }
     }
     ArrayList(entries)
   }

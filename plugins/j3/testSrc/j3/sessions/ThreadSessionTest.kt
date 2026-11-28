@@ -727,6 +727,44 @@ class ThreadSessionTest {
   }
 
   @Test
+  fun `an agent whose stop could not tell what is left, or failed, stays noted`() {
+    val ending = EndingAgents()
+    ending.note("/w/unsure", java.util.concurrent.CompletableFuture.completedFuture(j3.agents.AgentEnd(unsure = true)))
+    ending.note("/w/failed", java.util.concurrent.CompletableFuture.failedFuture(IllegalStateException("the stop failed")))
+    ending.note("/w/ended", java.util.concurrent.CompletableFuture.completedFuture(j3.agents.AgentEnd()))
+    assertEquals(listOf("/w/unsure", "/w/failed"), ending.folders())
+    assertEquals(1, ending.endsIn { it == "/w/unsure" }.size)
+  }
+
+  @Test
+  fun `an agent that failed to start is noted with its folder, also when its close throws`() = withTempHome {
+    agentTest { background ->
+      val end = java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>()
+      val agent = AgentDefinition("fake", "Fake") {
+        object : AgentConnection {
+          override val ended = end
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo = error("the agent did not answer")
+          override fun prompt(text: String): Flow<AgentEvent> = flow { emit(AgentEvent.TurnEnded("end_turn")) }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() = error("the close failed")
+        }
+      }
+      val store = ThreadStore()
+      val id = store.create("/tmp", agent.id, null, "New thread").id
+      val ending = EndingAgents()
+      val session = ThreadSession(id, store, agent, background, ending = ending)
+      runCatching { session.send("one") }
+      assertEquals(listOf("/tmp"), ending.folders())
+      end.complete(j3.agents.AgentEnd())
+      assertEquals(emptyList<String>(), ending.folders())
+    }
+  }
+
+  @Test
   fun `subagents puts the children under their parents in the transcript, also the one that came first`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

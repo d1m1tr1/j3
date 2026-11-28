@@ -342,9 +342,10 @@ internal fun pidsInGroup(group: Long, ps: List<String> = PS_LIST): Set<Long>? {
 
 /**
  * How [Family.killGroup] ended: whether the group was listed as empty, and how many listed processes were left alone
- * and still run. [left] are the listed processes that were left alone.
+ * and still run. [left] are the listed processes that were left alone. [whole]: the last listing was made, and
+ * [left] has every process that it named.
  */
-internal class GroupEnd(val empty: Boolean, val untied: Int, val left: List<ProcessHandle> = emptyList())
+internal class GroupEnd(val empty: Boolean, val untied: Int, val left: List<ProcessHandle> = emptyList(), val whole: Boolean = false)
 
 /** The time [Family.members] takes at most: it lists the group twice. */
 internal const val MEMBERS_LIMIT_MS = 2 * PS_LIMIT_MS
@@ -424,7 +425,7 @@ internal open class Family(
     if (!grouped || began == null) return GroupEnd(false, 0)
     val leader = process.pid()
     val left = LinkedHashSet<ProcessHandle>()
-    fun end(empty: Boolean) = GroupEnd(empty, left.count { it.isAlive }, ArrayList(left))
+    fun end(empty: Boolean, whole: Boolean = false) = GroupEnd(empty, left.count { it.isAlive }, ArrayList(left), whole)
     repeat(GROUP_ROUNDS) {
       val listed = pidsInGroup(leader, ps) ?: return end(false)
       val listedAt = now()
@@ -433,7 +434,7 @@ internal open class Family(
       val handles = listed.mapNotNull(handleOf)
       val (own, other) = handles.partition { tied(it, began, listedAt) }
       left += other
-      if (own.isEmpty() && other.isNotEmpty()) return end(false)
+      if (own.isEmpty() && other.isNotEmpty()) return end(false, whole = true)
       for (handle in own) handle.destroyForcibly()
       try {
         java.util.concurrent.CompletableFuture.allOf(*own.map { it.onExit() }.toTypedArray()).get(GROUP_ROUND_MS, TimeUnit.MILLISECONDS)

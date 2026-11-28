@@ -142,7 +142,8 @@ internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentE
   var end: j3.git.GroupEnd? = null
   // Always runs, whatever was thrown before it. The agent's own process is ended through the handle j3 started it by.
   fun finish() {
-    step("the kill of the agent") { if (process.isAlive) process.destroyForcibly() }
+    // The signal alone: the kill of a process as a whole also closes its streams, and that can wait for a writer.
+    step("the kill of the agent") { if (process.isAlive) process.toHandle().destroyForcibly() }
     // A killed process takes a moment to go.
     step("the wait for the agent") {
       try {
@@ -159,8 +160,8 @@ internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentE
     catch (_: Exception) {
       listOf(process.toHandle())
     }
-    // A group that was listed and not as empty, with nothing left that is known: what it holds is not known.
-    ended.complete(AgentEnd(left, unsure = group != null && family.leadsGroup && !group.empty && left.isEmpty()))
+    // A group that was not listed to its end: what it holds is not known, whatever became of the processes that are known.
+    ended.complete(AgentEnd(left, unsure = family.leadsGroup && (group == null || !(group.empty || group.whole))))
     // After the completion: a close can wait for a read of the stream that is under way.
     step("the close of the agent's input") { process.outputStream.close() }
     step("the close of the agent's output") { process.inputStream.close() }

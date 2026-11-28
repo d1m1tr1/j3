@@ -155,23 +155,24 @@ class AcpProcessTest {
   @Test
   fun `the stop of an agent completes when the agent and what it started are gone`() = agentTest { background ->
     val scope = CoroutineScope(background.coroutineContext + SupervisorJob())
-    val marker = "j3-test-ended-" + System.nanoTime()
+    val note = java.nio.file.Files.createTempDirectory("j3-ended").resolve("child.pid")
     var agent: j3.agents.acp.StartedAgent? = null
-    startAgentProcess(scope, listOf("/bin/sh", "-c", "/bin/sh -c 'exec -a $marker sleep 60' & wait"), Path.of("/tmp"), emptyMap(), { agent = it }) {}
-    fun children() = ProcessHandle.allProcesses().filter { it.info().commandLine().orElse("").contains(marker) }.count()
-    withTimeout(5_000) { while (children() == 0L) delay(20) }
+    startAgentProcess(scope, listOf("/bin/sh", "-c", "/bin/sleep 60 & echo \$! > '$note'; wait"), Path.of("/tmp"), emptyMap(), { agent = it }) {}
+    withTimeout(5_000) { while (!java.nio.file.Files.exists(note) || java.nio.file.Files.readString(note).isBlank()) delay(20) }
+    val child = ProcessHandle.of(java.nio.file.Files.readString(note).trim().toLong()).get()
     val started = agent!!
     try {
       delay(200)
-      assertEquals(false, started.ended.isDone, "the agent runs: its stop has not begun")
+      assertEquals(listOf(true, false), listOf(child.isAlive, started.ended.isDone), "the agent and its child run: the stop has not begun")
       scope.cancel()
       val end = withContext(kotlinx.coroutines.Dispatchers.IO) { started.ended.get(15, java.util.concurrent.TimeUnit.SECONDS) }
       // Asked at the completion, with no time given after it.
-      assertEquals(listOf(false, 0L), listOf(started.process.isAlive, children()))
+      assertEquals(listOf(false, false), listOf(started.process.isAlive, child.isAlive))
       assertEquals(listOf(true, emptyList<Long>()), listOf(end.allEnded, end.notEnded.map { it.pid() }))
     }
     finally {
       started.process.destroyForcibly()
+      child.destroyForcibly()
     }
   }
 
@@ -217,7 +218,7 @@ class AcpProcessTest {
   }
 
   /** [process] with a kill that throws when [fails], and streams that say whether they were closed. */
-  private class Watched(private val process: Process, private val fails: Boolean) : Process() {
+  private class Watched(private val process: Process, private val fails: Boolean, private val blocks: Boolean = false) : Process() {
     val closed = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val output = object : java.io.OutputStream() {
       override fun write(b: Int) {}
@@ -240,7 +241,12 @@ class AcpProcessTest {
     override fun toHandle(): ProcessHandle = if (fails) Unkillable(process.toHandle()) else process.toHandle()
     override fun onExit(): java.util.concurrent.CompletableFuture<Process> = process.onExit().thenApply { this }
     override fun destroy() { if (fails) error("the kill failed") else process.destroy() }
-    override fun destroyForcibly(): Process { if (fails) error("the kill failed") else process.destroyForcibly(); return this }
+    override fun destroyForcibly(): Process {
+      // As when the close of a stream, which the kill of a process includes, waits for a writer.
+      if (blocks) java.util.concurrent.CountDownLatch(1).await()
+      if (fails) error("the kill failed") else process.destroyForcibly()
+      return this
+    }
   }
 
   /** A process whose every kill throws. */
@@ -318,6 +324,56 @@ class AcpProcessTest {
     }
     finally {
       process.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a stop is over in time when the kill of the agent's process as a whole would wait`() = agentTest { _ ->
+    val process = stubborn()
+    try {
+      val watched = Watched(process, fails = false, blocks = true)
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(j3.git.Family(watched)).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, true), listOf(process.isAlive, end.allEnded))
+    }
+    finally {
+      process.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a stop that could not list the agent's processes or its group does not say that all ended`() = agentTest { _ ->
+    val process = stubborn()
+    try {
+      val family = object : j3.git.Family(process, grouped = true, began = process.info().startInstant().get()) {
+        override fun members(): List<ProcessHandle> = error("the listing failed")
+        override fun killGroup(): j3.git.GroupEnd = error("the listing failed")
+      }
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, false, true), listOf(process.isAlive, end.allEnded, end.unsure))
+    }
+    finally {
+      process.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a stop whose last listing of the group failed stays unsure when the process it knows of has ended`() = agentTest { _ ->
+    val process = stubborn()
+    val other = ProcessBuilder("/bin/sleep", "60").start()
+    try {
+      val family = object : j3.git.Family(process, grouped = true, began = process.info().startInstant().get()) {
+        override fun members(): List<ProcessHandle> = listOf(process.toHandle())
+        // Left alone in one round. The listing of the next round failed.
+        override fun killGroup() = j3.git.GroupEnd(false, 1, listOf(other.toHandle()))
+      }
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, listOf(other.pid())), listOf(end.allEnded, end.notEnded.map { it.pid() }))
+      other.destroyForcibly().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS)
+      assertEquals(listOf(false, true), listOf(end.allEnded, end.unsure))
+    }
+    finally {
+      process.destroyForcibly()
+      other.destroyForcibly()
     }
   }
 

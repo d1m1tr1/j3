@@ -580,10 +580,15 @@ class AcpAgentConnection(
   }
 
   override fun close() {
-    dismissPendingPermissions()
-    cancelPendingQuestions()
-    protocol?.close()
-    scope.cancel()
+    try {
+      dismissPendingPermissions()
+      cancelPendingQuestions()
+      protocol?.close()
+    }
+    finally {
+      // In every case: the end of the scope is what stops the agent's process.
+      scope.cancel()
+    }
   }
 
   private fun dismissPendingPermissions() {
