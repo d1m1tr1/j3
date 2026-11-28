@@ -23,6 +23,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The review comments waiting to be sent, for all threads. */
   val comments: ReviewComments = ReviewComments()
 
+  private val ending = EndingAgents()
+
   private val sessions = SessionRegistry { id ->
     val thread = store.get(id) ?: error("Thread $id does not exist.")
     val agent = AgentDefinitions.orMissing(thread.agentId)
@@ -32,6 +34,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       setupScripts = { repository -> ProjectActions.load(repository).setupCommands },
       // The login shell's environment, as for agents: a script must find the same PATH as it would in a terminal.
       setupRunner = SetupRunner(environment = EnvironmentUtil.getEnvironmentMap()),
+      ending = ending,
     )
   }
 
@@ -45,8 +48,11 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     closeEvery(sessions)
   }
 
-  /** The folders in which the agents of the open sessions were started. */
-  fun runningIn(): List<String> = sessions.all().mapNotNull { it.connectionFolder }
+  /** The folders in which agents run: those of the open sessions, and those that were let go and have not ended. */
+  fun runningIn(): List<String> = sessions.all().mapNotNull { it.connectionFolder } + ending.folders()
+
+  /** The ends of the agents that were let go, have not ended, and were started in a folder that [same] accepts. */
+  fun endingIn(same: (folder: String) -> Boolean): List<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>> = ending.endsIn(same)
 
   fun close(threadId: String) {
     sessions.remove(threadId)?.close()

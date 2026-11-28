@@ -340,8 +340,17 @@ internal fun pidsInGroup(group: Long, ps: List<String> = PS_LIST): Set<Long>? {
   }
 }
 
-/** How [Family.killGroup] ended: whether the group was listed as empty, and how many listed processes were left alone and still run. */
-internal class GroupEnd(val empty: Boolean, val untied: Int)
+/**
+ * How [Family.killGroup] ended: whether the group was listed as empty, and how many listed processes were left alone
+ * and still run. [left] are the listed processes that were left alone.
+ */
+internal class GroupEnd(val empty: Boolean, val untied: Int, val left: List<ProcessHandle> = emptyList())
+
+/** The time [Family.members] takes at most: it lists the group twice. */
+internal const val MEMBERS_LIMIT_MS = 2 * PS_LIMIT_MS
+
+/** The time [Family.killGroup] takes at most. */
+internal const val GROUP_END_LIMIT_MS = GROUP_ROUNDS * (PS_LIMIT_MS + GROUP_ROUND_MS)
 
 /** How far up from a process its parents are followed. */
 private const val MAX_ANCESTORS = 64
@@ -362,6 +371,9 @@ internal class Family(
   private val now: () -> java.time.Instant = java.time.Instant::now,
 ) {
   private val seen = LinkedHashSet<ProcessHandle>()
+
+  /** The command leads a group that [killGroup] lists. */
+  val leadsGroup: Boolean get() = grouped && began != null
 
   /**
    * The command still runs. Asked of the process and of the system: the process can say "running" for a moment
@@ -412,7 +424,7 @@ internal class Family(
     if (!grouped || began == null) return GroupEnd(false, 0)
     val leader = process.pid()
     val left = LinkedHashSet<ProcessHandle>()
-    fun end(empty: Boolean) = GroupEnd(empty, left.count { it.isAlive })
+    fun end(empty: Boolean) = GroupEnd(empty, left.count { it.isAlive }, ArrayList(left))
     repeat(GROUP_ROUNDS) {
       val listed = pidsInGroup(leader, ps) ?: return end(false)
       val listedAt = now()

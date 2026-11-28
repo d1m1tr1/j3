@@ -373,6 +373,10 @@ class WorktreeCleaner(
   private val closeSession: (threadId: String) -> Unit = {},
   /** Whether a session's agent runs in the folder, a path as the rule compares it. */
   private val sessionIn: (path: String) -> Boolean = { false },
+  /** The ends of the agents that are being stopped in the folder, a path as the rule compares it. */
+  private val ending: (path: String) -> List<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>> = { emptyList() },
+  /** How long the end of such an agent is waited for. */
+  private val endWaitMs: Long = j3.agents.acp.STOP_LIMIT_MS + END_MARGIN_MS,
 ) {
   /** What a clean-up for [causes] would do now. Nothing is changed. */
   fun plan(causes: Set<CleanupCause>): List<CleanupItem> =
@@ -403,8 +407,6 @@ class WorktreeCleaner(
     // A noted worktree is let go only while no thread names it: its thread is gone, or there and without it.
     if (worktree.cause != CleanupCause.SETTLED && threads.any { it.id == worktree.threadId && WorktreeCleanup.names(it, worktree.path, ::realFolder) }) return CleanupResult(item, false, IN_USE)
     WorktreeCleanup.recordReason(worktree, threads, projects(), ::realFolder)?.let { return CleanupResult(item, false, it) }
-    // A noted worktree has no thread that could be closed first. An agent that was started in it may still run.
-    if (worktree.cause != CleanupCause.SETTLED && sessionIn(worktree.path)) return CleanupResult(item, false, AGENT_INSIDE)
     // A settled thread lets go of its worktree first, in one step with the check that it is still settled. From
     // then on whoever brings the thread back works in the project folder, and never in a folder that goes away.
     var before: J3Thread? = null
@@ -427,7 +429,9 @@ class WorktreeCleaner(
         closeSession(worktree.threadId)
         closed = true
       }
-      removeChecked(item)
+      // Asked before the folder's turn is taken, and after the session of a settled thread was closed. A noted
+      // worktree has no thread that could be closed first: an agent that was started in it may still run.
+      if (!agentsEnded(worktree.path) || sessionIn(worktree.path)) AGENT_INSIDE else removeChecked(item)
     }
     catch (e: Exception) {
       if (e is InterruptedException) Thread.currentThread().interrupt()
@@ -464,6 +468,25 @@ class WorktreeCleaner(
       return CleanupResult(item, true, "It was removed, and j3 could not note that: ${e.message ?: e.javaClass.simpleName}")
     }
     return CleanupResult(item, true)
+  }
+
+  /**
+   * Waits for the agents that are being stopped in the folder, [endWaitMs] at most. False when one of them has not
+   * ended by then, or its stop left a process or could not tell.
+   */
+  private fun agentsEnded(path: String): Boolean {
+    val ends = ending(path)
+    if (ends.isEmpty()) return true
+    return try {
+      java.util.concurrent.CompletableFuture.allOf(*ends.toTypedArray()).get(endWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+      ends.all { it.getNow(null)?.allEnded == true }
+    }
+    catch (_: java.util.concurrent.TimeoutException) {
+      false
+    }
+    catch (_: java.util.concurrent.ExecutionException) {
+      false
+    }
   }
 
   /**
@@ -543,5 +566,6 @@ class WorktreeCleaner(
     const val IN_USE = "The thread is in use again."
     const val CHANGED = "It changed since j3 looked at it."
     const val AGENT_INSIDE = "An agent still runs in it."
+    private const val END_MARGIN_MS = 2_000L
   }
 }

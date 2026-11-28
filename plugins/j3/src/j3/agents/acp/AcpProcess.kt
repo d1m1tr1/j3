@@ -3,6 +3,7 @@ package j3.agents.acp
 import com.agentclientprotocol.transport.StdioTransport
 import com.agentclientprotocol.transport.Transport
 import j3.agents.AgentConnection
+import j3.agents.AgentEnd
 import j3.agents.AgentEvent
 import j3.agents.Message
 import j3.agents.SteerOutcome
@@ -30,10 +31,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
-/** The process of an agent that was started: whether it leads a process group of its own, and when it began. */
-class StartedAgent(val process: Process, val grouped: Boolean, val began: java.time.Instant?)
+/**
+ * The process of an agent that was started: whether it leads a process group of its own, and when it began.
+ * [ended] completes when the stop of the agent is over.
+ */
+class StartedAgent(
+  val process: Process, val grouped: Boolean, val began: java.time.Instant?,
+  val ended: CompletableFuture<AgentEnd> = CompletableFuture(),
+)
 
 /**
  * Starts an agent as a child process and returns a transport over its standard input and output.
@@ -65,14 +73,15 @@ fun startAgentProcess(
   // Asked now: a process that has ended does not say when it began.
   val began = process.info().startInstant().orElse(null)
   val family = j3.git.Family(process, grouped, began)
-  onStarted(StartedAgent(process, grouped, began))
+  val started = StartedAgent(process, grouped, began)
+  onStarted(started)
   // Undispatched: the clean-up is in place before this returns, also for a scope that ends before any coroutine of it runs.
   scope.launch(start = CoroutineStart.UNDISPATCHED) {
     try {
       awaitCancellation()
     }
     finally {
-      withContext(NonCancellable) { stop(family) }
+      withContext(NonCancellable) { stop(family, started.ended) }
     }
   }
 
@@ -111,9 +120,10 @@ fun startAgentProcess(
  * the agent. A process that cannot be tied to the agent is left alone: see [j3.git.Family.killGroup].
  *
  * The family is listed on the IO dispatcher: the listing runs programs and waits for them. The rest runs on a
- * thread of its own, and nobody waits for it.
+ * thread of its own. Nobody has to wait for it: [ended] completes when it is over, at most [STOP_LIMIT_MS] after
+ * this was called, and says what still runs.
  */
-internal suspend fun stop(family: j3.git.Family) {
+internal suspend fun stop(family: j3.git.Family, ended: CompletableFuture<AgentEnd> = CompletableFuture()): CompletableFuture<AgentEnd> {
   val members = withContext(Dispatchers.IO) { family.members() }
   for (member in members) member.destroy()
   Thread({
@@ -129,15 +139,34 @@ internal suspend fun stop(family: j3.git.Family) {
     }
     // Once more, before anything is killed: what a helper started is tied to the agent through that helper only.
     family.lookUnder()
-    for (member in family.held()) if (member.isAlive) member.destroyForcibly()
+    val held = family.held()
+    for (member in held) if (member.isAlive) member.destroyForcibly()
     val end = family.killGroup()
     if (end.untied > 0) LOG.info("j3 agent stop: ${end.untied} ${if (end.untied == 1) "process" else "processes"} not ended: could not be tied to the agent")
+    // A killed process takes a moment to go.
+    try {
+      CompletableFuture.allOf(*held.map { it.onExit() }.toTypedArray()).get(STOP_KILLED_MS, TimeUnit.MILLISECONDS)
+    }
+    catch (_: InterruptedException) {
+    }
+    catch (_: java.util.concurrent.TimeoutException) {
+    }
+    catch (_: java.util.concurrent.ExecutionException) {
+    }
+    val left = (held + end.left).filter { it.isAlive }.distinct()
+    // A group that was not listed as empty, with nothing left that is known: what it holds is not known.
+    ended.complete(AgentEnd(left, unsure = family.leadsGroup && !end.empty && left.isEmpty()))
   }, "j3-agent-stop").apply { isDaemon = true }.start()
+  return ended
 }
 
 private const val STOP_LOOK_MS = 10L
+private const val STOP_KILLED_MS = 1_000L
 private val LOG: java.util.logging.Logger = java.util.logging.Logger.getLogger("j3.agents.acp")
 private const val STOP_GRACE_MS = 2_000L
+
+/** The time a stop takes at most, from its call to the completion of the stop. */
+internal const val STOP_LIMIT_MS = j3.git.MEMBERS_LIMIT_MS + STOP_GRACE_MS + j3.git.GROUP_END_LIMIT_MS + STOP_KILLED_MS
 private const val EXIT_NOTICED_MS = 1_000L
 
 /**
@@ -162,6 +191,9 @@ class ProcessAgentConnection(
 
   /** The name and the version the agent gave of itself: its own words. */
   internal val implementation: Pair<String, String>? get() = delegate?.implementation
+
+  /** Of the agent's process. Null while no process was started. */
+  override val ended: CompletableFuture<AgentEnd>? get() = started?.ended
 
   /** Of the started agent. Empty for a connection that was not started when this is collected. */
   override val modeAnnouncements: Flow<AgentEvent.ModeChanged> = kotlinx.coroutines.flow.flow { delegate?.modeAnnouncements?.let { emitAll(it) } }

@@ -677,6 +677,56 @@ class ThreadSessionTest {
   }
 
   @Test
+  fun `an agent that a session let go is noted with its folder until it has ended`() = withTempHome { home ->
+    agentTest { background ->
+      val ends = CopyOnWriteArrayList<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>>()
+      val agent = AgentDefinition("fake", "Fake") {
+        object : AgentConnection {
+          override val ended = java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>().also { ends += it }
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String): Flow<AgentEvent> = flow { emit(AgentEvent.TurnEnded("end_turn")) }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val store = ThreadStore()
+      val id = store.create("/tmp", agent.id, null, "New thread").id
+      val ending = EndingAgents()
+      val session = ThreadSession(id, store, agent, background, ending = ending)
+      val worktree = java.nio.file.Files.createDirectories(home.resolve("worktree")).toString()
+      store.update(id) { it.copy(worktreePath = worktree) }
+      session.send("one")
+      assertEquals(listOf(worktree, emptyList<String>()), listOf(session.connectionFolder, ending.folders()))
+      // The thread lost its worktree: the agent in it is let go, and is ending there until its stop is over.
+      store.update(id) { it.copy(worktreePath = null) }
+      session.send("two")
+      assertEquals(listOf("/tmp", listOf(worktree)), listOf(session.connectionFolder, ending.folders()))
+      assertEquals(listOf(ends[0]), ending.endsIn { it == worktree })
+      session.close()
+      assertEquals(listOf(null, listOf(worktree, "/tmp")), listOf(session.connectionFolder, ending.folders()))
+      ends[1].complete(j3.agents.AgentEnd())
+      assertEquals(listOf(worktree), ending.folders())
+      // A stop that left a process: the agent is ending in the folder for as long as that process runs.
+      val process = ProcessBuilder("/bin/sleep", "60").start()
+      try {
+        ends[0].complete(j3.agents.AgentEnd(listOf(process.toHandle())))
+        assertEquals(listOf(worktree), ending.folders())
+        assertEquals(listOf(ends[0]), ending.endsIn { it == worktree })
+        process.destroyForcibly().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(emptyList<String>(), ending.folders())
+        assertEquals(emptyList<Any>(), ending.endsIn { true })
+      }
+      finally {
+        process.destroyForcibly()
+      }
+    }
+  }
+
+  @Test
   fun `subagents puts the children under their parents in the transcript, also the one that came first`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

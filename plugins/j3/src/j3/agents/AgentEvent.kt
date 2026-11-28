@@ -190,8 +190,23 @@ data class SessionInfo(
   val modeNames: Map<String, String> = emptyMap(),
 )
 
+/**
+ * How the stop of an agent's processes ended. [notEnded] are the processes that still ran when the stop gave up.
+ * [unsure]: the stop could not tell whether a process of the agent is left.
+ */
+class AgentEnd(val notEnded: List<ProcessHandle> = emptyList(), val unsure: Boolean = false) {
+  /** No process of the agent runs now, as far as the stop could tell. */
+  val allEnded: Boolean get() = !unsure && notEnded.none { it.isAlive }
+}
+
 /** One live conversation with one agent. Not thread-safe across turns: one [prompt] at a time. */
 interface AgentConnection {
+  /**
+   * The end of the agent's processes. It completes after [close], when the processes are gone or the stop gave up.
+   * Null for a connection that has no process to end.
+   */
+  val ended: java.util.concurrent.CompletableFuture<AgentEnd>? get() = null
+
   /**
    * Starts the agent's session. With a [resumeSessionId] the agent is asked to pick that earlier session up again;
    * if it cannot, a new session is started instead and [SessionInfo.resumed] is false.

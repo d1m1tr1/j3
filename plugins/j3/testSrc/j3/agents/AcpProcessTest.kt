@@ -153,6 +153,63 @@ class AcpProcessTest {
   }
 
   @Test
+  fun `the stop of an agent completes when the agent and what it started are gone`() = agentTest { background ->
+    val scope = CoroutineScope(background.coroutineContext + SupervisorJob())
+    val marker = "j3-test-ended-" + System.nanoTime()
+    var agent: j3.agents.acp.StartedAgent? = null
+    startAgentProcess(scope, listOf("/bin/sh", "-c", "/bin/sh -c 'exec -a $marker sleep 60' & wait"), Path.of("/tmp"), emptyMap(), { agent = it }) {}
+    fun children() = ProcessHandle.allProcesses().filter { it.info().commandLine().orElse("").contains(marker) }.count()
+    withTimeout(5_000) { while (children() == 0L) delay(20) }
+    val started = agent!!
+    try {
+      delay(200)
+      assertEquals(false, started.ended.isDone, "the agent runs: its stop has not begun")
+      scope.cancel()
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { started.ended.get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      // Asked at the completion, with no time given after it.
+      assertEquals(listOf(false, 0L), listOf(started.process.isAlive, children()))
+      assertEquals(listOf(true, emptyList<Long>()), listOf(end.allEnded, end.notEnded.map { it.pid() }))
+    }
+    finally {
+      started.process.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a stop that leaves a process says which, and that not all ended`() = agentTest { _ ->
+    val process = ProcessBuilder("/bin/sleep", "60").start()
+    // Not started by the agent. Once the agent is gone, the listing names it as one of the agent's group.
+    val other = ProcessBuilder("/bin/sleep", "60").start()
+    try {
+      val ps = listOf("/bin/sh", "-c", "if kill -0 ${process.pid()} 2>/dev/null; then exit 0; fi; echo ${other.pid()} ${process.pid()}")
+      val family = j3.git.Family(process, grouped = true, began = process.info().startInstant().get(), ps = ps)
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, true), listOf(process.isAlive, other.isAlive))
+      assertEquals(listOf(false, listOf(other.pid())), listOf(end.allEnded, end.notEnded.map { it.pid() }))
+      // Asked again when that process has ended.
+      other.destroyForcibly().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS)
+      assertEquals(true, end.allEnded)
+    }
+    finally {
+      process.destroyForcibly()
+      other.destroyForcibly()
+    }
+  }
+
+  @Test
+  fun `a stop that could not list the group of the agent does not say that all ended`() = agentTest { _ ->
+    val process = ProcessBuilder("/bin/sleep", "60").start()
+    try {
+      val family = j3.git.Family(process, grouped = true, began = process.info().startInstant().get(), ps = listOf("/bin/sh", "-c", "exit 1"))
+      val end = withContext(kotlinx.coroutines.Dispatchers.IO) { j3.agents.acp.stop(family).get(15, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(listOf(false, false, true), listOf(process.isAlive, end.allEnded, end.unsure))
+    }
+    finally {
+      process.destroyForcibly()
+    }
+  }
+
+  @Test
   fun `a missing command fails with a plain message`() = agentTest { background ->
     val error = runCatching { startAgentProcess(background, listOf("/nonexistent/agent"), Path.of("/tmp"), emptyMap()) {} }.exceptionOrNull()
     assertEquals("Could not start the agent: /nonexistent/agent was not found.", error?.message)

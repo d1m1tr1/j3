@@ -94,6 +94,8 @@ class ThreadSession(
    * or remove an agent in the settings while a thread of it is open. Without it the agent stays the one given.
    */
   private val currentAgent: ((id: String) -> AgentDefinition?)? = null,
+  /** Where the session notes an agent that it let go and that has not ended yet. */
+  private val ending: EndingAgents = EndingAgents(),
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -143,7 +145,10 @@ class ThreadSession(
   private val running = AtomicBoolean(false)
   @Volatile private var connection: AgentConnection? = null
 
-  /** The folder the agent of the open connection was started in; null without a connection. */
+  /**
+   * The folder the agent of the open connection was started in; null without a connection. An agent that was let
+   * go is in [EndingAgents] until it has ended.
+   */
   @Volatile
   var connectionFolder: String? = null
     private set
@@ -1994,10 +1999,12 @@ class ThreadSession(
     }
     catch (e: CancellationException) {
       fresh.close()
+      ending.note(thread.workDir, fresh.ended)
       throw e
     }
     catch (e: Throwable) {
       fresh.close()
+      ending.note(thread.workDir, fresh.ended)
       reducer.apply(AgentEvent.Failed(e.message ?: "The agent could not be started."))?.let { store.append(threadId, it) }
       return null
     }
@@ -2007,6 +2014,8 @@ class ThreadSession(
     announcements?.cancel()
     announcements = null
     lastMismatch = null
+    // Noted before the folder is forgotten: the agent's processes run for a while after the close.
+    connection?.let { was -> connectionFolder?.let { ending.note(it, was.ended) } }
     connection?.close()
     connection = null
     connectionFolder = null
@@ -2100,6 +2109,37 @@ class ThreadSession(
  * The live sessions, and which threads are being deleted. A thread that is being deleted gives out no session: the
  * question and the making of a session are one step, so no session is made behind a deletion's back.
  */
+/**
+ * The agents that sessions let go and that are not known to have ended, each with the folder it was started in.
+ * An agent stays here until its stop is over and no process that the stop left runs.
+ */
+class EndingAgents {
+  private class Entry(val folder: String, val ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>)
+
+  private val entries = ArrayList<Entry>()
+
+  /** Notes an agent that was started in [folder] and is let go now. Nothing is noted without [ended]. */
+  fun note(folder: String, ended: java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>?) {
+    if (ended == null) return
+    synchronized(entries) { entries += Entry(folder, ended) }
+  }
+
+  /** The agents that are not known to have ended. One whose stop is over and left no process that runs is dropped. */
+  private fun open(): List<Entry> = synchronized(entries) {
+    entries.removeAll { entry ->
+      entry.ended.isDone && try { entry.ended.join().notEnded.none { it.isAlive } } catch (_: Exception) { true }
+    }
+    ArrayList(entries)
+  }
+
+  /** The folders of the agents that are not known to have ended. */
+  fun folders(): List<String> = open().map { it.folder }
+
+  /** The ends of the agents that are not known to have ended and were started in a folder that [same] accepts. */
+  fun endsIn(same: (folder: String) -> Boolean): List<java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>> =
+    open().filter { same(it.folder) }.map { it.ended }
+}
+
 internal class SessionRegistry<S : Any>(private val make: (String) -> S) {
   private val sessions = HashMap<String, S>()
   /** Per thread that is being deleted, what its deletion holds: only the holder ends the deletion. */

@@ -511,6 +511,102 @@ class WorktreeCleanupTest {
     assertFalse(Path.of(path).exists())
   }
 
+  /** A clean worktree for each cause: of a settled thread, of a deleted thread, and one that its thread no longer names. */
+  private fun Fixture.worktreeFor(cause: CleanupCause): J3Thread {
+    val thread = settledThread("Agent ending ${cause.name.lowercase()}")
+    when (cause) {
+      CleanupCause.SETTLED -> {}
+      CleanupCause.DELETED -> {
+        store.update(thread.id) { it.copy(state = ThreadState.IDLE) }
+        deleteRecording(store, records, thread.id)
+      }
+      CleanupCause.LEFT -> {
+        records.add(LeftWorktree(thread.id, thread.title, repo.toString(), thread.worktreePath!!, thread.branch))
+        store.update(thread.id) { it.copy(state = ThreadState.IDLE, worktreePath = null) }
+      }
+    }
+    return thread
+  }
+
+  @Test
+  fun `a worktree is not looked at or removed before the agent that is ending in it has ended`() = withFixture {
+    for (cause in CleanupCause.entries) {
+      val thread = worktreeFor(cause)
+      val path = thread.worktreePath!!
+      val end = java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>()
+      val asked = java.util.concurrent.CountDownLatch(1)
+      val closed = ArrayList<String>()
+      val order = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val waiting = WorktreeCleaner(
+        store, records, { listOf(repo.toString()) }, manager, closeSession = { closed += it },
+        beforeGit = { order += if (end.isDone) "git after the end" else "git before the end" },
+        ending = { folder ->
+          // The session of a settled thread is closed first: only then is its agent ending.
+          order += "asked with ${closed.size} closed"
+          asked.countDown()
+          if (folder == path) listOf(end) else emptyList()
+        },
+      )
+      val results = java.util.concurrent.CompletableFuture.supplyAsync { waiting.clean(both) }
+      assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS), "$cause: the cleaner did not ask for the agents that are ending")
+      Thread.sleep(300)
+      assertEquals(listOf(false, true), listOf(results.isDone, Path.of(path).exists()), "$cause")
+      end.complete(j3.agents.AgentEnd())
+      assertEquals(listOf(true), results.get(20, java.util.concurrent.TimeUnit.SECONDS).map { it.removed }, "$cause")
+      assertEquals(listOf("asked with ${if (cause == CleanupCause.SETTLED) 1 else 0} closed", "git after the end"), order.toList(), "$cause")
+      assertFalse(Path.of(path).exists(), "$cause")
+    }
+  }
+
+  @Test
+  fun `a worktree stays when the stop of the agent in it left a process, and goes when that process has ended`() = withFixture {
+    for (cause in CleanupCause.entries) {
+      val thread = worktreeFor(cause)
+      val path = thread.worktreePath!!
+      val process = ProcessBuilder("/bin/sleep", "60").start()
+      try {
+        val end = java.util.concurrent.CompletableFuture.completedFuture(j3.agents.AgentEnd(listOf(process.toHandle())))
+        var git = 0
+        val keeping = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, beforeGit = { git++ }, ending = { listOf(end) })
+        val kept = keeping.clean(both).single()
+        assertEquals(listOf(false, WorktreeCleaner.AGENT_INSIDE, 0), listOf(kept.removed, kept.problem, git), "$cause")
+        assertTrue(Path.of(path).exists(), "$cause")
+        // Still in j3's records: with its thread again, or in the notes.
+        if (cause == CleanupCause.SETTLED) assertEquals(listOf(path, emptyList<String>()), listOf(store.get(thread.id)?.worktreePath, records.list().map { it.path }))
+        else assertEquals(listOf(path), records.list().map { it.path }, "$cause")
+        process.destroyForcibly().onExit().get(5, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(listOf(true), keeping.clean(both).map { it.removed }, "$cause")
+        assertFalse(Path.of(path).exists(), "$cause")
+      }
+      finally {
+        process.destroyForcibly()
+      }
+    }
+  }
+
+  @Test
+  fun `a worktree stays when the agent in it has not ended within the time a stop takes`() = withFixture {
+    for (cause in CleanupCause.entries) {
+      val thread = worktreeFor(cause)
+      val never = java.util.concurrent.CompletableFuture<j3.agents.AgentEnd>()
+      val waiting = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, ending = { listOf(never) }, endWaitMs = 200)
+      val kept = waiting.clean(both).single()
+      assertEquals(listOf(false, WorktreeCleaner.AGENT_INSIDE), listOf(kept.removed, kept.problem), "$cause")
+      assertTrue(Path.of(thread.worktreePath!!).exists(), "$cause")
+      never.complete(j3.agents.AgentEnd())
+      assertEquals(listOf(true), waiting.clean(both).map { it.removed }, "$cause")
+    }
+  }
+
+  @Test
+  fun `a worktree stays when the stop of the agent in it could not tell what is left`() = withFixture {
+    val thread = worktreeFor(CleanupCause.DELETED)
+    val unsure = java.util.concurrent.CompletableFuture.completedFuture(j3.agents.AgentEnd(unsure = true))
+    val kept = WorktreeCleaner(store, records, { listOf(repo.toString()) }, manager, ending = { listOf(unsure) }).clean(both).single()
+    assertEquals(listOf(false, WorktreeCleaner.AGENT_INSIDE), listOf(kept.removed, kept.problem))
+    assertTrue(Path.of(thread.worktreePath!!).exists())
+  }
+
   @Test
   fun `a worktree that goes back to its thread in the running app only stays in j3's notes`() = withFixture {
     val thread = settledThread("Half back")
