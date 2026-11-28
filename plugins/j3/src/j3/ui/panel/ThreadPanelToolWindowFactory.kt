@@ -250,8 +250,6 @@ internal class ThreadPanelController(private val project: Project, private val s
 
   val actions = ThreadPanelActions(
     openTerminal = { shown()?.let { openTerminal(it.id) } },
-    // A script runs in a new terminal of the thread, named after it.
-    runScript = { script -> shown()?.let { openTerminal(it.id, script.name, script.command) } },
     // Committing is the user's act, done in the platform's own commit window; j3 only brings it up.
     commit = { showToolWindow(j3.ui.windows.COMMIT_WINDOW) },
     gitLog = { showToolWindow(J3Window.GIT_LOG.id) },
@@ -399,11 +397,13 @@ internal class ThreadPanelController(private val project: Project, private val s
   private suspend fun readFolder(threadId: String?, reads: Long): FolderFacts? {
     val thread = threadId?.let { sessions.store.get(it) } ?: return null
     return withContext(Dispatchers.IO) {
-      val turns = j3.threads.visibleItems(sessions.store.peekTranscript(thread.id)).count { it is j3.threads.TranscriptItem.UserMessage && !it.steer }
+      val turns = j3.ui.chat.turnOf(j3.threads.visibleItems(sessions.store.peekTranscript(thread.id)))
       if (Scratch.isScratch(thread.projectPath)) return@withContext FolderFacts(thread.id, null, null, null, null, turns, reads, folder = thread.workDir)
       // Only what a window on screen shows is read.
       val wanted = folderReads(right.choiceOf(thread.id).scope, shownWindows.value)
-      val actions = if (wanted.scripts) ProjectActions.load(thread.projectPath) else null
+      // The file the thread's tab reads: the worktree's, or the project's when only the project has one.
+      fun hasCommands(folder: String?) = folder != null && java.nio.file.Files.isRegularFile(java.nio.file.Path.of(folder, ProjectActions.FILE_NAME))
+      val actions = if (wanted.scripts) ProjectActions.load(j3.ui.chat.commandsFolder(thread.projectPath, thread.worktreePath, hasCommands(thread.worktreePath), hasCommands(thread.projectPath))) else null
       val status = if (!wanted.scripts) null else thread.worktreePath?.let { path -> runCatching { WorktreeManager().status(path) }.getOrNull() }
       // A thread that has not had its first message yet has no starting point, and nothing to list.
       val reader = ChangesReader()

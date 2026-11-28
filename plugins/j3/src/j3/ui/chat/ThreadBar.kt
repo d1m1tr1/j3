@@ -1,0 +1,168 @@
+package j3.ui.chat
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import j3.actions.ProjectActions
+import j3.actions.ProjectScript
+import j3.agents.ModelChoice
+import j3.permissions.PermissionMode
+import j3.permissions.label
+import j3.threads.TranscriptItem
+import j3.ui.J3Palette
+import j3.ui.ThemeKeys
+import j3.ui.shadeColor
+import j3.ui.themeColor
+import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
+
+/** The turn a thread is in: how many of [items] are messages that started one. A steered message went into a turn and starts none. */
+fun turnOf(items: List<TranscriptItem>): Int = items.count { it is TranscriptItem.UserMessage && !it.steer }
+
+/** What the info line says in place of the permissions while the thread is in plan mode. Drawn as a pill. */
+const val PLAN_PILL = "Plan mode · read-only"
+
+/**
+ * The parts of the info line after the place: who answers ([pickerLabel]), what it may do, and the turn. In plan mode
+ * ([plan]) the second part is [PLAN_PILL] and [permissions] is not said. `turn N` is left out before the first turn.
+ */
+fun infoLine(agent: String, model: ModelChoice?, effort: ModelChoice?, permissions: String, plan: Boolean, turn: Int): List<String> =
+  listOfNotNull(pickerLabel(agent, model, effort), if (plan) PLAN_PILL else permissions, "turn $turn".takeIf { turn > 0 })
+
+/**
+ * Where the thread works, for the start of the info line: `j3`, and for a thread in a worktree of its own
+ * `j3`, `worktree j3/paste-fix`, `from main`. The base is said only when the user picked one. A thread with no
+ * project says so.
+ */
+fun placeLine(projectPath: String, scratch: Boolean, worktree: Boolean, branch: String?, baseBranch: String?): List<String> {
+  if (scratch) return listOf(NO_PROJECT)
+  val project = projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { projectPath }
+  if (!worktree) return listOf(project)
+  return listOfNotNull(project, "worktree" + (branch?.let { " $it" } ?: ""), baseBranch?.let { "from $it" })
+}
+
+/** The quick actions of a thread's tab: a button per script, and whether a script can be added from the tab. */
+data class QuickActions(val scripts: List<ProjectScript>, val canAdd: Boolean) {
+  companion object {
+    val NONE = QuickActions(emptyList(), canAdd = false)
+  }
+}
+
+/**
+ * The quick actions for what `j3.json` holds. None, and no way to add one, for a thread with no project ([scratch]),
+ * while the file is not read ([actions] is null), and for a file with a problem: that file is not written over.
+ */
+fun quickActions(actions: ProjectActions?, scratch: Boolean): QuickActions =
+  if (scratch || actions == null || actions.problem != null) QuickActions.NONE else QuickActions(actions.scripts, canAdd = true)
+
+/**
+ * The folder whose `j3.json` a thread's tab reads and writes. A thread in a worktree uses the worktree's file, so a
+ * change to it is part of the thread's changes. It uses the project's file when only the project has one: a file
+ * that was never committed is in no worktree. [inWorktree] and [inProject] say where a file is.
+ */
+fun commandsFolder(projectPath: String, worktreePath: String?, inWorktree: Boolean, inProject: Boolean): String =
+  if (worktreePath == null || (!inWorktree && inProject)) projectPath else worktreePath
+
+/** What the thread's tab can do outside the conversation. Each is the user's click. */
+class ThreadTabActions(
+  /** Runs a script of `j3.json` in a terminal of the thread. */
+  val runScript: (ProjectScript) -> Unit = {},
+  /** Opens the dialog that adds to `j3.json`; null where there is none. */
+  val addQuickAction: (() -> Unit)? = null,
+  /** Shows where the thread works: the popup of the branch in the title bar. Null where there is none. */
+  val showPlace: (() -> Unit)? = null,
+)
+
+/**
+ * The line over a thread's conversation, across the tab: at the left where it works, who answers, what the agent may
+ * do and the turn; at the right a button for each script of `j3.json` and `+`. Too narrow for both, the buttons go
+ * to a line of their own.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
+  val soft = shadeColor(J3Palette.soft)
+  val faint = shadeColor(J3Palette.faint)
+  val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
+  val info = infoLine(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId), state.shownModes.entries.getOrNull(state.shownModes.selected)?.label ?: state.permissionMode.label,
+                      plan = state.permissionMode == PermissionMode.PLAN, turn = state.turn)
+  FlowRow(
+    Modifier.fillMaxWidth().drawBehind { drawLine(rule, Offset(0f, size.height - 0.5.dp.toPx()), Offset(size.width, size.height - 0.5.dp.toPx()), 1.dp.toPx()) }
+      .padding(horizontal = 12.dp, vertical = 6.dp),
+    horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    Row(Modifier.heightIn(min = 26.dp).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      if (state.place.isNotEmpty()) {
+        val place = state.place.joinToString(" · ")
+        val click = actions.showPlace?.takeIf { state.placeHasBranch }
+        Text(place, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis,
+             modifier = Modifier.weight(1f, fill = false).then(if (click != null) Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = click) else Modifier))
+        Text("·", color = faint)
+      }
+      for ((index, part) in info.withIndex()) {
+        if (index > 0) Text("·", color = faint)
+        if (part == PLAN_PILL) {
+          Text(part, color = shadeColor(J3Palette.planText), fontSize = 12.sp, maxLines = 1, softWrap = false,
+               modifier = Modifier.background(shadeColor(J3Palette.planGround), RoundedCornerShape(9.dp)).padding(horizontal = 7.dp))
+        }
+        else Text(part, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (index == 0) Modifier.weight(1f, fill = false) else Modifier)
+      }
+    }
+    if (state.quick.scripts.isNotEmpty() || (state.quick.canAdd && actions.addQuickAction != null)) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.align(Alignment.CenterVertically)) {
+        for (script in state.quick.scripts) ScriptButton(script) { actions.runScript(script) }
+        if (state.quick.canAdd && actions.addQuickAction != null) {
+          IconBox("Add quick action", onClick = actions.addQuickAction) { ink -> plusGlyph(ink) }
+        }
+      }
+    }
+  }
+}
+
+/** A script of `j3.json` as a button: a green mark of "run", and the script's name as the file writes it. Its tooltip is the command. */
+@Composable
+private fun ScriptButton(script: ProjectScript, onClick: () -> Unit) {
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val green = shadeColor(J3Palette.green)
+  val shape = RoundedCornerShape(6.dp)
+  Tooltip(tooltip = { Text(script.command) }) {
+    Row(
+      Modifier.clip(shape).background(if (hovered) themeColor(ThemeKeys.HOVER, J3Palette.hover) else Color.Transparent).border(1.dp, themeColor(ThemeKeys.LINE, J3Palette.line), shape)
+        .hoverable(source).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 3.dp),
+      horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Canvas(Modifier.size(12.dp)) {
+        val w = size.width / 24f
+        drawPath(Path().apply { moveTo(7 * w, 5 * w); lineTo(19 * w, 12 * w); lineTo(7 * w, 19 * w); close() }, green)
+      }
+      Text(script.name, maxLines = 1, softWrap = false)
+    }
+  }
+}

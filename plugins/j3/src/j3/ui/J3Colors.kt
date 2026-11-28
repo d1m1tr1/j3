@@ -64,6 +64,27 @@ object J3Palette {
 
   /** The ground of the mark of a thread that failed or met a limit; its text is [red]. */
   val redGround = Shade(0xFBE0E0, 0x4D2A2C)
+
+  /** The dot between two parts of a line: quieter than [dim]. */
+  val faint = Shade(0xA8ADBD, 0x6F737A)
+
+  /** The ground and the text of the mark of plan mode, and the ground of the switch while Plan is on. */
+  val planGround = Shade(0xEBE3FB, 0x2D2640)
+  val planText = Shade(0x6B4FBB, 0xC7B0FA)
+
+  /** The outline and the ground of the card of a request that waits for the user. */
+  val askLine = Shade(0xE0C46C, 0x6B5A2A)
+  val askGround = Shade(0xFDF8E7, 0x26241E)
+
+  /** A stronger outline: of a button that is not the main one, and of a row drawn in dashes. */
+  val strongLine = Shade(0xB4B8BF, 0x4E5157)
+
+  /** The main button: its ground, and its text. */
+  val accent = Shade(0x3574F0, 0x3574F0)
+  val onAccent = Shade(0xFFFFFF, 0xFFFFFF)
+
+  /** A link. */
+  val link = Shade(0x2F5BD3, 0x6B9BFA)
 }
 
 /**

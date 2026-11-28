@@ -56,6 +56,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.text.selection.DisableSelection
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptor
+import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import j3.agents.FileDiff
 import j3.agents.ToolStatus
@@ -70,26 +71,39 @@ import org.jetbrains.jewel.ui.component.Text
 
 /** The chat as a Swing component, for hosting in an editor tab. */
 fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JComponent = JewelComposePanel {
+  val tab = remember {
+    ThreadTabActions(
+      // A script runs in a new terminal of the thread, named after it.
+      runScript = { script -> project.service<j3.ui.panel.ThreadPanelController>().openTerminal(threadId, script.name, script.command) },
+      addQuickAction = { addQuickAction(project, model) },
+      showPlace = { j3.ui.showBranchPopup(project) },
+    )
+  }
   ChatView(model, chooseFiles = {
     // The user picks; any file on the disk may be attached, also one outside the thread's folder.
     val descriptor = FileChooserDescriptor(true, false, false, false, false, true).withTitle("Attach Files")
     FileChooser.chooseFiles(descriptor, project, null).mapNotNull { runCatching { it.toNioPath() }.getOrNull() }
-  }) { openDiff(project, it, threadId) }
+  }, tab = tab) { openDiff(project, it, threadId) }
 }
 
 /** A thread's conversation with the composer under it. */
 @Composable
-fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)? = null, onOpenDiff: (FileDiff) -> Unit = {}) {
+fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)? = null, tab: ThreadTabActions = ThreadTabActions(), onOpenDiff: (FileDiff) -> Unit = {}) {
   val state by model.state.collectAsState()
-  // One readable column in the middle, however wide the window is.
+  // The scripts of the folder may have changed while the user was in another window.
+  val inFront = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+  LaunchedEffect(inFront) { if (inFront) model.reloadQuick() }
   ProvideChatMarkdown {
-  Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+  Column(Modifier.fillMaxSize()) {
+  ThreadBar(state, tab)
+  // One readable column in the middle, however wide the window is.
+  Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
   var closeFind by remember { mutableStateOf(0) }
   Column(
-    Modifier.widthIn(max = 860.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp)
+    Modifier.widthIn(max = 820.dp).fillMaxSize().padding(start = 28.dp, end = 28.dp, top = 18.dp, bottom = 12.dp)
       // Escape closes the find bar from anywhere in the chat, not only from its own box.
       .onPreviewKeyEvent { event -> if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) { closeFind++; false } else false },
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
     val list = rememberLazyListState()
     // Follow the newest output while the user is at the bottom; leave the view alone once they scroll up to read.
@@ -214,7 +228,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
              color = JewelTheme.globalColors.text.info, modifier = Modifier.align(Alignment.Center))
       }
       SelectionContainer {
-        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(14.dp)) {
           items(state.blocks, key = { it.key }) { block ->
             // The block holding the match in front is outlined; marking the words inside it is not done.
             val found = currentKey != null && when (block) {
@@ -257,6 +271,48 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   }
   }
   }
+  }
+}
+
+/**
+ * Asks for the name and the command of a script and adds it to the thread's `j3.json`. The file is read before the
+ * dialog opens and written only if it is still that file then. Why nothing was written is said in a message.
+ */
+private fun addQuickAction(project: Project, model: ChatViewModel) {
+  model.launch {
+    val file = model.commandsFile() ?: return@launch
+    val entered = withContext(Dispatchers.EDT) { askQuickAction(project, file.folder) } ?: return@launch
+    val refusal = model.addQuickAction(file, entered.first, entered.second) ?: return@launch
+    withContext(Dispatchers.EDT) { com.intellij.openapi.ui.Messages.showErrorDialog(project, refusal, "Add Quick Action") }
+  }
+}
+
+/** The dialog "Add quick action": a name and a command. Null when it was cancelled. */
+private fun askQuickAction(project: Project, folder: String): Pair<String, String>? {
+  val name = com.intellij.ui.components.JBTextField(24)
+  val command = com.intellij.ui.components.JBTextField(40)
+  val dialog = object : com.intellij.openapi.ui.DialogWrapper(project, true) {
+    init {
+      title = "Add Quick Action"
+      setOKButtonText("Add")
+      init()
+    }
+
+    override fun createCenterPanel(): JComponent = com.intellij.ui.dsl.builder.panel {
+      row("Name:") { cell(name).align(com.intellij.ui.dsl.builder.AlignX.FILL) }
+      row("Command:") { cell(command).align(com.intellij.ui.dsl.builder.AlignX.FILL) }
+      row { comment("Saved to j3.json in ${j3.ui.panel.shortPath(folder, max = 60)}.") }
+    }
+
+    override fun getPreferredFocusedComponent(): JComponent = name
+
+    override fun doValidate(): com.intellij.openapi.ui.ValidationInfo? = when {
+      name.text.isBlank() -> com.intellij.openapi.ui.ValidationInfo("A quick action needs a name.", name)
+      command.text.isBlank() -> com.intellij.openapi.ui.ValidationInfo("A quick action needs a command.", command)
+      else -> null
+    }
+  }
+  return if (dialog.showAndGet()) name.text to command.text else null
 }
 
 @Composable

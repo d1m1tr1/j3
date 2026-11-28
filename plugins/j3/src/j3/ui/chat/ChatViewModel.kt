@@ -93,7 +93,20 @@ data class ChatState(
   val continueLabel: String? = null,
   /** The mode menu as it is drawn: for an agent the user added it follows what the agent's session says. */
   val shownModes: j3.sessions.ShownModes = j3.sessions.ShownModes(permissionModes.map { j3.sessions.ModeEntry(it.label, it) }, permissionModes.indexOf(permissionMode).coerceAtLeast(0)),
+  /** The turn the thread is in: see [turnOf]. 0 before its first message. */
+  val turn: Int = 0,
+  /** The mode the thread had when it went into plan mode; null when it is not known. */
+  val modeBeforePlan: PermissionMode? = null,
+  /** The buttons for the scripts of `j3.json`. None until the file was read. */
+  val quick: QuickActions = QuickActions.NONE,
+  /** Where the thread works, for the start of the info line: see [placeLine]. Empty until it is known. */
+  val place: List<String> = emptyList(),
+  /** The thread has a branch of its own, which the title bar shows with the folder. */
+  val placeHasBranch: Boolean = false,
 )
+
+/** A `j3.json` as it was read for the user to change: the [folder] it is in, its [text] (null for no file), and what it declares. */
+class CommandsFile(val folder: String, val text: String?, val actions: j3.actions.ProjectActions)
 
 /** What came of attaching some files: the ones taken, the sizes of the plain files among them, and why the first refused one was. */
 class Attached(val attachments: List<Attachment>, val sizes: Map<String, Long>, val refusal: String?)
@@ -126,6 +139,12 @@ class ChatViewModel(
   /** Called after the thread moved to another project folder, off the UI thread. */
   private val projectChanged: () -> Unit = {},
 ) {
+  /** What `j3.json` declares for the thread, read for the folder [workDir] the thread worked in then. Off the UI thread. */
+  private class Quick(val workDir: String, val scratch: Boolean, val actions: j3.actions.ProjectActions?)
+  @Volatile private var quick: Quick? = null
+  /** The scripts are read one at a time: a later reading is never replaced by an earlier one. */
+  private val quickQueue = Dispatchers.IO.limitedParallelism(1)
+
   /** What the row above an empty thread needs to know about the thread's folder; asked of the file system and git, off the UI thread. */
   private class RowFacts(val path: String, val scratch: Boolean, val isRepository: Boolean, val branches: List<String>)
   @Volatile private var rowFacts: RowFacts? = null
@@ -185,7 +204,46 @@ class ChatViewModel(
       tidyRow()
       refresh()
     }
+    reloadQuick()
+    // The thread gets its worktree with its first message: the scripts are then the ones of that folder.
+    scope.launch { store.revision.collect { if (quick?.let { it.workDir != store.get(threadId)?.workDir } == true) reloadQuick() } }
   }
+
+  /** Reads the thread's `j3.json` again, off the caller's thread: when the tab opens, when it gets the focus, and after the file was written. */
+  fun reloadQuick(): Job = scope.launch(quickQueue) {
+    val thread = store.get(threadId) ?: return@launch
+    val scratch = Scratch.isScratch(thread.projectPath)
+    quick = Quick(thread.workDir, scratch, if (scratch) null else runCatching { readCommands(thread).actions }.getOrNull())
+    refresh()
+  }
+
+  private fun readCommands(thread: J3Thread): CommandsFile {
+    fun has(folder: String?) = folder != null && Files.isRegularFile(Path.of(folder, j3.actions.ProjectActions.FILE_NAME))
+    val folder = commandsFolder(thread.projectPath, thread.worktreePath, has(thread.worktreePath), has(thread.projectPath))
+    val file = Path.of(folder, j3.actions.ProjectActions.FILE_NAME)
+    // Read once: what is shown to the user and what is compared at the time of writing is the same text.
+    val text = if (Files.isRegularFile(file)) Files.readString(file) else null
+    return CommandsFile(folder, text, if (text == null) j3.actions.ProjectActions.load(folder) else j3.actions.ProjectActions.parse(text))
+  }
+
+  /** The thread's `j3.json` as it is now, for a dialog that changes it. Null for a thread with no project. Reads a file. */
+  suspend fun commandsFile(): CommandsFile? = withContext(Dispatchers.IO) {
+    val thread = store.get(threadId) ?: return@withContext null
+    if (Scratch.isScratch(thread.projectPath)) null else readCommands(thread)
+  }
+
+  /**
+   * Adds a script to the `j3.json` that [file] was read from. Returns why it was not added, or null when it was. The
+   * buttons are read again either way.
+   */
+  suspend fun addQuickAction(file: CommandsFile, name: String, command: String): String? {
+    val refusal = withContext(Dispatchers.IO) { j3.actions.ProjectActions.add(file.folder, name, command, file.text) }
+    reloadQuick().join()
+    return refusal
+  }
+
+  /** Runs [work] for the tab, for as long as the tab is open. */
+  fun launch(work: suspend () -> Unit): Job = scope.launch { work() }
 
   /**
    * Sends [text] together with the review comments collected so far; comments alone are enough to send. While a turn
@@ -648,7 +706,14 @@ class ChatViewModel(
     // Only where the agents are known at all: a view made without them goes by the name it was given.
     val missing = if (thread != null && agents.isNotEmpty() && agent == null) j3.agents.missingAgentNotice(thread.agentId) else null
     val facts = rowFacts?.takeIf { it.path == thread?.projectPath }
+    val scripts = quick?.takeIf { it.workDir == thread?.workDir }
+    val scratch = facts?.scratch ?: scripts?.scratch
     return ChatState(
+      turn = turnOf(items),
+      modeBeforePlan = thread?.modeBeforePlan,
+      quick = if (scripts == null) QuickActions.NONE else quickActions(scripts.actions, scripts.scratch),
+      place = if (thread == null || scratch == null) emptyList() else placeLine(thread.projectPath, scratch, thread.worktreePath != null, thread.branch, thread.baseBranch),
+      placeHasBranch = thread?.branch != null && scratch == false,
       title = thread?.title ?: "",
       items = items,
       blocks = chatBlocks(items, running),

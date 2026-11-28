@@ -67,6 +67,10 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("settings ")) return@watched settings(project, command.removePrefix("settings ").trim())
         // `frame <name>` writes `dev-frame-<name>.png`, so one run can keep several pictures.
         if (command.startsWith("frame ")) return@watched frame(project, command.removePrefix("frame ").trim().filter { it.isLetterOrDigit() || it == '-' })
+        // `frame-tab <name>` writes the tab in front alone to `dev-tab-<name>.png`.
+        if (command.startsWith("frame-tab ")) return@watched frameTab(project, command.removePrefix("frame-tab ").trim().filter { it.isLetterOrDigit() || it == '-' })
+        // `tab-width <px>` makes the tabs in the middle that wide, by the width of the Threads window.
+        if (command.startsWith("tab-width ")) return@watched tabWidth(project, command.removePrefix("tab-width ").trim().toIntOrNull() ?: return@watched)
         // `threads-width <px>` makes the Threads window that wide, as dragging its edge does.
         if (command.startsWith("threads-width ")) return@watched threadsWidth(project, command.removePrefix("threads-width ").trim().toIntOrNull() ?: return@watched)
         when (command) {
@@ -417,6 +421,7 @@ internal class DevCommands : ProjectActivity {
   private suspend fun board1(project: Project) {
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
+    withContext(Dispatchers.IO) { devCommandsFile(repository) }
     J3Projects().add(repository)
     val busy = listOf("Worktree cleanup", "Expiring share links").map { title ->
       val thread = sessions.store.create(repository, AgentDefinitions.replay.id, "replay-slow", title)
@@ -464,7 +469,9 @@ internal class DevCommands : ProjectActivity {
     }
     delay(1500)
     val states = (busy.map { it.first } + thread.id).map { id -> sessions.store.get(id)?.let { "${it.title}=${it.state}" } }
-    LOG.info("j3 dev board1: threads=$states queued=${session.queued.value.size} bar=[${j3.ui.J3StatusWidgetFactory.describe(project)}] run=${controller.runBar.value?.widget}")
+    val chat = sessions.store.get(thread.id)?.let { ProjectActions.load(it.workDir).scripts.map { script -> script.name } }
+    LOG.info("j3 dev board1: threads=$states queued=${session.queued.value.size} bar=[${j3.ui.J3StatusWidgetFactory.describe(project)}] run=${controller.runBar.value?.widget} " +
+             "turn=${j3.ui.chat.turnOf(j3.threads.visibleItems(sessions.store.transcript(thread.id)))} scripts=$chat")
     frame(project, "shell")
   }
 
@@ -509,6 +516,53 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     val now = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Threads")?.component?.width }
     LOG.info("j3 dev threads-width: asked=$width now=$now threads=${ThreadSessions.getInstance().store.list().size}")
+  }
+
+  /** The component of the tab in front. On the UI thread only. */
+  private fun frontTab(project: Project): javax.swing.JComponent? = FileEditorManager.getInstance(project).selectedEditor?.component
+
+  /** Draws the tab in front, and nothing round it, to `dev-tab-<name>.png`. The line says its size. */
+  private suspend fun frameTab(project: Project, name: String) {
+    val image = withContext(Dispatchers.EDT) {
+      val tab = frontTab(project)?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext null
+      BufferedImage(tab.width, tab.height, BufferedImage.TYPE_INT_RGB).also {
+        val graphics = it.createGraphics()
+        tab.paint(graphics)
+        graphics.dispose()
+      }
+    }
+    if (image == null) {
+      LOG.info("j3 dev frame-tab: no tab in front")
+      return
+    }
+    val file = J3Paths.home().resolve("dev-tab-$name.png")
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", file.toFile()) }
+    LOG.info("j3 dev frame-tab: wrote $file ${image.width}x${image.height}")
+  }
+
+  /** Makes the tab in front [width] wide: the Threads window takes or gives the difference. The line says the width it has then. */
+  private suspend fun tabWidth(project: Project, width: Int) {
+    withContext(Dispatchers.EDT) {
+      val window = ToolWindowManager.getInstance(project).getToolWindow("Threads") as? com.intellij.openapi.wm.ex.ToolWindowEx ?: return@withContext
+      val tab = frontTab(project) ?: return@withContext
+      window.show()
+      window.stretchWidth(tab.width - width)
+    }
+    delay(1500)
+    LOG.info("j3 dev tab-width: asked=$width now=${withContext(Dispatchers.EDT) { frontTab(project)?.width }}")
+  }
+
+  /**
+   * Puts a `j3.json` with two scripts into the dev repository and commits it there, once: a worktree of the
+   * repository then has the file too. Only ever the dev repository.
+   */
+  private fun devCommandsFile(repository: String) {
+    val file = java.nio.file.Path.of(repository, ProjectActions.FILE_NAME)
+    if (!Files.exists(devRepositoryMarker()) || Files.exists(file)) return
+    Files.writeString(file, "{\n  \"scripts\": [\n    { \"name\": \"dev-app\", \"command\": \"echo dev-app\" },\n    { \"name\": \"test\", \"command\": \"echo test\" }\n  ]\n}\n")
+    for (args in listOf(listOf("add", ProjectActions.FILE_NAME), listOf("-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "commit", "-q", "-m", "project commands"))) {
+      ProcessBuilder(listOf("git") + args).directory(java.io.File(repository)).redirectErrorStream(true).start().waitFor()
+    }
   }
 
   /** Brings a tool window of the j3 window up, as a click on its stripe button does. */

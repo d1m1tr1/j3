@@ -749,4 +749,44 @@ class ChatViewModelTest {
       assertTrue(model.await { it.missingAgent == null }.canSend)
     }
   }
+
+  @Test
+  fun `the scripts of the folder's j3 json become quick actions, and an added one is there after it was written`() = withTempHome {
+    agentTest { background ->
+      val folder = java.nio.file.Files.createTempDirectory("j3-quick")
+      java.nio.file.Files.writeString(folder.resolve("j3.json"), """{"scripts":[{"name":"test","command":"make test"}],"other":1}""")
+      val store = ThreadStore()
+      val id = store.create(folder.toString(), "replay", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      val shown = model.await { it.quick.canAdd }
+      assertEquals(listOf("test"), shown.quick.scripts.map { it.name })
+      assertEquals(0, shown.turn)
+      assertEquals(listOf(folder.fileName.toString()), shown.place)
+      val file = model.commandsFile()!!
+      assertEquals(folder.toString(), file.folder)
+      // Changed on disk after the dialog read it: nothing is written, and the buttons show what the disk has.
+      java.nio.file.Files.writeString(folder.resolve("j3.json"), """{"scripts":[{"name":"lint","command":"make lint"}]}""")
+      assertEquals("j3.json changed on disk. Try again.", model.addQuickAction(file, "dev", "make dev"))
+      assertEquals(listOf("lint"), model.await { s -> s.quick.scripts.any { it.name == "lint" } }.quick.scripts.map { it.name })
+      assertEquals(null, model.addQuickAction(model.commandsFile()!!, "dev", "make dev"))
+      assertEquals(listOf("lint", "dev"), model.await { it.quick.scripts.size == 2 }.quick.scripts.map { it.name })
+    }
+  }
+
+  @Test
+  fun `a file with a problem gives no quick action and no way to add one, and a turn counts`() = withTempHome {
+    agentTest { background ->
+      val folder = java.nio.file.Files.createTempDirectory("j3-quick")
+      java.nio.file.Files.writeString(folder.resolve("j3.json"), "{ not json")
+      val store = ThreadStore()
+      val id = store.create(folder.toString(), "replay", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      model.send("pwd")
+      val after = model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } && s.place.isNotEmpty() }
+      assertEquals(1, after.turn)
+      assertEquals(QuickActions(emptyList(), canAdd = false), after.quick)
+      assertEquals("j3.json could not be read: it is not valid JSON.", model.addQuickAction(model.commandsFile()!!, "dev", "make dev"))
+      assertEquals("{ not json", java.nio.file.Files.readString(folder.resolve("j3.json")))
+    }
+  }
 }

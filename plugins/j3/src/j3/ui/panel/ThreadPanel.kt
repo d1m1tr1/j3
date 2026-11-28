@@ -24,7 +24,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import j3.actions.ProjectScript
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import j3.ui.SectionLabel
@@ -33,7 +32,6 @@ import org.jetbrains.jewel.ui.component.Text
 
 class ThreadPanelActions(
   val openTerminal: () -> Unit = {},
-  val runScript: (ProjectScript) -> Unit = {},
   val commit: () -> Unit = {},
   val gitLog: () -> Unit = {},
   val askUsage: () -> Unit = {},
@@ -71,16 +69,10 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
       state.branch?.let { Fact("Branch", it) }
       state.branchState?.let { Fact("Compared with ${it.base}", "${it.ahead} ahead · ${it.behind} behind") }
       state.worktreeNote?.let { Text(it, color = colors.text.info) }
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (script in state.scripts) {
-          OutlinedButton(onClick = { actions.runScript(script) }) { Text(script.name) }
-        }
-        OutlinedButton(onClick = actions.openTerminal) { Text("Terminal") }
-      }
+      // The scripts of j3.json are run from the thread's tab; here they are named.
+      quickActionsFact(state.scripts)?.let { Fact("Quick actions", it) }
+      OutlinedButton(onClick = actions.openTerminal) { Text("Terminal") }
       state.problem?.let { Text(it, color = colors.text.error) }
-      if (state.scripts.isEmpty() && state.problem == null && !state.scratch) {
-        Text("Add a j3.json to the repository to get buttons for setup, dev and test commands.", color = colors.text.info)
-      }
     }
     if (state.usage.isNotEmpty() || state.context != null || state.usageCommand != null) {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

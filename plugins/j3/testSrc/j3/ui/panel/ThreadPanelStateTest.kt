@@ -208,4 +208,10 @@ class ThreadPanelStateTest {
     assertEquals(j3.git.BranchState(2, 0, "main"), state.branchState)
     assertNull(threadPanelState(thread(), null, null)!!.branchState)
   }
+
+  @Test
+  fun `Details names the quick actions, and says nothing of them when there is none`() {
+    assertEquals("dev-app, test", quickActionsFact(listOf(ProjectScript("dev-app", "a"), ProjectScript("test", "b", runOnWorktreeCreate = true))))
+    assertEquals(null, quickActionsFact(emptyList()))
+  }
 }

@@ -221,21 +221,31 @@ internal class J3BranchAction : ExpandableComboAction() {
     }
   }
 
-  override fun createPopup(event: AnActionEvent): JBPopup? {
-    val project = event.project ?: return null
-    val controller = project.service<ThreadPanelController>()
-    val state = panel(project) ?: return null
-    val group = DefaultActionGroup()
-    for (line in branchPopupLines(state)) group.addSeparator(line)
-    group.addSeparator()
-    group.add(object : DumbAwareAction("Copy Path") {
-      override fun actionPerformed(e: AnActionEvent) = j3.ui.chat.copyToClipboard(state.folder)
-    })
-    group.add(object : DumbAwareAction("Show Git Log") {
-      override fun actionPerformed(e: AnActionEvent) = controller.actions.gitLog()
-    })
-    return JBPopupFactory.getInstance().createActionGroupPopup(null, group, event.dataContext, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
-  }
+  override fun createPopup(event: AnActionEvent): JBPopup? = event.project?.let { branchPopup(it, event.dataContext) }
+}
+
+/** The popup of the branch widget: the folder and the branch of the thread in front, Copy Path and Show Git Log. Null with no such thread. */
+private fun branchPopup(project: Project, context: com.intellij.openapi.actionSystem.DataContext): JBPopup? {
+  val controller = project.service<ThreadPanelController>()
+  val state = panel(project) ?: return null
+  val group = DefaultActionGroup()
+  for (line in branchPopupLines(state)) group.addSeparator(line)
+  group.addSeparator()
+  group.add(object : DumbAwareAction("Copy Path") {
+    override fun actionPerformed(e: AnActionEvent) = j3.ui.chat.copyToClipboard(state.folder)
+  })
+  group.add(object : DumbAwareAction("Show Git Log") {
+    override fun actionPerformed(e: AnActionEvent) = controller.actions.gitLog()
+  })
+  return JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+}
+
+/** Shows the popup of the branch widget where the pointer is: for the place a thread's tab names. On the UI thread only. */
+internal fun showBranchPopup(project: Project) {
+  val frame = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project) ?: return
+  val popup = branchPopup(project, com.intellij.ide.DataManager.getInstance().getDataContext(frame.rootPane)) ?: return
+  val pointer = java.awt.MouseInfo.getPointerInfo()?.location
+  if (pointer != null) popup.showInScreenCoordinates(frame.rootPane, pointer) else popup.showInCenterOf(frame.rootPane)
 }
 
 private val RUN: Key<RunWidget> = Key.create("j3.bar.run")

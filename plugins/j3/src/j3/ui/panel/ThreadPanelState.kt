@@ -69,6 +69,9 @@ data class ThreadPanelState(
   val planning: Boolean = false,
 )
 
+/** The scripts of `j3.json` as Details names them: `dev-app, test`. Null when there is none. */
+fun quickActionsFact(scripts: List<ProjectScript>): String? = scripts.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.name }
+
 /** When a thread started, as the panel says it: `today 13:40 · 6 turns`. Turns are left out when there were none. */
 fun startedText(createdAtMillis: Long, nowMillis: Long, turns: Int, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
   val made = java.time.Instant.ofEpochMilli(createdAtMillis).atZone(zone)
