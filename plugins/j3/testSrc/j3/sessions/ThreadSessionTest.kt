@@ -25,6 +25,8 @@ import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 
 class ThreadSessionTest {
+  private val CLOSED_IN_WAIT = "The folder was being cleaned up, so nothing was sent to the agent. Send the message again."
+
   /** How long a turn took is not what these tests are about, and differs from run to run. */
   private fun List<TranscriptItem>.withoutTimes() = map { if (it is TranscriptItem.UserMessage) it.copy(seconds = null) else it }
 
@@ -855,6 +857,73 @@ class ThreadSessionTest {
       kotlinx.coroutines.withTimeout(10_000) { turn.join() }
       assertEquals(emptyList<String>(), started.toList())
       assertEquals(listOf("Stopped."), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+      assertNotNull(folders.take(project))
+    }
+  }
+
+  @Test
+  fun `closing ends a turn that waits for a folder a clean-up has, and no agent is started when the folder is free again`() = withTempHome { home ->
+    agentTest { background ->
+      val started = CopyOnWriteArrayList<String>()
+      val store = ThreadStore()
+      val project = java.nio.file.Files.createDirectories(home.resolve("project")).toRealPath().toString()
+      val id = store.create(project, "fake", null, "New thread").id
+      val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val folders = object : j3.worktrees.AgentFolders() {
+        override suspend fun starting(folder: String, giveUp: kotlinx.coroutines.Deferred<Unit>?): String? {
+          asked.complete(Unit)
+          return super.starting(folder, giveUp)
+        }
+      }
+      val session = ThreadSession(id, store, startedIn(started, kotlinx.coroutines.CompletableDeferred(Unit)), background, folders = folders)
+      val taken = folders.take(project)!!
+      val turn = launch { session.send("one") }
+      kotlinx.coroutines.withTimeout(10_000) { asked.await() }
+      session.close()
+      val ended = kotlinx.coroutines.withTimeoutOrNull(5_000) { turn.join() } != null
+      try {
+        assertTrue(ended, "the turn still waits for the folder after the close")
+      }
+      finally {
+        folders.release(taken)
+        turn.join()
+      }
+      assertEquals(emptyList<String>(), started.toList())
+      assertEquals(listOf(CLOSED_IN_WAIT), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+      assertEquals(listOf<Any?>(ThreadState.IDLE, j3.threads.TurnOutcome.FAILED), listOf(store.get(id)?.state, store.get(id)?.outcome))
+      assertFalse(session.stopIsRequested)
+      // Nothing of the closed turn is left on the folder. The session is used again: its next message starts the agent.
+      folders.release(folders.take(project)!!)
+      session.send("two")
+      assertEquals(listOf(project), started.toList())
+    }
+  }
+
+  @Test
+  fun `a turn that was closed as its wait for a folder ended does not start the agent`() = withTempHome { home ->
+    agentTest { background ->
+      val started = CopyOnWriteArrayList<String>()
+      val store = ThreadStore()
+      val project = java.nio.file.Files.createDirectories(home.resolve("project")).toRealPath().toString()
+      val id = store.create(project, "fake", null, "New thread").id
+      val waits = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
+      // The folder is given the moment the session was closed: the wait ends by itself, not by the close.
+      val folders = object : j3.worktrees.AgentFolders() {
+        override suspend fun starting(folder: String, giveUp: kotlinx.coroutines.Deferred<Unit>?): String? {
+          waits.complete(Unit)
+          kotlinx.coroutines.withTimeout(10_000) { closed.await() }
+          return super.starting(folder, null)
+        }
+      }
+      val session = ThreadSession(id, store, startedIn(started, kotlinx.coroutines.CompletableDeferred(Unit)), background, folders = folders)
+      val turn = launch { session.send("one") }
+      kotlinx.coroutines.withTimeout(10_000) { waits.await() }
+      session.close()
+      closed.complete(Unit)
+      kotlinx.coroutines.withTimeout(10_000) { turn.join() }
+      assertEquals(emptyList<String>(), started.toList())
+      assertEquals(listOf(CLOSED_IN_WAIT), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
       assertNotNull(folders.take(project))
     }
   }
