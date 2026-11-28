@@ -91,6 +91,20 @@ internal class DevCommands : ProjectActivity {
             val lines = j3.worktrees.cleanupLines(j3.worktrees.WorktreeCleanupService.getInstance().plan())
             LOG.info("j3 dev worktree-cleanup: remove=${lines.remove} keep=${lines.keep}")
           }
+          "worktree-clean-real" -> {
+            // Every line at the end, one after the other: see [worktreeCleanReal].
+            val lines = try {
+              worktreeCleanReal(::devRepository, { Files.exists(devRepositoryMarker()) }, ::rememberDevThread)
+            }
+            catch (e: kotlinx.coroutines.CancellationException) {
+              throw e
+            }
+            catch (e: Exception) {
+              LOG.warn("j3 dev worktree-clean-real: failed: ${e.message}", e)
+              return@watched
+            }
+            for (line in lines) LOG.info(line)
+          }
           "smoke" -> smoke(project)
           "claude-handshake" -> claudeHandshake()
           "codex-handshake" -> codexHandshake()
@@ -722,7 +736,7 @@ internal class DevCommands : ProjectActivity {
 
   /**
    * Removes what the dev commands made and nothing else: the threads they recorded, the worktrees recorded on those
-   * threads, and the dev repository if a dev command created it. It never goes by a folder's name or location alone,
+   * threads, the worktrees noted for such threads that were deleted, and the dev repository if a dev command created it. It never goes by a folder's name or location alone,
    * so a user's repository that happens to be called `dev-repo`, or a user's thread on the workspace folder, is safe.
    */
   private suspend fun devClean(project: Project) {
@@ -739,6 +753,16 @@ internal class DevCommands : ProjectActivity {
       val shared = sessions.store.list().any { it.projectPath == thread.projectPath || it.workDir.startsWith(thread.projectPath + "/") }
       if (!shared && Scratch.isScratch(thread.projectPath)) withContext(Dispatchers.IO) { Scratch.delete(thread.projectPath) }
     }
+    // A dev thread that was deleted left a note of its worktree: the worktree and the note go too.
+    val notes = j3.worktrees.LeftWorktrees()
+    val noted = withContext(Dispatchers.IO) { notes.list() }.filter { it.threadId in ids }
+    for (note in noted) withContext(Dispatchers.IO) {
+      runCatching { WorktreeManager().remove(note.repository, note.path, evenWithWork = true) }
+      notes.remove(note.path)
+    }
+    // The file of the notes was made for these notes when it holds no other.
+    val notesFile = J3Paths.home().resolve("left-worktrees.json")
+    if (noted.isNotEmpty() && withContext(Dispatchers.IO) { Files.exists(notesFile) && Files.readString(notesFile).trim() == "[]" }) Files.deleteIfExists(notesFile)
     var removedRepository = false
     if (Files.exists(devRepositoryMarker())) {
       val repository = J3Paths.home().resolve("dev-repo")
@@ -748,7 +772,7 @@ internal class DevCommands : ProjectActivity {
       removedRepository = true
     }
     Files.deleteIfExists(devThreadsFile())
-    LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
+    LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads, ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
   }
 
   /** Adds a review comment to the newest dev thread, the way the "Comment for Agent…" action would, and selects its tab. */

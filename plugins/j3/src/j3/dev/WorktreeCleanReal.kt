@@ -1,0 +1,183 @@
+package j3.dev
+
+import j3.agents.AgentDefinitions
+import j3.projects.J3Projects
+import j3.sessions.ThreadSessions
+import j3.threads.ThreadState
+import j3.threads.TranscriptItem
+import j3.worktrees.CleanupItem
+import j3.worktrees.CleanupResult
+import j3.worktrees.CleanupCause
+import j3.worktrees.WorktreeCleanupService
+import j3.worktrees.WorktreeRoot
+import j3.worktrees.cleanupLines
+import j3.worktrees.realFolder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+
+/** The one home in which `worktree-clean-real` runs: the home of the dev build, beside the user's `.j3`. */
+internal const val DEV_HOME_NAME = ".j3-dev"
+
+/**
+ * Why `worktree-clean-real` does not run in this app; null when it can. It removes worktrees, so it runs only when
+ * the `j3.home` property ([homeProperty]) is set and names `.j3-dev` in [userHome]. The installed j3 has no such
+ * property and works in `.j3`. [real] gives the folder a path names: a link to another home does not pass.
+ */
+internal fun devHomeProblem(homeProperty: String?, userHome: String, real: (String) -> String = ::realFolder): String? {
+  if (homeProperty.isNullOrBlank()) return "the j3.home property is not set: this is not the dev home"
+  val dev = Path.of(userHome, DEV_HOME_NAME).toString()
+  val live = Path.of(userHome, ".j3").toString()
+  val home = real(homeProperty)
+  if (home == real(live) || home.startsWith(real(live) + "/")) return "the j3 home is the user's .j3"
+  if (home != real(dev)) return "the j3 home $homeProperty is not $dev"
+  return null
+}
+
+/** Whether [path] is [folder] or lies in it, under whatever name the two are reached. */
+internal fun liesIn(path: String, folder: String): Boolean = realFolder(path).let { it == realFolder(folder) || it.startsWith(realFolder(folder) + "/") }
+
+/** One of the three worktrees of the command. [label] is `a`, `b` or `c`. */
+private class Made(val label: String, val threadId: String, val path: String, val branch: String)
+
+/**
+ * A clean-up of real worktrees, from the making to the removal, through the services the UI uses. In the dev home
+ * only ([devHomeProblem]), in the dev repository only ([repository] makes it; [madeByDev] says that a dev command
+ * made it). Three Replay threads get a worktree each: `a` with nothing of its own, `b` with an untracked file, `c`
+ * with a commit that only its branch has. All are settled. The clean-up is asked for its plan, then it runs for the
+ * worktrees it offered, then the thread of `b` is deleted and the plan is asked for again.
+ *
+ * The lines for the log, all at the end: the script that drives the app takes the first line for the end of a command.
+ */
+internal suspend fun worktreeCleanReal(repository: () -> String, madeByDev: () -> Boolean, remember: (String) -> Unit): List<String> {
+  val name = "j3 dev worktree-clean-real"
+  devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return listOf("$name: not run: $it") }
+  val home = j3.J3Paths.home().toString()
+  if (!liesIn(WorktreeRoot.current().toString(), home)) return listOf("$name: not run: worktrees are made in ${WorktreeRoot.current()}, outside the dev home")
+  val repo = withContext(Dispatchers.IO) { repository() }
+  if (!madeByDev() || !liesIn(repo, home)) return listOf("$name: not run: the dev repository was not made by a dev command")
+
+  val lines = ArrayList<String>()
+  val errors = ArrayList<String>()
+  val sessions = ThreadSessions.getInstance()
+  val store = sessions.store
+  val cleanup = WorktreeCleanupService.getInstance()
+  fun git(dir: String, vararg args: String) = j3.git.runProcess(dir, listOf("git", "-c", "user.name=j3", "-c", "user.email=j3@example.invalid") + args, 30)
+
+  J3Projects().add(repo)
+  val made = ArrayList<Made>()
+  for (label in listOf("a", "b", "c")) {
+    val thread = store.create(repo, AgentDefinitions.replay.id, null, "clean-real $label", wantsWorktree = true)
+    remember(thread.id)
+    val session = sessions.get(thread.id)
+    // The first turn makes the worktree, as for any thread, and starts the agent in it.
+    session.send("pwd")
+    // A second turn in `a`: its session has a connection in the folder when the clean-up comes.
+    if (label == "a") session.send("count")
+    session.awaitSnapshots()
+    val after = store.get(thread.id)
+    val path = after?.worktreePath
+    val branch = after?.branch
+    if (path == null || branch == null || !liesIn(path, home)) {
+      lines += "$name: $label: no worktree in the dev home was made: path=$path branch=$branch"
+      errors += "$label has no worktree"
+      continue
+    }
+    withContext(Dispatchers.IO) {
+      if (label == "b") Files.writeString(Path.of(path, "uncommitted.txt"), "not committed\n")
+      if (label == "c") {
+        Files.writeString(Path.of(path, "committed.txt"), "only on this branch\n")
+        if (!git(path, "add", "-A").ok || !git(path, "commit", "-q", "-m", "only here").ok) errors += "c: the commit failed"
+      }
+    }
+    made += Made(label, thread.id, realFolder(path), branch)
+    lines += "$name: made $label: thread=${thread.id.take(8)} path=$path branch=$branch connection=${session.connectionFolder?.let { realFolder(it) == realFolder(path) }}"
+  }
+  for (one in made) store.update(one.threadId) { it.copy(state = ThreadState.SETTLED) }
+
+  fun labelOf(item: CleanupItem) = made.firstOrNull { it.path == realFolder(item.worktree.path) }?.label
+  fun planLines(step: String, items: List<CleanupItem>) {
+    val shown = cleanupLines(items)
+    lines += "$name: $step: ${shown.remove.size} offered for removal, ${shown.keep.size} kept"
+    for (item in items) {
+      val label = labelOf(item) ?: continue
+      val text = cleanupLines(listOf(item))
+      lines += "$name: $step: $label " + when {
+        item.gone -> "is gone"
+        item.keep == null -> "offered for removal: ${text.remove.single()}"
+        else -> "kept: ${text.keep.single()}"
+      }
+    }
+  }
+
+  val plan = cleanup.plan()
+  planLines("plan", plan)
+  val offered = plan.filter { it.keep == null && !it.gone && labelOf(it) != null }
+
+  // As the Worktrees page does it after the question: only what was shown for removal, one worktree at a time here.
+  val tookMs = HashMap<String, Long>()
+  val results = HashMap<String, CleanupResult>()
+  var last: List<CleanupResult> = emptyList()
+  for (item in offered) {
+    val from = System.nanoTime()
+    last = cleanup.clean(CleanupCause.entries.toSet(), only = setOf(item.worktree.path))
+    val label = labelOf(item)!!
+    tookMs[label] = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - from)
+    last.firstOrNull { it.item.worktree.path == item.worktree.path }?.let { results[label] = it }
+  }
+  if (offered.isEmpty()) last = cleanup.clean(CleanupCause.entries.toSet(), only = emptySet())
+  for (result in last) labelOf(result.item)?.let { results.putIfAbsent(it, result) }
+
+  val listed = withContext(Dispatchers.IO) { git(repo, "worktree", "list", "--porcelain").output.lines().filter { it.startsWith("worktree ") }.map { realFolder(it.removePrefix("worktree ")) } }
+  val removed = ArrayList<String>()
+  val kept = ArrayList<String>()
+  var branches = 0
+  for (one in made) {
+    val result = results[one.label]
+    val folder = withContext(Dispatchers.IO) { Files.exists(Path.of(one.path), java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+    val branch = withContext(Dispatchers.IO) { git(repo, "show-ref", "--verify", "--quiet", "refs/heads/${one.branch}").ok }
+    val inList = one.path in listed
+    val thread = store.get(one.threadId)
+    val notice = store.transcript(one.threadId).filterIsInstance<TranscriptItem.Notice>().lastOrNull()?.text
+    val why = result?.problem ?: result?.item?.keep
+    lines += "$name: result ${one.label}: removed=${yesNo(result?.removed == true)} folder exists=${yesNo(folder)} branch exists=${yesNo(branch)} git worktree list names it=${yesNo(inList)} " +
+             "took=${tookMs[one.label]?.let { "$it ms" } ?: "not asked"}" + (why?.let { " reason=[$it]" } ?: "")
+    lines += "$name: thread ${one.label}: state=${thread?.state} worktreePath=${thread?.worktreePath} wantsWorktree=${thread?.wantsWorktree} branch=${thread?.branch} workDir=${thread?.workDir} notice=[$notice]"
+    if (branch) branches++ else errors += "${one.label}: its branch is gone"
+    when {
+      result == null -> errors += "${one.label}: the clean-up did not name it"
+      result.removed -> {
+        removed += one.label
+        if (folder) errors += "${one.label}: said removed, and its folder exists"
+        if (inList) errors += "${one.label}: said removed, and git lists it"
+        if (thread?.worktreePath != null) errors += "${one.label}: said removed, and its thread names it"
+        result.problem?.let { errors += "${one.label}: $it" }
+      }
+      else -> {
+        kept += "${one.label}: ${why ?: "no reason"}"
+        if (!folder || !inList) errors += "${one.label}: kept, and its folder or its entry in git is gone"
+        if (thread?.worktreePath == null) errors += "${one.label}: kept, and its thread does not name it"
+        // Offered and then not removed.
+        if (one.label in tookMs) errors += "${one.label}: offered and not removed: $why"
+      }
+    }
+  }
+
+  // The thread of `b` goes, as Delete does it: its worktree is noted, and the note is what the clean-up has of it.
+  made.firstOrNull { it.label == "b" }?.let { b ->
+    sessions.closeAndDelete(b.threadId)?.join()
+    if (store.get(b.threadId) != null) errors += "b: its thread was not deleted"
+    val again = cleanup.plan()
+    planLines("plan after b's thread was deleted", again)
+    val item = again.firstOrNull { labelOf(it) == "b" }
+    if (item == null || item.keep == null || item.worktree.cause != CleanupCause.DELETED) errors += "b: not kept as the worktree of a deleted thread"
+  }
+
+  for (error in errors) lines += "$name: error: $error"
+  lines += "$name: removed=$removed kept=$kept branches kept=$branches errors=${errors.size}"
+  return lines
+}
+
+private fun yesNo(value: Boolean) = if (value) "yes" else "no"
