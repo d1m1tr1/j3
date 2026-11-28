@@ -28,7 +28,7 @@ internal class RunningTerminal(val widget: TerminalWidget, val disposable: Dispo
 }
 
 /**
- * The terminals of the threads, shown in the Terminal tab of the right panel. A terminal belongs to one thread and
+ * The terminals of the threads, shown in the Terminal window. A terminal belongs to one thread and
  * starts in that thread's folder, with the shell and the environment of the terminal settings. It runs until it is
  * closed, its thread is settled or deleted, or the project closes. j3 types into a terminal only the script the user
  * clicked. The terminals are made, read and ended on the UI thread.
@@ -89,7 +89,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
           }
           else -> try {
             _problem.value = null
-            book.open(threadId, folder, name ?: shellName()).also { if (command != null) it.widget.widget.sendCommandToExecute(command) }
+            book.open(threadId, folder, name ?: j3.ui.windows.shellTabName(shellName(), folder)).also { if (command != null) it.widget.widget.sendCommandToExecute(command) }
           }
           catch (e: Exception) {
             _problem.value = threadId to "The terminal could not be started: ${e.message ?: e.javaClass.simpleName}"

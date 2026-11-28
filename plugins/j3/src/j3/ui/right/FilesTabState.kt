@@ -101,11 +101,11 @@ data class FilesPreview(val threadId: String, val folder: String, val path: Stri
 data class FilesWork(val list: FilesList?, val preview: FilesPreview?)
 
 /**
- * What the Files tab reads for the thread in front. It reads only while it is the tab of that thread and
- * [showing] on screen: a hidden panel and another tab cost no git command and hold no preview.
+ * What the Files window reads for the thread in front. It reads only while it is [showing] on screen: a hidden
+ * window costs no git command and holds no preview.
  */
-fun filesWork(threadId: String?, folder: String?, tab: RightTab, showing: Boolean, selected: String?, reads: Long): FilesWork {
-  if (threadId == null || folder == null || tab != RightTab.FILES || !showing) return FilesWork(null, null)
+fun filesWork(threadId: String?, folder: String?, showing: Boolean, selected: String?, reads: Long): FilesWork {
+  if (threadId == null || folder == null || !showing) return FilesWork(null, null)
   return FilesWork(FilesList(threadId, folder, reads), selected?.let { FilesPreview(threadId, folder, it, reads) })
 }
 

@@ -62,8 +62,13 @@
                         overrides="true"/>
     <editorEmptyStateComponentProvider implementation="j3.welcome.J3EmptyStateProvider" order="first"/>
     <diff.DiffExtension implementation="j3.ui.right.J3DiffExtension"/>
-    <toolWindow id="Thread" anchor="right" secondary="false" factoryClass="j3.ui.panel.ThreadPanelToolWindowFactory"/>
-    <toolWindow id="Threads" anchor="left" secondary="false" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
+    <!-- One tool window per panel, as on the boards. j3.ui.windows.J3WindowShell places them and names their stripe buttons. -->
+    <toolWindow id="Threads" anchor="left" secondary="false" icon="/icons/j3/threads.svg" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
+    <toolWindow id="Files" anchor="left" secondary="false" icon="/icons/j3/files.svg" factoryClass="j3.ui.windows.FilesWindowFactory"/>
+    <toolWindow id="j3.Terminal" anchor="bottom" secondary="false" icon="/icons/j3/terminal.svg" canCloseContents="true"
+                factoryClass="j3.ui.windows.TerminalWindowFactory"/>
+    <toolWindow id="Changes" anchor="right" secondary="false" icon="/icons/j3/changes.svg" factoryClass="j3.ui.windows.ChangesWindowFactory"/>
+    <toolWindow id="Details" anchor="right" secondary="false" icon="/icons/j3/details.svg" factoryClass="j3.ui.windows.DetailsWindowFactory"/>
   </extensions>
 
   <actions>
@@ -121,21 +126,29 @@
       <action id="j3.Title" class="j3.ui.J3TitleAction" text="Thread"/>
       <add-to-group group-id="MainToolbarLeft" anchor="first"/>
     </group>
-    <group id="j3.Layout">
-      <action id="j3.ToggleThreads" class="j3.ui.ToggleThreadsAction" text="Thread List" description="Show or hide the thread list">
-        <keyboard-shortcut keymap="$default" first-keystroke="control 1"/>
-        <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 1" replace-all="true"/>
-      </action>
-      <action id="j3.ToggleThreadPanel" class="j3.ui.ToggleThreadPanelAction" text="Thread Panel" description="Show or hide the panel about the selected thread">
-        <keyboard-shortcut keymap="$default" first-keystroke="control 2"/>
-        <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 2" replace-all="true"/>
-      </action>
-      <action id="j3.ToggleTerminal" class="j3.ui.ToggleTerminalAction" text="Terminal" description="Show or hide the terminal">
-        <keyboard-shortcut keymap="$default" first-keystroke="control J"/>
-        <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta J" replace-all="true"/>
-      </action>
-      <add-to-group group-id="MainToolbarRight" anchor="first"/>
-    </group>
+    <!-- The keys of the tool windows. The stripes have their buttons. -->
+    <action id="j3.ToggleThreads" class="j3.ui.ToggleThreadsAction" text="Threads" description="Show or hide the thread list">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 1"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 1" replace-all="true"/>
+    </action>
+    <action id="j3.ToggleFiles" class="j3.ui.ToggleFilesAction" text="Files" description="Show or hide the files of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 2"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 2" replace-all="true"/>
+    </action>
+    <action id="j3.ToggleChanges" class="j3.ui.ToggleChangesAction" text="Changes" description="Show or hide the changes of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 0"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 0" replace-all="true"/>
+    </action>
+    <action id="j3.ToggleTerminal" class="j3.ui.ToggleTerminalAction" text="Terminal" description="Show or hide the terminals of the thread in front">
+      <keyboard-shortcut keymap="$default" first-keystroke="control J"/>
+      <keyboard-shortcut keymap="$default" first-keystroke="control BACK_QUOTE"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="control BACK_QUOTE" replace-all="true"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta J"/>
+    </action>
+    <action id="j3.ToggleGitLog" class="j3.ui.ToggleGitLogAction" text="Git Log" description="Show or hide the git log">
+      <keyboard-shortcut keymap="$default" first-keystroke="control 9"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 9" replace-all="true"/>
+    </action>
   </actions>
 
   <applicationListeners>

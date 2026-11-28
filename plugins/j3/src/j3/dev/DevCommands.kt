@@ -125,14 +125,18 @@ internal class DevCommands : ProjectActivity {
           "palette" -> palette(project)
           "keys" -> keys(project)
           "tab-changes", "tab-files", "tab-terminal", "tab-details" -> {
-            // Picks a tab of the right panel for the thread in front, as a click on the strip does.
-            val controller = project.service<j3.ui.panel.ThreadPanelController>()
-            val tab = j3.ui.right.RightTab.valueOf(command.removePrefix("tab-").uppercase())
-            val id = controller.selectedThreadId()
-            if (id != null) controller.right.select(id, tab)
+            // Brings one of the tool windows up, as a click on its stripe button does.
+            val window = when (command) {
+              "tab-changes" -> j3.ui.windows.J3Window.CHANGES
+              "tab-files" -> j3.ui.windows.J3Window.FILES
+              "tab-terminal" -> j3.ui.windows.J3Window.TERMINAL
+              else -> j3.ui.windows.J3Window.DETAILS
+            }
+            showWindow(project, window)
             delay(1000)
-            LOG.info("j3 dev $command: thread=${id?.take(4)} tab=${id?.let { controller.right.tabOf(it) }}")
+            LOG.info("j3 dev $command: ${windowLine(project, window.id)}")
           }
+          "layout" -> layout(project)
           "files" -> files(project)
           "terminal-tab" -> terminalTab(project)
           "push" -> push(project)
@@ -385,6 +389,30 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev settings: page=${page.title} pages=$listed windows=$window util=${com.intellij.openapi.options.ShowSettingsUtil.getInstance().javaClass.simpleName}")
   }
 
+  /** Brings a tool window of the j3 window up, as a click on its stripe button does. */
+  private suspend fun showWindow(project: Project, window: j3.ui.windows.J3Window) {
+    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(window.id)?.show() }
+  }
+
+  /** One tool window as `id anchor order visible available`. */
+  private suspend fun windowLine(project: Project, id: String): String = withContext(Dispatchers.EDT) {
+    val manager = com.intellij.openapi.wm.ex.ToolWindowManagerEx.getInstanceEx(project)
+    val window = manager.getToolWindow(id) ?: return@withContext "$id missing"
+    val info = manager.getLayout().getInfo(id)
+    "$id ${window.anchor}${if (window.isSplitMode) "/split" else ""} ${info?.order} ${if (window.isVisible) "visible" else "hidden"} ${if (window.isAvailable) "available" else "unavailable"}" +
+    if (window.isShowStripeButton) "" else " off-stripe"
+  }
+
+  /** Every tool window of the j3 window, and whether the stripes are showing. */
+  private suspend fun layout(project: Project) {
+    val ids = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).toolWindowIds.sorted() }
+    val known = j3.ui.windows.J3Window.entries.map { it.id }
+    val lines = (known + (ids - known.toSet())).map { windowLine(project, it) }
+    val properties = com.intellij.ide.util.PropertiesComponent.getInstance()
+    LOG.info("j3 dev layout: version=${properties.getInt("j3.layout.version", 0)} placed=${properties.getList("j3.layout.placed")} " +
+             "stripes=${!com.intellij.ide.ui.UISettings.getInstance().hideToolStripes} windows=[${lines.joinToString("; ")}]")
+  }
+
   /** Renders the j3 window (only that window) to `~/.j3/dev-frame.png` and logs the state of the Threads tool window. */
   private suspend fun frame(project: Project, name: String = "") = withContext(Dispatchers.EDT) {
     val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Threads")
@@ -530,7 +558,7 @@ internal class DevCommands : ProjectActivity {
       FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
     }
     val controller = project.service<j3.ui.panel.ThreadPanelController>()
-    controller.right.select(thread.id, j3.ui.right.RightTab.CHANGES)
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
     val seen = ArrayList<String>()
     var chips: List<String>? = null
     for (scope in listOf(j3.ui.right.ChangeScope.SINCE_START, j3.ui.right.ChangeScope.UNCOMMITTED, j3.ui.right.ChangeScope.THIS_TURN)) {
@@ -547,7 +575,7 @@ internal class DevCommands : ProjectActivity {
       seen += "${scope.label}=${files?.problem ?: files?.files?.map { it.path }}"
     }
     val tab = withContext(Dispatchers.EDT) {
-      ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }?.describe()
+      ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }?.describe()
     }
     LOG.info("j3 dev changes-turn: chips=$chips ${seen.joinToString(" ")} tab=[${tab?.substringBefore(" push=")}]")
   }
@@ -573,7 +601,7 @@ internal class DevCommands : ProjectActivity {
     delay(4000)
     // The Changes tab as it stands, then a comment made through it on the whole diff, as its button does.
     val tab = withContext(Dispatchers.EDT) {
-      ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+      ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
     }
     val seen = withContext(Dispatchers.EDT) { tab?.describe() }
     withContext(Dispatchers.EDT) { tab?.commentOnAll("Say who changed it and why.") }
@@ -660,11 +688,10 @@ internal class DevCommands : ProjectActivity {
     }
     val controller = project.service<j3.ui.panel.ThreadPanelController>()
     delay(1500)
-    controller.right.select(thread.id, j3.ui.right.RightTab.FILES)
-    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Thread")?.show() }
+    showWindow(project, j3.ui.windows.J3Window.FILES)
     delay(3000)
     val tab = withContext(Dispatchers.EDT) {
-      ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }
+      ToolWindowManager.getInstance(project).getToolWindow("Files")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }
     }
     suspend fun pick(path: String): String? {
       controller.right.pickFile(thread.id, path)
@@ -704,7 +731,7 @@ internal class DevCommands : ProjectActivity {
     controller.openTerminal(thread.id, "Where", "pwd > j3-term.txt; echo \$SHELL >> j3-term.txt; echo j3-terminal-ok")
     delay(5000)
     val tab = withContext(Dispatchers.EDT) {
-      ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.TerminalTab::class.java) }
+      ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.let { j3.ui.windows.TerminalWindow.of(it) }
     }
     val seen = withContext(Dispatchers.EDT) { tab?.describe() }
     val wrote = withContext(Dispatchers.IO) { runCatching { Files.readString(java.nio.file.Path.of(repository, "j3-term.txt")).trim().lines() }.getOrNull() }
@@ -753,12 +780,12 @@ internal class DevCommands : ProjectActivity {
         j3.git.runProcess(after.workDir, listOf("git", "-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "commit", "-q", "-m", "work"), 30)
       }
       val controller = project.service<j3.ui.panel.ThreadPanelController>()
-      controller.right.select(after.id, j3.ui.right.RightTab.CHANGES)
+      showWindow(project, j3.ui.windows.J3Window.CHANGES)
       controller.askPush(after.id)
       delay(3000)
       val asked = controller.pushes.stateOf(after.id)
       val tab = withContext(Dispatchers.EDT) {
-        ToolWindowManager.getInstance(project).getToolWindow("Thread")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+        ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
       }
       val shown = withContext(Dispatchers.EDT) { tab?.describe() }
       frame(project)
@@ -1343,7 +1370,7 @@ internal class DevCommands : ProjectActivity {
     session.awaitSnapshots()
     withContext(Dispatchers.IO) { Files.writeString(folder.resolve("README.md"), "j3 dev repository\nchanged after the last turn\n") }
     val controller = project.service<j3.ui.panel.ThreadPanelController>()
-    controller.right.select(thread.id, j3.ui.right.RightTab.DETAILS)
+    showWindow(project, j3.ui.windows.J3Window.DETAILS)
     controller.refresh()
     delay(3000)
     val section = controller.state.value?.snapshots

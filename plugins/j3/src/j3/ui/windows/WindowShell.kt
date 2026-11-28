@@ -1,0 +1,109 @@
+package j3.ui.windows
+
+import com.intellij.ide.util.PropertiesComponent
+import com.intellij.openapi.actionSystem.ex.ActionManagerEx
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.ToolWindowAnchor
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.ToolWindowType
+import com.intellij.openapi.wm.ex.ToolWindowManagerEx
+import com.intellij.openapi.wm.ex.ToolWindowManagerListener
+import com.intellij.openapi.wm.impl.DesktopLayout
+import com.intellij.openapi.wm.impl.ToolWindowImpl
+import com.intellij.openapi.wm.impl.WindowInfoImpl
+import kotlinx.coroutines.CoroutineScope
+import java.util.concurrent.atomic.AtomicBoolean
+
+private val LOG = logger<J3WindowShell>()
+
+private const val VERSION_KEY = "j3.layout.version"
+private const val PLACED_KEY = "j3.layout.placed"
+
+/** The j3 action whose key shows and hides each window. The stripe button's tooltip names that key. */
+private val TOGGLE_ACTIONS = mapOf(
+  J3Window.THREADS to "j3.ToggleThreads", J3Window.FILES to "j3.ToggleFiles", J3Window.CHANGES to "j3.ToggleChanges",
+  J3Window.TERMINAL to "j3.ToggleTerminal", J3Window.GIT_LOG to "j3.ToggleGitLog",
+)
+
+/**
+ * Keeps the tool windows of the j3 window as the boards draw them. Each window of the boards is put in its place
+ * once per layout version: after that the user's own changes to position and visibility are kept. A platform window
+ * that the boards do not show is made unavailable, whenever it turns up.
+ */
+@Service(Service.Level.PROJECT)
+internal class J3WindowShell(private val project: Project, private val scope: CoroutineScope) {
+  private val pending = AtomicBoolean()
+  private val dressed = HashSet<String>()
+
+  fun start() {
+    project.messageBus.connect(scope).subscribe(ToolWindowManagerListener.TOPIC, object : ToolWindowManagerListener {
+      override fun toolWindowsRegistered(ids: List<String>, toolWindowManager: ToolWindowManager) = later()
+      override fun stateChanged(toolWindowManager: ToolWindowManager) = later()
+    })
+    later()
+  }
+
+  /** Not inside the platform's own change of a window: after it, and once for all that came together. */
+  private fun later() {
+    if (!pending.compareAndSet(false, true)) return
+    ToolWindowManager.getInstance(project).invokeLater {
+      pending.set(false)
+      if (!project.isDisposed) apply()
+    }
+  }
+
+  private fun apply() {
+    val manager = ToolWindowManagerEx.getInstanceEx(project)
+    val ids = manager.toolWindowIds.toList()
+    for (id in ids) {
+      val window = manager.getToolWindow(id) ?: continue
+      when (windowRule(id)) {
+        WindowRule.UNAVAILABLE -> if (window.isAvailable) window.setAvailable(false)
+        WindowRule.OFF_STRIPE -> {}
+        WindowRule.PLACED -> if (dressed.add(id)) J3Window.of(id)?.let { known ->
+          window.stripeTitle = known.title
+          window.setIcon(J3Icons.of(known))
+          TOGGLE_ACTIONS[known]?.let { ActionManagerEx.getInstanceEx().bindShortcuts(it, com.intellij.ide.actions.ActivateToolWindowAction.Manager.getActionIdForToolWindow(id)) }
+        }
+      }
+    }
+    val properties = PropertiesComponent.getInstance()
+    val saved = properties.getInt(VERSION_KEY, 0).takeIf { it > 0 }
+    val placed = properties.getList(PLACED_KEY).orEmpty().toSet()
+    val now = toPlace(saved, placed, ids)
+    // The commit window is open only while the user commits: its button leaves the stripe when it is closed.
+    val offStripe = ids.filter { id -> windowRule(id) == WindowRule.OFF_STRIPE && manager.getToolWindow(id)?.let { it.isShowStripeButton && !it.isVisible } == true }
+    if (now.isEmpty() && offStripe.isEmpty()) return
+    // The platform takes a window that the new layout does not name off its stripe, so every window is named.
+    val current = manager.getLayout().copy()
+    val infos = HashMap(current.getInfos())
+    for (id in ids) {
+      if (id !in infos) ((manager.getToolWindow(id) as? ToolWindowImpl)?.windowInfo as? WindowInfoImpl)?.let { infos[id] = it.copy() }
+    }
+    val layout = DesktopLayout(infos, current.unifiedWeights)
+    for (id in offStripe) infos[id]?.isShowStripeButton = false
+    for ((id, placement) in layoutFor(now)) {
+      val info = infos[id] ?: continue
+      if (placement == null) continue
+      info.anchor = when (placement.anchor) {
+        Anchor.LEFT -> ToolWindowAnchor.LEFT
+        Anchor.RIGHT -> ToolWindowAnchor.RIGHT
+        Anchor.BOTTOM -> ToolWindowAnchor.BOTTOM
+      }
+      info.isSplit = placement.secondary
+      info.order = J3Window.of(id)?.let(::platformOrder) ?: placement.order
+      info.weight = placement.weight
+      info.isVisible = placement.visible
+      info.isShowStripeButton = true
+      info.type = ToolWindowType.DOCKED
+      layout.setUnifiedAnchorWeight(info.anchor, placement.weight)
+    }
+    manager.setLayout(layout)
+    if (now.isEmpty()) return
+    properties.setValue(VERSION_KEY, maxOf(LAYOUT_VERSION, saved ?: 0), 0)
+    properties.setList(PLACED_KEY, ((if (needsLayout(saved)) emptySet() else placed) + now).sorted())
+    LOG.info("j3 layout: placed $now (version $LAYOUT_VERSION)")
+  }
+}

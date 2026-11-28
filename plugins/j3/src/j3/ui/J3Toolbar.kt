@@ -1,6 +1,5 @@
 package j3.ui
 
-import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.project.DumbAwareToggleAction
@@ -15,35 +14,34 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import j3.ui.panel.ThreadPanelController
-import javax.swing.Icon
+import j3.ui.windows.J3Window
 import javax.swing.JComponent
 
-/**
- * A button in the window's top bar that shows and hides one side of the layout: the thread list, the panel about the
- * selected thread, or the terminal. It is lit while that part is showing.
- */
-internal abstract class ToggleSideAction(private val toolWindowId: String, text: String, icon: Icon) : DumbAwareToggleAction(text, null, icon) {
+/** Shows and hides one tool window of the j3 window with a key. The window's button is on a stripe. */
+internal abstract class ToggleSideAction(private val window: J3Window) : DumbAwareToggleAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
-  private fun toolWindow(e: AnActionEvent) = e.project?.takeIf { J3Workspace.isWorkspace(it) }?.let { ToolWindowManager.getInstance(it).getToolWindow(toolWindowId) }
+  private fun toolWindow(e: AnActionEvent) = e.project?.takeIf { J3Workspace.isWorkspace(it) }?.let { ToolWindowManager.getInstance(it).getToolWindow(window.id) }
 
   override fun update(e: AnActionEvent) {
     super.update(e)
-    // Only in the j3 window, and only for a part that exists there.
-    e.presentation.isEnabledAndVisible = toolWindow(e) != null
+    // Only in the j3 window, and only for a window that can be shown now: the git log needs a repository.
+    e.presentation.isEnabledAndVisible = toolWindow(e)?.isAvailable == true
   }
 
   override fun isSelected(e: AnActionEvent): Boolean = toolWindow(e)?.isVisible == true
 
   override fun setSelected(e: AnActionEvent, state: Boolean) {
     val window = toolWindow(e) ?: return
-    if (state) window.show() else window.hide()
+    if (state) window.activate(null) else window.hide()
   }
 }
 
-internal class ToggleThreadsAction : ToggleSideAction("Threads", "Thread List", AllIcons.Actions.ListFiles)
-internal class ToggleThreadPanelAction : ToggleSideAction("Thread", "Thread Panel", AllIcons.Actions.PreviewDetails)
-internal class ToggleTerminalAction : ToggleSideAction("Terminal", "Terminal", AllIcons.Debugger.Console)
+internal class ToggleThreadsAction : ToggleSideAction(J3Window.THREADS)
+internal class ToggleFilesAction : ToggleSideAction(J3Window.FILES)
+internal class ToggleChangesAction : ToggleSideAction(J3Window.CHANGES)
+internal class ToggleTerminalAction : ToggleSideAction(J3Window.TERMINAL)
+internal class ToggleGitLogAction : ToggleSideAction(J3Window.GIT_LOG)
 
 /** The j3 mark at the very left of the top bar. Clicking it shows About. */
 internal class J3LogoAction : DumbAwareAction() {

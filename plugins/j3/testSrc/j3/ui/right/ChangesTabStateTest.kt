@@ -109,11 +109,14 @@ class ChangesTabStateTest {
 
   @Test
   fun `a file asked for from the chat is shown since the start, with a notice when it cannot be`() {
-    val controller = RightPanelController()
+    var shown = 0
+    val controller = RightPanelController { shown++ }
     controller.choose("A") { it.copy(scope = ChangeScope.UNCOMMITTED, selected = "a.kt") }
+    assertEquals(0, shown)
     controller.showFile("A", "src/b.kt", null)
     assertEquals(ChangesChoice(ChangeScope.SINCE_START, "src/b.kt"), controller.choiceOf("A"))
-    assertEquals(RightTab.CHANGES, controller.tabOf("A"))
+    // The Changes window is brought up for it.
+    assertEquals(1, shown)
     // A path that is refused keeps the selection and says why.
     controller.showFile("A", null, "/etc/passwd is not inside the thread's folder, so it is not shown.")
     assertEquals(ChangesChoice(ChangeScope.SINCE_START, "src/b.kt", "/etc/passwd is not inside the thread's folder, so it is not shown."), controller.choiceOf("A"))

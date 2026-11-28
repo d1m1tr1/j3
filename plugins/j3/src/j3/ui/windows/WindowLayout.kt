@@ -1,0 +1,144 @@
+package j3.ui.windows
+
+import j3.ui.right.ChangeScope
+
+/** The side of the j3 window a tool window is docked to. */
+enum class Anchor { LEFT, RIGHT, BOTTOM }
+
+/**
+ * Where a tool window goes. A window at the bottom has its button in the bottom group of the left stripe, and in the
+ * bottom group of the right stripe when it is [secondary]. [weight] is its share of the window's width or height.
+ */
+data class Placement(val anchor: Anchor, val secondary: Boolean, val order: Int, val visible: Boolean, val weight: Float)
+
+/** Share of a 1440 px window that the boards give the Threads and Files windows (270 px). */
+private const val LEFT_WEIGHT = 0.19f
+
+/** Share of a 1440 px window that the boards give the Changes and Details windows (360 px). */
+private const val RIGHT_WEIGHT = 0.25f
+
+/** The platform's own share for a docked window. */
+private const val BOTTOM_WEIGHT = 0.33f
+
+/** The tool windows of the j3 window, as the boards draw them. [id] is the platform's id; [title] is what the stripe says. */
+enum class J3Window(val id: String, val title: String, val anchor: Anchor, val secondary: Boolean, val order: Int, val visible: Boolean = false) {
+  THREADS("Threads", "Threads", Anchor.LEFT, false, 0, visible = true),
+  FILES("Files", "Files", Anchor.LEFT, false, 1),
+  TERMINAL("j3.Terminal", "Terminal", Anchor.BOTTOM, false, 0),
+
+  /** The platform's Version Control window. */
+  GIT_LOG("Version Control", "Git log", Anchor.BOTTOM, false, 1),
+  CHANGES("Changes", "Changes", Anchor.RIGHT, false, 0, visible = true),
+  DETAILS("Details", "Details", Anchor.RIGHT, false, 1),
+
+  /** The platform's Notifications window. */
+  NOTIFICATIONS("Notifications", "Notifications", Anchor.BOTTOM, true, 0);
+
+  val placement: Placement
+    get() = Placement(anchor, secondary, order, visible, when (anchor) {
+      Anchor.LEFT -> LEFT_WEIGHT
+      Anchor.RIGHT -> RIGHT_WEIGHT
+      Anchor.BOTTOM -> BOTTOM_WEIGHT
+    })
+
+  companion object {
+    fun of(id: String): J3Window? = entries.firstOrNull { it.id == id }
+  }
+}
+
+/**
+ * The order number the platform has for [window]. The platform counts the buttons of the bottom group of a stripe
+ * from the bottom up; [J3Window.order] counts every group from the top down, as the boards are read.
+ */
+fun platformOrder(window: J3Window): Int {
+  if (window.anchor != Anchor.BOTTOM) return window.order
+  return J3Window.entries.count { it.anchor == Anchor.BOTTOM && it.secondary == window.secondary } - 1 - window.order
+}
+
+/** The place of each of [windows], which are tool window ids. Null for a window that the j3 window does not show. */
+fun layoutFor(windows: List<String>): Map<String, Placement?> = windows.associateWith { J3Window.of(it)?.placement }
+
+/** What the j3 window does with a tool window. */
+enum class WindowRule {
+  /** One of the windows of the boards. */
+  PLACED,
+
+  /** It stays reachable from j3's own buttons and from "More tool windows", and has no button on a stripe. */
+  OFF_STRIPE,
+
+  /** The j3 window does not have it. */
+  UNAVAILABLE,
+}
+
+/** The platform's commit window. The Commit… button of Changes opens it until j3 commits itself. */
+const val COMMIT_WINDOW = "Commit"
+
+fun windowRule(id: String): WindowRule = when {
+  J3Window.of(id) != null -> WindowRule.PLACED
+  id == COMMIT_WINDOW -> WindowRule.OFF_STRIPE
+  else -> WindowRule.UNAVAILABLE
+}
+
+/** Goes up when the places of the windows change. The layout of a version is applied once to a saved layout. */
+const val LAYOUT_VERSION = 2
+
+/** Whether the layout was not applied yet to a window layout saved under the version [saved]. */
+fun needsLayout(saved: Int?): Boolean = saved == null || saved < LAYOUT_VERSION
+
+/**
+ * The windows among [registered] that get their place now. Each window is placed once per layout version: [placed]
+ * are the ones that had theirs under [saved]. A window that the platform registers later is placed when it comes.
+ */
+fun toPlace(saved: Int?, placed: Set<String>, registered: List<String>): List<String> {
+  val done = if (needsLayout(saved)) emptySet() else placed
+  return registered.filter { J3Window.of(it) != null && it !in done }
+}
+
+/** What is read from git and the disk about the folder of the thread in front. */
+data class FolderReads(
+  /** The changes since the thread started. */
+  val sinceStart: Boolean,
+  val uncommitted: Boolean,
+  val thisTurn: Boolean,
+  /** How the folder's branch stands against the thread's base. */
+  val branch: Boolean,
+  /** The scripts of `j3.json`, and what the worktree holds that is not saved. */
+  val scripts: Boolean,
+  val snapshots: Boolean,
+)
+
+/**
+ * What the windows that are [shown] need read, with [scope] picked in Changes. A window that is hidden costs no git
+ * command and no read of the disk.
+ */
+fun folderReads(scope: ChangeScope, shown: Set<J3Window>): FolderReads {
+  val changes = J3Window.CHANGES in shown
+  val details = J3Window.DETAILS in shown
+  return FolderReads(
+    sinceStart = changes || J3Window.FILES in shown,
+    uncommitted = changes && scope == ChangeScope.UNCOMMITTED,
+    thisTurn = changes && scope == ChangeScope.THIS_TURN,
+    branch = changes || details,
+    scripts = details,
+    snapshots = details,
+  )
+}
+
+/** The name of the tab of a plain shell: `zsh · paste-fix`, the shell and the name of the folder it starts in. */
+fun shellTabName(shell: String, folder: String): String {
+  val name = folder.trimEnd('/').substringAfterLast('/')
+  return if (name.isEmpty()) shell else "$shell · $name"
+}
+
+/** What Changes says in place of a list: with no [thread] in front, and for a thread with no project. Null when it has a list. */
+fun changesEmptyText(thread: Boolean, scratch: Boolean): String? = when {
+  !thread -> "Open a thread of a project to see its changes."
+  scratch -> "This thread has no repository."
+  else -> null
+}
+
+/**
+ * The thread the tool windows are about after the tab in front changed. [threadTab] is the thread of the new tab,
+ * when it is a thread's. A file or a diff keeps the thread [before] it. With no tab at all there is none.
+ */
+fun threadAfterTabChange(before: String?, threadTab: String?, anyTab: Boolean): String? = threadTab ?: if (anyTab) before else null

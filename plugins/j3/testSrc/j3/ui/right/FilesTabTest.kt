@@ -83,15 +83,14 @@ class FilesTabTest {
   }
 
   @Test
-  fun `the folder is read only for the thread in front, while its Files tab is the one in sight`() {
-    val seen = filesWork("A", "/work/a", RightTab.FILES, showing = true, selected = "src/a.kt", reads = 7)
+  fun `the folder is read only for the thread in front, while the Files window is on screen`() {
+    val seen = filesWork("A", "/work/a", showing = true, selected = "src/a.kt", reads = 7)
     assertEquals(FilesList("A", "/work/a", 7), seen.list)
     assertEquals(FilesPreview("A", "/work/a", "src/a.kt", 7), seen.preview)
-    assertEquals(FilesWork(FilesList("A", "/work/a", 7), null), filesWork("A", "/work/a", RightTab.FILES, true, null, 7))
-    // Another tab in front, a hidden panel, or no thread: nothing is read and nothing is previewed.
-    assertEquals(FilesWork(null, null), filesWork("A", "/work/a", RightTab.CHANGES, true, "src/a.kt", 7))
-    assertEquals(FilesWork(null, null), filesWork("A", "/work/a", RightTab.FILES, false, "src/a.kt", 7))
-    assertEquals(FilesWork(null, null), filesWork(null, null, RightTab.FILES, true, "src/a.kt", 7))
+    assertEquals(FilesWork(FilesList("A", "/work/a", 7), null), filesWork("A", "/work/a", true, null, 7))
+    // A hidden window, or no thread: nothing is read and nothing is previewed.
+    assertEquals(FilesWork(null, null), filesWork("A", "/work/a", false, "src/a.kt", 7))
+    assertEquals(FilesWork(null, null), filesWork(null, null, true, "src/a.kt", 7))
   }
 
   @Test

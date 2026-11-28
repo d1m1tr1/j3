@@ -102,6 +102,35 @@ internal fun plainText(): JBTextArea = JBTextArea().apply {
   isFocusable = false
 }
 
+/** A button of a strip of choices: plain text, and an outline round the one that is shown. */
+internal class StripButton(text: String) : JButton(text) {
+  var shown: Boolean = false
+    set(value) {
+      field = value
+      restyle()
+    }
+
+  init {
+    isOpaque = false
+    isContentAreaFilled = false
+    isFocusPainted = false
+    isRolloverEnabled = false
+    restyle()
+  }
+
+  // The look and feel's own button is a filled one: this one stays plain when the theme changes.
+  override fun updateUI() {
+    setUI(javax.swing.plaf.basic.BasicButtonUI())
+    restyle()
+  }
+
+  private fun restyle() {
+    val outline = if (shown) JBUI.Borders.customLine(JBColor.border(), 1, 1, 0, 1) else JBUI.Borders.empty(1, 1, 0, 1)
+    border = JBUI.Borders.compound(outline, JBUI.Borders.empty(5, 11))
+    foreground = if (shown) UIUtil.getLabelForeground() else UIUtil.getContextHelpForeground()
+  }
+}
+
 /** One changed file as a row: its name, the folder dim, and its counts at the right. */
 private class ChangeRow : JPanel(BorderLayout()), ListCellRenderer<FileChange> {
   private val name = SimpleColoredComponent()
@@ -143,7 +172,7 @@ private class LoadedDiff(val key: DiffKey, val before: String, val after: String
 private class ShownDiff(val threadId: String, val workDir: String, val path: String, val before: String, val after: String)
 
 /**
- * The Changes tab of the right panel: the files the thread in front changed, and the diff of the selected one. Both
+ * The Changes window: the files the thread in front changed, and the diff of the selected one. Both
  * sides of the diff are read-only texts. It follows [threadState]; what was picked per thread is kept in [choices].
  * Made and used on the UI thread; git and the disk are read off it. What it makes ends when it is disposed.
  */
@@ -348,7 +377,7 @@ internal class ChangesTab(
       commitButton.isEnabled = false
       openButton.isEnabled = false
       wanted.value = null
-      clearDiff("Open a thread of a project to see its changes.")
+      clearDiff(j3.ui.windows.changesEmptyText(thread != null, thread?.scratch == true).orEmpty())
       return
     }
     val choice = choices.choiceOf(now.threadId)

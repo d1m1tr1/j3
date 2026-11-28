@@ -10,7 +10,6 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
-import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.vcs.log.impl.CommonUiProperties
 import com.intellij.vcs.log.impl.VcsLogApplicationSettings
 import j3.J3Paths
@@ -44,11 +43,11 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
     // Rebased shows the git log as a tab in the editor area and opens it whenever a repository is attached. In j3 the
     // editor area belongs to threads and diffs, so the log goes back to its tool window, one click away from the panel.
     service<VcsLogApplicationSettings>().set(CommonUiProperties.SHOW_IN_EDITOR, false)
-    // The window is j3's own, not an IDE's: no project and version-control menus in the top bar, no strips of
-    // tool-window icons down the sides, no file path along the bottom. The top bar's toggles open and close the sides.
+    // The window is j3's own, not an IDE's: no project and version-control menus in the top bar and no file path
+    // along the bottom. The stripes down the sides have one button for each of j3's tool windows.
     j3.ui.removePlatformToolbarEntries()
     UISettings.getInstance().apply {
-      hideToolStripes = true
+      hideToolStripes = false
       showNavigationBar = false
       fireUISettingsChanged()
     }
@@ -76,11 +75,7 @@ internal class J3WorkspaceOpenedMarker : ProjectActivity {
     project.service<RootAttacher>().start()
     // From here on the user is told about threads that need them. What happened before the window opened is not told.
     project.service<j3.attention.AttentionService>()
-    // The thread list is the way into everything else, so it is always showing when the window appears.
-    val toolWindows = ToolWindowManager.getInstance(project)
-    toolWindows.invokeLater {
-      toolWindows.getToolWindow("Threads")?.show()
-      toolWindows.getToolWindow("Thread")?.show()
-    }
+    // The tool windows get their places once; after that the user's layout is kept.
+    project.service<j3.ui.windows.J3WindowShell>().start()
   }
 }

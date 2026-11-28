@@ -75,10 +75,10 @@ internal suspend fun openInEditor(project: Project, folder: String, path: String
 private data class Preview(val key: FilesPreview, val text: String?, val message: String)
 
 /**
- * The Files tab of the right panel: the files of the folder of the thread in front as a tree, with a mark on each
+ * The Files window: the files of the folder of the thread in front as a tree, with a mark on each
  * changed file, a filter, and a read-only preview of the selected file. The list is git's when the folder is a
  * checkout, so ignored files are left out; links are never followed. It follows [threadState] and reads only while
- * it is the tab that is shown. Made and used on the UI thread; git and the disk are read off it. What it makes ends
+ * it is on screen. Made and used on the UI thread; git and the disk are read off it. What it makes ends
  * when it is disposed.
  */
 internal class FilesTab(
@@ -154,7 +154,7 @@ internal class FilesTab(
       if (!node.folder) choices.pickFile(id, node.path)
     }
     scope.launch {
-      combine(threadState, choices.files, choices.selection) { thread, _, _ -> thread }.collect { render(it) }
+      combine(threadState, choices.files) { thread, _ -> thread }.collect { render(it) }
     }
     // A panel that is hidden reads nothing and holds no preview; it reads again when it is back in sight.
     addHierarchyListener { event ->
@@ -212,7 +212,7 @@ internal class FilesTab(
     }
     for (button in buttons) button.isEnabled = state != null && choices.fileOf(state.threadId) != null
     val work = filesWork(
-      state?.threadId, state?.folder, state?.let { choices.tabOf(it.threadId, it.scratch) } ?: RightTab.DETAILS, isShowing,
+      state?.threadId, state?.folder, isShowing,
       state?.let { choices.fileOf(it.threadId) }, state?.folderReads ?: 0,
     )
     // Set also when there is nothing to read: a read that is on its way for what the tab has left is dropped.
