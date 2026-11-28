@@ -471,6 +471,18 @@ class GitCliTest {
     Files.delete(middle)
     link(middle, outside)
     assertEquals(null to false, found(outside.parent.toString()))
+    // A folder of the search path is gone through as the system goes through it: a link first, then `..` from where it leads.
+    val deep = program(dir.resolve("deep/bin"))
+    program(dir.resolve("up/bin"))
+    Files.createDirectories(dir.resolve("deep/version"))
+    link(dir.resolve("up/alias"), dir.resolve("deep/version"))
+    assertEquals(deep.toString() to false, found("$dir/up/alias/../bin"))
+    val shim = java.nio.file.Path.of("/usr/bin/git")
+    org.junit.jupiter.api.Assumptions.assumeTrue(startsNothing() && Files.isExecutable(shim))
+    // A link of the folder to the system's own git is a link of the folder, whatever git that one becomes.
+    assertEquals(null to true, found(link(work.resolve("system/git"), shim).parent.toString()))
+    val real = found(link(dir.resolve("system/git"), shim).parent.toString())
+    assertTrue(real.first != null && real.first != shim.toString() && !real.second, "$real")
   }
 
   @Test

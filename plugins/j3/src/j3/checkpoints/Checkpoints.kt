@@ -288,13 +288,19 @@ class Checkpoints(
     val unnamed = HashSet(taken.names)
     val fields = raw.rawFields()
     val changes = ArrayList<Pair<List<String>, String>>()
+    // The folders, as far as their names are text, of the files of [target] that are not made because their names are no text.
+    val aboveUnnamed = LinkedHashSet<String>()
     for (n in 0 until fields.size - 1 step 2) {
       // ":<mode before> <mode after> <id before> <id after> <status>", then the path.
       val facts = fields[n].decodeToString().removePrefix(":").split(' ')
       if (facts.size < 5) return@guarded RestoreResult(0, 0, safety, problem = "git listed the changes in a form j3 does not know.", unnamed = unnamed.size)
       val path = j3.git.textOrNull(fields[n + 1])
       // As text the name would be the name of another file: nothing is written or removed there.
-      if (path == null) unnamed += nameKey(fields[n + 1]) else changes += facts to path
+      if (path == null) {
+        unnamed += nameKey(fields[n + 1])
+        if (facts[4] != "D") textFolder(fields[n + 1])?.let { aboveUnnamed += it }
+      }
+      else changes += facts to path
     }
     // A repository inside the folder, in either snapshot: nothing at it or below it is touched.
     val nested = changes.filter { (facts, _) -> facts.take(2).any { it == GITLINK } }.map { it.second }
@@ -320,6 +326,10 @@ class Checkpoints(
       skipped += left
       // The keys of the entries that a path of [target] which is not made lies in.
       val aboveNotMade = HashSet<String>()
+      for (folder in aboveUnnamed) if (inside(root, folder) != null) {
+        aboveNotMade += entries.keysAbove(folder)
+        aboveNotMade += entries.key(folder)
+      }
       for ((facts, path) in changes) {
         val file = inside(root, path)
         val before = deletions.size + writes.size
@@ -503,6 +513,17 @@ class Checkpoints(
       }
     }
     return RestoreResult(restored, deleted, safety, skipped, problem)
+  }
+
+  /** The folders that the path [raw] begins with, as far as their names are text; null when the first name is none or the path has no folder. */
+  private fun textFolder(raw: ByteArray): String? {
+    val names = ArrayList<String>()
+    var from = 0
+    for (at in raw.indices) if (raw[at] == '/'.code.toByte()) {
+      names += j3.git.textOrNull(raw.copyOfRange(from, at)) ?: break
+      from = at + 1
+    }
+    return names.takeIf { it.isNotEmpty() }?.joinToString("/")
   }
 
   /** A file of a snapshot to write: its [mode] and the [id] of its bytes. [added] when the folder's own snapshot has no file there. */

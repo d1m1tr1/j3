@@ -837,6 +837,29 @@ class CheckpointsRestoreTest {
   }
 
   @Test
+  fun `a file stays where a name that would take its place as a folder is no text`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    // The snapshot has `item/deep/<a name that is no text>` and `item/z`. The folder has a file at `item`.
+    val bytes = blob(repo, "x\n".toByteArray())
+    val entries = "100644 $bytes\titem/deep/bad".toByteArray() + 0xff.toByte() + ".txt\u0000100644 $bytes\titem/z\u0000".toByteArray()
+    assertTrue(j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = entries).ok)
+    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
+    git(repo, "add", "kept.txt")
+    git(repo, "commit", "-q", "-m", "hand-made")
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "rev-parse", "HEAD"))
+    git(repo, "read-tree", "HEAD~1")
+    Files.writeString(repo.resolve("kept.txt"), "changed since\n")
+    Files.writeString(repo.resolve("item"), "made since\n")
+    val checkpoints = Checkpoints(id, repo)
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    assertEquals(mapOf("README.md" to "hello\n", "kept.txt" to "as the snapshot has it\n", "item" to "made since\n"), files(repo))
+    assertNull(result.problem)
+    assertEquals(listOf(1, 0), listOf(result.restored, result.deleted))
+    assertEquals(listOf("item", "item/z"), result.skipped)
+    assertEquals(1, result.unnamed)
+  }
+
+  @Test
   fun `a file stays where the names that would take its place as a folder are one entry on this disk`() = checkpointTest { home ->
     val repo = gitRepo(home.toRealPath().resolve("repo"))
     Files.writeString(repo.resolve("A"), "made since\n")

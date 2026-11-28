@@ -195,8 +195,9 @@ internal var searchPathForGit: String? = null
 /**
  * A `git` of the search path. [written] is its path as the search path names it, and [real] the same with every
  * link followed. [links] has the folder of each link on the way from the one to the other, with every link followed.
+ * [from]: the system's own git of the search path that this git stands for.
  */
-private class GitOnPath(val written: Path, val real: Path, val links: List<Path>)
+private class GitOnPath(val written: Path, val real: Path, val links: List<Path>, val from: GitOnPath? = null)
 
 /** More links than this on one way lead round in a circle. */
 private const val MAX_LINKS = 40
@@ -272,7 +273,8 @@ private fun gitOnPath(written: Path): GitOnPath? {
  */
 private fun gitsOnPath(searchPath: String?, xcrun: Path): GitsOnPath {
   // Kept only while each git still leads to the file it led to, the same way: a link can be given another place.
-  fun asFound(git: GitOnPath) = Files.isExecutable(git.real) && try { followed(git.written)?.let { it.real == git.real && it.links == git.links } == true } catch (_: IOException) { false }
+  fun asFound(git: GitOnPath): Boolean = Files.isExecutable(git.real) && (git.from == null || asFound(git.from)) &&
+                                         try { followed(git.written)?.let { it.real == git.real && it.links == git.links } == true } catch (_: IOException) { false }
   gitsFound?.let { kept -> if (kept.searchPath == searchPath && kept.xcrun == xcrun && kept.gits.isNotEmpty() && kept.gits.all(::asFound)) return kept }
   val entries = if (searchPath.isNullOrEmpty()) emptyList() else searchPath.split(java.io.File.pathSeparatorChar)
   val shim = try { GIT_SHIM.toRealPath() } catch (_: IOException) { null }
@@ -286,10 +288,10 @@ private fun gitsOnPath(searchPath: String?, xcrun: Path): GitsOnPath {
       unsure = true
       continue
     }
-    val git = GIT_NAMES.firstNotNullOfOrNull { gitOnPath(folder.resolve(it).normalize()) } ?: continue
+    val git = GIT_NAMES.firstNotNullOfOrNull { gitOnPath(folder.resolve(it)) } ?: continue
     val tools = if (git.real == shim) toolsGit(xcrun)?.let { gitOnPath(it) } else null
     if (git.real == shim && tools == null) keep = false
-    gits += tools ?: git
+    gits += tools?.let { GitOnPath(it.written, it.real, it.links, from = git) } ?: git
   }
   return GitsOnPath(searchPath, xcrun, gits, unsure).also { if (keep) gitsFound = it }
 }
@@ -313,7 +315,7 @@ internal fun displayGit(dir: String, searchPath: String? = searchPathForGit ?: S
   val found = gitsOnPath(searchPath, xcrun)
   var refused = found.unsure
   for (git in found.gits) {
-    if (git.real.startsWith(work) || git.links.any { it.startsWith(work) }) {
+    if (git.real.startsWith(work) || (git.links + git.from?.links.orEmpty()).any { it.startsWith(work) }) {
       refused = true
       continue
     }
