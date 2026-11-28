@@ -108,6 +108,7 @@ internal class DevCommands : ProjectActivity {
             for (line in lines) LOG.info(line)
           }
           "smoke" -> smoke(project)
+          "branding" -> branding(project)
           "claude-handshake" -> claudeHandshake()
           "codex-handshake" -> codexHandshake()
           "frame" -> frame(project)
@@ -1600,6 +1601,57 @@ internal class DevCommands : ProjectActivity {
     }
     store.update(thread.id) { it.copy(state = ThreadState.SETTLED) }
     LOG.info("j3 dev settle-last: settled ${thread.worktreePath}")
+  }
+
+  /**
+   * What of the platform's own names the user can meet in the j3 window: the entries of the Help menu as they are
+   * shown now, the themes the list of themes offers, the pages of the settings, the pages on the web the app can
+   * open, and every action whose name or description carries a name j3 does not carry.
+   */
+  private suspend fun branding(project: Project) = withContext(Dispatchers.EDT) {
+    val actions = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+    val context = com.intellij.ide.DataManager.getInstance().getDataContext(WindowManager.getInstance().getFrame(project)?.rootPane)
+    // As the menu itself asks: each action answers on its own thread, and what is hidden is left out.
+    suspend fun entries(group: com.intellij.openapi.actionSystem.ActionGroup): List<String> {
+      val presentations = com.intellij.openapi.actionSystem.impl.PresentationFactory()
+      val shown = com.intellij.openapi.actionSystem.impl.Utils.expandActionGroupSuspend(
+        group, presentations, context, com.intellij.openapi.actionSystem.ActionPlaces.MAIN_MENU, com.intellij.openapi.actionSystem.ActionUiKind.MAIN_MENU, false)
+      return shown.flatMap { action ->
+        val name = presentations.getPresentation(action).text
+        when {
+          action is com.intellij.openapi.actionSystem.Separator -> emptyList()
+          action is com.intellij.openapi.actionSystem.ActionGroup -> entries(action).map { "$name > $it" }
+          else -> listOfNotNull(name)
+        }
+      }
+    }
+    val help = (actions.getAction("HelpMenu") as? com.intellij.openapi.actionSystem.ActionGroup)?.let { entries(it) }
+    LOG.info("j3 dev branding: help=$help")
+    val themes = com.intellij.ide.ui.ThemeListProvider.getInstance().getShownThemes().infos.flatMap { it.items }.map { it.name }
+    LOG.info("j3 dev branding: themes=$themes now=${com.intellij.ide.ui.LafManager.getInstance().currentUIThemeLookAndFeel?.name}")
+    val keymaps = com.intellij.openapi.keymap.ex.KeymapManagerEx.getInstanceEx().allKeymaps.map { it.presentableName }
+    LOG.info("j3 dev branding: keymaps=$keymaps")
+    LOG.info("j3 dev branding: settings=${j3.settings.j3SettingsPages(project).map { it.displayName }}")
+    val urls = com.intellij.platform.ide.customization.ExternalProductResourceUrls.getInstance()
+    val names = com.intellij.openapi.application.ApplicationNamesInfo.getInstance()
+    // Asked by name: the kind of an address is of a module j3 does not use.
+    // Only what the platform's menus and dialogs ask for. The address of the update list is not asked: making it reads the machine's id.
+    val pages = com.intellij.platform.ide.customization.ExternalProductResourceUrls::class.java.methods
+      .filter { it.parameterCount == 0 && it.name.startsWith("get") && it.name != "getUpdateMetadataUrl" && (it.name.endsWith("Url") || it.name == "getFeedbackReporter") }
+      .sortedBy { it.name }.mapNotNull { getter ->
+        val value = try { getter.invoke(urls) } catch (_: java.lang.reflect.InvocationTargetException) { return@mapNotNull null } ?: return@mapNotNull null
+        @Suppress("UNCHECKED_CAST")
+        val page = if (value is Function1<*, *>) (value as Function1<String, Any?>).invoke("top") else value
+        "${getter.name.removePrefix("get")}=$page"
+      }
+    LOG.info("j3 dev branding: product='${names.fullProductName}' motto='${names.motto}' company='${com.intellij.openapi.application.ApplicationInfo.getInstance().companyName}' pages=$pages")
+    val named = actions.getActionIdList("").mapNotNull { id ->
+      val action = (actions as com.intellij.openapi.actionSystem.ex.ActionManagerEx).getActionOrStub(id) ?: return@mapNotNull null
+      val words = listOfNotNull(action.templatePresentation.text, action.templatePresentation.description).joinToString(" | ")
+      if (j3.foreignNames(words).isEmpty()) null else "$id='$words'"
+    }
+    LOG.info("j3 dev branding: actions with a foreign name=${named.size} ${named.sorted()}")
+    LOG.info("j3 dev branding: done")
   }
 
   private suspend fun smoke(project: Project) = coroutineScope {
