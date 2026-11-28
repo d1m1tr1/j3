@@ -30,8 +30,8 @@ data class Checkpoint(val index: Int, val commit: String, val label: String, val
  * What a restore did. [restored] files were written and [deleted] files removed. [safety] is the snapshot of the folder
  * as it was before. [skipped] paths were left as they are: a file git ignores lies there, or a repository of its
  * own; a link there cannot be made, or something lies in the place of such a link; or a snapshot has the path and
- * another path that is the same entry on this disk; or the folder it lies in stays as it is, because no path of the
- * snapshot is made in that folder.
+ * another path that is the same entry on this disk; or the folder it lies in stays as it is, because a path of the
+ * snapshot in that folder is not made and no other is.
  * [problem] says why the restore stopped before its end; null when it did not. [unnamed] files were left as they
  * are too: their names are not valid UTF-8, and no snapshot of j3 has them.
  */
@@ -111,6 +111,9 @@ class Checkpoints(
 
   /** A seam for tests: runs in a restore before git is asked for the bytes of the files to write. */
   internal var beforeBytes: (() -> Unit)? = null
+
+  /** A seam for tests: runs in a restore after the last change, before the folders it held open are closed. */
+  internal var afterChanges: (() -> Unit)? = null
 
   /** A seam for tests: the restore makes folders and links as it does on a system without [NativeFolders]. */
   internal var onlyJdk = false
@@ -273,8 +276,9 @@ class Checkpoints(
    * (`A` and `a`) in one snapshot are both left: a change at one would be a change at the other. So are a file
    * and a path inside it. A file that has another case in [target] than in the folder is given that name back.
    * A file that would make way for a folder stays when a path in that folder is not made, and then nothing of that
-   * folder is made. A folder in which no path of [target] is made stays as it is: nothing in it is removed. A folder
-   * in which some are made and some are not is not removed when it is empty.
+   * folder is made. Where a path of [target] in a folder is not made and no other path in that folder is made, the
+   * folder stays as it is: nothing in it is removed. Where some are made and some are not, the folder is not removed
+   * when it is empty.
    *
    * Null when nothing was done: [target] is not a snapshot of this thread, or the folder could not be snapshotted.
    * Once the snapshot of the folder as it is was taken, a restore has a result whatever fails: [RestoreResult.problem]
@@ -286,6 +290,7 @@ class Checkpoints(
     val rootKey = folderKey(root) ?: return@guarded null
     if (list(settings).none { it == target }) return@guarded null
     val taken = snapshot(settings, "before restore", protect = target.index) ?: return@guarded null
+    // What the caller fails with there is the caller's: it passes through, and no file is changed.
     onSafety(taken.snapshot)
     // From here on a restore always has a result, whatever fails: the result names the snapshot of the folder as it was.
     try {
@@ -333,73 +338,86 @@ class Checkpoints(
     // A repository inside the folder, in either snapshot: nothing at it or below it is touched.
     val nested = changes.filter { (facts, _) -> facts.take(2).any { it == GITLINK } }.map { it.second }
     val repositories = HashMap<Path, Boolean>()
-    val done = withScratch { scratch ->
-      // What stays as it is, is settled before the first change: nothing is removed to make way for what is then not made.
-      val entries = SameEntries(root)
-      val left = LinkedHashSet<String>()
-      val leftKeys = HashSet<String>()
-      try {
-        for ((key, paths) in sameOnDisk(settings, entries, safety, target, changes)) {
-          leftKeys += key
-          left += paths
-        }
-        for (path in linksNotMade(settings, scratch, changes)) {
-          leftKeys += entries.key(path)
-          left += path
-        }
-      }
-      catch (e: IOException) {
-        return@withScratch RestoreResult(0, 0, safety, problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + ".")
-      }
-      skipped += left
-      // The keys of the entries that a path of [target] which is not made lies in.
-      val aboveNotMade = HashSet<String>()
-      for (folder in aboveUnnamed) if (inside(root, folder) != null) {
-        aboveNotMade += entries.keysAbove(folder)
-        aboveNotMade += entries.key(folder)
-      }
-      for ((facts, path) in changes) {
-        val file = inside(root, path)
-        val before = deletions.size + writes.size
-        when {
-          // A path that stays, and everything in it: neither removed nor written.
-          entries.within(path, leftKeys) -> if (path !in left) skipped += path
-          // A repository inside the folder is not j3's to change, and a path that leaves the folder is nobody's.
-          file == null || facts[0] == GITLINK || facts[1] == GITLINK || nested.any { path.startsWith("$it/") } || insideNested(root, file, repositories) -> skipped += path
-          facts[4] == "D" -> deletions += path to file
-          facts[1] != FILE && facts[1] != PROGRAM && facts[1] != LINK || !OBJECT_ID.matches(facts[3]) -> skipped += path
-          else -> writes += Write(path, file, facts[1], facts[3], facts[4] == "A")
-        }
-        if (file != null && facts[4] != "D" && before == deletions.size + writes.size) aboveNotMade += entries.keysAbove(path)
-      }
-      // A file is removed to make way for a folder. Where a path in that folder is not made, the file stays, and
-      // nothing else is made in its place: a folder is not half made.
-      val stays = deletions.mapNotNullTo(HashSet()) { (path, _) -> entries.key(path).takeIf { it in aboveNotMade } }
-      if (stays.isNotEmpty()) {
-        deletions.removeAll { (path, _) -> entries.within(path, stays).also { if (it) skipped += path } }
-        writes.removeAll { write -> entries.within(write.path, stays).also { if (it) skipped += write.path } }
-      }
-      // A folder in which a path is not made, and no other is: it stays as it is. Nothing in it is removed.
-      val made = writes.flatMapTo(HashSet()) { entries.keysAbove(it.path) }
-      val untouched = aboveNotMade.filterTo(HashSet()) { it !in made }
-      deletions.removeAll { (path, _) -> entries.within(path, untouched).also { if (it) skipped += path } }
-      // Any other folder in which a path is not made is never removed, also when it is empty on the way.
-      val keeps = Keeps(entries, aboveNotMade)
-      val top = openRoot(root, rootKey) ?: return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
-      top.use {
-        val native = try {
-          if (onlyJdk) null else NativeFolders.open(root, rootKey)
-        }
-        catch (_: IOException) {
-          return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
-        }
+    // What the changes came to, once they are over: a failure after them does not take it away.
+    var changed: RestoreResult? = null
+    val done = try {
+      withScratch { scratch ->
+        // What stays as it is, is settled before the first change: nothing is removed to make way for what is then not made.
+        val entries = SameEntries(root)
+        val left = LinkedHashSet<String>()
+        val leftKeys = HashSet<String>()
         try {
-          secure(Files.newDirectoryStream(scratch)).use { own -> change(settings, Hands(root, top, scratch, own, otherVolume, native, keeps), safety, deletions, writes, skipped) }
+          for ((key, paths) in sameOnDisk(settings, entries, safety, target, changes)) {
+            leftKeys += key
+            left += paths
+          }
+          for (path in linksNotMade(settings, scratch, changes)) {
+            leftKeys += entries.key(path)
+            left += path
+          }
         }
-        finally {
-          native?.close()
+        catch (e: IOException) {
+          return@withScratch RestoreResult(0, 0, safety, problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + ".")
+        }
+        skipped += left
+        // The keys of the entries that a path of [target] which is not made lies in.
+        val aboveNotMade = HashSet<String>()
+        for (folder in aboveUnnamed) if (inside(root, folder) != null) {
+          aboveNotMade += entries.keysAbove(folder)
+          aboveNotMade += entries.key(folder)
+        }
+        for ((facts, path) in changes) {
+          val file = inside(root, path)
+          val before = deletions.size + writes.size
+          when {
+            // A path that stays, and everything in it: neither removed nor written.
+            entries.within(path, leftKeys) -> if (path !in left) skipped += path
+            // A repository inside the folder is not j3's to change, and a path that leaves the folder is nobody's.
+            file == null || facts[0] == GITLINK || facts[1] == GITLINK || nested.any { path.startsWith("$it/") } || insideNested(root, file, repositories) -> skipped += path
+            facts[4] == "D" -> deletions += path to file
+            facts[1] != FILE && facts[1] != PROGRAM && facts[1] != LINK || !OBJECT_ID.matches(facts[3]) -> skipped += path
+            else -> writes += Write(path, file, facts[1], facts[3], facts[4] == "A")
+          }
+          if (file != null && facts[4] != "D" && before == deletions.size + writes.size) aboveNotMade += entries.keysAbove(path)
+        }
+        // A file is removed to make way for a folder. Where a path in that folder is not made, the file stays, and
+        // nothing else is made in its place: a folder is not half made.
+        val stays = deletions.mapNotNullTo(HashSet()) { (path, _) -> entries.key(path).takeIf { it in aboveNotMade } }
+        if (stays.isNotEmpty()) {
+          deletions.removeAll { (path, _) -> entries.within(path, stays).also { if (it) skipped += path } }
+          writes.removeAll { write -> entries.within(write.path, stays).also { if (it) skipped += write.path } }
+        }
+        // A folder in which a path is not made, and no other is: it stays as it is. Nothing in it is removed.
+        val made = writes.flatMapTo(HashSet()) { entries.keysAbove(it.path) }
+        val untouched = aboveNotMade.filterTo(HashSet()) { it !in made }
+        deletions.removeAll { (path, _) -> entries.within(path, untouched).also { if (it) skipped += path } }
+        // Any other folder in which a path is not made is never removed, also when it is empty on the way.
+        val keeps = Keeps(entries, aboveNotMade)
+        val top = openRoot(root, rootKey) ?: return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
+        top.use {
+          val native = try {
+            if (onlyJdk) null else NativeFolders.open(root, rootKey)
+          }
+          catch (_: IOException) {
+            return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
+          }
+          try {
+            secure(Files.newDirectoryStream(scratch)).use { own ->
+              val did = change(settings, Hands(root, top, scratch, own, otherVolume, native, keeps), safety, deletions, writes, skipped)
+              changed = did
+              afterChanges?.invoke()
+              did
+            }
+          }
+          finally {
+            native?.close()
+          }
         }
       }
+    }
+    catch (e: Exception) {
+      val did = changed ?: throw e
+      did.copy(problem = did.problem ?: stopped(e))
     }
     return done.copy(unnamed = unnamed.size)
   }

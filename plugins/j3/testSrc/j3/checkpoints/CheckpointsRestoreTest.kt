@@ -990,6 +990,17 @@ class CheckpointsRestoreTest {
     assertEquals(mapOf("README.md" to "changed since\n"), files(repo))
   }
 
+  @Test
+  fun `a failure after the last change keeps what the restore did in its result`() = checkpointTest { home ->
+    val (repo, checkpoints, target) = removalThenWrite(home)
+    // As a folder that fails when it is closed.
+    checkpoints.afterChanges = { throw java.io.IOException("the folder did not close") }
+    val result = checkpoints.restore(target)!!
+    assertEquals("the folder did not close.", result.problem)
+    assertEquals(listOf(1, 1), listOf(result.restored, result.deleted))
+    assertEquals(mapOf("README.md" to "hello\n"), files(repo))
+  }
+
   /** The names the folder lists, as the disk has them. */
   private fun listed(folder: Path): List<String> = Files.list(folder).use { all -> all.map { it.fileName.toString() }.filter { it != ".git" }.sorted().toList() }
 
