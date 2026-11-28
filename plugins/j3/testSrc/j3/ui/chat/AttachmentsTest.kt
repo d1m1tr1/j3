@@ -182,6 +182,9 @@ class AttachmentsTest {
     // Long and thin: read at a part of its points all the same, so what is read stays small.
     assertEquals(5, thumbnailSampling(1_000_000, 100, 96, 68))
     assertEquals(10, thumbnailSampling(4_000_000, 100, 96, 68))
+    // One point wide: what is left of the short side is one point, not none.
+    assertEquals(100, thumbnailSampling(1, 400_000_000, 96, 68))
+    assertEquals(100, thumbnailSampling(400_000_000, 1, 96, 68))
     assertNull(thumbnailSampling(30_000, 30_000, 96, 68))
     assertNull(thumbnailSampling(0, 10, 96, 68))
   }

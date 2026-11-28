@@ -76,13 +76,14 @@ data class GoneFolder(val text: String, val recreate: String?, val whyNot: Strin
 /**
  * [GoneFolder] for a thread that works in [folder]; null while the folder is there ([exists]), and for a settled
  * thread, which is done with it. Only a worktree j3 made ([worktree]) can be made again, from the thread's [branch]
- * when that is still there ([branchExists]): the project's own folder and a folder with no project are not j3's to make.
+ * when that is still there ([branchExists]) in a repository that is still there ([repository]): the project's own folder and a folder with no project are not j3's to make.
  */
-fun goneFolder(folder: String, worktree: Boolean, exists: Boolean, branch: String?, branchExists: Boolean, settled: Boolean): GoneFolder? {
+fun goneFolder(folder: String, worktree: Boolean, exists: Boolean, branch: String?, branchExists: Boolean, settled: Boolean, repository: Boolean = true): GoneFolder? {
   if (exists || settled) return null
   val text = "This thread's folder is gone: $folder"
   return when {
     !worktree -> GoneFolder(text, null, "j3 did not make this folder, so it cannot make it again.")
+    !repository -> GoneFolder(text, null, "The project's repository is not there either, so the folder cannot be made again.")
     branch == null -> GoneFolder(text, null, "The thread has no branch to make the folder from.")
     !branchExists -> GoneFolder(text, null, "The branch $branch is gone too, so the folder cannot be made again.")
     else -> GoneFolder(text, "Recreate from branch $branch", null)

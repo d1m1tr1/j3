@@ -74,6 +74,9 @@ class ThreadBarTest {
                  goneFolder("/w/x", worktree = true, exists = false, branch = "j3/x", branchExists = false, settled = false))
     assertEquals(GoneFolder("This thread's folder is gone: /w/x", null, "The thread has no branch to make the folder from."),
                  goneFolder("/w/x", worktree = true, exists = false, branch = null, branchExists = false, settled = false))
+    // The repository itself is not there: nothing can be said of its branches.
+    assertEquals(GoneFolder("This thread's folder is gone: /w/x", null, "The project's repository is not there either, so the folder cannot be made again."),
+                 goneFolder("/w/x", worktree = true, exists = false, branch = "j3/x", branchExists = false, settled = false, repository = false))
     // The project's own folder, a folder with no project: j3 did not make it and does not make it again.
     assertEquals(GoneFolder("This thread's folder is gone: /p", null, "j3 did not make this folder, so it cannot make it again."),
                  goneFolder("/p", worktree = false, exists = false, branch = "main", branchExists = true, settled = false))

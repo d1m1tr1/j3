@@ -115,17 +115,32 @@ class WorktreeManager(
 
   /**
    * Makes the worktree at [path] again, on its [branch], after its folder was deleted outside j3. Git still lists
-   * the worktree that is gone: such entries are pruned first, which removes no folder and no commit. Nothing is made
-   * where something is: a folder that is there is never touched. The branch is checked out as it is; what was not
-   * committed in the folder that is gone went with it.
+   * the worktree that is gone, with the branch checked out in it: that one entry is overridden. No other entry is
+   * touched: `git worktree prune` is not run, because it would also drop a worktree whose folder is only out of
+   * reach, as on a volume that is not mounted, with what was staged in it. Nothing is made where something is, and a
+   * branch that another worktree has checked out is not checked out a second time. The branch is checked out as it
+   * is; what was not committed in the folder that is gone went with it.
    */
   fun recreate(repository: String, path: String, branch: String) {
     if (!isRepository(repository)) throw WorktreeException("$repository is not a git repository, so the folder cannot be made from it.")
-    if (Files.exists(Path.of(path), java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw WorktreeException("$path is there, so nothing was made.")
+    val folder = Path.of(path)
+    if (Files.exists(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw WorktreeException("$path is there, so nothing was made.")
     if (branchCommit(repository, branch) == null) throw WorktreeException("The branch $branch no longer exists, so the folder cannot be made from it.")
-    git(repository, "worktree", "prune").orThrow()
-    Path.of(path).parent?.let { Files.createDirectories(it) }
-    git(repository, "worktree", "add", path, branch).orThrow()
+    val parent = folder.toAbsolutePath().parent
+    if (parent != null) Files.createDirectories(parent)
+    // The folder as git writes it: its parent as it really is, and its name.
+    val mine = setOf(folder.toAbsolutePath().normalize().toString(), runCatching { parent?.toRealPath()?.resolve(folder.fileName)?.toString() }.getOrNull())
+    val listed = read(repository, "worktree", "list", "--porcelain")
+    if (!listed.ok) throw WorktreeException("git could not list the worktrees of $repository, so nothing was made.")
+    var at: String? = null
+    for (line in listed.output.lines()) {
+      if (line.startsWith("worktree ")) at = line.removePrefix("worktree ")
+      if (line == "branch refs/heads/$branch" && at != null && at !in mine) {
+        throw WorktreeException("The branch $branch is checked out in $at, so it is not checked out a second time.")
+      }
+    }
+    // `-f` once: it overrides the entry of this very path, whose folder is missing. It does not override a lock.
+    git(repository, "worktree", "add", "-f", path, branch).orThrow()
   }
 
   /**

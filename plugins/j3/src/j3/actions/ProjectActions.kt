@@ -31,12 +31,25 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
       val file = Path.of(repository, FILE_NAME)
       if (!Files.isRegularFile(file)) return ProjectActions(emptyList(), null)
       val text = try {
-        Files.readString(file)
+        readBounded(file) ?: return ProjectActions(emptyList(), TOO_LARGE)
       }
       catch (_: Exception) {
         return ProjectActions(emptyList(), "$FILE_NAME could not be read: it is not valid JSON.")
       }
       return parse(text)
+    }
+
+    /** No list of commands is as large as this. A larger file is not read: not for its commands, and not to be written again. */
+    const val MAX_BYTES = 1_048_576
+    const val TOO_LARGE = "$FILE_NAME is larger than 1 MB, so j3 does not read it."
+
+    /**
+     * The text of [file], read once and of at most [MAX_BYTES]; null for a larger file. A file that grows while it
+     * is read is not read past the limit.
+     */
+    fun readBounded(file: Path): String? {
+      val bytes = Files.newInputStream(file).use { it.readNBytes(MAX_BYTES + 1) }
+      return if (bytes.size > MAX_BYTES) null else String(bytes, Charsets.UTF_8)
     }
 
     /** What the [text] of a `j3.json` declares. */
@@ -96,7 +109,8 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
       if (expectedFolder != null && id != expectedFolder) return CHANGED_ON_DISK
       val folder = id.real
       val file = folder.resolve(FILE_NAME)
-      fun now(): Result<String?> = runCatching { if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.readString(file) else null }
+      if (Files.isRegularFile(file) && runCatching { Files.size(file) > MAX_BYTES }.getOrDefault(false)) return TOO_LARGE
+      fun now(): Result<String?> = runCatching { if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) (readBounded(file) ?: error("too large")) else null }
       synchronized(lockOf(file)) {
         if (Files.isSymbolicLink(file)) return "$FILE_NAME is a link, and j3 does not write through a link."
         if (Files.exists(file) && !Files.isRegularFile(file)) return "$FILE_NAME is not a file, so it was not written."

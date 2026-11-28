@@ -627,15 +627,18 @@ internal class DevCommands : ProjectActivity {
       val dialog = j3.actions.ProjectCommandsDialog(project, target)
       Triple(dialog.rows, dialog.heading, drawDialog(dialog, "commands"))
     }
-    val saved = withContext(Dispatchers.IO) { j3.actions.saveTarget(target, rows, alsoMain = false) }
+    // Nobody saw this dialog: what it saves is approved in a store of this command's own, which no thread reads.
+    val approvals = j3.worktrees.SetupApprovals(J3Paths.home().resolve("dev-approved-setup.json"))
+    val created = j3.actions.CreatedCommands(J3Paths.home().resolve("dev-created-commands.txt"))
+    val saved = withContext(Dispatchers.IO) { j3.actions.saveTarget(target, rows, alsoMain = false, created, approvals) }
     val written = withContext(Dispatchers.IO) { ProjectActions.load(repository) }
-    val approved = withContext(Dispatchers.IO) { j3.worktrees.SetupApprovals().isApproved(repository, written.setupCommands) }
+    val approved = withContext(Dispatchers.IO) { approvals.isApproved(repository, written.setupCommands) && !j3.worktrees.SetupApprovals().isApproved(repository, written.setupCommands) }
     val broken = withContext(Dispatchers.IO) {
       Files.writeString(folder.resolve(ProjectActions.FILE_NAME), "{ \"scripts\": [ { \"name\": \"dev\" ")
       j3.actions.readCommandsTarget(repository, repository)
     }
     val brokenSize = withContext(Dispatchers.EDT) { drawDialog(j3.actions.ProjectCommandsDialog(project, broken), "commands-broken") }
-    val notWritten = withContext(Dispatchers.IO) { j3.actions.saveTarget(broken, rows, alsoMain = false).problem }
+    val notWritten = withContext(Dispatchers.IO) { j3.actions.saveTarget(broken, rows, alsoMain = false, created, approvals).problem }
     LOG.info("j3 dev project-commands: dialog=$size heading='${heading.replace(J3Paths.home().toString(), "~dev")}' rows=${rows.map { "${it.name}=${it.command}${if (it.runOnWorktreeCreate) " [worktree]" else ""}" }} " +
              "saved=$saved scripts=${written.scripts.map { it.name }} setupApproved=$approved broken=$brokenSize problem='${broken.actions.problem}' saveOnBroken='$notWritten'")
   }

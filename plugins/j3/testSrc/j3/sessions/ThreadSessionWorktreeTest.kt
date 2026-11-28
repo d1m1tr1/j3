@@ -381,4 +381,43 @@ class ThreadSessionWorktreeTest {
     worktrees.recreate(repo.toString(), made.path, made.branch)
     assertEquals(made.branch, git(folder, "branch", "--show-current"))
   }
+
+  @Test
+  fun `making one folder again leaves every other worktree of the repository as it is, also one whose folder cannot be reached now`() = withTempHome { home ->
+    val real = home.toRealPath()
+    val repo = real.resolve("repo")
+    gitRepo(repo)
+    val worktrees = WorktreeManager(real.resolve("worktrees"))
+    val mine = worktrees.create(repo.toString(), "mine")
+    val other = worktrees.create(repo.toString(), "other")
+    // The other one has work that is only in its index, and its folder is out of reach, as on a volume that is not mounted.
+    Files.writeString(Path.of(other.path).resolve("staged.txt"), "only in the index")
+    git(Path.of(other.path), "add", "staged.txt")
+    val away = real.resolve("unmounted")
+    Files.move(Path.of(other.path), away)
+    Path.of(mine.path).toFile().deleteRecursively()
+    worktrees.recreate(repo.toString(), mine.path, mine.branch)
+    assertEquals(mine.branch, git(Path.of(mine.path), "branch", "--show-current"))
+    // Back in reach: git still knows it, with what was staged in it.
+    Files.move(away, Path.of(other.path))
+    assertTrue(git(repo, "worktree", "list").lines().any { it.startsWith(other.path) })
+    assertEquals("A  staged.txt", git(Path.of(other.path), "status", "--porcelain").trimEnd())
+  }
+
+  @Test
+  fun `a branch that another worktree has checked out is not checked out a second time`() = withTempHome { home ->
+    val real = home.toRealPath()
+    val repo = real.resolve("repo")
+    gitRepo(repo)
+    val worktrees = WorktreeManager(real.resolve("worktrees"))
+    val mine = worktrees.create(repo.toString(), "mine")
+    Path.of(mine.path).toFile().deleteRecursively()
+    // Somebody made a worktree of that branch elsewhere meanwhile.
+    git(repo, "worktree", "prune")
+    val elsewhere = real.resolve("elsewhere")
+    git(repo, "worktree", "add", elsewhere.toString(), mine.branch)
+    assertEquals("The branch ${mine.branch} is checked out in $elsewhere, so it is not checked out a second time.",
+                 runCatching { worktrees.recreate(repo.toString(), mine.path, mine.branch) }.exceptionOrNull()?.message)
+    assertFalse(Path.of(mine.path).exists())
+  }
 }

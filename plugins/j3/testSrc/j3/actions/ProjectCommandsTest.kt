@@ -117,12 +117,12 @@ class ProjectCommandsTest {
     assertEquals(listOf(ProjectScript("Setup", "npm install", true), ProjectScript("test", "npm test")), ProjectActions.load(repo.toString()).scripts)
     assertTrue(approvals.isApproved(repo.toString(), listOf("npm install")))
     assertFalse(approvals.isApproved(repo.toString(), listOf("npm install", "npm test")))
-    assertTrue(created.isCreated(repo.resolve("j3.json")))
     // The last row goes: the file j3 made goes with it.
     val text = Files.readString(repo.resolve("j3.json"))
+    assertTrue(created.isCreated(repo.resolve("j3.json"), text))
     assertEquals(CommandsSaved(null, newFile = false), saveCommands(repo.toString(), text, folderId(repo.toString()), emptyList(), approveFor = repo.toString(), created, approvals))
     assertFalse(Files.exists(repo.resolve("j3.json")))
-    assertFalse(created.isCreated(repo.resolve("j3.json")))
+    assertFalse(created.isCreated(repo.resolve("j3.json"), text))
   }
 
   @Test
@@ -159,5 +159,76 @@ class ProjectCommandsTest {
     val read = readSuggestionFiles(repo.toString())
     assertEquals(setOf("package.json", "yarn.lock"), read.keys)
     assertEquals(listOf("yarn install", "yarn run test"), commands(suggestScripts(read)))
+  }
+
+  @Test
+  fun `a name that is more than a plain word is not made into a command line`() {
+    val pack = """{"scripts":{"test; touch /tmp/x":"t","ok:unit":"t","-rf":"t","a b":"t","quo'te":"t","build":"b"}}"""
+    assertEquals(listOf("npm install", "npm run build", "npm run ok:unit"), commands(suggestScripts(mapOf("package.json" to pack))))
+    assertEquals(listOf("composer install", "composer cs-fix"), commands(suggestScripts(mapOf("composer.json" to """{"scripts":{"cs-fix":"x","a;b":"y","${'$'}(x)":"z"}}"""))))
+  }
+
+  @Test
+  fun `a file is j3's only while it is the text j3 wrote - another file at its place is somebody's`() {
+    val repo = Files.createTempDirectory("j3-commands-own")
+    val created = CreatedCommands(home().resolve("created.txt"))
+    val file = repo.resolve("j3.json")
+    created.note(file, "one")
+    assertTrue(created.isCreated(file, "one"))
+    assertFalse(created.isCreated(file, "two"))
+    assertFalse(created.isCreated(repo.resolve("other.json"), "one"))
+    // j3 wrote it again: the text it wrote last is the one that counts.
+    created.note(file, "two")
+    assertTrue(created.isCreated(file, "two"))
+    assertFalse(created.isCreated(file, "one"))
+    created.forget(file)
+    assertFalse(created.isCreated(file, "two"))
+  }
+
+  @Test
+  fun `a file that was put in the place of the one j3 made keeps an empty list when its last row goes`() {
+    val repo = Files.createTempDirectory("j3-commands-replaced")
+    val state = home()
+    val created = CreatedCommands(state.resolve("created.txt"))
+    val approvals = j3.worktrees.SetupApprovals(state.resolve("approved.json"))
+    saveCommands(repo.toString(), null, folderId(repo.toString()), listOf(row("a", "b")), approveFor = null, created, approvals)
+    val file = repo.resolve("j3.json")
+    val theirs = """{"scripts":[{"name":"mine","command":"x"}]}"""
+    Files.writeString(file, theirs)
+    assertNull(saveCommands(repo.toString(), theirs, folderId(repo.toString()), emptyList(), approveFor = null, created, approvals).problem)
+    assertTrue(Files.exists(file))
+    assertEquals("""{"scripts":[]}""", Files.readString(file).replace(Regex("\\s"), ""))
+  }
+
+  @Test
+  fun `the rows written to the main checkout keep the keys of the main checkout's own scripts`() {
+    val rows = listOf(row("Tests", "t", was = "Test"), row("dev", "d"), row("Setup", "s", was = "Setup"), row("new", "n", was = "gone"))
+    // Main has Setup and dev, and no Test: a row goes by the name main knows it under, or is new there.
+    assertEquals(listOf(null, "dev", "Setup", null), rowsFor(rows, setOf("Setup", "dev")).map { it.was })
+  }
+
+  @Test
+  fun `a worktree with no file starts from the commands of the main checkout, and from suggestions when there is none anywhere`() {
+    val main = ProjectActions(listOf(ProjectScript("test", "make test", true)), null)
+    assertEquals(listOf(CommandRow("test", "make test", true)), dialogRows(null, ProjectActions(emptyList(), null), listOf(ProjectScript("x", "y")), main))
+    assertEquals(listOf(CommandRow("x", "y")), dialogRows(null, ProjectActions(emptyList(), null), listOf(ProjectScript("x", "y")), null))
+    assertEquals(listOf(CommandRow("x", "y")), dialogRows(null, ProjectActions(emptyList(), null), listOf(ProjectScript("x", "y")), ProjectActions(emptyList(), "broken")))
+    assertEquals(listOf(CommandRow("a", "b", false, was = "a")), dialogRows("{}", ProjectActions(listOf(ProjectScript("a", "b")), null), emptyList(), main))
+  }
+
+  @Test
+  fun `a thread in a worktree edits the worktree's file, whichever folder has one`() {
+    assertEquals("/w" to "/p", editFolders("/p", "/w"))
+    assertEquals("/p" to "/p", editFolders("/p", null))
+  }
+
+  @Test
+  fun `a file larger than any list of commands is not read`() {
+    val repo = Files.createTempDirectory("j3-commands-big")
+    Files.writeString(repo.resolve("j3.json"), "{\"scripts\":[],\"x\":\"" + "y".repeat(1_100_000) + "\"}")
+    assertEquals("j3.json is larger than 1 MB, so j3 does not read it.", ProjectActions.load(repo.toString()).problem)
+    assertEquals("j3.json is larger than 1 MB, so j3 does not read it.", ProjectActions.add(repo.toString(), "a", "b", readText = null))
+    assertNull(ProjectActions.readBounded(repo.resolve("j3.json")))
+    assertEquals("{}", ProjectActions.readBounded(repo.resolve("small.json").also { Files.writeString(it, "{}") }))
   }
 }

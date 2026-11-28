@@ -259,8 +259,10 @@ class ChatViewModel(
     val found = runCatching {
       val exists = Files.isDirectory(Path.of(thread.workDir))
       val branch = thread.branch
-      val branchThere = !exists && thread.worktreePath != null && branch != null && worktrees.branchExists(thread.projectPath, branch)
-      goneFolder(thread.workDir, thread.worktreePath != null, exists, branch, branchThere, thread.state == ThreadState.SETTLED)
+      val worktree = thread.worktreePath != null
+      val repository = exists || !worktree || (Files.isDirectory(Path.of(thread.projectPath)) && worktrees.isRepository(thread.projectPath))
+      val branchThere = !exists && worktree && repository && branch != null && worktrees.branchExists(thread.projectPath, branch)
+      goneFolder(thread.workDir, worktree, exists, branch, branchThere, thread.state == ThreadState.SETTLED, repository)
     }.getOrNull()
     if (found != gone) {
       gone = found
@@ -319,7 +321,9 @@ class ChatViewModel(
     val file = Path.of(folder, j3.actions.ProjectActions.FILE_NAME)
     if (!Files.isRegularFile(file)) return "$folder:none"
     // The text itself: a change that keeps the size and the date is a change.
-    return "$folder:text:" + textMark(file)
+    // A file too large to be a list of commands is not read through every two seconds: it goes by its size and date.
+    val size = Files.size(file)
+    return if (size > j3.actions.ProjectActions.MAX_BYTES) "$folder:large:$size:${Files.getLastModifiedTime(file).toMillis()}" else "$folder:text:" + textMark(file)
   }
 
   private fun readCommands(thread: J3Thread): CommandsFile {
@@ -328,7 +332,7 @@ class ChatViewModel(
     val id = j3.actions.folderId(folder)
     val file = (id?.real ?: Path.of(folder)).resolve(j3.actions.ProjectActions.FILE_NAME)
     // Read once: what is shown to the user and what is compared at the time of writing is the same text.
-    val text = if (Files.isRegularFile(file)) Files.readString(file) else null
+    val text = if (Files.isRegularFile(file)) j3.actions.ProjectActions.readBounded(file) else null
     return CommandsFile(folder, text, if (text == null) j3.actions.ProjectActions.load(folder) else j3.actions.ProjectActions.parse(text),
                         folderId = id?.takeIf { it == j3.actions.folderId(folder) })
   }

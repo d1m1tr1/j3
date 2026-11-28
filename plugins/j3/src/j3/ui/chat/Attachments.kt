@@ -140,7 +140,9 @@ fun thumbnailSampling(width: Int, height: Int, targetWidth: Int, targetHeight: I
   val fill = minOf(width / targetWidth.coerceAtLeast(1), height / targetHeight.coerceAtLeast(1)).coerceAtLeast(1)
   // A long and thin picture fills the frame at every point of its short side: it is thinned out until what is read is small.
   var sampling = fill
-  while (width.toLong() / sampling * (height.toLong() / sampling).coerceAtLeast(1) > THUMBNAIL_READ_POINTS) sampling++
+  // What is left of a side is counted as the reader counts it: rounded up, so one point stays one point.
+  fun left(side: Int) = (side.toLong() + sampling - 1) / sampling
+  while (left(width) * left(height) > THUMBNAIL_READ_POINTS) sampling++
   return sampling
 }
 

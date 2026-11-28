@@ -22,7 +22,7 @@ import java.nio.file.Path
 import javax.swing.JComponent
 
 /** The project's own checkout of a thread that works in a worktree: its `j3.json` as read, for "Also write to the main checkout". */
-class MainCheckout(val folder: String, val text: String?, val folderId: FolderId?)
+class MainCheckout(val folder: String, val text: String?, val folderId: FolderId?, val actions: ProjectActions)
 
 /**
  * What the dialog "Project commands" is opened on, as read from the disk: the [folder] whose `j3.json` it edits, the
@@ -40,7 +40,8 @@ class CommandsTarget(
 private fun readFile(folder: String): Triple<FolderId?, String?, ProjectActions> {
   val id = folderId(folder)
   val file = (id?.real ?: Path.of(folder)).resolve(ProjectActions.FILE_NAME)
-  val text = if (Files.isRegularFile(file)) Files.readString(file) else null
+  // A file larger than any list of commands is not read: what is said of it is that.
+  val text = if (Files.isRegularFile(file)) ProjectActions.readBounded(file) else null
   // The folder is asked again after the reading: the text is then that folder's, or no folder is named and nothing is written.
   return Triple(id?.takeIf { it == folderId(folder) }, text, if (text == null) ProjectActions.load(folder) else ProjectActions.parse(text))
 }
@@ -52,14 +53,20 @@ private fun readFile(folder: String): Triple<FolderId?, String?, ProjectActions>
 fun readCommandsTarget(folder: String, projectPath: String): CommandsTarget {
   val (id, text, actions) = readFile(folder)
   val same = id != null && id == folderId(projectPath)
-  val main = if (same) null else readFile(projectPath).let { (mainId, mainText, _) -> MainCheckout(projectPath, mainText, mainId) }
+  val main = if (same) null else readFile(projectPath).let { (mainId, mainText, mainActions) -> MainCheckout(projectPath, mainText, mainId, mainActions) }
   return CommandsTarget(folder, text, actions, id, if (text == null) suggestScripts(readSuggestionFiles(folder)) else emptyList(), main, projectPath.takeIf { same })
 }
 
-/** The rows the dialog opens with: the scripts of the file, or for a repository with no file what its own files suggest, each ticked. */
-fun dialogRows(text: String?, actions: ProjectActions, suggestions: List<ProjectScript>): List<CommandRow> =
-  if (text != null) actions.scripts.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate, was = it.name) }
-  else suggestions.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate) }
+/**
+ * The rows the dialog opens with: the scripts of the file. With no file: for a thread's worktree the scripts of the
+ * main checkout's file ([main]), and else what the repository's own files suggest, each ticked.
+ */
+fun dialogRows(text: String?, actions: ProjectActions, suggestions: List<ProjectScript>, main: ProjectActions? = null): List<CommandRow> = when {
+  text != null -> actions.scripts.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate, was = it.name) }
+  // A worktree that has no file yet: the commands of the main checkout, as rows that are new here.
+  main != null && main.problem == null && main.scripts.isNotEmpty() -> main.scripts.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate) }
+  else -> suggestions.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate) }
+}
 
 /**
  * Saves the dialog's [rows] to the file of [target], and with [alsoMain] to the file of the project's own checkout
@@ -71,7 +78,7 @@ fun saveTarget(target: CommandsTarget, rows: List<CommandRow>, alsoMain: Boolean
   val first = saveCommands(target.folder, target.text, target.folderId, rows, target.approveFor, created, approvals)
   val main = target.main?.takeIf { alsoMain && first.problem == null } ?: return first
   val second = if (main.folderId == null) CommandsSaved(unread, newFile = false)
-               else saveCommands(main.folder, main.text, main.folderId, rows, approveFor = main.folder, created, approvals)
+               else saveCommands(main.folder, main.text, main.folderId, rowsFor(rows, main.actions.scripts.map { it.name }.toSet()), approveFor = main.folder, created, approvals)
   return if (second.problem != null) CommandsSaved("The worktree's ${ProjectActions.FILE_NAME} was saved. The main checkout's was not: ${second.problem}", first.newFile)
          else CommandsSaved(null, first.newFile || second.newFile)
 }
@@ -81,7 +88,8 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
   private class Row(var include: Boolean, var name: String, var command: String, var run: Boolean, val was: String?)
 
   /** No file yet, and commands were found: each row has a tick. */
-  private val suggested = target.text == null && target.suggestions.isNotEmpty()
+  private val fromMain = target.text == null && target.main?.actions?.let { it.problem == null && it.scripts.isNotEmpty() } == true
+  private val suggested = target.text == null && !fromMain && target.suggestions.isNotEmpty()
 
   private fun text(title: String, get: (Row) -> String, set: (Row, String) -> Unit) = object : ColumnInfo<Row, String>(title) {
     override fun valueOf(item: Row): String = get(item)
@@ -110,7 +118,7 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
   init {
     title = "Project Commands"
     setOKButtonText("Save")
-    model.items = dialogRows(target.text, target.actions, target.suggestions).map { Row(it.include, it.name, it.command, it.runOnWorktreeCreate, it.was) }.toMutableList()
+    model.items = dialogRows(target.text, target.actions, target.suggestions, target.main?.actions).map { Row(it.include, it.name, it.command, it.runOnWorktreeCreate, it.was) }.toMutableList()
     init()
     isOKActionEnabled = target.actions.problem == null
   }
@@ -123,6 +131,7 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
   /** What the dialog says over its rows: which file this is. */
   val heading: String
     get() = when {
+      fromMain -> "This thread's worktree, ${shortPath(target.folder, max = 60)}, has no j3.json. These are the commands of the main checkout: Save writes them into the worktree."
       target.main != null -> "The j3.json of this thread's worktree, ${shortPath(target.folder, max = 60)}. A change to it is part of the thread's changes."
       suggested -> "${shortPath(target.folder, max = 60)} has no j3.json yet. These commands were found in its files: untick the ones you do not want."
       else -> "The commands of ${shortPath(target.folder, max = 60)}. Each is a button in a thread's tab and runs in a terminal of the thread."
@@ -135,9 +144,13 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
       row { comment("j3 does not write over a file it cannot read. Correct the file, then open this dialog again.") }
       row {
         link("Open j3.json") {
-          val file = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(target.folder, ProjectActions.FILE_NAME))
-          if (file != null && project != null) FileEditorManager.getInstance(project).openFile(file, true)
           close(CANCEL_EXIT_CODE)
+          // Found off the UI thread: the file system may be slow. Opened on it.
+          val app = ApplicationManager.getApplication()
+          app.executeOnPooledThread {
+            val file = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Path.of(target.folder, ProjectActions.FILE_NAME)) ?: return@executeOnPooledThread
+            app.invokeLater { if (project != null && !project.isDisposed) FileEditorManager.getInstance(project).openFile(file, true) }
+          }
         }
       }
     }
@@ -206,11 +219,10 @@ internal fun openProjectCommands(project: Project, folder: () -> Pair<String, St
 }
 
 /**
- * The folder whose `j3.json` the thread [thread] uses, with its project's own checkout; null for a thread with no
- * project. Asks the file system: not for the UI thread.
+ * The folder whose `j3.json` the dialog edits for the thread [thread], with its project's own checkout: see
+ * [editFolders]. Null for a thread with no project. Asks the file system: not for the UI thread.
  */
 internal fun commandsFolders(thread: j3.threads.J3Thread): Pair<String, String>? {
   if (Scratch.isScratch(thread.projectPath)) return null
-  fun has(folder: String?) = folder != null && Files.isRegularFile(Path.of(folder, ProjectActions.FILE_NAME))
-  return j3.ui.chat.commandsFolder(thread.projectPath, thread.worktreePath, has(thread.worktreePath), has(thread.projectPath)) to thread.projectPath
+  return editFolders(thread.projectPath, thread.worktreePath)
 }

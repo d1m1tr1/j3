@@ -1890,7 +1890,8 @@ class ThreadSession(
    */
   private suspend fun prepareWorkspace(text: String, turn: Int, first: Boolean, reducer: TranscriptReducer): Boolean {
     val thread = store.get(threadId) ?: return false
-    // A worktree that was deleted outside j3: no agent is started where there is no folder. The tab offers to make it again.
+    // A worktree that was deleted outside j3: no agent is started where there is no folder. The tab offers to make it
+    // again. Only a worktree is looked for here: it is the folder j3 made and knows must be there.
     val gone = thread.worktreePath?.takeIf { path -> withContext(Dispatchers.IO) { !java.nio.file.Files.isDirectory(java.nio.file.Path.of(path)) } }
     if (gone != null) {
       store.append(threadId, reducer.notice("This thread's folder is gone: $gone. Nothing was sent to the agent.", isError = true))

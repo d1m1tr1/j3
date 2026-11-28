@@ -50,8 +50,15 @@ private fun rank(name: String): Int = when (name.lowercase()) {
 
 private val MAKE_TARGET = Regex("^([A-Za-z0-9][A-Za-z0-9_.-]*)\\s*:(?!=)")
 
+/** A name that is one plain word of a command line: nothing in it is read by a shell as anything but itself, and it is no option. */
+private val PLAIN_NAME = Regex("[A-Za-z0-9_][A-Za-z0-9_.:-]*")
+
+/**
+ * The names of the scripts a manifest declares that are plain words. A name with a space, a quote, `;` or any other
+ * sign a shell reads is not suggested: the suggestion is a command line, and such a name would be more than a name in it.
+ */
 private fun scriptNames(json: String): List<String> = try {
-  ((Json.parseToJsonElement(json) as? JsonObject)?.get("scripts") as? JsonObject)?.keys?.filter { it.isNotBlank() }.orEmpty()
+  ((Json.parseToJsonElement(json) as? JsonObject)?.get("scripts") as? JsonObject)?.keys?.filter { PLAIN_NAME.matches(it) }.orEmpty()
 }
 catch (_: Exception) {
   emptyList()
@@ -150,6 +157,21 @@ fun withScripts(json: String?, rows: List<CommandRow>): AddScript {
   return AddScript.Ok(printed(root, JsonArray(entries), json))
 }
 
+/**
+ * [rows] for another `j3.json` than the one they were read from, whose scripts are called [names]: each row goes by
+ * the name that file knows it under, its old one or its new one, so the keys kept with it are that file's own. A row
+ * the file does not know is new there.
+ */
+fun rowsFor(rows: List<CommandRow>, names: Set<String>): List<CommandRow> =
+  rows.map { row -> row.copy(was = row.was?.takeIf { it in names } ?: row.name.trim().takeIf { it in names }) }
+
+/**
+ * The folder whose `j3.json` the dialog edits for a thread, and the project's own checkout. A thread in a worktree
+ * edits the worktree's file, whichever folder has one: the change is then part of the thread's changes, and the
+ * main checkout's file is written only when the user ticks that.
+ */
+fun editFolders(projectPath: String, worktreePath: String?): Pair<String, String> = (worktreePath ?: projectPath) to projectPath
+
 /** What becomes of a `j3.json` when its last command is removed. */
 enum class LastRow { REMOVE_FILE, EMPTY_LIST }
 
@@ -167,31 +189,41 @@ catch (_: Exception) {
   false
 }
 
-/** The `j3.json` files j3 made itself, by where they really are. Kept in j3's own folder, one path a line. */
+/**
+ * The `j3.json` files j3 made itself: where each really is, and a mark of the text j3 wrote there last. A file is
+ * j3's only while it still is that text: a file somebody put in its place, or changed by hand, is theirs. Kept in
+ * j3's own folder, one file a line.
+ */
 class CreatedCommands(private val file: Path = J3Paths.home().resolve("created-commands.txt")) {
   private fun key(path: Path): String = runCatching { path.parent.toRealPath().resolve(path.fileName).toString() }.getOrDefault(path.toAbsolutePath().normalize().toString())
 
-  private fun read(): List<String> = try { if (Files.isRegularFile(file)) Files.readAllLines(file).filter { it.isNotBlank() } else emptyList() } catch (_: Exception) { emptyList() }
+  private fun mark(text: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
-  private fun write(lines: List<String>) {
+  /** Path to mark. A line with no mark, as an older j3 wrote it, names no text and so no file. */
+  private fun read(): Map<String, String> = try {
+    if (!Files.isRegularFile(file)) emptyMap()
+    else Files.readAllLines(file).filter { '\t' in it }.associate { it.substringBeforeLast('\t') to it.substringAfterLast('\t') }
+  }
+  catch (_: Exception) {
+    emptyMap()
+  }
+
+  private fun write(all: Map<String, String>) {
     Files.createDirectories(file.parent)
     val temporary = file.resolveSibling(file.fileName.toString() + ".tmp")
-    Files.write(temporary, lines)
+    Files.write(temporary, all.map { "${it.key}\t${it.value}" })
     Files.move(temporary, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
   }
 
-  @Synchronized fun isCreated(path: Path): Boolean = key(path) in read()
+  /** Whether the file at [path], which now holds [text], is the file j3 made and wrote last. */
+  @Synchronized fun isCreated(path: Path, text: String): Boolean = read()[key(path)] == mark(text)
 
-  @Synchronized fun note(path: Path) {
-    val key = key(path)
-    val lines = read()
-    if (key !in lines) write(lines + key)
-  }
+  /** j3 made the file at [path], or wrote the file it made again: [text] is what it holds now. */
+  @Synchronized fun note(path: Path, text: String) = write(read() + (key(path) to mark(text)))
 
   @Synchronized fun forget(path: Path) {
-    val key = key(path)
-    val lines = read()
-    if (key in lines) write(lines - key)
+    val all = read()
+    if (key(path) in all) write(all - key(path))
   }
 }
 
@@ -215,7 +247,7 @@ fun saveCommands(
   val file = Path.of(folder, ProjectActions.FILE_NAME)
   if (kept.isEmpty()) {
     if (readText == null) return CommandsSaved(null, newFile = false)
-    if (afterLastRow(created.isCreated(file), hasOtherKeys(readText)) == LastRow.REMOVE_FILE) {
+    if (afterLastRow(created.isCreated(file, readText), hasOtherKeys(readText)) == LastRow.REMOVE_FILE) {
       val problem = ProjectActions.remove(folder, readText, expectedFolder)
       if (problem == null) created.forget(file)
       return CommandsSaved(problem, newFile = false)
@@ -223,7 +255,8 @@ fun saveCommands(
   }
   val problem = ProjectActions.write(folder, readText, expectedFolder) { withScripts(it, kept) }
   if (problem != null) return CommandsSaved(problem, newFile = false)
-  if (readText == null) created.note(file)
+  // j3's own file stays j3's: the text it holds now is noted. A file somebody wrote does not become j3's.
+  if (readText == null || created.isCreated(file, readText)) runCatching { ProjectActions.readBounded(file) }.getOrNull()?.let { created.note(file, it) }
   val setup = kept.filter { it.runOnWorktreeCreate }.map { it.command.trim() }
   if (approveFor != null && setup.isNotEmpty()) runCatching { approvals.approve(approveFor, setup) }
   return CommandsSaved(null, newFile = readText == null)
