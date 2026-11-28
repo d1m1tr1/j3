@@ -146,6 +146,44 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `a submodule path that leads through a link is not followed out of the worktree`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val elsewhere = Files.createDirectories(home.resolve("elsewhere"))
+    val outside = gitRepo(elsewhere.resolve("sub"))
+    val commit = git(outside, "rev-parse", "HEAD")
+    val asked = ArrayList<String>()
+    manager.beforeGit = { dir, _ ->
+      asked += dir
+      null
+    }
+    fun askedOutside() = asked.filter { Path.of(it).toRealPath().startsWith(elsewhere) }
+    // A folder on the way is a link: `vendor/sub` is a repository in another place.
+    Files.createSymbolicLink(repo.resolve("vendor"), elsewhere)
+    git(repo, "update-index", "--add", "--cacheinfo", "160000,$commit,vendor/sub")
+    val error = assertThrows(WorktreeException::class.java) { manager.status(repo.toString()) }
+    assertEquals("The submodule vendor/sub is not a folder inside $repo, so j3 cannot tell what is in it.", error.message)
+    assertEquals(emptyList<String>(), askedOutside())
+    assertTrue(asked.isNotEmpty())
+    // The clean-up keeps a worktree that it cannot look into.
+    val made = MadeWorktree("t", "t", repo.toString(), repo.toString(), "main", CleanupCause.DELETED)
+    assertNull(lookAt(made, manager).status)
+    // The submodule itself is a link.
+    git(repo, "update-index", "--force-remove", "vendor/sub")
+    Files.delete(repo.resolve("vendor"))
+    Files.createSymbolicLink(repo.resolve("direct"), outside)
+    git(repo, "update-index", "--add", "--cacheinfo", "160000,$commit,direct")
+    assertThrows(WorktreeException::class.java) { manager.status(repo.toString()) }
+    assertEquals(emptyList<String>(), askedOutside())
+    // A submodule that is not checked out, with a file on the way, is nothing to look into.
+    git(repo, "update-index", "--force-remove", "direct")
+    Files.delete(repo.resolve("direct"))
+    Files.writeString(repo.resolve("plain"), "a file\n")
+    git(repo, "update-index", "--add", "--cacheinfo", "160000,$commit,plain/sub")
+    git(repo, "update-index", "--add", "--cacheinfo", "160000,$commit,missing/sub")
+    assertTrue(manager.status(repo.toString()).uncommittedFiles > 0)
+  }
+
+  @Test
   fun `untracked files count even when the user's git hides them`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     val path = Path.of(manager.create(repo.toString(), "t").path)

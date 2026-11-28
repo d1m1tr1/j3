@@ -140,7 +140,8 @@ class WorktreeManager(
     // submodule, and a command that only reads starts no process.
     val entries = read(worktree, "status", "--porcelain", "--untracked-files=all", "--ignored", SUBMODULES).orThrow().lines().filter { it.isNotBlank() }
     val ignored = entries.count { it.startsWith("!!") }
-    val uncommitted = entries.size - ignored + uncommittedInSubmodules(Path.of(worktree), MAX_SUBMODULE_DEPTH)
+    val top = try { Path.of(worktree).toRealPath() } catch (_: IOException) { throw WorktreeException("$worktree cannot be opened, so j3 cannot tell what is in it.") }
+    val uncommitted = entries.size - ignored + uncommittedInSubmodules(top, top, MAX_SUBMODULE_DEPTH)
     // A question that failed is not an answer "no branch": with no branch named, every commit of this one counts as saved.
     val branch = read(worktree, "branch", "--show-current").orThrow()
     // Commits that only this worktree's branch has: gone for practical purposes if the branch is later cleaned up,
@@ -156,8 +157,9 @@ class WorktreeManager(
    * How many files are not committed inside the submodules of the checkout [folder], and inside theirs, [depth]
    * levels down. Each submodule that is checked out is asked by a command of its own, which runs nothing the
    * submodule is set up to run. A submodule that cannot be asked fails the count: it must not read as "nothing there".
+   * So does a submodule that does not lie in the worktree [top] ([submoduleFolder]).
    */
-  private fun uncommittedInSubmodules(folder: Path, depth: Int): Int {
+  private fun uncommittedInSubmodules(top: Path, folder: Path, depth: Int): Int {
     val staged = try {
       beforeGit?.invoke(folder.toString(), listOf("ls-files", "--stage", "-z")) ?: showGit(folder.toString(), "ls-files", "--stage", "-z", maxOutputBytes = MAX_INDEX_LIST_BYTES)
     }
@@ -176,14 +178,47 @@ class WorktreeManager(
         count++
         continue
       }
-      val submodule = folder.resolve(path)
       // Not checked out: nothing can be changed in it.
-      if (!Files.isDirectory(submodule, java.nio.file.LinkOption.NOFOLLOW_LINKS) || !Files.exists(submodule.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+      val submodule = submoduleFolder(top, folder, path) ?: continue
       if (depth <= 0) throw WorktreeException("$folder has submodules inside submodules, deeper than j3 looks.")
       count += read(submodule.toString(), "status", "--porcelain", "--untracked-files=all", SUBMODULES).orThrow().lines().count { it.isNotBlank() }
-      count += uncommittedInSubmodules(submodule, depth - 1)
+      count += uncommittedInSubmodules(top, submodule, depth - 1)
     }
     return count
+  }
+
+  /**
+   * The folder of the submodule at [path] of the checkout [folder], with every link followed; null when the
+   * submodule is not checked out. Every step from [folder] down is a folder and no link, and the folder lies in
+   * the worktree [top]. A link on the way would send the command for the submodule to another place. Fails otherwise.
+   */
+  private fun submoduleFolder(top: Path, folder: Path, path: String): Path? {
+    fun outside() = WorktreeException("The submodule $path is not a folder inside $folder, so j3 cannot tell what is in it.")
+    val none = java.nio.file.LinkOption.NOFOLLOW_LINKS
+    var at = folder
+    for (part in path.split('/')) {
+      if (part.isEmpty() || part == "." || part == "..") throw outside()
+      val attributes = try {
+        at = at.resolve(part)
+        Files.readAttributes(at, java.nio.file.attribute.BasicFileAttributes::class.java, none)
+      }
+      catch (_: java.nio.file.NoSuchFileException) {
+        return null
+      }
+      catch (_: IOException) {
+        throw outside()
+      }
+      catch (_: java.nio.file.InvalidPathException) {
+        throw outside()
+      }
+      if (attributes.isSymbolicLink) throw outside()
+      // A file on the way: there is no folder to look into, and the checkout's own status names the change.
+      if (!attributes.isDirectory) return null
+    }
+    if (!Files.exists(at.resolve(".git"), none)) return null
+    val real = try { at.toRealPath() } catch (_: IOException) { throw outside() }
+    if (real == top || !real.startsWith(top)) throw outside()
+    return real
   }
 
   /**
