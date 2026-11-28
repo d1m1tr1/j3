@@ -121,11 +121,14 @@ internal suspend fun stop(family: j3.git.Family) {
       val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_GRACE_MS)
       while (System.nanoTime() < until && members.any { it.isAlive }) {
         family.look()
+        family.lookUnder()
         Thread.sleep(STOP_LOOK_MS)
       }
     }
     catch (_: InterruptedException) {
     }
+    // Once more, before anything is killed: what a helper started is tied to the agent through that helper only.
+    family.lookUnder()
     for (member in family.held()) if (member.isAlive) member.destroyForcibly()
     val end = family.killGroup()
     if (end.untied > 0) LOG.info("j3 agent stop: ${end.untied} ${if (end.untied == 1) "process" else "processes"} not ended: could not be tied to the agent")

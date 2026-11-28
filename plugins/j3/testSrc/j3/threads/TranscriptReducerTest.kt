@@ -205,6 +205,10 @@ class TranscriptReducerTest {
     assertEquals(false, after("completes", ToolStatus.DONE).interrupted)
     assertEquals(false, after("failed-before", ToolStatus.FAILED).interrupted)
     assertEquals(false, after("review", ToolStatus.FAILED).interrupted)
+    // A call that turns out to be a plan review only afterwards is not interrupted either.
+    r.apply(AgentEvent.ToolCallUpdated("late", ToolStatus.FAILED, null, null, null), stopped = true)
+    assertEquals(false, tool(r.apply(AgentEvent.ToolCallUpdated("late", null, null, null, null, kind = "switch_mode"), stopped = true)).interrupted)
+    assertEquals(false, tool(r.apply(AgentEvent.ToolCallStarted("late", "Ready to code?", "switch_mode"))).interrupted)
     // Said once more with its output, it stays interrupted.
     assertEquals(true, tool(r.apply(AgentEvent.ToolCallUpdated("fails", ToolStatus.FAILED, null, "killed", null))).interrupted)
   }

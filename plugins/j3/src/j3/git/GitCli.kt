@@ -453,6 +453,24 @@ internal class Family(
     return false
   }
 
+  /**
+   * Notes what the processes seen so far have started by now. Also after the command has ended: a process under
+   * one that was seen and still runs is the command's. Asked before such a process is killed: after that nothing
+   * ties what it started to the command.
+   */
+  fun lookUnder() {
+    val held = synchronized(seen) { ArrayList(seen) }
+    val found = ArrayList<ProcessHandle>()
+    for (handle in held) {
+      if (!handle.isAlive) continue
+      val below = ArrayList<ProcessHandle>()
+      handle.descendants().forEach { below += it }
+      // The list was taken while the process ran: only then is it a list of what that process started.
+      if (handle.isAlive) found += below
+    }
+    synchronized(seen) { seen += found }
+  }
+
   /** What was seen by now, then the command itself. Nothing is looked for. */
   fun held(): List<ProcessHandle> = synchronized(seen) { ArrayList(seen) + process.toHandle() }
 

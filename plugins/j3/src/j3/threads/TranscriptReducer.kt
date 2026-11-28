@@ -52,6 +52,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         // Announced again, or after an update of it came first: how it ended and what it gave stay.
         before.copy(
           title = event.title, kind = if (isPlanReview(before.kind)) before.kind else event.kind, paths = (before.paths + event.paths).distinct(),
+          interrupted = before.interrupted && !isPlanReview(event.kind),
           parent = before.parent ?: parentKey(event.id, event.parent), toolName = before.toolName ?: event.toolName,
         )
       }
@@ -68,7 +69,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         kind = kind,
         status = status,
         // Only the first end counts here too: a call that failed before the Stop stays failed.
-        interrupted = before.interrupted || (stopped && status == ToolStatus.FAILED && before.endedAt == null && !isPlanReview(kind)),
+        interrupted = !isPlanReview(kind) && (before.interrupted || (stopped && status == ToolStatus.FAILED && before.endedAt == null)),
         output = event.output ?: before.output,
         diff = event.diff ?: before.diff,
         paths = (before.paths + event.paths).distinct(),

@@ -86,6 +86,32 @@ class AcpProcessTest {
   }
 
   @Test
+  fun `ending the scope stops what a helper starts after the agent has ended`(@org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path) = agentTest { background ->
+    val scope = CoroutineScope(background.coroutineContext + SupervisorJob())
+    val exit = CompletableDeferred<Int>()
+    val note = folder.resolve("late.pid")
+    val ready = folder.resolve("ready")
+    // The helper does not end when asked. Once the agent is gone it starts a process of its own.
+    val helper = folder.resolve("helper.sh")
+    java.nio.file.Files.writeString(helper, "#!/bin/sh\ntrap '' TERM\n: > '$ready'\nwhile kill -0 \$1 2>/dev/null; do /bin/sleep 0.05; done\n/bin/sleep 60 &\necho \$! > '$note'\nwait\n")
+    helper.toFile().setExecutable(true)
+    startAgentProcess(scope, listOf("/bin/sh", "-c", "'$helper' \$\$ & wait"), Path.of("/tmp"), emptyMap()) { exit.complete(it) }
+    withTimeout(5_000) { while (!java.nio.file.Files.exists(ready)) delay(20) }
+    delay(200)
+    scope.cancel()
+    withTimeout(5_000) { exit.await() }
+    withTimeout(5_000) { while (!java.nio.file.Files.exists(note) || java.nio.file.Files.readString(note).isBlank()) delay(20) }
+    val late = ProcessHandle.of(java.nio.file.Files.readString(note).trim().toLong())
+    try {
+      withTimeout(8_000) { while (late.map { it.isAlive }.orElse(false)) delay(50) }
+    }
+    finally {
+      late.ifPresent { it.destroyForcibly() }
+      ProcessHandle.allProcesses().filter { it.info().commandLine().orElse("").contains(helper.toString()) }.forEach { it.destroyForcibly() }
+    }
+  }
+
+  @Test
   fun `a scope that ends before any of its coroutines ran still stops the process`() = agentTest { _ ->
     val single = java.util.concurrent.Executors.newSingleThreadExecutor()
     val busy = java.util.concurrent.CountDownLatch(1)
