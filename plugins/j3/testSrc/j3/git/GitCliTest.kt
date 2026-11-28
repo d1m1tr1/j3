@@ -486,6 +486,67 @@ class GitCliTest {
   }
 
   @Test
+  fun `a git whose path goes through the folder is passed over, and a git is started by its path without a step back`() {
+    val dir = Files.createTempDirectory("j3-git").toRealPath()
+    val work = Files.createDirectories(dir.resolve("base/work"))
+    Files.createDirectories(work.resolve("step"))
+    fun program(folder: java.nio.file.Path): java.nio.file.Path {
+      val git = Files.writeString(Files.createDirectories(folder).resolve("git"), "#!/bin/sh\n")
+      git.toFile().setExecutable(true)
+      return git
+    }
+    fun found(path: String?) = displayGit(work.toString(), path).let { it.path to it.refused }
+    val trusted = program(dir.resolve("base/trusted"))
+    val other = program(dir.resolve("other"))
+    // No link is on the way now. The folder can make `step` a link at any time, and the path then leads elsewhere.
+    assertEquals(null to true, found("$work/step/../../trusted"))
+    assertEquals(null to true, found("$work/../trusted"))
+    assertEquals(other.toString() to false, found("$work/step/../../trusted:${other.parent}"))
+    // A step back outside the folder: the git is started by the path that has none.
+    assertEquals(trusted.toString() to false, found("${other.parent}/../base/trusted"))
+    assertEquals(trusted.toString() to false, found("${trusted.parent}/./"))
+    // A step back from where a link of the folder leads is a step in what the folder names.
+    Files.createSymbolicLink(work.resolve("away"), other.parent)
+    assertEquals(null to true, found("$work/away/../base/trusted"))
+  }
+
+  @Test
+  fun `a git that is a link into another folder is started as the file there, and commands that show something work`() {
+    val dir = Files.createTempDirectory("j3-git").toRealPath()
+    val repo = j3.worktrees.gitRepo(dir.resolve("repo"))
+    Files.writeString(repo.resolve("README.md"), "changed\n")
+    Files.writeString(repo.resolve("new.txt"), "new\n")
+    fun shows() {
+      val status = showGit(repo.toString(), "status", "--porcelain=v1", "-z")
+      assertTrue(status.ok, status.errors)
+      assertEquals(listOf(" M README.md", "?? new.txt"), status.fields())
+      val diff = showGit(repo.toString(), "diff", "--no-ext-diff", "--no-textconv")
+      assertTrue(diff.ok && "+changed" in diff.output, diff.errors + diff.output)
+      val show = showGit(repo.toString(), "show", "--no-ext-diff", "--no-textconv", "--format=%s", "HEAD")
+      assertTrue(show.ok && show.output.startsWith("initial") && "+hello" in show.output, show.errors + show.output)
+      assertEquals(listOf("README.md"), gitFields(repo.toString(), 5, "ls-files", "-z"))
+    }
+    // The git of this system, as the search path of this process names it.
+    val real = displayGit(repo.toString()).path
+    assertTrue(real != null && real == java.nio.file.Path.of(real).toRealPath().toString(), "$real")
+    shows()
+    // As Homebrew has it: `bin/git` is a link to the file of one version. The file here becomes the git of this system.
+    val cellar = Files.createDirectories(dir.resolve("Cellar/git/2.0/bin")).resolve("git")
+    Files.writeString(cellar, "#!/bin/sh\nexec '$real' \"\$@\"\n")
+    cellar.toFile().setExecutable(true)
+    val bin = Files.createDirectories(dir.resolve("homebrew/bin"))
+    Files.createSymbolicLink(bin.resolve("git"), java.nio.file.Path.of("../../Cellar/git/2.0/bin/git"))
+    try {
+      searchPathForGit = bin.toString()
+      assertEquals(cellar.toString(), displayGit(repo.toString()).path)
+      shows()
+    }
+    finally {
+      searchPathForGit = null
+    }
+  }
+
+  @Test
   fun `a command that only shows something never runs a git of the folder it looks at`() {
     org.junit.jupiter.api.Assumptions.assumeTrue(startsNothing(), "this system cannot keep a command from starting a process")
     val dir = Files.createTempDirectory("j3-git").toRealPath()

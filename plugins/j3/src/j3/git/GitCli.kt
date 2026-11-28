@@ -194,7 +194,8 @@ internal var searchPathForGit: String? = null
 
 /**
  * A `git` of the search path. [written] is its path as the search path names it, and [real] the same with every
- * link followed. [links] has the folder of each link on the way from the one to the other, with every link followed.
+ * link followed and no step back in it. [links] has the folders that the way from the one to the other leaves: the
+ * folder of each link, and the folder that each `..` steps back from, with every link followed.
  * [from]: the system's own git of the search path that this git stands for.
  */
 private class GitOnPath(val written: Path, val real: Path, val links: List<Path>, val from: GitOnPath? = null)
@@ -203,8 +204,8 @@ private class GitOnPath(val written: Path, val real: Path, val links: List<Path>
 private const val MAX_LINKS = 40
 
 /**
- * Where [written] leads, one name at a time: the file, and each link that was followed on the way. Null when it
- * leads to no file.
+ * Where [written] leads, one name at a time: the file, and each folder that the way left through a link or a step
+ * back. Null when it leads to no file.
  */
 private fun followed(written: Path): GitOnPath? {
   val links = ArrayList<Path>()
@@ -214,6 +215,8 @@ private fun followed(written: Path): GitOnPath? {
     val name = names.removeFirst()
     if (name.toString() == ".") continue
     if (name.toString() == "..") {
+      // Whoever owns the folder that is stepped back from can make it a link, and the step then leads elsewhere.
+      links.add(at.toRealPath())
       at = at.parent ?: at
       continue
     }
@@ -305,10 +308,11 @@ internal class DisplayGit(val path: String?, val refused: Boolean)
  * repository can hold a file called `git`, and a search path can name the folder a command runs in: looking at a
  * folder must not run that file.
  *
- * A git that is reached through a link of [dir] is passed over too: [dir] can give that link another place at any time.
+ * A git that is reached through a link of [dir], or by a step back from a folder of [dir], is passed over too:
+ * [dir] can give that link or folder another place at any time.
  *
- * The path is the one the search path names when no link is on the way. Else it is the path with every link
- * followed, which is the file that was checked: a link can lead elsewhere a moment later.
+ * The path is always the one with every link followed and no step back in it. That is the file that was checked:
+ * the path the search path names can lead elsewhere a moment later.
  */
 internal fun displayGit(dir: String, searchPath: String? = searchPathForGit ?: System.getenv("PATH"), xcrun: Path = Path.of("/usr/bin/xcrun")): DisplayGit {
   val work = try { Path.of(dir).toRealPath() } catch (_: Exception) { return DisplayGit(null, true) }
@@ -319,7 +323,7 @@ internal fun displayGit(dir: String, searchPath: String? = searchPathForGit ?: S
       refused = true
       continue
     }
-    return DisplayGit((if (git.links.isEmpty()) git.written else git.real).toString(), false)
+    return DisplayGit(git.real.toString(), false)
   }
   return DisplayGit(null, refused)
 }
