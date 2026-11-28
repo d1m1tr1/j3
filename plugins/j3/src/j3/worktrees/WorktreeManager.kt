@@ -138,6 +138,12 @@ class WorktreeManager(
       if (line == "branch refs/heads/$branch" && at != null && at !in mine) {
         throw WorktreeException("The branch $branch is checked out in $at, so it is not checked out a second time.")
       }
+      // The entry git has for this very place is overridden below: only when it is the entry of this branch. An entry
+      // of another branch, or of no branch, is somebody else's worktree, with an index of its own.
+      if (at != null && at in mine && (line.startsWith("branch ") || line == "detached") && line != "branch refs/heads/$branch") {
+        val theirs = if (line == "detached") "no branch" else "the branch " + line.removePrefix("branch refs/heads/")
+        throw WorktreeException("Git lists $path as the worktree of $theirs, so nothing was made.")
+      }
     }
     // `-f` once: it overrides the entry of this very path, whose folder is missing. It does not override a lock.
     git(repository, "worktree", "add", "-f", path, branch).orThrow()

@@ -420,4 +420,25 @@ class ThreadSessionWorktreeTest {
                  runCatching { worktrees.recreate(repo.toString(), mine.path, mine.branch) }.exceptionOrNull()?.message)
     assertFalse(Path.of(mine.path).exists())
   }
+
+  @Test
+  fun `a folder that git lists as the worktree of another branch is not made again over that entry`() = withTempHome { home ->
+    val real = home.toRealPath()
+    val repo = real.resolve("repo")
+    gitRepo(repo)
+    val worktrees = WorktreeManager(real.resolve("worktrees"))
+    val mine = worktrees.create(repo.toString(), "mine")
+    Path.of(mine.path).toFile().deleteRecursively()
+    git(repo, "worktree", "prune")
+    // Somebody used the same place for a worktree of another branch, with work staged in it, and it is out of reach now.
+    git(repo, "worktree", "add", "-b", "theirs", mine.path)
+    Files.writeString(Path.of(mine.path).resolve("staged.txt"), "theirs")
+    git(Path.of(mine.path), "add", "staged.txt")
+    val away = real.resolve("away")
+    Files.move(Path.of(mine.path), away)
+    assertEquals("Git lists ${mine.path} as the worktree of the branch theirs, so nothing was made.",
+                 runCatching { worktrees.recreate(repo.toString(), mine.path, mine.branch) }.exceptionOrNull()?.message)
+    Files.move(away, Path.of(mine.path))
+    assertEquals("A  staged.txt", git(Path.of(mine.path), "status", "--porcelain").trimEnd())
+  }
 }

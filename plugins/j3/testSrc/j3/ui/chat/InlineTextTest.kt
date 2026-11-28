@@ -90,4 +90,15 @@ class InlineTextTest {
     assertEquals("- [ ] Add the column\n\n  - with an index\n\n  ```sql\n  ALTER TABLE x;\n  ```\n- [x] Test it", planMarkdown(listOf(entry, j3.agents.PlanEntry("  Test it  \n", true))))
     assertEquals("- [ ] (nothing)", planMarkdown(listOf(j3.agents.PlanEntry(" \n ", false))))
   }
+
+  @Test
+  fun `a run of ticks is one sign, and a long run with nothing to close it costs little and changes nothing`() {
+    assertEquals("a `` b", plainLine("a `` b"))
+    assertEquals("code and ``` open", plainLine("`code` and ``` open"))
+    assertEquals("x", plainLine("```x```"))
+    val hostile = "`".repeat(2_000) + "a".repeat(1_900)
+    val started = System.nanoTime()
+    assertEquals(hostile, plainLine(hostile))
+    assertEquals(true, (System.nanoTime() - started) / 1_000_000 < 2_000)
+  }
 }

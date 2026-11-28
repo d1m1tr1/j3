@@ -40,7 +40,6 @@ private val LINE_START = Regex("^(#{1,6}\\s+|>\\s?|[-*+]\\s+(\\[[ xX]]\\s+)?|\\d
 private val LINK = Regex("!?\\[([^\\]]*)]\\([^)\\s]*\\)")
 private val STRONG = Regex("(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\1")
 private val STRUCK = Regex("~~(?=\\S)(.+?)(?<=\\S)~~")
-private val CODE = Regex("(`+)(.+?)\\1(?!`)")
 private val EMPHASIS = Regex("(?<![\\w*_])([*_])(?=\\S)(.+?)(?<=\\S)\\1(?![\\w*_])")
 
 /**
@@ -55,12 +54,45 @@ fun plainLine(markdown: String): String {
   line = LINE_START.replace(line, "")
   // What stands in code is shown as it is: the marks are taken off the text between the pieces of code only.
   val out = StringBuilder(line.length)
+  var plainFrom = 0
   var at = 0
-  for (code in CODE.findAll(line)) {
-    out.append(unmarked(line.substring(at, code.range.first))).append(code.groupValues[2].trim())
-    at = code.range.last + 1
+  while (at < line.length) {
+    if (line[at] != '`') {
+      at++
+      continue
+    }
+    // A run of ticks is one sign: it is closed by the next run of as many, and by nothing else.
+    val open = tickRun(line, at)
+    var close = at + open
+    var found = -1
+    while (close < line.length) {
+      if (line[close] != '`') {
+        close++
+        continue
+      }
+      val run = tickRun(line, close)
+      if (run == open) {
+        found = close
+        break
+      }
+      close += run
+    }
+    if (found < 0) {
+      at += open
+      continue
+    }
+    out.append(unmarked(line.substring(plainFrom, at))).append(line.substring(at + open, found).trim())
+    at = found + open
+    plainFrom = at
   }
-  return out.append(unmarked(line.substring(at))).toString()
+  return out.append(unmarked(line.substring(plainFrom))).toString()
+}
+
+/** How many ticks stand at [from], one after the other. */
+private fun tickRun(line: String, from: Int): Int {
+  var end = from
+  while (end < line.length && line[end] == '`') end++
+  return end - from
 }
 
 private fun unmarked(text: String): String {

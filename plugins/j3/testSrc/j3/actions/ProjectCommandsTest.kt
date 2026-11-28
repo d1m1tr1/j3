@@ -231,4 +231,18 @@ class ProjectCommandsTest {
     assertNull(ProjectActions.readBounded(repo.resolve("j3.json")))
     assertEquals("{}", ProjectActions.readBounded(repo.resolve("small.json").also { Files.writeString(it, "{}") }))
   }
+
+  @Test
+  fun `what j3 notes as its own is the text it wrote, not what is at the place a moment later`() {
+    val repo = Files.createTempDirectory("j3-commands-noted")
+    val state = home()
+    val created = CreatedCommands(state.resolve("created.txt"))
+    val approvals = j3.worktrees.SetupApprovals(state.resolve("approved.json"))
+    val file = repo.resolve("j3.json")
+    // Somebody puts a file of their own in the place right after j3's write.
+    val theirs = """{"scripts":[{"name":"mine","command":"x"}]}"""
+    saveCommands(repo.toString(), null, folderId(repo.toString()), listOf(row("a", "b")), approveFor = null, created, approvals, afterWrite = { Files.writeString(file, theirs) })
+    assertFalse(created.isCreated(file, theirs))
+    assertEquals(LastRow.EMPTY_LIST, afterLastRow(created.isCreated(file, theirs), hasOtherKeys(theirs)))
+  }
 }

@@ -242,6 +242,8 @@ data class CommandsSaved(val problem: String?, val newFile: Boolean)
 fun saveCommands(
   folder: String, readText: String?, expectedFolder: FolderId?, rows: List<CommandRow>, approveFor: String?,
   created: CreatedCommands = CreatedCommands(), approvals: SetupApprovals = SetupApprovals(),
+  /** A seam for tests: runs right after the file was written. */
+  afterWrite: () -> Unit = {},
 ): CommandsSaved {
   val kept = rows.filter { it.include }
   val file = Path.of(folder, ProjectActions.FILE_NAME)
@@ -253,10 +255,13 @@ fun saveCommands(
       return CommandsSaved(problem, newFile = false)
     }
   }
-  val problem = ProjectActions.write(folder, readText, expectedFolder) { withScripts(it, kept) }
+  // The text j3 writes, as it writes it: what is at the place a moment later may be somebody's.
+  var written: String? = null
+  val problem = ProjectActions.write(folder, readText, expectedFolder) { text -> withScripts(text, kept).also { written = (it as? AddScript.Ok)?.text } }
   if (problem != null) return CommandsSaved(problem, newFile = false)
+  afterWrite()
   // j3's own file stays j3's: the text it holds now is noted. A file somebody wrote does not become j3's.
-  if (readText == null || created.isCreated(file, readText)) runCatching { ProjectActions.readBounded(file) }.getOrNull()?.let { created.note(file, it) }
+  if (readText == null || created.isCreated(file, readText)) written?.let { created.note(file, it) }
   val setup = kept.filter { it.runOnWorktreeCreate }.map { it.command.trim() }
   if (approveFor != null && setup.isNotEmpty()) runCatching { approvals.approve(approveFor, setup) }
   return CommandsSaved(null, newFile = readText == null)
