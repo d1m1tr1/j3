@@ -69,6 +69,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("frame ")) return@watched frame(project, command.removePrefix("frame ").trim().filter { it.isLetterOrDigit() || it == '-' })
         // `frame-tab <name>` writes the tab in front alone to `dev-tab-<name>.png`.
         if (command.startsWith("frame-tab ")) return@watched frameTab(project, command.removePrefix("frame-tab ").trim().filter { it.isLetterOrDigit() || it == '-' })
+        // `composer <name>` draws the box of a Replay thread in each of its states to `dev-tab-composer-<state>-<name>.png`.
+        if (command.startsWith("composer ")) return@watched composer(project, command.removePrefix("composer ").trim().filter { it.isLetterOrDigit() || it == '-' })
         // `tab-width <px>` makes the tabs in the middle that wide, by the width of the Threads window.
         if (command.startsWith("tab-width ")) return@watched tabWidth(project, command.removePrefix("tab-width ").trim().toIntOrNull() ?: return@watched)
         // `threads-width <px>` makes the Threads window that wide, as dragging its edge does.
@@ -551,11 +553,45 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev press-enter: focus=$first answered before=$before afterFirstPress=$afterFirst afterSecondPress=${answered()} userMessages=${store.transcript(id).count { it is TranscriptItem.UserMessage }}")
   }
 
+  /**
+   * The message box in each of its states, each in a Replay thread of its own that is left in front and drawn:
+   * nothing running and an empty box, nothing running and text, a turn running, a turn running and text, a turn
+   * that waits for an approval, and plan mode. The line says the states. `dev-clean` ends the turns.
+   */
+  private suspend fun composer(project: Project, name: String) {
+    val sessions = ThreadSessions.getInstance()
+    val done = ArrayList<String>()
+    for (state in listOf("idle", "idle-text", "running", "running-text", "approval", "plan", "full-access")) {
+      val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, "replay-slow", "Composer $state")
+      rememberDevThread(thread.id)
+      if (state == "plan") sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.SUPERVISED) }
+      if (state == "full-access") sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.FULL_ACCESS) }
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      val session = sessions.get(thread.id)
+      when (state) {
+        "running", "running-text" -> {
+          session.start("long")
+          while (sessions.store.get(thread.id)?.state != ThreadState.WORKING) delay(20)
+        }
+        "approval" -> {
+          session.start("two-asks")
+          while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+        }
+      }
+      delay(800)
+      if (state.endsWith("text")) j3.ui.chat.ComposerRequests.type(thread.id, "This is what I get when I paste a screenshot from Preview. Check @Composer.kt before you touch ClipboardImage.")
+      delay(1200)
+      frameTab(project, "composer-$state-$name", say = false)
+      done += "$state=${sessions.store.get(thread.id)?.state}"
+    }
+    LOG.info("j3 dev composer: $done")
+  }
+
   /** The component of the tab in front. On the UI thread only. */
   private fun frontTab(project: Project): javax.swing.JComponent? = FileEditorManager.getInstance(project).selectedEditor?.component
 
   /** Draws the tab in front, and nothing round it, to `dev-tab-<name>.png`. The line says its size. */
-  private suspend fun frameTab(project: Project, name: String) {
+  private suspend fun frameTab(project: Project, name: String, say: Boolean = true) {
     val image = withContext(Dispatchers.EDT) {
       val tab = frontTab(project)?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext null
       BufferedImage(tab.width, tab.height, BufferedImage.TYPE_INT_RGB).also {
@@ -570,7 +606,8 @@ internal class DevCommands : ProjectActivity {
     }
     val file = J3Paths.home().resolve("dev-tab-$name.png")
     withContext(Dispatchers.IO) { ImageIO.write(image, "png", file.toFile()) }
-    LOG.info("j3 dev frame-tab: wrote $file ${image.width}x${image.height}")
+    // A command that draws several tabs says one line at its end: whoever waits for it waits for that line.
+    if (say) LOG.info("j3 dev frame-tab: wrote $file ${image.width}x${image.height}")
   }
 
   /** Makes the tab in front [width] wide: the Threads window takes or gives the difference. The line says the width it has then. */

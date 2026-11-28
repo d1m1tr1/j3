@@ -81,7 +81,8 @@ enum class J3Key(val actionId: String) {
   TOGGLE_CHANGES("j3.ToggleChanges"),
   TOGGLE_TERMINAL("j3.ToggleTerminal"),
   TOGGLE_GIT_LOG("j3.ToggleGitLog"),
-  PIN("j3.PinThread");
+  PIN("j3.PinThread"),
+  MODEL_PICKER("j3.ModelPicker");
 
   companion object {
     fun of(actionId: String?): J3Key? = entries.firstOrNull { it.actionId == actionId }
@@ -265,6 +266,16 @@ internal class FocusComposerAction : J3WindowAction() {
     // The tab first: the focus may be in the thread list or in the terminal.
     controller.actions.open(id)
     ComposerRequests.focus(id)
+  }
+}
+
+/** Opens the agent, model and effort picker of the thread in front. */
+internal class ModelPickerAction : J3WindowAction() {
+  override fun enabled(controller: ThreadsController) = controller.visibleId() != null
+  override fun perform(project: Project, controller: ThreadsController) {
+    val id = controller.visibleId() ?: return
+    controller.actions.open(id)
+    ComposerRequests.openPicker(id)
   }
 }
 

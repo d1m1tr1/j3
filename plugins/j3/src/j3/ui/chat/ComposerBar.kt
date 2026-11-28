@@ -1,0 +1,90 @@
+package j3.ui.chat
+
+import j3.agents.ModelChoice
+import j3.permissions.PermissionMode
+import j3.permissions.description
+import j3.permissions.label
+import j3.permissions.warning
+import j3.sessions.ShownModes
+
+/**
+ * Whether Plan is on, for the switch `Normal | Plan`. Null when there is no switch: the agent offers no plan mode
+ * and the thread is not in one. Plan is the permission mode [PermissionMode.PLAN], not a setting of its own.
+ */
+fun planSwitch(modes: ShownModes, current: PermissionMode): Boolean? =
+  if (current == PermissionMode.PLAN) true else if (modes.entries.any { it.mode == PermissionMode.PLAN }) false else null
+
+/**
+ * The mode after the switch was pressed. Into Plan when the agent offers it ([offered]); else nothing changes. Out
+ * of Plan to the mode the thread had before ([beforePlan]) when it is still offered, and to Supervised when it is
+ * not known or not offered: never to a mode wider than the one from before.
+ */
+fun modeAfterToggle(current: PermissionMode, beforePlan: PermissionMode?, offered: List<PermissionMode>): PermissionMode = when {
+  current != PermissionMode.PLAN -> if (PermissionMode.PLAN in offered) PermissionMode.PLAN else current
+  beforePlan != null && beforePlan != PermissionMode.PLAN && beforePlan in offered -> beforePlan
+  else -> PermissionMode.SUPERVISED
+}
+
+/** Whether Shift+Tab in the box presses the switch: there is one ([switch] is not null), and no menu is open, where Tab picks. */
+fun shiftTabToggles(menuOpen: Boolean, switch: Boolean?): Boolean = !menuOpen && switch != null
+
+/** The modes of the permissions button: [modes] without Plan, which the switch is for. In plan mode none of them is marked (-1). */
+fun permissionEntries(modes: ShownModes): ShownModes {
+  val kept = modes.entries.withIndex().filter { it.value.mode != PermissionMode.PLAN }
+  return ShownModes(kept.map { it.value }, kept.indexOfFirst { it.index == modes.selected })
+}
+
+/** `Fable 5.2 · Xhigh`, `Fable 5.2`; the agent's name when no model is known. */
+fun modelButtonLabel(agent: String, model: ModelChoice?, effort: ModelChoice?): String {
+  val name = model?.label?.takeIf { it.isNotBlank() } ?: return agent
+  return listOfNotNull(name, effort?.label?.takeIf { it.isNotBlank() }).joinToString(" · ")
+}
+
+/**
+ * What the empty box says: what a message does now, and what can be typed. `/ commands` only for an agent that
+ * offers some ([commands]). With a question open, what is typed is a message of its own, which waits.
+ */
+fun placeholder(running: Boolean, canSteer: Boolean, question: Boolean, commands: Boolean): String {
+  if (question) return "Answer above, or type a message to queue"
+  val does = if (!running) "Ask for a change." else if (canSteer) "Steer or queue." else "Queue."
+  return "$does @ files" + if (commands) ", / commands" else ""
+}
+
+/** The one main button of the composer's row. */
+enum class MainButton { SEND, QUEUE }
+
+/**
+ * What the right end of the composer's row has. One main button: [MainButton.SEND] while nothing runs,
+ * [MainButton.QUEUE] while a turn runs, which is also what Enter does. [steer] is null when there is no Steer, else
+ * whether it can be pressed. [stop] is there while a turn runs.
+ */
+data class ComposerControls(val main: MainButton, val mainEnabled: Boolean, val steer: Boolean?, val stop: Boolean)
+
+/**
+ * [ComposerControls] for a box that holds something to send or not ([content]: text, a chip or a review comment).
+ * An empty box sends nothing, so its buttons are dim. A thread whose agent is gone ([missingAgent]) sends nothing.
+ * A turn that waits for an approval is a turn that runs.
+ */
+fun composerControls(running: Boolean, content: Boolean, canSend: Boolean, canSteer: Boolean, missingAgent: Boolean): ComposerControls = ComposerControls(
+  main = if (running) MainButton.QUEUE else MainButton.SEND,
+  mainEnabled = content && !missingAgent && (running || canSend),
+  steer = if (running && canSteer && !missingAgent) content else null,
+  stop = running,
+)
+
+/** A line under the composer's box. */
+data class ComposerNote(val text: String, val warning: Boolean)
+
+/**
+ * The lines under the box. Each is there only while it says something now: the warning of Full access for as long
+ * as that mode is on, what a paste becomes while the box holds a chip, and that queued messages are not kept while
+ * something is queued.
+ */
+fun composerNotes(mode: PermissionMode, queued: Int, chips: Int): List<ComposerNote> = listOfNotNull(
+  mode.takeIf { it == PermissionMode.FULL_ACCESS }?.let { ComposerNote("${it.label}: ${it.warning}", warning = true) },
+  ComposerNote(PASTE_HINT, warning = false).takeIf { chips > 0 },
+  ComposerNote("Queued messages are not saved if j3 is closed.", warning = false).takeIf { queued > 0 },
+)
+
+/** The tooltip of the permissions button: the warning of the mode in force, or what it lets through. */
+fun permissionsTip(mode: PermissionMode): String = "Permissions: ${mode.warning ?: mode.description}"

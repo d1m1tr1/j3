@@ -42,7 +42,6 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import j3.agents.ModelChoice
 import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextField
 
@@ -73,7 +72,7 @@ fun pickerPosition(anchorLeft: Int, anchorTop: Int, anchorBottom: Int, popupWidt
   return x to y
 }
 
-private object PickerPosition : PopupPositionProvider {
+internal object PickerPosition : PopupPositionProvider {
   override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
     val (x, y) = pickerPosition(anchorBounds.left, anchorBounds.top, anchorBounds.bottom, popupContentSize.width, popupContentSize.height, windowSize.width, windowSize.height)
     return IntOffset(x, y)
@@ -93,14 +92,14 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, onOpen: (
     closedAt = System.currentTimeMillis()
     onOpen(false)
   }
-  // No wider than the model box it replaces: a long model name is cut short here, so the mode and Send keep their room.
-  Box(Modifier.widthIn(max = 320.dp)) {
-    OutlinedButton(onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }) {
-      Row {
-        Text(pickerLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
-             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Text("  ▾", maxLines = 1)
-      }
+  Box {
+    // Plain text with the agent's mark. In a narrow box the name is cut with `…`: the mark and the arrow stay.
+    QuietButton("Agent, model and effort (⇧⌘M)", onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }) {
+      Text(j3.ui.agentMark(state.agentName), color = colors.text.info, fontSize = 10.sp, maxLines = 1, softWrap = false, fontWeight = FontWeight.Medium,
+           modifier = Modifier.border(1.dp, colors.text.info.copy(alpha = 0.45f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
+      Text(modelButtonLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
+           maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+      Text("▾", color = colors.text.info, maxLines = 1, softWrap = false)
     }
     if (!open) return@Box
     Popup(

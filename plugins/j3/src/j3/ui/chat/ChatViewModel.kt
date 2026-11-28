@@ -750,6 +750,13 @@ class ChatViewModel(
     scope.launch { session.selectModel(id) }
   }
 
+  /** Presses the switch `Normal | Plan`: see [modeAfterToggle]. Nothing happens for an agent with no plan mode. */
+  fun togglePlan() {
+    val now = _state.value
+    val next = modeAfterToggle(now.permissionMode, now.modeBeforePlan, now.shownModes.entries.mapNotNull { it.mode })
+    if (next != now.permissionMode) selectPermissionMode(next)
+  }
+
   fun selectPermissionMode(mode: PermissionMode) {
     scope.launch { session.selectPermissionMode(mode) }
   }

@@ -73,6 +73,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
@@ -86,9 +89,6 @@ import j3.review.ReviewComment
 import j3.sessions.QueuedMessage
 import j3.permissions.warning
 import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.DefaultButton
-import org.jetbrains.jewel.ui.component.ListComboBox
-import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextArea
 
@@ -422,12 +422,16 @@ fun Composer(
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
   // What waits behind the running turn, over the box and not in it.
   for (message in state.queued) QueuedRow(message, { model.sendNow(message.id) }, { editQueued(message.id) }, { model.removeQueued(message.id) })
+  val switch = planSwitch(state.shownModes, state.permissionMode)
+  val boxShape = RoundedCornerShape(10.dp)
+  // One quiet box: the chips, the text with no outline of its own, and one row of controls with no outlines.
   Column(
-    Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp))
+    Modifier.fillMaxWidth().background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover), boxShape).border(1.dp, j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), boxShape)
       .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget).padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    state.newThread?.let { NewThreadRow(it, model) }
+    // Where the thread works and who answers can be chosen until its first message. After that the tab's info line says it.
+    state.newThread?.takeIf { !it.locked }?.let { NewThreadRow(it, model) }
     if (state.comments.isNotEmpty()) {
       // Review comments made in diffs and editors; they go out with the next message.
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -471,7 +475,7 @@ fun Composer(
       // A thread whose agent is gone takes nothing: not a message, and not a draft.
       enabled = state.missingAgent == null,
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
-      placeholder = { Text(if (state.question != null) "Answer above, or type a message to queue" else "Ask for a change", color = colors.text.info) },
+      placeholder = { Text(placeholder(state.running, state.canSteer, state.question != null, state.commands.isNotEmpty()), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
       undecorated = true,
       // Before everything that takes the focus, so that it is asked while the caret is in the box.
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
@@ -483,6 +487,19 @@ fun Composer(
         // Any other key is a touch of the box, at once: Enter just after it was not meant for a request.
         if (event.key != Key.Enter) quietSince = monotonicMs()
         if (menuKey(event)) return@onPreviewKeyEvent true
+        // ⇧Tab presses the switch between Normal and Plan. With a menu open Tab picks, which was taken above.
+        if (event.key == Key.Tab && event.isShiftPressed && shiftTabToggles(menu, switch)) {
+          if (event.type == KeyEventType.KeyDown) model.togglePlan()
+          return@onPreviewKeyEvent true
+        }
+        // ⌘⏎ hands the message to the agent in the turn it is in, where the agent takes that.
+        if (event.key == Key.Enter && (event.isMetaPressed || event.isCtrlPressed) && !event.isShiftPressed && !event.isAltPressed && state.running && state.canSteer) {
+          if (event.type == KeyEventType.KeyDown) {
+            quietSince = monotonicMs()
+            send(steer = true)
+          }
+          return@onPreviewKeyEvent true
+        }
         if (event.type == KeyEventType.KeyDown && event.key == Key.V && (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed) {
           // Only where the platform's Paste action did not take the key first (see BoxPasteProvider). Files and
           // pictures become attachments; text goes into the box as usual, a long one with an offer under it.
@@ -515,40 +532,94 @@ fun Composer(
         }
       },
     )
-    // In a narrow column the row wraps as a whole: no button is squeezed until its label breaks.
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      ModelPicker(state, model, pickerOpen) { pickerOpen = it }
-      ListComboBox(
-        items = state.shownModes.entries.map { it.label },
-        selectedIndex = state.shownModes.selected,
-        // The line that only says where the agent is has no mode: picking it changes nothing.
-        onSelectedItemChange = { index -> state.shownModes.entries.getOrNull(index)?.mode?.let { model.selectPermissionMode(it) } },
-        modifier = Modifier.widthIn(min = 150.dp, max = 200.dp),
-      )
-      // Nothing before the agent's first report: never a zero nobody measured.
-      contextMeter(state.usage)?.let { Box(Modifier.align(Alignment.CenterVertically)) { ContextRing(it) } }
-      if (chooseFiles != null) OutlinedButton(onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null) { Text("Attach", maxLines = 1, softWrap = false) }
-      Row(Modifier.weight(1f).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.End) {
-        if (state.running) {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { model.stop() }) { Text("Stop") }
-            // Only for an agent that says it takes a message in the middle of a turn. Queue stays the action of Enter.
-            if (state.canSteer) OutlinedButton(onClick = { send(steer = true) }) { Text("Steer") }
-            DefaultButton(onClick = { send() }) { Text("Queue") }
-          }
+    val controls = composerControls(state.running, text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty(), state.canSend, state.canSteer, state.missingAgent != null)
+    // One row, which never wraps. The pictures, the switch and the main button keep their width. The two names
+    // share what is left, the mode the larger part: in a narrow box the name of the model is cut first, with `…`.
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      if (chooseFiles != null) IconBox("Attach a file or picture", onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null) { ink -> clipGlyph(ink) }
+      if (switch != null) PlanSwitch(switch) { model.togglePlan() }
+      // In plan mode the agent changes nothing: there is no permission to choose.
+      Box(Modifier.weight(3f), contentAlignment = Alignment.CenterStart) { if (switch != true) PermissionsButton(state, model) }
+      Box(Modifier.weight(2f), contentAlignment = Alignment.CenterEnd) { ModelPicker(state, model, pickerOpen) { pickerOpen = it } }
+      if (controls.stop) IconBox("Stop the turn (⌘.)", onClick = { model.stop() }, ink = j3.ui.shadeColor(j3.ui.J3Palette.red)) { ink -> stopGlyph(ink) }
+      controls.steer?.let { enabled ->
+        QuietButton("Send now and redirect the running turn (⌘⏎)", onClick = { send(steer = true) }, enabled = enabled) {
+          Text("Steer", maxLines = 1, softWrap = false, color = if (enabled) colors.text.normal else colors.text.disabled)
         }
-        else DefaultButton(onClick = { send() }, enabled = state.canSend) { Text("Send") }
+      }
+      when (controls.main) {
+        MainButton.SEND -> RoundButton("Send (⏎)", controls.mainEnabled, onClick = { send() }) { ink -> sendGlyph(ink) }
+        MainButton.QUEUE -> RoundButton("Queue: send when the turn ends (⏎)", controls.mainEnabled, onClick = { send() }) { ink -> queueGlyph(ink) }
       }
     }
-    // What the picked mode lets through, in the colour of a warning for the modes in which the agent may act unasked.
-    Text(
-      // The modes in which the agent may act unasked keep their full warning; a shorter line would say less.
-      "${state.permissionMode.label}: ${state.permissionMode.warning ?: state.permissionMode.description}",
-      color = if (state.permissionMode.warning != null) colors.text.warning else colors.text.info,
-    )
   }
-  if (attachments.isNotEmpty()) Text(PASTE_HINT, color = colors.text.info, fontSize = 11.sp)
-  if (state.queued.isNotEmpty()) Text("Queued messages are not saved if j3 is closed.", color = colors.text.info, fontSize = 11.sp)
+  // Under the box, only what says something now.
+  for (note in composerNotes(state.permissionMode, state.queued.size, attachments.size)) {
+    Text(note.text, color = if (note.warning) colors.text.warning else colors.text.info, fontSize = 11.sp)
+  }
+  }
+}
+
+/** The switch between Normal and Plan: two halves in one outline, the one that is on filled. A click on either presses it. */
+@Composable
+private fun PlanSwitch(plan: Boolean, onToggle: () -> Unit) {
+  val line = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
+  val shape = RoundedCornerShape(6.dp)
+  @Composable fun half(label: String, on: Boolean, ground: androidx.compose.ui.graphics.Color, tip: String) {
+    org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) {
+      Text(label, maxLines = 1, softWrap = false, color = if (on) JewelTheme.globalColors.text.normal else j3.ui.shadeColor(j3.ui.J3Palette.soft),
+           modifier = Modifier.background(if (on) ground else androidx.compose.ui.graphics.Color.Transparent).clickable(enabled = !on, onClick = onToggle).padding(horizontal = 10.dp, vertical = 3.dp))
+    }
+  }
+  Row(Modifier.clip(shape).border(1.dp, line, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+    half("Normal", !plan, j3.ui.themeColor(j3.ui.ThemeKeys.SELECTION, j3.ui.J3Palette.selection), "Normal mode: the agent edits and runs commands (⇧Tab)")
+    Box(Modifier.width(1.dp).fillMaxHeight().background(line))
+    half("Plan", plan, j3.ui.shadeColor(j3.ui.J3Palette.planGround), "Plan mode: read-only, the agent writes a plan first (⇧Tab)")
+  }
+}
+
+/**
+ * How much the agent may do unasked, as plain text: the mode in force and an arrow, amber in Full access. Its popup
+ * lists each mode with what it lets through, a warning in amber. A line that only says where the agent is cannot be picked.
+ */
+@Composable
+private fun PermissionsButton(state: ChatState, model: ChatViewModel) {
+  val colors = JewelTheme.globalColors
+  val amber = j3.ui.shadeColor(j3.ui.J3Palette.amber)
+  val entries = permissionEntries(state.shownModes)
+  val label = entries.entries.getOrNull(entries.selected)?.label ?: state.permissionMode.label
+  var open by remember { mutableStateOf(false) }
+  var closedAt by remember { mutableStateOf(0L) }
+  fun close() {
+    closedAt = System.currentTimeMillis()
+    open = false
+  }
+  Box {
+    QuietButton(permissionsTip(state.permissionMode), onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }) {
+      Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+           color = if (state.permissionMode == j3.permissions.PermissionMode.FULL_ACCESS) amber else colors.text.normal)
+      Text("▾", color = colors.text.info, maxLines = 1, softWrap = false)
+    }
+    if (!open) return@Box
+    androidx.compose.ui.window.Popup(
+      popupPositionProvider = PickerPosition, onDismissRequest = { close() }, properties = androidx.compose.ui.window.PopupProperties(focusable = true),
+      onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) close(); true } else false },
+    ) {
+      val shape = RoundedCornerShape(8.dp)
+      Column(Modifier.width(340.dp).background(colors.panelBackground, shape).border(1.dp, colors.borders.normal, shape).padding(6.dp)) {
+        for ((index, entry) in entries.entries.withIndex()) {
+          val on = index == entries.selected
+          val mode = entry.mode
+          Column(
+            Modifier.fillMaxWidth().background(if (on) j3.ui.themeColor(j3.ui.ThemeKeys.SELECTION, j3.ui.J3Palette.selection) else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(6.dp))
+              .clickable(enabled = mode != null && !on) { mode?.let { model.selectPermissionMode(it) }; close() }.padding(horizontal = 8.dp, vertical = 5.dp),
+          ) {
+            Text(entry.label, color = if (mode == null) colors.text.info else colors.text.normal)
+            if (mode != null) Text(mode.warning ?: mode.description, color = if (mode.warning != null) amber else colors.text.info, fontSize = 12.sp)
+          }
+        }
+      }
+    }
   }
 }
 

@@ -79,6 +79,79 @@ internal fun PillButton(label: String, primary: Boolean, tip: String?, modifier:
   if (tip == null) button() else Tooltip(tooltip = { Text(tip) }) { button() }
 }
 
+/**
+ * A button with no outline and no ground until the pointer is on it: a row of [content], such as a word and an arrow.
+ */
+@Composable
+internal fun QuietButton(tip: String?, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val button: @Composable () -> Unit = {
+    androidx.compose.foundation.layout.Row(
+      modifier.clip(RoundedCornerShape(6.dp)).background(if (hovered && enabled) themeColor(ThemeKeys.LINE, J3Palette.line) else Color.Transparent)
+        .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp, vertical = 3.dp),
+      horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = content,
+    )
+  }
+  if (tip == null) button() else Tooltip(tooltip = { Text(tip) }) { button() }
+}
+
+/** The one main button of a row: a disc on the accent with a picture, dim when it cannot be pressed. */
+@Composable
+internal fun RoundButton(tip: String, enabled: Boolean, onClick: () -> Unit, glyph: DrawScope.(Color) -> Unit) {
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val accent = shadeColor(J3Palette.accent)
+  Tooltip(tooltip = { Text(tip) }) {
+    Box(
+      Modifier.size(28.dp).clip(androidx.compose.foundation.shape.CircleShape).background(accent.copy(alpha = if (!enabled) 0.35f else if (hovered) 0.88f else 1f))
+        .hoverable(source).clickable(enabled = enabled, onClick = onClick).semantics { contentDescription = tip },
+      contentAlignment = Alignment.Center,
+    ) {
+      Canvas(Modifier.size(16.dp)) { glyph(shadeColor24(enabled)) }
+    }
+  }
+}
+
+private fun shadeColor24(enabled: Boolean): Color = Color.White.copy(alpha = if (enabled) 1f else 0.6f)
+
+/** An arrow up: send. */
+internal fun DrawScope.sendGlyph(ink: Color) {
+  stroke24(ink, 12f, 19f, 12f, 6f, 2.2f)
+  stroke24(ink, 6f, 12f, 12f, 6f, 2.2f)
+  stroke24(ink, 18f, 12f, 12f, 6f, 2.2f)
+}
+
+/** An arrow up to a line: send when the turn ends. */
+internal fun DrawScope.queueGlyph(ink: Color) {
+  stroke24(ink, 6f, 4f, 18f, 4f, 2.2f)
+  stroke24(ink, 12f, 20f, 12f, 9f, 2.2f)
+  stroke24(ink, 7f, 14f, 12f, 9f, 2.2f)
+  stroke24(ink, 17f, 14f, 12f, 9f, 2.2f)
+}
+
+/** A filled square: stop. */
+internal fun DrawScope.stopGlyph(ink: Color) {
+  val unit = size.width / 24f
+  drawRoundRect(ink, Offset(6 * unit, 6 * unit), androidx.compose.ui.geometry.Size(12 * unit, 12 * unit), androidx.compose.ui.geometry.CornerRadius(2 * unit))
+}
+
+/** A paperclip: attach. */
+internal fun DrawScope.clipGlyph(ink: Color) {
+  val unit = size.width / 24f
+  val path = androidx.compose.ui.graphics.Path().apply {
+    moveTo(20f * unit, 11f * unit)
+    lineTo(12f * unit, 19f * unit)
+    cubicTo(9.5f * unit, 21.5f * unit, 5f * unit, 17f * unit, 7.5f * unit, 14.5f * unit)
+    lineTo(15.5f * unit, 6.5f * unit)
+    cubicTo(17.5f * unit, 4.5f * unit, 20f * unit, 7f * unit, 18f * unit, 9f * unit)
+    lineTo(10.5f * unit, 16.5f * unit)
+    cubicTo(9.5f * unit, 17.5f * unit, 8.5f * unit, 16f * unit, 9.5f * unit, 15f * unit)
+    lineTo(16f * unit, 8.5f * unit)
+  }
+  drawPath(path, ink, style = androidx.compose.ui.graphics.drawscope.Stroke(1.8f * unit, cap = StrokeCap.Round))
+}
+
 /** A word on a rounded ground: `Approval`, `Plan mode · read-only`. */
 @Composable
 internal fun Pill(text: String, ground: Color, ink: Color, modifier: Modifier = Modifier) {
