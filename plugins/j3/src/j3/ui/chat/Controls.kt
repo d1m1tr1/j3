@@ -6,7 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -47,6 +49,41 @@ internal fun IconBox(tip: String, onClick: () -> Unit, modifier: Modifier = Modi
       Canvas(Modifier.size(if (size < 26.dp) 12.dp else 15.dp)) { glyph(if (enabled) ink else ink.copy(alpha = 0.4f)) }
     }
   }
+}
+
+/**
+ * A button with a word: the main one of its row on the accent ([primary]), any other in an outline. [tip] is its
+ * tooltip; none for null.
+ */
+@Composable
+internal fun PillButton(label: String, primary: Boolean, tip: String?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val shape = RoundedCornerShape(6.dp)
+  val accent = shadeColor(J3Palette.accent)
+  val ground = when {
+    primary -> if (hovered && enabled) accent.copy(alpha = 0.88f) else accent
+    hovered && enabled -> themeColor(ThemeKeys.HOVER, J3Palette.hover)
+    else -> Color.Transparent
+  }
+  val button: @Composable () -> Unit = {
+    Box(
+      modifier.clip(shape).background(ground.copy(alpha = if (enabled) ground.alpha else ground.alpha * 0.45f))
+        .border(1.dp, if (primary) Color.Transparent else shadeColor(J3Palette.strongLine), shape)
+        .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+      Text(label, color = if (primary) shadeColor(J3Palette.onAccent) else org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.normal.copy(alpha = if (enabled) 1f else 0.5f),
+           fontWeight = if (primary) androidx.compose.ui.text.font.FontWeight.Medium else null, maxLines = 1, softWrap = false)
+    }
+  }
+  if (tip == null) button() else Tooltip(tooltip = { Text(tip) }) { button() }
+}
+
+/** A word on a rounded ground: `Approval`, `Plan mode · read-only`. */
+@Composable
+internal fun Pill(text: String, ground: Color, ink: Color, modifier: Modifier = Modifier) {
+  Text(text, color = ink, fontSize = androidx.compose.ui.unit.TextUnit(12f, androidx.compose.ui.unit.TextUnitType.Sp), maxLines = 1, softWrap = false,
+       modifier = modifier.background(ground, RoundedCornerShape(9.dp)).padding(horizontal = 7.dp))
 }
 
 /** A line of a glyph drawn on a field of 24 by 24, as the boards draw theirs. */

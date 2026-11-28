@@ -434,6 +434,7 @@ private fun ToolCallView(item: TranscriptItem.ToolCall, onOpenDiff: (FileDiff) -
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel) {
   val state by model.state.collectAsState()
@@ -443,7 +444,7 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
     PlanCardView(plan) { model.answer(item.key, it) }
     return
   }
-  val card = approvalCard(item, tool, state.permissionMode)
+  val card = approvalCard(item, tool, state.permissionMode, alone = state.openRequests == 1)
   if (card.outcome != null) {
     // Answered: one quiet line, so a long thread is not a wall of old cards.
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -452,25 +453,25 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
     }
     return
   }
-  // The one thing in the thread waiting for the user: marked in the colour the list uses for "Approval".
-  val amber = j3.ui.statusColor(j3.ui.ThreadStatus.APPROVAL)
+  // The one thing in the thread waiting for the user: drawn in the colours the list uses for "Approval".
+  val shape = RoundedCornerShape(10.dp)
   Column(
-    Modifier.fillMaxWidth().background(amber.copy(alpha = 0.07f), RoundedCornerShape(8.dp)).border(1.dp, amber.copy(alpha = 0.45f), RoundedCornerShape(8.dp)).padding(12.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.askGround), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.askLine), shape).padding(12.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      // Why this request is asked in this mode is said when the pointer rests on the mark.
+      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(card.modeNote) }) {
+        Pill("Approval", j3.ui.shadeColor(j3.ui.J3Palette.amberGround), j3.ui.shadeColor(j3.ui.J3Palette.amber))
+      }
       Text(styled(card.heading), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-      Text(card.modeNote, color = amber.copy(alpha = 0.85f))
     }
     card.detail?.let {
-      Text(it, fontFamily = FontFamily.Monospace,
-           modifier = Modifier.fillMaxWidth().background(colors.panelBackground, RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 8.dp))
+      Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+           modifier = Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.window), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      for (button in card.buttons) {
-        if (button.primary) DefaultButton(onClick = { model.answer(item.key, button.id) }) { Text(button.label) }
-        else OutlinedButton(onClick = { model.answer(item.key, button.id) }) { Text(button.label) }
-      }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      for (button in card.buttons) PillButton(button.label, button.primary, button.tip) { model.answer(item.key, button.id) }
     }
   }
 }

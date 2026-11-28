@@ -72,6 +72,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.drawBehind
 import j3.permissions.description
 import j3.permissions.label
 import j3.review.ReviewComment
@@ -91,11 +93,14 @@ fun commentChip(comment: ReviewComment): String {
   return "${comment.path.substringAfterLast('/')}:$lines · “$note”"
 }
 
-/** A waiting follow-up as one line. */
+/** The queued message that ⌥↑ takes back into the box: the one that was queued last. */
+fun newestQueued(queued: List<QueuedMessage>): QueuedMessage? = queued.lastOrNull()
+
+/** A waiting follow-up as one line: `Queued: Also cover drag-and-drop of images.` */
 fun queuedLabel(message: QueuedMessage): String {
   val first = message.text.lineSequence().first()
   val files = message.attachments.size
-  return "Queued: “" + (if (first.length > 80) first.take(80) + "…" else first) + "”" +
+  return "Queued: " + (if (first.length > 80) first.take(80) + "…" else first) +
          (if (files == 0) "" else if (files == 1) " · ${message.attachments[0].name}" else " · $files attachments")
 }
 
@@ -366,6 +371,24 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
     }
     return true
   }
+  /** Takes a waiting message out of the queue and into the box, behind what is there. */
+  fun editQueued(id: String) {
+    // A message that went out in this very moment is simply not there to take. Not while a message is on its way
+    // out of the box: what is put in now would go with it, unseen.
+    if (sending) return
+    val taken = model.editQueued(id) ?: return
+    val merged = editedDraft(Draft(input.text.toString(), attachments), taken)
+    show(merged.text)
+    attachments = merged.attachments
+    recall = Recall()
+    scope.launch { sizes = sizes + model.sizes(taken.attachments) }
+  }
+  // Enter approves the open request only when it cannot have been meant for anything else: see [enterApproves].
+  var enterHeld by remember { mutableStateOf(false) }
+  /** When the card of the open request appeared, or the box last held or sent something: whichever is later. */
+  var quietSince by remember { mutableStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(state.enter?.key) { quietSince = System.currentTimeMillis() }
+  LaunchedEffect(Unit) { snapshotFlow { input.text.isEmpty() to attachments.isEmpty() }.collect { quietSince = System.currentTimeMillis() } }
   /** ↑ and ↓ through the thread's earlier messages; false when the key is not for recall. */
   fun recallKey(up: Boolean): Boolean {
     val (place, text) = recallStep(recall, input.text.toString(), model.recall(), up) ?: return false
@@ -373,34 +396,15 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
     show(text)
     return true
   }
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  // What waits behind the running turn, over the box and not in it.
+  for (message in state.queued) QueuedRow(message, { model.sendNow(message.id) }, { editQueued(message.id) }, { model.removeQueued(message.id) })
   Column(
     Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp))
       .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget).padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     state.newThread?.let { NewThreadRow(it, model) }
-    for (message in state.queued) {
-      Row(
-        Modifier.fillMaxWidth().background(colors.borders.normal.copy(alpha = 0.35f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(queuedLabel(message), maxLines = 1, modifier = Modifier.weight(1f))
-        Text("Send now", color = colors.outlines.focused, modifier = Modifier.clickable { model.sendNow(message.id) })
-        Text("Edit", color = colors.outlines.focused, modifier = Modifier.clickable {
-          // Out of the queue and into the box; a message that went out in this very moment is simply not there to take.
-          // Not while a message is on its way out of the box: what is put in now would go with it, unseen.
-          if (sending) return@clickable
-          val taken = model.editQueued(message.id) ?: return@clickable
-          val merged = editedDraft(Draft(input.text.toString(), attachments), taken)
-          show(merged.text)
-          attachments = merged.attachments
-          recall = Recall()
-          scope.launch { sizes = sizes + model.sizes(taken.attachments) }
-        })
-        Text("Remove", color = colors.text.info, modifier = Modifier.clickable { model.removeQueued(message.id) })
-      }
-    }
-    if (state.queued.isNotEmpty()) Text("Queued messages are not saved if j3 is closed.", color = colors.text.info)
     if (state.comments.isNotEmpty()) {
       // Review comments made in diffs and editors; they go out with the next message.
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -486,9 +490,24 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
         val plain = !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
         when {
           event.key == Key.Enter && !event.isShiftPressed -> {
-            if (event.type == KeyEventType.KeyDown) send()
+            if (event.type == KeyEventType.KeyUp) enterHeld = false
+            if (event.type == KeyEventType.KeyDown) {
+              val repeat = enterHeld
+              enterHeld = true
+              val approve = state.enter?.takeIf {
+                plain && enterApproves(input.text.isEmpty(), attachments.size + state.comments.size, menu, state.openRequests, System.currentTimeMillis() - quietSince, repeat)
+              }
+              if (approve != null) model.answer(approve.key, approve.choiceId)
+              else {
+                quietSince = System.currentTimeMillis()
+                send()
+              }
+            }
             true
           }
+          // ⌥↑ takes the message that was queued last back into the box.
+          event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && event.isAltPressed && !event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed ->
+            newestQueued(state.queued)?.let { editQueued(it.id); true } ?: false
           plain && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp -> recallKey(up = true)
           plain && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown -> recallKey(up = false)
           else -> false
@@ -526,6 +545,33 @@ fun Composer(state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Pa
       "${state.permissionMode.label}: ${state.permissionMode.warning ?: state.permissionMode.description}",
       color = if (state.permissionMode.warning != null) colors.text.warning else colors.text.info,
     )
+  }
+  if (state.queued.isNotEmpty()) Text("Queued messages are not saved if j3 is closed.", color = colors.text.info, fontSize = 11.sp)
+  }
+}
+
+/** A message that waits behind the running turn: one line in an outline of dashes, and at its right what can be done with it. */
+@Composable
+private fun QueuedRow(message: QueuedMessage, onSendNow: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
+  val line = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
+  val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
+  val dim = JewelTheme.globalColors.text.info
+  Row(
+    Modifier.fillMaxWidth().drawBehind {
+      val stroke = 1.dp.toPx()
+      drawRoundRect(line, topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2), size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))))
+    }.padding(horizontal = 10.dp, vertical = 5.dp),
+    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(queuedLabel(message), color = j3.ui.shadeColor(j3.ui.J3Palette.soft), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    @Composable fun action(label: String, tip: String, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
+      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) { Text(label, color = color, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onClick)) }
+    }
+    action("Send now", "Stop the running turn and send this message now", link, onSendNow)
+    action("Edit", "Edit the queued message (⌥↑)", link, onEdit)
+    action("Remove", "Remove from the queue", dim, onRemove)
   }
 }
 

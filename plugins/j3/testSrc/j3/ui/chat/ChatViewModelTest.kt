@@ -806,4 +806,22 @@ class ChatViewModelTest {
       assertEquals(QuickActions(emptyList(), canAdd = true), model.await { it.quick.scripts.isEmpty() }.quick)
     }
   }
+
+  @Test
+  fun `the state names the request and the one-time allow that Enter approves, while the turn waits on that one request`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      assertEquals(null, f.model.state.value.enter)
+      f.model.send("two-asks")
+      val waiting = f.model.await { it.enter != null }
+      assertEquals(1, waiting.openRequests)
+      val request = waiting.items.first { it.key == waiting.enter!!.key } as TranscriptItem.Permission
+      val choice = request.choices.first { it.id == waiting.enter!!.choiceId }
+      // Never a choice that keeps applying.
+      assertTrue(choice.allows && choice.once)
+      f.model.answer(waiting.enter!!.key, waiting.enter!!.choiceId)
+      // The request that was answered is no longer the one Enter is for.
+      f.model.await { it.enter?.key != request.key }
+    }
+  }
 }

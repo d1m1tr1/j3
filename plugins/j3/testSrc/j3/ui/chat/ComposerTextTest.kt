@@ -23,9 +23,9 @@ class ComposerTextTest {
 
   @Test
   fun `a queued message shows its first line`() {
-    assertEquals("Queued: “also update the README”", queuedLabel(QueuedMessage("q", "also update the README\nand the changelog")))
+    assertEquals("Queued: also update the README", queuedLabel(QueuedMessage("q", "also update the README\nand the changelog")))
     val long = queuedLabel(QueuedMessage("q", "x".repeat(300)))
-    assertEquals("Queued: “" + "x".repeat(80) + "…”", long)
+    assertEquals("Queued: " + "x".repeat(80) + "…", long)
   }
 
   @Test
@@ -51,7 +51,13 @@ class ComposerTextTest {
   @Test
   fun `a queued message with files says so`() {
     val log = j3.agents.Attachment("/x/error.log", "error.log", j3.agents.AttachmentKind.FILE)
-    assertEquals("Queued: “look” · error.log", queuedLabel(QueuedMessage("q", "look", listOf(log))))
-    assertEquals("Queued: “look” · 2 attachments", queuedLabel(QueuedMessage("q", "look", listOf(log, log.copy(path = "/y")))))
+    assertEquals("Queued: look · error.log", queuedLabel(QueuedMessage("q", "look", listOf(log))))
+    assertEquals("Queued: look · 2 attachments", queuedLabel(QueuedMessage("q", "look", listOf(log, log.copy(path = "/y")))))
+  }
+
+  @Test
+  fun `the newest queued message is the one a key takes back`() {
+    assertEquals("q2", newestQueued(listOf(QueuedMessage("q1", "a"), QueuedMessage("q2", "b")))?.id)
+    assertEquals(null, newestQueued(emptyList()))
   }
 }

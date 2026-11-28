@@ -93,6 +93,10 @@ data class ChatState(
   val continueLabel: String? = null,
   /** The mode menu as it is drawn: for an agent the user added it follows what the agent's session says. */
   val shownModes: j3.sessions.ShownModes = j3.sessions.ShownModes(permissionModes.map { j3.sessions.ModeEntry(it.label, it) }, permissionModes.indexOf(permissionMode).coerceAtLeast(0)),
+  /** How many requests wait for the user: approvals that are not answered, and the agent's question. */
+  val openRequests: Int = 0,
+  /** The request and the choice that a press of Enter in an empty box approves; null when there is none: see [ApprovalCard.enterChoice]. */
+  val enter: EnterApproval? = null,
   /** The turn the thread is in: see [turnOf]. 0 before its first message. */
   val turn: Int = 0,
   /** The mode the thread had when it went into plan mode; null when it is not known. */
@@ -104,6 +108,9 @@ data class ChatState(
   /** The thread has a branch of its own, which the title bar shows with the folder. */
   val placeHasBranch: Boolean = false,
 )
+
+/** The one-time allow [choiceId] of the request [key]. */
+data class EnterApproval(val key: String, val choiceId: String)
 
 /** A `j3.json` as it was read for the user to change: the [folder] it is in, its [text] (null for no file), and what it declares. */
 class CommandsFile(
@@ -744,7 +751,17 @@ class ChatViewModel(
     val facts = rowFacts?.takeIf { it.path == thread?.projectPath }
     val scripts = quick?.takeIf { it.workDir == thread?.workDir }
     val scratch = facts?.scratch ?: scripts?.scratch
+    val question = openQuestion(items, running)
+    val asked = items.filter { it is TranscriptItem.Permission && !it.resolved }.map { it as TranscriptItem.Permission }
+    val mode = thread?.permissionMode ?: PermissionMode.SUPERVISED
+    // Only in a turn that runs: a request that a turn left behind when it was cut off is answered by hand.
+    val enter = asked.singleOrNull()?.takeIf { running && question == null }?.let { request ->
+      val tool = items.firstOrNull { it.key == request.toolCallKey } as? TranscriptItem.ToolCall
+      if (planCard(request, tool) != null) null else approvalCard(request, tool, mode).enterChoice?.let { EnterApproval(request.key, it) }
+    }
     return ChatState(
+      openRequests = asked.size + (if (question != null) 1 else 0),
+      enter = enter,
       turn = turnOf(items),
       modeBeforePlan = thread?.modeBeforePlan,
       quick = if (scripts == null) QuickActions.NONE else quickActions(scripts.actions, scripts.scratch),
@@ -771,7 +788,7 @@ class ChatViewModel(
       workDir = thread?.workDir,
       commands = session.commands.value,
       canSteer = session.canSteer.value,
-      question = openQuestion(items, running),
+      question = question,
       usage = thread?.usage,
       limit = thread?.let { limitBanner(it, agent?.name ?: agentName, now()) },
       continueLabel = thread?.let { continueLabel(it) },

@@ -6,15 +6,40 @@ import j3.permissions.label
 import j3.threads.TranscriptItem
 
 /** One choice on an approval card. [primary] marks the one drawn as the default. */
-data class ApprovalButton(val id: String, val label: String, val primary: Boolean)
+data class ApprovalButton(
+  val id: String, val label: String, val primary: Boolean,
+  /** What the agent calls this choice: the button's tooltip. */
+  val tip: String = label,
+)
 
 /**
  * A permission request as the chat shows it. While it is open: what is being asked, why this mode asks, what exactly
  * it is about, and the choices. Once answered, [outcome] is the one line left of it.
  */
-data class ApprovalCard(val heading: String, val modeNote: String, val detail: String?, val buttons: List<ApprovalButton>, val outcome: String?)
+data class ApprovalCard(
+  val heading: String, val modeNote: String, val detail: String?, val buttons: List<ApprovalButton>, val outcome: String?,
+  /**
+   * The choice the Enter key picks: the one-time allow of a request for one command or one edit, when no other
+   * request is open. Null for every other request: its buttons are pressed by hand. Never a choice that keeps applying.
+   */
+  val enterChoice: String? = null,
+)
 
-fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?, mode: PermissionMode): ApprovalCard {
+/** How long a card must have been on show, and the box left alone, before Enter approves. */
+const val ENTER_APPROVES_AFTER_MS = 1_000L
+
+/**
+ * Whether a press of Enter in the message box approves the open request. Only when nothing could be meant to be
+ * sent or picked: the box is empty ([boxEmpty]) and holds no chip ([chips]: attachments and review comments), no
+ * menu is open, exactly one request is open and it has a one-time allow for Enter ([oneTimeAllow]: see
+ * [ApprovalCard.enterChoice]). [shownForMs] is how long the card has been on show and the box has been empty and
+ * untouched, whichever is shorter: a press just after the card appeared, or just after a message was sent, was not
+ * meant for the card. [repeat] is a key that is held down. In every other case Enter does what it did before.
+ */
+fun enterApproves(boxEmpty: Boolean, chips: Int, menuOpen: Boolean, openRequests: Int, shownForMs: Long, repeat: Boolean, oneTimeAllow: Boolean = true): Boolean =
+  boxEmpty && chips == 0 && !menuOpen && openRequests == 1 && oneTimeAllow && shownForMs >= ENTER_APPROVES_AFTER_MS && !repeat
+
+fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?, mode: PermissionMode, alone: Boolean = true): ApprovalCard {
   val lines = item.title.lines()
   val question = lines.first()
   // What j3 judged the request to be, when the transcript says; older ones only have the announced tool call.
@@ -37,10 +62,18 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
     // A command, or anything else: what the agent called it, and under it every file the request names.
     else -> (listOf(tool.title) + paths).joinToString("\n")
   }
-  // Allow once, then the choice that keeps applying, then the refusals; the labels stay the agent's own, because what
-  // "always" covers is the agent's rule and not j3's.
+  // Allow once, then the choice that keeps applying, then the refusals. The one-time allow is `Approve` and the first
+  // one-time refusal `Decline`; every other label stays the agent's own, because what "always" covers is the agent's
+  // rule and not j3's. With no one-time allow nothing is renamed: j3 does not say what the agent's choices mean then.
   val ordered = item.choices.filter { it.allows && it.once } + item.choices.filter { it.allows && !it.once } + item.choices.filter { !it.allows }
   val default = item.choices.firstOrNull { it.allows && it.once }
+  val decline = item.choices.firstOrNull { !it.allows && it.once }?.takeIf { default != null }
+  val one = when (kind) {
+    "execute" -> true
+    "edit" -> paths.size <= 1
+    else -> false
+  }
+  val enter = default?.id?.takeIf { !item.resolved && alone && one && !mismatch && tool != null }
   val chosen = item.choices.firstOrNull { it.id == item.chosenId }
   val outcome = when {
     !item.resolved -> null
@@ -62,8 +95,16 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
       PermissionMode.FULL_ACCESS -> "Full access"
     },
     detail = detail,
-    buttons = ordered.map { ApprovalButton(it.id, it.label, primary = it == default) },
+    buttons = ordered.map {
+      val label = when (it) {
+        default -> if (enter != null) "Approve ⏎" else "Approve"
+        decline -> "Decline"
+        else -> it.label
+      }
+      ApprovalButton(it.id, label, primary = it == default, tip = it.label)
+    },
     outcome = outcome,
+    enterChoice = enter,
   )
 }
 

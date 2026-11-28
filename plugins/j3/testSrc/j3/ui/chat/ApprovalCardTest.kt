@@ -55,18 +55,74 @@ class ApprovalCardTest {
   }
 
   @Test
-  fun `buttons are the agent's own choices, allow once first, the lasting one second, refusals last`() {
+  fun `the one-time allow is Approve, the first one-time refusal is Decline, and every other choice keeps the agent's word`() {
     val card = approvalCard(ask(reject, always, allow), tool("execute", "Run x"), PermissionMode.SUPERVISED)
-    assertEquals(listOf("Allow", "Always allow this command", "Reject"), card.buttons.map { it.label })
+    assertEquals(listOf("Approve ⏎", "Always allow this command", "Decline"), card.buttons.map { it.label })
     assertEquals(listOf("allow", "always", "reject"), card.buttons.map { it.id })
     assertEquals(listOf(true, false, false), card.buttons.map { it.primary })
+    // What the agent called each choice is its tooltip.
+    assertEquals(listOf("Allow", "Always allow this command", "Reject"), card.buttons.map { it.tip })
   }
 
   @Test
-  fun `with only a lasting allow on offer, that is not dressed up as the default`() {
+  fun `of two refusals the first one-time one is Decline and the other keeps the agent's word`() {
+    val why = PermissionChoice("reject-why", "Reject and say why", allows = false, once = true)
+    val never = PermissionChoice("never", "Never allow", allows = false, once = false)
+    val card = approvalCard(ask(never, reject, why, allow), tool("execute", "Run x"), PermissionMode.SUPERVISED)
+    assertEquals(listOf("Approve ⏎", "Never allow", "Decline", "Reject and say why"), card.buttons.map { it.label })
+    assertEquals(listOf("allow", "never", "reject", "reject-why"), card.buttons.map { it.id })
+  }
+
+  @Test
+  fun `with no one-time allow on offer nothing is the default and every word is the agent's`() {
     // The one-click default must never be the choice that keeps applying.
     val card = approvalCard(ask(always, reject), tool("execute", "Run x"), PermissionMode.SUPERVISED)
     assertEquals(listOf(false, false), card.buttons.map { it.primary })
+    assertEquals(listOf("Always allow this command", "Reject"), card.buttons.map { it.label })
+    assertNull(card.enterChoice)
+  }
+
+  @Test
+  fun `Enter is for the one-time allow of one command or one edit, and for nothing else`() {
+    assertEquals("allow", approvalCard(ask(always, allow, reject), tool("execute", "Run x"), PermissionMode.SUPERVISED).enterChoice)
+    assertEquals("allow", approvalCard(ask(allow, reject), tool("edit", "Edit a", "/r/a.kt"), PermissionMode.SUPERVISED).enterChoice)
+    // Several files, a deletion, a read, something j3 has no word for, j3's own question: the button is pressed by hand.
+    for (card in listOf(
+      approvalCard(ask(allow, reject), tool("edit", "Edit 2 files", "/r/a.kt", "/r/b.kt"), PermissionMode.SUPERVISED),
+      approvalCard(ask(allow, reject), tool("delete", "Delete x", "/r/x"), PermissionMode.SUPERVISED),
+      approvalCard(ask(allow, reject), tool("read", "Read x", "/r/x"), PermissionMode.SUPERVISED),
+      approvalCard(ask(allow, reject, title = "Use the browser?"), tool("other", "Browser"), PermissionMode.SUPERVISED),
+      approvalCard(ask(allow, reject, title = "Run this repository's setup scripts in the new worktree?"), null, PermissionMode.SUPERVISED),
+      // The request is not what the agent announced.
+      approvalCard(ask(allow, reject).copy(kind = "other", kindMismatch = true), tool("execute", "Run x"), PermissionMode.SUPERVISED),
+      // Another request is open too.
+      approvalCard(ask(allow, reject), tool("execute", "Run x"), PermissionMode.SUPERVISED, alone = false),
+    )) {
+      assertNull(card.enterChoice)
+      assertEquals("Approve", card.buttons.first().label)
+      assertEquals(true, card.buttons.first().primary)
+    }
+    // An answered request has no key.
+    assertNull(approvalCard(ask(allow, reject, chosen = "allow", resolved = true), tool("execute", "Run x"), PermissionMode.SUPERVISED).enterChoice)
+  }
+
+  @Test
+  fun `Enter approves only with an empty box, no chip, no menu, one request, a card that has been there, and a first press`() {
+    fun enter(boxEmpty: Boolean = true, chips: Int = 0, menuOpen: Boolean = false, openRequests: Int = 1, shownForMs: Long = 5_000, repeat: Boolean = false, oneTimeAllow: Boolean = true) =
+      enterApproves(boxEmpty, chips, menuOpen, openRequests, shownForMs, repeat, oneTimeAllow)
+    assertEquals(true, enter())
+    assertEquals(true, enter(shownForMs = 1_000))
+    assertEquals(false, enter(boxEmpty = false))
+    assertEquals(false, enter(chips = 1))
+    assertEquals(false, enter(menuOpen = true))
+    assertEquals(false, enter(openRequests = 2))
+    assertEquals(false, enter(openRequests = 0))
+    // The card has just appeared, or something was just typed or sent: the press was not meant for it.
+    assertEquals(false, enter(shownForMs = 999))
+    assertEquals(false, enter(shownForMs = -5))
+    // A key that is held down.
+    assertEquals(false, enter(repeat = true))
+    assertEquals(false, enter(oneTimeAllow = false))
   }
 
   @Test
