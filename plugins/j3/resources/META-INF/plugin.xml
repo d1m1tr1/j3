@@ -53,6 +53,8 @@
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
     <!-- The list of themes: j3 Dark, Light, Dark, High Contrast. The platform's other themes carry the names of other products. -->
     <applicationService serviceInterface="com.intellij.ide.ui.ThemeListProvider" serviceImplementation="j3.ui.J3ThemeListProvider" overrides="true"/>
+    <applicationService serviceInterface="com.intellij.openapi.editor.colors.EditorColorSchemesSorter" serviceImplementation="j3.ui.J3EditorSchemesSorter"
+                        overrides="true"/>
     <statusBarWidgetFactory id="j3.Status" implementation="j3.ui.J3StatusWidgetFactory" order="before j3.Usage"/>
     <statusBarWidgetFactory id="j3.Usage" implementation="j3.ui.UsageWidgetFactory" order="last"/>
     <notificationGroup displayType="BALLOON" id="j3.threads"/>

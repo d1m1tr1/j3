@@ -31,3 +31,18 @@ class ThemeOfferTest {
     assertEquals(null, offeredThemes(listOf("j3 Dark"), current = "Gone").kept)
   }
 }
+
+class SchemeOfferTest {
+  private val schemes = listOf("Islands Dark", "Light", "Dark", "High contrast", "Darcula", "Darcula Contrast", "IntelliJ Light", "My colours")
+
+  @Test
+  fun `the colours of the editor are offered without the ones named after another product`() {
+    assertEquals(listOf("Islands Dark", "Light", "Dark", "High contrast", "My colours"), offeredSchemes(schemes, current = "Islands Dark"))
+  }
+
+  @Test
+  fun `a user on colours that are not offered keeps them in their own list`() {
+    assertEquals(listOf("Islands Dark", "Light", "Dark", "High contrast", "Darcula", "My colours"), offeredSchemes(schemes, current = "Darcula"))
+    assertEquals(listOf("Islands Dark", "Light", "Dark", "High contrast", "IntelliJ Light", "My colours"), offeredSchemes(schemes, current = "IntelliJ Light"))
+  }
+}

@@ -1629,6 +1629,9 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev branding: help=$help")
     val themes = com.intellij.ide.ui.ThemeListProvider.getInstance().getShownThemes().infos.flatMap { it.items }.map { it.name }
     LOG.info("j3 dev branding: themes=$themes now=${com.intellij.ide.ui.LafManager.getInstance().currentUIThemeLookAndFeel?.name}")
+    val schemes = com.intellij.openapi.editor.colors.EditorColorSchemesSorter.getInstance()
+      .getOrderedSchemesFromArray(com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().allSchemes).items.map { it.displayName }
+    LOG.info("j3 dev branding: editor colours=$schemes now=${com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme.displayName}")
     val keymaps = com.intellij.openapi.keymap.ex.KeymapManagerEx.getInstanceEx().allKeymaps.map { it.presentableName }
     LOG.info("j3 dev branding: keymaps=$keymaps")
     LOG.info("j3 dev branding: settings=${j3.settings.j3SettingsPages(project).map { it.displayName }}")
@@ -1642,7 +1645,7 @@ internal class DevCommands : ProjectActivity {
         val value = try { getter.invoke(urls) } catch (_: java.lang.reflect.InvocationTargetException) { return@mapNotNull null } ?: return@mapNotNull null
         @Suppress("UNCHECKED_CAST")
         val page = if (value is Function1<*, *>) (value as Function1<String, Any?>).invoke("top") else value
-        "${getter.name.removePrefix("get")}=$page"
+        "${getter.name.removePrefix("get")}=${(page as? com.intellij.platform.ide.customization.FeedbackReporter)?.destinationDescription ?: page}"
       }
     LOG.info("j3 dev branding: product='${names.fullProductName}' motto='${names.motto}' company='${com.intellij.openapi.application.ApplicationInfo.getInstance().companyName}' pages=$pages")
     val named = actions.getActionIdList("").mapNotNull { id ->

@@ -63,13 +63,39 @@ fun offeredThemes(installed: List<String>, current: String?): ThemeOffer {
   return ThemeOffer(offered, current?.takeIf { it in installed && it !in offered })
 }
 
-/** The list of themes of the Appearance page and of the quick switch: [offeredThemes] in place of all the platform has. */
+/**
+ * The list of themes of the Appearance page and of the quick switch: [offeredThemes] in place of all the platform has.
+ * The theme that is kept for its user is the one that was on when the list was first asked for, until the app is
+ * started again: the platform builds the list of the Appearance page once, and every list says the same.
+ */
 internal class J3ThemeListProvider : com.intellij.ide.ui.ThemeListProvider {
+  private val onAtFirst: String? by lazy { LafManager.getInstance().currentUIThemeLookAndFeel?.id }
+
   override fun getShownThemes(): com.intellij.openapi.editor.colors.Groups<com.intellij.ide.ui.laf.UIThemeLookAndFeelInfo> {
-    val manager = LafManager.getInstance()
-    val installed = manager.installedThemes.toList()
-    val offer = offeredThemes(installed.map { it.id }, manager.currentUIThemeLookAndFeel?.id)
+    val installed = LafManager.getInstance().installedThemes.toList()
+    val offer = offeredThemes(installed.map { it.id }, onAtFirst)
     fun themes(ids: List<String>) = ids.mapNotNull { id -> installed.firstOrNull { it.id == id } }
     return com.intellij.openapi.editor.colors.Groups.create(listOf(themes(offer.offered), themes(listOfNotNull(offer.kept))).filter { it.isNotEmpty() })
+  }
+}
+
+/**
+ * The colours of the editor that j3 offers, by name, out of [names] and in their order. The ones named after another
+ * product are not offered: Darcula and its kin, and what carries one of the four names. A user who is on one of
+ * them ([current]) keeps it in their own list.
+ */
+fun offeredSchemes(names: List<String>, current: String?): List<String> =
+  names.filter { it == current || (j3.foreignNames(it).isEmpty() && !it.contains("Darcula", ignoreCase = true)) }
+
+/** The colours of the editor in the lists of the Appearance page and of the quick switch: the platform's order, and [offeredSchemes] of it. */
+internal class J3EditorSchemesSorter : com.intellij.openapi.editor.colors.EditorColorSchemesSorter {
+  private val platform = com.intellij.openapi.editor.colors.impl.EditorColorSchemesSorterImpl()
+
+  override fun getOrderedSchemes(schemesMap: Map<String, com.intellij.openapi.editor.colors.EditorColorsScheme>): com.intellij.openapi.editor.colors.Groups<com.intellij.openapi.editor.colors.EditorColorsScheme> {
+    val groups = platform.getOrderedSchemes(schemesMap)
+    val current = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme.displayName
+    val offered = offeredSchemes(groups.items.map { it.displayName }, current).toSet()
+    return com.intellij.openapi.editor.colors.Groups(
+      groups.infos.map { com.intellij.openapi.editor.colors.Groups.GroupInfo(it.items.filter { scheme -> scheme.displayName in offered }, it.title) }.filter { it.items.isNotEmpty() })
   }
 }
