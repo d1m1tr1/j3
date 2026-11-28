@@ -28,19 +28,23 @@ private fun otherCase(name: String): String? = sequenceOf(name.uppercase(Locale.
  * one, else one of the first entries with a letter. False when the folder has no such entry.
  */
 internal fun foldsCase(folder: Path): Boolean {
-  fun asked(name: String): Boolean? {
-    val other = otherCase(name) ?: return null
-    val key = fileKey(folder.resolve(name)) ?: return null
-    return fileKey(folder.resolve(other)) == key
-  }
-  asked(".git")?.let { return it }
   val names = try {
-    Files.newDirectoryStream(folder).use { all -> all.asSequence().take(PROBE_ENTRIES).map { it.fileName.toString() }.toList() }
+    Files.newDirectoryStream(folder).use { all -> all.mapTo(LinkedHashSet()) { it.fileName.toString() } }
   }
   catch (_: IOException) {
     return false
   }
-  return names.firstNotNullOfOrNull { asked(it) } ?: false
+  catch (_: java.nio.file.DirectoryIteratorException) {
+    return false
+  }
+  fun asked(name: String): Boolean? {
+    val other = otherCase(name) ?: return null
+    // Listed under both: two entries, also when they are two names for the same bytes.
+    if (other in names) return false
+    val key = fileKey(folder.resolve(name)) ?: return null
+    return fileKey(folder.resolve(other)) == key
+  }
+  return (sequenceOf(".git").filter { it in names } + names.asSequence().take(PROBE_ENTRIES)).firstNotNullOfOrNull { asked(it) } ?: false
 }
 
 private const val PROBE_ENTRIES = 64
@@ -60,11 +64,16 @@ private val ONE_SPELLING = System.getProperty("os.name").startsWith("Mac", ignor
  * folds case ([folds]).
  *
  * A path is compared step by step, so `Dir/x` and `dir/x` are one entry where `Dir` and `dir` are.
+ *
+ * Two paths of one snapshot that are one entry cannot both be put back. A path of one snapshot and a path of
+ * another that are one entry can: the file was given the other name, and a restore removes the one and writes the other.
  */
 internal class SameEntries(private val root: Path, private val folds: Boolean = foldsCase(root)) {
   /** A folder: the names it [listed] when it was first asked about, and the key of each name asked for. */
   private class Folder(val listed: Set<String>?) {
     val keys = HashMap<String, String>()
+    var byText: Map<String, List<String>>? = null
+    var byFile: Map<Any, List<String>>? = null
   }
 
   private val folders = HashMap<String, Folder>()
@@ -87,8 +96,26 @@ internal class SameEntries(private val root: Path, private val folds: Boolean = 
   /** Whether [path] is the entry with the key [key], or lies in it. */
   fun atOrIn(path: String, key: String): Boolean = key(path).let { it == key || it.startsWith("$key/") }
 
-  /** The paths among [paths] that are one entry with another of them, each such entry's paths together. */
-  fun groups(paths: Collection<String>): List<List<String>> = paths.distinct().groupBy { key(it) }.values.filter { it.size > 1 }
+  /** Whether [path] is an entry with one of [keys], or lies in one. */
+  fun within(path: String, keys: Set<String>): Boolean = keys.isNotEmpty() && key(path).let { key -> key in keys || above(key).any { it in keys } }
+
+  /** The keys of the folders that the entry with [key] lies in, the outermost first. */
+  private fun above(key: String): Sequence<String> = generateSequence(key.indexOf('/')) { key.indexOf('/', it + 1) }.takeWhile { it >= 0 }.map { key.substring(0, it) }
+
+  /**
+   * The entries that the files [paths] of one snapshot cannot all have on this disk, by key, each with its paths:
+   * two or more paths that are one entry, and a path that is a file with the paths that lie in it.
+   */
+  fun conflicts(paths: Collection<String>): Map<String, List<String>> {
+    val byKey = LinkedHashMap<String, MutableList<String>>()
+    for (path in paths.distinct()) byKey.getOrPut(key(path)) { ArrayList() } += path
+    val found = LinkedHashMap<String, MutableList<String>>()
+    for ((key, same) in byKey) {
+      val entry = above(key).firstOrNull { it in byKey } ?: key.takeIf { same.size > 1 } ?: continue
+      found.getOrPut(entry) { ArrayList(if (entry == key) emptyList() else byKey.getValue(entry)) } += same
+    }
+    return found.mapValues { it.value.distinct() }
+  }
 
   private fun nameKey(folder: Folder, at: Path, name: String): String = folder.keys.getOrPut(name) {
     val spelled = spelled(name)
@@ -96,8 +123,10 @@ internal class SameEntries(private val root: Path, private val folds: Boolean = 
     if (listed != null && spelled in listed) return@getOrPut "=$spelled"
     val file = fileKey(at.resolve(name)) ?: return@getOrPut "~" + if (folds) folded(name) else spelled
     // It is there, and the folder does not list it under this name: it is one of the listed entries.
-    val text = folded(name)
-    val entry = listed?.filter { folded(it) == text && fileKey(at.resolve(it)) == file }?.singleOrNull() ?: listed?.filter { fileKey(at.resolve(it)) == file }?.minOrNull()
+    val alike = (folder.byText ?: listed.orEmpty().groupBy { folded(it) }.also { folder.byText = it })[folded(name)].orEmpty()
+    // The disk may fold a letter that this text does not: then the listed entries are asked, once for the folder.
+    val entry = alike.filter { fileKey(at.resolve(it)) == file }.singleOrNull()
+                ?: (folder.byFile ?: listed.orEmpty().mapNotNull { other -> fileKey(at.resolve(other))?.let { it to other } }.groupBy({ it.first }, { it.second }).also { folder.byFile = it })[file]?.minOrNull()
     // Not told which entry: the names that lead to this file count as one.
     if (entry == null) "#$file" else "=$entry"
   }

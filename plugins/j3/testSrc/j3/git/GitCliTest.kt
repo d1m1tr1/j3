@@ -412,7 +412,16 @@ class GitCliTest {
     assertEquals(null to false, found(null))
     // A folder that is not there has no git.
     assertEquals(null to true, found(own.parent.toString(), dir.resolve("gone")))
+    // A link that is given a place in the folder since it was found is passed over from then on.
+    val other = program(dir.resolve("bin2"))
+    val swap = Files.createDirectories(dir.resolve("swap")).resolve("git")
+    Files.createSymbolicLink(swap, other)
+    assertEquals(swap.toString() to false, found(swap.parent.toString()))
+    Files.delete(swap)
+    Files.createSymbolicLink(swap, inside)
+    assertEquals(null to true, found(swap.parent.toString()))
     // A git that is gone is looked for again.
+    assertEquals(own.toString() to false, found("$empty:${own.parent}"))
     Files.delete(own)
     assertEquals(null to false, found("$empty:${own.parent}"))
     val shim = java.nio.file.Path.of("/usr/bin/git")
@@ -444,6 +453,11 @@ class GitCliTest {
         assertEquals(null, gitFields(work.toString(), 5, "--version"), path)
         assertFalse(Files.exists(marker), "the git of the folder was started with the search path $path")
       }
+      // A folder inside the work folder, as a submodule is: a file of the work folder is no git for it either.
+      val sub = Files.createDirectories(work.resolve("sub"))
+      searchPathForGit = "$work:$empty"
+      assertEquals(NOT_ALONE, showGit(sub.toString(), "--version", folder = work.toString()).errors)
+      assertFalse(Files.exists(marker), "the git of the work folder was started for a folder inside it")
       // No git anywhere: nothing runs, and that is not an answer.
       searchPathForGit = empty.toString()
       org.junit.jupiter.api.Assertions.assertThrows(GitUnavailable::class.java) { showGit(work.toString(), "--version") }

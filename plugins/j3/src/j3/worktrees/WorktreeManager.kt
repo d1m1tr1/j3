@@ -161,7 +161,8 @@ class WorktreeManager(
    */
   private fun uncommittedInSubmodules(top: Path, folder: Path, depth: Int): Int {
     val staged = try {
-      beforeGit?.invoke(folder.toString(), listOf("ls-files", "--stage", "-z")) ?: showGit(folder.toString(), "ls-files", "--stage", "-z", maxOutputBytes = MAX_INDEX_LIST_BYTES)
+      beforeGit?.invoke(folder.toString(), listOf("ls-files", "--stage", "-z"))
+      ?: showGit(folder.toString(), "ls-files", "--stage", "-z", maxOutputBytes = MAX_INDEX_LIST_BYTES, folder = top.toString())
     }
     catch (_: GitUnavailable) {
       throw WorktreeException("git was not found. Install git to use worktrees.")
@@ -181,8 +182,11 @@ class WorktreeManager(
       // Not checked out: nothing can be changed in it.
       val submodule = submoduleFolder(top, folder, path) ?: continue
       if (depth <= 0) throw WorktreeException("$folder has submodules inside submodules, deeper than j3 looks.")
-      count += read(submodule.toString(), "status", "--porcelain", "--untracked-files=all", SUBMODULES).orThrow().lines().count { it.isNotBlank() }
+      // The git for it is no file of the worktree, as for the worktree itself.
+      count += git(submodule.toString(), "status", "--porcelain", "--untracked-files=all", SUBMODULES, reading = true, within = top.toString()).orThrow().lines().count { it.isNotBlank() }
       count += uncommittedInSubmodules(top, submodule, depth - 1)
+      // The answers count only when the path still leads to the folder that was asked.
+      if (submoduleFolder(top, folder, path) != submodule) throw WorktreeException("The submodule $path of $folder changed while j3 looked at it.")
     }
     return count
   }
@@ -268,9 +272,10 @@ class WorktreeManager(
   /** A command that only reads: it runs nothing that the repository is set up to run ([showGit]). */
   private fun read(dir: String, vararg args: String): GitResult = git(dir, *args, reading = true)
 
-  private fun git(dir: String, vararg args: String, reading: Boolean = false): GitResult {
+  /** [within]: for a command that only reads, the worktree that [dir] lies in, when it is not [dir] itself. */
+  private fun git(dir: String, vararg args: String, reading: Boolean = false, within: String = dir): GitResult {
     val run = try {
-      beforeGit?.invoke(dir, args.toList()) ?: if (reading) showGit(dir, *args) else runGit(dir, *args)
+      beforeGit?.invoke(dir, args.toList()) ?: if (reading) showGit(dir, *args, folder = within) else runGit(dir, *args)
     }
     catch (_: GitUnavailable) {
       throw WorktreeException("git was not found. Install git to use worktrees.")

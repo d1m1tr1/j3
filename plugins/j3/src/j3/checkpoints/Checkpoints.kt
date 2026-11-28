@@ -29,8 +29,8 @@ data class Checkpoint(val index: Int, val commit: String, val label: String, val
 /**
  * What a restore did. [restored] files were written and [deleted] files removed. [safety] is the snapshot of the folder
  * as it was before. [skipped] paths were left as they are: a file git ignores lies there, or a repository of its
- * own; a link there cannot be made, or something lies in the place of such a link; or the path is one entry on
- * this disk with another path of a snapshot.
+ * own; a link there cannot be made, or something lies in the place of such a link; or a snapshot has the path and
+ * another path that is the same entry on this disk.
  * [problem] says why the restore stopped before its end; null when it did not. [unnamed] files were left as they
  * are too: their names are not valid UTF-8, and no snapshot of j3 has them.
  */
@@ -263,7 +263,8 @@ class Checkpoints(
    *
    * What a restore leaves is settled before the first change. A link that cannot be made is read from the snapshot
    * first, and nothing in its place is removed for it. Two paths of the snapshots that are one entry on this disk
-   * (`A` and `a`) are both left: a change at one would be a change at the other.
+   * (`A` and `a`) in one snapshot are both left: a change at one would be a change at the other. So are a file
+   * and a path inside it. A file that has another case in [target] than in the folder is given that name back.
    *
    * Null when nothing was done: [target] is not a snapshot of this thread, or the folder could not be snapshotted.
    * The caller makes sure that no turn runs.
@@ -299,19 +300,27 @@ class Checkpoints(
     val done = withScratch { scratch ->
       // What stays as it is, is settled before the first change: nothing is removed to make way for what is then not made.
       val entries = SameEntries(root)
-      val left = try {
-        LinkedHashSet(sameOnDisk(settings, entries, safety, target, changes) + linksNotMade(settings, scratch, changes))
+      val left = LinkedHashSet<String>()
+      val leftKeys = HashSet<String>()
+      try {
+        for ((key, paths) in sameOnDisk(settings, entries, safety, target, changes)) {
+          leftKeys += key
+          left += paths
+        }
+        for (path in linksNotMade(settings, scratch, changes)) {
+          leftKeys += entries.key(path)
+          left += path
+        }
       }
       catch (e: IOException) {
         return@withScratch RestoreResult(0, 0, safety, problem = (e.message ?: e.javaClass.simpleName).trimEnd('.') + ".")
       }
       skipped += left
-      val leftKeys = left.map { entries.key(it) }.toSet()
       for ((facts, path) in changes) {
         val file = inside(root, path)
         when {
           // A path that stays, and everything in it: neither removed nor written.
-          leftKeys.isNotEmpty() && leftKeys.any { entries.atOrIn(path, it) } -> if (path !in left) skipped += path
+          entries.within(path, leftKeys) -> if (path !in left) skipped += path
           // A repository inside the folder is not j3's to change, and a path that leaves the folder is nobody's.
           file == null || facts[0] == GITLINK || facts[1] == GITLINK || nested.any { path.startsWith("$it/") } || insideNested(root, file, repositories) -> skipped += path
           facts[4] == "D" -> deletions += path to file
@@ -339,24 +348,24 @@ class Checkpoints(
   }
 
   /**
-   * The paths of the two snapshots of a restore that are one entry on this disk with another path ([SameEntries]),
-   * where the restore would change that entry or something in it. Removing or writing one of them would remove or
-   * write the other. Fails when git cannot list a snapshot.
+   * The entries that a snapshot of a restore cannot have on this disk as it names them, where the restore would
+   * change the entry or something in it: by key, each with its paths ([SameEntries.conflicts]). The snapshot names
+   * two paths that are one entry here, or a file and a path inside it. Removing or writing one of them would remove
+   * or write the other. Fails when git cannot list a snapshot.
    */
-  private fun sameOnDisk(settings: Map<String, String>, entries: SameEntries, safety: Checkpoint, target: Checkpoint, changes: List<Pair<List<String>, String>>): List<String> {
-    val names = LinkedHashSet<String>()
+  private fun sameOnDisk(
+    settings: Map<String, String>, entries: SameEntries, safety: Checkpoint, target: Checkpoint, changes: List<Pair<List<String>, String>>,
+  ): Map<String, List<String>> {
+    val found = LinkedHashMap<String, List<String>>()
     for (commit in listOf(safety.commit, target.commit)) {
       val listed = git(settings, "ls-tree", "-r", "-z", "--name-only", commit, maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
       if (!listed.ok) throw IOException(listed.reason())
-      listed.rawFields().mapNotNullTo(names) { j3.git.textOrNull(it) }
+      for ((key, paths) in entries.conflicts(listed.rawFields().mapNotNull { j3.git.textOrNull(it) })) found[key] = (found[key].orEmpty() + paths).distinct()
     }
-    val groups = entries.groups(names)
-    if (groups.isEmpty()) return emptyList()
-    val changed = changes.map { entries.key(it.second) }
-    return groups.filter { group ->
-      val key = entries.key(group.first())
-      changed.any { it == key || it.startsWith("$key/") }
-    }.flatten()
+    if (found.isEmpty()) return found
+    val touched = HashSet<String>()
+    for ((_, path) in changes) found.keys.filterTo(touched) { it !in touched && entries.atOrIn(path, it) }
+    return found.filterKeys { it in touched }
   }
 
   /**
@@ -909,7 +918,8 @@ class Checkpoints(
     private const val LINK = "120000"
     private const val HASHES_AT_ONCE = 5_000
     private const val BLOBS_AT_ONCE = 200
-    private const val MAX_LINK_BYTES = 16 * 1024L
+    /** The longest place a link can name, in bytes: what the system takes, which is less on macOS than elsewhere. */
+    private val MAX_LINK_BYTES = if (System.getProperty("os.name").startsWith("Mac", ignoreCase = true)) 1023L else 4095L
     /** The most a list of a folder's files may take: a large checkout has many. */
     private const val MAX_LIST_BYTES = 128 * 1024 * 1024
     /** How long a command that reads every file of the folder may take. */

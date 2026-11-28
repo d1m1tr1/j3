@@ -762,7 +762,7 @@ class CheckpointsRestoreTest {
     val repo = gitRepo(home.toRealPath().resolve("repo"))
     // A snapshot whose tree has a link at `item` to a place that is no text, and one that is too long to be a link.
     val place = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = "tar".toByteArray() + 0xff.toByte() + "get".toByteArray()).output
-    val long = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = ByteArray(20_000) { 'a'.code.toByte() }).output
+    val long = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = ByteArray(5_000) { 'a'.code.toByte() }).output
     assertTrue(j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = "120000 $place\titem\u0000120000 $long\tlong/link\u0000".toByteArray()).ok)
     Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
     git(repo, "add", "kept.txt")
@@ -798,7 +798,8 @@ class CheckpointsRestoreTest {
   fun `two names of a snapshot that are one file on this disk are not removed one for the other`() = checkpointTest { home ->
     val repo = gitRepo(home.toRealPath().resolve("repo"))
     Files.writeString(repo.resolve("A"), "one file\n")
-    assumeTrue(foldsCase(repo), "this disk keeps A and a apart")
+    assumeTrue(Files.exists(repo.resolve("a")), "this disk keeps A and a apart")
+    assertTrue(foldsCase(repo))
     Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
     git(repo, "add", "A", "kept.txt")
     git(repo, "commit", "-q", "-m", "one name")
@@ -825,7 +826,7 @@ class CheckpointsRestoreTest {
     val repo = gitRepo(home.toRealPath().resolve("repo"))
     Files.createDirectories(repo.resolve("Dir"))
     Files.writeString(repo.resolve("Dir/A"), "upper\n")
-    assumeTrue(foldsCase(repo), "this disk keeps A and a apart")
+    assumeTrue(Files.exists(repo.resolve("dir/a")), "this disk keeps A and a apart")
     // A snapshot with both names, each with bytes of its own, and two more that are in no folder now.
     val lower = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = "lower\n".toByteArray()).output
     git(repo, "add", "Dir/A")
@@ -850,5 +851,47 @@ class CheckpointsRestoreTest {
     val again = checkpoints.restore(checkpoints.list().first())!!
     assertEquals(listOf(0, 0), listOf(again.restored, again.deleted))
     assertEquals("upper\n", Files.readString(repo.resolve("Dir/A")))
+  }
+
+  @Test
+  fun `a file and a path inside it that are one entry on this disk are both left, with what lies there`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    Files.createDirectories(repo.resolve("a"))
+    assumeTrue(Files.exists(repo.resolve("A")), "this disk keeps A and a apart")
+    // A snapshot with the file `A` and the file `a/x`: on this disk `A` and `a` are one entry.
+    val blob = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = "x\n".toByteArray()).output
+    assertTrue(j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = "100644 $blob\tA\u0000100644 $blob\ta/x\u0000".toByteArray()).ok)
+    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
+    git(repo, "add", "kept.txt")
+    git(repo, "commit", "-q", "-m", "a file and a path inside it")
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "rev-parse", "HEAD"))
+    git(repo, "update-index", "--force-remove", "A", "a/x")
+    Files.writeString(repo.resolve("a/old"), "made since\n")
+    Files.writeString(repo.resolve("kept.txt"), "changed since\n")
+    val checkpoints = Checkpoints(id, repo)
+    val result = checkpoints.restore(checkpoints.list().single())!!
+    assertEquals(mapOf("README.md" to "hello\n", "kept.txt" to "as the snapshot has it\n", "a/old" to "made since\n"), files(repo))
+    assertNull(result.problem)
+    assertEquals(listOf(1, 0), listOf(result.restored, result.deleted))
+    assertEquals(listOf("A", "a/x", "a/old"), result.skipped)
+  }
+
+  @Test
+  fun `a file that was given another case since the snapshot gets its name back`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    Files.writeString(repo.resolve("File.txt"), "as the snapshot has it\n")
+    assumeTrue(Files.exists(repo.resolve("file.txt")), "this disk keeps File and file apart")
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.snapshot("first")!!
+    // In two steps: the JDK takes a move to the same file for done.
+    Files.move(repo.resolve("File.txt"), repo.resolve("moving.txt"))
+    Files.move(repo.resolve("moving.txt"), repo.resolve("file.txt"))
+    Files.writeString(repo.resolve("file.txt"), "changed since\n")
+    assertEquals(listOf("README.md", "file.txt"), listed(repo))
+    val result = checkpoints.restore(target)!!
+    assertNull(result.problem)
+    assertEquals(emptyList<String>(), result.skipped)
+    assertEquals(listOf("File.txt", "README.md"), listed(repo))
+    assertEquals("as the snapshot has it\n", Files.readString(repo.resolve("File.txt")))
   }
 }

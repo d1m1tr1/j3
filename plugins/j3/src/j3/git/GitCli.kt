@@ -100,10 +100,12 @@ internal fun runGit(
   stdoutTo: Path? = null,
   /** The command may start no process ([startsNothing]). */
   alone: Boolean = false,
+  /** For such a command: the folder that its git must not be a file of ([displayGit]). */
+  folder: String = dir,
 ): GitRun = oneGitAtATime(dir) {
   runProcess(
     dir, listOf("git") + args, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + extraEnvironment, maxOutputBytes, unset,
-    stdin = stdin, stdoutTo = stdoutTo, alone = alone,
+    stdin = stdin, stdoutTo = stdoutTo, alone = alone, folder = folder,
   )
 }
 
@@ -232,10 +234,13 @@ private fun gitOnPath(written: Path): GitOnPath? {
  * command runs. The system's own git of macOS ([GIT_SHIM]) is listed as the git it becomes, when [xcrun] can say
  * which that is: under the limit the shim could not look for it.
  *
- * What was found is kept for as long as the search path is the same and the files are there.
+ * What was found is kept for as long as the search path is the same and each git leads to the same file. A git
+ * that comes to lie earlier on the search path is found when one of these changes.
  */
 private fun gitsOnPath(searchPath: String?, xcrun: Path): GitsOnPath {
-  gitsFound?.let { kept -> if (kept.searchPath == searchPath && kept.xcrun == xcrun && kept.gits.isNotEmpty() && kept.gits.all { Files.isExecutable(it.real) }) return kept }
+  // Kept only while each git still leads to the file it led to: a link can be given another place.
+  fun asFound(git: GitOnPath) = Files.isExecutable(git.real) && try { git.written.toRealPath() == git.real } catch (_: IOException) { false }
+  gitsFound?.let { kept -> if (kept.searchPath == searchPath && kept.xcrun == xcrun && kept.gits.isNotEmpty() && kept.gits.all(::asFound)) return kept }
   val entries = if (searchPath.isNullOrEmpty()) emptyList() else searchPath.split(java.io.File.pathSeparatorChar)
   val shim = try { GIT_SHIM.toRealPath() } catch (_: IOException) { null }
   val gits = ArrayList<GitOnPath>()
@@ -312,8 +317,8 @@ private val SHOW_UNSET = setOf("GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_EXTER
  * as it is, or fails when the filter says it must not fail. On macOS a command that cannot be kept from starting a
  * process is not run ([NOT_ALONE]).
  */
-private fun showSettings(dir: String, environment: Map<String, String>): Map<String, String>? {
-  fun list() = runGit(dir, "config", "--name-only", "--list", "-z", extraEnvironment = environment - "GIT_CONFIG_COUNT", unset = SHOW_UNSET, alone = true)
+private fun showSettings(dir: String, environment: Map<String, String>, folder: String = dir): Map<String, String>? {
+  fun list() = runGit(dir, "config", "--name-only", "--list", "-z", extraEnvironment = environment - "GIT_CONFIG_COUNT", unset = SHOW_UNSET, alone = true, folder = folder)
   val keys = listingFilters?.invoke(dir, ::list) ?: list()
   if (!keys.ok) return null
   val pairs = listOf("core.fsmonitor" to "false", "core.hooksPath" to "/dev/null") + filtersOff(filterNamesIn(keys.fields()))
@@ -340,12 +345,17 @@ internal fun showGit(
   dir: String, vararg args: String, extraEnvironment: Map<String, String> = emptyMap(), maxOutputBytes: Int = GIT_MAX_OUTPUT_BYTES,
   /** What the command reads as its input; null for none. */
   stdin: ByteArray? = null,
+  /**
+   * The folder that the git of this command must not be a file of ([displayGit]). For a command in a folder inside
+   * a work folder, such as a submodule, it is the work folder: a file of the work folder must not run as git there either.
+   */
+  folder: String = dir,
 ): GitRun = oneGitAtATime(dir) {
   if (ALONE_HERE && aloneLauncherNow() == null) return@oneGitAtATime GitRun(false, ByteArray(0), NOT_ALONE)
   // Said here: the listing of the settings below would fail for the same reason, and say less.
-  if (displayGit(dir).let { it.path == null && it.refused }) return@oneGitAtATime GitRun(false, ByteArray(0), NOT_ALONE)
-  val settings = showSettings(dir, extraEnvironment) ?: return@oneGitAtATime GitRun(false, ByteArray(0), "git could not list its settings.")
-  runGit(dir, *args, extraEnvironment = extraEnvironment + settings, maxOutputBytes = maxOutputBytes, unset = SHOW_UNSET, stdin = stdin, alone = true)
+  if (displayGit(folder).let { it.path == null && it.refused }) return@oneGitAtATime GitRun(false, ByteArray(0), NOT_ALONE)
+  val settings = showSettings(dir, extraEnvironment, folder) ?: return@oneGitAtATime GitRun(false, ByteArray(0), "git could not list its settings.")
+  runGit(dir, *args, extraEnvironment = extraEnvironment + settings, maxOutputBytes = maxOutputBytes, unset = SHOW_UNSET, stdin = stdin, alone = true, folder = folder)
 }
 
 /** [path] as git reads a path with any byte in it from a list of paths: in quotes, every odd byte as its number. */
@@ -376,10 +386,12 @@ internal fun runProcess(
   firstLookMs: Long = 5,
   /** The command may start no process, where the system can refuse that ([startsNothing]). */
   alone: Boolean = false,
+  /** For such a command: the folder that its git must not be a file of ([displayGit]). */
+  folder: String = dir,
 ): GitRun {
   run {
     val limited = alone && ALONE_HERE
-    val started = if (alone) aloneCommand(dir, command) ?: return GitRun(false, ByteArray(0), NOT_ALONE) else command
+    val started = if (alone) aloneCommand(folder, command) ?: return GitRun(false, ByteArray(0), NOT_ALONE) else command
     val builder = ProcessBuilder((GROUP_LAUNCHER ?: emptyList()) + started).directory(Path.of(dir).toFile())
     val grouped = GROUP_LAUNCHER != null
     // By its name: a path that is not of the default file system has no `toFile`, and a restore works with such paths in the app.

@@ -20,7 +20,7 @@ class SameEntriesTest {
     Files.createLink(dir.resolve("src/b.txt"), dir.resolve("x.txt"))
     val entries = SameEntries(dir)
     val paths = listOf("x.txt", "y.txt", "src/a.txt", "src/b.txt", "src/gone.txt", "gone/a.txt", "gone/b.txt", "x.txt")
-    assertEquals(emptyList<List<String>>(), entries.groups(paths))
+    assertEquals(emptyList<List<String>>(), entries.conflicts(paths).values.toList())
     assertEquals(7, paths.map { entries.key(it) }.distinct().size)
     assertTrue(entries.atOrIn("src/a.txt", entries.key("src")))
     assertTrue(entries.atOrIn("src", entries.key("src")))
@@ -47,13 +47,21 @@ class SameEntriesTest {
   fun `on a disk that folds case, names that differ in case are one entry`() {
     val dir = Files.createTempDirectory("j3-entries").toRealPath()
     Files.writeString(dir.resolve("A"), "x")
-    assumeTrue(foldsCase(dir), "this disk keeps A and a apart")
+    assumeTrue(Files.exists(dir.resolve("a")), "this disk keeps A and a apart")
+    assertTrue(foldsCase(dir))
     Files.createDirectories(dir.resolve("Dir/Sub"))
     Files.writeString(dir.resolve("Dir/x"), "x")
     Files.createLink(dir.resolve("Dir/y"), dir.resolve("Dir/x"))
     val entries = SameEntries(dir)
-    val groups = entries.groups(listOf("A", "a", "b", "Dir/x", "dir/x", "dir/y", "DIR/Y", "Dir/Sub/new", "dir/sub/NEW", "dir/sub/other", "New", "new", "NEW", "Dir"))
-    assertEquals(listOf(listOf("A", "a"), listOf("Dir/x", "dir/x"), listOf("dir/y", "DIR/Y"), listOf("Dir/Sub/new", "dir/sub/NEW"), listOf("New", "new", "NEW")), groups)
+    val groups = entries.conflicts(listOf("A", "a", "b", "Dir/x", "dir/x", "dir/y", "DIR/Y", "Dir/Sub/new", "dir/sub/NEW", "dir/sub/other", "New", "new", "NEW"))
+    assertEquals(listOf(listOf("A", "a"), listOf("Dir/x", "dir/x"), listOf("dir/y", "DIR/Y"), listOf("Dir/Sub/new", "dir/sub/NEW"), listOf("New", "new", "NEW")), groups.values.toList())
+    assertEquals(entries.key("a"), groups.keys.first())
+    // A file and a path inside it, under another name of the file: one entry cannot be both.
+    assertEquals(mapOf(entries.key("Dir") to listOf("DIR", "dir/x", "Dir/Sub/new")), entries.conflicts(listOf("b", "DIR", "dir/x", "Dir/Sub/new")))
+    assertEquals(mapOf(entries.key("gone") to listOf("Gone", "gone/in/it")), entries.conflicts(listOf("gone/in/it", "Gone", "other/in/it")))
+    assertTrue(entries.within("dir/sub/other", setOf(entries.key("b"), entries.key("DIR"))))
+    assertFalse(entries.within("dir/sub/other", setOf(entries.key("b"), entries.key("Dir/x"))))
+    assertFalse(entries.within("dir/sub/other", emptySet()))
     // What lies in an entry lies in it under each of its names.
     assertTrue(entries.atOrIn("DIR/sub/other", entries.key("Dir")))
     assertTrue(entries.atOrIn("a", entries.key("A")))
@@ -68,8 +76,8 @@ class SameEntriesTest {
     Files.writeString(dir.resolve(composed), "x")
     assumeTrue(Files.exists(dir.resolve(apart)), "this disk keeps the two spellings apart")
     val entries = SameEntries(dir)
-    assertEquals(listOf(listOf(composed, apart)), entries.groups(listOf(composed, apart, "cafe.txt")))
+    assertEquals(listOf(listOf(composed, apart)), entries.conflicts(listOf(composed, apart, "cafe.txt")).values.toList())
     val missing = "na\u00efve"
-    assertEquals(listOf(listOf(missing, Normalizer.normalize(missing, Normalizer.Form.NFD))), entries.groups(listOf(missing, Normalizer.normalize(missing, Normalizer.Form.NFD))))
+    assertEquals(listOf(listOf(missing, Normalizer.normalize(missing, Normalizer.Form.NFD))), entries.conflicts(listOf(missing, Normalizer.normalize(missing, Normalizer.Form.NFD))).values.toList())
   }
 }
