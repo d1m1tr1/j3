@@ -29,9 +29,19 @@ data class Checkpoint(val index: Int, val commit: String, val label: String, val
 /**
  * What a restore did. [restored] files were written and [deleted] files removed. [safety] is the snapshot of the folder
  * as it was before. [skipped] paths were left as they are: a file git ignores lies there, or a repository of its own.
- * [problem] says why the restore stopped before its end; null when it did not.
+ * [problem] says why the restore stopped before its end; null when it did not. [unnamed] files were left as they
+ * are too: their names are not valid UTF-8, and no snapshot of j3 has them.
  */
-data class RestoreResult(val restored: Int, val deleted: Int, val safety: Checkpoint, val skipped: List<String> = emptyList(), val problem: String? = null)
+data class RestoreResult(
+  val restored: Int, val deleted: Int, val safety: Checkpoint, val skipped: List<String> = emptyList(), val problem: String? = null, val unnamed: Int = 0,
+)
+
+/** What a snapshot says about [count] files that it does not have because j3 cannot show their names. */
+fun notInSnapshot(count: Int): String =
+  if (count == 1) "1 file with a name j3 cannot show is not in this snapshot." else "$count files with names j3 cannot show are not in this snapshot."
+
+/** The bytes of a name that is no text, as a key: each byte one character. */
+private fun nameKey(name: ByteArray) = String(name, Charsets.ISO_8859_1)
 
 /** A file as a snapshot has it, for showing. */
 sealed interface SnapshotText {
@@ -49,7 +59,9 @@ sealed interface SnapshotText {
  *
  * A snapshot changes nothing the user sees in the repository. The tree is built in an index of j3's own, a file
  * under [tmp] that is removed afterwards. The repository's index, `HEAD`, branches, stash and files are not written.
- * Files that git ignores are in no snapshot. Neither is a repository inside the folder.
+ * Files that git ignores are in no snapshot. Neither is a repository inside the folder. Neither is a file whose
+ * name is not valid UTF-8: j3 cannot open a file by such a name. A snapshot says how many those are ([Taken.unnamed]),
+ * and a restore neither writes nor removes one.
  *
  * A snapshot holds each file as the bytes on disk, and a restore writes those bytes back. j3 hashes and writes the
  * files itself: git converts nothing. So no filter (Git LFS is one), line-end rule, encoding or keyword of the
@@ -94,6 +106,17 @@ class Checkpoints(
   /** A seam for tests: the restore makes folders and links as it does on a system without [NativeFolders]. */
   internal var onlyJdk = false
 
+  /** A seam for tests: the folder counts as one on a disk that holds a file of any name. git is not asked which of the files it names are gone. */
+  internal var holdsEveryName = false
+
+  /** A snapshot as it was just taken. [unnamed] files of the folder are not in it: their names are not valid UTF-8. */
+  class Taken internal constructor(val snapshot: Checkpoint, internal val names: Set<String>) {
+    val unnamed: Int get() = names.size
+  }
+
+  /** The id of a tree of the folder, and the names of the files that are not in it because they are no text. */
+  private class Tree(val id: String, val unnamed: Set<String>)
+
   /** Whether snapshots can be kept for this thread here: the id is safe in a ref name and the folder is the top of a checkout. */
   private fun usable(): Boolean = SAFE_ID.matches(threadId) && try { worktrees.isRepository(dir) } catch (_: Exception) { false }
 
@@ -123,13 +146,17 @@ class Checkpoints(
    * Takes a snapshot named [label]. Null when the folder is not the top of a checkout, or git failed. When the folder
    * is as the newest snapshot has it, no snapshot is made and that one is returned.
    */
-  fun snapshot(label: String): Checkpoint? = guarded(null) { snapshot(it, label) }
+  fun snapshot(label: String): Checkpoint? = take(label)?.snapshot
+
+  /** As [snapshot], with what the snapshot does not have. */
+  fun take(label: String): Taken? = guarded(null) { snapshot(it, label) }
 
   /** [protect] is the number of a snapshot that stays although it is the oldest: the one a restore is about to use. */
-  private fun snapshot(settings: Map<String, String>, label: String, protect: Int? = null): Checkpoint? {
-    val tree = writeTree(settings) ?: return null
+  private fun snapshot(settings: Map<String, String>, label: String, protect: Int? = null): Taken? {
+    val now = writeTree(settings) ?: return null
+    val tree = now.id
     val newest = list(settings).lastOrNull()
-    if (newest != null && treeOf(settings, newest.commit) == tree) return newest
+    if (newest != null && treeOf(settings, newest.commit) == tree) return Taken(newest, now.unnamed)
     val head = git(settings, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").takeIf { it.ok }?.output
     val seconds = System.currentTimeMillis() / 1000
     val who = mapOf(
@@ -146,7 +173,7 @@ class Checkpoints(
     // Never more than the ceiling, whoever makes the snapshots and however often: the oldest go.
     val all = list(settings)
     for (old in all.dropLast(1).filter { it.index != protect }.take((all.size - ceiling).coerceAtLeast(0))) deleteRef(settings, old, "$refs${old.index}", old.commit)
-    return Checkpoint(index, commit, subject, seconds * 1000)
+    return Taken(Checkpoint(index, commit, subject, seconds * 1000), now.unnamed)
   }
 
   /** The thread's snapshots, oldest first. */
@@ -163,9 +190,11 @@ class Checkpoints(
     }.sortedBy { it.index }
   }
 
-  /** The paths that differ between two snapshots. Empty when git cannot say. */
+  /** The paths that differ between two snapshots, without the ones whose names are not valid UTF-8. Empty when git cannot say. */
   fun changedPaths(from: Checkpoint, to: Checkpoint): List<String> = guarded(emptyList()) { settings ->
-    git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", "--name-only", from.commit, to.commit).takeIf { it.ok }?.fields() ?: emptyList()
+    // A name that is no text names no file that j3 can show or put back.
+    git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", "--name-only", from.commit, to.commit).takeIf { it.ok }
+      ?.rawFields()?.mapNotNull { j3.git.textOrNull(it) } ?: emptyList()
   }
 
   /** The file [path] as [snapshot] has it, when it is text of at most [maxBytes]. */
@@ -228,6 +257,7 @@ class Checkpoints(
    * through that opened folder. A link is put back as a link. A file is removed and
    * made anew, never written through: what else has the same bytes under another name keeps them. The bytes come
    * from `git cat-file` and are written as they are. The repository's index and `HEAD` are not written.
+   * A file whose name is not valid UTF-8 is neither written nor removed, whatever [target] has at that name.
    *
    * Null when nothing was done: [target] is not a snapshot of this thread, or the folder could not be snapshotted.
    * The caller makes sure that no turn runs.
@@ -237,22 +267,30 @@ class Checkpoints(
     val root = files.getPath(settings.getValue("GIT_WORK_TREE"))
     val rootKey = folderKey(root) ?: return@guarded null
     if (list(settings).none { it == target }) return@guarded null
-    val safety = snapshot(settings, "before restore", protect = target.index) ?: return@guarded null
+    val taken = snapshot(settings, "before restore", protect = target.index) ?: return@guarded null
+    val safety = taken.snapshot
     onSafety(safety)
     val raw = git(settings, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", safety.commit, target.commit, maxOutputBytes = MAX_LIST_BYTES)
     if (!raw.ok) return@guarded RestoreResult(0, 0, safety, problem = raw.reason())
     val skipped = ArrayList<String>()
     val deletions = ArrayList<Pair<String, Path>>()
     val writes = ArrayList<Write>()
-    val fields = raw.fields()
-    // A repository inside the folder, in either snapshot: nothing at it or below it is touched.
-    val nested = (0 until fields.size - 1 step 2).filter { n -> fields[n].removePrefix(":").split(' ').take(2).any { it == GITLINK } }.map { fields[it + 1] }
-    val repositories = HashMap<Path, Boolean>()
+    // The files that stay as they are because their names are no text: the ones of the folder, and the ones [target] names.
+    val unnamed = HashSet(taken.names)
+    val fields = raw.rawFields()
+    val changes = ArrayList<Pair<List<String>, String>>()
     for (n in 0 until fields.size - 1 step 2) {
       // ":<mode before> <mode after> <id before> <id after> <status>", then the path.
-      val facts = fields[n].removePrefix(":").split(' ')
-      val path = fields[n + 1]
-      if (facts.size < 5) return@guarded RestoreResult(0, 0, safety, problem = "git listed the changes in a form j3 does not know.")
+      val facts = fields[n].decodeToString().removePrefix(":").split(' ')
+      if (facts.size < 5) return@guarded RestoreResult(0, 0, safety, problem = "git listed the changes in a form j3 does not know.", unnamed = unnamed.size)
+      val path = j3.git.textOrNull(fields[n + 1])
+      // As text the name would be the name of another file: nothing is written or removed there.
+      if (path == null) unnamed += nameKey(fields[n + 1]) else changes += facts to path
+    }
+    // A repository inside the folder, in either snapshot: nothing at it or below it is touched.
+    val nested = changes.filter { (facts, _) -> facts.take(2).any { it == GITLINK } }.map { it.second }
+    val repositories = HashMap<Path, Boolean>()
+    for ((facts, path) in changes) {
       val file = inside(root, path)
       when {
         // A repository inside the folder is not j3's to change, and a path that leaves the folder is nobody's.
@@ -262,7 +300,7 @@ class Checkpoints(
         else -> writes += Write(path, file, facts[1], facts[3], facts[4] == "A")
       }
     }
-    withScratch { scratch ->
+    val done = withScratch { scratch ->
       val top = openRoot(root, rootKey) ?: return@withScratch RestoreResult(0, 0, safety, problem = "the folder is not the folder it was when the restore began, and no file was changed")
       top.use {
         val native = try {
@@ -279,6 +317,7 @@ class Checkpoints(
         }
       }
     }
+    done.copy(unnamed = unnamed.size)
   }
 
   /**
@@ -618,22 +657,36 @@ class Checkpoints(
    * git only names the files: the ones it tracks and the ones it neither tracks nor ignores. j3 looks at each one
    * itself. A file goes in as its bytes on disk (`hash-object --no-filters`), a link as the place it names, and a
    * program stays a program. What is not there, a folder (a repository of its own) and anything else are left out.
+   * A file whose name is not valid UTF-8 is left out and counted: j3 cannot look at it by that name.
    * The tree is put together in an index of j3's own.
    */
-  private fun writeTree(settings: Map<String, String>): String? {
+  private fun writeTree(settings: Map<String, String>): Tree? {
     // A file that goes away while it is being read fails the whole reading: once more, then.
     repeat(2) { treeOfNow(settings)?.let { return it } }
     return null
   }
 
-  private fun treeOfNow(settings: Map<String, String>): String? = withScratch { scratch ->
+  private fun treeOfNow(settings: Map<String, String>): Tree? = withScratch { scratch ->
     val listed = git(settings, "ls-files", "-z", "--cached", "--others", "--exclude-standard", maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
     if (!listed.ok) return@withScratch null
     val root = workDir.toRealPath()
     val repositories = HashMap<Path, Boolean>()
     val entries = ArrayList<Entry>()
     var links = 0
-    for (path in listed.fields().toSortedSet()) {
+    // A name is bytes. One that is no text is not made into text: that would be the name of no file, or of another one.
+    val unnamed = HashSet<String>()
+    val paths = java.util.TreeSet<String>()
+    for (name in listed.rawFields()) {
+      val path = j3.git.textOrNull(name)
+      if (path == null) unnamed += nameKey(name) else paths += path
+    }
+    if (unnamed.isNotEmpty() && !holdsEveryName) {
+      // git names a file it tracks also when the file is not there. Such a file is missing from no snapshot.
+      val gone = git(settings, "ls-files", "-z", "--deleted", maxOutputBytes = MAX_LIST_BYTES, timeoutSeconds = SLOW_GIT_SECONDS)
+      if (!gone.ok) return@withScratch null
+      for (name in gone.rawFields()) unnamed -= nameKey(name)
+    }
+    for (path in paths) {
       val file = inside(root, path) ?: continue
       if (insideNested(root, file, repositories) || !leadsThroughFolders(root, file)) continue
       try {
@@ -680,7 +733,7 @@ class Checkpoints(
     }
     val own = settings + ("GIT_INDEX_FILE" to scratch.resolve("index").toString())
     if (!git(own, "update-index", "-z", "--index-info", stdin = index.toString().toByteArray(), timeoutSeconds = SLOW_GIT_SECONDS).ok) return@withScratch null
-    git(own, "write-tree").takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) }
+    git(own, "write-tree").takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) }?.let { Tree(it, unnamed) }
   }
 
   /** A file of the folder for a snapshot: its [path] in the tree, its [mode], and the file git hashes for it ([source]). */

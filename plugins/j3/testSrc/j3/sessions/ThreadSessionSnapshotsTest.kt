@@ -128,4 +128,40 @@ class ThreadSessionSnapshotsTest {
       assertNotNull(own.thread().sessionId)
     }
   }
+
+  @Test
+  fun `a thread says once that files with names that are no text are not in its snapshot, and a restore says that it left them`() = checkpointTest { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = j3.worktrees.gitRepo(real.resolve("src").resolve("postplan"))
+      val store = j3.threads.ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread", true).id
+      // As on a disk that holds a file of any name: here git names such files, and none can lie in the folder.
+      val session = ThreadSession(id, store, j3.agents.AgentDefinitions.replay, background, j3.worktrees.WorktreeManager(real.resolve("worktrees")), checkpoints = {
+        j3.checkpoints.Checkpoints(id, java.nio.file.Path.of(it)).also { snapshots -> snapshots.holdsEveryName = true }
+      })
+      val f = ThreadSessionCheckpointsTest.Fixture(store, id, session, project)
+      f.turnWith(this) { Files.writeString(f.folder().resolve("a.txt"), "first turn\n") }
+      val folder = f.folder().toString()
+      val blob = j3.git.runGit(folder, "rev-parse", "HEAD:README.md").output
+      fun entry(byte: Int) = "100644 $blob\tbad".toByteArray() + byte.toByte() + ".txt".toByteArray() + 0
+      assertTrue(j3.git.runGit(folder, "update-index", "-z", "--index-info", stdin = entry(0xff) + entry(0xfe)).ok)
+      val note = "2 files with names j3 cannot show are not in this snapshot."
+      assertEquals(0, f.notices().count { it.text == note })
+      f.turnWith(this) { Files.writeString(f.folder().resolve("b.txt"), "second turn\n") }
+      f.turnWith(this) { Files.writeString(f.folder().resolve("c.txt"), "third turn\n") }
+      // Once, before the turn that first met them. The message still has its snapshot.
+      assertEquals(listOf("t2-unnamed"), f.notices().filter { it.text == note }.map { it.key })
+      assertFalse(f.notices().single { it.text == note }.isError)
+      assertTrue(f.messages().all { it.checkpoint != null })
+      val target = f.checkpoints().list().first { it.label == "after turn 1" }
+      assertNull(f.session.restoreSnapshot(target.index))
+      val safety = f.checkpoints().list().last()
+      assertEquals(
+        "Files put back to snapshot #${target.index} (after turn 1): 2 removed. 2 files with names j3 cannot show were left as they are. " +
+        "The folder as it was before is kept as snapshot #${safety.index}.",
+        f.notices().last().text,
+      )
+    }
+  }
 }

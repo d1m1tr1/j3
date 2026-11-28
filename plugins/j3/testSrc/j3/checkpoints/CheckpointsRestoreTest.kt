@@ -658,4 +658,80 @@ class CheckpointsRestoreTest {
     assertFalse(repo.resolve("src/deep/a.txt").exists())
     assertTrue(result.skipped.containsAll(listOf("vendor/a.txt", "src/deep/a.txt")), result.skipped.toString())
   }
+
+  /** Puts two files into the index of [repo] whose names differ in one byte that is no text, and gives the names as git writes them in a list. */
+  private fun stageTwoNamesThatAreNoText(repo: Path): List<String> {
+    val blob = git(repo, "rev-parse", "HEAD:README.md")
+    fun entry(byte: Int) = "100644 $blob\tbad".toByteArray() + byte.toByte() + ".txt".toByteArray() + 0
+    val added = j3.git.runGit(repo.toString(), "update-index", "-z", "--index-info", stdin = entry(0xff) + entry(0xfe), extraEnvironment = mapOf("GIT_CONFIG_GLOBAL" to "/dev/null"))
+    assertTrue(added.ok, added.errors)
+    return listOf("\"bad\\376.txt\"", "\"bad\\377.txt\"")
+  }
+
+  /** The names in the tree of [commit], as git writes them in a list: a name that is no text in quotes, its odd bytes as numbers. */
+  private fun treeNames(repo: Path, commit: String): List<String> = git(repo, "ls-tree", "-r", "--name-only", commit).lines().filter { it.isNotEmpty() }
+
+  @Test
+  fun `a snapshot says how many files it does not have because their names are no text`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    stageTwoNamesThatAreNoText(repo)
+    Files.writeString(repo.resolve("made.txt"), "made\n")
+    // On this disk no file has such a name: git names the two, and they are not there. Nothing is missing from the snapshot.
+    val here = Checkpoints(id, repo).take("here")!!
+    assertEquals(0, here.unnamed)
+    assertEquals(listOf("README.md", "made.txt"), treeNames(repo, here.snapshot.commit))
+    // On a disk that holds them they are files of the folder, and the snapshot says that it does not have them.
+    val checkpoints = Checkpoints(id, repo).also { it.holdsEveryName = true }
+    val taken = checkpoints.take("there")!!
+    assertEquals(2, taken.unnamed)
+    assertEquals("2 files with names j3 cannot show are not in this snapshot.", notInSnapshot(taken.unnamed))
+    assertEquals("1 file with a name j3 cannot show is not in this snapshot.", notInSnapshot(1))
+    // No name was made into another name: the tree has the files that j3 can name, and nothing else.
+    assertEquals(listOf("README.md", "made.txt"), treeNames(repo, taken.snapshot.commit))
+    assertEquals(here.snapshot, taken.snapshot)
+  }
+
+  @Test
+  fun `a restore neither writes nor removes a file whose name is no text`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    val names = stageTwoNamesThatAreNoText(repo)
+    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
+    git(repo, "add", "kept.txt")
+    git(repo, "commit", "-q", "-m", "two names that are no text")
+    // A snapshot as a session would have it had j3 taken such names: its tree has the two files.
+    val commit = git(repo, "rev-parse", "HEAD")
+    assertEquals(listOf("README.md") + names + "kept.txt", treeNames(repo, commit))
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, commit)
+    Files.writeString(repo.resolve("kept.txt"), "changed since\n")
+    // What a name made into text would be: the name of another file, which is the user's.
+    val other = repo.resolve("bad\uFFFD.txt")
+    val before = files(repo)
+    val checkpoints = Checkpoints(id, repo)
+    val target = checkpoints.list().single()
+    assertEquals(listOf("kept.txt"), checkpoints.changedPaths(checkpoints.snapshot("now")!!, target))
+    val result = checkpoints.restore(target)!!
+    assertNull(result.problem)
+    assertEquals(1, result.restored)
+    assertEquals(0, result.deleted)
+    assertEquals(emptyList<String>(), result.skipped)
+    assertEquals(2, result.unnamed)
+    assertFalse(other.exists(), "a file was written under a name the snapshot does not have")
+    assertEquals(before + ("kept.txt" to "as the snapshot has it\n"), files(repo))
+  }
+
+  @Test
+  fun `a restore leaves a file of the folder whose name is no text, and says so`() = checkpointTest { home ->
+    val repo = gitRepo(home.toRealPath().resolve("repo"))
+    val checkpoints = Checkpoints(id, repo).also { it.holdsEveryName = true }
+    val target = checkpoints.snapshot("first")!!
+    stageTwoNamesThatAreNoText(repo)
+    Files.writeString(repo.resolve("made.txt"), "made since\n")
+    val result = checkpoints.restore(target)!!
+    assertNull(result.problem)
+    assertEquals(1, result.deleted)
+    assertEquals(2, result.unnamed)
+    assertEquals(mapOf("README.md" to "hello\n"), files(repo))
+    // Neither snapshot has the two, so nothing was done about them: the index names them as before.
+    assertEquals(2, j3.git.runGit(repo.toString(), "ls-files", "-z", "--cached").rawFields().count { j3.git.textOrNull(it) == null })
+  }
 }

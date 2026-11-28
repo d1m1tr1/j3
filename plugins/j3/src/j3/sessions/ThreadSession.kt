@@ -710,7 +710,10 @@ class ThreadSession(
       // The folder as it is before the agent hears of the message. The message is on show already and is written
       // again with the number of its snapshot.
       snapshotBefore(turn)?.let { taken ->
-        (store.transcript(threadId).lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { store.append(threadId, it.copy(checkpoint = taken.index)) }
+        (store.transcript(threadId).lastOrNull { it.key == "t$turn-u" } as? TranscriptItem.UserMessage)?.let { store.append(threadId, it.copy(checkpoint = taken.snapshot.index)) }
+        // Said when the number changes, not before every turn.
+        if (taken.unnamed > 0 && taken.unnamed != unnamedSaid) store.append(threadId, TranscriptItem.Notice("t$turn-unnamed", j3.checkpoints.notInSnapshot(taken.unnamed), isError = false))
+        unnamedSaid = taken.unnamed
       }
       if (stopRequested) {
         // Stopped while the worktree was being set up: the agent is not even started.
@@ -904,12 +907,15 @@ class ThreadSession(
     return thread.workDir
   }
 
+  /** How many files the thread last said were not in a snapshot because j3 cannot show their names. */
+  private var unnamedSaid = 0
+
   /** The snapshot before turn [turn]. It comes after the snapshot that follows the turn before. Null when none was taken. */
-  private suspend fun snapshotBefore(turn: Int): Checkpoint? {
+  private suspend fun snapshotBefore(turn: Int): Checkpoints.Taken? {
     afterSnapshot?.join()
     val folder = snapshotFolder() ?: return null
     return try {
-      withTimeoutOrNull(snapshotLimitMs) { withContext(Dispatchers.IO) { kotlinx.coroutines.runInterruptible { checkpoints(folder).snapshot("before turn $turn") } } }
+      withTimeoutOrNull(snapshotLimitMs) { withContext(Dispatchers.IO) { kotlinx.coroutines.runInterruptible { checkpoints(folder).take("before turn $turn") } } }
     }
     catch (e: CancellationException) {
       throw e
@@ -1004,12 +1010,19 @@ class ThreadSession(
   /** Whether [result] left the folder short of the snapshot: the restore stopped, or a file was left as it is. */
   private fun incomplete(result: RestoreResult): Boolean = result.problem != null || result.skipped.isNotEmpty()
 
+  /** What a restore says about the files it left because j3 cannot show their names; null when there are none. */
+  private fun unnamedLeft(result: RestoreResult): String? = when (result.unnamed) {
+    0 -> null
+    1 -> "1 file with a name j3 cannot show was left as it is"
+    else -> "${result.unnamed} files with names j3 cannot show were left as they are"
+  }
+
   private fun restoreProblem(result: RestoreResult): String {
     val shown = result.skipped.take(SKIPPED_NAMED).joinToString(", ") { it.take(120) }
     val more = (result.skipped.size - SKIPPED_NAMED).takeIf { it > 0 }?.let { " and $it more" } ?: ""
     val left = if (result.skipped.isEmpty()) null else "${if (result.skipped.size == 1) "this file was" else "these files were"} left as ${if (result.skipped.size == 1) "it is" else "they are"}: $shown$more"
     // File names are in it, and a name can hold a line break or a character that turns the writing round.
-    val why = listOfNotNull(result.problem?.trimEnd('.'), left).joinToString(". Also, ").take(2_000)
+    val why = listOfNotNull(result.problem?.trimEnd('.'), left, unnamedLeft(result)).joinToString(". Also, ").take(2_000)
       .map { if (it.isISOControl() || it.category == CharCategory.FORMAT) '\uFFFD' else it }.joinToString("")
     return "Putting the files back did not finish: $why. The folder as it was before is kept as snapshot #${result.safety.index} (${result.safety.label})."
   }
@@ -1166,7 +1179,8 @@ class ThreadSession(
       ).joinToString(", ").ifEmpty { "nothing had to change" }
       store.append(threadId, TranscriptItem.Notice(
         "restore-${System.nanoTime()}",
-        "Files put back to snapshot #${target.index} (${target.label}): $what. The folder as it was before is kept as snapshot #${result.safety.index}.", isError = false))
+        "Files put back to snapshot #${target.index} (${target.label}): $what. ${unnamedLeft(result)?.let { "$it. " } ?: ""}The folder as it was before is kept as snapshot #${result.safety.index}.",
+        isError = false))
       store.flush(threadId)
       ""
     }
