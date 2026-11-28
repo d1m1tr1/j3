@@ -78,6 +78,13 @@ internal class J3ProjectAction : com.intellij.openapi.wm.impl.ExpandableComboAct
     group.add(object : DumbAwareAction("Add Project…") {
       override fun actionPerformed(e: AnActionEvent) = controller.addProject()
     })
+    // The app's mark is part of this button: what a click on the mark showed before is here.
+    ActionManager.getInstance().getAction("About")?.let { about ->
+      group.addSeparator()
+      group.add(object : DumbAwareAction("About j3") {
+        override fun actionPerformed(e: AnActionEvent) = about.actionPerformed(e)
+      })
+    }
     return com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
       .createActionGroupPopup(null, group, event.dataContext, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
   }

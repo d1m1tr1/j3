@@ -146,10 +146,10 @@ fun threadAfterTabChange(before: String?, threadTab: String?, anyTab: Boolean): 
 /** The most characters of a thread's title that a window's header shows beside the window's name. */
 private const val HEADER_WORDS = 28
 
-/** [title] as a header shows it: one line, and cut with `…` when it is long. The header is as narrow as its window. */
-fun headerWords(title: String): String {
+/** [title] as a header shows it: one line, and cut with `…` when it has more than [max] characters. The header is as narrow as its window. */
+fun headerWords(title: String, max: Int = HEADER_WORDS): String {
   val line = title.replace(Regex("\\s+"), " ").trim()
-  return if (line.length <= HEADER_WORDS) line else line.take(HEADER_WORDS - 1).trimEnd() + "…"
+  return if (line.length <= max) line else line.take(max - 1).trimEnd() + "…"
 }
 
 /** The diff that Changes reads: [key] while the window is [showing], none while it is hidden. */

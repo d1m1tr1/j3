@@ -18,8 +18,6 @@ import com.intellij.openapi.wm.impl.ExpandableComboAction
 import com.intellij.openapi.wm.impl.ToolbarComboButton
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
-import j3.sessions.ThreadSessions
-import j3.threads.J3Thread
 import j3.ui.panel.ThreadPanelController
 import j3.ui.windows.J3Icons
 import j3.workspace.J3Workspace
@@ -109,6 +107,10 @@ internal class BarButton(private val outlined: Boolean, private val onClick: (JC
         repaint()
       }
     })
+    addFocusListener(object : java.awt.event.FocusAdapter() {
+      override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
+      override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
+    })
     for (key in listOf(KeyEvent.VK_SPACE, KeyEvent.VK_ENTER)) {
       registerKeyboardAction({ if (isEnabled) onClick(this) }, KeyStroke.getKeyStroke(key, 0), WHEN_FOCUSED)
     }
@@ -143,7 +145,7 @@ internal class BarButton(private val outlined: Boolean, private val onClick: (JC
       if (outlined) {
         g2.color = J3Colors.panel
         g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
-        g2.color = J3Colors.line
+        g2.color = if (isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.line
         g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
       }
       else if (hovered || isFocusOwner) {
@@ -184,9 +186,14 @@ internal class BarButton(private val outlined: Boolean, private val onClick: (JC
 
 private fun workspace(e: AnActionEvent): Project? = e.project?.takeIf { J3Workspace.isWorkspace(it) }
 
-/** The thread the tool windows are about, as the title bar shows it. Reads only what is kept in memory. */
-private fun barThread(project: Project): J3Thread? =
-  project.service<ThreadPanelController>().selectedThreadId()?.let { ThreadSessions.getInstance().store.get(it) }
+/** The run widget of the thread the tool windows are about, as it is kept: nothing is read here. */
+private fun runBar(project: Project): RunBar? {
+  val controller = project.service<ThreadPanelController>()
+  return controller.runBar.value?.takeIf { it.threadId == controller.selectedThreadId() }
+}
+
+/** What the windows know about the selected thread, and nothing of the thread before it. */
+private fun panel(project: Project) = project.service<ThreadPanelController>().let { panelFor(it.state.value, it.selectedThreadId()) }
 
 private val WORKTREE: Key<Boolean> = Key.create("j3.bar.worktree")
 
@@ -198,7 +205,7 @@ internal class J3BranchAction : ExpandableComboAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   override fun update(e: AnActionEvent) {
-    val widget = workspace(e)?.let { branchWidget(it.service<ThreadPanelController>().state.value) }
+    val widget = workspace(e)?.let { branchWidget(panel(it)) }
     e.presentation.isEnabledAndVisible = widget != null
     e.presentation.text = widget?.text.orEmpty()
     e.presentation.description = "Where the thread in front works"
@@ -217,7 +224,7 @@ internal class J3BranchAction : ExpandableComboAction() {
   override fun createPopup(event: AnActionEvent): JBPopup? {
     val project = event.project ?: return null
     val controller = project.service<ThreadPanelController>()
-    val state = controller.state.value ?: return null
+    val state = panel(project) ?: return null
     val group = DefaultActionGroup()
     for (line in branchPopupLines(state)) group.addSeparator(line)
     group.addSeparator()
@@ -241,7 +248,7 @@ internal class J3RunWidgetAction : DumbAwareAction(), CustomComponentAction {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   override fun update(e: AnActionEvent) {
-    val widget = workspace(e)?.let { runWidget(barThread(it)) }
+    val widget = workspace(e)?.let { runBar(it) }?.widget
     e.presentation.isEnabledAndVisible = widget != null
     e.presentation.text = widget?.title.orEmpty()
     e.presentation.putClientProperty(RUN, widget)
@@ -253,20 +260,23 @@ internal class J3RunWidgetAction : DumbAwareAction(), CustomComponentAction {
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(component)
     val project = com.intellij.openapi.actionSystem.CommonDataKeys.PROJECT.getData(context) ?: return@BarButton
     val controller = project.service<ThreadsController>()
-    val rows = runMenu(ThreadSessions.getInstance().store.list().filter { !ThreadSessions.getInstance().isDeleting(it.id) })
-    val group = DefaultActionGroup()
-    if (rows.isEmpty()) group.add(object : DumbAwareAction("No thread needs you, and none works") {
-      override fun getActionUpdateThread() = ActionUpdateThread.EDT
-      override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = false
-      }
+    // The threads are read off the UI thread; the popup comes when they are.
+    project.service<ThreadPanelController>().runRows { rows ->
+      if (!component.isShowing) return@runRows
+      val group = DefaultActionGroup()
+      if (rows.isEmpty()) group.add(object : DumbAwareAction("No thread needs you, and none works") {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        override fun update(e: AnActionEvent) {
+          e.presentation.isEnabled = false
+        }
 
-      override fun actionPerformed(e: AnActionEvent) {}
-    })
-    for (row in rows) group.add(object : DumbAwareAction("${row.title}   ${row.status}") {
-      override fun actionPerformed(e: AnActionEvent) = controller.actions.open(row.threadId)
-    })
-    JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(component)
+        override fun actionPerformed(e: AnActionEvent) {}
+      })
+      for (row in rows) group.add(object : DumbAwareAction("${barTitle(row.title)}   ${row.status}") {
+        override fun actionPerformed(e: AnActionEvent) = controller.actions.open(row.threadId)
+      })
+      JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(component)
+    }
   }.apply { chevron = true }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
@@ -276,7 +286,7 @@ internal class J3RunWidgetAction : DumbAwareAction(), CustomComponentAction {
     if (widget == null) return
     val color = toneColor(widget.tone)
     button.dot = color
-    button.words = widget.title
+    button.words = barTitle(widget.title)
     button.note = widget.status
     button.noteColor = color
     button.toolTipText = "${widget.title} · ${widget.status}"
@@ -289,15 +299,16 @@ internal class J3RunWidgetAction : DumbAwareAction(), CustomComponentAction {
 internal class J3StopBarAction : DumbAwareAction("Stop", "Stop the turn", J3Icons.Stop) {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
-  private fun stoppable(e: AnActionEvent): J3Thread? = workspace(e)?.let { barThread(it) }?.takeIf { runWidget(it)?.stoppable == true }
+  /** The thread whose turn Stop ends: the one the run widget shows, while its turn runs. */
+  private fun stoppable(e: AnActionEvent): String? = workspace(e)?.let { runBar(it) }?.takeIf { it.widget.stoppable }?.threadId
 
   override fun update(e: AnActionEvent) {
     e.presentation.isEnabledAndVisible = stoppable(e) != null
   }
 
   override fun actionPerformed(e: AnActionEvent) {
-    val thread = stoppable(e) ?: return
-    e.project?.service<ThreadsController>()?.stop(thread.id)
+    val threadId = stoppable(e) ?: return
+    e.project?.service<ThreadsController>()?.stop(threadId)
   }
 }
 

@@ -52,6 +52,28 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** What was picked in Changes and Files for each thread. Declared before `init`, whose coroutines use it. */
   val right = RightPanelController { showToolWindow(J3Window.CHANGES.id) }
 
+  // Declared before `init`, whose coroutines use it.
+  private val _runBar = MutableStateFlow<j3.ui.RunBar?>(null)
+
+  /** The run widget of the selected thread, for the title bar. Kept so that the bar reads nothing else on the UI thread. */
+  val runBar: StateFlow<j3.ui.RunBar?> = _runBar
+
+  private fun publishRunBar(threadId: String?) {
+    val thread = threadId?.let { sessions.store.get(it) }?.takeIf { !sessions.isDeleting(it.id) }
+    val made = thread?.let { j3.ui.runWidget(it) }?.let { j3.ui.RunBar(thread.id, it) }
+    // Only for the thread that is still selected: another one may have been selected while this was made.
+    if (selected.value == threadId) _runBar.value = made
+    com.intellij.ide.ActivityTracker.getInstance().inc()
+  }
+
+  /** The popup of the run widget, read off the UI thread and handed to [then] on it. */
+  fun runRows(then: (List<j3.ui.RunRow>) -> Unit) {
+    scope.launch(Dispatchers.IO) {
+      val rows = j3.ui.runMenu(sessions.store.list().filter { !sessions.isDeleting(it.id) })
+      withContext(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { then(rows) }
+    }
+  }
+
   /** The tool windows that are on screen. A hidden window has nothing read for it. Declared before `init`. */
   private val shownWindows = MutableStateFlow<Set<J3Window>>(emptySet())
 
@@ -170,10 +192,18 @@ internal class ThreadPanelController(private val project: Project, private val s
       override fun stateChanged(toolWindowManager: ToolWindowManager) = readShownWindows()
     })
     scope.launch(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { readShownWindows() }
-    // The title bar is drawn from actions, which the platform asks again only after something was done in the window.
-    // A thread changes without that: the platform is told, so the run widget and Stop follow the thread.
-    scope.launch {
-      combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { _, _ -> }.collect { com.intellij.ide.ActivityTracker.getInstance().inc() }
+    // The title bar is drawn from actions, which the platform asks on the UI thread, and again only after something
+    // was done in the window. The run widget is worked out here, off that thread, and the platform is told when a
+    // thread changes, so the bar follows the thread.
+    scope.launch(Dispatchers.IO) {
+      combine(selected, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }.collect { publishRunBar(it) }
+    }
+    scope.launch(Dispatchers.IO) {
+      // A running time moves with the clock.
+      while (true) {
+        delay(RUN_BAR_EVERY_MS)
+        if (_runBar.value?.widget?.stoppable == true) publishRunBar(selected.value)
+      }
     }
     // A window that comes on screen shows the folder as it is now.
     scope.launch { shownWindows.collect { refresh() } }
@@ -417,6 +447,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     const val FOLDER_EVERY_MS = 2_000L
     const val SLOW_READ_MS = 1_000L
     const val USAGE_EVERY_MS = 30_000L
+    const val RUN_BAR_EVERY_MS = 5_000L
     /** The most files a comparison opens. */
     const val MAX_COMPARED = 200
   }

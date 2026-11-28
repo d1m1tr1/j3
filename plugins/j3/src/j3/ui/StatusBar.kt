@@ -102,25 +102,45 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   override fun ID(): String = J3StatusWidgetFactory.ID
   override fun getComponent(): JComponent = panel
 
+  // The widget's own work ends when the widget is taken out of the bar, not only with the project.
+  private val own = CoroutineScope(scope.coroutineContext + kotlinx.coroutines.SupervisorJob(scope.coroutineContext[kotlinx.coroutines.Job]))
+  private var bar: StatusBar? = null
+
+  @Volatile
+  private var disposed = false
+
   override fun install(statusBar: StatusBar) {
+    bar = statusBar
     val ui = Dispatchers.EDT + ModalityState.any().asContextElement()
-    project.messageBus.connect(scope).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+    project.messageBus.connect(own).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
       override fun selectionChanged(event: FileEditorManagerEvent) {
         front.value = event.newFile
       }
     })
-    scope.launch(ui) {
-      claimLeft(statusBar)
-      // The platform puts its own path there again when the settings of the window change.
-      crumbs.addHierarchyListener { event ->
-        if (event.changeFlags and java.awt.event.HierarchyEvent.PARENT_CHANGED.toLong() != 0L && crumbs.parent == null) {
-          scope.launch(ui) { if (crumbs.parent == null) claimLeft(statusBar) }
-        }
+    // The place is taken again when the platform puts its own path there, which it does when the window's settings change.
+    crumbs.addHierarchyListener { event ->
+      if (!disposed && event.changeFlags and java.awt.event.HierarchyEvent.PARENT_CHANGED.toLong() != 0L && crumbs.parent == null) {
+        own.launch(ui) { if (!disposed && crumbs.parent == null) claimLeft(statusBar) }
       }
-      front.value = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
-      combine(front, project.service<ThreadPanelController>().state, project.service<ThreadsController>().state) { file, thread, threads -> Triple(file, thread, threads) }
-        .collect { (file, thread, threads) -> show(file, thread, threads) }
     }
+    own.launch(Dispatchers.IO) {
+      // Off the UI thread: the first one to ask for these makes them, and they read the threads when they are made.
+      val panels = project.service<ThreadPanelController>()
+      val threads = project.service<ThreadsController>()
+      kotlinx.coroutines.withContext(ui) {
+        claimLeft(statusBar)
+        front.value = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+        combine(front, panels.state, threads.state) { file, thread, all -> Triple(file, thread, all) }.collect { (file, thread, all) -> show(file, thread, all) }
+      }
+    }
+  }
+
+  override fun dispose() {
+    disposed = true
+    own.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    // The place is given back only if these words are in it.
+    if (crumbs.parent != null) (bar as? IdeStatusBarImpl)?.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, null)
+    bar = null
   }
 
   /**
@@ -136,8 +156,7 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     crumbs.text = where
     set(needsYou, needsYouText(threads.needsYouCount))
     set(working, workingText(threads.workingCount))
-    // Of the thread the windows are about; none with no thread.
-    set(context, contextText(thread?.context?.percent))
+    set(context, contextText(contextShown((file as? ThreadVirtualFile)?.threadId, thread)))
     project.putUserData(SHOWN, "where='$where' right=${listOf(needsYou, working, context).filter { it.isVisible }.map { it.text }}")
     panel.revalidate()
     panel.repaint()

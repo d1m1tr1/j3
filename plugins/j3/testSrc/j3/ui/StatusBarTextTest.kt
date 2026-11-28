@@ -62,4 +62,19 @@ class StatusBarTextTest {
     for (id in listOf("j3.Status", "j3.Usage", "Position", "LineSeparator", "Encoding", "ReadOnlyAttribute", "FatalError")) assertEquals(true, keptWidget(id), id)
     for (id in listOf("git", "CodeStyleStatusBarWidget", "InsertOverwrite", "Memory", "PowerSaveMode", "Notifications")) assertEquals(false, keptWidget(id), id)
   }
+
+  @Test
+  fun `the context is of the thread whose conversation is in front, and of no other`() {
+    val state = j3.ui.panel.ThreadPanelState(
+      threadId = "A", title = "t", folderLabel = "Project folder", folder = "/x", branch = null, scripts = emptyList(), problem = null, worktreeNote = null,
+      context = j3.ui.chat.ContextMeter(80, j3.ui.chat.MeterLevel.HIGH, "160k of 200k tokens"),
+    )
+    assertEquals(80, contextShown("A", state))
+    // Another thread came to the front and the windows have not caught up: nothing of the thread before.
+    assertEquals(null, contextShown("B", state))
+    // A file or nothing in front: the bar says no context, as the boards draw it.
+    assertEquals(null, contextShown(null, state))
+    assertEquals(null, contextShown("A", null))
+    assertEquals(null, contextShown("A", state.copy(context = null)))
+  }
 }

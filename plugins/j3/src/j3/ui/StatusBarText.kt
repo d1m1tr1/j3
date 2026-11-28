@@ -54,6 +54,13 @@ fun workingText(count: Int): String = if (count <= 0) "" else "$count working"
 /** `Context 16%` for the thread in front; empty while its agent has not said how full the context is. */
 fun contextText(percent: Int?): String = if (percent == null) "" else "Context $percent%"
 
+/**
+ * How full the context is, for the bar: of the thread [frontThreadId], whose conversation is in front, when [state]
+ * is about that thread. Null for a file or nothing in front, and while the windows are still about the thread before.
+ */
+fun contextShown(frontThreadId: String?, state: j3.ui.panel.ThreadPanelState?): Int? =
+  state?.takeIf { frontThreadId != null && it.threadId == frontThreadId }?.context?.percent
+
 /** The platform's widgets the boards draw, on a file tab: the caret's place, the line ends, the encoding, the lock. And the mark of an internal error. */
 private val PLATFORM_WIDGETS = setOf("Position", "LineSeparator", "Encoding", "ReadOnlyAttribute", "FatalError")
 

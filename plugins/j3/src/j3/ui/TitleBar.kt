@@ -17,6 +17,21 @@ enum class Tone {
   DIM,
 }
 
+/**
+ * [state] when it is about the thread [selectedId]. What the windows know follows the selected thread by a moment:
+ * in that moment the bar shows nothing of the thread before.
+ */
+fun panelFor(state: ThreadPanelState?, selectedId: String?): ThreadPanelState? = state?.takeIf { it.threadId == selectedId }
+
+/** The most characters of a thread's title in the run widget. */
+private const val BAR_TITLE = 40
+
+/** A thread's title as the run widget shows it: one line, cut when it is long, so the bar keeps its other parts. */
+fun barTitle(title: String): String = j3.ui.windows.headerWords(title, BAR_TITLE)
+
+/** The run widget of a thread, as the title bar keeps it between two looks at the threads. */
+data class RunBar(val threadId: String, val widget: RunWidget)
+
 /** The branch widget of the title bar: the branch the thread in front works on, and whether in a worktree j3 made. */
 data class BranchWidget(val text: String, val worktree: Boolean)
 

@@ -119,4 +119,23 @@ class TitleBarTest {
     )
     assertEquals(emptyList<RunRow>(), runMenu(listOf(thread("I"), thread("S", ThreadState.SETTLED)), now))
   }
+
+  @Test
+  fun `what the windows know is used for the bar only while it is about the thread that is selected`() {
+    val state = panel(head = "main")
+    assertEquals(state, panelFor(state, "A"))
+    // Another thread was selected a moment ago, or the last tab closed: the branch of the thread before is not shown.
+    assertNull(panelFor(state, "B"))
+    assertNull(panelFor(state, null))
+    assertNull(panelFor(null, "A"))
+  }
+
+  @Test
+  fun `a long title is cut in the run widget, so the bar keeps its other parts`() {
+    assertEquals("Fix paste into composer", barTitle("Fix paste into composer"))
+    val long = barTitle("Find out why pasting an image into the composer does nothing and fix it")
+    assertEquals("Find out why pasting an image into the…", long)
+    assertEquals(true, long.length <= 40)
+    assertEquals("one line", barTitle("one\nline"))
+  }
 }
