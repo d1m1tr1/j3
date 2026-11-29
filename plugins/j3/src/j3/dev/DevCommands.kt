@@ -1391,6 +1391,8 @@ internal class DevCommands : ProjectActivity {
   private fun devManyFolder(): java.nio.file.Path? {
     if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return null
     val home = J3Paths.home()
+    // Where a thread of it gets its worktree: asked before any thread is started, so that git writes nowhere else.
+    if (!liesIn(j3.worktrees.WorktreeRoot.current().toString(), home.toString())) return null
     val many = home.resolve("many")
     val sources = home.resolve("many-sources")
     if (Files.exists(devManyMarker())) return many.takeIf { Files.isDirectory(it) && !Files.isSymbolicLink(it) && liesIn(it.toString(), home.toString()) }
@@ -1513,15 +1515,9 @@ internal class DevCommands : ProjectActivity {
           return
         }
         // For this one run git is told that a folder is allowed, in the environment of the command alone.
-        repos.initEnvironment = mapOf("GIT_CONFIG_COUNT" to "1", "GIT_CONFIG_KEY_0" to "protocol.file.allow", "GIT_CONFIG_VALUE_0" to "always")
-        try {
-          repos.initialise(threadId)
-          delay(500)
-          withTimeoutOrNull(30_000) { while (repos.inits.stateOf(threadId) is j3.repos.InitState.Running) delay(200) }
-        }
-        finally {
-          repos.initEnvironment = emptyMap()
-        }
+        repos.initialise(threadId, mapOf("GIT_CONFIG_COUNT" to "1", "GIT_CONFIG_KEY_0" to "protocol.file.allow", "GIT_CONFIG_VALUE_0" to "always"))
+        delay(500)
+        withTimeoutOrNull(30_000) { while (repos.inits.stateOf(threadId) is j3.repos.InitState.Running) delay(200) }
         delay(2500)
         attacher.sync()
         delay(500)

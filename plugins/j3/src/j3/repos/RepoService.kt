@@ -23,7 +23,9 @@ private val LOG = logger<RepoService>()
  * for a file that is larger, also when it grew after it was opened, and for a file that cannot be read.
  */
 internal fun readBounded(file: Path, maxBytes: Long): String? = try {
-  Files.newByteChannel(file, setOf(java.nio.file.StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { channel ->
+  // A plain file alone: to open a pipe waits for whoever writes to it.
+  if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
+  else Files.newByteChannel(file, setOf(java.nio.file.StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { channel ->
     val buffer = java.nio.ByteBuffer.allocate((maxBytes + 1).toInt())
     while (buffer.hasRemaining() && channel.read(buffer) >= 0) Unit
     if (buffer.position() > maxBytes) null else String(buffer.array(), 0, buffer.position(), Charsets.UTF_8)
@@ -43,11 +45,13 @@ private const val FOLDER_MAX_ENTRIES = 20_000
 internal fun listFolder(path: String, maxEntries: Int = FOLDER_MAX_ENTRIES): List<Entry>? = try {
   Files.newDirectoryStream(Path.of(path)).use { stream ->
     val kept = ArrayList<Entry>()
+    // Asked by its name, and not met in the listing: a folder with more entries than are kept is a repository all the same.
+    val git = Path.of(path, ".git")
+    if (Files.exists(git, LinkOption.NOFOLLOW_LINKS)) kept += Entry(".git", Files.isDirectory(git, LinkOption.NOFOLLOW_LINKS), Files.isSymbolicLink(git))
     for (entry in stream) {
-      val name = entry.fileName.toString()
-      val folder = Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)
-      if (folder || name == ".git") kept += Entry(name, folder, Files.isSymbolicLink(entry))
       if (kept.size >= maxEntries) break
+      val name = entry.fileName.toString()
+      if (name != ".git" && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) kept += Entry(name, true, false)
     }
     kept
   }
@@ -157,8 +161,11 @@ class RepoService(private val scope: CoroutineScope) {
 
   /** Reads the submodules of the worktree of the thread [threadId] again, off the calling thread: after they were initialised. */
   fun rereadWorktree(threadId: String, worktree: String, project: String) {
-    if (!synchronized(lock) { readingWorktrees.add(threadId) }) return
-    scope.launch(Dispatchers.IO) { readWorktree(threadId, worktree, project) }
+    val free = synchronized(lock) {
+      // A reading that goes on may have looked before the change: it is followed by one more.
+      if (readingWorktrees.add(threadId)) true else { readAgain[threadId] = worktree to project; false }
+    }
+    if (free) scope.launch(Dispatchers.IO) { readWorktree(threadId, worktree, project) }
   }
 
   private fun readWorktree(threadId: String, worktree: String, project: String) {
@@ -170,16 +177,19 @@ class RepoService(private val scope: CoroutineScope) {
       LOG.warn("j3 repos: the worktree of a thread could not be read: ${e.javaClass.simpleName}")
     }
     finally {
-      synchronized(lock) { readingWorktrees.remove(threadId) }
+      val again = synchronized(lock) {
+        readingWorktrees.remove(threadId)
+        readAgain.remove(threadId)
+      }
+      if (again != null) rereadWorktree(threadId, again.first, again.second)
     }
   }
 
   /** The runs of `git submodule update --init`, one per thread at a time. */
-  val inits = SubmoduleInits { folder -> initSubmodules(folder, initEnvironment) }
+  val inits = SubmoduleInits { folder -> initSubmodules(folder) }
 
-  /** For the dev commands: what the command of [inits] gets besides the user's own environment. Empty in use. */
-  @Volatile
-  internal var initEnvironment: Map<String, String> = emptyMap()
+  /** The worktrees that are to be read once more when the reading that goes on ends, by the id of the thread, each with its folder and its project. */
+  private val readAgain = HashMap<String, Pair<String, String>>()
 
   /** The line of the tab of the thread [threadId] about the submodules of its worktree, as it changes. */
   fun submoduleLine(threadId: String): StateFlow<SubmoduleLine?> =
@@ -193,10 +203,14 @@ class RepoService(private val scope: CoroutineScope) {
    * Initialises the submodules of the worktree of the thread [threadId], off the calling thread, and reads the
    * worktree again. Only for a thread in a worktree that was read: its folder and its project are those of that reading.
    */
-  fun initialise(threadId: String) {
+  fun initialise(threadId: String) = initialise(threadId, emptyMap())
+
+  /** For the dev commands: [environment] is given to this one run of git besides the user's own, and to no other. */
+  internal fun initialise(threadId: String, environment: Map<String, String>) {
     val tree = _worktreeRepos.value[threadId]?.firstOrNull() ?: return
     scope.launch(Dispatchers.IO) {
-      inits.start(threadId, tree.root)
+      // A press while a run goes on starts nothing, and reads nothing: the run that goes on reads when it ends.
+      if (inits.start(threadId, tree.root) { folder -> initSubmodules(folder, environment) } == ALREADY_RUNNING) return@launch
       rereadWorktree(threadId, tree.root, tree.project)
     }
   }
@@ -211,23 +225,31 @@ class RepoService(private val scope: CoroutineScope) {
    */
   fun ensure(projects: List<String>) {
     // Nothing to read and nothing to forget: the usual case, and no work for another thread.
-    if (synchronized(lock) { loaded && _repos.value.keys == projects.toSet() }) return
+    val fits = synchronized(lock) {
+      current = projects.toSet()
+      loaded && _repos.value.keys == current
+    }
+    if (fits) return
     scope.launch(Dispatchers.IO) { fit(projects) }
   }
 
   private fun fit(projects: List<String>) {
+    // The file is read and written outside [lock]: a caller on the UI thread that takes the lock never waits for the disk.
+    val stored = if (synchronized(lock) { loaded }) null else store.all()
+    val gone = ArrayList<String>()
     val unknown = synchronized(lock) {
       current = projects.toSet()
       if (!loaded) {
-        _repos.value = store.all()
+        _repos.value = stored.orEmpty() + _repos.value
         loaded = true
       }
-      for (gone in _repos.value.keys - projects.toSet()) {
-        store.forget(gone)
-        _repos.value -= gone
+      for (project in _repos.value.keys - projects.toSet()) {
+        gone += project
+        _repos.value -= project
       }
       projects.filter { it !in _repos.value && scanning.add(it) }
     }
+    for (project in gone) store.forget(project)
     for (project in unknown) scan(project)
   }
 
@@ -240,12 +262,12 @@ class RepoService(private val scope: CoroutineScope) {
   private fun scan(project: String) {
     try {
       val found = scanProject(project)
-      synchronized(lock) {
+      val kept = synchronized(lock) {
         // The project was removed while its folder was scanned: what was found is not kept.
-        if (current?.contains(project) == false) return
-        store.put(project, found)
-        _repos.value += project to found
+        if (current?.contains(project) == false) false else { _repos.value += project to found; true }
       }
+      if (!kept) return
+      store.put(project, found)
       LOG.info("j3 repos: ${found.repos.size} in ${folderName(project)}, looked at ${found.looked} folders${if (found.capped) ", capped" else ""}")
     }
     catch (e: Exception) {

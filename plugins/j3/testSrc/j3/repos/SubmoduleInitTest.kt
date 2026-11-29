@@ -35,6 +35,12 @@ class SubmoduleInitTest {
   }
 
   @Test
+  fun `a submodule of a submodule that is not initialised offers nothing, because the command does not go that deep`() {
+    val deep = Repo("/w/a/libs/proto/deep", "/p/s", "libs/proto/deep", RepoKind.SUBMODULE, parent = "/w/a/libs/proto", initialised = false)
+    assertNull(submoduleLine(listOf(tree, sub("libs/proto", true), deep), worktree = true, state = InitState.Idle))
+  }
+
+  @Test
   fun `while it runs the line says so and has Stop, and a failure is said with the button again`() {
     val repos = listOf(tree, sub("libs/later", false))
     assertEquals(SubmoduleLine("Initialising submodules…", button = "Stop", tooltip = "Stop git submodule update", running = true, problem = null), submoduleLine(repos, true, InitState.Running))

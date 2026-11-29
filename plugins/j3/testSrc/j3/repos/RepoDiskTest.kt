@@ -139,4 +139,22 @@ class RepoDiskTest {
     }
     assertFalse(Files.exists(ran))
   }
+
+  @Test
+  fun `the git entry of a folder is seen also when the folder has more folders than are kept`() = withTempHome { home ->
+    val dir = Files.createDirectories(home.resolve("full"))
+    for (i in 0 until 6) Files.createDirectories(dir.resolve("a$i"))
+    Files.createDirectories(dir.resolve(".git"))
+    for (cap in 1..7) assertTrue(listFolder(dir.toString(), maxEntries = cap)!!.any { it.name == ".git" }, "cap $cap")
+  }
+
+  @Test
+  fun `a gitmodules entry that is no plain file is not opened`() = withTempHome { home ->
+    val dir = Files.createDirectories(home.resolve("pipe"))
+    val pipe = dir.resolve(".gitmodules")
+    check(ProcessBuilder("mkfifo", pipe.toString()).start().waitFor() == 0)
+    // To open a pipe that nobody writes to waits without end: the answer comes at once.
+    val asked = java.util.concurrent.CompletableFuture.supplyAsync { readBounded(pipe, 1000) }
+    assertNull(asked.get(5, java.util.concurrent.TimeUnit.SECONDS))
+  }
 }
