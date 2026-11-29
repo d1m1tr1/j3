@@ -71,3 +71,27 @@ fun pickedAfter(shown: Set<String>, root: String, on: Boolean): Set<String> = if
  */
 fun logBranches(place: Place, branch: String?, base: String?): List<String> =
   if (place is Place.Thread && branch != null && base != null && branch != base && place.repos.any { it.root == place.folder }) listOf(branch, base) else emptyList()
+
+/** What a place is, whatever its repositories are just now: a pick of the chooser holds for a place by this key, also after a rescan. */
+fun placeKey(place: Place): String = when (place) {
+  is Place.Thread -> "thread:${place.threadId}"
+  is Place.Project -> "project:${place.project}"
+  is Place.All -> "all"
+}
+
+/** What to do about the branch filter of the log: [set] is the filter to set, empty to take it off, null to leave it. [installed] are the branches that are j3's own after that. */
+data class BranchFilter(val set: List<String>?, val installed: List<String>)
+
+/**
+ * The branch filter after a look. [now] are the branches of the filter that the log has, [installed] those that j3
+ * last put there, and [wanted] those of the place. j3 sets and removes only its own filter: a filter that is there
+ * and is not the one j3 installed is the user's, and stays, also when it names the same branches.
+ */
+fun branchFilterAfter(now: List<String>, installed: List<String>, wanted: List<String>): BranchFilter = when {
+  now.isEmpty() -> if (wanted.isEmpty()) BranchFilter(null, emptyList()) else BranchFilter(wanted, wanted)
+  installed.isNotEmpty() && now == installed -> if (wanted == installed) BranchFilter(null, installed) else BranchFilter(wanted, wanted)
+  else -> BranchFilter(null, emptyList())
+}
+
+/** The roots of the root filter for the [wanted] roots among the roots the log has ([known]); null for no filter: every root of the log is wanted. */
+fun rootFilterFor(wanted: Set<String>, known: Set<String>): Set<String>? = wanted.intersect(known).takeIf { it != known }

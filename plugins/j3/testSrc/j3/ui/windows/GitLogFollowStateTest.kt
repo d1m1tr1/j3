@@ -105,4 +105,35 @@ class GitLogFollowStateTest {
     // A thread whose own repository is not shown has no branch to filter by.
     assertEquals(emptyList<String>(), logBranches(Place.Thread("a", "/p/j3", "/w/fix", listOf(j3)), "j3/fix", "main"))
   }
+
+  @Test
+  fun `a place is the same place after a rescan, and another thread or project is another`() {
+    assertEquals(placeKey(sintick), placeKey(Place.Project("/p/s", listOf(backend))))
+    assertEquals(placeKey(inTree), placeKey(inTree.copy(repos = listOf(j3))))
+    org.junit.jupiter.api.Assertions.assertNotEquals(placeKey(inTree), placeKey(inTree.copy(threadId = "b")))
+    org.junit.jupiter.api.Assertions.assertNotEquals(placeKey(sintick), placeKey(Place.Project("/p/j3", listOf(j3))))
+    org.junit.jupiter.api.Assertions.assertNotEquals(placeKey(sintick), placeKey(Place.All(emptyList())))
+  }
+
+  @Test
+  fun `the branch filter is set and taken off only while it is the one that j3 put there`() {
+    val thread = listOf("j3/fix", "main")
+    // Nothing is there: the branches of the thread go in, and are j3's.
+    assertEquals(BranchFilter(set = thread, installed = thread), branchFilterAfter(now = emptyList(), installed = emptyList(), wanted = thread))
+    // j3's own filter goes when the place is no thread any more.
+    assertEquals(BranchFilter(set = emptyList(), installed = emptyList()), branchFilterAfter(now = thread, installed = thread, wanted = emptyList()))
+    // The user's filter stays, also when it names the very branches of the thread: j3 did not put it there.
+    assertEquals(BranchFilter(set = null, installed = emptyList()), branchFilterAfter(now = thread, installed = emptyList(), wanted = thread))
+    assertEquals(BranchFilter(set = null, installed = emptyList()), branchFilterAfter(now = thread, installed = emptyList(), wanted = emptyList()))
+    assertEquals(BranchFilter(set = null, installed = emptyList()), branchFilterAfter(now = listOf("release"), installed = thread, wanted = listOf("j3/other", "main")))
+    // Nothing is wanted and nothing is there: nothing is touched.
+    assertEquals(BranchFilter(set = null, installed = emptyList()), branchFilterAfter(now = emptyList(), installed = emptyList(), wanted = emptyList()))
+  }
+
+  @Test
+  fun `the root filter is none when every root of the log is wanted, and is set again when the log has another root`() {
+    assertEquals(null, rootFilterFor(setOf("/a"), known = setOf("/a")))
+    assertEquals(setOf("/a"), rootFilterFor(setOf("/a"), known = setOf("/a", "/b")))
+    assertEquals(setOf("/a"), rootFilterFor(setOf("/a", "/gone"), known = setOf("/a", "/b")))
+  }
 }

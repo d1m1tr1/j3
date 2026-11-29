@@ -61,18 +61,25 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
   /** The switch Show thread branches: the worktrees of the other threads are shown too. */
   val threadBranches = MutableStateFlow(false)
 
-  /** What the chooser has ticked; null when nothing was chosen. A pick is of its place: another place has none. */
-  private val picked = MutableStateFlow<Set<String>?>(null)
-  private var pickedFor: Place? = null
+  /** What the chooser has ticked, with the key of the place it was ticked for ([placeKey]): a pick holds for that place alone. Null when nothing was chosen. */
+  private val picked = java.util.concurrent.atomic.AtomicReference<Pair<String, Set<String>>?>(null)
+
+  /** Whether the thread with this id has no project, as the file system said once. */
+  private val scratchOf = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
   private val _view = MutableStateFlow<LogView?>(null)
 
   /** What the log is to show now; null before it was first worked out. */
   val view: StateFlow<LogView?> = _view
 
-  /** The roots and the branches that were last set on the log, as they were asked for. */
+  /** The roots that were last asked of the log, the roots the log had then, and the branches that were asked for. */
   private var setRoots: Set<String>? = null
-  private var setBranches: List<String>? = null
+  private var knownThen: Set<String>? = null
+  private var askedBranches: List<String>? = null
+
+  /** The branches of the branch filter that j3 itself put on the log; empty when the filter is the user's, or there is none. */
+  private var installedBranches: List<String> = emptyList()
+  private var looks = 0L
   private val started = java.util.concurrent.atomic.AtomicBoolean()
 
   /** Follows from now on. What changes is looked at twice a second, in memory; the log is touched only when the answer is another. */
@@ -86,7 +93,8 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
             _view.value = next
             com.intellij.ide.ActivityTracker.getInstance().inc()
           }
-          if (next.roots != setRoots || next.branches != setBranches) withContext(Dispatchers.EDT) { apply(next) }
+          // Also now and then with nothing new: the log may have got another root since, which the filter must leave out.
+          if (next.roots != setRoots || next.branches != askedBranches || looks++ % KNOWN_ROOTS_EVERY == 0L) withContext(Dispatchers.EDT) { apply(next) }
         }
         catch (e: kotlinx.coroutines.CancellationException) {
           throw e
@@ -108,14 +116,12 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
     val filter = project.service<ThreadsController>().projectFilter.value
     val attached = project.service<RootAttacher>().attached()
     val all = repos.lists()
-    val place = placeOf(front, filter, all, repos.worktreeRepos.value, attached, scratch = front != null && Scratch.isScratch(front.projectPath))
-    if (place != pickedFor) {
-      pickedFor = place
-      picked.value = null
-    }
+    val place = placeOf(front, filter, all, repos.worktreeRepos.value, attached, scratch = front != null && scratchOf.computeIfAbsent(front.id) { Scratch.isScratch(front.projectPath) })
+    // A pick of another place does not hold here, and is dropped.
+    val pick = picked.get()?.takeIf { it.first == placeKey(place) }?.second
     // The worktrees of the threads that are attached, each with its project.
     val worktrees = sessions.store.list().filter { it.state != ThreadState.SETTLED }.mapNotNull { thread -> thread.worktreePath?.let { J3Projects.normalise(it) to thread.projectPath } }.toMap()
-    val roots = logRoots(place, allProjects.value, picked.value, threadBranches.value, attached, all, worktrees)
+    val roots = logRoots(place, allProjects.value, pick, threadBranches.value, attached, all, worktrees)
     val base = project.service<ThreadPanelController>().state.value?.takeIf { it.threadId == frontId }?.branchBase
     val branches = if (allProjects.value || threadBranches.value) emptyList() else logBranches(place, front?.branch, base)
     return LogView(place, placeTitle(place, front?.branch), roots, branches)
@@ -129,18 +135,27 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
     val ui = mainLog() ?: return
     val known = ui.logData.roots.associateBy { J3Projects.normalise(it.path) }
     if (next.roots.isEmpty() || !known.keys.containsAll(next.roots)) return
-    var filters = ui.filterUi.filters.without(VcsLogFilterCollection.ROOT_FILTER)
-    // Every root of the log: no filter says the same, and the log draws no chip for it.
-    if (next.roots != known.keys) filters = filters.with(VcsLogFilterObject.fromRoots(next.roots.mapNotNull { known[it] }))
-    // The branch filter is j3's only while it is the one that j3 set: a filter of the user stays.
-    val branchNow = filters.get(VcsLogFilterCollection.BRANCH_FILTER)?.textPresentation?.toList().orEmpty()
-    if (branchNow.isEmpty() || branchNow == setBranches) {
-      filters = filters.without(VcsLogFilterCollection.BRANCH_FILTER)
-      if (next.branches.isNotEmpty()) filters = filters.with(VcsLogFilterObject.fromBranches(next.branches))
+    // Nothing is new: the same roots are wanted of a log with the same roots, and the same branches.
+    if (next.roots == setRoots && known.keys == knownThen && next.branches == askedBranches) return
+    val before = ui.filterUi.filters
+    var filters = before
+    // The root filter is touched when other roots are wanted, or the log has other roots: a root filter that the
+    // user changed by hand meanwhile stays until then.
+    if (next.roots != setRoots || known.keys != knownThen) {
+      filters = filters.without(VcsLogFilterCollection.ROOT_FILTER)
+      // Every root of the log: no filter says the same, and the log draws no chip for it.
+      rootFilterFor(next.roots, known.keys)?.let { wanted -> filters = filters.with(VcsLogFilterObject.fromRoots(wanted.mapNotNull { known[it] })) }
     }
-    ui.filterUi.setFilters(filters)
+    val branch = branchFilterAfter(filters.get(VcsLogFilterCollection.BRANCH_FILTER)?.textPresentation?.toList().orEmpty(), installedBranches, next.branches)
+    branch.set?.let { wanted ->
+      filters = filters.without(VcsLogFilterCollection.BRANCH_FILTER)
+      if (wanted.isNotEmpty()) filters = filters.with(VcsLogFilterObject.fromBranches(wanted))
+    }
+    installedBranches = branch.installed
+    if (filters != before) ui.filterUi.setFilters(filters)
     setRoots = next.roots
-    setBranches = next.branches
+    knownThen = known.keys.toSet()
+    askedBranches = next.branches
     LOG.info("j3 git log: ${next.roots.size} of ${known.size} roots shown, ${next.branches.size} branches in the filter")
   }
 
@@ -154,8 +169,8 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
 
   /** Ticks or unticks [root] in the chooser. */
   fun pick(root: String, on: Boolean) {
-    val shown = _view.value?.roots ?: return
-    picked.value = pickedAfter(shown, root, on)
+    val view = _view.value ?: return
+    picked.set(placeKey(view.place) to pickedAfter(view.roots, root, on))
   }
 
   /** Scans the folders of the place again for repositories, off the UI thread. */
@@ -183,7 +198,7 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
     val filters = ui?.filterUi?.filters
     return "title='${_view.value?.title}' wanted=${_view.value?.roots?.map { j3.repos.folderName(it) }} branches=${_view.value?.branches} " +
            "logRoots=${ui?.logData?.roots?.size} rootFilter=${filters?.get(VcsLogFilterCollection.ROOT_FILTER)?.roots?.map { it.name }} " +
-           "branchFilter=${filters?.get(VcsLogFilterCollection.BRANCH_FILTER)?.textPresentation} set=${setRoots?.size} " +
+           "branchFilter=${filters?.get(VcsLogFilterCollection.BRANCH_FILTER)?.textPresentation} own=$installedBranches set=${setRoots?.size} " +
            "allProjects=${allProjects.value} threadBranches=${threadBranches.value} chooser=${chooser().map { row -> when (row) { is ChooserRow.Head -> "[${row.name}]"; is ChooserRow.Item -> "${"  ".repeat(row.indent)}${if (row.ticked) "✓" else if (row.enabled) "☐" else "–"} ${row.label}${row.note?.let { " ($it)" }.orEmpty()}" } }}"
   }
 
@@ -198,6 +213,9 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
 
   private companion object {
     const val LOOK_EVERY_MS = 500L
+
+    /** Every this many looks the log is asked which roots it has, also when nothing else is new. */
+    const val KNOWN_ROOTS_EVERY = 6L
   }
 }
 
