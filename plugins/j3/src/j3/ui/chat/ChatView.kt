@@ -364,7 +364,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
   when (item) {
     is TranscriptItem.UserMessage -> UserMessageRow(item, model)
     is TranscriptItem.AgentMessage -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      MarkdownMessage(item.text)
+      MarkdownMessage(item.text, card = false)
       // The markdown as the agent wrote it, which is what pastes well elsewhere.
       CopyLink(item.text)
     }

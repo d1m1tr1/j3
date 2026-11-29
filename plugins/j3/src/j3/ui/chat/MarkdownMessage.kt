@@ -64,6 +64,34 @@ fun copyToClipboard(text: String) {
   CopyPasteManager.getInstance().setContents(StringSelection(text))
 }
 
+/** The styling and the renderer of Markdown inside a card. */
+internal class CardMarkdown(val styling: MarkdownStyling, val renderer: MarkdownBlockRenderer)
+
+internal val LocalCardMarkdown = androidx.compose.runtime.compositionLocalOf<CardMarkdown?> { null }
+
+/** The headings of a message, or of a card when [inCard], as [headingLook] says them. */
+@OptIn(ExperimentalJewelApi::class)
+private fun headings(base: androidx.compose.ui.text.TextStyle, inCard: Boolean, ruleColor: Color): MarkdownStyling.Heading {
+  val body = base.fontSize.value
+  fun look(level: Int) = headingLook(level, inCard, body)
+  fun inlines(look: HeadingLook) = org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(
+    base.copy(fontSize = look.size.sp, lineHeight = (look.size * 1.25f).sp, fontWeight = if (look.bold) FontWeight.SemiBold else null),
+  )
+  fun width(look: HeadingLook) = if (look.rule) 1.dp else 0.dp
+  fun color(look: HeadingLook) = if (look.rule) ruleColor else Color.Unspecified
+  fun gap(look: HeadingLook, gap: Int) = if (look.rule) gap.dp else 0.dp
+  fun padding(look: HeadingLook) = androidx.compose.foundation.layout.PaddingValues(top = look.above.dp, bottom = look.below.dp)
+  val h1 = look(1); val h2 = look(2); val h3 = look(3); val h4 = look(4); val h5 = look(5); val h6 = look(6)
+  return MarkdownStyling.Heading(
+    MarkdownStyling.Heading.H1(inlines(h1), width(h1), color(h1), gap(h1, 10), padding(h1)),
+    MarkdownStyling.Heading.H2(inlines(h2), width(h2), color(h2), gap(h2, 6), padding(h2)),
+    MarkdownStyling.Heading.H3(inlines(h3), width(h3), color(h3), gap(h3, 0), padding(h3)),
+    MarkdownStyling.Heading.H4(inlines(h4), width(h4), color(h4), gap(h4, 0), padding(h4)),
+    MarkdownStyling.Heading.H5(inlines(h5), width(h5), color(h5), gap(h5, 0), padding(h5)),
+    MarkdownStyling.Heading.H6(inlines(h6), width(h6), color(h6), gap(h6, 0), padding(h6)),
+  )
+}
+
 /**
  * Sets up markdown drawing for everything inside: the platform's renderer with tables, strikethrough and bare links.
  * Images are not loaded and embedded HTML is not interpreted: drawing a message never fetches or runs anything.
@@ -72,37 +100,59 @@ fun copyToClipboard(text: String) {
 @Composable
 fun ProvideChatMarkdown(content: @Composable () -> Unit) {
   val dark = JewelTheme.isDark
-  val styling = remember(JewelTheme.instanceUuid, dark) {
+  val base = JewelTheme.defaultTextStyle
+  fun styling(inCard: Boolean): MarkdownStyling {
     val quote = quoteColors(dark)
+    val bar = Color(0xFF000000L or quote.bar.toLong())
     // A quote and a rule in j3's own colours: the renderer's are those of a light page. The bar is 3 wide, the text
     // stands 10 from it, and nothing is drawn behind a quote. A quote in a quote has one more bar and the same text.
-    MarkdownStyling.create(
+    return MarkdownStyling.create(
+      heading = headings(base, inCard, bar),
       blockQuote = MarkdownStyling.BlockQuote(
         padding = androidx.compose.foundation.layout.PaddingValues(start = 13.dp), lineWidth = 3.dp,
-        lineColor = androidx.compose.ui.graphics.Color(0xFF000000L or quote.bar.toLong()), pathEffect = null,
-        strokeCap = androidx.compose.ui.graphics.StrokeCap.Butt, textColor = androidx.compose.ui.graphics.Color(0xFF000000L or quote.text.toLong()),
+        lineColor = bar, pathEffect = null,
+        strokeCap = androidx.compose.ui.graphics.StrokeCap.Butt, textColor = Color(0xFF000000L or quote.text.toLong()),
       ),
-      thematicBreak = MarkdownStyling.ThematicBreak(androidx.compose.foundation.layout.PaddingValues(), 1.dp, androidx.compose.ui.graphics.Color(0xFF000000L or quote.bar.toLong())),
+      thematicBreak = MarkdownStyling.ThematicBreak(androidx.compose.foundation.layout.PaddingValues(), 1.dp, bar),
     )
   }
+  fun renderer(styling: MarkdownStyling) = MarkdownBlockRenderer.create(
+    styling,
+    rendererExtensions = listOf(GitHubTableRendererExtension(GfmTableStyling.create(), styling), GitHubStrikethroughRendererExtension),
+  )
+  val styling = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = false) }
   val processor = remember { chatMarkdownProcessor() }
-  val renderer = remember(styling) {
-    MarkdownBlockRenderer.create(
-      styling,
-      rendererExtensions = listOf(GitHubTableRendererExtension(GfmTableStyling.create(), styling), GitHubStrikethroughRendererExtension),
-    )
+  val renderer = remember(styling) { renderer(styling) }
+  // The same for a card, but for its headings: see [headingLook].
+  val card = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = true).let { CardMarkdown(it, renderer(it)) } }
+  androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides card) {
+    ProvideMarkdownStyling(markdownStyling = styling, markdownProcessor = processor, markdownBlockRenderer = renderer, content = content)
   }
-  ProvideMarkdownStyling(markdownStyling = styling, markdownProcessor = processor, markdownBlockRenderer = renderer, content = content)
 }
 
 /**
  * An agent's message. It is parsed off the UI thread; until the first parse is in, the text is shown as it is, so a
  * message is never blank. Top-level code blocks are drawn by j3, everything else by the markdown renderer. Must be
- * inside [ProvideChatMarkdown].
+ * inside [ProvideChatMarkdown]. In a [card], which is everywhere but in a message of the agent's own, a heading is
+ * one step above the text: see [headingLook].
  */
 @OptIn(ExperimentalJewelApi::class)
 @Composable
-fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier) {
+fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier, card: Boolean = true) {
+  val inCard = LocalCardMarkdown.current.takeIf { card }
+  if (inCard != null) {
+    ProvideMarkdownStyling(markdownStyling = inCard.styling, markdownProcessor = JewelTheme.markdownProcessor, markdownBlockRenderer = inCard.renderer) {
+      MarkdownBody(markdown, modifier)
+    }
+  }
+  else {
+    MarkdownBody(markdown, modifier)
+  }
+}
+
+@OptIn(ExperimentalJewelApi::class)
+@Composable
+private fun MarkdownBody(markdown: String, modifier: Modifier) {
   // The boxes of task lists as marks: see [taskMarks]. What is copied from a message is the text as the agent wrote it.
   val text = remember(markdown) { taskMarks(markdown) }
   val processor = JewelTheme.markdownProcessor
