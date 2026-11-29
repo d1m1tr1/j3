@@ -89,6 +89,15 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       addQuickAction = { addQuickAction(project, model) },
       showPlace = { j3.ui.showBranchPopup(project) },
       settle = { project.service<j3.ui.ThreadsController>().actions.settle(threadId, true) },
+      // Found off the UI thread, opened on it.
+      openFile = { path ->
+        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+          val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)?.takeIf { !it.isDirectory } ?: return@executeOnPooledThread
+          com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+            if (!project.isDisposed) com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(file, true)
+          }
+        }
+      },
     )
   }
   ChatView(model, chooseFiles = {
@@ -255,7 +264,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
                 is ChatBlock.Single -> ItemView(block.item, model, onOpenDiff)
                 is ChatBlock.Activity -> {
                   val open = toggled[block.key] ?: block.running
-                  WorkLogView(block, open, { toggled[block.key] = !open }, if (block.running) elapsed else null, state.workDir, toggled, onOpenDiff) {
+                  WorkLogView(block, open, { toggled[block.key] = !open }, if (block.running) elapsed else null, state.workDir, toggled, onOpenDiff, tab.openFile) {
                     ItemView(it, model, onOpenDiff)
                   }
                 }

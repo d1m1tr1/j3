@@ -17,6 +17,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +100,10 @@ fun openedStep(items: List<TranscriptItem>, key: String): OpenedStep? = when (va
   else -> null
 }
 
+/** The skill the step [key] of [items] loaded, as the agent names it; null when the step loaded none. */
+fun skillOfStep(items: List<TranscriptItem>, key: String): String? =
+  (items.firstOrNull { it.key == key } as? TranscriptItem.ToolCall)?.let { j3.threads.skillName(it) }
+
 /** Line counts of the diffs already seen, so a diff is compared once and not with every look at the transcript. */
 internal class LineCounts {
   private val known = java.util.IdentityHashMap<FileDiff, Pair<Int, Int>?>()
@@ -111,6 +118,7 @@ internal class LineCounts {
 private class LogContext(
   val block: ChatBlock.Activity, val toggled: MutableMap<String, Boolean>, val onOpenDiff: (FileDiff) -> Unit,
   val item: @Composable (TranscriptItem) -> Unit,
+  val workDir: String? = null, val onOpenFile: ((java.nio.file.Path) -> Unit)? = null,
 )
 
 /**
@@ -124,7 +132,8 @@ private class LogContext(
 @Composable
 internal fun WorkLogView(
   block: ChatBlock.Activity, open: Boolean, onToggle: () -> Unit, elapsed: Long?, workDir: String?,
-  toggled: MutableMap<String, Boolean>, onOpenDiff: (FileDiff) -> Unit, item: @Composable (TranscriptItem) -> Unit,
+  toggled: MutableMap<String, Boolean>, onOpenDiff: (FileDiff) -> Unit, onOpenFile: ((java.nio.file.Path) -> Unit)? = null,
+  item: @Composable (TranscriptItem) -> Unit,
 ) {
   val counts = remember { LineCounts() }
   val log = remember(block.steps, block.running, if (block.running) elapsed else null, workDir) {
@@ -132,7 +141,7 @@ internal fun WorkLogView(
   }
   val dim = JewelTheme.globalColors.text.info
   val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
-  val context = LogContext(block, toggled, onOpenDiff, item)
+  val context = LogContext(block, toggled, onOpenDiff, item, workDir, onOpenFile)
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
     // Folded, the line stands for all the work under it, and is ruled off from what the agent said after it.
     Row(
@@ -267,8 +276,16 @@ private fun AgentCardView(row: WorkRow.Agent, card: AgentCard, open: Boolean, st
 private fun StepView(line: StepLine, context: LogContext) {
   val open = rowOpen(context.toggled, line.key)
   val diff = if (line.canOpenDiff) (context.block.steps.firstOrNull { it.key == line.key } as? TranscriptItem.ToolCall)?.diff else null
-  StepRow(line, fold = null, extra = null, onOpenDiff = diff?.let { { context.onOpenDiff(it) } }) {
-    context.toggled[line.key] = !open
+  // The file of a skill is looked for off the UI thread; the row is a link only when it was found.
+  val skill = if (line.kind == StepKind.SKILL && context.onOpenFile != null) remember(context.block.steps, line.key) { skillOfStep(context.block.steps, line.key) } else null
+  val skillFile by produceState<java.nio.file.Path?>(null, skill, context.workDir) {
+    value = if (skill == null) null else withContext(Dispatchers.IO) {
+      runCatching { j3.threads.skillFile(skill, java.nio.file.Path.of(System.getProperty("user.home")), context.workDir?.let { java.nio.file.Path.of(it) }) }.getOrNull()
+    }
+  }
+  val found = skillFile
+  StepRow(line, fold = null, extra = null, onOpenDiff = diff?.let { { context.onOpenDiff(it) } }, link = found != null) {
+    if (found != null) context.onOpenFile?.invoke(found) else context.toggled[line.key] = !open
   }
   if (!open) return
   val opened = remember(context.block.steps, line.key) { openedStep(context.block.steps, line.key) } ?: return
@@ -303,7 +320,7 @@ private fun StepView(line: StepLine, context: LogContext) {
  * row with rows under it; null for a row that has none.
  */
 @Composable
-private fun StepRow(line: StepLine, fold: Boolean?, extra: String?, onOpenDiff: (() -> Unit)?, onToggle: () -> Unit) {
+private fun StepRow(line: StepLine, fold: Boolean?, extra: String?, onOpenDiff: (() -> Unit)?, link: Boolean = false, onToggle: () -> Unit) {
   val colors = JewelTheme.globalColors
   val dim = colors.text.info
   val red = statusColor(ThreadStatus.FAILED)
@@ -331,7 +348,7 @@ private fun StepRow(line: StepLine, fold: Boolean?, extra: String?, onOpenDiff: 
       when (line.kind) {
         StepKind.THOUGHT -> Text(target, color = shadeColor(J3Palette.soft), fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = room)
         StepKind.COMMAND -> Text(target, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = room)
-        else -> Text(target, color = if (bad && label.isEmpty()) red else colors.text.normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = room)
+        else -> Text(target, color = if (bad && label.isEmpty()) red else if (link) shadeColor(J3Palette.link) else colors.text.normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = room)
       }
       line.added?.takeIf { it > 0 }?.let { Text("+$it", color = green, maxLines = 1, softWrap = false) }
       line.removed?.takeIf { it > 0 }?.let { Text("−$it", color = red, maxLines = 1, softWrap = false) }

@@ -229,6 +229,7 @@ internal class DevCommands : ProjectActivity {
           "worklog-subagents" -> workLogSubagents(project)
           "plugin-check" -> pluginCheck(project)
           "plugin-check-done" -> pluginCheckDone()
+          "skills" -> skills()
           "snapshots" -> snapshots(project)
           "restore" -> restore(project)
           "missing-agent" -> {
@@ -1734,6 +1735,25 @@ internal class DevCommands : ProjectActivity {
     sessions.store.transcript(id).filterIsInstance<TranscriptItem.ToolCall>().firstOrNull { it.toolName in j3.threads.SUBAGENT_TOOLS }?.let { j3.ui.chat.FindRequests.show(id, it.key) }
     delay(1500)
     LOG.info("j3 dev plugin-check-done: ${checkShape(id)} ${logShape(id)}")
+  }
+
+  /**
+   * After `plugin-check`: `/` in the box of that thread opens the menu with the commands of the plugins under their
+   * plugins. The line says the skills of the turn as the info line has them, the row of the skill, and the menu.
+   */
+  private suspend fun skills() {
+    val id = workLogThread ?: return LOG.info("j3 dev skills: run plugin-check first")
+    val sessions = ThreadSessions.getInstance()
+    val items = j3.threads.visibleItems(sessions.store.transcript(id))
+    j3.ui.chat.ComposerRequests.type(id, "/")
+    delay(1500)
+    val names = j3.threads.skillsOfTurn(items)
+    val row = items.filterIsInstance<TranscriptItem.ToolCall>().firstOrNull { j3.threads.skillName(it) != null }
+    val line = row?.let { j3.ui.chat.workLog(listOf(it), null, "", 0, false).second.filterIsInstance<j3.ui.chat.WorkRow.Step>().firstOrNull()?.line }
+    val file = withContext(Dispatchers.IO) { names.firstOrNull()?.let { j3.threads.skillFile(it, java.nio.file.Path.of(System.getProperty("user.home")), null) } }
+    val menu = j3.ui.chat.byPlugin(j3.ui.chat.matchCommands(sessions.get(id).commands.value, "")).map { j3.ui.chat.commandRow(it) }
+    LOG.info("j3 dev skills: chips=${j3.threads.skillChips(names)} row='${line?.verb} · ${line?.target}' fileFound=${file != null} " +
+             "menu=${menu.indices.map { at -> listOfNotNull(j3.ui.chat.menuHead(menu, at, 0)?.let { "[$it]" }, menu[at].title).joinToString(" ") }}")
   }
 
   /** A Replay thread with two subagents, left waiting on the request of a step of the second one. */

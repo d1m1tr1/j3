@@ -384,7 +384,7 @@ fun Composer(
   // The menu a `/` or `@` at the caret opens. Worked out from the text as it is, so it cannot disagree with it.
   val text = input.text.toString()
   val trigger = if (input.selection.collapsed) composerTrigger(text, input.selection.end) else null
-  val commands = if (trigger?.kind == TriggerKind.COMMAND) matchCommands(state.commands, trigger.query) else emptyList()
+  val commands = if (trigger?.kind == TriggerKind.COMMAND) byPlugin(matchCommands(state.commands, trigger.query)) else emptyList()
   val fileTrigger = trigger?.kind == TriggerKind.FILE
   // Looked up again when the query changes and when the folder has been listed, not on every redraw.
   val files = remember(if (fileTrigger) trigger?.query else null, state.filesRevision) { if (fileTrigger) model.files(trigger?.query ?: "") else emptyList() }

@@ -7,7 +7,7 @@ import j3.permissions.label
 import j3.threads.TranscriptItem
 import java.util.Locale
 
-enum class StepKind { COMMAND, READ, EDIT, SEARCH, THOUGHT, AGENT, OTHER }
+enum class StepKind { COMMAND, READ, EDIT, SEARCH, THOUGHT, AGENT, SKILL, OTHER }
 
 enum class StepEnd { RUNNING, DONE, FAILED, REJECTED, INTERRUPTED }
 
@@ -236,8 +236,10 @@ fun workLog(
     val permission = answered[tool.key]
     val chosen = permission?.choices?.firstOrNull { it.id == permission.chosenId }
     val open = tool.key in asked
+    val skill = j3.threads.skillName(tool)
     val kind = when {
       tool.key in agents || tool.toolName in AGENT_TOOLS -> StepKind.AGENT
+      skill != null -> StepKind.SKILL
       else -> stepKind(tool.kind)
     }
     val end = when {
@@ -265,6 +267,8 @@ fun workLog(
           plain(shownPath(path, workDir, home), TARGET_LIMIT, oneLine = true) + (if (others > 0) " +$others" else "") + (if (outside > 0) ", $outside outside" else "")
         }
         else plain(dropWord(start, "Read", "Edit", "Write", "Delete", "Move"), TARGET_LIMIT, oneLine = true)
+      // The skill, and after it the plugin it is of: `brainstorming · Superpowers`.
+      StepKind.SKILL -> plain(j3.threads.pluginOf(skill.orEmpty())?.let { "${it.role} · ${it.name}" } ?: skill.orEmpty(), TARGET_LIMIT, oneLine = true)
       else -> title
     }
     val doing = end == StepEnd.RUNNING
@@ -290,6 +294,8 @@ fun workLog(
       } to named
       kind == StepKind.SEARCH -> (if (doing) "Searching" else "Searched") to named
       kind == StepKind.THOUGHT -> (if (doing) "Thinking" else "Thought") to named
+      // One quiet row for a skill being loaded, in place of the row of a tool j3 does not know.
+      kind == StepKind.SKILL -> "Skill" to named
       // A tool j3 does not know: what the agent calls it is all there is to say.
       else -> title to ""
     }

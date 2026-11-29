@@ -122,6 +122,8 @@ class ThreadTabActions(
   val showPlace: (() -> Unit)? = null,
   /** Settles the thread, as its row in the list does. Null where there is no list. */
   val settle: (() -> Unit)? = null,
+  /** Opens a file of the disk as a tab: the file of a skill. Null where there are no tabs. */
+  val openFile: ((java.nio.file.Path) -> Unit)? = null,
 )
 
 /**
@@ -157,6 +159,19 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
                modifier = Modifier.background(shadeColor(J3Palette.planGround), RoundedCornerShape(9.dp)).padding(horizontal = 7.dp))
         }
         else Text(part, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (index == 0) Modifier.weight(1f, fill = false) else Modifier)
+      }
+      // The skills loaded in the turn, as small chips: three, then a number.
+      if (state.skills.isNotEmpty()) {
+        val chips = j3.threads.skillChips(state.skills)
+        Tooltip(tooltip = { Text("Skills loaded in this turn: " + state.skills.take(12).joinToString(", ") { plain(it, 60, oneLine = true) } + if (state.skills.size > 12) ", …" else "") }) {
+          Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            for (chip in chips.shown) {
+              Text(plain(chip, 40, oneLine = true), color = soft, fontSize = 11.sp, maxLines = 1, softWrap = false,
+                   modifier = Modifier.border(1.dp, themeColor(ThemeKeys.LINE, J3Palette.line), RoundedCornerShape(9.dp)).padding(horizontal = 6.dp))
+            }
+            if (chips.more > 0) Text("+${chips.more}", color = soft, fontSize = 11.sp, maxLines = 1, softWrap = false)
+          }
+        }
       }
     }
     if (state.quick.scripts.isNotEmpty() || (state.quick.canAdd && actions.addQuickAction != null)) {

@@ -1,6 +1,7 @@
 package j3.agents.replay
 
 import com.agentclientprotocol.annotations.UnstableApi
+import com.agentclientprotocol.model.AvailableCommand
 import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.ElicitationPropertySchema
 import com.agentclientprotocol.model.ElicitationSchema
@@ -421,7 +422,16 @@ internal object ReplayScenarios {
    * what it answered). The check runs two commands, the second after asking, and hands its answer back through a
    * call of its own. The shape is that of a real thread; every text here is made up.
    */
-  val pluginCheck: List<ReplayStep> = message("The change is in. Before I call it done I am having it checked.", 2) + listOf(
+  val pluginCheck: List<ReplayStep> = listOf<ReplayStep>(
+    // With plugins the agent's commands include theirs, named `<plugin>:<command>`.
+    ReplayStep.Send(SessionUpdate.AvailableCommandsUpdate(listOf(
+      AvailableCommand("compact", "Summarise the conversation to free up context"),
+      AvailableCommand("superpowers:brainstorm", "Think a change through before it is made"),
+      AvailableCommand("clear", "Start over with an empty conversation"),
+      AvailableCommand("codex:review", "Have Codex review the changes in this folder"),
+      AvailableCommand("superpowers:write-plan", "Write the plan for a change"),
+    ))),
+  ) + message("The change is in. Before I call it done I am having it checked.", 2) + listOf(
     ReplayStep.Send(SessionUpdate.ToolCall(
       ToolCallId("skill-1"), "Load skill: superpowers:requesting-code-review", ToolKind.OTHER, ToolCallStatus.PENDING,
       rawInput = buildJsonObject { put("skill", "superpowers:requesting-code-review") }, _meta = claudeMeta("Skill"),

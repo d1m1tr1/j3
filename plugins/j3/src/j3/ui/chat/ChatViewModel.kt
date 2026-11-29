@@ -101,6 +101,8 @@ data class ChatState(
   val enter: EnterApproval? = null,
   /** The turn the thread is in: see [turnOf]. 0 before its first message. */
   val turn: Int = 0,
+  /** The skills the agent loaded in the current turn, as it names them, for the chips of the info line. */
+  val skills: List<String> = emptyList(),
   /** The mode the thread had when it went into plan mode; null when it is not known. */
   val modeBeforePlan: PermissionMode? = null,
   /** The buttons for the scripts of `j3.json`. None until the file was read. */
@@ -923,6 +925,7 @@ class ChatViewModel(
       openRequests = requests.count,
       enter = requests.enter,
       turn = turnOf(items),
+      skills = j3.threads.skillsOfTurn(items),
       modeBeforePlan = thread?.modeBeforePlan,
       quick = if (scripts == null) QuickActions.NONE else quickActions(scripts.actions, scripts.scratch),
       place = if (thread == null || scratch == null) emptyList() else placeLine(thread.projectPath, scratch, thread.worktreePath != null, thread.branch, thread.baseBranch),
