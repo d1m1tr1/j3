@@ -18,7 +18,7 @@ fun branchStateText(state: BranchState?): String = if (state == null) "" else "$
 fun shownRemote(url: String): String = url.trim().replace(Regex("://[^@/\\s]*@"), "://").replace(Regex("[?#]\\S*"), "")
 
 /** [text] of git with every address in it cut down as [shownRemote] does. */
-private fun withoutSecrets(text: String): String = text.replace(Regex("://[^@/\\s']*@"), "://").replace(Regex("[?#][^\\s']*"), "")
+internal fun withoutSecrets(text: String): String = text.replace(Regex("://[^@/\\s']*@"), "://").replace(Regex("[?#][^\\s']*"), "")
 
 private val NAME = Regex("[A-Za-z0-9._-]+")
 

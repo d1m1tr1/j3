@@ -1,0 +1,309 @@
+package j3.git
+
+import j3.changes.ThreadChanges
+import j3.worktrees.WorktreeManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * The files a commit of j3 takes: the listed files that have something uncommitted. [tracked] are the paths git
+ * knows, a deleted file among them. [untracked] are new to git. [refusal] says why nothing is committed from the list.
+ */
+data class CommitSelection(val tracked: List<String>, val untracked: List<String>, val refusal: String?) {
+  val paths: List<String> get() = tracked + untracked
+}
+
+/** What [commitSelection] says for a list that is cut off. */
+const val CUT_OFF_REFUSAL = "The list is cut off, so j3 does not commit from it. Commit in a terminal."
+
+/**
+ * The selection for the list [changes] of the scope in front. The user commits what the list shows: a file with
+ * nothing uncommitted is not in it, and a hidden junk file is not listed. A list that is cut off gives no
+ * selection: the user cannot see what would go in.
+ */
+fun commitSelection(changes: ThreadChanges?): CommitSelection {
+  if (changes == null || changes.problem != null) return CommitSelection(emptyList(), emptyList(), null)
+  if (changes.notListed > 0) return CommitSelection(emptyList(), emptyList(), CUT_OFF_REFUSAL)
+  val open = changes.files.filter { !it.committed }
+  return CommitSelection(open.filter { !it.untracked }.map { it.path }, open.filter { it.untracked }.map { it.path }, null)
+}
+
+/**
+ * Why the last commit is not amended; null when it is. [head] is the commit the folder is at and [base] the commit
+ * the thread started from. [madeHere] says [head] came after [base]. [onRemote] says a branch of a remote has
+ * [head]: to amend it then needs a forced push.
+ */
+fun amendRefusal(head: String?, base: String?, madeHere: Boolean, onRemote: Boolean): String? = when {
+  head == null -> "There is no commit to amend."
+  base == null || head == base || !madeHere -> "The last commit was not made in this thread, so j3 does not amend it."
+  onRemote -> "The last commit is already on a remote, so j3 does not amend it."
+  else -> null
+}
+
+/** How a commit ended. */
+sealed interface CommitResult {
+  /** [id] is the new commit as its first 7 characters. [files] is how many paths went in. */
+  data class Done(val id: String, val branch: String, val files: Int, val amended: Boolean = false) : CommitResult
+  data class Refused(val reason: String) : CommitResult
+}
+
+private const val NOTHING_TO_COMMIT = "Nothing to commit: the listed files have no uncommitted change any more."
+
+/**
+ * Why a commit did not happen, in words; null when it did. [output] is what git and its hooks printed. An address
+ * in the words is shown without credentials.
+ */
+fun commitResult(exitCode: Int, output: String, timedOut: Boolean, stopped: Boolean): String? {
+  if (stopped) return "Stopped. Nothing was committed."
+  if (timedOut) return "The commit did not finish in 10 minutes and was stopped. A hook may be waiting for input."
+  if (exitCode == 0) return null
+  val text = withoutSecrets(output)
+  return when {
+    "nothing to commit" in text || "no changes added to commit" in text || "nothing added to commit" in text -> NOTHING_TO_COMMIT
+    "Please tell me who you are" in text || "empty ident name" in text || "unable to auto-detect email address" in text || "auto-detection is disabled" in text ->
+      "git does not know your name and email. Set user.name and user.email with git config in a terminal, then commit again. j3 does not set them."
+    "failed to sign the data" in text || "incorrect passphrase" in text || "gpg: signing failed" in text || "Couldn't sign message" in text ->
+      "git could not sign the commit. Unlock your signing key in a terminal, then commit again."
+    "index.lock" in text -> "Another git command is running in this folder. Try again when it ends."
+    "unmerged files" in text || "unresolved conflict" in text -> "Some files have merge conflicts. Resolve them first."
+    else -> {
+      val last = text.lines().map { it.trimEnd() }.filter { it.isNotBlank() }.takeLast(5)
+      if (last.isEmpty()) "The commit was refused. git or a hook said nothing." else "The commit was refused. git or a hook said:\n" + last.joinToString("\n")
+    }
+  }
+}
+
+/** The files of a git folder that say a merge, a rebase, a cherry-pick or a revert is in progress there. */
+private val BUSY_MARKS = listOf("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD")
+
+/** Whether a merge, a rebase, a cherry-pick or a revert is in progress in [workDir]; null when git does not say. Reading only. */
+internal fun operationInProgress(workDir: String, environment: Map<String, String> = emptyMap()): Boolean? {
+  val gitDir = showGit(workDir, "rev-parse", "--absolute-git-dir", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { it.startsWith("/") } ?: return null
+  return BUSY_MARKS.any { Files.exists(Path.of(gitDir, it)) }
+}
+
+/** The paths as git reads a list of them from its input: each ended by a NUL. */
+private fun pathList(paths: List<String>): ByteArray = paths.joinToString("") { "$it\u0000" }.toByteArray()
+
+/** What says whether the last commit of a folder may be amended. [message] is the message of that commit. */
+data class AmendFacts(val head: String?, val madeHere: Boolean, val onRemote: Boolean, val message: String?) {
+  fun refusal(base: String?): String? = amendRefusal(head, base, madeHere, onRemote)
+}
+
+private val COMMIT_ID = Regex("[0-9a-fA-F]{7,64}")
+
+/**
+ * What git says about the last commit of [workDir], for a thread that started from the commit [base]. Reading
+ * only. Null when git does not answer: nothing is amended then.
+ */
+internal fun readAmendFacts(workDir: String, base: String?, environment: Map<String, String> = emptyMap()): AmendFacts? {
+  try {
+    val head = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
+               ?: return AmendFacts(null, madeHere = false, onRemote = false, message = null)
+    // Only commit ids go onto the command line.
+    val start = base?.takeIf { COMMIT_ID.matches(it) }
+    val madeHere = start != null && start != head && showGit(workDir, "merge-base", "--is-ancestor", start, head, extraEnvironment = environment).ok
+    val remotes = showGit(workDir, "for-each-ref", "--count=1", "--format=%(refname)", "--contains", head, "refs/remotes", extraEnvironment = environment)
+    if (!remotes.ok) return null
+    val message = showGit(workDir, "show", "--no-patch", "--no-ext-diff", "--no-textconv", "--format=%B", head, "--", extraEnvironment = environment).takeIf { it.ok }?.output
+    return AmendFacts(head, madeHere, remotes.output.isNotEmpty(), message)
+  }
+  catch (_: GitUnavailable) {
+    return null
+  }
+}
+
+private const val COMMIT_TIMEOUT_SECONDS = 600L
+
+/**
+ * How long a git that writes gets to end by itself when it is stopped. A git that is killed leaves its lock file
+ * on the index, and no git command works in the folder until someone removes it.
+ */
+internal const val GENTLE_STOP_MS = 3_000L
+
+/**
+ * Commits exactly the paths of [selection] in [workDir] with [message], with the user's own git: its settings,
+ * identity, signing and hooks. j3 sets none of them and skips none. With [amend] the last commit is made again
+ * with these paths added to it; with no path the message alone changes. [base] is the commit the thread started
+ * from: only a commit after it that no remote has is amended.
+ *
+ * Everything is read first, and a folder that is no repository, on no branch, or in the middle of a merge or a
+ * rebase is refused. Then the new files are added, and `git commit --only` takes the paths: what else is staged
+ * stays staged and out of the commit. The paths go to git on its input, each as one literal path: a path is never
+ * read as an option or as a pattern. The message is one argument.
+ *
+ * When no commit was made, the new files that were added for it are taken out of the index again. No file on disk
+ * is touched. The commit does not take the folder's turn among the git commands ([oneGitAtATime]): a hook can wait
+ * for [timeoutSeconds], and what j3 shows of the folder is read meanwhile. An interruption of the calling thread
+ * stops the commit.
+ */
+internal fun commitFiles(
+  workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String? = null,
+  environment: Map<String, String> = emptyMap(), timeoutSeconds: Long = COMMIT_TIMEOUT_SECONDS,
+): CommitResult {
+  selection.refusal?.let { return CommitResult.Refused(it) }
+  if (message.isBlank()) return CommitResult.Refused("Write a commit message first.")
+  val paths = selection.paths
+  if (paths.isEmpty() && !amend) return CommitResult.Refused(NOTHING_TO_COMMIT)
+  var added: List<String> = emptyList()
+  var branch: String? = null
+  var before: String? = null
+  var read = false
+  fun headNow(): String? = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", extraEnvironment = environment).takeIf { it.ok }?.output
+  /** Takes the files that were added for the commit out of the index again. The files themselves stay. */
+  fun takeBack() {
+    if (added.isEmpty()) return
+    try {
+      runGit(workDir, "--literal-pathspecs", "reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = environment, stdin = pathList(added))
+    }
+    catch (_: GitUnavailable) {
+    }
+    added = emptyList()
+  }
+  try {
+    if (!WorktreeManager().isRepository(workDir)) return CommitResult.Refused("$workDir is not a git repository.")
+    val on = showGit(workDir, "symbolic-ref", "--short", "-q", "HEAD", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
+             ?: return CommitResult.Refused("The folder is not on a branch, so j3 does not commit here.")
+    branch = on
+    when (operationInProgress(workDir, environment)) {
+      null -> return CommitResult.Refused("j3 could not read the state of the folder, so it did not commit.")
+      true -> return CommitResult.Refused("A merge or rebase is in progress in this folder. Finish it in a terminal first.")
+      false -> {}
+    }
+    val facts = readAmendFacts(workDir, base, environment) ?: return CommitResult.Refused("j3 could not read the last commit, so it did not commit.")
+    if (amend) facts.refusal(base)?.let { return CommitResult.Refused(it) }
+    before = facts.head
+    read = true
+    // A new file is added only when the index does not have it yet: what someone else staged is not j3's to take back.
+    if (selection.untracked.isNotEmpty()) {
+      // After `--` every word is a path, and a literal one.
+      val staged = showGit(workDir, "--literal-pathspecs", "ls-files", "-z", "--cached", "--", *selection.untracked.toTypedArray(), extraEnvironment = environment)
+      if (!staged.ok) return CommitResult.Refused("j3 could not read the index, so it did not commit.")
+      val toAdd = selection.untracked - staged.fields().toSet()
+      if (toAdd.isNotEmpty()) {
+        added = toAdd
+        val add = runGit(workDir, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = environment + ENGLISH, stdin = pathList(toAdd))
+        if (!add.ok) {
+          takeBack()
+          return CommitResult.Refused(commitResult(1, add.output + "\n" + add.errors, timedOut = false, stopped = false)!!)
+        }
+      }
+    }
+    val command = listOf("git", "--literal-pathspecs", "commit", "--only") + (if (amend) listOf("--amend") else emptyList()) + "--message=$message" +
+                  (if (paths.isEmpty()) emptyList() else listOf("--pathspec-from-file=-", "--pathspec-file-nul"))
+    var stopped = false
+    val run = try {
+      runProcess(
+        workDir, command, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0") + ENGLISH + environment, stdin = if (paths.isEmpty()) null else pathList(paths),
+        gentleStopMs = GENTLE_STOP_MS,
+      )
+    }
+    catch (_: InterruptedException) {
+      // Stop was pressed: the commit and what it started are killed by now. The flag is taken off for the commands below.
+      Thread.interrupted()
+      stopped = true
+      null
+    }
+    val timedOut = run != null && !run.ok && run.errors.endsWith("did not finish within $timeoutSeconds seconds.")
+    val after = headNow()
+    // A commit that git wrote before it was stopped is a commit: what counts is where the branch is.
+    val made = if (run?.ok == true) true else (stopped || timedOut) && after != null && after != before
+    if (made && after != null) return CommitResult.Done(after.take(7), on, paths.size, amended = amend)
+    takeBack()
+    return CommitResult.Refused(commitResult(if (run?.ok == true) 0 else 1, run?.let { it.output + "\n" + it.errors }.orEmpty(), timedOut, stopped) ?: "The commit did not finish.")
+  }
+  catch (_: GitUnavailable) {
+    takeBack()
+    return CommitResult.Refused("git was not found.")
+  }
+  catch (_: InterruptedException) {
+    // Stop was pressed while j3 read the folder or waited for its turn. The flag is taken off for the commands below.
+    Thread.interrupted()
+    return try {
+      val after = if (read) headNow() else null
+      val on = branch
+      if (read && on != null && after != null && after != before) CommitResult.Done(after.take(7), on, paths.size, amended = amend)
+      else {
+        takeBack()
+        CommitResult.Refused(commitResult(1, "", timedOut = false, stopped = true)!!)
+      }
+    }
+    catch (_: Exception) {
+      CommitResult.Refused(commitResult(1, "", timedOut = false, stopped = true)!!)
+    }
+  }
+}
+
+/** git's own words are read to tell why a commit was refused: they are asked for in English. */
+private val ENGLISH = mapOf("LANGUAGE" to "en")
+
+/** Where the commit of one thread is. */
+sealed interface CommitState {
+  data object Idle : CommitState
+  data object Running : CommitState
+  data class Done(val text: String) : CommitState
+  data class Failed(val reason: String) : CommitState
+}
+
+/** What the Changes window says of a commit that was made. */
+fun commitDoneText(done: CommitResult.Done): String =
+  if (done.amended) "Amended ${done.id}." else "Committed ${if (done.files == 1) "1 file" else "${done.files} files"} to ${done.branch} as ${done.id}."
+
+/**
+ * The commits of the threads. One commit per thread runs at a time. [commit] runs git: [start] is not for the UI
+ * thread, and it returns when the commit is over.
+ */
+class Commits(private val commit: (workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String?) -> CommitResult) {
+  private val runners = HashMap<String, Thread>()
+  private val _states = MutableStateFlow<Map<String, CommitState>>(emptyMap())
+
+  /** The state of each thread that has one. */
+  val states: StateFlow<Map<String, CommitState>> = _states
+
+  fun stateOf(threadId: String): CommitState = _states.value[threadId] ?: CommitState.Idle
+
+  private fun set(threadId: String, state: CommitState) {
+    _states.value = if (state == CommitState.Idle) _states.value - threadId else _states.value + (threadId to state)
+  }
+
+  /** Commits for the thread and says how it ended. Null, and nothing runs, while a commit of the thread runs. */
+  fun start(threadId: String, workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String?): CommitResult? {
+    synchronized(this) {
+      if (stateOf(threadId) is CommitState.Running) return null
+      runners[threadId] = Thread.currentThread()
+      set(threadId, CommitState.Running)
+    }
+    val result = try {
+      commit(workDir, selection, message, amend, base)
+    }
+    catch (e: Exception) {
+      // What went wrong inside is not shown: it can hold an address with a secret in it.
+      CommitResult.Refused("The commit did not finish.")
+    }
+    synchronized(this) {
+      runners.remove(threadId)
+      // A Stop that came after the commit ended is not left for whatever this thread does next.
+      Thread.interrupted()
+      set(threadId, when (result) {
+        is CommitResult.Done -> CommitState.Done(commitDoneText(result))
+        is CommitResult.Refused -> CommitState.Failed(result.reason)
+      })
+    }
+    return result
+  }
+
+  /** Stops the commit of the thread that runs: git and what it started are killed, and the index is put back. */
+  fun stop(threadId: String) = synchronized(this) { runners[threadId]?.interrupt() }
+
+  /** Clears a result. A commit that runs goes on. */
+  fun dismiss(threadId: String) = synchronized(this) {
+    if (stateOf(threadId) !is CommitState.Running) set(threadId, CommitState.Idle)
+  }
+
+  /** Forgets every thread that [keep] does not accept and that has no commit running. */
+  fun retain(keep: (String) -> Boolean) = synchronized(this) {
+    for (threadId in ArrayList(_states.value.keys)) if (!keep(threadId) && stateOf(threadId) !is CommitState.Running) set(threadId, CommitState.Idle)
+  }
+}

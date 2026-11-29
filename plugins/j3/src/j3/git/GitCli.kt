@@ -444,6 +444,11 @@ internal fun runProcess(
   alone: Boolean = false,
   /** For such a command: the folder that its git must not be a file of ([displayGit]). */
   folder: String = dir,
+  /**
+   * How long a command that is stopped, by its time limit or by an interruption, gets to end by itself before it is
+   * killed. A git that writes is asked to end first: it then removes the lock files it holds. Zero kills at once.
+   */
+  gentleStopMs: Long = 0,
 ): GitRun {
   run {
     val limited = alone && ALONE_HERE
@@ -528,16 +533,27 @@ internal fun runProcess(
     }, "j3-git-errors")
     errorReader.isDaemon = true
     errorReader.start()
+    /** Asks the command and what it started to end, waits [gentleStopMs] for the command, and then kills what is left. */
+    fun stop() {
+      if (gentleStopMs > 0) {
+        for (handle in family.members()) handle.destroy()
+        // The wait is not cut short by the interruption that asked for the stop: the flag is put back after it.
+        val interrupted = Thread.interrupted()
+        try { process.waitFor(gentleStopMs, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+        if (interrupted) Thread.currentThread().interrupt()
+      }
+      killAndWait(family)
+    }
     val finished = try {
       waitAndLook()
     }
     catch (e: InterruptedException) {
       // Whoever asked was told to stop: the command is not left running behind them.
-      killAndWait(family)
+      stop()
       throw e
     }
     if (!finished) {
-      killAndWait(family)
+      stop()
       reader.join(2_000)
       return GitRun(false, ByteArray(0), "${command.take(2).joinToString(" ")} did not finish within $timeoutSeconds seconds.")
     }
