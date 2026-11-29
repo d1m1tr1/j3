@@ -211,6 +211,60 @@ class ChangesReaderTest {
   }
 
   @Test
+  fun `junk that git does not track is counted and not listed, and a tracked file is never junk`() = withRepo { repo, base ->
+    // A file of that name that the repository has is a file like any other.
+    Files.writeString(repo.resolve("Thumbs.db"), "kept on purpose\n")
+    commit(repo, "a tracked file with the name of junk")
+    val start = git(repo, "rev-parse", "HEAD")
+    Files.writeString(repo.resolve("Thumbs.db"), "changed\n")
+    Files.writeString(repo.resolve(".DS_Store"), "x")
+    Files.writeString(repo.resolve("a.orig"), "x\n")
+    Files.createDirectories(repo.resolve("src"))
+    Files.writeString(repo.resolve("src/b.orig"), "x\n")
+    Files.writeString(repo.resolve("src/real.txt"), "r\n")
+    val hidden = reader.read(repo.toString(), start)
+    assertEquals(listOf("Thumbs.db MODIFIED +1 -1", "src/real.txt ADDED +1 -0"), counts(hidden))
+    assertEquals(3, hidden.junk)
+    assertEquals(listOf("*.orig", ".DS_Store"), hidden.junkLines)
+    assertEquals(listOf(false, true), hidden.files.map { it.untracked })
+    // Shown, they are new files like any other, and are still counted.
+    val shown = reader.read(repo.toString(), start, showJunk = true)
+    assertEquals(listOf(".DS_Store", "Thumbs.db", "a.orig", "src/b.orig", "src/real.txt"), shown.files.map { it.path })
+    assertEquals(3 to listOf("*.orig", ".DS_Store"), shown.junk to shown.junkLines)
+    // The same in the other lists.
+    assertEquals(listOf("Thumbs.db", "src/real.txt") to 3, reader.readUncommitted(repo.toString()).let { it.files.map { file -> file.path } to it.junk })
+    assertEquals(5, reader.readUncommitted(repo.toString(), showJunk = true).files.size)
+    git(repo, "branch", "develop", base)
+    assertEquals(listOf("Thumbs.db", "src/real.txt") to 3, reader.readBranch(repo.toString(), "develop").let { it.files.map { file -> file.path } to it.junk })
+    assertEquals(5, reader.readBranch(repo.toString(), "develop", showJunk = true).files.size)
+    // A junk file that is staged is in the index: it would be committed, and is listed.
+    git(repo, "add", "a.orig")
+    val staged = reader.read(repo.toString(), start)
+    assertEquals(listOf("Thumbs.db", "a.orig", "src/real.txt"), staged.files.map { it.path })
+    assertEquals(2, staged.junk)
+    // Ignored, the junk is gone from the list and from the count, and the file that says so is a change.
+    git(repo, "reset", "-q")
+    assertEquals(GitignoreWrite.Added(2), addToGitignore(repo, hidden.junkLines))
+    val ignored = reader.read(repo.toString(), start)
+    assertEquals(listOf(".gitignore", "Thumbs.db", "src/real.txt"), ignored.files.map { it.path })
+    assertEquals(0 to emptyList<String>(), ignored.junk to ignored.junkLines)
+  }
+
+  @Test
+  fun `a folder full of junk does not push the real changes out of the list`() = withRepo { repo, base ->
+    val modules = Files.createDirectories(repo.resolve("node_modules/pkg"))
+    for (index in 1..250) Files.writeString(modules.resolve("f$index.js"), "x\n")
+    for (name in listOf("zeta.txt", "src.txt", "alpha.txt")) Files.writeString(repo.resolve(name), "r\n")
+    val changes = reader.read(repo.toString(), base)
+    assertEquals(listOf("alpha.txt", "src.txt", "zeta.txt"), changes.files.map { it.path })
+    assertEquals(0, changes.notListed)
+    assertEquals(250 to listOf("node_modules/"), changes.junk to changes.junkLines)
+    // Shown, the list is cut as any long list is.
+    val shown = reader.read(repo.toString(), base, showJunk = true)
+    assertEquals(200 to 53, shown.files.size to shown.notListed)
+  }
+
+  @Test
   fun `a branch whose name reads as an option never reaches git's command line`() = withRepo { repo, _ ->
     // git itself makes no branch of this name, and a ref of this name can still be written.
     git(repo, "update-ref", "refs/heads/--upload-pack=x", "HEAD")
@@ -290,7 +344,7 @@ class ChangesReaderTest {
   fun `a new untracked file is added with its line count`() = withRepo { repo, base ->
     Files.createDirectories(repo.resolve("notes"))
     Files.writeString(repo.resolve("notes/new.txt"), "a\nb\nc\n")
-    assertEquals(listOf(FileChange("notes/new.txt", ChangeKind.ADDED, 3, 0, false, committed = false)), reader.read(repo.toString(), base).files)
+    assertEquals(listOf(FileChange("notes/new.txt", ChangeKind.ADDED, 3, 0, false, committed = false, untracked = true)), reader.read(repo.toString(), base).files)
   }
 
   @Test
@@ -310,7 +364,7 @@ class ChangesReaderTest {
   fun `a binary file is listed without counts`() = withRepo { repo, base ->
     Files.write(repo.resolve("image.bin"), byteArrayOf(1, 0, 2, 0, 3))
     val untracked = reader.read(repo.toString(), base).files.single()
-    assertEquals(FileChange("image.bin", ChangeKind.ADDED, 0, 0, true, committed = false), untracked)
+    assertEquals(FileChange("image.bin", ChangeKind.ADDED, 0, 0, true, committed = false, untracked = true), untracked)
     commit(repo, "binary")
     assertEquals(FileChange("image.bin", ChangeKind.ADDED, 0, 0, true, committed = true), reader.read(repo.toString(), base).files.single())
   }

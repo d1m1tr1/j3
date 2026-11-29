@@ -57,7 +57,11 @@ fun turnSnapshot(items: List<TranscriptItem>, turnRuns: Boolean): TurnSnapshot {
  * [path] is relative to the thread's folder. [committed] is true when nothing about the file is uncommitted, that is,
  * its whole change is already in commits made since the thread started.
  */
-data class FileChange(val path: String, val kind: ChangeKind, val added: Int, val removed: Int, val binary: Boolean, val committed: Boolean)
+data class FileChange(
+  val path: String, val kind: ChangeKind, val added: Int, val removed: Int, val binary: Boolean, val committed: Boolean,
+  /** Git does not track the file: no commit that was looked at has it, and the index has not. */
+  val untracked: Boolean = false,
+)
 
 /** Everything a thread changed, or the reason it cannot be told. [notListed] files were changed too but are left out of a very long list. */
 data class ThreadChanges(
@@ -70,6 +74,10 @@ data class ThreadChanges(
   val unnamed: Int = 0,
   /** The commits of the folder's branch that the branch it is compared with lacks. Only [ChangesReader.readBranch] counts them. Null when they are not counted. */
   val ahead: Int? = null,
+  /** The junk files among the changes ([junkLine]), listed or not. */
+  val junk: Int = 0,
+  /** The lines of a `.gitignore` file that cover those junk files, each once. */
+  val junkLines: List<String> = emptyList(),
 ) {
   val added: Int get() = files.sumOf { it.added }
   val removed: Int get() = files.sumOf { it.removed }
@@ -126,18 +134,18 @@ class ChangesReader(
   /** A seam for tests: the time the system last noted a change of a file. */
   internal var changeTimeOf: (Path) -> FileTime? = { Files.getAttribute(it, "unix:ctime", LinkOption.NOFOLLOW_LINKS) as? FileTime }
 
-  fun read(workDir: String, baseCommit: String?): ThreadChanges = oneGitAtATime(workDir) { readNow(workDir, baseCommit) }
+  fun read(workDir: String, baseCommit: String?, showJunk: Boolean = false): ThreadChanges = oneGitAtATime(workDir) { readNow(workDir, baseCommit, showJunk = showJunk) }
 
   /**
    * What is not committed: the last commit to the working tree, with the files git does not track yet. The answer's
    * [ThreadChanges.base] is that commit.
    */
-  fun readUncommitted(workDir: String): ThreadChanges = oneGitAtATime(workDir) {
+  fun readUncommitted(workDir: String, showJunk: Boolean = false): ThreadChanges = oneGitAtATime(workDir) {
     try {
       if (!worktrees.isRepository(workDir)) return@oneGitAtATime ThreadChanges(emptyList(), "$workDir is not a git repository.")
       val head = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
       if (!head.ok) return@oneGitAtATime ThreadChanges(emptyList(), "This repository has no commit yet, so there is nothing to compare with.")
-      readNow(workDir, head.output)
+      readNow(workDir, head.output, showJunk = showJunk)
     }
     catch (_: GitUnavailable) {
       ThreadChanges(emptyList(), "git was not found, so changes cannot be listed.")
@@ -156,7 +164,7 @@ class ChangesReader(
    * The snapshot is only read: none is taken, no ref is written, and no object is written.
    * A snapshot that cannot be read gives [SNAPSHOT_GONE] and no files.
    */
-  fun readThisTurn(workDir: String, threadId: String, snapshot: Int): ThreadChanges = oneGitAtATime(workDir) {
+  fun readThisTurn(workDir: String, threadId: String, snapshot: Int, showJunk: Boolean = false): ThreadChanges = oneGitAtATime(workDir) {
     val gone = ThreadChanges(emptyList(), SNAPSHOT_GONE)
     try {
       if (!worktrees.isRepository(workDir)) return@oneGitAtATime gone
@@ -165,7 +173,7 @@ class ChangesReader(
       val ref = Checkpoints.refOf(threadId, snapshot) ?: return@oneGitAtATime gone
       val commit = showGit(workDir, "rev-parse", "--verify", "--quiet", "$ref^{commit}").takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) } ?: return@oneGitAtATime gone
       if (!showGit(workDir, "cat-file", "-e", "$commit^{tree}").ok) return@oneGitAtATime gone
-      readNow(workDir, commit, snapshot = true)
+      readNow(workDir, commit, snapshot = true, showJunk = showJunk)
     }
     catch (_: GitUnavailable) {
       gone
@@ -180,7 +188,7 @@ class ChangesReader(
    * last commit that both have to the folder as it is now, uncommitted work included. The answer's
    * [ThreadChanges.base] is that commit, and [ThreadChanges.ahead] counts the commits since it.
    */
-  fun readBranch(workDir: String, baseBranch: String): ThreadChanges = oneGitAtATime(workDir) {
+  fun readBranch(workDir: String, baseBranch: String, showJunk: Boolean = false): ThreadChanges = oneGitAtATime(workDir) {
     fun problem(text: String) = ThreadChanges(emptyList(), text)
     try {
       if (!worktrees.isRepository(workDir)) return@oneGitAtATime problem("$workDir is not a git repository.")
@@ -211,7 +219,7 @@ class ChangesReader(
         // Kept only when both are known: a count that failed is asked for again.
         LeftAt(start, ahead).also { if (ahead != null && key != null) synchronized(LEFT_AT) { LEFT_AT[key] = it } }
       }
-      val changes = readNow(workDir, left.start)
+      val changes = readNow(workDir, left.start, showJunk = showJunk)
       if (changes.problem == null) changes.copy(ahead = left.ahead) else changes
     }
     catch (_: GitUnavailable) {
@@ -268,7 +276,7 @@ class ChangesReader(
     }
   }
 
-  private fun readNow(workDir: String, baseCommit: String?, snapshot: Boolean = false): ThreadChanges {
+  private fun readNow(workDir: String, baseCommit: String?, snapshot: Boolean = false, showJunk: Boolean = false): ThreadChanges {
     fun problem(text: String) = ThreadChanges(emptyList(), text)
     try {
       // First, because it explains the other two: a folder that is not a repository has no starting commit either.
@@ -288,6 +296,8 @@ class ChangesReader(
       if (!status.ok) return failed(status)
       val dirty = HashSet<String>()
       val untracked = ArrayList<String>()
+      // The files of the status that the index or the last commit has: such a file is never junk.
+      val inIndex = HashSet<String>()
       // The changed files whose names are not valid UTF-8, each by the bytes of its name. Such a name is neither
       // shown nor used as a path: as text it can be the name of another file.
       val unnamed = HashSet<String>()
@@ -305,7 +315,7 @@ class ChangesReader(
         // A folder that git does not track and names as a whole is a repository of its own: no snapshot has it.
         if (snapshot && path.endsWith("/")) continue
         dirty += path
-        if (untrackedEntry) untracked += path
+        if (untrackedEntry) untracked += path else inIndex += path
       }
 
       // The trailing "--" tells git the id is a revision even if a file happens to have the same name.
@@ -365,6 +375,12 @@ class ChangesReader(
         }
         untracked.removeAll { path -> same[path] == true }
       }
+      // Junk: a file git does not track, that neither the commit measured from nor the index has, and whose name
+      // says so. Taken out before the list is cut and before any file is opened: it is only counted.
+      val junk = untracked.filter { it !in byPath && it !in inIndex && junkLine(it) != null }
+      val junkLines = junk.mapNotNullTo(java.util.TreeSet()) { junkLine(it) }.toList()
+      if (!showJunk && junk.isNotEmpty()) untracked.removeAll(junk.toHashSet())
+      val alone = untracked.filterTo(HashSet()) { it !in byPath && it !in inIndex }
       // Untracked files are not in the diff at all. Only as many as will be shown are opened to count their lines:
       // an unignored dependency folder can hold tens of thousands of files.
       val paths = (byPath.keys + untracked).distinct().sorted()
@@ -392,10 +408,10 @@ class ChangesReader(
           FileChange(path, ChangeKind.MODIFIED, lines ?: 0, tracked.removed, binary = lines == null, committed = false)
         }
         else {
-          FileChange(path, ChangeKind.ADDED, lines ?: 0, 0, binary = lines == null, committed = false)
+          FileChange(path, ChangeKind.ADDED, lines ?: 0, 0, binary = lines == null, committed = false, untracked = path in alone)
         }
       }
-      return ThreadChanges(files, null, notListed = paths.size - listed.size, uncounted = uncounted, base = baseCommit, unnamed = unnamed.size)
+      return ThreadChanges(files, null, notListed = paths.size - listed.size, uncounted = uncounted, base = baseCommit, unnamed = unnamed.size, junk = junk.size, junkLines = junkLines)
     }
     catch (_: GitUnavailable) {
       return problem("git was not found, so changes cannot be listed.")

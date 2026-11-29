@@ -269,6 +269,23 @@ internal class ChangesTab(
   private val commentText = JBTextArea(3, 20).apply { lineWrap = true; wrapStyleWord = true }
   private val commentBox = JPanel(BorderLayout(0, JBUI.scale(4)))
   private val status = plainText().apply { foreground = UIUtil.getContextHelpForeground() }
+  /** The line about junk files, above the bottom area: how many, and the two links. */
+  private val junkWords = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+  private val junkToggleLink = com.intellij.ui.components.ActionLink("") { toggleJunk() }.apply { font = JBUI.Fonts.smallFont() }
+  private val junkIgnoreLink = com.intellij.ui.components.ActionLink(j3.changes.JUNK_IGNORE) { ignoreJunk() }.apply { font = JBUI.Fonts.smallFont() }
+  private val junkPanel = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+    border = JBUI.Borders.empty(0, 12, 6, 12)
+    fun dot() = JBLabel(" · ").apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+    add(junkWords)
+    add(dot())
+    add(junkToggleLink)
+    add(dot())
+    add(junkIgnoreLink)
+    isVisible = false
+  }
+
+  /** The lines of a `.gitignore` file that cover the junk of the list that is shown. */
+  private var junkLines: List<String> = emptyList()
   private val commitButton = JButton("Commit…", AllIcons.Actions.Commit).apply {
     ClientProperty.put(this, DarculaButtonUI.DEFAULT_STYLE_KEY, true)
     toolTipText = commitTooltip()
@@ -349,7 +366,10 @@ internal class ChangesTab(
       add(toolbar, BorderLayout.NORTH)
       add(center, BorderLayout.CENTER)
     }, BorderLayout.CENTER)
-    add(bottom, BorderLayout.SOUTH)
+    add(JPanel(BorderLayout()).apply {
+      add(junkPanel, BorderLayout.NORTH)
+      add(bottom, BorderLayout.CENTER)
+    }, BorderLayout.SOUTH)
     refreshToolbar()
 
     list.addListSelectionListener { event ->
@@ -414,7 +434,7 @@ internal class ChangesTab(
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
     "files=${state?.files?.map { it.path }.orEmpty()} rows=${describeRows()} grouped=$grouped header=[${describeHeader()}] selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
-    "note=${state?.note} diff=${shown?.path} viewer=${viewer != null} " +
+    "note=${state?.note} junk='${describeJunk()}' diff=${shown?.path} viewer=${viewer != null} " +
     "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' toolbar=[${describeToolbar()}] " +
     "commit=${if (commitButton.isVisible) "'${commitButton.toolTipText}'" else "hidden"} pushTip='${pushButton.toolTipText}' message='${message.text}' status='${status.text}'"
 
@@ -450,6 +470,39 @@ internal class ChangesTab(
       CHANGES_COLLAPSE_ALL -> now?.let { choices.choose(it.threadId) { choice -> choice.copy(collapsed = groupKeys(state?.files.orEmpty())) } }
     }
     render(threadState.value, lastBusy)
+  }
+
+  /** The line about junk as it is drawn: its words and its links; empty when it is not drawn. */
+  fun describeJunk(): String = if (!junkPanel.isVisible) "" else "${junkWords.text} · ${junkToggleLink.text} · ${junkIgnoreLink.text}"
+
+  /** Fills the line about junk for the list that is shown. */
+  private fun showJunk(changes: j3.changes.ThreadChanges?, shown: Boolean) {
+    val words = changes?.takeIf { it.problem == null }?.let { j3.changes.junkText(it.junk, shown) }
+    junkLines = if (words == null) emptyList() else changes.junkLines
+    junkWords.text = words.orEmpty()
+    junkToggleLink.text = j3.changes.junkToggle(shown)
+    junkPanel.isVisible = words != null
+  }
+
+  /** Lists the junk files with the others, or takes them out again. For this thread, until the app ends. */
+  fun toggleJunk() {
+    val id = thread?.threadId ?: return
+    choices.choose(id) { it.copy(showJunk = !it.showJunk) }
+    actions.refresh()
+  }
+
+  /**
+   * Writes the lines that cover the junk into the `.gitignore` file of the thread's folder, off the UI thread, and
+   * reads the folder again: git ignores the junk then, and the file itself is a change. Nothing is staged.
+   */
+  fun ignoreJunk() {
+    val now = thread ?: return
+    val lines = junkLines.takeIf { it.isNotEmpty() } ?: return
+    scope.launch {
+      val wrote = withContext(Dispatchers.IO) { j3.changes.addToGitignore(Path.of(now.folder), lines) }
+      if (thread?.threadId == now.threadId) status.text = j3.changes.gitignoreNote(wrote)
+      actions.refresh()
+    }
   }
 
   private fun toggle(key: String) {
@@ -548,6 +601,7 @@ internal class ChangesTab(
       state = null
       fill(emptyList(), null)
       showSummary(null, false)
+      showJunk(null, false)
       note.text = ""
       note.isVisible = false
       commitButton.isVisible = false
@@ -570,6 +624,7 @@ internal class ChangesTab(
     note.isVisible = state.note != null
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
     fill(changeTree(state.files, grouped, choice.collapsed, emptySet()), state.selected)
+    showJunk(changes, choice.showJunk)
     commitButton.isVisible = true
     val change = state.files.firstOrNull { it.path == state.selected }
     val base = changes?.base

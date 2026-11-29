@@ -417,7 +417,9 @@ internal class ThreadPanelController(private val project: Project, private val s
       val turns = j3.ui.chat.turnOf(j3.threads.visibleItems(sessions.store.peekTranscript(thread.id)))
       if (Scratch.isScratch(thread.projectPath)) return@withContext FolderFacts(thread.id, null, null, null, null, turns, reads, folder = thread.workDir)
       // Only what a window on screen shows is read.
-      val scope = right.choiceOf(thread.id).scope
+      val choice = right.choiceOf(thread.id)
+      val scope = choice.scope
+      val junk = choice.showJunk
       val shown = shownWindows.value
       val wanted = folderReads(scope, shown)
       // The file the thread's tab reads: the worktree's, or the project's when only the project has one.
@@ -429,14 +431,14 @@ internal class ThreadPanelController(private val project: Project, private val s
       // First: with a branch to compare with, Changes on the scope Branch does not show the list since the start.
       val branchBase = if (!wanted.branchBase) null else runCatching { branchBaseOf(reader, thread) }.getOrNull()
       val sinceStart = wanted.sinceStart && j3.ui.windows.readsSinceStart(scope, shown, branchBase)
-      val changes = if (!sinceStart || (thread.baseCommit == null && thread.sessionId == null)) null else runCatching { reader.read(thread.workDir, thread.baseCommit) }.getOrNull()
-      val uncommitted = if (!wanted.uncommitted) null else runCatching { reader.readUncommitted(thread.workDir) }.getOrNull()
+      val changes = if (!sinceStart || (thread.baseCommit == null && thread.sessionId == null)) null else runCatching { reader.read(thread.workDir, thread.baseCommit, junk) }.getOrNull()
+      val uncommitted = if (!wanted.uncommitted) null else runCatching { reader.readUncommitted(thread.workDir, junk) }.getOrNull()
       // From the snapshot the transcript names at this moment.
       val turn = (turnSnapshotOf(thread.id) as? j3.changes.TurnSnapshot.Taken)?.takeIf { wanted.thisTurn }
       // The folder as the thread names it now: a first turn can have given the thread its worktree since it was read above.
       val turnFolder = sessions.store.get(thread.id)?.workDir
-      val thisTurn = if (turn == null || turnFolder == null) null else runCatching { reader.readThisTurn(turnFolder, thread.id, turn.index) }.getOrNull()
-      val branchScope = if (!wanted.branchScope || branchBase == null) null else runCatching { reader.readBranch(thread.workDir, branchBase) }.getOrNull()
+      val thisTurn = if (turn == null || turnFolder == null) null else runCatching { reader.readThisTurn(turnFolder, thread.id, turn.index, junk) }.getOrNull()
+      val branchScope = if (!wanted.branchScope || branchBase == null) null else runCatching { reader.readBranch(thread.workDir, branchBase, junk) }.getOrNull()
       val headCommit = if (!wanted.branchBase) null else runCatching { reader.head(thread.workDir) }.getOrNull()
       val branch = if (!wanted.branch || thread.baseCommit == null) null else runCatching { j3.git.readBranchState(thread.workDir, thread.baseBranch, thread.baseCommit) }.getOrNull()
       // A list and a comparison per snapshot.

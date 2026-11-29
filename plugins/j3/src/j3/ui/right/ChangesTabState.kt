@@ -87,6 +87,8 @@ data class ChangesChoice(
   val scope: ChangeScope = ChangeScope.SINCE_START, val selected: String? = null, val notice: String? = null,
   /** The groups that are closed, each by its key ([ChangeRow.Folder.key]). Every group is open at first. */
   val collapsed: Set<String> = emptySet(),
+  /** The junk files are listed with the other files ([j3.changes.junkLine]). Off at first. */
+  val showJunk: Boolean = false,
 )
 
 /**

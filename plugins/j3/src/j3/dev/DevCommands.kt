@@ -125,6 +125,7 @@ internal class DevCommands : ProjectActivity {
           "panel" -> panel(project)
           "changes" -> changes(project)
           "changes-turn" -> changesTurn(project)
+          "junk" -> junk(project)
           "dev-clean" -> devClean(project)
           "comment" -> comment(project)
           "queue" -> queue(project)
@@ -912,6 +913,53 @@ internal class DevCommands : ProjectActivity {
       ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }?.describe()
     }
     LOG.info("j3 dev changes-turn: chips=$chips ${seen.joinToString(" ")} tab=[${tab?.substringBefore(" push=")}]")
+  }
+
+  /** The Changes window of the project, when it has its content. */
+  private suspend fun changesTab(project: Project): j3.ui.right.ChangesTab? = withContext(Dispatchers.EDT) {
+    ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
+  }
+
+  /**
+   * A Replay thread in its own worktree of the dev repository, with a real new file and two junk files. One line
+   * says the line about junk and the list while the junk is hidden, shown, and after the link that writes
+   * `.gitignore` was pressed. The file is written in the worktree of the dev thread only.
+   */
+  private suspend fun junk(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(devRepository(), AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val folder = sessions.store.get(thread.id)?.worktreePath
+    if (folder == null) {
+      LOG.info("j3 dev junk: no worktree")
+      return
+    }
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(java.nio.file.Path.of(folder, "src"))
+      Files.writeString(java.nio.file.Path.of(folder, "src", "real.txt"), "real\n")
+      Files.writeString(java.nio.file.Path.of(folder, ".DS_Store"), "x")
+      Files.writeString(java.nio.file.Path.of(folder, "src", "a.orig"), "x\n")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.refresh()
+    delay(3500)
+    val tab = changesTab(project)
+    suspend fun seen() = withContext(Dispatchers.EDT) { "'${tab?.describeJunk()}' rows=${tab?.describeRows()}" }
+    val hidden = seen()
+    withContext(Dispatchers.EDT) { tab?.toggleJunk() }
+    delay(3500)
+    val shown = seen()
+    withContext(Dispatchers.EDT) { tab?.toggleJunk() }
+    delay(3500)
+    withContext(Dispatchers.EDT) { tab?.ignoreJunk() }
+    delay(4000)
+    val ignored = seen()
+    val status = withContext(Dispatchers.EDT) { tab?.describe()?.substringAfter(" status=") }
+    val written = withContext(Dispatchers.IO) { runCatching { Files.readString(java.nio.file.Path.of(folder, ".gitignore")) }.getOrNull() }
+    LOG.info("j3 dev junk: hidden=[$hidden] shown=[$shown] ignored=[$ignored] status=$status gitignore=${written?.lines()}")
   }
 
   /** A thread on the dev repository with one edited and one new file: lists them and opens the edit as a diff. */
