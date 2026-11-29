@@ -279,4 +279,14 @@ class ThreadTerminalsTest {
     org.junit.jupiter.api.Assertions.assertFalse(startedElsewhere("/p/app", "/p/app", provenThere = false))
     org.junit.jupiter.api.Assertions.assertFalse(startedElsewhere(null, "/p/app", provenThere = false))
   }
+
+  @Test
+  fun `the folder a shell was started in is still there only while its real path is the same`() {
+    org.junit.jupiter.api.Assertions.assertTrue(stillProven("/p/app/backend", "/p/app/backend"))
+    // Replaced by a link that leads elsewhere: a folder is there, and it is not the one that was looked at.
+    org.junit.jupiter.api.Assertions.assertFalse(stillProven("/elsewhere", "/p/app/backend"))
+    org.junit.jupiter.api.Assertions.assertFalse(stillProven(null, "/p/app/backend"))
+    // The shell is started at once, in the moment after the look, and not when its tab is first drawn.
+    org.junit.jupiter.api.Assertions.assertFalse(SHELL_START_WAITS_FOR_TAB)
+  }
 }

@@ -23,7 +23,7 @@ import java.nio.file.Path
 
 /** A terminal that runs: its widget, and what ends it with its shell. */
 internal class RunningTerminal(val widget: TerminalWidget, val disposable: Disposable) {
-  /** Set when the terminal was first on screen: its shell is asked for then. */
+  /** Set when the shell of the terminal is asked for: at its start, or when it was first on screen. */
   @Volatile var shownOnce = false
 }
 
@@ -97,7 +97,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process ?: return@launch
         val reported = runCatching { com.intellij.openapi.components.service<org.jetbrains.plugins.terminal.arrangement.ProcessInfoUtil>().getCurrentWorkingDirectory(process) }.getOrNull()
           ?.let { runCatching { Path.of(it).toRealPath().toString() }.getOrDefault(it) }
-        if (!startedElsewhere(reported, folder, Files.isDirectory(Path.of(folder)))) return@launch
+        // Still there only as the very folder that was looked at: a link put in its place is another folder.
+        val there = stillProven(runCatching { Path.of(folder).toRealPath().toString() }.getOrNull(), folder)
+        if (!startedElsewhere(reported, folder, there)) return@launch
         withContext(Dispatchers.EDT) {
           book.close(owner, entry.id)
           _problem.value = owner to "${j3.repos.folderName(folder)} is gone"
@@ -195,9 +197,11 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   private fun start(workDir: String): RunningTerminal {
     val disposable = Disposer.newDisposable(this, "j3 terminal")
     try {
-      // The session starts when the terminal is first shown, so it starts at the size it has on screen.
-      val widget = LocalTerminalDirectRunner.createTerminalRunner(project).startShellTerminalWidget(disposable, shellStartupOptions(workDir), true)
+      // The shell starts now, in the folder that was looked at a moment ago, and takes the size of its tab when that is drawn.
+      val widget = LocalTerminalDirectRunner.createTerminalRunner(project).startShellTerminalWidget(disposable, shellStartupOptions(workDir), SHELL_START_WAITS_FOR_TAB)
       val running = RunningTerminal(widget, disposable)
+      // Its shell is asked for already: a terminal that is ended before the shell is there waits for it ([end]).
+      if (!SHELL_START_WAITS_FOR_TAB) running.shownOnce = true
       // Also for a shell that comes when the terminal is gone: after the wait of [end], or with the project.
       val shell = ShellEnd<com.jediterm.terminal.TtyConnector> { it.close() }
       widget.ttyConnectorAccessor.executeWithTtyConnector { shell.arrived(it) }

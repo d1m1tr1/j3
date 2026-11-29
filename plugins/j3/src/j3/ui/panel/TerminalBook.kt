@@ -221,3 +221,12 @@ fun selectedBefore(selected: Int?, listed: List<Int>): Int? = selected?.takeIf {
  * proven folder is not there any more ([provenThere]). A shell that only went elsewhere by its own start-up files is left alone.
  */
 fun startedElsewhere(reported: String?, proven: String, provenThere: Boolean): Boolean = reported != null && reported != proven && !provenThere
+
+/** Whether the folder a shell was started in is still that folder: its real path now ([realNow], null when it is gone) is the [proven] one. */
+fun stillProven(realNow: String?, proven: String): Boolean = realNow == proven
+
+/**
+ * Whether the shell of a terminal starts only when its tab is first drawn. It does not: the folder was looked at
+ * a moment before, and a shell that starts later starts in a folder nobody looked at since.
+ */
+const val SHELL_START_WAITS_FOR_TAB = false
