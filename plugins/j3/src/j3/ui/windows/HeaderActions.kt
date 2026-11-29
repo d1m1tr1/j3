@@ -111,7 +111,9 @@ internal class ScopeAction(private val menu: () -> ScopeMenu?, private val shown
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
       override fun isSelected(e: AnActionEvent) = shown() == scope
       override fun setSelected(e: AnActionEvent, state: Boolean) {
-        if (state) pick(scope)
+        // Every press asks for its scope, also a press on the entry that is ticked: the tick is of the list as it
+        // is drawn, and a pick that is on its way may be another.
+        pick(scope)
       }
     })
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(component)
