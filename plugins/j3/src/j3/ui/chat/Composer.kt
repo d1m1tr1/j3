@@ -365,8 +365,7 @@ fun Composer(
   var pickerOpen by remember { mutableStateOf(false) }
   val boxFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   LaunchedEffect(model.threadId) {
-    ComposerRequests.requests.collect { request ->
-      if (request.threadId != model.threadId) return@collect
+    suspend fun take(request: ComposerRequest) {
       request.text?.let { show(it) }
       request.insert?.let { text ->
         draftShown.await()
@@ -379,6 +378,13 @@ fun Composer(
       if (request.attach.isNotEmpty()) attach(request.attach)
       if (request.openPicker) pickerOpen = true
       if (request.focus) runCatching { boxFocus.requestFocus() }
+    }
+    // What was left for this box while its tab was not on screen is taken first, and once.
+    ComposerRequests.takeLeft(model.threadId)?.let { take(it) }
+    ComposerRequests.requests.collect { request ->
+      if (request.threadId != model.threadId) return@collect
+      ComposerRequests.takeLeft(model.threadId)?.let { take(it) }
+      take(request)
     }
   }
   // The menu a `/` or `@` at the caret opens. Worked out from the text as it is, so it cannot disagree with it.
@@ -738,6 +744,22 @@ object ComposerRequests {
   fun insert(threadId: String, text: String) {
     _requests.tryEmit(ComposerRequest(threadId, insert = text))
   }
+
+  /** What was asked of a box whose tab was not on screen, by thread: the box takes it when it is drawn. */
+  private val left = java.util.concurrent.ConcurrentHashMap<String, ComposerRequest>()
+
+  /**
+   * Puts [text] into the box at the caret and the caret into the box, also when the tab of the thread is only on
+   * its way to the front: a box that is not drawn yet takes it when it is. Nothing is sent.
+   */
+  fun insertWhenShown(threadId: String, text: String) {
+    left[threadId] = ComposerRequest(threadId, insert = text, focus = true)
+    // A box that is on screen takes it now.
+    _requests.tryEmit(ComposerRequest(threadId))
+  }
+
+  /** What was left for the box of [threadId], once: null after it was taken. */
+  fun takeLeft(threadId: String): ComposerRequest? = left.remove(threadId)
 
   /** Attaches [files] as if the user had picked them. */
   fun attach(threadId: String, files: List<Path>) {

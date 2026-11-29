@@ -1,0 +1,120 @@
+package j3.review
+
+import j3.agents.AgentDefinitions
+import j3.agents.agentTest
+import j3.agents.replay.ReplayAgent
+import j3.sessions.ThreadSession
+import j3.threads.ThreadState
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.ui.chat.ChatState
+import j3.ui.chat.ChatViewModel
+import j3.withTempHome
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class SendCommentsTest {
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val comments: ReviewComments, val background: CoroutineScope) {
+    /** A tab of the thread: each tab has a model of its own on the one session. */
+    fun tab() = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background, comments)
+  }
+
+  private fun fixture(background: CoroutineScope, model: String? = null): Fixture {
+    val store = ThreadStore()
+    val id = store.create("/tmp", "replay", model, "New thread").id
+    return Fixture(store, id, ThreadSession(id, store, AgentDefinitions.replay, background), ReviewComments(), background)
+  }
+
+  private suspend fun ChatViewModel.await(what: (ChatState) -> Boolean): ChatState = withTimeout(10_000) { state.first(what) }
+
+  @Test
+  fun `one comment is sent alone, and the other comments and the draft stay as they were`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val tab = f.tab()
+      tab.saveDraft("still typing")
+      val kept = f.comments.add(f.id, "a.txt", 3, 3, "x", "for the next message")
+      val now = f.comments.add(f.id, "b.txt", 7, 8, "y\nz", "send this one")
+      val expected = formatReview(listOf(now), "")
+      assertEquals(Sent.STARTED, sendPending(f.session, f.comments, f.id, text = "", only = setOf(now.id)))
+      val sent = tab.await { s -> s.items.any { it is TranscriptItem.UserMessage } }
+      assertEquals(expected, (sent.items.first { it is TranscriptItem.UserMessage } as TranscriptItem.UserMessage).text)
+      // The comment that was sent is gone when the agent has it; the other one waits.
+      withTimeout(10_000) { while (f.comments.list(f.id).size != 1) delay(10) }
+      assertEquals(listOf(kept), f.comments.list(f.id))
+      assertEquals(listOf(kept.id), f.comments.pending(f.id).map { it.id })
+      // The Replay agent has no end for such a text: the turn is stopped.
+      tab.stop()
+      tab.await { !it.running }
+      // What was typed is still the draft.
+      withTimeout(10_000) { while (tab.draft() != "still typing") delay(20) }
+      assertEquals("still typing", tab.draft())
+      // An id that is no comment of the thread sends nothing.
+      assertEquals(Sent.NOTHING, sendPending(f.session, f.comments, f.id, text = "", only = setOf("no-such-comment")))
+      assertEquals(listOf(kept), f.comments.list(f.id))
+    }
+  }
+
+  @Test
+  fun `a comment sent while a turn runs waits behind the turn, and no other tab sends it again`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, ReplayAgent.SLOW)
+      val first = f.tab()
+      val second = f.tab()
+      first.send("long")
+      first.await { s -> s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      val comment = f.comments.add(f.id, "a.txt", 3, 3, "x", "made during the turn")
+      val expected = formatReview(listOf(comment), "")
+      assertEquals(Sent.WAITING, sendPending(f.session, f.comments, f.id, text = "", only = setOf(comment.id)))
+      assertEquals(listOf(expected), first.await { it.queued.isNotEmpty() }.queued.map { it.text })
+      // The comment is part of the waiting message: it is gone from the file, and nobody is promised it any more.
+      assertEquals(emptyList<ReviewComment>(), f.comments.list(f.id))
+      // The same press again, and a message from another tab of the thread: the comment is in neither.
+      assertEquals(Sent.NOTHING, sendPending(f.session, f.comments, f.id, text = "", only = setOf(comment.id)))
+      second.send("from the other tab")
+      assertEquals(listOf(expected, "from the other tab"), second.await { it.queued.size == 2 }.queued.map { it.text })
+      assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+      first.stop()
+      first.await { !it.running }
+      withTimeout(10_000) { while (f.store.get(f.id)!!.state == ThreadState.WORKING) delay(20) }
+    }
+  }
+
+  @Test
+  fun `without only every waiting comment goes with the text, as a message from the box does`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val tab = f.tab()
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "one")
+      f.comments.add(f.id, "b.txt", 4, 4, "y", "two")
+      val expected = formatReview(f.comments.list(f.id), "and this")
+      assertEquals(Sent.STARTED, sendPending(f.session, f.comments, f.id, text = "and this"))
+      val sent = tab.await { s -> s.items.any { it is TranscriptItem.UserMessage } }
+      assertEquals(expected, (sent.items.first { it is TranscriptItem.UserMessage } as TranscriptItem.UserMessage).text)
+      withTimeout(10_000) { while (f.comments.list(f.id).isNotEmpty()) delay(10) }
+      tab.stop()
+      tab.await { !it.running }
+      assertEquals(Sent.NOTHING, sendPending(f.session, f.comments, f.id, text = "  "))
+    }
+  }
+
+  @Test
+  fun `the chip says how many comments are ready`() {
+    assertNull(readyText(0))
+    assertNull(readyText(-1))
+    assertEquals("1 comment ready for the next message", readyText(1))
+    assertEquals("3 comments ready for the next message", readyText(3))
+  }
+
+  @Test
+  fun `the box says what became of a comment that was sent now`() {
+    assertEquals("Sent to the agent.", sentNote(Sent.STARTED))
+    assertEquals("It waits behind the turn that runs, and goes to the agent after it.", sentNote(Sent.WAITING))
+    assertEquals("The comment was not sent. It waits for your next message.", sentNote(Sent.NOTHING))
+  }
+}

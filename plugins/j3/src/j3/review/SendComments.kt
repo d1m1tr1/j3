@@ -1,0 +1,81 @@
+package j3.review
+
+import j3.agents.Attachment
+import j3.agents.Message
+import j3.sessions.ThreadSession
+
+/** What [sendPending] did with the message. */
+enum class Sent {
+  /** There was nothing to send, or the session took nothing. */
+  NOTHING,
+
+  /** Handed to the agent for the turn it is in. What becomes of it is the session's to say. */
+  STEERING,
+
+  /** A turn started with it. */
+  STARTED,
+
+  /** It waits behind the turn that runs. */
+  WAITING,
+}
+
+// Taking the pending comments and promising them to a message is one step, for every tab and every thread: two
+// messages never get the same comments.
+private val takeLock = Any()
+
+/**
+ * Sends [text] and [attachments] to the thread [threadId] together with its review comments that wait, as one
+ * message. With [only] it takes just the comments of those ids, and leaves the others waiting. Comments alone are
+ * a message; nothing at all is none.
+ *
+ * The comments are promised to the message before it is formatted, so no other message takes them. They are
+ * deleted when the agent gets them, or at once when they are part of a waiting message, and they are handed back
+ * when the turn ends before the agent got anything. With [steer] the message goes into the turn that runs;
+ * else it starts a turn, or waits behind the one that runs. Reads the comments from disk: not for the UI thread
+ * when [steer] is set.
+ */
+fun sendPending(
+  session: ThreadSession, comments: ReviewComments, threadId: String, text: String, attachments: List<Attachment> = emptyList(),
+  steer: Boolean = false, only: Set<String>? = null,
+): Sent {
+  // Comments already promised to a message that is on its way are not offered to this one.
+  val pending = synchronized(takeLock) {
+    comments.pending(threadId).filter { only == null || it.id in only }.also { found -> comments.reserve(found.map { it.id }) }
+  }
+  if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return Sent.NOTHING
+  val ids = pending.map { it.id }
+  val message = Message(formatReview(pending, text), attachments)
+  // The session says whether the message is waiting or going out. Whatever happens to the file, the promise ends
+  // there: a comment that could not be deleted shows up again instead of staying hidden for good.
+  val gone = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } }
+  val back = { comments.release(ids) }
+  if (steer) {
+    // It reaches the agent now, or is queued; it does not come back.
+    session.steer(message, onAccepted = gone, onDropped = back, onWaiting = gone)
+    return Sent.STEERING
+  }
+  // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
+  // are in its text, as for any waiting message, and are not kept beside it.
+  val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone)
+  if (submitted == null) {
+    comments.release(ids)
+    return Sent.NOTHING
+  }
+  // Part of a waiting message from here on. If that message is removed, the comments went with it.
+  if (submitted.waiting) gone()
+  return if (submitted.waiting) Sent.WAITING else Sent.STARTED
+}
+
+/** The chip of the footer of a diff tab: how many comments wait for the next message. Null when none does. */
+fun readyText(count: Int): String? = when {
+  count <= 0 -> null
+  count == 1 -> "1 comment ready for the next message"
+  else -> "$count comments ready for the next message"
+}
+
+/** What the box of a comment says of a comment that was sent with Send now. */
+fun sentNote(sent: Sent): String = when (sent) {
+  Sent.STARTED, Sent.STEERING -> "Sent to the agent."
+  Sent.WAITING -> "It waits behind the turn that runs, and goes to the agent after it."
+  Sent.NOTHING -> "The comment was not sent. It waits for your next message."
+}

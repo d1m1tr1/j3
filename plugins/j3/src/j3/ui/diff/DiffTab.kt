@@ -39,7 +39,6 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
-import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -166,23 +165,77 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private val diffHolder = JPanel(BorderLayout())
 
   private val commentTitle = JBLabel().apply { foreground = J3Colors.markText; font = JBUI.Fonts.smallFont() }
-  private val commentText = JBTextArea(2, 20).apply { lineWrap = true; wrapStyleWord = true }
-  private val commentBox = JPanel(BorderLayout(0, JBUI.scale(6))).apply {
-    border = JBUI.Borders.empty(8, 10)
-    add(commentTitle, BorderLayout.NORTH)
-    add(JBScrollPane(commentText), BorderLayout.CENTER)
-    add(JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+  private val commentText = JBTextArea(2, 20).apply {
+    lineWrap = true
+    wrapStyleWord = true
+    font = UIUtil.getLabelFont()
+    background = J3Colors.window
+    border = JBUI.Borders.empty(6, 8)
+  }
+  private val addButton = OutlineButton("Add to message", main = true).apply { toolTipText = "Attach to the next message"; addActionListener { addComment(sendNow = false) } }
+  private val sendNowButton = OutlineButton("Send now").apply { toolTipText = "Send this comment to the agent now"; addActionListener { addComment(sendNow = true) } }
+
+  /** The box of a comment as board 2 draws it: an accent outline on a dark blue ground, the lines it is about, two rows of text and its buttons. */
+  private val commentCard = object : JPanel(BorderLayout(0, JBUI.scale(6))) {
+    init {
       isOpaque = false
-      add(OutlineButton("Add to message", main = true).apply { toolTipText = "Attach to the next message"; addActionListener { addComment() } })
-      add(OutlineButton("Cancel", bare = true).apply { addActionListener { closeComment() } })
-    }, BorderLayout.SOUTH)
+      border = JBUI.Borders.empty(8, 10)
+      add(commentTitle, BorderLayout.NORTH)
+      add(object : JPanel(BorderLayout()) {
+        init {
+          isOpaque = false
+          border = JBUI.Borders.empty(1)
+          add(commentText, BorderLayout.CENTER)
+        }
+
+        override fun paintComponent(g: java.awt.Graphics) = rounded(g, this, J3Colors.window, J3Colors.line, 6)
+      }, BorderLayout.CENTER)
+      // In a narrow side the buttons go on in a second line: none is cut off.
+      add(JPanel(com.intellij.util.ui.WrapLayout(FlowLayout.LEFT, JBUI.scale(6), JBUI.scale(4))).apply {
+        isOpaque = false
+        add(addButton)
+        add(sendNowButton)
+        add(OutlineButton("Cancel", bare = true).apply { toolTipText = "Cancel"; addActionListener { closeComment() } })
+      }, BorderLayout.SOUTH)
+    }
+
+    override fun paintComponent(g: java.awt.Graphics) = rounded(g, this, J3Colors.commentGround, J3Colors.accent, 8)
+  }
+
+  /** The card with the room around it that the board gives it: it begins where the text of the lines begins. */
+  private val commentBox = JPanel(BorderLayout()).apply {
+    isOpaque = false
+    border = JBUI.Borders.empty(4, 40, 6, 10)
+    add(commentCard, BorderLayout.CENTER)
     isVisible = false
   }
 
+  /** Where the box stands when the editor cannot hold it: directly under the diff. */
+  private val commentUnder = JPanel(BorderLayout()).apply { isOpaque = false }
+
+  /** The box in the editor, under the last line it is about, and the outline of those lines; null while it is closed or stands under the diff. */
+  private var commentInlay: com.intellij.openapi.editor.Inlay<*>? = null
+  private var commentOutline: Pair<Editor, com.intellij.openapi.editor.markup.RangeHighlighter>? = null
+
+  private val chip = object : JBLabel() {
+    init {
+      foreground = J3Colors.markText
+      font = JBUI.Fonts.smallFont()
+      border = JBUI.Borders.empty(2, 8)
+      isVisible = false
+    }
+
+    override fun paintComponent(g: java.awt.Graphics) {
+      rounded(g, this, J3Colors.markGround, null, 6)
+      super.paintComponent(g)
+    }
+  }
+  private val commentButton = OutlineButton("Comment on lines").apply { isVisible = false; addActionListener { openComment(selectedLines()) } }
+  private val askButton = OutlineButton("Ask about this file").apply { toolTipText = "Start a message about this file"; addActionListener { askAboutFile() } }
   private val status = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
   private val nextFileButton = OutlineButton("Next file").apply { addActionListener { goToFile(forward = true) } }
-  private val footerLeft = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply { isOpaque = false; add(status) }
-  private val footerRight = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), 0)).apply { isOpaque = false; add(nextFileButton) }
+  private val footerLeft = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply { isOpaque = false; add(chip); add(commentButton); add(status) }
+  private val footerRight = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), 0)).apply { isOpaque = false; add(askButton); add(nextFileButton) }
   private val footer = JPanel(BorderLayout()).apply {
     border = JBUI.Borders.compound(JBUI.Borders.customLineTop(J3Colors.hover), JBUI.Borders.empty(8, 12))
     add(footerLeft, BorderLayout.WEST)
@@ -225,7 +278,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     }, BorderLayout.NORTH)
     add(JPanel(BorderLayout()).apply {
       add(center, BorderLayout.CENTER)
-      add(commentBox, BorderLayout.SOUTH)
+      add(commentUnder, BorderLayout.SOUTH)
     }, BorderLayout.CENTER)
     add(footer, BorderLayout.SOUTH)
     layoutPick.picked = layoutNow.ordinal
@@ -241,6 +294,16 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     }
     scope.launch {
       combine(controller.state, controller.right.changes, sessions.store.revision) { _, _, _ -> }.collect { render() }
+    }
+    scope.launch {
+      // How many comments wait for the next message of this thread. Read from disk, off the UI thread.
+      sessions.comments.revision.collectLatest {
+        val ready = withContext(Dispatchers.IO) { runCatching { sessions.comments.pending(threadId).size }.getOrDefault(0) }
+        chip.text = j3.review.readyText(ready).orEmpty()
+        chip.isVisible = ready > 0
+        footer.revalidate()
+        footer.repaint()
+      }
     }
     scope.launch {
       wanted.collectLatest { key ->
@@ -289,7 +352,11 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     "title='${file.title}' position='${position.text}' scope='${scopeChoice.text}' layout=${layoutNow.label} whitespace=${whitespace.on} " +
     "labels=${if (layoutNow == DiffLayout.UNIFIED) "'${oneLabel.text}'" else "'${leftLabel.text}' | '${rightLabel.text}'"} viewed=${viewedBox.isSelected} " +
     "diff=${shown?.path} viewer=${viewer?.javaClass?.simpleName} platformToolbar=${platformToolbarShown()} message='${message.text}' " +
-    "toolbar=[${describeToolbar()}] footer=[${describeFooter()}] status='${status.text}' comment=${if (commentBox.isVisible) "'${commentTitle.text}'" else "closed"}"
+    "toolbar=[${describeToolbar()}] footer=[${describeFooter()}] status='${status.text}' " +
+    "comment=${if (commentBox.isVisible) "'${commentTitle.text}' ${if (commentInlay != null) "in the editor" else "under the diff"} outline=${commentOutline != null} buttons=${describeCommentButtons()}" else "closed"}"
+
+  /** The buttons of the comment box that are drawn, each with its tooltip. */
+  private fun describeCommentButtons(): List<String> = UIUtil.findComponentsOfType(commentCard, OutlineButton::class.java).filter { it.isVisible }.map { "${it.text} '${it.toolTipText}'" }
 
   /** The icon buttons that are drawn: the action of each without the prefix of its id, whether it can be pressed, and its tooltip. */
   fun describeToolbar(): String = buttons.filter { it.isVisible }.joinToString(", ") {
@@ -371,6 +438,9 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       rightLabel.text = both.second
       oneLabel.text = if (found == null) "" else unifiedLabel(both)
       labels.isVisible = found != null
+      askButton.isVisible = found != null
+      // A thread that takes no message has no Send now: it is settled, or its agent is gone.
+      sendNowButton.isVisible = takesMessage()
       val next = nextFile(rows(), path, forward = true)
       nextFileButton.isEnabled = next != null
       nextFileButton.isVisible = state != null
@@ -516,7 +586,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     when (id) {
       CHANGES_PREVIOUS -> steps()?.takeIf { it.canGoPrev() }?.goPrev()
       CHANGES_NEXT -> steps()?.takeIf { it.canGoNext() }?.goNext()
-      CHANGES_COMMENT -> openComment()
+      CHANGES_COMMENT -> openComment(selectedLines())
       CHANGES_OPEN -> openFile()
       CHANGES_COLLAPSE -> textSettings()?.let { text ->
         // As the platform's own button does it: the choice is kept for the next diff, and this diff follows it now.
@@ -562,6 +632,12 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     }
     val (at, count) = changePlace()
     position.text = positionText(at, count, fileNumber(rows(), path), files.size)
+    val picked = if (commenting == null) selectedLines() else null
+    commentButton.isVisible = picked != null
+    if (picked != null) {
+      commentButton.text = commentTitleOf(picked)
+      commentButton.toolTipText = "Leave a note for the agent on these lines" + (commentKey()?.let { " ($it)" } ?: "")
+    }
     val live = liveViewer() != null
     layoutPick.isEnabled = thread != null
     whitespace.isEnabled = live
@@ -645,30 +721,123 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     return first to last
   }
 
-  /** For the dev command that tries the comment out: selects all of the side as it is now, opens the box and adds [text]. */
-  fun commentOnAll(text: String) {
+  /** The lines of the file that the caret stands in, where nothing is selected. */
+  private fun caretLines(): CommentLines? = when (val now = liveViewer()) {
+    is UnifiedDiffViewer -> now.editor.caretModel.logicalPosition.line.let { line ->
+      commentLines(listOf(now.transferLineFromOnesideStrict(Side.LEFT, line) to now.transferLineFromOnesideStrict(Side.RIGHT, line)))
+    }
+    is SimpleDiffViewer -> now.currentSide.let { side -> now.getEditor(side).caretModel.logicalPosition.line.let { CommentLines(side == Side.RIGHT, it, it) } }
+    else -> null
+  }
+
+  /** The editor that shows [lines], and the last of its own lines that the comment is about. */
+  private fun editorOf(lines: CommentLines): Pair<Editor, IntRange>? = when (val now = liveViewer()) {
+    is UnifiedDiffViewer -> {
+      val side = if (lines.now) Side.RIGHT else Side.LEFT
+      val first = now.transferLineToOnesideStrict(side, lines.first)
+      val last = now.transferLineToOnesideStrict(side, lines.last)
+      if (first < 0 || last < first) null else now.editor to (first..last)
+    }
+    is SimpleDiffViewer -> now.getEditor(if (lines.now) Side.RIGHT else Side.LEFT) to (lines.first..lines.last)
+    else -> null
+  }
+
+  private fun commentTitleOf(lines: CommentLines): String = commentRange(lines.first + 1, lines.last + 1) + if (lines.now) "" else " (as it was)"
+
+  /** The key of "Comment for Agent…", which opens the box in a diff tab. */
+  private fun commentKey(): String? = changesShortcuts(listOf(COMMENT_FOR_AGENT))[COMMENT_FOR_AGENT]
+
+  /** Whether the thread of this tab takes a message now: it is there, not settled, and its agent is known. */
+  private fun takesMessage(): Boolean {
+    val record = sessions.store.get(threadId) ?: return false
+    return record.state != ThreadState.SETTLED && j3.agents.AgentDefinitions.byId(record.agentId) != null
+  }
+
+  /** For the key of "Comment for Agent…": the box for the lines that are selected, or for the line the caret is in. */
+  fun commentFromKey() {
+    if (commenting != null) commentText.requestFocusInWindow() else openComment(selectedLines() ?: caretLines())
+  }
+
+  /** For the dev commands: selects the lines [first] to [last] of the side as it is now, counted from 0, and opens the box with [text] typed. */
+  fun commentOn(first: Int, last: Int, text: String) {
     val editor: Editor? = when (val now = liveViewer()) {
       is UnifiedDiffViewer -> now.editor
       is SimpleDiffViewer -> now.getEditor(Side.RIGHT)
       else -> null
     }
-    editor?.let { it.selectionModel.setSelection(0, it.document.textLength) }
+    editor?.let {
+      val lines = it.document.lineCount
+      if (lines > 0) it.selectionModel.setSelection(it.document.getLineStartOffset(first.coerceIn(0, lines - 1)), it.document.getLineEndOffset(last.coerceIn(0, lines - 1)))
+    }
     refreshToolbar()
-    openComment()
+    openComment(selectedLines())
     commentText.text = text
-    addComment()
   }
 
-  private fun openComment() {
-    val lines = selectedLines() ?: return
+  /** For the dev commands: presses `Add to message` or `Send now` of the open box. */
+  fun pressComment(sendNow: Boolean) = addComment(sendNow)
+
+  /** For the dev commands: presses `Ask about this file`. */
+  fun pressAsk() = askAboutFile()
+
+  /**
+   * Opens the box for [lines]: in the editor, under the last of the lines, on the side they are in. The lines keep
+   * an accent outline while the box is open. Where the editor cannot hold the box it stands directly under the diff.
+   */
+  private fun openComment(lines: CommentLines?) {
+    if (lines == null || shown == null) return
+    closeComment()
     commenting = lines
-    commentTitle.text = commentRange(lines.first + 1, lines.last + 1) + if (lines.now) "" else " (as it was)"
+    commentTitle.text = commentTitleOf(lines)
     commentText.text = ""
-    commentBox.isVisible = true
     status.text = ""
+    sendNowButton.isVisible = takesMessage()
+    commentBox.isVisible = true
+    val place = editorOf(lines)
+    val inlay = place?.let { (editor, rows) -> inEditor(editor, rows) }
+    commentInlay = inlay
+    if (inlay == null) {
+      commentUnder.add(commentBox, BorderLayout.CENTER)
+      commentUnder.revalidate()
+    }
     refreshToolbar()
     revalidate()
     commentText.requestFocusInWindow()
+  }
+
+  /** Puts the box into [editor] under the last of [rows] and outlines the rows. Null when the editor does not take it. */
+  private fun inEditor(editor: Editor, rows: IntRange): com.intellij.openapi.editor.Inlay<*>? {
+    // Taken as a plain editor has them: the types of the editor of a diff are not all in reach of a plugin.
+    val document = editor.document
+    val markup = editor.markupModel
+    val host = editor as? com.intellij.openapi.editor.ex.EditorEx ?: return null
+    if (rows.last >= document.lineCount) return null
+    return try {
+      val properties = com.intellij.openapi.editor.impl.EditorEmbeddedComponentManager.Properties(
+        com.intellij.openapi.editor.impl.EditorEmbeddedComponentManager.ResizePolicy.none(), null, true, false, true, true, 0, document.getLineEndOffset(rows.last),
+      )
+      val inlay = com.intellij.openapi.editor.impl.EditorEmbeddedComponentManager.getInstance().addComponent(host, commentBox, properties) ?: return null
+      val outline = markup.addRangeHighlighter(
+        document.getLineStartOffset(rows.first), document.getLineEndOffset(rows.last), com.intellij.openapi.editor.markup.HighlighterLayer.SELECTION - 1, null,
+        com.intellij.openapi.editor.markup.HighlighterTargetArea.LINES_IN_RANGE,
+      )
+      outline.customRenderer = com.intellij.openapi.editor.markup.CustomHighlighterRenderer { drawn, highlighter, g ->
+        // One thin accent line around each of the lines, as the board draws it.
+        g.color = J3Colors.accent
+        val width = drawn.contentComponent.width
+        val first = drawn.document.getLineNumber(highlighter.startOffset)
+        val last = drawn.document.getLineNumber(highlighter.endOffset)
+        for (line in first..last) g.drawRect(0, drawn.logicalPositionToXY(com.intellij.openapi.editor.LogicalPosition(line, 0)).y, width - 1, drawn.lineHeight - 1)
+      }
+      commentOutline = editor to outline
+      inlay
+    }
+    catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+      throw e
+    }
+    catch (_: Exception) {
+      null
+    }
   }
 
   private fun closeComment() {
@@ -676,12 +845,23 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     commenting = null
     commentText.text = ""
     commentBox.isVisible = false
+    commentInlay?.let { runCatching { com.intellij.openapi.util.Disposer.dispose(it) } }
+    commentInlay = null
+    commentOutline?.let { (editor, outline) -> if (!editor.isDisposed) runCatching { editor.markupModel.removeHighlighter(outline) } }
+    commentOutline = null
+    commentBox.parent?.remove(commentBox)
+    commentUnder.removeAll()
+    commentUnder.revalidate()
     refreshToolbar()
     revalidate()
   }
 
-  /** Adds the comment to the thread of this tab. It goes out with the next message. */
-  private fun addComment() {
+  /**
+   * Adds the comment to the thread of this tab. It goes out with the next message. With [sendNow] it goes to the
+   * agent at once, alone: the other comments that wait and what is typed in the box of the thread stay as they are.
+   * While a turn runs it waits behind the turn, as a message from the box does.
+   */
+  private fun addComment(sendNow: Boolean) {
     val lines = commenting ?: return
     val on = shown ?: return
     val text = commentText.text.trim()
@@ -696,9 +876,28 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       return
     }
     scope.launch {
-      val saved = withContext(Dispatchers.IO) { runCatching { sessions.comments.add(on.threadId, target.path, target.startLine, target.endLine, target.quote, text) }.isSuccess }
-      status.text = if (saved) "Added. It goes to the agent with your next message." else "The comment could not be saved."
+      status.text = withContext(Dispatchers.IO) {
+        val added = runCatching { sessions.comments.add(on.threadId, target.path, target.startLine, target.endLine, target.quote, text) }.getOrNull()
+        when {
+          added == null -> "The comment could not be saved."
+          !sendNow -> "Added. It goes to the agent with your next message."
+          // Looked at again here: the thread may have been settled while the box was open.
+          !takesMessage() -> j3.review.sentNote(j3.review.Sent.NOTHING)
+          else -> j3.review.sentNote(runCatching { j3.review.sendPending(sessions.get(on.threadId), sessions.comments, on.threadId, text = "", only = setOf(added.id)) }.getOrDefault(j3.review.Sent.NOTHING))
+        }
+      }
     }
+  }
+
+  /**
+   * Brings the tab of the thread to the front and puts the path of the file into its box, at the caret, as the
+   * Files window does for a file. The caret is left in the box. Nothing is sent.
+   */
+  private fun askAboutFile() {
+    val asked = path?.takeIf { change != null } ?: return
+    // Left for the box first: the box of a tab that is not on screen is drawn only when the tab is in front.
+    j3.ui.chat.ComposerRequests.insertWhenShown(threadId, j3.ui.chat.mention(asked))
+    project.service<j3.ui.ThreadsController>().actions.open(threadId)
   }
 
   /** Opens the file that is shown itself in the editor area, where it can be edited. */
@@ -715,9 +914,30 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     const val MESSAGE = "message"
     const val DIFF = "diff"
     const val LAYOUT_KEY = "j3.diff.layout"
+    const val COMMENT_FOR_AGENT = "j3.CommentForAgent"
   }
 }
 
 /** The action that goes to the next changed file from a diff tab. */
 internal const val NEXT_FILE = "j3.Diff.NextFile"
 internal const val PREVIOUS_FILE = "j3.Diff.PreviousFile"
+
+/** Fills [component] with a rounded [ground] and draws a rounded [line] around it, as the cards of the boards are drawn. */
+private fun rounded(g: java.awt.Graphics, component: JComponent, ground: java.awt.Color?, line: java.awt.Color?, radius: Int) {
+  val g2 = g.create() as java.awt.Graphics2D
+  try {
+    g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+    val arc = JBUI.scale(radius) * 2
+    if (ground != null) {
+      g2.color = ground
+      g2.fillRoundRect(0, 0, component.width - 1, component.height - 1, arc, arc)
+    }
+    if (line != null) {
+      g2.color = line
+      g2.drawRoundRect(0, 0, component.width - 1, component.height - 1, arc, arc)
+    }
+  }
+  finally {
+    g2.dispose()
+  }
+}

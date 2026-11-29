@@ -411,9 +411,6 @@ class ChatViewModel(
   /** Messages leave in the order they were handed in, off the caller's thread. */
   private val deliveries = Dispatchers.IO.limitedParallelism(1)
 
-  // Taking the pending comments and promising them to a message is one step: two messages never get the same ones.
-  private val commentsLock = Any()
-
   @OptIn(DelicateCoroutinesApi::class)
   private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean) {
     // A thread whose agent is gone takes no message: nobody would answer.
@@ -434,34 +431,10 @@ class ChatViewModel(
   }
 
   private fun deliverNow(text: String, attachments: List<Attachment>, steer: Boolean) {
-    // Comments already promised to a message that is on its way are not offered to this one.
-    val pending = synchronized(commentsLock) { comments.pending(threadId).also { found -> comments.reserve(found.map { it.id }) } }
-    if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return
-    val ids = pending.map { it.id }
-    val message = Message(formatReview(pending, text), attachments)
-    // The session says whether the message is waiting or going out; this view's own idea of "running" can be a moment
-    // old. Comments are deleted when the agent gets them, or at once when they are part of a waiting message, and
-    // handed back if the turn ends before the agent got anything.
-    // Whatever happens to the file, the promise ends there: a comment that could not be deleted shows up again
-    // instead of staying hidden for good.
-    val gone = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } }
-    val back = { comments.release(ids) }
-    if (steer) {
-      // It reaches the agent now, or is queued; it does not come back.
-      session.steer(message, onAccepted = gone, onDropped = back, onWaiting = gone)
-      return
-    }
-    // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
-    // are in its text, as for any waiting message, and are not kept beside it.
-    val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone)
-    if (submitted == null) {
-      comments.release(ids)
-      return
-    }
+    // The comments that wait go with the message: promised to it, formatted into it, and cleared when the agent has it.
+    val sent = j3.review.sendPending(session, comments, threadId, text, attachments, steer)
     // The session has the message from here on; what was typed is no longer a draft.
-    flushDraft("")
-    // Part of a waiting message from here on. If that message is removed, the comments went with it.
-    if (submitted.waiting) gone()
+    if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) flushDraft("")
   }
 
   /** The text left in this thread's box the last time; empty when there is none. Reads a file: not for the UI thread. */

@@ -86,6 +86,9 @@ object J3Palette {
   /** A link. */
   val link = Shade(0x2F5BD3, 0x6B9BFA)
 
+  /** The ground of the box of a comment in a diff; its outline is [accent]. */
+  val commentGround = Shade(0xEAF1FE, 0x1A2233)
+
   /** The tick of a changed file that was viewed. */
   val tick = Shade(0x3F7D4E, 0x7FB08A)
 }
@@ -115,6 +118,7 @@ object J3Colors {
   val strongLine: JBColor = of(J3Palette.strongLine)
   val accent: JBColor = of(J3Palette.accent)
   val onAccent: JBColor = of(J3Palette.onAccent)
+  val commentGround: JBColor = of(J3Palette.commentGround)
 
   /** The filled part of the bar of the viewed files: the colour of a link. */
   val viewedBar: JBColor = of(J3Palette.link)

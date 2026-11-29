@@ -995,7 +995,36 @@ internal class DevCommands : ProjectActivity {
       changes?.openDiff("src/j3/ui/chat/Composer.kt")
     }
     delay(3500)
-    LOG.info("j3 dev diff-tab: opened=[$opened] bar=[$where] unified=[$unified] next=[$next] uncommitted=[$uncommitted] changes=[$both] back=[${seen()?.substringBefore(" toolbar=")}]")
+    val back = seen()?.substringBefore(" toolbar=")
+    // A comment that is sent now, to the Replay agent: it goes alone, and the comment added before it stays ready.
+    suspend fun tail() = seen()?.substringAfter(" footer=")
+    withContext(Dispatchers.EDT) {
+      tabs.tab(thread.id)?.commentOn(18, 18, "Keep this one for the next message.")
+      tabs.tab(thread.id)?.pressComment(sendNow = false)
+    }
+    delay(1500)
+    val added = tail()
+    withContext(Dispatchers.EDT) {
+      tabs.tab(thread.id)?.commentOn(20, 20, "Say why repaint is needed.")
+      tabs.tab(thread.id)?.pressComment(sendNow = true)
+    }
+    delay(3000)
+    val sentNow = tail()
+    val messages = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text.lines().first().take(60) + " … " + it.text.lines().last().take(40) }
+    val ready = withContext(Dispatchers.IO) { sessions.comments.list(thread.id).map { it.text } }
+    // Ask about this file: the tab of the thread comes to the front with the path in its box. Nothing is sent.
+    withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.pressAsk() }
+    delay(2500)
+    val front = controller.visible.value == thread.id
+    val draft = withContext(Dispatchers.IO) { j3.ui.chat.Drafts().readDraft(thread.id).text }
+    val asked = sessions.store.transcript(thread.id).count { it is TranscriptItem.UserMessage }
+    // Back to the diff, with the box open on the two new lines, for the picture.
+    withContext(Dispatchers.EDT) { tabs.open(thread.id) }
+    delay(1500)
+    withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.commentOn(2, 3, "Handle files copied in Finder too, not just images.") }
+    delay(1500)
+    LOG.info("j3 dev diff-tab: opened=[$opened] bar=[$where] unified=[$unified] next=[$next] uncommitted=[$uncommitted] changes=[$both] back=[$back] " +
+             "comment: added=[$added] sentNow=[$sentNow] messages=$messages ready=$ready ask=[front=$front draft='$draft' messages=$asked] box=[${tail()}]")
   }
 
   /** The Changes window of the project, when it has its content. */
@@ -1120,7 +1149,10 @@ internal class DevCommands : ProjectActivity {
       "registered=${ids.count { manager.getAction(it) != null }}/${ids.size} keys=${j3.ui.right.changesShortcuts(ids)} folded=[$folded] next=[${diffTab?.describeToolbar()}]"
     }
     // A comment made through the tab on the whole file, as its button does.
-    withContext(Dispatchers.EDT) { diffTab?.commentOnAll("Say who changed it and why.") }
+    withContext(Dispatchers.EDT) {
+      diffTab?.commentOn(0, 1, "Say who changed it and why.")
+      diffTab?.pressComment(sendNow = false)
+    }
     delay(1500)
     val commented = withContext(Dispatchers.EDT) { diffTab?.describeToolbar() }
     val comments = withContext(Dispatchers.IO) { sessions.comments.list(after.id).map { "${it.path}:${it.startLine}-${it.endLine} '${it.quote.lines().first()}'" } }

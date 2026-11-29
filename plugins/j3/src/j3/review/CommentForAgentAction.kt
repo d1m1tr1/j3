@@ -16,7 +16,8 @@ import j3.workspace.J3Workspace
 
 /**
  * "Comment for Agent…" in any editor or diff: leaves a note on the selected lines for the agent of the thread that is
- * currently selected. The note waits in that thread's composer and goes out with the next message.
+ * currently selected. The note waits in that thread's composer and goes out with the next message. In a diff tab of
+ * j3 it opens the box of the tab instead of a dialog.
  */
 internal class CommentForAgentAction : AnAction(), DumbAware {
   override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
@@ -29,6 +30,11 @@ internal class CommentForAgentAction : AnAction(), DumbAware {
   }
 
   override fun actionPerformed(e: AnActionEvent) {
+    // In a diff tab of j3 the comment is written in the diff itself, under the lines it is about.
+    j3.ui.diff.focusedDiffTab(e)?.let {
+      it.commentFromKey()
+      return
+    }
     val project = e.project ?: return
     val editor = e.getData(CommonDataKeys.EDITOR) ?: return
     val sessions = ThreadSessions.getInstance()
