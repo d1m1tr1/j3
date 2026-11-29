@@ -103,17 +103,21 @@ fun findingsCount(result: String): Int? {
   var fence: Pair<Char, Int>? = null
   for (line in result.lineSequence()) {
     val trimmed = line.trim()
-    // A fence stands at most three spaces in: further in, or after a tab, the line is code or text.
-    val lead = line.length - line.trimStart().length
-    val mark = trimmed.firstOrNull()?.takeIf { (it == '`' || it == '~') && lead <= 3 && line.indexOf('\t') !in 0 until lead }
-    val run = if (mark == null) 0 else trimmed.takeWhile { it == mark }.length
+    // A fence stands at most three spaces in, and only spaces stand before it: further in, or after a tab or any
+    // other character, the line is code or text.
+    val lead = line.indexOfFirst { it != ' ' }.let { if (it < 0) line.length else it }
+    val mark = line.getOrNull(lead)?.takeIf { (it == '`' || it == '~') && lead <= 3 }
+    var run = 0
+    if (mark != null) while (lead + run < line.length && line[lead + run] == mark) run++
+    val rest = line.substring(lead + run)
     val open = fence
     if (open != null) {
-      if (mark == open.first && run >= open.second && run == trimmed.length) fence = null
+      // The fence that ends has only spaces and tabs after it.
+      if (mark == open.first && run >= open.second && rest.all { it == ' ' || it == '\t' }) fence = null
       continue
     }
     // What follows the backticks that open a fence has no backtick in it: with one, the line is code in a line.
-    if (mark != null && run >= 3 && !(mark == '`' && trimmed.indexOf('`', run) >= 0)) {
+    if (mark != null && run >= 3 && !(mark == '`' && '`' in rest)) {
       fence = mark to run
       continue
     }

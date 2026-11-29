@@ -147,7 +147,8 @@ private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd,
   val state = when (end) {
     StepEnd.RUNNING -> listOfNotNull("running", tool.startedAt?.let { j3.ui.shortElapsed(((now - it) / 1000).coerceAtLeast(0)) }).joinToString(" ")
     StepEnd.DONE -> listOfNotNull(
-      result?.let { FindingsCounts.of(it) }?.let { if (it == 1) "1 finding" else "$it findings" }, took,
+      // Counted only in a text known to be the answer: one saved before that was known may be what was asked.
+      result?.takeIf { tool.answered == true }?.let { FindingsCounts.of(it) }?.let { if (it == 1) "1 finding" else "$it findings" }, took,
     ).joinToString(" · ").ifEmpty { "done" }
     StepEnd.FAILED -> listOfNotNull("failed", took).joinToString(" · ")
     StepEnd.REJECTED -> "rejected"

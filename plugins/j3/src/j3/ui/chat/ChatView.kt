@@ -89,14 +89,15 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       addQuickAction = { addQuickAction(project, model) },
       showPlace = { j3.ui.showBranchPopup(project) },
       settle = { project.service<j3.ui.ThreadsController>().actions.settle(threadId, true) },
-      // Found off the UI thread, opened on it.
+      // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-          // Asked again at the click: the path was real when it was found, and is opened only while it still is.
-          if (!j3.threads.skillFileStill(path)) return@executeOnPooledThread
-          val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)?.takeIf { !it.isDirectory } ?: return@executeOnPooledThread
+          val text = j3.threads.skillText(path) ?: return@executeOnPooledThread
+          val name = listOfNotNull(path.parent?.fileName?.toString(), path.fileName?.toString()).joinToString(" · ")
           com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
-            if (!project.isDisposed) com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(file, true)
+            if (project.isDisposed) return@invokeLater
+            val file = com.intellij.testFramework.LightVirtualFile(name, text).apply { isWritable = false }
+            com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(file, true)
           }
         }
       },

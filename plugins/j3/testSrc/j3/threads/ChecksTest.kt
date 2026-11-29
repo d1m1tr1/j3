@@ -201,6 +201,11 @@ class ChecksTest {
     // Inside a fence a line of marks indented by four is text of the code.
     assertNull(findingsCount("```\n    ```\n## Findings\n- one\n```"))
     assertEquals(1, findingsCount("```\ncode\n   ```\n## Findings\n- one"))
+    // Only spaces stand before a fence: a space that does not break is text.
+    assertEquals(1, findingsCount("\u00A0```\n## Findings\n- one"))
+    // After the fence that ends, spaces and tabs only.
+    assertEquals(1, findingsCount("```\ncode\n``` \t\n## Findings\n- one"))
+    assertNull(findingsCount("```\ncode\n```\u00A0\n## Findings\n- one"))
     // A line of backticks with a backtick in what follows opens no fence.
     assertEquals(1, findingsCount("``` a`b\n## Findings\n- one"))
   }

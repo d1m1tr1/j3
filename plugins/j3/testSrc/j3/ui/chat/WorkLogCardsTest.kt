@@ -166,7 +166,9 @@ class WorkLogCardsTest {
     val saved = json.decodeFromString(TranscriptItem.serializer(), line) as TranscriptItem.ToolCall
     assertNull(saved.answered)
     val done = card(saved)!!
-    assertEquals("1 finding · 4m" to "## Findings\n\n1. First\n", done.state to done.result)
+    // Shown, and not counted: the text may be what the subagent was asked, and a count of that is no count of findings.
+    assertEquals("4m" to "## Findings\n\n1. First\n", done.state to done.result)
+    assertEquals("1 finding · 4m", card(saved.copy(answered = true))!!.state)
     val failed = card(saved.copy(status = ToolStatus.FAILED, output = "It broke.\nmore"))!!
     assertEquals("It broke.", failed.failure)
     // What the reducer makes is known not to be answered until it is.
@@ -185,10 +187,15 @@ class WorkLogCardsTest {
     assertEquals(small.length, cache.retained)
     assertEquals(1, cache.of(small))
     assertEquals(small.length, cache.retained)
-    // A result over the limit of what is counted is answered without being kept.
+    // A result over the limit of what is counted is answered without being kept, however much may be kept.
     val huge = "## Findings\n- one\n" + "y".repeat(250_000)
     assertNull(cache.of(huge))
     assertEquals(small.length, cache.retained)
+    val wide = FindingsCache(maxChars = 10_000_000)
+    assertNull(wide.of(huge))
+    assertEquals(0, wide.retained)
+    assertEquals(1, wide.of(small))
+    assertEquals(small.length, wide.retained)
     // More than the bound: what was kept is let go.
     repeat(10) { n -> cache.of("## Findings\n- $n\n" + "z".repeat(300)) }
     assertTrue(cache.retained <= 1_000, cache.retained.toString())

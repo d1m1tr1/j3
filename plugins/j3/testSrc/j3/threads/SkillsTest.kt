@@ -116,7 +116,7 @@ class SkillsTest {
   }
 
   @Test
-  fun `the file given is the real one, and it is no skill's file once a link stands in its way`() = withTempHome { temp ->
+  fun `the file given is the real one, and its text is read only while no link stands in its way`() = withTempHome { temp ->
     val home = temp.toRealPath().resolve("home")
     val kept = temp.toRealPath().resolve("kept")
     val real = file(kept.resolve("demo/SKILL.md"))
@@ -125,16 +125,27 @@ class SkillsTest {
     Files.createSymbolicLink(home.resolve(".claude/skills"), kept)
     val found = skillFile("demo", home, null)
     assertEquals(real, found)
-    assertEquals(true, skillFileStill(found!!))
-    // After the lookup the skill's folder is changed for a link to another place: the path is not opened.
+    assertEquals("---\nname: x\n---\n", skillText(found!!))
+    // After the lookup the skill's folder is changed for a link to another place: what lies there is not read.
     val secret = file(temp.toRealPath().resolve("elsewhere/SKILL.md"))
+    Files.writeString(secret, "secret")
     Files.delete(real)
     Files.delete(real.parent)
     Files.createSymbolicLink(kept.resolve("demo"), secret.parent)
-    assertEquals(true, Files.isRegularFile(found))
-    assertEquals(false, skillFileStill(found))
-    // A file that is gone, and a folder in its place, are not it either.
-    assertEquals(false, skillFileStill(kept.resolve("none/SKILL.md")))
-    assertEquals(false, skillFileStill(kept))
+    assertEquals("secret", Files.readString(found))
+    assertNull(skillText(found))
+    // The file itself changed for a link, a file that is gone, a folder in its place, and a path that is not whole.
+    val other = file(kept.resolve("other/SKILL.md"))
+    Files.delete(other)
+    Files.createSymbolicLink(other, secret)
+    assertNull(skillText(other))
+    assertNull(skillText(kept.resolve("none/SKILL.md")))
+    assertNull(skillText(kept))
+    assertNull(skillText(Path.of("SKILL.md")))
+    // A text over the limit is not shown in part.
+    val long = file(kept.resolve("long/SKILL.md"))
+    Files.writeString(long, "x".repeat(2_000))
+    assertNull(skillText(long, max = 1_000))
+    assertEquals(2_000, skillText(long, max = 2_000)?.length)
   }
 }
