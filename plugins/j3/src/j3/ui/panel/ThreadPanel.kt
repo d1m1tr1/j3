@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,6 +42,8 @@ class ThreadPanelActions(
   val compareSnapshot: (Int) -> Unit = {},
   /** Asks, and then puts the files back to the snapshot with this number. */
   val restoreSnapshot: (Int) -> Unit = {},
+  /** Opens a file of the agent's setup as a tab, to be read. */
+  val openSetupFile: (java.nio.file.Path) -> Unit = {},
 )
 
 /** One fact as a row: what it is at the left, its value dim at the right. */
@@ -57,9 +60,10 @@ private fun Fact(name: String, value: String) {
 /** The Details tab for the selected thread: where it works, what it has used, and which agent runs it since when. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPanelActions()) {
+fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPanelActions(), setup: List<j3.setup.SetupGroupView> = emptyList()) {
   val colors = JewelTheme.globalColors
-  Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+  // The blocks can be longer than the window: they scroll.
+  Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
     if (state == null) {
       Text("Open a thread to see where it works.", color = colors.text.info)
       return@Column
@@ -80,6 +84,8 @@ fun ThreadPanel(state: ThreadPanelState?, actions: ThreadPanelActions = ThreadPa
         Text(if (state.problem == null) "Set up project commands…" else "Project commands…", color = j3.ui.shadeColor(j3.ui.J3Palette.link), modifier = Modifier.clickable(onClick = actions.projectCommands))
       }
     }
+    // Beside where the thread works: what its agent brings with it.
+    AgentSetupSection(state.threadId, setup, actions.openSetupFile)
     if (state.usage.isNotEmpty() || state.context != null || state.usageCommand != null) {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SectionLabel("Usage")

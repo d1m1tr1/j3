@@ -181,6 +181,7 @@ internal class DevCommands : ProjectActivity {
           "files" -> files(project)
           "terminal-tab" -> terminalTab(project)
           "services" -> services(project)
+          "details" -> details(project)
           "files-place" -> {
             // What the Files window shows for where the user is now, with every project closed and then opened.
             showWindow(project, j3.ui.windows.J3Window.FILES)
@@ -878,6 +879,55 @@ internal class DevCommands : ProjectActivity {
       runCatching { j3.ui.chat.parseMessage(j3.ui.chat.taskMarks(Files.readString(notes)), j3.ui.chat.chatMarkdownProcessor()).size }.getOrElse { -1 }
     }
     LOG.info("j3 dev file-tab: $seen typed=$typed converter=[$converted] status=[$status] afterEditFile: typed=$typedAfter status=[$statusAfter] markdown=[$markdown parts=$blocks status=${j3.ui.J3StatusWidgetFactory.describe(project)}]")
+  }
+
+  /**
+   * "Agent setup" in Details, from fixtures written into the dev home: a home folder and a work folder with the
+   * files of Claude and of Codex. Each reader's groups are logged with their counts and first names, and the
+   * Details window shows Claude's for a Replay thread. Nothing of the user's real home is read.
+   */
+  private suspend fun details(project: Project) {
+    val base = J3Paths.home().resolve("dev-setup")
+    val home = base.resolve("home")
+    val work = base.resolve("work")
+    withContext(Dispatchers.IO) {
+      fun write(root: java.nio.file.Path, path: String, text: String) {
+        val file = root.resolve(path)
+        Files.createDirectories(file.parent)
+        Files.writeString(file, text)
+      }
+      Files.createDirectories(work.resolve(".git"))
+      write(work, "CLAUDE.md", "# Rules of the dev fixture\n")
+      write(work, "AGENTS.md", "# Agents of the dev fixture\n")
+      write(home, ".claude/CLAUDE.md", "user rules\n")
+      for (name in listOf("brainstorming", "writing-plans", "tdd", "debugging", "review", "verification")) {
+        write(home, ".claude/skills/$name/SKILL.md", "---\nname: $name\ndescription: The **$name** skill of the fixture\n---\n")
+      }
+      write(work, ".claude/skills/release/SKILL.md", "---\nname: release\ndescription: Cuts a release\n---\n")
+      write(work, ".claude/commands/ship.md", "---\ndescription: Ships it\n---\n")
+      write(work, ".claude/agents/reviewer.md", "---\nname: reviewer\ndescription: Reviews a change\n---\n")
+      write(home, ".claude/settings.json", "{\"env\": {\"FIXTURE_KEY\": \"fixture-secret-value\"}, \"hooks\": {\"PreToolUse\": [], \"Stop\": []}}")
+      write(work, ".mcp.json", "{\"mcpServers\": {\"github\": {\"env\": {\"TOKEN\": \"fixture-secret-value\"}}, \"postgres\": {}}}")
+      val plugin = home.resolve(".claude/plugins/cache/dev/superpowers/1.0.0")
+      write(home, ".claude/plugins/installed_plugins.json", "{\"version\": 2, \"plugins\": {\"superpowers@dev\": [{\"scope\": \"user\", \"installPath\": \"$plugin\", \"version\": \"1.0.0\"}]}}")
+      write(plugin, "skills/executing-plans/SKILL.md", "---\nname: executing-plans\ndescription: Works a plan through\n---\n")
+      write(home, ".codex/AGENTS.md", "codex user rules\n")
+      write(home, ".codex/config.toml", "[mcp_servers.github]\nenv = { TOKEN = \"fixture-secret-value\" }\n[plugins.helper]\n[agents.reviewer]\n[hooks]\n")
+      write(work, ".agents/skills/lint/SKILL.md", "---\nname: lint\ndescription: Lints\n---\n")
+    }
+    fun line(agent: String): String {
+      val view = j3.setup.setupView(j3.setup.setupReaderFor(agent)?.read(home, work), emptyList())
+      return view.joinToString("; ") { group -> "${group.title} ${group.count}${if (group.collapsed) " (closed)" else ""}: ${group.rows.take(3).joinToString(", ") { it.name }}" }
+    }
+    val (claude, codex) = withContext(Dispatchers.IO) { line(AgentDefinitions.claude.id) to line("codex") }
+    val leaked = "fixture-secret-value" in claude || "fixture-secret-value" in codex
+    // A Replay thread has no reader of its own: for this run its Details show Claude's setup from the fixtures.
+    j3.setup.devSetup = AgentDefinitions.claude.id to work
+    say(project, "pwd")
+    delay(2500)
+    showWindow(project, j3.ui.windows.J3Window.DETAILS)
+    delay(3000)
+    LOG.info("j3 dev details: home=${j3.setup.setupHome(System.getProperty("j3.home"), System.getProperty("user.home"))} claude=[$claude] codex=[$codex] valueShown=$leaked custom=[${j3.setup.setupView(null, listOf("help")).joinToString { it.title + " " + it.count }}]")
   }
 
   /**

@@ -2,6 +2,8 @@ package j3.ui.windows
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
@@ -22,9 +24,38 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
     // The window is already titled "Details": an untitled single tab avoids a second title.
     toolWindow.addComposeTab("") {
       val state by controller.state.collectAsState()
-      ThreadPanel(state, controller.actions)
+      val threadId = state?.threadId
+      // What the agent announced for the session, when the thread has one: the group Commands.
+      val commands by remember(threadId) {
+        threadId?.let { id -> j3.sessions.ThreadSessions.getInstance().getOrNull(id)?.commands } ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+      }.collectAsState()
+      // Read off the UI thread, again when the thread, its folder or what was read of the folder is another.
+      val setup by produceState(emptyList<j3.setup.SetupGroupView>(), threadId, state?.folder, state?.folderReads, commands) {
+        val now = state
+        value = if (now == null) emptyList() else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          val agent = j3.sessions.ThreadSessions.getInstance().store.get(now.threadId)?.agentId.orEmpty()
+          j3.setup.readSetupView(agent, now.folder, commands.map { it.name })
+        }
+      }
+      val actions = remember(controller) { withSetupFiles(project, controller.actions) }
+      ThreadPanel(state, actions, setup)
     }
     // Beside the title, dim: the thread the details are of.
     (toolWindow as? ToolWindowEx)?.setTabActions(DimTitleAction { controller.state.value?.title })
   }
 }
+
+/** [actions] with the opening of a file of the agent's setup: as a tab that is read, like any file of the j3 window. */
+private fun withSetupFiles(project: Project, actions: j3.ui.panel.ThreadPanelActions) = j3.ui.panel.ThreadPanelActions(
+  openTerminal = actions.openTerminal, projectCommands = actions.projectCommands, commit = actions.commit, gitLog = actions.gitLog, askUsage = actions.askUsage,
+  compareSnapshot = actions.compareSnapshot, restoreSnapshot = actions.restoreSnapshot,
+  openSetupFile = { file ->
+    com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+      // The file is one the reader named, inside a folder it scanned. It is found off the UI thread and opened on it.
+      val found = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)?.takeIf { !it.isDirectory } ?: return@executeOnPooledThread
+      com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+        if (!project.isDisposed) com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(found, true)
+      }
+    }
+  },
+)
