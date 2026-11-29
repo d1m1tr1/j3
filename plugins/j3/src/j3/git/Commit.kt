@@ -59,7 +59,7 @@ fun commitResult(exitCode: Int, output: String, timedOut: Boolean, stopped: Bool
   if (stopped) return "Stopped. Nothing was committed."
   if (timedOut) return "The commit did not finish in 10 minutes and was stopped. A hook may be waiting for input."
   if (exitCode == 0) return null
-  val text = withoutSecrets(output)
+  val text = shownOutput(output)
   return when {
     "nothing to commit" in text || "no changes added to commit" in text || "nothing added to commit" in text -> NOTHING_TO_COMMIT
     "Please tell me who you are" in text || "empty ident name" in text || "unable to auto-detect email address" in text || "auto-detection is disabled" in text ->
@@ -73,6 +73,40 @@ fun commitResult(exitCode: Int, output: String, timedOut: Boolean, stopped: Bool
       if (last.isEmpty()) "The commit was refused. git or a hook said nothing." else "The commit was refused. git or a hook said:\n" + last.joinToString("\n")
     }
   }
+}
+
+private val AUTHORIZATION = Regex("(?i)\\b(authorization\\s*:)\\s*\\S.*")
+private val NAMED_SECRET = Regex("(?i)([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]*)\\s*([=:])\\s*\\S.*")
+
+/**
+ * What git or a hook printed, as j3 shows it. An address is shown without credentials ([withoutSecrets]). What
+ * follows `Authorization:`, and the value of anything named like a token, a secret, a password or a key, is left
+ * out to the end of its line. A hook can print anything: this takes out what looks like a secret, and no more.
+ */
+internal fun shownOutput(output: String): String = withoutSecrets(output).lines().joinToString("\n") { line ->
+  NAMED_SECRET.replace(AUTHORIZATION.replace(line) { "${it.groupValues[1]} …" }) { "${it.groupValues[1]}${it.groupValues[2]}${if (it.groupValues[2] == ":") " " else ""}…" }
+}
+
+/**
+ * Whether the commit [after], which the folder is at now, is the one this commit made. [before] is the commit the
+ * folder was at, with its parents. A new commit stands on [before]. An amended commit stands where [before] stood.
+ * A folder that is somewhere else was moved by someone else.
+ */
+internal fun commitIsOurs(before: String?, beforeParents: List<String>, after: String?, afterParents: List<String>, amend: Boolean): Boolean = when {
+  after == null || after == before -> false
+  amend -> before != null && afterParents == beforeParents
+  else -> afterParents == listOfNotNull(before)
+}
+
+/** The most paths a sentence names. */
+private const val NAMED_PATHS = 5
+
+/** [reason] with a sentence about the files in [left]: j3 added them for the commit and could not take them out of the index again. */
+internal fun withLeftStaged(reason: String, left: List<String>): String = when {
+  left.isEmpty() -> reason
+  left.size == 1 -> "$reason j3 added ${left.single()} for the commit and could not take it out of the index again. Run git rm --cached on it in a terminal."
+  else -> "$reason j3 added ${left.size} files for the commit and could not take them out of the index again: ${left.take(NAMED_PATHS).joinToString(", ")}" +
+          "${if (left.size > NAMED_PATHS) " and more" else ""}. Run git rm --cached on them in a terminal."
 }
 
 /** The files of a git folder that say a merge, a rebase, a cherry-pick or a revert is in progress there. */
@@ -142,6 +176,8 @@ internal const val GENTLE_STOP_MS = 3_000L
 internal fun commitFiles(
   workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String? = null,
   environment: Map<String, String> = emptyMap(), timeoutSeconds: Long = COMMIT_TIMEOUT_SECONDS,
+  /** How long the end of what git and its hooks print is waited for after git ended. */
+  outputWaitMs: Long = 10_000,
 ): CommitResult {
   selection.refusal?.let { return CommitResult.Refused(it) }
   if (message.isBlank()) return CommitResult.Refused("Write a commit message first.")
@@ -150,17 +186,62 @@ internal fun commitFiles(
   var added: List<String> = emptyList()
   var branch: String? = null
   var before: String? = null
-  var read = false
-  fun headNow(): String? = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", extraEnvironment = environment).takeIf { it.ok }?.output
-  /** Takes the files that were added for the commit out of the index again. The files themselves stay. */
-  fun takeBack() {
-    if (added.isEmpty()) return
-    try {
-      runGit(workDir, "--literal-pathspecs", "reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = environment, stdin = pathList(added))
+  var beforeParents: List<String> = emptyList()
+  // Set when git commit was started: only from then on can a commit be this one's.
+  var started = false
+
+  /**
+   * Runs [block] to its end although Stop is pressed again meanwhile: what puts the index back, and what says
+   * whether a commit was made, is not cut short. Null when it was interrupted each time, or git is gone.
+   */
+  fun <T> steady(block: () -> T): T? {
+    repeat(3) {
+      try {
+        return block()
+      }
+      catch (_: InterruptedException) {
+        Thread.interrupted()
+      }
+      catch (_: GitUnavailable) {
+        return null
+      }
     }
-    catch (_: GitUnavailable) {
+    return null
+  }
+  fun headNow(): String? = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
+  fun parentsOf(id: String): List<String>? =
+    showGit(workDir, "rev-list", "--parents", "-n", "1", id, "--", extraEnvironment = environment).takeIf { it.ok }?.output?.split(' ')?.filter { it.isNotEmpty() }?.drop(1)
+
+  /**
+   * Takes the files that were added for the commit out of the index again, and gives the ones that are still in
+   * it. The entry is removed, not reset: the index had none for these paths, whatever the last commit has. The
+   * files themselves stay.
+   */
+  fun takeBack(): List<String> {
+    val mine = added
+    if (mine.isEmpty()) return emptyList()
+    val removed = steady {
+      runGit(
+        workDir, "--literal-pathspecs", "rm", "--cached", "-f", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = environment,
+        stdin = pathList(mine), gentleStopMs = GENTLE_STOP_MS,
+      )
     }
-    added = emptyList()
+    if (removed?.ok == true) {
+      added = emptyList()
+      return emptyList()
+    }
+    // What the index still has of them. When even that cannot be read, all of them are named.
+    val still = steady { showGit(workDir, "--literal-pathspecs", "ls-files", "-z", "--cached", "--", *mine.toTypedArray(), extraEnvironment = environment) }
+    return still?.takeIf { it.ok }?.fields() ?: mine
+  }
+  fun refused(reason: String) = CommitResult.Refused(withLeftStaged(reason, takeBack()))
+
+  /** The commit this call made, by where the folder stands now; null when it made none. */
+  fun made(): String? {
+    if (!started) return null
+    val after = steady { headNow() } ?: return null
+    val parents = steady { parentsOf(after) } ?: return null
+    return after.takeIf { commitIsOurs(before, beforeParents, after, parents, amend) }
   }
   try {
     if (!WorktreeManager().isRepository(workDir)) return CommitResult.Refused("$workDir is not a git repository.")
@@ -175,7 +256,7 @@ internal fun commitFiles(
     val facts = readAmendFacts(workDir, base, environment) ?: return CommitResult.Refused("j3 could not read the last commit, so it did not commit.")
     if (amend) facts.refusal(base)?.let { return CommitResult.Refused(it) }
     before = facts.head
-    read = true
+    beforeParents = facts.head?.let { parentsOf(it) ?: return CommitResult.Refused("j3 could not read the last commit, so it did not commit.") } ?: emptyList()
     // A new file is added only when the index does not have it yet: what someone else staged is not j3's to take back.
     if (selection.untracked.isNotEmpty()) {
       // After `--` every word is a path, and a literal one.
@@ -184,55 +265,45 @@ internal fun commitFiles(
       val toAdd = selection.untracked - staged.fields().toSet()
       if (toAdd.isNotEmpty()) {
         added = toAdd
-        val add = runGit(workDir, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = environment + ENGLISH, stdin = pathList(toAdd))
-        if (!add.ok) {
-          takeBack()
-          return CommitResult.Refused(commitResult(1, add.output + "\n" + add.errors, timedOut = false, stopped = false)!!)
-        }
+        val add = runGit(
+          workDir, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = environment + ENGLISH, stdin = pathList(toAdd),
+          gentleStopMs = GENTLE_STOP_MS,
+        )
+        if (!add.ok) return refused(commitResult(1, add.output + "\n" + add.errors, timedOut = false, stopped = false)!!)
       }
     }
     val command = listOf("git", "--literal-pathspecs", "commit", "--only") + (if (amend) listOf("--amend") else emptyList()) + "--message=$message" +
                   (if (paths.isEmpty()) emptyList() else listOf("--pathspec-from-file=-", "--pathspec-file-nul"))
     var stopped = false
+    started = true
     val run = try {
       runProcess(
         workDir, command, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0") + ENGLISH + environment, stdin = if (paths.isEmpty()) null else pathList(paths),
-        gentleStopMs = GENTLE_STOP_MS,
+        readerWaitMs = outputWaitMs, gentleStopMs = GENTLE_STOP_MS,
       )
     }
     catch (_: InterruptedException) {
-      // Stop was pressed: the commit and what it started are killed by now. The flag is taken off for the commands below.
+      // Stop was pressed: the commit and what it started are ended by now. The flag is taken off for the commands below.
       Thread.interrupted()
       stopped = true
       null
     }
     val timedOut = run != null && !run.ok && run.errors.endsWith("did not finish within $timeoutSeconds seconds.")
-    val after = headNow()
-    // A commit that git wrote before it was stopped is a commit: what counts is where the branch is.
-    val made = if (run?.ok == true) true else (stopped || timedOut) && after != null && after != before
-    if (made && after != null) return CommitResult.Done(after.take(7), on, paths.size, amended = amend)
-    takeBack()
-    return CommitResult.Refused(commitResult(if (run?.ok == true) 0 else 1, run?.let { it.output + "\n" + it.errors }.orEmpty(), timedOut, stopped) ?: "The commit did not finish.")
+    // A commit is what the folder says: git can have written it and then be stopped, or a hook can have held its
+    // output open after it. A folder that someone else moved meanwhile is not this commit.
+    val id = if (run?.ok == true) steady { headNow() } else made()
+    if (id != null) return CommitResult.Done(id.take(7), on, paths.size, amended = amend)
+    return refused(commitResult(1, run?.let { it.output + "\n" + it.errors }.orEmpty(), timedOut, stopped) ?: "The commit did not finish.")
   }
   catch (_: GitUnavailable) {
-    takeBack()
-    return CommitResult.Refused("git was not found.")
+    return refused("git was not found.")
   }
   catch (_: InterruptedException) {
-    // Stop was pressed while j3 read the folder or waited for its turn. The flag is taken off for the commands below.
+    // Stop was pressed while j3 read the folder, added the new files, or waited for its turn.
     Thread.interrupted()
-    return try {
-      val after = if (read) headNow() else null
-      val on = branch
-      if (read && on != null && after != null && after != before) CommitResult.Done(after.take(7), on, paths.size, amended = amend)
-      else {
-        takeBack()
-        CommitResult.Refused(commitResult(1, "", timedOut = false, stopped = true)!!)
-      }
-    }
-    catch (_: Exception) {
-      CommitResult.Refused(commitResult(1, "", timedOut = false, stopped = true)!!)
-    }
+    val id = made()
+    val on = branch
+    return if (id != null && on != null) CommitResult.Done(id.take(7), on, paths.size, amended = amend) else refused(commitResult(1, "", timedOut = false, stopped = true)!!)
   }
 }
 

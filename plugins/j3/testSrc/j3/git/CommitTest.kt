@@ -6,6 +6,7 @@ import j3.changes.ThreadChanges
 import j3.withTempHome
 import j3.worktrees.gitRepo
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -398,5 +399,76 @@ class CommitTest {
     val commits = Commits { _, _, _, _, _ -> throw IllegalStateException("https://someone:secret@example.invalid") }
     assertEquals(CommitResult.Refused("The commit did not finish."), commits.start("t", "/w", tracked("a"), "m", amend = false, base = null))
     assertEquals(CommitState.Failed("The commit did not finish."), commits.stateOf("t"))
+  }
+
+  @Test
+  fun `a refused commit puts the index back as it was, also for a deletion that someone staged and a file that changed meanwhile`() = withTempHome { home ->
+    val repo = threeDirty(home)
+    // Someone staged the deletion of b.txt, and a file of that name is there again: git does not track it now.
+    git(repo, "rm", "-q", "--cached", "b.txt")
+    write(repo, "new.txt", "new\n")
+    // The hook changes the new file before it refuses, as a running turn can.
+    hook(repo, "pre-commit", "printf 'changed meanwhile\\n' > new.txt\necho 'no' >&2\nexit 1")
+    val before = status(repo)
+    assertEquals(listOf(" M a.txt", "D  b.txt", " M c.txt", "?? b.txt", "?? new.txt"), before.lines())
+    val result = commitFiles(repo.toString(), CommitSelection(listOf("a.txt"), listOf("b.txt", "new.txt"), null), "refused", amend = false, environment = settings(home))
+    assertEquals(CommitResult.Refused("The commit was refused. git or a hook said:\nno"), result)
+    assertEquals(before, status(repo))
+    assertEquals("changed meanwhile\n", Files.readString(repo.resolve("new.txt")))
+    assertEquals("two\n", Files.readString(repo.resolve("b.txt")))
+  }
+
+  @Test
+  fun `a commit that was made is a commit, also when a hook holds the output open after it`() = withTempHome { home ->
+    val repo = threeDirty(home)
+    val was = head(repo)
+    hook(repo, "post-commit", "sleep 3 &")
+    val result = commitFiles(repo.toString(), tracked("a.txt"), "made", amend = false, environment = settings(home), outputWaitMs = 500)
+    assertEquals(CommitResult.Done(head(repo).take(7), "main", 1), result)
+    assertEquals(was, git(repo, "rev-parse", "HEAD~1"))
+    assertEquals(listOf(" M b.txt", " M c.txt"), status(repo).lines())
+    // What the hook left running ends by itself: nothing of this test reads behind it after that.
+    Thread.sleep(4_000)
+  }
+
+  @Test
+  fun `only a commit that stands where this commit would stand counts as made`() {
+    val a = "a".repeat(40)
+    val b = "b".repeat(40)
+    val c = "c".repeat(40)
+    // A new commit stands on the commit the folder was at.
+    assertTrue(commitIsOurs(before = a, beforeParents = listOf(c), after = b, afterParents = listOf(a), amend = false))
+    // The first commit of a repository stands on nothing.
+    assertTrue(commitIsOurs(before = null, beforeParents = emptyList(), after = b, afterParents = emptyList(), amend = false))
+    // An amended commit stands where the commit before it stood.
+    assertTrue(commitIsOurs(before = a, beforeParents = listOf(c), after = b, afterParents = listOf(c), amend = true))
+    // Nothing moved, or the folder went somewhere else: not this commit.
+    assertFalse(commitIsOurs(before = a, beforeParents = listOf(c), after = a, afterParents = listOf(c), amend = false))
+    assertFalse(commitIsOurs(before = a, beforeParents = listOf(c), after = null, afterParents = emptyList(), amend = false))
+    assertFalse(commitIsOurs(before = a, beforeParents = listOf(c), after = b, afterParents = listOf(c), amend = false))
+    assertFalse(commitIsOurs(before = a, beforeParents = listOf(c), after = b, afterParents = listOf(a), amend = true))
+    assertFalse(commitIsOurs(before = a, beforeParents = listOf(c), after = a, afterParents = listOf(c), amend = true))
+  }
+
+  @Test
+  fun `what a hook prints that looks like a secret is not shown`() {
+    val output = "push hook\nAuthorization: Bearer abc.def.ghi\nAPI_TOKEN=s3cr3t and more\npassword: hunter2\nexport GITHUB_SECRET='x y'\nthe token of the lexer is fine"
+    assertEquals(
+      "The commit was refused. git or a hook said:\nAuthorization: …\nAPI_TOKEN=…\npassword: …\nexport GITHUB_SECRET=…\nthe token of the lexer is fine",
+      commitResult(1, output, false, false),
+    )
+  }
+
+  @Test
+  fun `a file that could not be taken out of the index again is named`() {
+    assertEquals("x", withLeftStaged("x", emptyList()))
+    assertEquals(
+      "x j3 added new.txt for the commit and could not take it out of the index again. Run git rm --cached on it in a terminal.",
+      withLeftStaged("x", listOf("new.txt")),
+    )
+    assertEquals(
+      "x j3 added 3 files for the commit and could not take them out of the index again: a, b, c. Run git rm --cached on them in a terminal.",
+      withLeftStaged("x", listOf("a", "b", "c")),
+    )
   }
 }

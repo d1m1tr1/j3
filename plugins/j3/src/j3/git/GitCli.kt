@@ -102,10 +102,12 @@ internal fun runGit(
   alone: Boolean = false,
   /** For such a command: the folder that its git must not be a file of ([displayGit]). */
   folder: String = dir,
+  /** For a command that writes: how long it gets to end by itself when it is stopped ([runProcess]). */
+  gentleStopMs: Long = 0,
 ): GitRun = oneGitAtATime(dir) {
   runProcess(
     dir, listOf("git") + args, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0", "GIT_OPTIONAL_LOCKS" to "0") + extraEnvironment, maxOutputBytes, unset,
-    stdin = stdin, stdoutTo = stdoutTo, alone = alone, folder = folder,
+    stdin = stdin, stdoutTo = stdoutTo, alone = alone, folder = folder, gentleStopMs = gentleStopMs,
   )
 }
 
