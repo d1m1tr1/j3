@@ -1007,6 +1007,16 @@ internal class DevCommands : ProjectActivity {
     suspend fun seen() = withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.describe() }
     val opened = seen()
     val where = j3.ui.J3StatusWidgetFactory.describe(project)
+    // The colours of the text: a Kotlin file that is drawn in one colour was not given its grammar.
+    val diffColours = withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.describeColours() }
+    val fileColours = withContext(Dispatchers.EDT) {
+      val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(java.nio.file.Path.of(folder, "src/j3/ui/chat/Composer.kt")) ?: return@withContext null
+      val editor = FileEditorManager.getInstance(project).openTextEditor(com.intellij.openapi.fileEditor.OpenFileDescriptor(project, file), false) ?: return@withContext null
+      j3.ui.diff.textColours(editor).also { FileEditorManager.getInstance(project).closeFile(file) }
+    }
+    if ((diffColours.orEmpty() + listOfNotNull(fileColours)).let { it.isEmpty() || it.any { count -> count < 2 } }) LOG.error("j3 dev diff-tab: a Kotlin text is drawn in one colour: diff=$diffColours file=$fileColours")
+    withContext(Dispatchers.EDT) { tabs.open(thread.id) }
+    delay(1000)
     withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.pickLayout(j3.ui.diff.DiffLayout.UNIFIED) }
     delay(2500)
     val unified = seen()?.substringBefore(" toolbar=")
@@ -1052,7 +1062,7 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.commentOn(2, 3, "Handle files copied in Finder too, not just images.") }
     delay(1500)
-    LOG.info("j3 dev diff-tab: opened=[$opened] bar=[$where] unified=[$unified] next=[$next] uncommitted=[$uncommitted] changes=[$both] back=[$back] " +
+    LOG.info("j3 dev diff-tab: colours=[diff=$diffColours file=$fileColours] opened=[$opened] bar=[$where] unified=[$unified] next=[$next] uncommitted=[$uncommitted] changes=[$both] back=[$back] " +
              "comment: added=[$added] sentNow=[$sentNow] messages=$messages ready=$ready ask=[front=$front draft='$draft' messages=$asked] box=[${tail()}]")
   }
 

@@ -31,7 +31,6 @@ import com.intellij.openapi.editor.event.CaretListener
 import com.intellij.openapi.editor.event.SelectionEvent
 import com.intellij.openapi.editor.event.SelectionListener
 import com.intellij.openapi.editor.Editor
-import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.JBPopupFactory
@@ -445,6 +444,9 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
            "boxButtons=${UIUtil.findComponentsOfType(commentCard, OutlineButton::class.java).filter { it.isVisible }.map { "${it.text}@${it.x},${it.y}+${it.width}" }}"
   }
 
+  /** How many colours the text of each side is drawn in, left to right: one is a text that no grammar coloured. */
+  fun describeColours(): List<Int> = editors().map { textColours(it) }
+
   /** The buttons of the comment box that are drawn, each with its tooltip. */
   private fun describeCommentButtons(): List<String> = UIUtil.findComponentsOfType(commentCard, OutlineButton::class.java).filter { it.isVisible }.map { "${it.text} '${it.toolTipText}'" }
 
@@ -579,10 +581,12 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   /** Gives the two texts of [read] to the panel of the platform. */
   private fun request(read: LoadedDiff) {
     val key = read.key
-    val type = FileTypeManager.getInstance().getFileTypeByFileName(key.change.path.substringAfterLast('/'))
     val contents = DiffContentFactory.getInstance()
     val absolute = Path.of(key.workDir, key.change.path).toString()
-    fun side(text: String) = contents.create(project, text, type).also {
+    // A file of that name and no content stands for the type: a grammar is found by the name of a file, and the
+    // type that the name alone gives is unknown for every language the platform colours by grammar.
+    val named = highlightFile(key.change.path.substringAfterLast('/'))
+    fun side(text: String) = contents.create(project, text, named).also {
       it.document.putUserData(J3_DIFF_PATH, absolute)
       it.document.putUserData(J3_DIFF_THREAD, key.threadId)
     }
@@ -1053,4 +1057,22 @@ private fun rounded(g: java.awt.Graphics, component: JComponent, ground: java.aw
   finally {
     g2.dispose()
   }
+}
+
+/**
+ * A file with the name [name] and no content, for the platform to tell the type of a text by. The type that a name
+ * alone gives is unknown for a language that is coloured by a grammar: such a type is told from a file.
+ */
+internal fun highlightFile(name: String): com.intellij.openapi.vfs.VirtualFile = com.intellij.testFramework.LightVirtualFile(name)
+
+/** How many colours the highlighter of [editor] draws its text in. */
+internal fun textColours(editor: Editor): Int {
+  val colours = HashSet<java.awt.Color?>()
+  val highlighter = (editor as? com.intellij.openapi.editor.ex.EditorEx)?.highlighter ?: return 0
+  val iterator = highlighter.createIterator(0)
+  while (!iterator.atEnd()) {
+    colours += iterator.textAttributes.foregroundColor
+    iterator.advance()
+  }
+  return colours.size
 }
