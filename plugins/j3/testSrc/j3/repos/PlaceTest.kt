@@ -3,6 +3,9 @@ package j3.repos
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class PlaceTest {
@@ -19,9 +22,66 @@ class PlaceTest {
   private val treeSub = Repo("/w/paste-fix/libs/x", "/p/j3", "libs/x", RepoKind.SUBMODULE, parent = "/w/paste-fix")
 
   @Test
-  fun `the thread in front is the place, before the project filter`() {
+  fun `the chooser wins over a thread of another project - the place is the chosen project, whatever tab is in front`() {
+    // A thread of j3 in front, the chooser on sintick: Files, Git log, Details, Terminal's + and the empty state of Changes are about sintick.
     val front = thread("a", "/p/j3")
-    assertEquals(Place.Thread("a", "/p/j3", "/p/j3", listOf(j3)), placeOf(front, "/p/sintick", repos, emptyMap()))
+    assertEquals(Place.Project("/p/sintick", listOf(backend, proto, later, web)), placeOf(front, "/p/sintick", repos, emptyMap()))
+    assertFalse(frontIsPlace(ThreadRef("a", "/p/j3"), "/p/sintick"))
+    // In a worktree too, and a thread with no project while a project is chosen.
+    assertEquals(Place.Project("/p/sintick", listOf(backend, proto, later, web)), placeOf(thread("a", "/p/j3", worktree = "/w/paste-fix"), "/p/sintick", repos, emptyMap()))
+    assertEquals(Place.Project("/p/j3", listOf(j3)), placeOf(thread("a", "/s/x"), "/p/j3", repos, emptyMap(), scratch = true))
+    assertFalse(frontIsPlace(ThreadRef("a", NO_PROJECT_FILTER), "/p/j3"))
+  }
+
+  @Test
+  fun `the thread in front is the place when no project is chosen, and when it belongs to the chosen one`() {
+    val front = thread("a", "/p/j3")
+    assertEquals(Place.Thread("a", "/p/j3", "/p/j3", listOf(j3)), placeOf(front, null, repos, emptyMap()))
+    assertEquals(Place.Thread("a", "/p/j3", "/p/j3", listOf(j3)), placeOf(front, "/p/j3", repos, emptyMap()))
+    // The folder of the thread written with a slash at its end is the same project.
+    assertEquals(Place.Thread("a", "/p/j3/", "/p/j3/", emptyList()), placeOf(thread("a", "/p/j3/"), "/p/j3", repos, emptyMap()))
+    assertTrue(frontIsPlace(ThreadRef("a", "/p/j3"), null))
+    assertTrue(frontIsPlace(ThreadRef("a", "/p/j3"), "/p/j3"))
+    assertFalse(frontIsPlace(null, null))
+    // A thread with no project, with the chooser on the threads with no project.
+    assertEquals(Place.Thread("a", null, "/s/x", emptyList()), placeOf(thread("a", "/s/x"), NO_PROJECT_FILTER, repos, emptyMap(), scratch = true))
+    assertEquals(NO_PROJECT_FILTER, projectKeyOf("/s/x", scratch = true))
+    assertEquals("/p/j3", projectKeyOf("/p/j3/", scratch = false))
+  }
+
+  @Test
+  fun `choosing a project brings its most recently used open thread to the front, and then the place is that thread`() {
+    val open = listOf(ThreadRef("a", "/p/j3"), ThreadRef("b1", "/p/sintick"), ThreadRef("b2", "/p/sintick"))
+    assertEquals("b1", afterFilterChange("/p/sintick", open, front = "a"))
+    val place = placeOf(thread("b1", "/p/sintick"), "/p/sintick", repos, emptyMap())
+    assertEquals(Place.Thread("b1", "/p/sintick", "/p/sintick", listOf(backend, proto, later, web)), place)
+    // A thread of the chosen project is in front already: nothing moves, also when another one of it was used later.
+    assertNull(afterFilterChange("/p/sintick", open, front = "b2"))
+    // The project has no open thread: the front tab stays, and the windows show the project.
+    assertNull(afterFilterChange("/p/other", open, front = "a"))
+    // No thread tab in front at all: the project's open thread still comes forward.
+    assertEquals("b1", afterFilterChange("/p/sintick", open, front = null))
+  }
+
+  @Test
+  fun `All projects moves no tab, and the thread in front is the place again`() {
+    val open = listOf(ThreadRef("a", "/p/j3"), ThreadRef("b1", "/p/sintick"))
+    assertNull(afterFilterChange(null, open, front = "a"))
+    assertEquals(Place.Thread("a", "/p/j3", "/p/j3", listOf(j3)), placeOf(thread("a", "/p/j3"), null, repos, emptyMap()))
+  }
+
+  @Test
+  fun `a tab of another project that comes to the front moves the chooser to its project, and All projects stays`() {
+    assertEquals("/p/j3", filterAfterFront(ThreadRef("a", "/p/j3"), "/p/sintick"))
+    assertEquals("/p/j3", filterAfterFront(ThreadRef("a", "/p/j3"), "/p/j3"))
+    assertNull(filterAfterFront(ThreadRef("a", "/p/j3"), null))
+    // A thread with no project moves the chooser to the threads with no project.
+    assertEquals(NO_PROJECT_FILTER, filterAfterFront(ThreadRef("s", NO_PROJECT_FILTER), "/p/j3"))
+    // A tab that is no thread's leaves the chooser as it is.
+    assertEquals("/p/sintick", filterAfterFront(null, "/p/sintick"))
+    // After the move the header and the chooser agree: the thread is the place.
+    val moved = filterAfterFront(ThreadRef("a", "/p/j3"), "/p/sintick")
+    assertTrue(frontIsPlace(ThreadRef("a", "/p/j3"), moved))
   }
 
   @Test
@@ -57,7 +117,7 @@ class PlaceTest {
 
   @Test
   fun `a thread with no project has no repositories`() {
-    assertEquals(Place.Thread("a", null, "/s/x", emptyList()), placeOf(thread("a", "/s/x"), "/p/j3", repos, emptyMap(), scratch = true))
+    assertEquals(Place.Thread("a", null, "/s/x", emptyList()), placeOf(thread("a", "/s/x"), null, repos, emptyMap(), scratch = true))
   }
 
   @Test

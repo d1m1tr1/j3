@@ -146,6 +146,7 @@ internal class DevCommands : ProjectActivity {
           "queue" -> queue(project)
           "ask" -> ask(project)
           "answers" -> answers(project)
+          "place" -> place(project)
           "question" -> question(project)
           "notify" -> notify(project)
           "palette" -> palette(project)
@@ -2380,6 +2381,64 @@ internal class DevCommands : ProjectActivity {
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
     LOG.info("j3 dev ask: waiting=${sessions.store.transcript(thread.id).count { it is TranscriptItem.Permission && !it.resolved }}")
+  }
+
+  /**
+   * The project chooser moves every window. Two projects of the dev home with a Replay thread each: the dev
+   * repository (`a`) and the folder of several repositories (`b`). The chooser is set to each project and to all
+   * of them, and each tab is brought to the front. One line for every step says the chooser, the thread in front,
+   * and what Threads, Files, Git log, Details, Terminal and Changes are about. `dev-frame-place.png` is the window
+   * with the chooser on the project that is not the front thread's. No message is sent to an agent.
+   */
+  private suspend fun place(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val threads = project.service<j3.ui.ThreadsController>()
+    val panel = project.service<j3.ui.panel.ThreadPanelController>()
+    val follow = project.service<j3.ui.windows.GitLogFollow>().also { it.start() }
+    val a = devRepository()
+    J3Projects().add(a)
+    val b = devManyProject(project, "place") ?: return
+    // Details last: it shares its side of the window with Changes, and it is drawn only while it is the one on show.
+    for (window in listOf(j3.ui.windows.J3Window.FILES, j3.ui.windows.J3Window.CHANGES, j3.ui.windows.J3Window.TERMINAL, j3.ui.windows.J3Window.DETAILS)) showWindow(project, window)
+    val ofA = sessions.store.create(a, AgentDefinitions.replay.id, null, "Thread of a")
+    val ofB = sessions.store.create(b, AgentDefinitions.replay.id, null, "Thread of b")
+    for (thread in listOf(ofA, ofB)) rememberDevThread(thread.id)
+    suspend fun front(id: String) = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(id), true) }
+    suspend fun close(id: String) = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(project.service<ThreadFiles>().file(id)) }
+    fun name(id: String?) = when (id) { ofA.id -> "a"; ofB.id -> "b"; null -> "none"; else -> "other" }
+    val steps = ArrayList<String>()
+    suspend fun step(what: String) {
+      // The windows follow by a moment: the follower looks twice a second, and Details is made off the UI thread.
+      delay(2200)
+      val terminal = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.let { j3.ui.windows.TerminalWindow.of(it) }?.newChoices()?.map { it.folder.substringAfterLast('/') } }
+      val changes = withContext(Dispatchers.EDT) { changesTab(project)?.let { tab -> tab.shownThreadName() } }
+      steps += "$what: chooser='${threads.currentProjectName()}' front=${name(panel.visible.value)} threads=${threads.state.value.threadIds.size} files='${follow.view.value?.title}' gitlog='${follow.view.value?.title}' " +
+               "place=${follow.view.value?.place?.let { it.javaClass.simpleName }} details='${j3.ui.windows.DetailsDev.title.value}' terminal+=$terminal changes='${changes ?: "no thread"}' windowsThread=${name(panel.selectedThreadId())}"
+    }
+    front(ofA.id)
+    front(ofB.id)
+    threads.showProject(null)
+    step("all, b in front")
+    // The chooser on a, which has an open tab: that tab comes forward, and the place is its thread.
+    threads.showProject(a)
+    step("chooser a")
+    // b has no open tab now: the front tab stays, and the windows show the project b.
+    close(ofB.id)
+    threads.showProject(b)
+    step("chooser b, no tab of b")
+    frame(project, "place")
+    threads.showProject(null)
+    step("chooser all")
+    // A tab of b comes to the front while the chooser is on a: the chooser moves to b.
+    threads.showProject(a)
+    step("chooser a again")
+    front(ofB.id)
+    step("tab of b to the front")
+    // On all projects the chooser stays, whatever tab comes to the front.
+    threads.showProject(null)
+    front(ofA.id)
+    step("all, tab of a to the front")
+    LOG.info("j3 dev place: " + steps.joinToString(" || "))
   }
 
   /**

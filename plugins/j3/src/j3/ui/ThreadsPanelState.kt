@@ -364,7 +364,7 @@ data class MessageHits(val query: String = "", val items: List<PaletteItem.Messa
 }
 
 /** What stands for "threads without a project" where a project's folder is expected. */
-const val SCRATCH_PROJECT = "j3:scratch"
+const val SCRATCH_PROJECT = j3.repos.NO_PROJECT_FILTER
 
 /** One entry of the project switcher. [path] is null for "All projects" and [SCRATCH_PROJECT] for threads without one. */
 data class ProjectChoice(val path: String?, val name: String, val threads: Int)

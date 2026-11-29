@@ -42,7 +42,18 @@ import j3.ui.windows.folderReads
 @Service(Service.Level.PROJECT)
 internal class ThreadPanelController(private val project: Project, private val scope: CoroutineScope) {
   private val sessions get() = ThreadSessions.getInstance()
+
+  /** The thread of the tab in front, kept while a file or a diff is in front: what the tabs say, before the project chooser is asked. */
+  private val tabThread = MutableStateFlow<String?>(null)
+
+  /**
+   * The thread the windows are about: [tabThread] while it is the place under the project chooser
+   * ([j3.repos.frontIsPlace]), else none. With the chooser on another project the windows show that project.
+   */
   private val selected = MutableStateFlow<String?>(null)
+
+  /** Whether the thread with this folder as its project has no project, as the file system said once. */
+  private val scratchOf = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
   // Declared up here because the listeners started below use it straight away.
   private val _visible = MutableStateFlow<String?>(null)
 
@@ -290,14 +301,27 @@ internal class ThreadPanelController(private val project: Project, private val s
           // With no tab left the windows are about no thread: the welcome page never shows the last one.
           // The diff tab of a thread is that thread's: the windows are about it while the tab is in front.
           val thread = (event.newFile as? ThreadVirtualFile)?.threadId ?: (event.newFile as? j3.ui.diff.DiffTabFile)?.threadId
-          selected.value = j3.ui.windows.threadAfterTabChange(selected.value, thread, event.newFile != null)
+          tabThread.value = j3.ui.windows.threadAfterTabChange(tabThread.value, thread, event.newFile != null)
         }
       })
       val first = (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId
-      selected.value = first
+      tabThread.value = first
       _visible.value = first
       // The store writes a file: not in this step. Only while that tab is still in front: leaving it is told by the listener.
       if (first != null) scope.launch(looks) { sessions.store.markRead(first) { _visible.value == first } }
+    }
+    scope.launch(Dispatchers.IO) {
+      // The thread of the tabs is the thread of the windows only under the project chooser: a thread of another
+      // project than the chosen one is not. Looked at again when the tab, the chooser or the thread's project changes.
+      val filter = project.service<j3.ui.ThreadsController>().projectFilter
+      combine(tabThread, filter, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { tab, chosen, _ -> tab to chosen }.collect { (tab, chosen) ->
+        val thread = tab?.let { sessions.store.get(it) }
+        val ref = thread?.let { j3.repos.ThreadRef(it.id, j3.repos.projectKeyOf(it.projectPath, scratchOf.computeIfAbsent(it.projectPath) { path -> Scratch.isScratch(path) })) }
+        // A thread that is not in the store yet, or no more, is left to what follows the store.
+        val next = if (thread == null) tab else tab.takeIf { j3.repos.frontIsPlace(ref, chosen) }
+        // Only when both are still as they were looked at: the next look is on its way otherwise.
+        if (tabThread.value == tab && filter.value == chosen) selected.value = next
+      }
     }
     scope.launch {
       // Reading the scripts and asking git what changed costs several process starts. While an agent streams, the
@@ -419,6 +443,14 @@ internal class ThreadPanelController(private val project: Project, private val s
 
   /** The thread the panel is showing right now. Buttons act on this one, never on a selection the panel has not caught up with. */
   private fun shown() = _state.value?.threadId?.let { sessions.store.get(it) }
+
+  /**
+   * Marks the thread [threadId] unread, in the order of the changes of the tab: a tab that was left before this
+   * does not make the thread read again afterwards. The thread in front becomes unread when its tab is left.
+   */
+  fun markUnread(threadId: String) {
+    scope.launch(looks) { sessions.store.markUnread(threadId) { _visible.value == threadId } }
+  }
 
   /**
    * The user answered the request [key] of the thread [threadId] from the Details window, with the choice [choiceId]:

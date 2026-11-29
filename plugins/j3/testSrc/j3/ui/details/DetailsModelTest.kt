@@ -111,9 +111,11 @@ class DetailsModelTest {
     assertEquals(listOf("alpha" to "1 working", "beta" to "1 needs you"), listed.projects.map { it.name to it.threads })
     assertEquals("2 projects", listed.title)
     assertNull(listed.project)
-    // The project of the filter of the thread list; one picked in this window goes before it.
+    // The project of the chooser. One picked in this window before does not go before it: the chooser is an act.
     assertEquals("alpha", both.facts(DetailsAsk(null, emptyList(), a, null)).project!!.name)
-    assertEquals("beta", both.facts(DetailsAsk(null, emptyList(), a, b)).project!!.name)
+    assertEquals("alpha", both.facts(DetailsAsk(null, emptyList(), a, b)).project!!.name)
+    // With all projects chosen, the project picked in the list of this window is shown.
+    assertEquals("beta", both.facts(DetailsAsk(null, emptyList(), null, b)).project!!.name)
     // A project that is not known is not shown: the list is.
     assertNull(both.facts(DetailsAsk(null, emptyList(), "/no/such/project", null)).project)
     // The only project there is needs no choosing.

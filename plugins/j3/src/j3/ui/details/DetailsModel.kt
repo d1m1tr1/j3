@@ -116,13 +116,18 @@ internal class DetailsModel(
     ))
   }
 
-  /** With no thread in front: the project of the filter or the one that was picked, the only project there is, or all of them as rows. */
+  /**
+   * With no thread to show: the project of the chooser, else the one that was picked in this window, the only project
+   * there is, or all of them as rows. The chooser goes before a pick made here earlier: the window never says
+   * another project than the chooser.
+   */
   private fun withoutThread(ask: DetailsAsk): DetailsFacts {
     val known = projects().map { it.trimEnd('/').ifEmpty { "/" } }.distinct()
     val all = threads()
     fun name(path: String) = path.substringAfterLast('/').ifEmpty { path }
     fun of(path: String) = all.filter { !Scratch.isScratch(it.projectPath) && it.projectPath.trimEnd('/').ifEmpty { "/" } == path }
-    val path = listOfNotNull(ask.picked, ask.filter).firstOrNull { it in known } ?: known.singleOrNull()
+    val asked = if (ask.filter != null) ask.filter else ask.picked
+    val path = asked?.takeIf { it in known } ?: known.singleOrNull()
     if (path == null) {
       val rows = known.map { project -> threadCounts(of(project)).let { (said, dim) -> ProjectRow(project, name(project), j3.ui.projectColor(name(project)), said, dim) } }
       return DetailsFacts(title = if (rows.isEmpty()) "" else "${rows.size} projects", projects = rows, footer = NONE_FOOTER.takeIf { rows.isNotEmpty() })

@@ -34,6 +34,7 @@ import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import j3.ui.chat.ThreadFiles
+import j3.ui.chat.ThreadVirtualFile
 import j3.ui.chat.checkedDefaults
 import j3.ui.chat.newThreadDefaults
 import j3.workspace.J3Workspace
@@ -245,10 +246,62 @@ internal class ThreadsController(private val project: Project, private val scope
     return _choices.value.firstOrNull { it.path == picked }?.name ?: picked.substringAfterLast('/')
   }
 
-  fun showProject(path: String?) {
-    projectFilter.value = path?.trimEnd('/')
+  /**
+   * Sets the chooser to the project [path]; null for all projects. With [bring], as for a choice of the user, the
+   * most recently used open thread of that project comes to the front ([j3.repos.afterFilterChange]): the windows
+   * are then about that thread. A project with no open thread leaves the front tab where it is.
+   */
+  fun showProject(path: String?, bring: Boolean = true) {
+    val chosen = path?.trimEnd('/')?.ifEmpty { "/" }
+    projectFilter.value = chosen
     refresh()
     scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
+    if (bring && chosen != null) scope.launch(Dispatchers.IO) { bringForward(chosen) }
+  }
+
+  /** Whether the thread with this folder as its project has no project, as the file system said once. */
+  private val scratchOf = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+  /** [thread] as the rule of the place needs it. Asks the file system once for each project folder: not on the UI thread. */
+  private fun refOf(thread: j3.threads.J3Thread) =
+    j3.repos.ThreadRef(thread.id, j3.repos.projectKeyOf(thread.projectPath, scratchOf.computeIfAbsent(thread.projectPath) { Scratch.isScratch(it) }))
+
+  /** Brings the thread of [chosen] that [j3.repos.afterFilterChange] names to the front, when the chooser is still on [chosen] then. */
+  private suspend fun bringForward(chosen: String) {
+    val (open, front) = withContext(Dispatchers.EDT) {
+      if (project.isDisposed) emptyList<String>() to null
+      else com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles.mapNotNull { (it as? ThreadVirtualFile)?.threadId } to visibleId()
+    }
+    // The most recently used first: by when each was last looked at.
+    val refs = open.mapNotNull { sessions.store.get(it) }.filter { !sessions.isDeleting(it.id) }.sortedByDescending { it.readAt }.map(::refOf)
+    val next = j3.repos.afterFilterChange(chosen, refs, front) ?: return
+    withContext(Dispatchers.EDT) {
+      // The chooser was set again meanwhile, or the thread went: that choice is not this one's to carry out.
+      if (project.isDisposed || projectFilter.value != chosen || sessions.store.get(next) == null || sessions.isDeleting(next)) return@withContext
+      com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(next), true)
+    }
+  }
+
+  /**
+   * Keeps the chooser where the user is: when the tab of a thread comes to the front, and when the thread in front
+   * gets another project, the chooser moves to that project ([j3.repos.filterAfterFront]). On `All projects` it
+   * stays. A choice of the user is never taken back here: only a change of the front moves the chooser.
+   */
+  private suspend fun followFront() {
+    val visible = project.service<ThreadPanelController>().visible
+    var last: j3.repos.ThreadRef? = null
+    combine(visible, sessions.store.revision.sample(FRONT_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }.collect { id ->
+      val ref = id?.let { sessions.store.get(it) }?.let(::refOf)
+      if (ref == last) return@collect
+      last = ref
+      val now = projectFilter.value
+      val next = j3.repos.filterAfterFront(ref, now)
+      // Only while that thread is still in front, and the chooser is as it was looked at.
+      if (next != now && visible.value == id && projectFilter.compareAndSet(now, next)) {
+        refresh()
+        _choices.value = readChoices()
+      }
+    }
   }
 
   private val cloner = j3.projects.ProjectCloner(scope)
@@ -346,7 +399,7 @@ internal class ThreadsController(private val project: Project, private val scope
     item("Mark Unread") {
       // The thread in front is seen while it is in front: it becomes unread when its tab is left.
       // Asked when the store writes, not now: the tab may be left between this click and the write.
-      scope.launch(Dispatchers.IO) { sessions.store.markUnread(threadId) { visibleId() == threadId } }
+      project.service<ThreadPanelController>().markUnread(threadId)
     }
     item("Copy Path") { j3.ui.chat.copyToClipboard(thread.workDir) }
     thread.branch?.let { branch -> item("Copy Branch Name") { j3.ui.chat.copyToClipboard(branch) } }
@@ -375,6 +428,7 @@ internal class ThreadsController(private val project: Project, private val scope
       delay(KEPT_READ_AFTER_MS)
       readKept()
     }
+    scope.launch(Dispatchers.IO) { followFront() }
     scope.launch {
       sessions.store.revision.collect {
         // Before the list is read: a thread that began to wait is shown with what it waits for.
@@ -604,6 +658,9 @@ internal class ThreadsController(private val project: Project, private val scope
 
 private const val GROUP_BY_PROJECT_KEY = "j3.threads.groupByProject"
 private const val BAR_MS = 8_000L
+
+/** How often the project of the thread in front is looked at again, at most. */
+private const val FRONT_EVERY_MS = 500L
 
 /** How long after the start the worktrees of the settled threads are looked at: the start itself is not slowed by it. */
 private const val KEPT_READ_AFTER_MS = 10_000L

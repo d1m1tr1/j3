@@ -510,6 +510,9 @@ internal class ChangesTab(
     removeAll()
   }
 
+  /** The title of the thread the tab is about; null while it shows its empty state. For the dev commands. */
+  fun shownThreadName(): String? = thread?.title
+
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
     "files=${state?.files?.map { it.path }.orEmpty()} rows=${describeRows()} grouped=$grouped header=[${describeHeader()}] selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
