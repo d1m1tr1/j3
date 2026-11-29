@@ -98,11 +98,6 @@ internal object ReplayScenarios {
 
     ---
 
-    ```kotlin
-    fun resolve(token: String, now: Instant): Draft? =
-      links.find(token)?.takeIf { it.expiresAt > now }?.draft()
-    ```
-
     | Case | Result |
     |---|---|
     | Link younger than 7 days | opens the draft |
@@ -156,6 +151,36 @@ internal object ReplayScenarios {
     links expire after 7 days :: refuse "expired"
     ```
 
+    ```kotlin
+    fun resolve(token: String, now: Instant): Draft? =
+      links.find(token)?.takeIf { it.expiresAt > now }?.draft() // seven days
+    ```
+
+    ```swift
+    func notice(_ link: ShareLink, now: Date) -> String { return link.expiresAt <= now ? "expired" : "ok" } // seven days: 7
+    ```
+
+    ```csharp
+    public static string Notice(ShareLink link, DateTime now) { return link.ExpiresAt <= now ? "expired" : "ok"; } // seven days: 7
+    ```
+
+    ```php
+    <?php
+    function notice(ShareLink ${'$'}link, DateTimeInterface ${'$'}now): string { return ${'$'}link->expiresAt <= ${'$'}now ? "expired" : "ok"; } // seven days: 7
+    ```
+
+    ```ruby
+    def notice(link, now) = link.expires_at <= now ? "expired" : nil # seven days: 7
+    ```
+
+    ```cpp
+    const char* notice(const ShareLink& link, time_point now) { return link.expiresAt <= now ? "expired" : "ok"; } // seven days: 7
+    ```
+
+    ```tsx
+    export const Notice = ({ link }: { link: ShareLink }) => <p className="notice">{expired(link, new Date()) ? "expired" : 7}</p> // seven days
+    ```
+
     ```diff
     --- a/src/ShareLink.kt
     +++ b/src/ShareLink.kt
@@ -192,11 +217,6 @@ internal object ReplayScenarios {
 
     - New column in migration `0042`
     - A check in `ShareLink.resolve`, see https://example.com/docs
-
-    ```kotlin
-    fun resolve(token: String, now: Instant): Draft? =
-      links.find(token)?.takeIf { it.expiresAt > now }?.draft()
-    ```
 
     | Case | Result |
     |---|---|

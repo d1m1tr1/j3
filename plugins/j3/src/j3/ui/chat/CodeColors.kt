@@ -35,7 +35,12 @@ internal class PlatformTokens(private val scheme: EditorColorsScheme) : CodeToke
 /** The spans of [code] under the editor's colour scheme as it is now. Not for the UI thread. */
 internal fun platformSpans(code: String, fileName: String): List<Span> {
   val scheme = EditorColorsManager.getInstance().globalScheme
-  return highlightSpans(code, fileName, scheme.defaultForeground.rgb, PlatformTokens(scheme))
+  val spans = highlightSpans(code, fileName, scheme.defaultForeground.rgb, PlatformTokens(scheme))
+  if (!namesFunctions(fileName) || !highlightable(code)) return spans
+  // In the colour a file tab gives the name of a function where it is declared.
+  val color = scheme.getAttributes(com.intellij.openapi.editor.DefaultLanguageHighlighterColors.FUNCTION_DECLARATION)?.foregroundColor?.rgb
+  if (color == null || color == scheme.defaultForeground.rgb) return spans
+  return withSpans(spans, declaredFunctions(code).map { Span(it.first, it.last + 1, color, bold = false, italic = false) })
 }
 
 /** The grounds of the added and the removed lines of a diff, as `0xAARRGGBB`; null where the scheme has none. */

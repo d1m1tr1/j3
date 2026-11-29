@@ -304,3 +304,34 @@ fun diffSides(code: String): List<DiffSide?> {
   }
   return sides
 }
+
+/**
+ * Whether j3 itself finds the names of the functions a text of [fileName] declares. Only for Kotlin: the grammar the
+ * platform has for it gives `fun` to its rule for keywords before the rule for a function is tried, so the name
+ * after it is never a token of its own and has the colour of plain text.
+ */
+fun namesFunctions(fileName: String): Boolean = fileName.endsWith(".kt") || fileName.endsWith(".kts")
+
+/** `fun`, then perhaps types of its own and the type it is on, then the name, then `(`. All on one line. */
+private val KOTLIN_FUNCTION = Regex("""\bfun[ \t]+(?:<[^>\n]*>[ \t]*)?(?:[A-Za-z_][\w.<>?, ]*\.)?([A-Za-z_]\w*)[ \t]*\(""")
+
+/** Where the names of the functions stand that the Kotlin text [code] declares, in order. */
+fun declaredFunctions(code: String): List<IntRange> = KOTLIN_FUNCTION.findAll(code).mapNotNull { it.groups[1]?.range }.toList()
+
+/**
+ * [spans] with those of [extra] that touch none of them: what a highlighter coloured stays as it is, so a word in a
+ * string or in a comment is not coloured again. Both are in order, and so is what is given.
+ */
+fun withSpans(spans: List<Span>, extra: List<Span>): List<Span> {
+  if (extra.isEmpty()) return spans
+  val out = ArrayList<Span>(spans.size + extra.size)
+  var at = 0
+  for (more in extra) {
+    while (at < spans.size && spans[at].end <= more.start) out += spans[at++]
+    if (at < spans.size && spans[at].start < more.end) continue
+    out += more
+  }
+  while (at < spans.size) out += spans[at++]
+  return out
+}
+

@@ -246,4 +246,32 @@ class CodeHighlightTest {
       diffSides(diff),
     )
   }
+
+  @Test
+  fun `the names of the functions a Kotlin text declares are found`() {
+    fun names(code: String) = declaredFunctions(code).map { code.substring(it.first, it.last + 1) }
+    assertEquals(listOf("resolve"), names("fun resolve(token: String, now: Instant): Draft? =\n  links.find(token)"))
+    assertEquals(listOf("paste", "attach"), names("class Composer {\n  override fun paste() {}\n  fun attach(file: Path) {}\n}"))
+    // With types of its own, and on another type.
+    assertEquals(listOf("first", "words", "orEmpty"), names("fun <T> first(all: List<T>) = all[0]\nfun String.words() = split(' ')\nfun <T : Any> List<T>?.orEmpty() = this"))
+    // A type of functions, a word that only begins so, and a name in ticks are none.
+    assertEquals(emptyList<String>(), names("val a: (fun() -> Unit)? = null\nval funny = fun2(1)\nfun `odd name`() {}"))
+    assertEquals(emptyList<String>(), names(""))
+  }
+
+  @Test
+  fun `more spans are added only where nothing is coloured yet, and all stay in order`() {
+    val base = listOf(Span(0, 3, 1, false, false), Span(10, 20, 2, false, false))
+    val extra = listOf(Span(4, 8, 9, false, false), Span(12, 15, 9, false, false), Span(18, 25, 9, false, false), Span(30, 33, 9, false, false))
+    assertEquals(listOf(base[0], extra[0], base[1], extra[3]), withSpans(base, extra))
+    assertEquals(base, withSpans(base, emptyList()))
+    assertEquals(extra, withSpans(emptyList(), extra))
+  }
+
+  @Test
+  fun `only Kotlin gets the names of its functions from j3`() {
+    assertEquals(true, namesFunctions("a.kt"))
+    assertEquals(true, namesFunctions("a.kts"))
+    for (file in listOf("a.ts", "a.java", "a.swift", DIFF_FILE, "Makefile", "kt")) assertEquals(false, namesFunctions(file), file)
+  }
 }
