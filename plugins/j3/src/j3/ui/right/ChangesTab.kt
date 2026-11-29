@@ -546,7 +546,7 @@ internal class ChangesTab(
       CHANGES_EXPAND_ALL -> now?.let { choices.choose(it.threadId) { choice -> choice.copy(collapsed = emptySet()) } }
       // In a place of several repositories the groups are known by their keys in the list: each head, and each group under it.
       CHANGES_COLLAPSE_ALL -> now?.let {
-        val keys = if (it.repoChanges == null) groupKeys(state?.files.orEmpty()) else rows.items.mapNotNullTo(LinkedHashSet()) { row -> (row as? ChangeRow.Folder)?.key ?: (row as? ChangeRow.Repo)?.let { head -> repoKey(head.root) } }
+        val keys = if (it.repoChanges == null && it.others.isEmpty()) groupKeys(state?.files.orEmpty()) else rows.items.mapNotNullTo(LinkedHashSet()) { row -> (row as? ChangeRow.Folder)?.key ?: (row as? ChangeRow.Repo)?.let { head -> repoKey(head.root) } }
         choices.choose(it.threadId) { choice -> choice.copy(collapsed = keys) }
       }
     }
@@ -639,11 +639,11 @@ internal class ChangesTab(
 
   /** The scope drop-down of the header, for the thread that is shown. Null when there is none: no thread, or one with no repository. */
   fun scopeMenu(): ScopeMenu? = thread?.let { now ->
-    state?.let { listed -> if (now.repoChanges != null) ScopeMenu(listed.scopeLabel, listOf(ChangeScope.UNCOMMITTED)) else scopeMenu(listed, now.turnSnapshot) }
+    state?.let { listed -> ScopeMenu(listed.scopeLabel, scopesIn(now.folder, now.repos, now.turnSnapshot, listed.base), listed.base) }
   }
 
   /** What the scope chip says under the pointer. */
-  fun scopeTip(): String = if (thread?.repoChanges != null) ONE_REPOSITORY_SCOPES else "Which changes are listed"
+  fun scopeTip(): String = thread?.let { scopeTip(it.folder, it.repos) } ?: "Which changes are listed"
 
   /** The scope that is shown now: the scope of the list. */
   fun scopeShownNow(): ChangeScope? = state?.scope
@@ -731,26 +731,51 @@ internal class ChangesTab(
       ChangeScope.UNCOMMITTED -> now.uncommitted
       ChangeScope.BRANCH -> now.branchScope
     }
-    val state = changesTabState(scope, changes, choice.selected, choice.notice, now.branchBase)
+    // A file of another repository of the place is chosen: it is no file of the thread's own list, and the list does not say so.
+    val elsewhere = j3.ui.diff.diffSource(choice.selected, now.folder, scope, null, now.others) != null
+    val state = changesTabState(scope, changes, choice.selected.takeIf { !elsewhere }, choice.notice, now.branchBase).let { if (elsewhere) it.copy(selected = choice.selected) else it }
     this.state = state
     showSummary(changesSummary(state.scope, changes, now.sinceStart), busy || changes == null)
     note.text = state.note.orEmpty()
     note.isVisible = state.note != null
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
-    fill(changeTree(state.files, grouped, choice.collapsed, now.viewed), state.selected)
+    // The thread's own files, with the moved pointers of its submodules above them, and a head for each other repository under them.
+    val pointers = now.ownPointers.map { ChangeRow.Pointer(now.folder, it.path, j3.changes.pointerText(it), pointerKey(now.folder, it.path) !in choice.pointersOff) }
+    val beside = if (now.others.isEmpty()) emptyList() else repoRows(now.others, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
+    fill(pointers + changeTree(state.files, grouped, choice.collapsed, now.viewed) + beside, state.selected)
     showViewed(state.files.count { it.path in now.viewed }, state.files.size)
     showJunk(changes, choice.showJunk)
     showMerge(mergeButton(scope, now.branch, now.branchBase, changes?.takeIf { scope == ChangeScope.BRANCH && it.problem == null }?.ahead, merges.value[now.threadId] ?: j3.git.MergeState.Idle))
-    // What a press of Commit takes is what the list shows now.
-    selection = j3.git.commitSelection(changes)
     val draft = choices.commitDraftOf(now.threadId)
-    commitArea.show(
-      commitAreaState(
+    // The repository a press of Commit acts on. The thread's own, as for a thread in one repository, unless another
+    // one of the place has something uncommitted and is picked, or is the repository of the row the user stands on.
+    val own = j3.changes.ownRepo(now.folder, now.repos)
+    val ownRead = own?.let { j3.changes.RepoChanges(it, now.branch ?: now.headBranch, changes, now.ownPointers) }
+    val all = listOfNotNull(ownRead) + now.others
+    val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).toString() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root
+    val choosing = ownRead != null && (j3.changes.commitChoices(now.others).isNotEmpty() || (choice.commitIn != null && choice.commitIn != now.folder))
+    val target = if (choosing) j3.changes.commitTarget(all, standing, choice.commitIn) else null
+    val ofTarget = all.firstOrNull { it.repo.root == target?.root }
+    if (ofTarget != null && ofTarget.repo.root != now.folder) {
+      // Another repository of the place: its own uncommitted files, and nothing of the thread's.
+      commitRoot = ofTarget.repo.root
+      selection = j3.changes.repoSelection(ofTarget, pointersOffIn(choice, ofTarget.repo.root))
+      val area = commitAreaState(
+        scope, scratch = false, selection, draft.message, draft.amend, "Amend is for a thread in one repository.".takeIf { draft.amend }, turnRuns = now.running, branch = null,
+        state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
+      )
+      commitArea.show(inRepository(area, ofTarget.repo, j3.changes.commitChoices(all), now.repos, j3.changes.submoduleFirstNote(ofTarget.repo, all)), draft)
+    }
+    else {
+      // What a press of Commit takes is what the list shows now, and each moved pointer that is still ticked.
+      val files = j3.git.commitSelection(changes)
+      selection = if (files.refusal != null || ownRead == null) files else files.copy(tracked = files.tracked + now.ownPointers.map { it.path }.filter { it !in pointersOffIn(choice, now.folder) })
+      val area = commitAreaState(
         scope, scratch = false, selection, draft.message, draft.amend, amends.value[now.threadId]?.refusal, turnRuns = now.running, branch = now.branch,
         state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
-      ),
-      draft,
-    )
+      )
+      commitArea.show(if (choosing && own != null) inRepository(area, own, j3.changes.commitChoices(all), now.repos, j3.changes.submoduleFirstNote(own, all)) else area, draft)
+    }
     message.text = ""
     cards.show(center, LIST)
     revalidate()
@@ -786,8 +811,7 @@ internal class ChangesTab(
     val target = j3.changes.commitTarget(several, standing, choice.commitIn)
     val ofTarget = several.firstOrNull { it.repo.root == target?.root }
     commitRoot = target?.root
-    selection = if (ofTarget == null) j3.git.CommitSelection(emptyList(), emptyList(), null)
-                else j3.changes.repoSelection(ofTarget, choice.pointersOff.filter { it.startsWith(ofTarget.repo.root + "/") }.mapTo(HashSet()) { it.removePrefix(ofTarget.repo.root + "/") })
+    selection = if (ofTarget == null) j3.git.CommitSelection(emptyList(), emptyList(), null) else j3.changes.repoSelection(ofTarget, pointersOffIn(choice, ofTarget.repo.root))
     val draft = choices.commitDraftOf(now.threadId)
     val area = commitAreaState(
       ChangeScope.UNCOMMITTED, scratch = false, selection, draft.message, draft.amend, "Amend is for a thread in one repository.".takeIf { draft.amend }, turnRuns = now.running, branch = null,
@@ -800,6 +824,9 @@ internal class ChangesTab(
     repaint()
     onFilled()
   }
+
+  /** The pointers of the repository at [root] that are not ticked, each by its path in that repository. */
+  private fun pointersOffIn(choice: ChangesChoice, root: String): Set<String> = choice.pointersOff.filter { it.startsWith("$root/") }.mapTo(HashSet()) { it.removePrefix("$root/") }
 
   /** Puts [wanted] into the list. The row the user stands on stays picked; else the row of the [selected] file is ([pickedRow]). */
   private fun fill(wanted: List<ChangeRow>, selected: String?) {

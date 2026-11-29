@@ -78,8 +78,15 @@ data class ThreadPanelState(
    * Null for a thread whose folder is its one repository, and while nothing was read.
    */
   val repoChanges: List<j3.changes.RepoChanges>? = null,
-  /** The repositories of the place of that thread. */
+  /** The repositories of the place of that thread, when it has more than the one the thread works in. */
   val repos: List<j3.repos.Repo> = emptyList(),
+  /**
+   * For a thread whose folder is itself a repository: what is uncommitted in each other repository of its place,
+   * its submodules first of all. Each is a head of its own under the files of the thread.
+   */
+  val others: List<j3.changes.RepoChanges> = emptyList(),
+  /** The submodules of the thread's own repository whose recorded commit is another now, and is not committed. */
+  val ownPointers: List<j3.changes.PointerMove> = emptyList(),
   /** The thread is in plan mode. */
   val planning: Boolean = false,
   /** A turn of the thread runs. */

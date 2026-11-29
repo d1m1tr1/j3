@@ -170,4 +170,48 @@ class DiffTabStateTest {
     assertEquals(CommentRow(compact = true, cancelInCorner = true), commentRow(259))
     assertEquals(CommentRow(compact = false, cancelInCorner = false), commentRow(0))
   }
+
+  private val self = j3.repos.Repo("/p/app", "/p/app", "app", j3.repos.RepoKind.SELF)
+  private val lib = j3.repos.Repo("/p/app/libs/x", "/p/app", "libs/x", j3.repos.RepoKind.SUBMODULE, parent = "/p/app")
+  private fun open(path: String) = FileChange(path, ChangeKind.MODIFIED, 1, 0, false, committed = false)
+  private val ownList = j3.changes.ThreadChanges(listOf(change("src/a.kt"), change("libs/readme.md")), null, base = "base1")
+  private val inLib = j3.changes.RepoChanges(lib, null, j3.changes.ThreadChanges(listOf(open("proto.txt"), open("src/a.kt")), null, base = "head2"), head = "3f2a9c1")
+
+  @Test
+  fun `a file of the own repository opens the diff tab in the scope in front`() {
+    assertEquals(
+      DiffSource("/p/app", change("src/a.kt"), ChangeScope.SINCE_START, "base1", own = true),
+      diffSource("src/a.kt", "/p/app", ChangeScope.SINCE_START, ownList, listOf(inLib)),
+    )
+    assertEquals(ChangeScope.BRANCH, diffSource("libs/readme.md", "/p/app", ChangeScope.BRANCH, ownList, listOf(inLib))?.scope)
+  }
+
+  @Test
+  fun `a file of a submodule opens the diff tab in Uncommitted for that submodule`() {
+    assertEquals(
+      DiffSource("/p/app/libs/x", open("proto.txt"), ChangeScope.UNCOMMITTED, "head2", own = false),
+      diffSource("libs/x/proto.txt", "/p/app", ChangeScope.SINCE_START, ownList, listOf(inLib)),
+    )
+    // The same name in the submodule and in the repository are two files.
+    assertEquals("/p/app/libs/x", diffSource("libs/x/src/a.kt", "/p/app", ChangeScope.BRANCH, ownList, listOf(inLib))?.root)
+  }
+
+  @Test
+  fun `a file of a repository in a bare folder opens in Uncommitted for its repository, and the deepest repository has it`() {
+    val backend = j3.repos.Repo("/p/s/backend", "/p/s", "backend", j3.repos.RepoKind.SIBLING)
+    val proto = j3.repos.Repo("/p/s/backend/libs/proto", "/p/s", "backend/libs/proto", j3.repos.RepoKind.SUBMODULE, parent = backend.root)
+    val inBackend = j3.changes.RepoChanges(backend, "main", j3.changes.ThreadChanges(listOf(open("server.kt")), null, base = "b1"))
+    val inProto = j3.changes.RepoChanges(proto, null, j3.changes.ThreadChanges(listOf(open("p.txt")), null, base = "p1"))
+    assertEquals(DiffSource(backend.root, open("server.kt"), ChangeScope.UNCOMMITTED, "b1", own = false), diffSource("backend/server.kt", "/p/s", ChangeScope.UNCOMMITTED, null, listOf(inBackend, inProto)))
+    assertEquals(DiffSource(proto.root, open("p.txt"), ChangeScope.UNCOMMITTED, "p1", own = false), diffSource("backend/libs/proto/p.txt", "/p/s", ChangeScope.UNCOMMITTED, null, listOf(inBackend, inProto)))
+  }
+
+  @Test
+  fun `a file that no list has, no file, and a repository that is not read give no diff`() {
+    assertNull(diffSource("gone.kt", "/p/app", ChangeScope.SINCE_START, ownList, listOf(inLib)))
+    assertNull(diffSource(null, "/p/app", ChangeScope.SINCE_START, ownList, listOf(inLib)))
+    assertNull(diffSource("libs/x/proto.txt", "/p/app", ChangeScope.SINCE_START, ownList, listOf(inLib.copy(changes = null))))
+    // A repository that is not below the folder of the thread is none of its files.
+    assertNull(diffSource("proto.txt", "/p/other", ChangeScope.UNCOMMITTED, null, listOf(inLib)))
+  }
 }

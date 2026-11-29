@@ -125,7 +125,19 @@ internal class ThreadPanelController(private val project: Project, private val s
     val viewed: Set<String> = emptySet(),
     /** For a folder of several repositories: what is uncommitted in each, and the repositories. */
     val repoChanges: List<j3.changes.RepoChanges>? = null, val repos: List<j3.repos.Repo> = emptyList(),
+    /** For a folder that is itself a repository: what is uncommitted in each other repository of its place, and its own moved pointers. */
+    val others: List<j3.changes.RepoChanges> = emptyList(), val ownPointers: List<j3.changes.PointerMove> = emptyList(),
   )
+
+  /**
+   * The repositories of the place of [thread]: those of its worktree, as they were read when its tab opened, and
+   * for a thread in the project folder those of its project.
+   */
+  private fun placeRepos(thread: j3.threads.J3Thread): List<j3.repos.Repo> {
+    val known = j3.repos.RepoService.getInstance()
+    return if (thread.worktreePath != null) known.worktreeRepos.value[thread.id].orEmpty().filter { it.root == thread.worktreePath || it.root.startsWith(thread.worktreePath + "/") }
+           else known.lists()[thread.projectPath].orEmpty()
+  }
 
   /**
    * The files of [thread] that are marked as viewed and still are what they were. Only the marked files are read.
@@ -453,7 +465,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       // In a folder of several repositories the commit is made in the one that Changes names, and in no other: it
       // must be an initialised repository of the thread's own project, as the scan found it. Nothing is amended there.
       val folder = if (root == null) thread.workDir
-                   else j3.repos.RepoService.getInstance().lists()[thread.projectPath]?.firstOrNull { it.root == root && it.initialised && thread.worktreePath == null }?.root ?: return@launch
+                   else placeRepos(thread).firstOrNull { it.root == root && it.initialised && it.root != thread.workDir }?.root ?: return@launch
       val result = commits.start(thread.id, folder, selection, draft.message, draft.amend && root == null, if (root == null) thread.baseCommit else null)
       if (result is j3.git.CommitResult.Done) {
         right.draftCommit(threadId, j3.ui.right.CommitDraft())
@@ -611,24 +623,38 @@ internal class ThreadPanelController(private val project: Project, private val s
       val status = if (!wanted.scripts) null else thread.worktreePath?.let { path -> runCatching { WorktreeManager().status(path) }.getOrNull() }
       // A thread that has not had its first message yet has no starting point, and nothing to list.
       val reader = ChangesReader()
-      // A thread in a project folder that holds several repositories, or none at its top: each repository is read by itself.
-      val ofProject = if (thread.worktreePath != null) emptyList() else j3.repos.RepoService.getInstance().lists()[thread.projectPath].orEmpty()
+      // A thread in a folder that only holds repositories: each repository is read by itself. A thread in a
+      // repository keeps its own lists, and the other repositories of its place are read beside them.
+      val ofProject = placeRepos(thread)
       val several = j3.changes.severalRepositories(ofProject, thread.workDir)
+      val own = j3.changes.ownRepo(thread.workDir, ofProject)
+      val beside = j3.changes.otherRepos(thread.workDir, ofProject)
       val repoChanges = if (!several) null
                         else (if (!wanted.uncommitted && !wanted.sinceStart) null else runCatching { j3.changes.readRepoChanges(ofProject, reader, junk) }.getOrNull())
                              ?: ofProject.filter { it.initialised }.map { j3.changes.RepoChanges(it, null, null) }
+      val others = if (beside.none { it.initialised } || !wanted.branchBase) emptyList()
+                   else runCatching { j3.changes.readRepoChanges(beside, reader, junk) }.getOrNull() ?: beside.filter { it.initialised }.map { j3.changes.RepoChanges(it, null, null) }
+      // The path of a submodule in a list of the thread's own repository is its pointer, and no file: each once, by its path.
+      val ownPointers = LinkedHashMap<String, j3.changes.PointerMove>()
+      val pointerIds = HashMap<String, Pair<String, String>?>()
+      fun ownList(list: j3.changes.ThreadChanges?): j3.changes.ThreadChanges? {
+        if (list == null || own == null || beside.isEmpty()) return list
+        val split = j3.changes.withPointers(j3.changes.RepoChanges(own, null, list), beside) { path -> pointerIds.getOrPut(path) { j3.changes.pointerIds(own, path, reader) } }
+        split.pointers.forEach { ownPointers.putIfAbsent(it.path, it) }
+        return split.changes
+      }
       // First: with a branch to compare with, Changes on the scope Branch does not show the list since the start.
       val branchBase = if (!wanted.branchBase || several) null else runCatching { branchBaseOf(reader, thread) }.getOrNull()
       // The lists of one tree are not read for a folder of several repositories: each repository is listed by itself.
       val sinceStart = !several && wanted.sinceStart && j3.ui.windows.readsSinceStart(scope, shown, branchBase)
-      val changes = if (!sinceStart || (thread.baseCommit == null && thread.sessionId == null)) null else runCatching { reader.read(thread.workDir, thread.baseCommit, junk) }.getOrNull()
-      val uncommitted = if (!wanted.uncommitted || several) null else runCatching { reader.readUncommitted(thread.workDir, junk) }.getOrNull()
+      val changes = if (!sinceStart || (thread.baseCommit == null && thread.sessionId == null)) null else runCatching { ownList(reader.read(thread.workDir, thread.baseCommit, junk)) }.getOrNull()
+      val uncommitted = if (!wanted.uncommitted || several) null else runCatching { ownList(reader.readUncommitted(thread.workDir, junk)) }.getOrNull()
       // From the snapshot the transcript names at this moment.
       val turn = (turnSnapshotOf(thread.id) as? j3.changes.TurnSnapshot.Taken)?.takeIf { wanted.thisTurn && !several }
       // The folder as the thread names it now: a first turn can have given the thread its worktree since it was read above.
       val turnFolder = sessions.store.get(thread.id)?.workDir
-      val thisTurn = if (turn == null || turnFolder == null) null else runCatching { reader.readThisTurn(turnFolder, thread.id, turn.index, junk) }.getOrNull()
-      val branchScope = if (!wanted.branchScope || branchBase == null) null else runCatching { reader.readBranch(thread.workDir, branchBase, junk) }.getOrNull()
+      val thisTurn = if (turn == null || turnFolder == null) null else runCatching { ownList(reader.readThisTurn(turnFolder, thread.id, turn.index, junk)) }.getOrNull()
+      val branchScope = if (!wanted.branchScope || branchBase == null) null else runCatching { ownList(reader.readBranch(thread.workDir, branchBase, junk)) }.getOrNull()
       val headCommit = if (!wanted.branchBase) null else runCatching { reader.head(thread.workDir) }.getOrNull()
       val branch = if (!wanted.branch || thread.baseCommit == null) null else runCatching { j3.git.readBranchState(thread.workDir, thread.baseBranch, thread.baseCommit) }.getOrNull()
       // A list and a comparison per snapshot.
@@ -640,7 +666,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       // Asked again here, after the git commands: a window hidden meanwhile has no file read for it.
       val viewed = if (!wanted.viewed || J3Window.CHANGES !in j3.ui.windows.windowsRead(shownWindows.value, thread.id in diffTabs.value)) emptySet() else runCatching { viewedOf(thread) }.getOrDefault(emptySet())
       FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir, headBranch = head,
-                  branchBase = branchBase, branchScope = branchScope, head = headCommit, viewed = viewed, repoChanges = repoChanges, repos = if (several) ofProject else emptyList())
+                  branchBase = branchBase, branchScope = branchScope, head = headCommit, viewed = viewed, repoChanges = repoChanges, repos = if (several || beside.isNotEmpty()) ofProject else emptyList(), others = others, ownPointers = ownPointers.values.toList())
     }
   }
 
@@ -673,7 +699,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch,
                        snapshots = read?.snapshots, repository = read?.repository ?: true, turnSnapshot = turn, thisTurn = read?.thisTurn?.takeIf { current },
                        headBranch = read?.headBranch, branchBase = read?.branchBase, branchScope = read?.branchScope, head = read?.head, viewed = read?.viewed.orEmpty())
-        ?.copy(repoChanges = read?.repoChanges, repos = read?.repos.orEmpty())
+        ?.copy(repoChanges = read?.repoChanges, repos = read?.repos.orEmpty(), others = read?.others.orEmpty(), ownPointers = read?.ownPointers.orEmpty())
     }
   }
 

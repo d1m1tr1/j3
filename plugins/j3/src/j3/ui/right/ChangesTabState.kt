@@ -99,6 +99,17 @@ data class ChangesChoice(
 const val ONE_REPOSITORY_SCOPES = "Since start needs one repository"
 
 /**
+ * The scopes of a thread that works in [folder], in a place with the repositories [repos]. A thread whose folder is
+ * itself a repository has every scope of [scopesFor], whatever else the place holds. A thread in a folder that only
+ * holds repositories has what is uncommitted in each, and nothing else: the other scopes are of one tree.
+ */
+fun scopesIn(folder: String, repos: List<j3.repos.Repo>, turn: TurnSnapshot, base: String?): List<ChangeScope> =
+  if (j3.changes.severalRepositories(repos, folder)) listOf(ChangeScope.UNCOMMITTED) else scopesFor(turn, base)
+
+/** What the scope chip says under the pointer for a thread in [folder]. */
+fun scopeTip(folder: String, repos: List<j3.repos.Repo>): String = if (j3.changes.severalRepositories(repos, folder)) ONE_REPOSITORY_SCOPES else "Which changes are listed"
+
+/**
  * What the Changes tab shows. [selected] is one of [files], or null. [note] is a line above the list: a problem
  * when [problem] is true.
  */

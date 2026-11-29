@@ -98,15 +98,44 @@ class RepoChangesTest {
     assertEquals(2, repoFileCount(listOf(inBackend.copy(changes = changes("server.kt"), pointers = listOf(PointerMove("libs/proto", "a", "b"))))))
   }
 
+  private val self = Repo("/p/app", "/p/app", "app", RepoKind.SELF)
+  private val lib = Repo("/p/app/libs/x", "/p/app", "libs/x", RepoKind.SUBMODULE, parent = "/p/app")
+
   @Test
-  fun `a thread has several repositories to list when its project has more than one, or its folder is none of them`() {
-    val self = Repo("/p/app", "/p/app", "app", RepoKind.SELF)
+  fun `the own repository of a thread is the one its folder is the root of`() {
+    assertEquals(self, ownRepo("/p/app", listOf(self, lib)))
+    assertEquals(backend, ownRepo("/p/s/backend", repos))
+    assertNull(ownRepo("/p/s", repos))
+    assertNull(ownRepo("/p/plain", emptyList()))
+    // A repository that is not initialised has no files: no thread works in it.
+    assertNull(ownRepo("/p/app/libs/x", listOf(self, lib.copy(initialised = false))))
+  }
+
+  @Test
+  fun `a thread has several repositories only when its folder is not itself a repository`() {
     org.junit.jupiter.api.Assertions.assertFalse(severalRepositories(listOf(self), "/p/app"))
     org.junit.jupiter.api.Assertions.assertFalse(severalRepositories(emptyList(), "/p/plain"))
     org.junit.jupiter.api.Assertions.assertTrue(severalRepositories(listOf(backend, web), "/p/s"))
     org.junit.jupiter.api.Assertions.assertTrue(severalRepositories(listOf(backend), "/p/s"))
-    org.junit.jupiter.api.Assertions.assertTrue(severalRepositories(listOf(self, Repo("/p/app/libs/x", "/p/app", "libs/x", RepoKind.SUBMODULE, parent = "/p/app")), "/p/app"))
-    // A submodule that is not initialised is nothing to list.
-    org.junit.jupiter.api.Assertions.assertFalse(severalRepositories(listOf(self, Repo("/p/app/libs/x", "/p/app", "libs/x", RepoKind.SUBMODULE, parent = "/p/app", initialised = false)), "/p/app"))
+    // A repository with a submodule is still one repository for its thread.
+    org.junit.jupiter.api.Assertions.assertFalse(severalRepositories(listOf(self, lib), "/p/app"))
+    // A folder whose only repository is not initialised has nothing to list.
+    org.junit.jupiter.api.Assertions.assertFalse(severalRepositories(listOf(lib.copy(initialised = false)), "/p/app"))
+  }
+
+  @Test
+  fun `the other repositories of a thread in its own repository are every other one of the place, and none for a bare folder`() {
+    assertEquals(listOf(lib), otherRepos("/p/app", listOf(self, lib)))
+    assertEquals(emptyList<Repo>(), otherRepos("/p/app", listOf(self)))
+    assertEquals(emptyList<Repo>(), otherRepos("/p/s", repos))
+    // A submodule that is not initialised stays: its path is a pointer of its repository, and it has no head.
+    assertEquals(listOf(lib.copy(initialised = false)), otherRepos("/p/app", listOf(self, lib.copy(initialised = false))))
+  }
+
+  @Test
+  fun `only a pointer that is not committed becomes a pointer row`() {
+    val committed = FileChange("libs/x", ChangeKind.MODIFIED, 1, 1, binary = false, committed = true)
+    val read = RepoChanges(self, "main", ThreadChanges(listOf(file("a.kt"), committed), null, base = "abc"))
+    assertEquals(read, withPointers(read, listOf(lib)) { null })
   }
 }

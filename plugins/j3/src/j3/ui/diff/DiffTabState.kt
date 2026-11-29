@@ -153,3 +153,31 @@ fun commentRow(boxWidth: Int): CommentRow = when {
   boxWidth >= COMMENT_ROW_CANCEL -> CommentRow(compact = true, cancelInCorner = false)
   else -> CommentRow(compact = true, cancelInCorner = true)
 }
+
+/**
+ * Where the diff of a file is read. [root] is the repository of the file and [change] the file by its path in that
+ * repository. [scope] is the scope it is compared in, and [base] the commit its left side is read from. [own] says
+ * the repository is the one the thread works in.
+ */
+data class DiffSource(val root: String, val change: j3.changes.FileChange, val scope: ChangeScope, val base: String?, val own: Boolean)
+
+/**
+ * The diff of the file at [path], a path in [folder], the folder of the thread. A file of another repository of the
+ * place ([others], each with what is uncommitted in it) is compared in that repository, in the scope Uncommitted:
+ * the deepest repository that lists it has it. Any other file is a file of the thread's own list [own], which was
+ * read in [scope]; a thread in a folder that is no repository has none. Null when no list has the file.
+ */
+fun diffSource(path: String?, folder: String, scope: ChangeScope, own: j3.changes.ThreadChanges?, others: List<j3.changes.RepoChanges>): DiffSource? {
+  if (path == null) return null
+  val top = folder.trimEnd('/') + "/"
+  for (read in others.sortedByDescending { it.repo.root.length }) {
+    if (!read.repo.root.startsWith(top)) continue
+    val prefix = read.repo.root.removePrefix(top).trim('/') + "/"
+    if (!path.startsWith(prefix)) continue
+    val changes = read.changes?.takeIf { it.problem == null } ?: continue
+    val found = changes.files.firstOrNull { it.path == path.removePrefix(prefix) } ?: continue
+    return DiffSource(read.repo.root, found, ChangeScope.UNCOMMITTED, changes.base, own = false)
+  }
+  val found = own?.takeIf { it.problem == null }?.files?.firstOrNull { it.path == path } ?: return null
+  return DiffSource(folder, found, scope, own.base, own = true)
+}

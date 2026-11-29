@@ -21,13 +21,24 @@ data class RepoChanges(
 )
 
 /**
- * Whether a thread that works in [folder] has several repositories to list: its project has more than one that is
- * initialised, or [folder] itself is none of them. [repos] are the repositories of its project.
+ * The repository that a thread in [folder] works in: the initialised repository of [repos] whose root is the
+ * folder. Null for a folder that is no repository itself.
  */
-fun severalRepositories(repos: List<Repo>, folder: String): Boolean {
-  val there = repos.filter { it.initialised }
-  return there.isNotEmpty() && (there.size > 1 || there.none { it.root == folder })
-}
+fun ownRepo(folder: String, repos: List<Repo>): Repo? = repos.firstOrNull { it.initialised && it.root == folder }
+
+/**
+ * Whether a thread that works in [folder] has several repositories and no tree of its own: the folder holds
+ * repositories and is none itself. Such a thread lists what is uncommitted in each, and has no other scope. A
+ * repository with submodules, or with a repository in a folder that it ignores, is one repository for its thread
+ * ([otherRepos]). [repos] are the repositories of the place of the thread.
+ */
+fun severalRepositories(repos: List<Repo>, folder: String): Boolean = repos.any { it.initialised } && ownRepo(folder, repos) == null
+
+/**
+ * The repositories of the place besides the own one of a thread in [folder]: its submodules, and what else was
+ * found below it. Each has a head of its own under the files of the thread. None for a folder that is no repository.
+ */
+fun otherRepos(folder: String, repos: List<Repo>): List<Repo> = if (ownRepo(folder, repos) == null) emptyList() else repos.filter { it.root != folder }
 
 /** The most repositories of one place whose changes are read. */
 const val REPOS_READ_MAX = 12
@@ -77,7 +88,8 @@ fun pointerText(move: PointerMove): String =
 fun withPointers(read: RepoChanges, submodules: List<Repo>, ids: (path: String) -> Pair<String, String>?): RepoChanges {
   val changes = read.changes ?: return read
   val paths = submodules.filter { it.kind == RepoKind.SUBMODULE && it.parent == read.repo.root }.map { it.root.removePrefix(read.repo.root).trim('/') }.toSet()
-  val (moved, files) = changes.files.partition { it.path in paths }
+  // A pointer that is committed already is a change of the list as any other: there is nothing of it to commit.
+  val (moved, files) = changes.files.partition { it.path in paths && !it.committed }
   if (moved.isEmpty()) return read
   return read.copy(changes = changes.copy(files = files), pointers = moved.map { change -> ids(change.path)?.let { PointerMove(change.path, it.first, it.second) } ?: PointerMove(change.path, "", "") })
 }

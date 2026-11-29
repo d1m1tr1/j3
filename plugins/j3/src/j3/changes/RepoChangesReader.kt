@@ -31,16 +31,20 @@ internal fun readRepoChanges(
     val branch = reader.branchOf(repo.root)
     val head = if (branch != null) null else reader.head(repo.root)?.take(7)
     // Every submodule that is known, also one that is not initialised: its path is a pointer of its repository, and no file.
-    withPointers(RepoChanges(repo, branch, changes, head = head), repos) { path ->
-      try {
-        // The commit that the repository records for the path, and the commit the submodule is at. The path is part of one word that begins with HEAD.
-        val from = showGit(repo.root, "rev-parse", "--verify", "--quiet", "HEAD:$path", extraEnvironment = environment, folder = repo.project).takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
-        val to = reader.head("${repo.root.trimEnd('/')}/$path")
-        if (from != null && to != null) from to to else null
-      }
-      catch (_: GitUnavailable) {
-        null
-      }
-    }
+    withPointers(RepoChanges(repo, branch, changes, head = head), repos) { path -> pointerIds(repo, path, reader, environment) }
   }
+}
+
+/**
+ * The commit that the repository [repo] records for its submodule at [path], and the commit the submodule is at;
+ * null when either cannot be read. Reading only, with git: not for the UI thread.
+ */
+internal fun pointerIds(repo: Repo, path: String, reader: ChangesReader, environment: Map<String, String> = emptyMap()): Pair<String, String>? = try {
+  // The path is part of one word that begins with HEAD.
+  val from = showGit(repo.root, "rev-parse", "--verify", "--quiet", "HEAD:$path", extraEnvironment = environment, folder = repo.project).takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
+  val to = reader.head("${repo.root.trimEnd('/')}/$path")
+  if (from != null && to != null) from to to else null
+}
+catch (_: GitUnavailable) {
+  null
 }

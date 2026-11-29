@@ -358,4 +358,26 @@ class ChangesTabStateTest {
     // Nothing is read yet: the chip still says the scope of the list.
     assertEquals("This turn", scopeMenu(changesTabState(ChangeScope.THIS_TURN, null, null), TurnSnapshot.Pending).label)
   }
+
+  private val self = j3.repos.Repo("/p/app", "/p/app", "app", j3.repos.RepoKind.SELF)
+  private val lib = j3.repos.Repo("/p/app/libs/x", "/p/app", "libs/x", j3.repos.RepoKind.SUBMODULE, parent = "/p/app")
+  private val backend = j3.repos.Repo("/p/s/backend", "/p/s", "backend", j3.repos.RepoKind.SIBLING)
+  private val web = j3.repos.Repo("/p/s/web", "/p/s", "web", j3.repos.RepoKind.SIBLING)
+
+  @Test
+  fun `a repository with a submodule keeps four scopes`() {
+    assertEquals(ChangeScope.entries.toList(), scopesIn("/p/app", listOf(self, lib), TurnSnapshot.Taken(2), "main"))
+    assertEquals("Which changes are listed", scopeTip("/p/app", listOf(self, lib)))
+    // As a thread in one repository has them: no snapshot, no turn scope, and no base, no branch scope.
+    assertEquals(listOf(ChangeScope.SINCE_START, ChangeScope.UNCOMMITTED), scopesIn("/p/app", listOf(self, lib), TurnSnapshot.None, null))
+    assertEquals(scopesFor(TurnSnapshot.Taken(1), "main"), scopesIn("/p/app", listOf(self), TurnSnapshot.Taken(1), "main"))
+  }
+
+  @Test
+  fun `a bare folder with two repositories offers Uncommitted only, and the chip says why`() {
+    assertEquals(listOf(ChangeScope.UNCOMMITTED), scopesIn("/p/s", listOf(backend, web), TurnSnapshot.Taken(2), "main"))
+    assertEquals("Since start needs one repository", scopeTip("/p/s", listOf(backend, web)))
+    // A folder with no repository at all is as it was.
+    assertEquals(scopesFor(TurnSnapshot.None), scopesIn("/p/plain", emptyList(), TurnSnapshot.None, null))
+  }
 }
