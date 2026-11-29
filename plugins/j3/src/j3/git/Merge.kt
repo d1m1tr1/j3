@@ -221,11 +221,11 @@ internal fun mergeBranch(
   }
   /**
    * How the merge ended, by what the repository says; null when it was not made and nothing else is to be said.
-   * Merged: the base has the branch now, and no merge is open in its folder. A base that did not move in a folder
+   * Merged: the base has the branch now. A base that did not move in a folder
    * that is on another branch by now: someone switched the folder between the last look and the merge, and what
    * git then did is not j3's to undo. A second Stop does not cut the look short.
    */
-  fun inspect(): MergeResult? {
+  fun inspect(refusedByGit: Boolean = false): MergeResult? {
     if (folder == null) return null
     repeat(3) {
       try {
@@ -233,9 +233,11 @@ internal fun mergeBranch(
         val landed = baseNow != null && baseNow != was.baseId && showGit(folder, "merge-base", "--is-ancestor", was.branchId, baseNow, extraEnvironment = environment).ok
         val on = showGit(folder, "symbolic-ref", "--short", "-q", "HEAD", extraEnvironment = environment).takeIf { it.ok }?.output
         return when {
-          // A merge of this branch that is still open there has not landed, whatever the base says.
-          landed && !(on == was.base && operationInProgress(folder, environment) != false) -> MergeResult.Done(was.branch, was.base, was.baseId, baseNow!!)
-          !landed && on != was.base -> MergeResult.Refused("The folder $folder was switched to another branch while j3 merged. Look at it in a terminal before you go on.")
+          // git said no: a base that has the branch all the same was moved by someone else, and is not this merge.
+          refusedByGit -> null
+          // Landed is landed, whatever is open in the folder by now: nothing is taken back after it.
+          landed -> MergeResult.Done(was.branch, was.base, was.baseId, baseNow!!)
+          on != was.base -> MergeResult.Refused("The folder $folder was switched to another branch while j3 merged. Look at it in a terminal before you go on.")
           else -> null
         }
       }
@@ -282,7 +284,10 @@ internal fun mergeBranch(
     }
     val timedOut = run != null && !run.ok && run.errors.endsWith("did not finish within $timeoutSeconds seconds.")
     afterMerge()
-    inspect()?.let { return it }
+    // git ended and its answer could not be read to its end: a hook held the output open, or printed without end.
+    val unread = run != null && !run.ok && (run.errors.endsWith(LEFT_BEHIND) || " printed more than " in run.errors)
+    // When git itself said no, the merge was not made. The repository is asked when git said yes, and when nobody heard how it ended.
+    inspect(refusedByGit = run != null && !run.ok && !timedOut && !unread)?.let { return it }
     return refused(mergeRefusal(run?.let { it.output + "\n" + it.errors }.orEmpty(), was.base, timedOut, stopped))
   }
   catch (_: GitUnavailable) {

@@ -498,4 +498,31 @@ class MergeTest {
     assertEquals(head(t.tree), git(t.main, "rev-parse", "refs/heads/main"))
     intact(t)
   }
+
+  @Test
+  fun `a merge that landed is not taken back, whatever is open in the folder after it`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    val was = head(t.main)
+    // A hook that runs after the merge leaves a file that says a merge of the branch is open.
+    val result = mergeBranch(mergePlan(facts(t, home)!!) as MergePlan.Ready, environment = settings(home), afterMerge = { Files.writeString(t.main.resolve(".git/MERGE_HEAD"), head(t.tree) + "\n") })
+    assertEquals(MergeResult.Done(branch, "main", was, head(t.tree)), result)
+    assertEquals(head(t.tree), git(t.main, "rev-parse", "refs/heads/main"))
+    assertEquals("branch\n", Files.readString(t.main.resolve("b.txt")))
+    Files.deleteIfExists(t.main.resolve(".git/MERGE_HEAD"))
+    intact(t)
+  }
+
+  @Test
+  fun `a merge that git refused is refused, also when someone else merges the branch right after`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    commit(t.main, "m.txt", "main\n", "on main")
+    val only = "[merge]\n\tff = only\n"
+    val result = mergeBranch(mergePlan(facts(t, home, more = only)!!) as MergePlan.Ready, environment = settings(home, only), afterMerge = { git(t.main, "merge", "-q", "--no-edit", branch) })
+    assertEquals(MergeResult.Refused("Your git is set to fast-forward only, and main has commits the branch does not have. Merge main into the branch first."), result)
+    // The merge of the other is as they made it.
+    assertEquals("Merge branch 'j3/paste-fix'", git(t.main, "log", "-1", "--format=%s"))
+    intact(t)
+  }
 }
