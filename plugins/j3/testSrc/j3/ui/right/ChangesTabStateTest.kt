@@ -224,7 +224,7 @@ class ChangesTabStateTest {
     assertEquals("Nothing differs from main.", changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), null, base = "abc"), null, base = "main").note)
     // A problem is said as it is, in place of the list.
     val gone = changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), "The branch main is gone, so there is nothing to compare with."), "a.kt", base = "main")
-    assertEquals(ChangesTabState(ChangeScope.BRANCH, emptyList(), "", null, "The branch main is gone, so there is nothing to compare with.", problem = true), gone)
+    assertEquals(ChangesTabState(ChangeScope.BRANCH, emptyList(), "", null, "The branch main is gone, so there is nothing to compare with.", problem = true, base = "main"), gone)
     assertNull(changesSummary(ChangeScope.BRANCH, gone.let { ThreadChanges(emptyList(), it.note) }, since))
   }
 
@@ -347,5 +347,15 @@ class ChangesTabStateTest {
   fun `the line gives no line totals when the lines of a new file could not be counted`() {
     val uncounted = ThreadChanges(listOf(change("big.txt", 0, 0, ChangeKind.ADDED)), null, uncounted = 1, base = "abc")
     assertEquals(ChangesSummary("1 file", null, null, null), changesSummary(ChangeScope.SINCE_START, uncounted, uncounted))
+  }
+
+  @Test
+  fun `the chip of the header says the scope whose files are listed`() {
+    val listed = changesTabState(ChangeScope.UNCOMMITTED, three, null, base = "main")
+    assertEquals("Uncommitted", listed.scopeLabel)
+    assertEquals(ScopeMenu("Uncommitted", listOf(ChangeScope.SINCE_START, ChangeScope.UNCOMMITTED, ChangeScope.BRANCH), "main"), scopeMenu(listed, TurnSnapshot.None))
+    assertEquals("Branch vs main", scopeMenu(changesTabState(ChangeScope.BRANCH, three, null, base = "main"), TurnSnapshot.None).label)
+    // Nothing is read yet: the chip still says the scope of the list.
+    assertEquals("This turn", scopeMenu(changesTabState(ChangeScope.THIS_TURN, null, null), TurnSnapshot.Pending).label)
   }
 }

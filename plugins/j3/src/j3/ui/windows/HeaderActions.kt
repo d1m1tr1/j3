@@ -85,6 +85,25 @@ internal class ScopeAction(private val menu: () -> ScopeMenu?, private val shown
 
   override fun actionPerformed(e: AnActionEvent) {}
 
+  /** The chips that were made for this action. A chip that is gone is forgotten. */
+  private val chips = java.util.Collections.newSetFromMap(java.util.WeakHashMap<HeaderChoice, Boolean>())
+
+  /**
+   * Says the scope of the list in every chip now. The toolbar asks [update] only now and then: a chip that waited
+   * for it said the scope of the list before.
+   */
+  fun refresh() {
+    val now = menu()
+    for (chip in chips) {
+      if (now != null && chip.text != now.label) {
+        chip.text = now.label
+        chip.revalidate()
+        chip.repaint()
+      }
+      chip.isVisible = now != null
+    }
+  }
+
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent = HeaderChoice { component ->
     val now = menu() ?: return@HeaderChoice
     val group = DefaultActionGroup()
@@ -97,7 +116,7 @@ internal class ScopeAction(private val menu: () -> ScopeMenu?, private val shown
     })
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(component)
     JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(component)
-  }.apply { text = presentation.text }
+  }.apply { text = presentation.text }.also { chips += it }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
     (component as? HeaderChoice)?.let {

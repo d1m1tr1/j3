@@ -36,7 +36,9 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     content.isCloseable = false
     toolWindow.contentManager.addContent(content)
     // Beside the title: which changes are listed. At the right: read the folder again, and how the files are listed.
-    (toolWindow as? ToolWindowEx)?.setTabActions(ScopeAction(changes::scopeMenu, changes::scopeShownNow, changes::pickScope))
+    val scope = ScopeAction(changes::scopeMenu, changes::scopeShownNow, changes::pickScope)
+    changes.onFilled = scope::refresh
+    (toolWindow as? ToolWindowEx)?.setTabActions(scope)
     val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
     toolWindow.setTitleActions(j3.ui.right.CHANGES_HEADER_IDS.mapNotNull { manager.getAction(it) })
     // In a narrow window the four icons are entries of the menu of the window instead: the scope is never cut.

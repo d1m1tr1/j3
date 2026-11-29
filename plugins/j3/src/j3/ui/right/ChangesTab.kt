@@ -608,10 +608,13 @@ internal class ChangesTab(
   fun describeRowMenu(path: String): List<String> = rows.items.filterIsInstance<ChangeRow.File>().firstOrNull { it.change.path == path }?.let { row -> rowMenu(row).map { it.first } }.orEmpty()
 
   /** The scope drop-down of the header, for the thread that is shown. Null when there is none: no thread, or one with no repository. */
-  fun scopeMenu(): ScopeMenu? = thread?.let { scopeMenu(choices.choiceOf(it.threadId).scope, it.turnSnapshot, it.branchBase) }
+  fun scopeMenu(): ScopeMenu? = thread?.let { now -> state?.let { listed -> scopeMenu(listed, now.turnSnapshot) } }
 
-  /** The scope that is shown now. */
-  fun scopeShownNow(): ChangeScope? = thread?.let { scopeShown(choices.choiceOf(it.threadId).scope, it.turnSnapshot, it.branchBase) }
+  /** The scope that is shown now: the scope of the list. */
+  fun scopeShownNow(): ChangeScope? = state?.scope
+
+  /** Told after each fill of the window: the chip of the header then says the scope of the list at once. */
+  var onFilled: () -> Unit = {}
 
   /** Reads the folder of the thread in front again. */
   fun refresh() = actions.refresh()
@@ -675,6 +678,7 @@ internal class ChangesTab(
       commitArea.show(CommitAreaState(shown = false, commit = false, pushShown = false, amend = false, note = null, problem = false, running = false), CommitDraft())
       message.text = j3.ui.windows.changesEmptyText(thread != null, thread?.scratch == true).orEmpty()
       cards.show(center, MESSAGE)
+      onFilled()
       return
     }
     val choice = choices.choiceOf(now.threadId)
@@ -709,6 +713,7 @@ internal class ChangesTab(
     cards.show(center, LIST)
     revalidate()
     repaint()
+    onFilled()
   }
 
   /** Puts [wanted] into the list. The row the user stands on stays picked; else the row of the [selected] file is ([pickedRow]). */

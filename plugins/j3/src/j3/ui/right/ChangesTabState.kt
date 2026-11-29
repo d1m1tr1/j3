@@ -97,7 +97,15 @@ data class ChangesChoice(
  */
 data class ChangesTabState(
   val scope: ChangeScope, val files: List<FileChange>, val totals: String, val selected: String?, val note: String?, val problem: Boolean = false,
-)
+  /** The branch that the branch scope compares with. */
+  val base: String? = null,
+) {
+  /** What the chip of the header says: the scope of the files that this state lists. */
+  val scopeLabel: String get() = scopeLabel(scope, base)
+}
+
+/** The scope drop-down for the list that [state] holds: its label is the scope of that list, and of no other read. */
+fun scopeMenu(state: ChangesTabState, turn: TurnSnapshot): ScopeMenu = ScopeMenu(state.scopeLabel, scopesFor(turn, state.base), state.base)
 
 /**
  * The tab's state for [changes] read in [scope]; null [changes] are not read yet. A [selected] file that is not
@@ -105,8 +113,8 @@ data class ChangesTabState(
  * the branch that the branch scope compares with.
  */
 fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: String?, notice: String? = null, base: String? = null): ChangesTabState {
-  if (changes == null) return ChangesTabState(scope, emptyList(), "", null, notice)
-  if (changes.problem != null) return ChangesTabState(scope, emptyList(), "", null, listOfNotNull(notice, changes.problem).joinToString(" "), problem = true)
+  if (changes == null) return ChangesTabState(scope, emptyList(), "", null, notice, base = base)
+  if (changes.problem != null) return ChangesTabState(scope, emptyList(), "", null, listOfNotNull(notice, changes.problem).joinToString(" "), problem = true, base = base)
   val files = changes.files
   val shown = selected?.takeIf { path -> files.any { it.path == path } } ?: files.firstOrNull()?.path
   val notes = listOfNotNull(
@@ -123,7 +131,7 @@ fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: Strin
   )
   // The totals of a list that was cut off, or that leaves files out, are not the totals of the changes.
   val totals = if (files.isEmpty() || changes.notListed > 0 || changes.unnamed > 0) "" else "+${changes.added} −${changes.removed}"
-  return ChangesTabState(scope, files, totals, shown, notes.joinToString(" ").ifEmpty { null })
+  return ChangesTabState(scope, files, totals, shown, notes.joinToString(" ").ifEmpty { null }, base = base)
 }
 
 /** The text of the button that comments on lines [startLine] to [endLine], counted from 1. */
