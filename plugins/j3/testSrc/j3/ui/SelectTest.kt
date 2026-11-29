@@ -1,0 +1,101 @@
+package j3.ui
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class SelectTest {
+  @Test
+  fun `one choice is text, two to four fixed ones that fit are pills, the rest is a select`() {
+    assertEquals(Control.TEXT, choiceControl(count = 1, grows = false, fitsAsPills = true))
+    assertEquals(Control.TEXT, choiceControl(count = 0, grows = false, fitsAsPills = true))
+    // One choice now, in a list that grows: still text, not a disabled select.
+    assertEquals(Control.TEXT, choiceControl(count = 1, grows = true, fitsAsPills = true))
+    assertEquals(Control.PILLS, choiceControl(count = 2, grows = false, fitsAsPills = true))
+    assertEquals(Control.PILLS, choiceControl(count = 4, grows = false, fitsAsPills = true))
+    assertEquals(Control.SELECT, choiceControl(count = 5, grows = false, fitsAsPills = true))
+    assertEquals(Control.SELECT, choiceControl(count = 2, grows = true, fitsAsPills = true))
+    assertEquals(Control.SELECT, choiceControl(count = 3, grows = false, fitsAsPills = false))
+  }
+
+  @Test
+  fun `the field has the line, the corners and the padding of the board`() {
+    val look = selectLook(focused = false, open = false, enabled = true, placeholder = false, dark = true)
+    assertEquals(0x2B2D30, look.ground)
+    assertEquals(0x4E5157, look.line)
+    assertEquals(0xDFE1E5, look.text)
+    assertEquals(0xB4B8BF, look.chevron)
+    assertEquals(1, look.lineWidth)
+    assertEquals(6, look.radius)
+    assertEquals(SelectPadding(start = 10, end = 30, vertical = 3), look.padding)
+    assertNull(look.ring)
+  }
+
+  @Test
+  fun `keyboard focus draws a 2 px accent ring, an open list the accent line`() {
+    val focused = selectLook(focused = true, open = false, enabled = true, placeholder = false, dark = true)
+    assertEquals(J3Palette.accent.dark, focused.ring)
+    assertEquals(2, focused.ringWidth)
+    val open = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = false)
+    assertEquals(J3Palette.accent.light, open.line)
+    assertNull(open.ring)
+  }
+
+  @Test
+  fun `a placeholder is dim and a disabled select is quiet and has no ring`() {
+    val placeholder = selectLook(focused = false, open = false, enabled = true, placeholder = true, dark = true)
+    assertEquals(J3Palette.dim.dark, placeholder.text)
+    val off = selectLook(focused = true, open = true, enabled = false, placeholder = false, dark = true)
+    assertNull(off.ring)
+    assertEquals(J3Palette.disabledText.dark, off.text)
+    assertEquals(J3Palette.line.dark, off.line)
+  }
+
+  @Test
+  fun `the list is a rounded popup with rounded rows, the chosen row filled, at the field's width or wider`() {
+    val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = true).list
+    assertEquals(8, list.radius)
+    assertEquals(4, list.padding)
+    assertEquals(4, list.rowRadius)
+    assertEquals(J3Palette.selection.dark, list.chosenGround)
+    assertEquals(J3Palette.hover.dark, list.hoverGround)
+    assertEquals(120, popupWidth(field = 120, content = 80))
+    assertEquals(200, popupWidth(field = 120, content = 200))
+    assertNotNull(list.ground)
+  }
+
+  @Test
+  fun `value, placeholder and disabled text are readable on the field in both themes`() {
+    for (dark in listOf(true, false)) {
+      for (ink in selectInks(dark)) assertTrue(ink.readable, "${if (dark) "dark" else "light"}: ${ink.line()}")
+      val names = selectInks(dark).map { it.name }
+      assertTrue(names.containsAll(listOf("select value", "select placeholder", "select that is off", "chosen row of a select")), names.toString())
+      assertEquals(QUIET_CONTRAST, selectInks(dark).first { it.name == "select placeholder" }.limit)
+      assertEquals(TEXT_CONTRAST, selectInks(dark).first { it.name == "select that is off" }.limit)
+    }
+  }
+
+  @Test
+  fun `arrow keys move in the list and stop at its ends`() {
+    assertEquals(1, listMove(0, 3, ListKey.DOWN))
+    assertEquals(2, listMove(2, 3, ListKey.DOWN))
+    assertEquals(0, listMove(0, 3, ListKey.UP))
+    assertEquals(0, listMove(2, 3, ListKey.HOME))
+    assertEquals(2, listMove(0, 3, ListKey.END))
+    // Nothing picked yet: Down goes to the first row.
+    assertEquals(0, listMove(-1, 3, ListKey.DOWN))
+    assertEquals(-1, listMove(0, 0, ListKey.DOWN))
+  }
+
+  @Test
+  fun `typing finds the next row that begins with what was typed, round the end`() {
+    val labels = listOf("main", "j3/paste-fix", "j3/drop", "master")
+    assertEquals(1, typeToFind(labels, "j", from = 0))
+    assertEquals(2, typeToFind(labels, "j", from = 1))
+    assertEquals(1, typeToFind(labels, "j", from = 2))
+    assertEquals(3, typeToFind(labels, "MAS", from = 0))
+    assertEquals(-1, typeToFind(labels, "x", from = 0))
+  }
+}

@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import j3.agents.AgentDefinitions
 import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.ListComboBox
 import org.jetbrains.jewel.ui.component.Text
 import j3.permissions.PermissionMode
 import j3.threads.J3Thread
@@ -131,29 +130,32 @@ fun NewThreadRow(row: NewThreadChoices, model: ChatViewModel) {
     return
   }
   Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-    ListComboBox(
+    // A select: the projects are a list that grows ([j3.ui.choiceControl]).
+    j3.ui.J3Select(
       items = row.projects.map { it.name },
-      selectedIndex = row.projects.indexOfFirst { it.path == row.project }.coerceAtLeast(0),
-      onSelectedItemChange = { index -> row.projects.getOrNull(index)?.path?.let { if (it != row.project) model.setProject(it) } },
-      modifier = Modifier.widthIn(min = 140.dp, max = 220.dp),
+      selected = row.projects.indexOfFirst { it.path == row.project }.coerceAtLeast(0),
+      onSelect = { index -> row.projects.getOrNull(index)?.path?.let { if (it != row.project) model.setProject(it) } },
+      modifier = Modifier.widthIn(min = 140.dp, max = 220.dp), name = "project",
     )
-    // A worktree is offered only where there is a repository to make one from.
+    // A worktree is offered only where there is a repository to make one from. Two fixed choices, but the row has no
+    // room for pills beside the project and the branch: a select, as the board draws it.
     if (row.canWorktree) {
-      ListComboBox(
+      j3.ui.J3Select(
         items = listOf(THIS_CHECKOUT, NEW_WORKTREE),
-        selectedIndex = if (row.worktree) 1 else 0,
-        onSelectedItemChange = { index -> if ((index == 1) != row.worktree) model.setWorktree(index == 1) },
-        modifier = Modifier.widthIn(min = 140.dp, max = 180.dp),
+        selected = if (row.worktree) 1 else 0,
+        onSelect = { index -> if ((index == 1) != row.worktree) model.setWorktree(index == 1) },
+        modifier = Modifier.widthIn(min = 140.dp, max = 180.dp), name = "place",
       )
     }
     if (row.worktree) {
       Text("from", color = colors.text.info)
       val branches = listOf<String?>(null) + row.baseBranches
-      ListComboBox(
+      // The branches are a list that grows.
+      j3.ui.J3Select(
         items = branches.map { it ?: CURRENT_BRANCH },
-        selectedIndex = branches.indexOf(row.baseBranch).coerceAtLeast(0),
-        onSelectedItemChange = { index -> if (index in branches.indices && branches[index] != row.baseBranch) model.setBaseBranch(branches[index]) },
-        modifier = Modifier.widthIn(min = 140.dp, max = 240.dp),
+        selected = branches.indexOf(row.baseBranch).coerceAtLeast(0),
+        onSelect = { index -> if (index in branches.indices && branches[index] != row.baseBranch) model.setBaseBranch(branches[index]) },
+        modifier = Modifier.widthIn(min = 140.dp, max = 240.dp), name = "base",
       )
     }
   }

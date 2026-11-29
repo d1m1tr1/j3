@@ -115,11 +115,11 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
   SettingsPage.GENERAL, { J3SettingsService.getInstance().values.value.defaults },
   { defaults -> J3SettingsService.getInstance().change { it.copy(defaults = defaults) } },
 ) {
-  private val agent = ComboBox<Choice<String?>>()
-  private val modelId = ComboBox<Choice<String?>>()
-  private val effort = ComboBox<Choice<String?>>()
-  private val mode = ComboBox<Choice<j3.permissions.PermissionMode>>()
-  private val worktree = ComboBox<Choice<Boolean?>>()
+  private val agent = j3.ui.J3ComboBox<Choice<String?>>()
+  private val modelId = j3.ui.J3ComboBox<Choice<String?>>()
+  private val effort = j3.ui.J3ComboBox<Choice<String?>>()
+  private val mode = j3.ui.J3ComboBox<Choice<j3.permissions.PermissionMode>>()
+  private val worktree = j3.ui.J3ComboBox<Choice<Boolean?>>()
   private val note = JBLabel()
 
   private fun modesOf(agentId: String?) = agentId?.let { AgentDefinitions.byId(it)?.modes }

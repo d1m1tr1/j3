@@ -1,5 +1,8 @@
 package j3.dev
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.unit.dp
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
@@ -310,6 +313,7 @@ internal class DevCommands : ProjectActivity {
           "attach" -> attach(project)
           "paste-picture" -> pastePicture(project)
           "new-row" -> newRow(project)
+          "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
           "steer" -> steer(project)
           "at" -> at(project)
@@ -2806,6 +2810,37 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev new-row: branches=${withContext(Dispatchers.IO) { WorktreeManager().branches(repository) }} wantsWorktree=${sessions.store.get(thread.id)?.wantsWorktree}")
   }
 
+  /**
+   * The selects of the row of a new thread, each opened in turn: a new Replay thread of the dev repository is opened
+   * with one select set to open its list when it is drawn. `dev-frame-new-thread-row.png` is the row with no list
+   * open, `dev-frame-place-chooser.png` the row with the place chooser open. No message is sent to an agent.
+   */
+  private suspend fun selects(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val seen = ArrayList<String>()
+    for (name in listOf(null, "project", "place", "base")) {
+      val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+      rememberDevThread(thread.id)
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      // Once the tab has settled and its box has the keyboard: then the list is opened, as a click opens it.
+      delay(2000)
+      j3.ui.SelectsDev.open.value = name
+      delay(1000)
+      seen += "${name ?: "none"}: open=${j3.ui.SelectsSeen.open.keys.sorted()}"
+      when (name) {
+        null -> frame(project, "new-thread-row")
+        "place" -> frame(project, "place-chooser")
+      }
+      j3.ui.SelectsDev.open.value = null
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(project.service<ThreadFiles>().file(thread.id)) }
+      delay(500)
+    }
+    j3.ui.SelectsDev.open.value = null
+    LOG.info("j3 dev selects: " + seen.joinToString(" | "))
+  }
+
   /** A Replay turn left waiting on its approval with a follow-up queued behind it, so the queued row can be looked at. `dev-clean` removes it. */
   private suspend fun queueEdit(project: Project) {
     val sessions = ThreadSessions.getInstance()
@@ -3408,8 +3443,9 @@ internal class DevCommands : ProjectActivity {
     val inks: (Boolean) -> List<j3.ui.Ink> = when (family) {
       "buttons" -> { dark -> j3.ui.diff.buttonInks(dark) }
       "details" -> { dark -> j3.ui.details.detailsInks(dark) }
+      "selects" -> { dark -> j3.ui.selectInks(dark) }
       else -> {
-        LOG.info("j3 dev states: no family '$family'; the families are buttons, details")
+        LOG.info("j3 dev states: no family '$family'; the families are buttons, details, selects")
         return
       }
     }
@@ -3417,6 +3453,7 @@ internal class DevCommands : ProjectActivity {
       val columns = StatesSheet.WIDTHS.map { width ->
         when (family) {
           "buttons" -> buttonStates(width)
+          "selects" -> selectStates(width)
           else -> StatesSheet.stack(detailsSamples().map { sample -> StatesSheet.compose(width, sample.height, whole = true) { j3.ui.details.DetailsView(sample.facts, sample.folded) } }, detailsSamples().map { "${it.name} · $width" })
         }
       }
@@ -3432,6 +3469,57 @@ internal class DevCommands : ProjectActivity {
       for (line in lines) if (line.startsWith("ERROR")) LOG.warn("j3 states $family: $line") else LOG.info("j3 states $family: $line")
     }
     LOG.info("j3 dev states $family: wrote dev-states-$family.png $size widths=${StatesSheet.WIDTHS} inks=${inks(true).size} underLimit=$under")
+  }
+
+  /**
+   * Every select in each of its states, in a panel [width] wide: the Compose field and its list, then the Swing field,
+   * both drawn from [j3.ui.selectLook]. On the UI thread only.
+   */
+  private fun selectStates(width: Int): BufferedImage {
+    val states = listOf("value" to "main", "placeholder" to "Choose a branch", "focused" to "main", "open" to "main", "off" to "main")
+    val compose = StatesSheet.compose(width) {
+      val dark = org.jetbrains.jewel.foundation.theme.JewelTheme.isDark
+      androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(12.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+        for ((name, text) in states) {
+          val look = when (name) {
+            "placeholder" -> j3.ui.selectLook(false, false, true, true, dark)
+            "focused" -> j3.ui.selectLook(true, false, true, false, dark)
+            "open" -> j3.ui.selectLook(false, true, true, false, dark)
+            "off" -> j3.ui.selectLook(false, false, false, false, dark)
+            else -> j3.ui.selectLook(false, false, true, false, dark)
+          }
+          org.jetbrains.jewel.ui.component.Text("Compose · $name", color = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.info)
+          j3.ui.SelectFieldShown(text, look, androidx.compose.ui.Modifier.widthIn(max = 220.dp))
+          if (name == "open") j3.ui.SelectRows(listOf("where the checkout is", "main", "j3/paste-fix", "j3/drop-images-onto-the-composer"), selected = 1, at = 2, list = look.list,
+                                               modifier = androidx.compose.ui.Modifier.widthIn(min = 220.dp, max = 300.dp))
+        }
+        org.jetbrains.jewel.ui.component.Text("Compose · one choice is text", color = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.info)
+        j3.ui.J3Select(listOf("Claude Code"), 0, {})
+      }
+    }
+    fun combo(title: String, items: List<String>, focused: Boolean = false, enabled: Boolean = true) = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(4)).apply {
+      isOpaque = false
+      add(javax.swing.JLabel("Swing · $title").apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
+      // In a row of its own: at the width it wants, as in a form of Settings.
+      add(javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, 0)).apply {
+        isOpaque = false
+        add(j3.ui.J3ComboBox<String>().apply {
+          model = com.intellij.ui.CollectionComboBoxModel(items, items.firstOrNull())
+          shownFocused = focused
+          isEnabled = enabled
+        })
+      })
+    }
+    val swing = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(8)).apply {
+      background = com.intellij.util.ui.UIUtil.getPanelBackground()
+      border = com.intellij.util.ui.JBUI.Borders.empty(12)
+      val modes = listOf("Supervised", "Auto-accept edits", "Auto", "Full access")
+      add(combo("value", modes))
+      add(combo("focused", modes, focused = true))
+      add(combo("off", modes, enabled = false))
+      add(combo("one choice is text", listOf("Claude Code")))
+    }
+    return StatesSheet.stack(listOf(compose, StatesSheet.swing(swing, width)), listOf("Compose · $width", "Swing · $width"))
   }
 
   /** Every button with words and every button that is a picture, in each of its states, in a panel [width] wide. On the UI thread only. */

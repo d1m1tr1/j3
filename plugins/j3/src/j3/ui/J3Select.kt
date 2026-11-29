@@ -1,0 +1,244 @@
+package j3.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import org.jetbrains.jewel.foundation.theme.JewelTheme
+import org.jetbrains.jewel.ui.component.Text
+
+/** For a dev run: the selects that are open now, by their name, with the row that is chosen. */
+internal object SelectsSeen {
+  val open = java.util.concurrent.ConcurrentHashMap<String, Int>()
+}
+
+/** For a dev run: the name of the select that opens its list when it is first drawn; null for none. */
+object SelectsDev {
+  val open = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+}
+
+/**
+ * j3's select for Compose parts, drawn from [selectLook] as [J3ComboBox] is for Swing parts: a field with the
+ * [items]' label at [selected], a chevron at the end, and a rounded list under it at the field's width or wider.
+ * Arrow keys, Home and End move, typing finds a row, Enter picks, Esc closes. [placeholder] stands in the field
+ * when nothing is chosen. [name] is the tooltip-free name a dev run knows it by.
+ */
+@Composable
+fun J3Select(
+  items: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier,
+  enabled: Boolean = true, placeholder: String? = null, name: String = "",
+) {
+  // One choice, or none, is plain text: not a select, and not a disabled one ([choiceControl]).
+  if (choiceControl(items.size, grows = true, fitsAsPills = false) == Control.TEXT) {
+    Text(items.firstOrNull() ?: placeholder.orEmpty(), color = argb(selectLook(false, false, enabled, items.isEmpty(), JewelTheme.isDark).text), maxLines = 1,
+         overflow = TextOverflow.Ellipsis, modifier = modifier)
+    return
+  }
+  val dark = JewelTheme.isDark
+  val interaction = remember { MutableInteractionSource() }
+  val focused by interaction.collectIsFocusedAsState()
+  var open by remember { mutableStateOf(false) }
+  // A dev run asks a select by its name to open its list, as a click would.
+  if (name.isNotEmpty()) androidx.compose.runtime.LaunchedEffect(name) { SelectsDev.open.collect { if (it == name && enabled) open = true } }
+  var closedAt by remember { mutableLongStateOf(0L) }
+  var fieldWidth by remember { mutableIntStateOf(0) }
+  val showsPlaceholder = selected !in items.indices
+  val look = selectLook(focused = focused, open = open, enabled = enabled, placeholder = showsPlaceholder, dark = dark)
+  fun close() {
+    closedAt = System.currentTimeMillis()
+    open = false
+    SelectsSeen.open.remove(name)
+  }
+  fun toggle() {
+    // A click on the field while the list is open first closes it as a click outside; it must not open it again.
+    if (!enabled) return
+    if (!open && System.currentTimeMillis() - closedAt > 250) open = true
+  }
+  if (open) androidx.compose.runtime.DisposableEffect(name) {
+    SelectsSeen.open[name] = selected
+    onDispose { SelectsSeen.open.remove(name) }
+  }
+  Box {
+    Row(
+      modifier
+        .selectField(look)
+        .onSizeChanged { fieldWidth = it.width }
+        .focusable(enabled, interaction)
+        .onPreviewKeyEvent { event ->
+          if (!enabled || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+          when (event.key) {
+            Key.Enter, Key.Spacebar, Key.DirectionDown -> { toggle(); true }
+            else -> false
+          }
+        }
+        .clickable(enabled = enabled, interactionSource = interaction, indication = null) { toggle() }
+        .padding(start = look.padding.start.dp, end = 10.dp, top = look.padding.vertical.dp, bottom = look.padding.vertical.dp),
+      // The value at the start, the chevron at the end of the field, whatever its width.
+      horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(items.getOrNull(selected) ?: placeholder.orEmpty(), color = argb(look.text), maxLines = 1,
+           overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).padding(end = 10.dp))
+      Chevron(argb(look.chevron))
+    }
+    if (open) SelectList(items, selected, look.list, fieldWidth, onPick = { index -> close(); if (index != selected) onSelect(index) }, onClose = { close() })
+  }
+}
+
+/** `0xRRGGBB` as an opaque colour. */
+internal fun argb(rgb: Int): Color = Color(0xFF000000 or rgb.toLong())
+
+/** The ground and the line of a select's field; with keyboard focus the 2 px accent ring in place of the line. */
+internal fun Modifier.selectField(look: SelectLook): Modifier {
+  val shape = RoundedCornerShape(look.radius.dp)
+  val ring = look.ring
+  return background(argb(look.ground), shape).border(if (ring != null) look.ringWidth.dp else look.lineWidth.dp, argb(ring ?: look.line), shape)
+}
+
+/**
+ * A field as [J3Select] draws it, in a state that is given, not lived: for the states sheet, where nothing has the
+ * keyboard and no list is open.
+ */
+@Composable
+internal fun SelectFieldShown(text: String, look: SelectLook, modifier: Modifier = Modifier) {
+  Row(
+    modifier.selectField(look).padding(start = look.padding.start.dp, end = 10.dp, top = look.padding.vertical.dp, bottom = look.padding.vertical.dp),
+    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(text, color = argb(look.text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+    Chevron(argb(look.chevron))
+  }
+}
+
+/** The chevron of a select: 10 px, a 2.6 px stroke with round ends, as the board draws it. */
+@Composable
+internal fun Chevron(color: Color) {
+  Canvas(Modifier.size(10.dp)) {
+    val stroke = size.width * 2.6f / 24f
+    val unit = size.width / 24f
+    drawLine(color, Offset(6 * unit, 9 * unit), Offset(12 * unit, 15 * unit), stroke, StrokeCap.Round)
+    drawLine(color, Offset(12 * unit, 15 * unit), Offset(18 * unit, 9 * unit), stroke, StrokeCap.Round)
+  }
+}
+
+/** Under the field when the list fits there, above it otherwise; at the field's start, inside the window. */
+private object UnderField : PopupPositionProvider {
+  override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+    val (x, y) = j3.ui.chat.pickerPosition(anchorBounds.left, anchorBounds.top, anchorBounds.bottom, popupContentSize.width, popupContentSize.height, windowSize.width, windowSize.height)
+    return IntOffset(x, y)
+  }
+}
+
+/** The list of a select: rows with rounded corners in a rounded popup, the chosen row filled, no tick. */
+@Composable
+internal fun SelectList(items: List<String>, selected: Int, list: SelectList, fieldWidth: Int, onPick: (Int) -> Unit, onClose: () -> Unit) {
+  var at by remember { mutableIntStateOf(selected) }
+  var typed by remember { mutableStateOf("") }
+  var typedAt by remember { mutableLongStateOf(0L) }
+  val focus = remember { FocusRequester() }
+  val minWidth = with(LocalDensity.current) { fieldWidth.toDp() }
+  Popup(
+    popupPositionProvider = UnderField, onDismissRequest = onClose, properties = PopupProperties(focusable = true),
+    onPreviewKeyEvent = { event ->
+      if (event.type != KeyEventType.KeyDown) return@Popup event.key == Key.Escape
+      when (event.key) {
+        Key.Escape -> { onClose(); true }
+        Key.DirectionUp -> { at = listMove(at, items.size, ListKey.UP); true }
+        Key.DirectionDown -> { at = listMove(at, items.size, ListKey.DOWN); true }
+        Key.MoveHome -> { at = listMove(at, items.size, ListKey.HOME); true }
+        Key.MoveEnd -> { at = listMove(at, items.size, ListKey.END); true }
+        Key.Enter -> { if (at in items.indices) onPick(at); true }
+        else -> {
+          val point = event.utf16CodePoint
+          if (point <= ' '.code) return@Popup false
+          val now = System.currentTimeMillis()
+          // Letters typed close together make one word to find; a pause starts a new one.
+          typed = (if (now - typedAt < TYPE_PAUSE_MS) typed else "") + point.toChar()
+          typedAt = now
+          typeToFind(items, typed, if (typed.length > 1) at - 1 else at).takeIf { it >= 0 }?.let { at = it }
+          true
+        }
+      }
+    },
+  ) {
+    SelectRows(items, selected, at, list, Modifier.widthIn(min = minWidth).focusRequester(focus).focusable(), onPick)
+    androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
+  }
+}
+
+/** The rows of a select's list in their rounded box: the chosen row filled, the row [at] and the one under the pointer with the hover colour. */
+@Composable
+internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: SelectList, modifier: Modifier = Modifier, onPick: (Int) -> Unit = {}) {
+  val shape = RoundedCornerShape(list.radius.dp)
+  Column(
+    // As wide as its longest row, and never narrower than the field ([popupWidth]).
+    modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).heightIn(max = 280.dp).background(argb(list.ground), shape).border(1.dp, argb(list.line), shape).padding(list.padding.dp)
+      .verticalScroll(rememberScrollState()),
+  ) {
+    for ((index, label) in items.withIndex()) {
+      val hover = remember { MutableInteractionSource() }
+      val over by hover.collectIsHoveredAsState()
+      val ground = when {
+        index == selected -> list.chosenGround
+        index == at || over -> list.hoverGround
+        else -> null
+      }
+      Text(
+        label, color = argb(if (index == selected) list.chosenText else list.text), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth()
+          .then(if (ground != null) Modifier.background(argb(ground), RoundedCornerShape(list.rowRadius.dp)) else Modifier)
+          .hoverable(hover).clickable { onPick(index) }.padding(horizontal = 8.dp, vertical = 4.dp),
+      )
+    }
+  }
+}
+
+private const val TYPE_PAUSE_MS = 800L

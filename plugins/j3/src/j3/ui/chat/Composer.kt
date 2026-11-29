@@ -680,13 +680,15 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel) {
       popupPositionProvider = PickerPosition, onDismissRequest = { close() }, properties = androidx.compose.ui.window.PopupProperties(focusable = true),
       onPreviewKeyEvent = { event -> if (event.key == Key.Escape) { if (event.type == KeyEventType.KeyDown) close(); true } else false },
     ) {
-      val shape = RoundedCornerShape(8.dp)
-      Column(Modifier.width(340.dp).background(colors.panelBackground, shape).border(1.dp, colors.borders.normal, shape).padding(6.dp)) {
+      // The popup of every select of j3 ([j3.ui.selectLook]); a menu chip keeps its own shape.
+      val look = j3.ui.selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = JewelTheme.isDark).list
+      val shape = RoundedCornerShape(look.radius.dp)
+      Column(Modifier.width(340.dp).background(j3.ui.argb(look.ground), shape).border(1.dp, j3.ui.argb(look.line), shape).padding(look.padding.dp)) {
         for ((index, entry) in entries.entries.withIndex()) {
           val on = index == entries.selected
           val mode = entry.mode
           Column(
-            Modifier.fillMaxWidth().background(if (on) j3.ui.themeColor(j3.ui.ThemeKeys.SELECTION, j3.ui.J3Palette.selection) else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(6.dp))
+            Modifier.fillMaxWidth().background(if (on) j3.ui.argb(look.chosenGround) else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(look.rowRadius.dp))
               .clickable(enabled = mode != null && !on) { mode?.let { model.selectPermissionMode(it) }; close() }.padding(horizontal = 8.dp, vertical = 5.dp),
           ) {
             Text(entry.label, color = if (mode == null) colors.text.info else colors.text.normal)
