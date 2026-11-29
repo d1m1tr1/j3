@@ -87,6 +87,26 @@ const val CHANGES_COLLAPSE_ALL = "j3.Changes.CollapseAll"
 /** The actions of the header of Changes, in the order their buttons are drawn. */
 val CHANGES_HEADER_IDS: List<String> = listOf(CHANGES_REFRESH, CHANGES_GROUP, CHANGES_EXPAND_ALL, CHANGES_COLLAPSE_ALL)
 
+/** How the header of Changes offers its four actions: as icons, or as entries of the menu of the window. */
+enum class HeaderShown { ICONS, MENU }
+
+/**
+ * The room of the header that neither the scope nor the four icons take, at a scale of one: the title, the gaps,
+ * and the two buttons of the window itself (its menu and Hide).
+ */
+const val HEADER_FIXED = 150
+
+/** The room one icon of the header takes, at a scale of one. */
+const val HEADER_ICON = 26
+
+/**
+ * Whether a header that is [width] wide has room for the four icons beside a scope label that is [labelWidth]
+ * wide. Where it has not, the icons go into the menu: the label is never cut. Both widths are at a scale of one.
+ * A [width] of zero is a window that is not laid out yet, and says nothing.
+ */
+fun headerFits(width: Int, labelWidth: Int): HeaderShown =
+  if (width <= 0 || width >= HEADER_FIXED + labelWidth + CHANGES_HEADER_IDS.size * HEADER_ICON) HeaderShown.ICONS else HeaderShown.MENU
+
 /**
  * The icon buttons of the header of Changes. [thread] is false with no thread in front and for a thread with no
  * project: then no button is drawn. [grouped] says the files are in groups, and [groups] how many groups there are.

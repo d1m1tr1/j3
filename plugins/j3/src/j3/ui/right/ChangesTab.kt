@@ -359,6 +359,10 @@ internal class ChangesTab(
     addHierarchyListener { event ->
       if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) render(threadState.value, lastBusy)
     }
+    // The header draws its icons or its menu by the width of the window: it is asked again when the width changes.
+    addComponentListener(object : java.awt.event.ComponentAdapter() {
+      override fun componentResized(e: java.awt.event.ComponentEvent) = com.intellij.ide.ActivityTracker.getInstance().inc()
+    })
     scope.launch {
       combine(threadState, choices.changes, refreshing, pushes) { thread, _, busy, _ -> thread to busy }.collect { (thread, busy) -> render(thread, busy) }
     }
@@ -385,7 +389,17 @@ internal class ChangesTab(
   }
 
   /** The buttons of the header: the action of each without the prefix of its id, whether it can be pressed, and its tooltip. */
-  fun describeHeader(): String = CHANGES_HEADER_IDS.mapNotNull { headerView(it) }.joinToString(", ") { "${it.id.removePrefix("j3.Changes.")} ${if (it.enabled) "on" else "off"} '${it.hover}'" }
+  fun describeHeader(): String =
+    "${headerShown().name.lowercase()} at $width: " + CHANGES_HEADER_IDS.mapNotNull { headerView(it) }.joinToString(", ") { "${it.id.removePrefix("j3.Changes.")} ${if (it.enabled) "on" else "off"} '${it.hover}'" }
+
+  /** Whether the header has room for its four icons beside the scope, at the width the window has now ([headerFits]). */
+  fun headerShown(): HeaderShown {
+    val label = scopeMenu()?.label ?: return HeaderShown.ICONS
+    // The label as the header draws it: its words, the room around them, and the chevron.
+    val drawn = getFontMetrics(JBUI.Fonts.smallFont()).stringWidth(label) + JBUI.scale(2 * 8 + 4) + AllIcons.General.ChevronDown.iconWidth
+    val scale = com.intellij.ui.scale.JBUIScale.scale(1f)
+    return headerFits((width / scale).toInt(), (drawn / scale).toInt())
+  }
 
   /** The button of the header action [id] as it would be drawn now. Null when it is not drawn. */
   fun headerView(id: String): ActionView? = changesHeaderActions(thread != null, grouped, groupKeys(state?.files.orEmpty()).size).firstOrNull { it.id == id }

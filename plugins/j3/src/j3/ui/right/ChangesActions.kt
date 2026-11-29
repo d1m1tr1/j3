@@ -92,7 +92,8 @@ internal abstract class ChangesHeaderAction(private val id: String) : DumbAwareA
   final override fun update(e: AnActionEvent) {
     val tab = changesTabOf(e)
     val view = tab?.headerView(id)
-    e.presentation.isVisible = view != null
+    // A header with no room for the icons has them in its menu ([ChangesMenuAction]): a key still runs the action.
+    e.presentation.isVisible = view != null && (tab.headerShown() == HeaderShown.ICONS || e.place != com.intellij.openapi.actionSystem.ActionPlaces.TOOLWINDOW_TITLE)
     e.presentation.isEnabled = view?.enabled == true
     if (view != null) {
       e.presentation.icon = changesIcon(view.icon)
@@ -103,6 +104,29 @@ internal abstract class ChangesHeaderAction(private val id: String) : DumbAwareA
 
   final override fun actionPerformed(e: AnActionEvent) {
     val tab = changesTabOf(e) ?: return
+    if (tab.headerView(id)?.enabled == true) tab.performHeader(id)
+  }
+}
+
+/**
+ * An action of the header of Changes as an entry of the menu of the window. It is there only while the header has
+ * no room for the icons ([headerFits]), and it does what the icon does.
+ */
+internal class ChangesMenuAction(private val id: String, private val tab: ChangesTab) : DumbAwareAction(), com.intellij.openapi.actionSystem.Toggleable {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  override fun update(e: AnActionEvent) {
+    val view = tab.headerView(id)
+    e.presentation.isVisible = view != null && tab.headerShown() == HeaderShown.MENU
+    e.presentation.isEnabled = view?.enabled == true
+    if (view != null) {
+      e.presentation.text = view.tooltip
+      e.presentation.description = view.hover
+      com.intellij.openapi.actionSystem.Toggleable.setSelected(e.presentation, id == CHANGES_GROUP && tab.grouped)
+    }
+  }
+
+  override fun actionPerformed(e: AnActionEvent) {
     if (tab.headerView(id)?.enabled == true) tab.performHeader(id)
   }
 }

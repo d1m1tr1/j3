@@ -75,6 +75,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("tab-width ")) return@watched tabWidth(project, command.removePrefix("tab-width ").trim().toIntOrNull() ?: return@watched)
         // `threads-width <px>` makes the Threads window that wide, as dragging its edge does.
         if (command.startsWith("threads-width ")) return@watched threadsWidth(project, command.removePrefix("threads-width ").trim().toIntOrNull() ?: return@watched)
+        // `changes-width <px>` makes the Changes window that wide, and says how its header is drawn then.
+        if (command.startsWith("changes-width ")) return@watched changesWidth(project, command.removePrefix("changes-width ").trim().toIntOrNull() ?: return@watched)
         when (command) {
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -528,6 +530,31 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     val now = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Threads")?.component?.width }
     LOG.info("j3 dev threads-width: asked=$width now=$now threads=${ThreadSessions.getInstance().store.list().size}")
+  }
+
+  /**
+   * Makes the Changes window [width] wide. The line says the header: icons or menu, the label of the scope with the
+   * width it has and the width it wants, and the widths of the parts of the header of the window.
+   */
+  private suspend fun changesWidth(project: Project, width: Int) {
+    withContext(Dispatchers.EDT) {
+      val window = ToolWindowManager.getInstance(project).getToolWindow("Changes") as? com.intellij.openapi.wm.ex.ToolWindowEx ?: return@withContext
+      window.show()
+      window.stretchWidth(width - window.component.width)
+    }
+    delay(2500)
+    val line = withContext(Dispatchers.EDT) {
+      val window = ToolWindowManager.getInstance(project).getToolWindow("Changes") ?: return@withContext "no window"
+      val tab = com.intellij.util.ui.UIUtil.findComponentOfType(window.component, j3.ui.right.ChangesTab::class.java)
+      // The header is a sibling of the content: looked for from the decorator of the window.
+      val root = generateSequence(window.component as java.awt.Component) { it.parent }.firstOrNull { it.javaClass.name.contains("InternalDecorator") } as? javax.swing.JComponent
+      val choice = root?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.windows.HeaderChoice::class.java) }
+      val buttons = root?.let { com.intellij.util.ui.UIUtil.findComponentsOfType(it, com.intellij.openapi.actionSystem.impl.ActionButton::class.java) }.orEmpty()
+        .filter { it.isShowing && it.y < 40 }.map { "${it.action.templatePresentation.text ?: it.presentation.text}@${it.locationOnScreen.x - root!!.locationOnScreen.x}+${it.width}" }
+      "window=${window.component.width} header=[${tab?.describeHeader()}] label='${choice?.text}' labelAt=${choice?.let { it.locationOnScreen.x - root.locationOnScreen.x }} " +
+      "labelWidth=${choice?.width} wants=${choice?.preferredSize?.width} buttons=$buttons"
+    }
+    LOG.info("j3 dev changes-width: asked=$width $line")
   }
 
   /**

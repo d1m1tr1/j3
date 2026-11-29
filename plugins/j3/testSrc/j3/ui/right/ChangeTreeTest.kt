@@ -133,4 +133,20 @@ class ChangeTreeTest {
     assertEquals(listOf("refresh", "group", "expandAll", "collapseAll"), changesHeaderActions(true, true, 1).map { it.icon })
     assertEquals("Refresh  ⌘R", changesHeaderActions(true, true, 1, mapOf(CHANGES_REFRESH to "⌘R")).first().hover)
   }
+
+  @Test
+  fun `the icons of the header go into its menu before the scope loses a letter`() {
+    val icons = CHANGES_HEADER_IDS.size * HEADER_ICON
+    // Room for the title, the label, the four icons and the two buttons of the window: the icons are drawn.
+    assertEquals(HeaderShown.ICONS, headerFits(HEADER_FIXED + 118 + icons, 118))
+    assertEquals(HeaderShown.ICONS, headerFits(600, 118))
+    // One pixel less: the label would be cut, so the icons go.
+    assertEquals(HeaderShown.MENU, headerFits(HEADER_FIXED + 118 + icons - 1, 118))
+    // The window of the board at its narrowest, with `Branch vs main`: the label is whole, and the icons are in the menu.
+    assertEquals(HeaderShown.MENU, headerFits(345, 118))
+    // A short label leaves room at the same width.
+    assertEquals(HeaderShown.ICONS, headerFits(345, 70))
+    // A window that is not laid out yet says nothing about room.
+    assertEquals(HeaderShown.ICONS, headerFits(0, 118))
+  }
 }
