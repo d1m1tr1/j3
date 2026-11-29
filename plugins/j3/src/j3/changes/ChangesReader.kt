@@ -83,6 +83,29 @@ data class ThreadChanges(
 fun lineTotals(changes: ThreadChanges): Pair<Int, Int>? =
   if (changes.problem != null || changes.notListed > 0 || changes.uncounted > 0 || changes.unnamed > 0) null else changes.added to changes.removed
 
+/** The most that is read of a file of git that names a folder. */
+private const val GIT_FILE_BYTES_READ = 4096
+
+/**
+ * Whether the repository of the checkout at [folder] has its whole history: it has no file `shallow`, which git
+ * keeps beside the objects of a clone that lacks some. Read from the files, with no git command. False when that
+ * cannot be told.
+ */
+internal fun wholeHistory(folder: Path): Boolean = try {
+  fun named(file: Path, prefix: String): String? =
+    Files.newInputStream(file).use { String(it.readNBytes(GIT_FILE_BYTES_READ), Charsets.UTF_8) }.lineSequence().firstOrNull()?.trim()?.removePrefix(prefix)?.trim()?.takeIf { it.isNotEmpty() }
+  val dotGit = folder.resolve(".git")
+  // A worktree has a file there that names its own folder inside the repository, and that folder names the repository.
+  // Each name is followed as the system follows it, links and all: that is the repository git itself reads.
+  val own = if (Files.isDirectory(dotGit)) dotGit.toRealPath() else named(dotGit, "gitdir:")?.let { folder.toRealPath().resolve(it).toRealPath() }
+  val common = own?.let { dir -> dir.resolve("commondir").takeIf { Files.isRegularFile(it) }?.let { named(it, "")?.let { name -> dir.resolve(name).toRealPath() } } ?: dir }
+  // Only a file that is known not to be there: one that cannot be looked at may be there.
+  common != null && Files.isDirectory(common.resolve("objects")) && Files.notExists(common.resolve("shallow"), LinkOption.NOFOLLOW_LINKS)
+}
+catch (_: Exception) {
+  false
+}
+
 /**
  * Reads what changed in a thread's folder since its starting commit, committed or not. Agents often commit on their
  * own, so "uncommitted changes" alone would show nothing to review; this is base-to-working-tree in one list.
@@ -194,24 +217,6 @@ class ChangesReader(
     catch (_: GitUnavailable) {
       problem("git was not found, so changes cannot be listed.")
     }
-  }
-
-  /**
-   * Whether the repository of the checkout at [folder] has its whole history: it has no file `shallow`, which git
-   * keeps beside the objects of a clone that lacks some. Read from the files, with no git command. False when that
-   * cannot be told.
-   */
-  private fun wholeHistory(folder: Path): Boolean = try {
-    fun named(file: Path, prefix: String): String? =
-      Files.newInputStream(file).use { String(it.readNBytes(GIT_FILE_BYTES), Charsets.UTF_8) }.lineSequence().firstOrNull()?.trim()?.removePrefix(prefix)?.trim()?.takeIf { it.isNotEmpty() }
-    val dotGit = folder.resolve(".git")
-    // A worktree has a file there that names its own folder inside the repository, and that folder names the repository.
-    val own = if (Files.isDirectory(dotGit)) dotGit else named(dotGit, "gitdir:")?.let { folder.resolve(it).normalize() }
-    val common = own?.let { dir -> dir.resolve("commondir").takeIf { Files.isRegularFile(it) }?.let { named(it, "")?.let { name -> dir.resolve(name).normalize() } } ?: dir }
-    common != null && Files.isDirectory(common.resolve("objects")) && !Files.exists(common.resolve("shallow"), LinkOption.NOFOLLOW_LINKS)
-  }
-  catch (_: Exception) {
-    false
   }
 
   /** Where two commits left each other: the last commit that both have, and the commits the second has since. */
@@ -560,9 +565,6 @@ class ChangesReader(
   private companion object {
     /** The most pairs of commits whose common commit is kept. */
     const val LEFT_AT_KEPT = 64
-
-    /** The most that is read of a file of git that names a folder. */
-    const val GIT_FILE_BYTES = 4096
 
     /** By folder and the two commits. The pairs asked for longest ago go first. Used under its own lock. */
     val LEFT_AT = object : LinkedHashMap<Triple<String, String, String>, LeftAt>(16, 0.75f, true) {

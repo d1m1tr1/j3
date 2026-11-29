@@ -175,6 +175,42 @@ class ChangesReaderTest {
   }
 
   @Test
+  fun `whether the whole history is here is asked of the repository the folder really belongs to`() = withTempHome { home ->
+    val top = home.toRealPath()
+    fun repository(dir: Path, shallow: Boolean): Path {
+      Files.createDirectories(dir.resolve("objects"))
+      if (shallow) Files.writeString(dir.resolve("shallow"), "0123\n")
+      return dir
+    }
+    // A plain checkout, whole and shallow.
+    repository(top.resolve("whole/.git"), shallow = false)
+    repository(top.resolve("cut/.git"), shallow = true)
+    assertEquals(true, wholeHistory(top.resolve("whole")))
+    assertEquals(false, wholeHistory(top.resolve("cut")))
+    // A worktree names its own folder in the repository, and that folder names the repository.
+    val own = Files.createDirectories(top.resolve("cut/.git/worktrees/w"))
+    Files.writeString(own.resolve("commondir"), "../..\n")
+    val tree = Files.createDirectories(top.resolve("tree"))
+    Files.writeString(tree.resolve(".git"), "gitdir: $own\n")
+    assertEquals(false, wholeHistory(tree))
+    // A name that goes up through a link: the folder above is the one the link leads to, as git has it.
+    repository(top.resolve("deep/store"), shallow = true)
+    repository(top.resolve("store"), shallow = false)
+    val checkout = Files.createDirectories(top.resolve("deep/inner/co"))
+    Files.writeString(checkout.resolve(".git"), "gitdir: ../../store\n")
+    Files.createSymbolicLink(top.resolve("link"), top.resolve("deep/inner"))
+    assertEquals(false, wholeHistory(top.resolve("link/co")))
+    assertEquals(false, wholeHistory(checkout))
+    // What cannot be told is not the whole history: no repository, a name that leads nowhere, an empty file.
+    assertEquals(false, wholeHistory(Files.createDirectories(top.resolve("plain"))))
+    val lost = Files.createDirectories(top.resolve("lost"))
+    Files.writeString(lost.resolve(".git"), "gitdir: ../nowhere\n")
+    assertEquals(false, wholeHistory(lost))
+    Files.writeString(lost.resolve(".git"), "")
+    assertEquals(false, wholeHistory(lost))
+  }
+
+  @Test
   fun `a branch whose name reads as an option never reaches git's command line`() = withRepo { repo, _ ->
     // git itself makes no branch of this name, and a ref of this name can still be written.
     git(repo, "update-ref", "refs/heads/--upload-pack=x", "HEAD")
