@@ -52,8 +52,8 @@ private fun withSetupFiles(project: Project, actions: j3.ui.panel.ThreadPanelAct
   openSetupFile = { asked, moved -> openSetupText(project, asked, moved) },
 )
 
-/** The tab of each file of a setup that was opened, by its real path: a second click shows the file again in one tab. */
-private val SETUP_TABS = com.intellij.openapi.util.Key.create<MutableMap<java.nio.file.Path, com.intellij.testFramework.LightVirtualFile>>("j3.setup.tabs")
+/** On the tab of a file of a setup: the path of the row that opened it. A second click on the row takes the place of that tab. */
+private val SETUP_ROW = com.intellij.openapi.util.Key.create<java.nio.file.Path>("j3.setup.row")
 
 /**
  * Opens the file of the row [asked] as a tab that is read, or calls [moved] on the UI thread when it may not be
@@ -72,10 +72,10 @@ internal fun openSetupText(project: Project, asked: j3.setup.SetupFile, moved: (
         return@invokeLater
       }
       val manager = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
-      val tabs = project.getUserData(SETUP_TABS) ?: HashMap<java.nio.file.Path, com.intellij.testFramework.LightVirtualFile>().also { project.putUserData(SETUP_TABS, it) }
-      tabs.remove(asked.file)?.let { manager.closeFile(it) }
+      // Nothing is kept of a tab after it closes: the tabs that are open are asked.
+      for (open in manager.openFiles) if (open.getUserData(SETUP_ROW) == asked.file) manager.closeFile(open)
       val shown = com.intellij.testFramework.LightVirtualFile(read.name, read.text).apply { isWritable = false }
-      tabs[asked.file] = shown
+      shown.putUserData(SETUP_ROW, asked.file)
       manager.openFile(shown, true)
     }
   }

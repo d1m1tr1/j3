@@ -151,7 +151,7 @@ class AgentSetupTest {
     for (name in listOf(".claude.json", "auth.json", ".credentials.json", "credentials", "token.txt", ".env", ".env.local")) {
       val file = write(dir, name, "x")
       assertTrue(neverOpened(file), name)
-      assertNull(readInScan(file, dir, SetupBudget()), name)
+      assertNull(readInScan(file, dir.toRealPath(), SetupBudget()), name)
     }
     assertFalse(neverOpened(dir.resolve("settings.json")))
   }
@@ -232,10 +232,10 @@ class AgentSetupTest {
     write(elsewhere, "skills/stolen/SKILL.md", "---\nname: stolen\n---\n")
     Files.createDirectories(home.resolve(".claude/plugins"))
     val dotted = home.resolve(".claude/plugins").toString() + "/../../../elsewhere"
-    assertEquals(null, pluginFolder(dotted, home.resolve(".claude/plugins")))
-    assertEquals(null, pluginFolder("relative/path", home.resolve(".claude/plugins")))
+    assertEquals(null, pluginFolder(dotted, home.resolve(".claude/plugins").toRealPath()))
+    assertEquals(null, pluginFolder("relative/path", home.resolve(".claude/plugins").toRealPath()))
     val inside = Files.createDirectories(home.resolve(".claude/plugins/cache/p"))
-    assertEquals(inside.toRealPath(), pluginFolder(inside.toString(), home.resolve(".claude/plugins")))
+    assertEquals(inside.toRealPath(), pluginFolder(inside.toString(), home.resolve(".claude/plugins").toRealPath()))
     write(home, ".claude/plugins/installed_plugins.json", """{"plugins": {"p@m": [{"installPath": "$dotted", "version": "1"}]}}""")
     assertNull(ClaudeSetupReader().read(home, folder).groups[SetupGroup.SKILLS])
   }
@@ -245,7 +245,7 @@ class AgentSetupTest {
     val big = Files.createDirectories(dir.resolve("big"))
     for (i in 1..700) Files.createFile(big.resolve("f$i"))
     val budget = SetupBudget(files = 50)
-    assertEquals(50, listInScan(big, dir, budget).size)
+    assertEquals(50, listInScan(big, dir.toRealPath(), budget).size)
     assertFalse(budget.take())
     val home = Files.createDirectories(dir.resolve("home"))
     write(home, ".claude/skills/quiet/SKILL.md", "---\nname:\ndescription: x\n---\n")
@@ -418,7 +418,7 @@ class AgentSetupTest {
   }
 
   @Test
-  fun `the text of a row's file is read from the scanned folder down, and no link is followed`(@TempDir dir: Path) {
+  fun `a row opens the text of a prose file, under the name of the file it leads to`(@TempDir dir: Path) {
     val repo = Files.createDirectories(dir.resolve("repo")).toRealPath()
     val roots = listOf(repo)
     val skill = write(repo, ".claude/skills/tidy/SKILL.md", "---\nname: tidy\n---\nbody")
@@ -441,13 +441,53 @@ class AgentSetupTest {
   fun `a config with an escape that TOML does not have gives nothing`() {
     for (text in listOf(
       "x = \"\\u\"\n[mcp_servers.fake]\n", "x = \"\\u12G4\"\n[mcp_servers.fake]\n", "x = \"\\U0001F60\"\n[mcp_servers.fake]\n", "x = \"\\q\"\n[mcp_servers.fake]\n",
+      "x = \"\\uD800\"\n[mcp_servers.fake]\n", "x = \"\\uDFFF\"\n[mcp_servers.fake]\n", "x = \"\\U00110000\"\n[mcp_servers.fake]\n", "x = \"\"\"\\UFFFFFFFF\"\"\"\n[mcp_servers.fake]\n",
       "x = \"\"\"a \\q b\"\"\"\n[mcp_servers.fake]\n", "x = \"\"\"a \\ b\"\"\"\n[mcp_servers.fake]\n", "[mcp_servers.\"a\\qb\"]\n",
     )) {
       assertNull(tomlHeaders(text), text)
       assertEquals(emptyList<String>(), tomlTables(text, "mcp_servers"), text)
     }
     // The escapes that TOML has, and a line that ends in a backslash inside a multi-line string.
-    val fine = "a = \"\\b\\t\\n\\f\\r\\\"\\\\ \\u00e9 \\U0001F600\"\nb = \"\"\"one \\\n   two \\  \n three \\\" \\\\\"\"\"\n[mcp_servers.real]\n"
+    val fine = "a = \"\\b\\t\\n\\f\\r\\\"\\\\ \\u00e9 \\U0001F600 \\uD7FF \\uE000 \\U0010FFFF\"\nb = \"\"\"one \\\n   two \\  \n three \\\" \\\\\"\"\"\n[mcp_servers.real]\n"
     assertEquals(listOf("real"), tomlTables(fine, "mcp_servers"))
+  }
+
+  @Test
+  fun `a file of the setup is read with no link followed on the whole way to it`(@TempDir dir: Path) {
+    val real = Files.createDirectories(dir.resolve("real")).toRealPath()
+    val file = write(real, "docs/AGENTS.md", "text")
+    assertEquals("text", readNoLink(file, 100)?.decodeToString())
+    // A link above the file, a link at the file, a folder, a larger file, a file that is gone, and a path that is not whole.
+    val link = Files.createSymbolicLink(real.resolveSibling("link"), real)
+    assertEquals("text", Files.readString(link.resolve("docs/AGENTS.md")))
+    assertNull(readNoLink(link.resolve("docs/AGENTS.md"), 100))
+    assertNull(readNoLink(Files.createSymbolicLink(real.resolve("docs/LINK.md"), file), 100))
+    assertNull(readNoLink(real.resolve("docs"), 100))
+    assertNull(readNoLink(file, 3))
+    assertNull(readNoLink(real.resolve("docs/gone.md"), 100))
+    assertNull(readNoLink(Path.of("docs/AGENTS.md"), 100))
+  }
+
+  @Test
+  fun `a scanned folder that leads elsewhere while it is scanned is read no further`(@TempDir dir: Path) {
+    val top = dir.toRealPath()
+    val safe = Files.createDirectories(top.resolve("safe"))
+    val outside = Files.createDirectories(top.resolve("outside"))
+    write(safe, "skills/a/SKILL.md", "---\nname: a\n---\n")
+    write(outside, "skills/stolen/SKILL.md", "---\nname: stolen\n---\n")
+    write(outside, "cache/p/skills/stolen/SKILL.md", "---\nname: stolen\n---\n")
+    assertEquals(listOf("a"), skillsIn(safe.resolve("skills"), safe, "User", SetupBudget()).map { it.name })
+    assertEquals(safe.resolve("skills/a").toRealPath(), pluginFolder(safe.resolve("skills/a").toString(), safe))
+    // The folder is moved away, and a link to another folder stands at its path. The path that was kept is the boundary still.
+    Files.move(safe, top.resolve("moved"))
+    Files.createSymbolicLink(safe, outside)
+    assertNull(readInScan(safe.resolve("skills/stolen/SKILL.md"), safe, SetupBudget()))
+    assertEquals(emptyList<Path>(), listInScan(safe.resolve("skills"), safe, SetupBudget()))
+    assertEquals(emptyList<String>(), skillsIn(safe.resolve("skills"), safe, "User", SetupBudget()).map { it.name })
+    assertNull(pluginFolder(safe.resolve("cache/p").toString(), safe))
+    // A folder that was not there when the scan began has nothing to read.
+    assertNull(readInScan(outside.resolve("skills/stolen/SKILL.md"), null, SetupBudget()))
+    assertEquals(emptyList<Path>(), listInScan(outside.resolve("skills"), null, SetupBudget()))
+    assertNull(pluginFolder(outside.resolve("cache/p").toString(), null))
   }
 }

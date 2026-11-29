@@ -86,27 +86,43 @@ internal fun neverOpened(file: Path): Boolean {
 }
 
 /**
- * The text of [file], when it is a plain file inside [scanned], links resolved, that the budget lets be read: null
- * for a file that is not there, too large, a link out of the scanned folder, or one of the files j3 never opens.
+ * The bytes of the plain file at [real], a whole path with no link in it, when they are [maxBytes] at most. Every
+ * folder from the top of the file system down is opened from the folder above it and no link is followed, also not
+ * at the file ([j3.changes.readInside], strict). A link put anywhere on the path after it was checked is not read
+ * through. Null for any other case, and on a system that cannot read that way.
  */
-internal fun readInScan(file: Path, scanned: Path, budget: SetupBudget): String? {
-  if (neverOpened(file) || !budget.take()) return null
-  return try {
-    val real = file.toRealPath()
-    if (!real.startsWith(scanned.toRealPath()) || neverOpened(real) || !Files.isRegularFile(real) || Files.size(real) > budget.bytes) null
-    else Files.newInputStream(real).use { String(it.readNBytes(budget.bytes.toInt()), Charsets.UTF_8) }
+internal fun readNoLink(real: Path, maxBytes: Long): ByteArray? = try {
+  val top = real.root
+  if (top == null || !real.isAbsolute) null
+  else j3.changes.readInside(top, top.relativize(real).joinToString("/"), strict = true) { channel ->
+    // The file can grow after its size was asked: the read has its own limit.
+    if (channel.size() > maxBytes) null else j3.changes.firstBytes(channel, maxBytes.toInt() + 1).takeIf { it.size <= maxBytes }
   }
-  catch (_: IOException) {
-    null
-  }
+}
+catch (_: IOException) {
+  null
+}
+
+/**
+ * The text of [file], when it is a plain file inside [scanned] that the budget lets be read. [scanned] is the real
+ * path of the scanned folder as it was when the scan began, null when it was not there: it is not resolved again.
+ * Null for a file that is not there, too large, a link out of the scanned folder, or one of the files j3 never
+ * opens. The file is read by its real path with no link followed ([readNoLink]).
+ */
+internal fun readInScan(file: Path, scanned: Path?, budget: SetupBudget): String? {
+  if (scanned == null || neverOpened(file) || !budget.take()) return null
+  val real = realOrNull(file) ?: return null
+  if (!real.startsWith(scanned) || neverOpened(real)) return null
+  return readNoLink(real, budget.bytes)?.let { String(it, Charsets.UTF_8) }
 }
 
 /**
  * The entries of [dir], when it is a folder inside [scanned], links resolved: as many as the budget has left, by
- * name. A folder of any size is read no further than that: the rest of it is not looked at.
+ * name. A folder of any size is read no further than that: the rest of it is not looked at. [scanned] is the real
+ * path that was kept when the scan began, as for [readInScan].
  */
-internal fun listInScan(dir: Path, scanned: Path, budget: SetupBudget): List<Path> = try {
-  if (!Files.isDirectory(dir) || !dir.toRealPath().startsWith(scanned.toRealPath())) emptyList()
+internal fun listInScan(dir: Path, scanned: Path?, budget: SetupBudget): List<Path> = try {
+  if (scanned == null || !Files.isDirectory(dir) || !dir.toRealPath().startsWith(scanned)) emptyList()
   else Files.newDirectoryStream(dir).use { stream ->
     val taken = ArrayList<Path>()
     val entries = stream.iterator()
@@ -180,14 +196,14 @@ data class SetupText(val name: String, val text: String)
 
 /**
  * The text that the row of [asked] opens, or null when nothing may be opened. The file that [fileToOpen] names is
- * opened from its scanned folder down with no link followed, so a link put on the path after the check is not read.
- * What is shown is this text, not the path. Reads the disk: not for the UI thread.
+ * read by its real path with no link followed on the whole way to it ([readNoLink]): a link put on the path after
+ * the check is not read through. What is shown is this text, not the path. A file that is no text or is larger
+ * than a file that is shown gives null. Reads the disk: not for the UI thread.
  */
 fun textToOpen(asked: SetupFile): SetupText? {
   val real = fileToOpen(asked) ?: return null
-  val root = asked.roots.firstOrNull { real != it && real.startsWith(it) } ?: return null
-  val read = j3.ui.right.readText(root, j3.ui.right.FolderFile(real, root.relativize(real).joinToString("/")))
-  return (read as? j3.ui.right.FileText.Text)?.let { SetupText(real.fileName.toString(), it.text) }
+  val bytes = readNoLink(real, j3.ui.right.MAX_SHOWN_BYTES) ?: return null
+  return if (bytes.any { it == 0.toByte() }) null else SetupText(real.fileName.toString(), bytes.decodeToString())
 }
 
 private fun realOrNull(path: Path): Path? = try {
@@ -206,11 +222,12 @@ private fun instruction(dir: Path, name: String, detail: String, source: String,
 
 /**
  * The folder of a plugin that its list names as [installPath]: only a whole path that lies inside [pluginHome],
- * the folder of plugins, with its dots and its links resolved. Null for any other: nothing of it is read.
+ * with its dots and its links resolved. [pluginHome] is the real path of the folder of plugins as it was when the
+ * scan began, null when it was not there: it is not resolved again. Null for any other: nothing of it is read.
  */
-internal fun pluginFolder(installPath: String, pluginHome: Path): Path? = try {
+internal fun pluginFolder(installPath: String, pluginHome: Path?): Path? = try {
   val named = Path.of(installPath)
-  if (!named.isAbsolute) null else named.toRealPath().takeIf { it.startsWith(pluginHome.toRealPath()) && it != pluginHome.toRealPath() }
+  if (!named.isAbsolute || pluginHome == null) null else named.toRealPath().takeIf { it.startsWith(pluginHome) && it != pluginHome }
 }
 catch (_: Exception) {
   null
@@ -276,7 +293,7 @@ internal fun upToRepository(folder: Path): List<Path> {
 }
 
 /** The skills of the folder [skills]: each folder in it with a `SKILL.md`, named by that file or by its folder. */
-internal fun skillsIn(skills: Path, scanned: Path, source: String, budget: SetupBudget): List<SetupRow> =
+internal fun skillsIn(skills: Path, scanned: Path?, source: String, budget: SetupBudget): List<SetupRow> =
   listInScan(skills, scanned, budget).mapNotNull { dir ->
     val file = dir.resolve("SKILL.md")
     val about = frontMatter(readInScan(file, scanned, budget) ?: return@mapNotNull null)
@@ -284,7 +301,7 @@ internal fun skillsIn(skills: Path, scanned: Path, source: String, budget: Setup
   }
 
 /** The Markdown files of [dir], and of the folders in it when [deep], as rows named by their front matter or their file. */
-internal fun markdownIn(dir: Path, scanned: Path, source: String, budget: SetupBudget, deep: Boolean = false, depth: Int = 0): List<SetupRow> =
+internal fun markdownIn(dir: Path, scanned: Path?, source: String, budget: SetupBudget, deep: Boolean = false, depth: Int = 0): List<SetupRow> =
   listInScan(dir, scanned, budget).flatMap { entry ->
     when {
       Files.isDirectory(entry) -> if (deep && depth < 4) markdownIn(entry, scanned, source, budget, deep, depth + 1) else emptyList()
@@ -308,11 +325,14 @@ class ClaudeSetupReader : AgentSetupReader {
     val user = home.resolve(".claude")
     val project = folder.resolve(".claude")
     val way = upToRepository(folder)
-    // Kept before anything is read: the folders as they are now.
-    val scanned = listOf(user, way.last()).mapNotNull(::realOrNull)
-    val plugins = installedPlugins(readInScan(user.resolve("plugins/installed_plugins.json"), user, budget))
+    // Kept before anything is read: the real paths of the folders as they are now. They are the boundaries of every
+    // read below and of every later click, and none is resolved again.
+    val userReal = realOrNull(user)
+    val folderReal = realOrNull(folder)
+    val scanned = listOfNotNull(userReal, realOrNull(way.last()))
+    val pluginHome = realOrNull(user.resolve("plugins"))?.takeIf { userReal != null && it.startsWith(userReal) }
+    val plugins = installedPlugins(readInScan(user.resolve("plugins/installed_plugins.json"), userReal, budget))
     // A plugin's folder is read only where the list says it is and only inside the folder of plugins.
-    val pluginHome = user.resolve("plugins")
     val pluginFolders = plugins.mapNotNull { plugin -> plugin.path?.let { pluginFolder(it, pluginHome) }?.let { plugin to it } }
 
     val instructions = ArrayList<SetupRow>()
@@ -321,15 +341,15 @@ class ClaudeSetupReader : AgentSetupReader {
     }
     instruction(user, "CLAUDE.md", "", "User", budget)?.let { instructions += it }
 
-    val skills = skillsIn(user.resolve("skills"), user, "User", budget) + skillsIn(project.resolve("skills"), folder, "Project", budget) +
+    val skills = skillsIn(user.resolve("skills"), userReal, "User", budget) + skillsIn(project.resolve("skills"), folderReal, "Project", budget) +
                  pluginFolders.flatMap { (plugin, at) -> skillsIn(at.resolve("skills"), pluginHome, "Plugin ${plugin.name}", budget) }
-    val commands = (markdownIn(project.resolve("commands"), folder, "Project", budget) + markdownIn(user.resolve("commands"), user, "User", budget)).map { it.copy(name = "/" + it.name) }
-    val subagents = markdownIn(project.resolve("agents"), folder, "Project", budget, deep = true) + markdownIn(user.resolve("agents"), user, "User", budget, deep = true) +
+    val commands = (markdownIn(project.resolve("commands"), folderReal, "Project", budget) + markdownIn(user.resolve("commands"), userReal, "User", budget)).map { it.copy(name = "/" + it.name) }
+    val subagents = markdownIn(project.resolve("agents"), folderReal, "Project", budget, deep = true) + markdownIn(user.resolve("agents"), userReal, "User", budget, deep = true) +
                     pluginFolders.flatMap { (plugin, at) -> markdownIn(at.resolve("agents"), pluginHome, "Plugin ${plugin.name}", budget) }
-    val hooks = listOf(user.resolve("settings.json") to (user to "User settings"), project.resolve("settings.json") to (folder to "Project settings"), project.resolve("settings.local.json") to (folder to "Local settings"))
+    val hooks = listOf(user.resolve("settings.json") to (userReal to "User settings"), project.resolve("settings.json") to (folderReal to "Project settings"), project.resolve("settings.local.json") to (folderReal to "Local settings"))
       .flatMap { (file, where) -> jsonNames(readInScan(file, where.first, budget), "hooks").map { SetupRow(it, "", where.second) } } +
                 pluginFolders.flatMap { (plugin, at) -> at.resolve("hooks/hooks.json").let { file -> jsonNames(readInScan(file, pluginHome, budget), "hooks").map { SetupRow(it, "", "Plugin ${plugin.name}") } } }
-    val mcp = folder.resolve(".mcp.json").let { file -> jsonNames(readInScan(file, folder, budget), "mcpServers").map { SetupRow(it, "", "Project") } } +
+    val mcp = folder.resolve(".mcp.json").let { file -> jsonNames(readInScan(file, folderReal, budget), "mcpServers").map { SetupRow(it, "", "Project") } } +
               pluginFolders.flatMap { (plugin, at) -> at.resolve(".mcp.json").let { file -> jsonNames(readInScan(file, pluginHome, budget), "mcpServers").map { SetupRow(it, "", "Plugin ${plugin.name}") } } }
     return grouped(
       SetupGroup.INSTRUCTIONS to instructions, SetupGroup.SKILLS to skills, SetupGroup.COMMANDS to commands,
@@ -448,8 +468,9 @@ private class TomlScan(private val text: String) {
   }
 
   /**
-   * One escape of a basic string, from its backslash: one of those TOML has, with the hexadecimal digits of `\u` and
-   * `\U`. With [lines], in a string over lines, also a backslash that ends its line. Any other is not followed.
+   * One escape of a basic string, from its backslash: one of those TOML has. A `\u` or a `\U` has its hexadecimal
+   * digits, and names a character that Unicode has and that is no half of a pair. With [lines], in a string over
+   * lines, also a backslash that ends its line. Any other is not followed.
    */
   private fun escape(lines: Boolean) {
     at++
@@ -466,10 +487,14 @@ private class TomlScan(private val text: String) {
       }
     }
     at++
+    var named = 0L
     repeat(digits) {
-      if (peek()?.let { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } != true) throw Lost()
+      val digit = peek()?.let { Character.digit(it, 16) } ?: -1
+      if (digit < 0 || peek()!! > 'f') throw Lost()
+      named = named * 16 + digit
       at++
     }
+    if (digits > 0 && (named in 0xD800..0xDFFF || named > 0x10FFFF)) throw Lost()
   }
 
   /** A string on one line, from its quote to its quote: what is between them, as it is written. */
@@ -573,16 +598,20 @@ class CodexSetupReader : AgentSetupReader {
     val way = upToRepository(folder)
     val instructions = ArrayList<SetupRow>()
     val own = home.resolve(".codex")
-    // Kept before anything is read: the folders as they are now.
-    val scanned = listOf(own, home.resolve(".agents"), way.last()).mapNotNull(::realOrNull)
+    // Kept before anything is read: the real paths of the folders as they are now. They are the boundaries of every
+    // read below and of every later click, and none is resolved again.
+    val ownReal = realOrNull(own)
+    val agentsReal = realOrNull(home.resolve(".agents"))
+    val topReal = realOrNull(way.last())
+    val folderReal = realOrNull(folder)
+    val scanned = listOfNotNull(ownReal, agentsReal, topReal)
     listOf("AGENTS.override.md", "AGENTS.md").firstOrNull { Files.exists(own.resolve(it)) }?.let { name -> instruction(own, name, "", "User", budget) }?.let { instructions += it }
     // From the top of the repository down to the folder, as Codex reads them.
     for (dir in way.asReversed()) {
       instruction(dir, "AGENTS.md", if (dir == folder) "" else dir.fileName?.toString().orEmpty(), "Project", budget)?.let { instructions += it }
     }
-    val top = way.last()
-    val skills = way.flatMap { skillsIn(it.resolve(".agents/skills"), top, "Project", budget) } + skillsIn(home.resolve(".agents/skills"), home.resolve(".agents"), "User", budget)
-    val configs = listOf(own.resolve("config.toml") to (own to "User config"), folder.resolve(".codex/config.toml") to (folder to "Project config"))
+    val skills = way.flatMap { skillsIn(it.resolve(".agents/skills"), topReal, "Project", budget) } + skillsIn(home.resolve(".agents/skills"), agentsReal, "User", budget)
+    val configs = listOf(own.resolve("config.toml") to (ownReal to "User config"), folder.resolve(".codex/config.toml") to (folderReal to "Project config"))
       .mapNotNull { (file, where) -> readInScan(file, where.first, budget)?.let { where.second to it } }
     // A row of the config keeps no file: the config is never opened.
     fun tables(table: String) = configs.flatMap { (source, text) -> tomlTables(text, table).map { SetupRow(it, "", source) } }
