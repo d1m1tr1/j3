@@ -95,3 +95,6 @@ fun branchFilterAfter(now: List<String>, installed: List<String>, wanted: List<S
 
 /** The roots of the root filter for the [wanted] roots among the roots the log has ([known]); null for no filter: every root of the log is wanted. */
 fun rootFilterFor(wanted: Set<String>, known: Set<String>): Set<String>? = wanted.intersect(known).takeIf { it != known }
+
+/** Whether the log names the repository on each row: only while it shows more than one. With one, the name says nothing. */
+fun rootNamesShown(roots: Set<String>): Boolean = roots.size > 1

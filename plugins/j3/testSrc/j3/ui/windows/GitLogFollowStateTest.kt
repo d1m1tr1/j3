@@ -136,4 +136,11 @@ class GitLogFollowStateTest {
     assertEquals(setOf("/a"), rootFilterFor(setOf("/a"), known = setOf("/a", "/b")))
     assertEquals(setOf("/a"), rootFilterFor(setOf("/a", "/gone"), known = setOf("/a", "/b")))
   }
+
+  @Test
+  fun `the log names the repository of each row only while it shows more than one`() {
+    org.junit.jupiter.api.Assertions.assertTrue(rootNamesShown(setOf("/p/a", "/p/b")))
+    org.junit.jupiter.api.Assertions.assertFalse(rootNamesShown(setOf("/p/a")))
+    org.junit.jupiter.api.Assertions.assertFalse(rootNamesShown(emptySet()))
+  }
 }

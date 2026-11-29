@@ -137,6 +137,10 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
     disown(ui)
     val known = ui.logData.roots.associateBy { J3Projects.normalise(it.path) }
     if (next.roots.isEmpty() || !known.keys.containsAll(next.roots)) return
+    // The platform's own column of root names: on while more than one repository is shown, so a row says more than a colour.
+    val names = rootNamesShown(next.roots)
+    val shows = com.intellij.vcs.log.impl.CommonUiProperties.SHOW_ROOT_NAMES
+    if (ui.properties.exists(shows) && ui.properties.get(shows) != names) ui.properties.set(shows, names)
     // Nothing is new: the same roots are wanted of a log with the same roots, and the same branches.
     if (next.roots == setRoots && known.keys == knownThen && next.branches == askedBranches) return
     val before = ui.filterUi.filters
