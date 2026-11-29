@@ -98,7 +98,7 @@ import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
 /** The diff that is on screen: comments are made on this one, whatever is chosen by then. */
-private class ShownDiff(val threadId: String, val workDir: String, val path: String, val before: String, val after: String)
+private class ShownDiff(val threadId: String, val workDir: String, val path: String, val before: String, val after: String, val scope: ChangeScope, val base: String)
 
 /**
  * The diff of a thread as an editor tab, as board 2 draws it: a toolbar, a label over each side, the two sides of
@@ -262,6 +262,13 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   /** The comment box is open for these lines of [shown]. */
   private var commenting: CommentLines? = null
 
+  /** The record of the thread as last read, and whether it was read at all. Read off the UI thread, used on any. */
+  @Volatile
+  private var record: j3.threads.J3Thread? = null
+
+  @Volatile
+  private var recordRead = false
+
   /** True while the controls are filled from the state: a change made then is not the user's. */
   private var filling = false
 
@@ -293,7 +300,16 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       }
     }
     scope.launch {
-      combine(controller.state, controller.right.changes, sessions.store.revision) { _, _, _ -> }.collect { render() }
+      combine(controller.state, controller.right.changes) { _, _ -> }.collect { render() }
+    }
+    scope.launch {
+      // The record of the thread is read off the UI thread: the store answers under a lock that reads of the disk hold.
+      sessions.store.revision.collectLatest {
+        val read = withContext(Dispatchers.IO) { sessions.store.get(threadId) }
+        record = read
+        recordRead = true
+        render()
+      }
     }
     scope.launch {
       // How many comments wait for the next message of this thread. Read from disk, off the UI thread.
@@ -376,11 +392,12 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private fun platformToolbarShown(): Boolean = panel?.let { UIUtil.findComponentOfType(it.component, DiffHeaderToolbarPanel::class.java)?.parent?.isVisible } == true
 
   private fun render() {
-    val record = sessions.store.get(threadId)
+    val record = record
     val state = controller.state.value?.takeIf { it.threadId == threadId && !it.scratch }
     val choice = controller.right.choiceOf(threadId)
     val settled = record?.state == ThreadState.SETTLED
-    if (record == null || settled) {
+    // Before the record was read once nothing is said about the thread.
+    if (recordRead && (record == null || settled)) {
       thread = null
       files = emptyList()
       change = null
@@ -411,12 +428,16 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     val base = changes?.base
     if (sentence != null || found == null || base == null) {
       wanted.value = null
-      // While the list is read again, the diff of the same file stays; any other sentence takes it off the screen.
-      if (!(sentence == "" && shown?.path == path)) clearDiff(sentence.orEmpty())
+      // While the list is read again, the diff of the same file in the same scope stays; anything else takes it off the screen.
+      val on = shown
+      if (!(sentence == "" && diffStays(on?.path, on?.scope, on?.base, path, scopeNow, null))) clearDiff(sentence.orEmpty())
     }
     else {
+      // Another file, scope or commit was chosen: the diff of before goes at once, and is not seen under the new labels.
+      val on = shown
+      if (on != null && !diffStays(on.path, on.scope, on.base, path, scopeNow, base)) clearDiff("")
       // A hidden tab reads no file: the diff is read when the tab is back on screen.
-      wanted.value = if (isShowing) DiffKey(threadId, state.folder, base, found, state.folderReads) else null
+      wanted.value = if (isShowing) DiffKey(threadId, state.folder, base, found, state.folderReads, scopeNow) else null
     }
     fillControls(state, changes?.base)
   }
@@ -472,10 +493,11 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       return
     }
     val current = shown
-    // The same two texts: the diff stays as it is, with its scroll position and its selection.
-    if (current != null && current.threadId == key.threadId && current.path == key.change.path && current.before == read.before && current.after == read.after) return
+    // The same two texts of the same comparison: the diff stays as it is, with its scroll position and its selection.
+    if (current != null && current.threadId == key.threadId && current.path == key.change.path && current.scope == key.scope && current.base == key.base &&
+        current.before == read.before && current.after == read.after) return
     closeComment()
-    shown = ShownDiff(key.threadId, key.workDir, key.change.path, read.before, read.after)
+    shown = ShownDiff(key.threadId, key.workDir, key.change.path, read.before, read.after, key.scope, key.base)
     loaded = read
     request(read)
   }
@@ -749,8 +771,8 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
 
   /** Whether the thread of this tab takes a message now: it is there, not settled, and its agent is known. */
   private fun takesMessage(): Boolean {
-    val record = sessions.store.get(threadId) ?: return false
-    return record.state != ThreadState.SETTLED && j3.agents.AgentDefinitions.byId(record.agentId) != null
+    val known = record ?: return false
+    return known.state != ThreadState.SETTLED && j3.agents.AgentDefinitions.byId(known.agentId) != null
   }
 
   /** For the key of "Comment for Agent…": the box for the lines that are selected, or for the line the caret is in. */
@@ -881,8 +903,8 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
         when {
           added == null -> "The comment could not be saved."
           !sendNow -> "Added. It goes to the agent with your next message."
-          // Looked at again here: the thread may have been settled while the box was open.
-          !takesMessage() -> j3.review.sentNote(j3.review.Sent.NOTHING)
+          // Asked of the store here, off the UI thread: the thread may have been settled or deleted while the box was open.
+          sessions.store.get(on.threadId).let { it == null || it.state == ThreadState.SETTLED || j3.agents.AgentDefinitions.byId(it.agentId) == null } -> j3.review.sentNote(j3.review.Sent.NOTHING)
           else -> j3.review.sentNote(runCatching { j3.review.sendPending(sessions.get(on.threadId), sessions.comments, on.threadId, text = "", only = setOf(added.id)) }.getOrDefault(j3.review.Sent.NOTHING))
         }
       }

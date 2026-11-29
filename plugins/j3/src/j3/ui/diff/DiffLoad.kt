@@ -8,7 +8,11 @@ import j3.ui.right.changedText
 import java.nio.file.Path
 
 /** Which diff a tab wants on screen. [reads] goes up when the folder was read again: the file may differ although its counts do not. */
-internal data class DiffKey(val threadId: String, val workDir: String, val base: String, val change: FileChange, val reads: Long)
+internal data class DiffKey(
+  val threadId: String, val workDir: String, val base: String, val change: FileChange, val reads: Long,
+  /** The scope the file is compared in. */
+  val scope: j3.ui.right.ChangeScope = j3.ui.right.ChangeScope.SINCE_START,
+)
 
 /** The two sides of a diff as read, or why there is none to show. */
 internal class LoadedDiff(val key: DiffKey, val before: String, val after: String, val problem: String?)

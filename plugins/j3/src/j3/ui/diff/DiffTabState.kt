@@ -98,3 +98,12 @@ fun diffTabSentence(thread: Boolean, settled: Boolean, path: String?, read: Bool
  * diff tab has the focus. Everywhere else it stays the key of the threads.
  */
 fun keyGoesToFile(focusInDiffTab: Boolean): Boolean = focusInDiffTab
+
+/**
+ * Whether the diff on screen stays while the tab goes on with [path] in [scope], measured from the commit [base]:
+ * only when it is the diff of that file, in that scope, from that commit. [base] is null while the list is read
+ * again. For anything else the diff of before is taken off the screen at once, so it is never seen under the
+ * name of another file or another scope.
+ */
+fun diffStays(shownPath: String?, shownScope: ChangeScope?, shownBase: String?, path: String?, scope: ChangeScope, base: String?): Boolean =
+  shownPath != null && shownPath == path && shownScope == scope && (base == null || base == shownBase)

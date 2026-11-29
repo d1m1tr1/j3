@@ -113,6 +113,23 @@ class DiffTabStateTest {
   }
 
   @Test
+  fun `the diff on screen stays only while it is the diff of what is chosen`() {
+    fun stays(path: String? = "src/a.kt", scope: ChangeScope = ChangeScope.BRANCH, base: String? = "608e29d") =
+      diffStays("src/a.kt", ChangeScope.BRANCH, "608e29d", path, scope, base)
+    // The folder was read again, or the list is on its way: the same file in the same scope stays, with its scroll position.
+    assertEquals(true, stays())
+    assertEquals(true, stays(base = null))
+    // Another file, another scope, or another commit to compare with: the diff of before is taken off at once.
+    assertEquals(false, stays(path = "src/b.kt"))
+    assertEquals(false, stays(path = null))
+    assertEquals(false, stays(scope = ChangeScope.UNCOMMITTED))
+    assertEquals(false, stays(scope = ChangeScope.UNCOMMITTED, base = null))
+    assertEquals(false, stays(base = "74145a5"))
+    // Nothing is on screen: nothing stays.
+    assertEquals(false, diffStays(null, null, null, "src/a.kt", ChangeScope.BRANCH, "608e29d"))
+  }
+
+  @Test
   fun `the layout is side by side at first, and what was kept after that`() {
     assertEquals(DiffLayout.SIDE_BY_SIDE, diffLayout(null))
     assertEquals(DiffLayout.SIDE_BY_SIDE, diffLayout("nonsense"))

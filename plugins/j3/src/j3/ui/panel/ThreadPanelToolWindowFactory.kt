@@ -93,8 +93,10 @@ internal class ThreadPanelController(private val project: Project, private val s
 
   /** Brings the diff tab of [threadId] to the front. It shows the file that is chosen for the thread in Changes. */
   fun openDiffTab(threadId: String) {
-    scope.launch(Dispatchers.EDT) {
-      if (!project.isDisposed && sessions.store.get(threadId) != null) project.service<j3.ui.diff.DiffTabs>().open(threadId)
+    scope.launch(Dispatchers.IO) {
+      // The store is asked off the UI thread; the tab is opened on it.
+      if (sessions.store.get(threadId) == null) return@launch
+      withContext(Dispatchers.EDT) { if (!project.isDisposed) project.service<j3.ui.diff.DiffTabs>().open(threadId) }
     }
   }
 
