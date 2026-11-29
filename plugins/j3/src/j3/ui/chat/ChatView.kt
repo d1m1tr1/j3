@@ -411,8 +411,6 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
   val offer = userRowOffer(item, running, hovered, focused)
   val focus = userRowFocus(item)
   val ring = if (focused) colors.outlines.focused else androidx.compose.ui.graphics.Color.Transparent
-  // The row's own: going back is worked out and asked about even when the link has gone from under the pointer.
-  val scope = rememberCoroutineScope()
   val shape = RoundedCornerShape(10.dp)
   Column(
     Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus },
@@ -441,7 +439,9 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
       if (offer.steer) Text("Steer", color = colors.text.info, fontSize = 12.sp)
       if (offer.copy) CopyLink(item.text)
       if (offer.edit) EditFromHereLink {
-        scope.launch {
+        // The tab's own scope: going back is worked out and asked about even when the link has gone from under the
+        // pointer, or the row has been scrolled out of sight.
+        model.launch {
           // Worked out off the UI thread; the dialog is the platform's own, on it.
           val rewind = model.rewindOffer(item.key) ?: return@launch
           val restore = withContext(Dispatchers.EDT) { askRewind(rewindDialog(rewind)) } ?: return@launch

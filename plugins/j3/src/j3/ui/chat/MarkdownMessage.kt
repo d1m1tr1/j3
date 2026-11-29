@@ -149,9 +149,8 @@ private fun CodeBlock(block: MarkdownPart.Code) {
   val code = block.code
   val fileName = remember(block.language) { languageFor(block.language) }
   val generation by CodeColors.generation.collectAsState()
-  var colored by remember(fileName, generation) {
-    mutableStateOf(fileName?.let { name -> CodeColors.cache.get(code, name, generation)?.let { ColoredCode(Highlighted(code, it), null, null) } })
-  }
+  // Plain at first, also for a block whose colours are kept: its texts are made off the UI thread like any other's.
+  var colored by remember(fileName, generation) { mutableStateOf<ColoredCode?>(null) }
   val latest = rememberUpdatedState(code)
   if (fileName != null) LaunchedEffect(fileName, generation) {
     var last: Long? = null
@@ -171,7 +170,7 @@ private fun CodeBlock(block: MarkdownPart.Code) {
   val shown = colored
   val text = remember(code, shown) {
     when (drawnAs(code, shown?.colors)) {
-      Drawn.SAME -> shown?.whole ?: codeText(code, shown?.colors?.spans.orEmpty())
+      Drawn.SAME -> shown?.whole ?: AnnotatedString(code)
       Drawn.GROWN -> shown?.settled?.plus(AnnotatedString(code.substring(shown.colors.code.length))) ?: AnnotatedString(code)
       Drawn.PLAIN -> AnnotatedString(code)
     }
@@ -213,9 +212,9 @@ private fun CodeBlock(block: MarkdownPart.Code) {
 
 /**
  * What was coloured last, with the texts to draw made off the UI thread: [whole] for the very text, [settled] for
- * when it has grown since. Both are null for colours taken from the cache when the block is first drawn.
+ * when it has grown since.
  */
-private class ColoredCode(val colors: Highlighted, val whole: AnnotatedString?, val settled: AnnotatedString?)
+private class ColoredCode(val colors: Highlighted, val whole: AnnotatedString, val settled: AnnotatedString)
 
 /** The code with its spans as the text to draw. */
 private fun codeText(code: String, spans: List<Span>): AnnotatedString {
