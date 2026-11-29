@@ -23,6 +23,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The review comments waiting to be sent, for all threads. */
   val comments: ReviewComments = ReviewComments()
 
+  /** The changed files marked as viewed, for all threads. */
+  val viewed: j3.review.ViewedMarks = j3.review.ViewedMarks()
+
   private val ending = EndingAgents()
 
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */

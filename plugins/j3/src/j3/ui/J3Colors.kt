@@ -111,6 +111,9 @@ object J3Colors {
   val markGround: JBColor = of(J3Palette.markGround)
   val markText: JBColor = of(J3Palette.markText)
   val tick: JBColor = of(J3Palette.tick)
+
+  /** The filled part of the bar of the viewed files: the colour of a link. */
+  val viewedBar: JBColor = of(J3Palette.link)
 }
 
 /** The theme's keys for the colours of [J3Palette] that a theme has. */

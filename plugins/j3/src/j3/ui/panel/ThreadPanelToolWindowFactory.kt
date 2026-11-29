@@ -104,7 +104,40 @@ internal class ThreadPanelController(private val project: Project, private val s
     val headBranch: String? = null,
     /** The branch that the scope Branch compares with, what the thread's branch has that it lacks, and the commit the folder is at. */
     val branchBase: String? = null, val branchScope: j3.changes.ThreadChanges? = null, val head: String? = null,
+    /** The marked files that are still what they were. */
+    val viewed: Set<String> = emptySet(),
   )
+
+  /**
+   * The files of [thread] that are marked as viewed and still are what they were. Only the marked files are read.
+   * A mark of a file that is something else now is deleted. Reads the disk: not for the UI thread.
+   */
+  private fun viewedOf(thread: j3.threads.J3Thread): Set<String> {
+    val saved = sessions.viewed.marks(thread.id)
+    if (saved.isEmpty()) return emptySet()
+    val folder = java.nio.file.Path.of(thread.workDir)
+    val now = saved.keys.associateWith { j3.review.fingerprint(folder, it) }
+    val stale = j3.review.viewedStale(saved, now)
+    if (stale.isNotEmpty()) sessions.viewed.keep(thread.id, saved.keys - stale)
+    return j3.review.viewedNow(saved, now)
+  }
+
+  /**
+   * Marks the file at [path] of the thread [threadId] as viewed, or takes the mark back, and reads the folder again.
+   * The mark holds for the bytes the file has now. A file that cannot be read is not marked, and Changes says so.
+   */
+  fun setViewed(threadId: String, path: String, viewed: Boolean) {
+    scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId) ?: return@launch
+      if (!viewed) sessions.viewed.unmark(threadId, path)
+      else {
+        val now = j3.review.fingerprint(java.nio.file.Path.of(thread.workDir), path)
+        if (now == null) right.choose(threadId) { it.copy(notice = "$path cannot be read, so it is not marked as viewed.") }
+        else sessions.viewed.mark(threadId, path, now)
+      }
+      refresh()
+    }
+  }
 
   /**
    * The branch that the scope Branch compares [thread] with. A name is looked up as a branch before it counts. A
@@ -447,8 +480,9 @@ internal class ThreadPanelController(private val project: Project, private val s
       val snapshots = if (!details) null else if (!repository) emptyList() else runCatching { snapshotFacts(thread) }.getOrNull()
       // For the title bar, which is always on screen: one short command, and none for a thread with a branch of its own.
       val head = if (thread.branch != null) null else runCatching { j3.git.runGit(thread.workDir, "symbolic-ref", "--short", "-q", "HEAD").takeIf { it.ok }?.output?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+      val viewed = if (!wanted.viewed) emptySet() else runCatching { viewedOf(thread) }.getOrDefault(emptySet())
       FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir, headBranch = head,
-                  branchBase = branchBase, branchScope = branchScope, head = headCommit)
+                  branchBase = branchBase, branchScope = branchScope, head = headCommit, viewed = viewed)
     }
   }
 
@@ -480,7 +514,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       }
       threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch,
                        snapshots = read?.snapshots, repository = read?.repository ?: true, turnSnapshot = turn, thisTurn = read?.thisTurn?.takeIf { current },
-                       headBranch = read?.headBranch, branchBase = read?.branchBase, branchScope = read?.branchScope, head = read?.head)
+                       headBranch = read?.headBranch, branchBase = read?.branchBase, branchScope = read?.branchScope, head = read?.head, viewed = read?.viewed.orEmpty())
     }
   }
 

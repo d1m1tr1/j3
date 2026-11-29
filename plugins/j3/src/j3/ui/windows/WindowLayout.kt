@@ -109,6 +109,8 @@ data class FolderReads(
   /** The scripts of `j3.json`, and what the worktree holds that is not saved. */
   val scripts: Boolean,
   val snapshots: Boolean,
+  /** The files that are marked as viewed are read, to see whether each is still what it was. */
+  val viewed: Boolean = false,
 )
 
 /**
@@ -127,6 +129,7 @@ fun folderReads(scope: ChangeScope, shown: Set<J3Window>): FolderReads {
     branch = changes || details,
     scripts = details,
     snapshots = details,
+    viewed = changes,
   )
 }
 

@@ -126,6 +126,7 @@ internal class DevCommands : ProjectActivity {
           "changes" -> changes(project)
           "changes-turn" -> changesTurn(project)
           "junk" -> junk(project)
+          "viewed" -> viewed(project)
           "dev-clean" -> devClean(project)
           "comment" -> comment(project)
           "queue" -> queue(project)
@@ -960,6 +961,44 @@ internal class DevCommands : ProjectActivity {
     val status = withContext(Dispatchers.EDT) { tab?.describe()?.substringAfter(" status=") }
     val written = withContext(Dispatchers.IO) { runCatching { Files.readString(java.nio.file.Path.of(folder, ".gitignore")) }.getOrNull() }
     LOG.info("j3 dev junk: hidden=[$hidden] shown=[$shown] ignored=[$ignored] status=$status gitignore=${written?.lines()}")
+  }
+
+  /**
+   * A Replay thread in its own worktree of the dev repository with three new files. Two are marked as viewed, then
+   * one of the two is changed. One line says the bar, the line and the rows after each step, and the menu of a row.
+   */
+  private suspend fun viewed(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(devRepository(), AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val folder = sessions.store.get(thread.id)?.worktreePath
+    if (folder == null) {
+      LOG.info("j3 dev viewed: no worktree")
+      return
+    }
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(java.nio.file.Path.of(folder, "src"))
+      for (name in listOf("src/a.txt", "src/b.txt", "c.txt")) Files.writeString(java.nio.file.Path.of(folder, name), "one\n")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.refresh()
+    delay(3500)
+    val tab = changesTab(project)
+    suspend fun seen() = withContext(Dispatchers.EDT) { tab?.describe()?.let { "${it.substringAfter(" viewed=").substringBefore(" junk=")} rows=${tab.describeRows()}" } }
+    val none = seen()
+    withContext(Dispatchers.EDT) { tab?.setViewed("src/a.txt", true); tab?.setViewed("c.txt", true) }
+    delay(3500)
+    val two = seen()
+    val menu = withContext(Dispatchers.EDT) { tab?.describeRowMenu("src/a.txt") to tab?.describeRowMenu("src/b.txt") }
+    withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(folder, "src/a.txt"), "changed\n") }
+    controller.refresh()
+    delay(3500)
+    val changed = seen()
+    val saved = withContext(Dispatchers.IO) { sessions.viewed.marks(thread.id).keys }
+    LOG.info("j3 dev viewed: none=[$none] two=[$two] menu=$menu changed=[$changed] saved=$saved")
   }
 
   /** A thread on the dev repository with one edited and one new file: lists them and opens the edit as a diff. */

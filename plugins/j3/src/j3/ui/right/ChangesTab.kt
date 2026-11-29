@@ -86,6 +86,8 @@ internal class ChangesTabActions(
   val dismissPush: (threadId: String) -> Unit = {},
   /** Opens a web address in the browser. */
   val browse: (String) -> Unit = {},
+  /** Marks a file of a thread as viewed, or takes the mark back. */
+  val setViewed: (threadId: String, path: String, viewed: Boolean) -> Unit = { _, _, _ -> },
 )
 
 /** The line under Commit… and Push about a thread's push, and the buttons that go with it: label to what it does. */
@@ -195,6 +197,29 @@ private class ChangeRowView : JPanel(BorderLayout(JBUI.scale(6), 0)), ListCellRe
   }
 }
 
+/** The bar of the viewed files: 4 px high, [share] of it filled. */
+private class ViewedBar : javax.swing.JComponent() {
+  var share = 0f
+
+  override fun getPreferredSize() = java.awt.Dimension(JBUI.scale(40), JBUI.scale(4))
+
+  override fun paintComponent(g: java.awt.Graphics) {
+    val g2 = g.create() as java.awt.Graphics2D
+    try {
+      g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+      val arc = height
+      g2.color = J3Colors.hover
+      g2.fillRoundRect(0, 0, width, height, arc, arc)
+      val filled = (width * share).toInt().coerceAtLeast(if (share > 0f) height else 0)
+      g2.color = J3Colors.viewedBar
+      if (filled > 0) g2.fillRoundRect(0, 0, filled, height, arc, arc)
+    }
+    finally {
+      g2.dispose()
+    }
+  }
+}
+
 /** Which diff the tab wants on screen. [reads] goes up when the folder was read again: the file may differ although its counts do not. */
 private data class DiffKey(val threadId: String, val workDir: String, val base: String, val change: FileChange, val reads: Long)
 
@@ -225,6 +250,17 @@ internal class ChangesTab(
     isOpaque = false
     add(counts, BorderLayout.WEST)
     add(branchCount, BorderLayout.EAST)
+  }
+
+  /** How many of the listed files are viewed, as a bar and a line. Drawn only when a file is viewed, as board 2 has it. */
+  private val viewedBar = ViewedBar()
+  private val viewedWords = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+  private val viewedPanel = JPanel(BorderLayout(0, JBUI.scale(3))).apply {
+    isOpaque = false
+    border = JBUI.Borders.empty(0, 12, 8, 12)
+    add(viewedBar, BorderLayout.NORTH)
+    add(viewedWords, BorderLayout.CENTER)
+    isVisible = false
   }
 
   /** Whether the folder was being read when the window was last filled. */
@@ -331,6 +367,7 @@ internal class ChangesTab(
     UIUtil.findComponentOfType(diff.component, DiffHeaderToolbarPanel::class.java)?.parent?.isVisible = false
     val top = JPanel(VerticalLayout(JBUI.scale(4))).apply {
       add(summaryLine.apply { border = JBUI.Borders.empty(0, 12, 2, 12) })
+      add(viewedPanel)
       add(note.apply { border = JBUI.Borders.empty(0, 12) })
       add(listScroll)
     }
@@ -434,7 +471,7 @@ internal class ChangesTab(
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
     "files=${state?.files?.map { it.path }.orEmpty()} rows=${describeRows()} grouped=$grouped header=[${describeHeader()}] selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
-    "note=${state?.note} junk='${describeJunk()}' diff=${shown?.path} viewer=${viewer != null} " +
+    "note=${state?.note} viewed='${viewedWords.text}' bar=${if (viewedPanel.isVisible) "%.2f".format(java.util.Locale.ROOT, viewedBar.share) else "none"} junk='${describeJunk()}' diff=${shown?.path} viewer=${viewer != null} " +
     "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' toolbar=[${describeToolbar()}] " +
     "commit=${if (commitButton.isVisible) "'${commitButton.toolTipText}'" else "hidden"} pushTip='${pushButton.toolTipText}' message='${message.text}' status='${status.text}'"
 
@@ -470,6 +507,19 @@ internal class ChangesTab(
       CHANGES_COLLAPSE_ALL -> now?.let { choices.choose(it.threadId) { choice -> choice.copy(collapsed = groupKeys(state?.files.orEmpty())) } }
     }
     render(threadState.value, lastBusy)
+  }
+
+  /** Fills the bar and the line of the viewed files: [viewed] of the [total] files that are listed. */
+  private fun showViewed(viewed: Int, total: Int) {
+    viewedPanel.isVisible = viewed > 0
+    viewedBar.share = j3.review.viewedShare(viewed, total)
+    viewedWords.text = if (viewed > 0) j3.review.viewedText(viewed, total) else ""
+    viewedBar.repaint()
+  }
+
+  /** Marks the file at [path] of the thread that is shown as viewed, or takes the mark back. */
+  fun setViewed(path: String, viewed: Boolean) {
+    thread?.threadId?.let { actions.setViewed(it, path, viewed) }
   }
 
   /** The line about junk as it is drawn: its words and its links; empty when it is not drawn. */
@@ -517,6 +567,7 @@ internal class ChangesTab(
       "Open Diff" to { thread?.threadId?.let { id -> choices.choose(id) { it.copy(selected = path, notice = null) } }; Unit },
       // A file that is gone has nothing to open.
       ("Open in Editor" to { openInEditor(path) }).takeIf { row.change.kind != ChangeKind.DELETED },
+      (if (row.viewed) "Mark as Not Viewed" else "Mark as Viewed") to { setViewed(path, !row.viewed) },
       "Copy Path" to { thread?.let { com.intellij.openapi.ide.CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(Path.of(it.folder, path).toString())) }; Unit },
     )
   }
@@ -602,6 +653,7 @@ internal class ChangesTab(
       fill(emptyList(), null)
       showSummary(null, false)
       showJunk(null, false)
+      showViewed(0, 0)
       note.text = ""
       note.isVisible = false
       commitButton.isVisible = false
@@ -623,7 +675,8 @@ internal class ChangesTab(
     note.text = state.note.orEmpty()
     note.isVisible = state.note != null
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
-    fill(changeTree(state.files, grouped, choice.collapsed, emptySet()), state.selected)
+    fill(changeTree(state.files, grouped, choice.collapsed, now.viewed), state.selected)
+    showViewed(state.files.count { it.path in now.viewed }, state.files.size)
     showJunk(changes, choice.showJunk)
     commitButton.isVisible = true
     val change = state.files.firstOrNull { it.path == state.selected }

@@ -51,6 +51,8 @@ data class ThreadPanelState(
   val branchScope: ThreadChanges? = null,
   /** The commit the folder is at, as its first 7 characters; null while it is not read, and when there is none. */
   val head: String? = null,
+  /** The paths of the thread's folder that are marked as viewed and are still what they were when marked. */
+  val viewed: Set<String> = emptySet(),
   /** The agent with the model and effort picked for the thread. */
   val agent: String = "",
   /** When the thread was made and how many turns it has had. */
@@ -129,7 +131,7 @@ fun threadPanelState(
   snapshots: List<SnapshotFacts>? = null, repository: Boolean = true,
   turnSnapshot: j3.changes.TurnSnapshot = j3.changes.TurnSnapshot.None, thisTurn: ThreadChanges? = null,
   headBranch: String? = null,
-  branchBase: String? = null, branchScope: ThreadChanges? = null, head: String? = null,
+  branchBase: String? = null, branchScope: ThreadChanges? = null, head: String? = null, viewed: Set<String> = emptySet(),
 ): ThreadPanelState? {
   if (thread == null) return null
   val scratch = Scratch.isScratch(thread.projectPath)
@@ -177,6 +179,7 @@ fun threadPanelState(
     branchBase = if (scratch) null else branchBase,
     branchScope = if (scratch || branchBase == null) null else branchScope,
     head = if (scratch) null else head?.take(SHORT_ID),
+    viewed = if (scratch) emptySet() else viewed,
     agent = listOfNotNull(AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, thread.modelId, thread.effortId).joinToString(" · "),
     started = startedText(thread.createdAt, nowSeconds * 1000, turns, zone),
     folderReads = folderReads,

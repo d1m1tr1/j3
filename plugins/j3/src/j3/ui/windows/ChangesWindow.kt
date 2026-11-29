@@ -24,6 +24,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
         commit = controller.actions.commit, refresh = controller::refresh,
         askPush = controller::askPush, confirmPush = controller::confirmPush, dismissPush = controller::dismissPush,
         browse = { com.intellij.ide.BrowserUtil.browse(it) },
+        setViewed = controller::setViewed,
       ),
       comments = { ThreadSessions.getInstance().comments },
       pushes = controller.pushes.states,

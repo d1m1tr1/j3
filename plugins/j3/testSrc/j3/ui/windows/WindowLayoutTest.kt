@@ -82,12 +82,12 @@ class WindowLayoutTest {
     assertEquals(FolderReads(sinceStart = false, uncommitted = false, thisTurn = false, branchScope = false, branchBase = false, branch = false, scripts = false, snapshots = false), hidden)
     // Changes reads the list of its scope, the list since the start for the line "branch: N files", and how the branch stands.
     // It also reads which branch the scope Branch would compare with: the drop-down offers the scope by it.
-    assertEquals(FolderReads(sinceStart = true, uncommitted = true, thisTurn = false, branchScope = false, branchBase = true, branch = true, scripts = false, snapshots = false),
+    assertEquals(FolderReads(sinceStart = true, uncommitted = true, thisTurn = false, branchScope = false, branchBase = true, branch = true, scripts = false, snapshots = false, viewed = true),
                  folderReads(ChangeScope.UNCOMMITTED, setOf(J3Window.CHANGES)))
-    assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = true, branchScope = false, branchBase = true, branch = true, scripts = false, snapshots = false),
+    assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = true, branchScope = false, branchBase = true, branch = true, scripts = false, snapshots = false, viewed = true),
                  folderReads(ChangeScope.THIS_TURN, setOf(J3Window.CHANGES)))
     // The list of the branch is read only while its scope is picked.
-    assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = false, branchScope = true, branchBase = true, branch = true, scripts = false, snapshots = false),
+    assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = false, branchScope = true, branchBase = true, branch = true, scripts = false, snapshots = false, viewed = true),
                  folderReads(ChangeScope.BRANCH, setOf(J3Window.CHANGES)))
     // Files marks what changed since the start, and reads nothing else.
     assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = false, branchScope = false, branchBase = false, branch = false, scripts = false, snapshots = false),
@@ -97,6 +97,8 @@ class WindowLayoutTest {
                  folderReads(ChangeScope.UNCOMMITTED, setOf(J3Window.DETAILS)))
     assertEquals(FolderReads(sinceStart = false, uncommitted = false, thisTurn = false, branchScope = false, branchBase = false, branch = true, scripts = true, snapshots = true),
                  folderReads(ChangeScope.BRANCH, setOf(J3Window.DETAILS)))
+    // A hidden Changes window hashes no marked file: Files and Details do not show the marks.
+    assertEquals(false, folderReads(ChangeScope.SINCE_START, setOf(J3Window.FILES, J3Window.DETAILS)).viewed)
     // The windows that are not about a folder read nothing.
     assertEquals(hidden, folderReads(ChangeScope.SINCE_START, setOf(J3Window.THREADS, J3Window.TERMINAL, J3Window.GIT_LOG, J3Window.NOTIFICATIONS)))
   }
