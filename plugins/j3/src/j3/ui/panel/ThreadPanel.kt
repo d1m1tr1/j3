@@ -42,8 +42,8 @@ class ThreadPanelActions(
   val compareSnapshot: (Int) -> Unit = {},
   /** Asks, and then puts the files back to the snapshot with this number. */
   val restoreSnapshot: (Int) -> Unit = {},
-  /** Opens a file of the agent's setup as a tab, to be read. */
-  val openSetupFile: (java.nio.file.Path) -> Unit = {},
+  /** Opens a prose file of the agent's setup as a tab, to be read. Calls the second argument when the file may not be opened any more. */
+  val openSetupFile: (j3.setup.SetupFile, () -> Unit) -> Unit = { _, _ -> },
 )
 
 /** One fact as a row: what it is at the left, its value dim at the right. */

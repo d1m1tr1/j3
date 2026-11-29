@@ -98,6 +98,13 @@ class AgentSetupTest {
     // No value of any setting is in what was read, and nothing of the account file.
     assertFalse(secret in everything(setup))
     assertFalse("account-only" in everything(setup))
+    // A row read from a settings file keeps no file: only a prose file is kept, to be opened.
+    for (group in listOf(SetupGroup.PLUGINS, SetupGroup.MCP, SetupGroup.HOOKS)) assertEquals(emptyList<Path>(), setup.groups[group]!!.mapNotNull { it.file }, group.title)
+    for ((group, rows) in setup.groups) for (row in rows) row.file?.let { assertTrue(opens(group, it), "$group $it") }
+    assertEquals(listOf(home.resolve(".claude"), folder, plugin.toRealPath()), setup.roots)
+    val view = setupView(setup, emptyList())
+    assertEquals(listOf("Instructions", "Skills", "Commands", "Subagents"), view.filter { shown -> shown.rows.any { it.file != null } }.map { it.title })
+    assertEquals(setup.roots, view.first().roots)
   }
 
   @Test
@@ -180,13 +187,15 @@ class AgentSetupTest {
     assertEquals(listOf("AGENTS.override.md", "AGENTS.md", "AGENTS.md"), names(setup, SetupGroup.INSTRUCTIONS))
     assertEquals(listOf("", "repo", ""), setup.groups[SetupGroup.INSTRUCTIONS]!!.map { it.detail })
     assertEquals(listOf("lint", "mine"), names(setup, SetupGroup.SKILLS))
-    assertEquals(listOf("github", "my server", "local"), names(setup, SetupGroup.MCP))
+    assertEquals(listOf("github", "(unnamed)", "local"), names(setup, SetupGroup.MCP))
     assertEquals(listOf("helper"), names(setup, SetupGroup.PLUGINS))
     assertEquals(listOf("reviewer"), names(setup, SetupGroup.SUBAGENTS))
     assertEquals(listOf("hooks are set"), names(setup, SetupGroup.HOOKS))
     assertNull(setup.groups[SetupGroup.COMMANDS])
     assertFalse(secret in everything(setup))
     assertTrue(setupReaderFor("codex") is CodexSetupReader)
+    for (group in listOf(SetupGroup.PLUGINS, SetupGroup.MCP, SetupGroup.HOOKS, SetupGroup.SUBAGENTS)) assertEquals(emptyList<Path>(), setup.groups[group]!!.mapNotNull { it.file }, group.title)
+    assertEquals(listOf(home.resolve(".codex"), home.resolve(".agents"), repo), setup.roots)
   }
 
   @Test
@@ -207,10 +216,11 @@ class AgentSetupTest {
     assertEquals(listOf("CLAUDE.local.md"), names(ClaudeSetupReader().read(home, folder), SetupGroup.INSTRUCTIONS))
     assertNull(CodexSetupReader().read(home, folder).groups[SetupGroup.INSTRUCTIONS])
     // Asked again where a file is opened: whatever named it.
-    assertFalse(safeToOpen(folder.resolve("CLAUDE.md")))
-    assertFalse(safeToOpen(account))
-    assertFalse(safeToOpen(dir.resolve("not-there.md")))
-    assertTrue(safeToOpen(folder.resolve("CLAUDE.local.md")))
+    val roots = listOf(folder, home.resolve(".claude"))
+    assertNull(fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, folder.resolve("CLAUDE.md"), roots)))
+    assertNull(fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, account, roots + home)))
+    assertNull(fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, folder.resolve("not-there.md"), roots)))
+    assertEquals(folder.resolve("CLAUDE.local.md").toRealPath(), fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, folder.resolve("CLAUDE.local.md"), roots)))
   }
 
   @Test
@@ -239,5 +249,138 @@ class AgentSetupTest {
     val home = Files.createDirectories(dir.resolve("home"))
     write(home, ".claude/skills/quiet/SKILL.md", "---\nname:\ndescription: x\n---\n")
     assertEquals(listOf("quiet"), names(ClaudeSetupReader().read(home, Files.createDirectories(dir.resolve("work"))), SetupGroup.SKILLS))
+  }
+
+  @Test
+  fun `only a row of a prose file opens`() {
+    for (name in listOf("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md")) assertTrue(opens(SetupGroup.INSTRUCTIONS, Path.of("/r", name)), name)
+    assertTrue(opens(SetupGroup.SKILLS, Path.of("/r/.claude/skills/tidy/SKILL.md")))
+    assertTrue(opens(SetupGroup.SUBAGENTS, Path.of("/r/.claude/agents/reviewer.md")))
+    assertTrue(opens(SetupGroup.COMMANDS, Path.of("/r/.claude/commands/ship.md")))
+    // A kind whose rows come from a settings file opens nothing, whatever the file.
+    for (group in listOf(SetupGroup.PLUGINS, SetupGroup.MCP, SetupGroup.HOOKS)) {
+      for (name in listOf("x.md", "SKILL.md", "CLAUDE.md", ".mcp.json", "config.toml")) assertFalse(opens(group, Path.of("/r", name)), "$group $name")
+    }
+    // A settings or config file opens for no kind.
+    for (group in SetupGroup.entries) {
+      for (name in listOf(".mcp.json", "settings.json", "settings.local.json", "hooks.json", "config.toml", "installed_plugins.json", "plugin.json", ".claude.json", "auth.json")) {
+        assertFalse(opens(group, Path.of("/r", name)), "$group $name")
+      }
+    }
+    assertFalse(opens(SetupGroup.INSTRUCTIONS, Path.of("/r/notes.md")))
+    assertFalse(opens(SetupGroup.SKILLS, Path.of("/r/skills/tidy/README.md")))
+    assertFalse(opens(SetupGroup.SUBAGENTS, Path.of("/r/agents/token.md")))
+  }
+
+  @Test
+  fun `the view keeps a file only for a row that opens`() {
+    val skills = listOf(SetupRow("tidy", file = Path.of("/r/s/SKILL.md")), SetupRow("odd", file = Path.of("/r/s/settings.json")))
+    val setup = AgentSetup(mapOf(SetupGroup.MCP to listOf(SetupRow("github", file = Path.of("/r/.mcp.json"))), SetupGroup.SKILLS to skills), listOf(Path.of("/r")))
+    val view = setupView(setup, emptyList())
+    assertEquals(listOf(Path.of("/r/s/SKILL.md"), null), view[0].rows.map { it.file })
+    assertEquals(listOf<Path?>(null), view[1].rows.map { it.file })
+  }
+
+  @Test
+  fun `a file is opened only while it is a prose file inside a scanned folder, links resolved`(@TempDir dir: Path) {
+    val repo = Files.createDirectories(dir.resolve("repo")).toRealPath()
+    val outside = Files.createDirectories(dir.resolve("outside")).toRealPath()
+    val roots = listOf(repo)
+    val plain = write(repo, "AGENTS.md", "rules")
+    assertTrue(safeToOpen(plain, roots, SetupGroup.INSTRUCTIONS))
+    assertEquals(plain, fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, plain, roots)))
+    // The same file for a kind that opens nothing.
+    assertFalse(safeToOpen(plain, roots, SetupGroup.MCP))
+    assertNull(fileToOpen(SetupFile(SetupGroup.HOOKS, plain, roots)))
+
+    // The file was replaced by a link out of the scanned folders.
+    val target = write(outside, "notes.md", "elsewhere")
+    val out = Files.createSymbolicLink(repo.resolve("CLAUDE.md"), target)
+    assertFalse(safeToOpen(out.toRealPath(), roots, SetupGroup.INSTRUCTIONS))
+    assertFalse(safeToOpen(out, roots, SetupGroup.INSTRUCTIONS), "a link itself is no plain file")
+    assertNull(fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, out, roots)))
+
+    // A link that stays inside leads to a prose file: that file is opened, by its real path.
+    val shared = write(repo, "docs/rules.md", "shared")
+    val inside = Files.createSymbolicLink(repo.resolve("CLAUDE.local.md"), shared)
+    assertTrue(safeToOpen(inside.toRealPath(), roots, SetupGroup.INSTRUCTIONS))
+    assertEquals(shared, fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, inside, roots)))
+
+    // A link that stays inside and leads to a settings file.
+    val settings = write(repo, ".claude/settings.json", "{}")
+    Files.createDirectories(repo.resolve(".claude/agents"))
+    val toSettings = Files.createSymbolicLink(repo.resolve(".claude/agents/reviewer.md"), settings)
+    assertFalse(safeToOpen(toSettings.toRealPath(), roots, SetupGroup.SUBAGENTS))
+    assertNull(fileToOpen(SetupFile(SetupGroup.SUBAGENTS, toSettings, roots)))
+
+    // The file is gone; a folder stands where the file was; no folder was scanned; the file is in none.
+    assertFalse(safeToOpen(null, roots, SetupGroup.INSTRUCTIONS))
+    assertNull(fileToOpen(SetupFile(SetupGroup.SKILLS, repo.resolve("skills/gone/SKILL.md"), roots)))
+    val folder = Files.createDirectories(repo.resolve("skills/tidy/SKILL.md"))
+    assertFalse(safeToOpen(folder, roots, SetupGroup.SKILLS))
+    assertNull(fileToOpen(SetupFile(SetupGroup.SKILLS, folder, roots)))
+    assertFalse(safeToOpen(plain, emptyList(), SetupGroup.INSTRUCTIONS))
+    assertFalse(safeToOpen(target, roots, SetupGroup.INSTRUCTIONS))
+  }
+
+  @Test
+  fun `a line that looks like a header inside a multi-line string names no server`() {
+    val literal = "note = '''\n[mcp_servers.fake]\n'''\n[mcp_servers.real]\n"
+    assertEquals(listOf("real"), tomlTables(literal, "mcp_servers"))
+    val basic = "[mcp_servers.real]\nenv = \"\"\"\n[mcp_servers.\"$secret\"]\n[mcp_servers.fake]\n\"\"\"\n"
+    assertEquals(listOf("real"), tomlTables(basic, "mcp_servers"))
+    // Quotes at the end of a multi-line string, an escaped quote, a comment, and a string in a list over lines.
+    val odd = listOf(
+      "a = \"\"\"x\"\"\"\"\"", "b = \"q \\\" [mcp_servers.fake]\"", "# [mcp_servers.fake]", "c = [", "  \"x\", # [mcp_servers.fake]", "  '[mcp_servers.fake]',",
+      "]", "d = { e = \"]\", f = [1, 2] }", "when = 1979-05-27 07:32:00", "[mcp_servers.real] # the one", "",
+    ).joinToString("\n")
+    assertEquals(listOf("real"), tomlTables(odd, "mcp_servers"))
+    assertFalse(tomlHasTable(literal, "hooks"))
+    assertFalse(tomlHasTable("x = \"\"\"\n[hooks]\n\"\"\"\n", "hooks"))
+  }
+
+  @Test
+  fun `the headers of a config are read as headers`() {
+    assertEquals(listOf(TomlHeader(listOf("mcp_servers", "my-server", "env"), false)), tomlHeaders("[mcp_servers.\"my-server\".env]\nK = 1\n"))
+    assertEquals(listOf("my-server", "lit.eral", "bare"), tomlTables("[mcp_servers.\"my-server\"]\n[ mcp_servers . 'lit.eral' ]\r\n[mcp_servers.bare]", "mcp_servers"))
+    // A list of tables has no name of its own: what it holds is not looked at.
+    val agents = "[[agents]]\nname = \"$secret\"\n[[agents]]\nname = \"second\"\n"
+    assertEquals(listOf(TomlHeader(listOf("agents"), true), TomlHeader(listOf("agents"), true)), tomlHeaders(agents))
+    assertEquals(emptyList<String>(), tomlTables(agents, "agents"))
+    assertTrue(tomlHasTable(agents, "agents"))
+    assertTrue(tomlHasTable("[hooks.stop]\n", "hooks"))
+    assertFalse(tomlHasTable("[hooksmith]\n", "hooks"))
+    assertEquals(emptyList<TomlHeader>(), tomlHeaders(""))
+  }
+
+  @Test
+  fun `a config that cannot be followed gives nothing`() {
+    // The file ends inside a string: the header before it is not shown either.
+    for (text in listOf(
+      "[mcp_servers.a]\nx = \"\"\" never closed\n[mcp_servers.b]\n", "[mcp_servers.a]\nx = ''' never closed\n[mcp_servers.b]\n", "[mcp_servers.a]\nx = \"open\n[mcp_servers.b]\n",
+      "[mcp_servers.a]\nx = 'open\n", "[mcp_servers.a\n", "[mcp_servers.a]]\n", "[[mcp_servers.a]\n", "[mcp_servers.a]\njust words\n", "[mcp_servers.a] x = 1\n", "[mcp_servers.a]\nx = [1, 2\n",
+      "[mcp_servers.a]\nx = \n", "[mcp_servers.]\n", "[mcp_servers.a]\nx = \"\\",
+    )) {
+      assertNull(tomlHeaders(text), text)
+      assertEquals(emptyList<String>(), tomlTables(text, "mcp_servers"), text)
+      assertFalse(tomlHasTable(text, "mcp_servers"), text)
+    }
+    assertNull(tomlHeaders(null))
+    assertNull(tomlHeaders("x = " + "[".repeat(5000)))
+  }
+
+  @Test
+  fun `a name that is no plain name is shown as unnamed`() {
+    for (name in listOf("github", "my-server_2", "a.b", "x".repeat(31), "A".repeat(20) + "-" + "b".repeat(20))) assertEquals(name, shownName(name), name)
+    val token = "sk-" + "a1B2c3D4e5".repeat(4)
+    assertEquals(43, token.length)
+    for (name in listOf("my server", "x".repeat(300), "y-".repeat(40), token, "", "a/b", "ключ", "a\nb", "ghp_" + "Ab1".repeat(8), "0123456789abcdef".repeat(2), "sk-proj-abcdefghijklmnop")) {
+      assertEquals("(unnamed)", shownName(name), name)
+    }
+    // The same rule for a name taken from a config and from a JSON file.
+    assertEquals(listOf("(unnamed)", "(unnamed)", "ok"), tomlTables("[mcp_servers.\"my server\"]\n[mcp_servers.$token]\n[mcp_servers.ok]\n", "mcp_servers"))
+    assertEquals(listOf("(unnamed)", "db", "(unnamed)"), jsonNames("""{"mcpServers": {"$token": {}, "db": {}, "my server": {}}}""", "mcpServers"))
+    val plugins = installedPlugins("""{"plugins": {"$token@m": {"version": "$token"}, "p@m": {"version": "1.2.0"}}}""")
+    assertEquals(listOf(InstalledPlugin("(unnamed)", "", null), InstalledPlugin("p", "1.2.0", null)), plugins)
   }
 }

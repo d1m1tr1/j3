@@ -49,12 +49,16 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
 private fun withSetupFiles(project: Project, actions: j3.ui.panel.ThreadPanelActions) = j3.ui.panel.ThreadPanelActions(
   openTerminal = actions.openTerminal, projectCommands = actions.projectCommands, commit = actions.commit, gitLog = actions.gitLog, askUsage = actions.askUsage,
   compareSnapshot = actions.compareSnapshot, restoreSnapshot = actions.restoreSnapshot,
-  openSetupFile = { file ->
+  openSetupFile = { asked, moved ->
     com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-      // The file is one the reader named, inside a folder it scanned. It is found off the UI thread and opened on it.
-      // Asked again here, whatever made the row: an account or sign-in file, or a link to one, is never opened.
-      if (!j3.setup.safeToOpen(file)) return@executeOnPooledThread
-      val found = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)?.takeIf { !it.isDirectory } ?: return@executeOnPooledThread
+      // Asked at the click, whatever made the row: the real path of the file now, still a prose file in a scanned folder.
+      // That real path is opened, never the path of the row: a link is not followed a second time.
+      val real = j3.setup.fileToOpen(asked)
+      val found = real?.let { com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }?.takeIf { !it.isDirectory }
+      if (found == null) {
+        moved()
+        return@executeOnPooledThread
+      }
       com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
         if (!project.isDisposed) com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(found, true)
       }

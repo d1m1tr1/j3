@@ -915,11 +915,15 @@ internal class DevCommands : ProjectActivity {
       write(home, ".codex/config.toml", "[mcp_servers.github]\nenv = { TOKEN = \"fixture-secret-value\" }\n[plugins.helper]\n[agents.reviewer]\n[hooks]\n")
       write(work, ".agents/skills/lint/SKILL.md", "---\nname: lint\ndescription: Lints\n---\n")
     }
-    fun line(agent: String): String {
+    // For each agent: its groups, and the kinds whose rows open a file.
+    fun line(agent: String): Pair<String, String> {
       val view = j3.setup.setupView(j3.setup.setupReaderFor(agent)?.read(home, work), emptyList())
-      return view.joinToString("; ") { group -> "${group.title} ${group.count}${if (group.collapsed) " (closed)" else ""}: ${group.rows.take(3).joinToString(", ") { it.name }}" }
+      val groups = view.joinToString("; ") { group -> "${group.title} ${group.count}${if (group.collapsed) " (closed)" else ""}: ${group.rows.take(3).joinToString(", ") { it.name }}" }
+      return groups to view.filter { group -> group.rows.any { it.file != null } }.joinToString(", ") { it.title }
     }
-    val (claude, codex) = withContext(Dispatchers.IO) { line(AgentDefinitions.claude.id) to line("codex") }
+    val (ofClaude, ofCodex) = withContext(Dispatchers.IO) { line(AgentDefinitions.claude.id) to line("codex") }
+    val (claude, opens) = ofClaude
+    val (codex, codexOpens) = ofCodex
     val leaked = "fixture-secret-value" in claude || "fixture-secret-value" in codex
     // A Replay thread has no reader of its own: for this run its Details show Claude's setup from the fixtures.
     j3.setup.devSetup = AgentDefinitions.claude.id to work
@@ -927,7 +931,7 @@ internal class DevCommands : ProjectActivity {
     delay(2500)
     showWindow(project, j3.ui.windows.J3Window.DETAILS)
     delay(3000)
-    LOG.info("j3 dev details: home=${j3.setup.setupHome(System.getProperty("j3.home"), System.getProperty("user.home"))} claude=[$claude] codex=[$codex] valueShown=$leaked custom=[${j3.setup.setupView(null, listOf("help")).joinToString { it.title + " " + it.count }}]")
+    LOG.info("j3 dev details: home=${j3.setup.setupHome(System.getProperty("j3.home"), System.getProperty("user.home"))} claude=[$claude] opens=[$opens] codex=[$codex] codexOpens=[$codexOpens] valueShown=$leaked custom=[${j3.setup.setupView(null, listOf("help")).joinToString { it.title + " " + it.count }}]")
   }
 
   /**
