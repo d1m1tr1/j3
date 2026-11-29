@@ -144,6 +144,12 @@ private class J3ComboUI : BasicComboBoxUI() {
   override fun getPreferredSize(c: JComponent): Dimension = super.getPreferredSize(c).let { Dimension(it.width, fieldHeight()) }
 
   override fun createPopup(): ComboPopup = object : BasicComboPopup(comboBox) {
+    // A click on a select of one choice, which is plain text, opens nothing: the popup's own toggle comes here too.
+    override fun show() {
+      if ((comboBox as? J3ComboBox<*>)?.single == true) return
+      super.show()
+    }
+
     override fun configurePopup() {
       super.configurePopup()
       val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = darkTheme()).list

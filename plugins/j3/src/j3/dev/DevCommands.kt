@@ -2820,6 +2820,7 @@ internal class DevCommands : ProjectActivity {
     val repository = devRepository()
     J3Projects().add(repository)
     val seen = ArrayList<String>()
+    try {
     for (name in listOf(null, "project", "place", "base")) {
       val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
       rememberDevThread(thread.id)
@@ -2837,7 +2838,11 @@ internal class DevCommands : ProjectActivity {
       withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(project.service<ThreadFiles>().file(thread.id)) }
       delay(500)
     }
-    j3.ui.SelectsDev.open.value = null
+    }
+    finally {
+      // Also after a failure: no select drawn later opens by itself.
+      j3.ui.SelectsDev.open.value = null
+    }
     LOG.info("j3 dev selects: " + seen.joinToString(" | "))
   }
 

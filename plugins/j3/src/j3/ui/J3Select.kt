@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -103,6 +104,8 @@ fun J3Select(
     if (!enabled) return
     if (!open && System.currentTimeMillis() - closedAt > 250) open = true
   }
+  // A select that is turned off while its list is open closes the list: nothing in it can be picked any more.
+  if (open && !enabled) open = false
   if (open) androidx.compose.runtime.DisposableEffect(name) {
     SelectsSeen.open[name] = selected
     onDispose { SelectsSeen.open.remove(name) }
@@ -112,7 +115,7 @@ fun J3Select(
       modifier
         .selectField(look)
         .onSizeChanged { fieldWidth = it.width }
-        .focusable(enabled, interaction)
+        // Before the one focus target, which `clickable` makes: the keys of the focused field reach this handler.
         .onPreviewKeyEvent { event ->
           if (!enabled || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
           when (event.key) {
@@ -224,6 +227,9 @@ internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: Selec
       .verticalScroll(rememberScrollState()),
   ) {
     for ((index, label) in items.withIndex()) {
+      // The row the keys moved to, and the chosen row when the list opens, are scrolled into sight.
+      val sight = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+      if (index == at) androidx.compose.runtime.LaunchedEffect(at) { sight.bringIntoView() }
       val hover = remember { MutableInteractionSource() }
       val over by hover.collectIsHoveredAsState()
       val ground = when {
@@ -235,7 +241,7 @@ internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: Selec
         label, color = argb(if (index == selected) list.chosenText else list.text), maxLines = 1, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth()
           .then(if (ground != null) Modifier.background(argb(ground), RoundedCornerShape(list.rowRadius.dp)) else Modifier)
-          .hoverable(hover).clickable { onPick(index) }.padding(horizontal = 8.dp, vertical = 4.dp),
+          .bringIntoViewRequester(sight).hoverable(hover).clickable { onPick(index) }.padding(horizontal = 8.dp, vertical = 4.dp),
       )
     }
   }
