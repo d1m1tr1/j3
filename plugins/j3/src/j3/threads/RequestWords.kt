@@ -16,9 +16,10 @@ data class RequestWords(val asked: String, val announced: String?) {
 
 /** The words of [request], whose tool call is [tool]. */
 fun requestWords(request: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?): RequestWords {
-  val own = request.title.trim()
-  val said = tool?.title?.trim()
-  if (own.isEmpty() || own == PERMISSION_UNTITLED) return RequestWords(said ?: own, null)
+  // Not a character is taken off either text: what is compared is what is shown and what is looked at for characters that are not drawn.
+  val own = request.title
+  val said = tool?.title
+  if (own.isBlank() || own == PERMISSION_UNTITLED) return RequestWords(said ?: own, null)
   return RequestWords(own, said?.takeIf { it != own })
 }
 

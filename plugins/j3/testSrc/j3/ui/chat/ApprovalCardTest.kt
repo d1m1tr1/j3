@@ -223,6 +223,36 @@ class ApprovalCardTest {
   }
 
   @Test
+  fun `a request of a known kind whose tool call nobody announced still shows all of its own text`() {
+    val card = approvalCard(ask(allow, reject, title = "rm -rf build").copy(kind = "execute"), null, PermissionMode.SUPERVISED)
+    assertEquals("Run a command?", card.heading)
+    assertEquals("rm -rf build", card.detail)
+    // With no word of j3's for it, the first line is the heading and is not said twice.
+    assertEquals("Use it?" to "now", approvalCard(ask(allow, reject, title = "Use it?\nnow"), null, PermissionMode.SUPERVISED).let { it.heading to it.detail })
+  }
+
+  @Test
+  fun `a character that is not drawn at the start of a title, or in the words of a choice, marks the request`() {
+    // A tab before the command: nothing is taken off the text before it is looked at.
+    val tabbed = approvalCard(ask(allow, reject), tool("execute", "\tpwd"), PermissionMode.SUPERVISED)
+    assertEquals("⟨U+0009⟩pwd" to true, tabbed.detail to tabbed.escaped)
+    assertNull(tabbed.enterChoice)
+    val odd = PermissionChoice("odd", "Always\u200B allow", allows = true, once = false)
+    val choice = approvalCard(ask(allow, odd, reject), tool("execute", "Run x"), PermissionMode.SUPERVISED)
+    assertEquals(true, choice.escaped)
+    assertNull(choice.enterChoice)
+  }
+
+  @Test
+  fun `a plan with a character that is not drawn shows it by its number and says so`() {
+    val plan = planCard(review(acceptEdits, keep), tool("switch_mode", "Ready?").copy(output = "1. Edit src/no\u200Btes.txt\n\tfunc main() {}"))!!
+    // A tab is kept in a plan: it is the indent of code.
+    assertEquals("1. Edit src/no⟨U+200B⟩tes.txt\n\tfunc main() {}", plan.plan)
+    assertEquals(true, plan.escaped)
+    assertEquals(false, planCard(review(acceptEdits, keep), tool("switch_mode", "Ready?").copy(output = "1. One\n\tcode"))!!.escaped)
+  }
+
+  @Test
   fun `the request Enter is for is named with the revision that was drawn`() {
     val items = waiting("1").map { if (it is TranscriptItem.Permission) it.copy(revision = 4) else it }
     assertEquals(EnterApproval("p-1", "allow", 4), openRequests(items, running = true, question = false, PermissionMode.SUPERVISED).enter)

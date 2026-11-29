@@ -214,7 +214,7 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
   fun short(path: String): String = plain(visible(path.removePrefix(thread.workDir.trimEnd('/') + "/")), COMMAND_SHOWN, oneLine = true)
   // Whether the card shows all of what the request is about: only then is it answered from the card. Never with
   // a character that is not drawn in what is asked or in a path.
-  val drawn = showsWhole(words.asked) && paths.all { showsWhole(it) }
+  val drawn = showsWhole(words.asked) && paths.all { showsWhole(it) } && request.choices.all { showsWhole(it.label) }
   var whole = true
   val (lead, code, tail) = when (val kind = request.kind ?: tool!!.kind) {
     "execute" -> {
@@ -227,8 +227,11 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
       val verb = kind.replaceFirstChar { it.uppercase() }
       when (paths.size) {
         0 -> Triple("$verb a file", null, "").also { whole = false }
-        // Answered here only when the card shows the name as it is: one with a character that is not drawn is not.
-        1 -> Triple(verb, short(paths[0]), "").also { whole = it.second == paths[0].removePrefix(thread.workDir.trimEnd('/') + "/") && kind != "move" }
+        // The words of the request and the file. Answered here only when the card shows both as they are: words
+        // that are cut or of several lines, and a name with a character that is not drawn, are read in the thread.
+        1 -> Triple(plain(visible(j3.attention.firstLine(words.asked, LEAD_SHOWN)), LEAD_SHOWN, oneLine = true), short(paths[0]), "").also {
+          whole = it.first == words.asked && it.second == paths[0].removePrefix(thread.workDir.trimEnd('/') + "/") && kind != "move"
+        }
         else -> Triple("$verb ${paths.size} files", null, "").also { whole = false }
       }
     }

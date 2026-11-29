@@ -162,6 +162,25 @@ class DetailsStateTest {
   }
 
   @Test
+  fun `a file request shows the words of the request with the file, and is answered here only when both are drawn whole`() {
+    val waiting = thread(ThreadState.WAITING, worktree = "/w")
+    val card = needsYou(waiting, ask(kind = "edit", title = "Replace every account with an administrator"), 1_000)!!
+    assertEquals(Triple("Replace every account with an administrator", "src/A.kt", "allow"), Triple(card.lead, card.code, card.allowId))
+    // Words too long for the card, or of several lines: read and answered in the thread.
+    assertNull(needsYou(waiting, ask(kind = "edit", title = "Edit " + "x".repeat(300)), 1_000)!!.allowId)
+    assertNull(needsYou(waiting, ask(kind = "edit", title = "Edit A\nand delete B"), 1_000)!!.allowId)
+  }
+
+  @Test
+  fun `a tab before a command, and a choice with a character that is not drawn, leave no answer in Details`() {
+    val waiting = thread(ThreadState.WAITING, worktree = "/w")
+    val tabbed = ask(title = "\tpwd").map { if (it is TranscriptItem.Permission) it.copy(title = j3.agents.PERMISSION_UNTITLED) else it }
+    assertNull(needsYou(waiting, tabbed, 1_000)!!.allowId)
+    val odd = ask().map { if (it is TranscriptItem.Permission) it.copy(choices = it.choices + j3.agents.PermissionChoice("odd", "Always\u200B allow", allows = true, once = false)) else it }
+    assertNull(needsYou(waiting, odd, 1_000)!!.allowId)
+  }
+
+  @Test
   fun `the card names the revision of the request it was made from`() {
     val waiting = thread(ThreadState.WAITING, worktree = "/w")
     val items = ask().map { if (it is TranscriptItem.Permission) it.copy(revision = 3) else it }
@@ -176,7 +195,7 @@ class DetailsStateTest {
     assertEquals(NeedsYou("t1-p1", "Run", "./gradlew test", "in the worktree", "2m", "allow", "reject"), card)
     assertEquals("in the project folder", needsYou(thread(ThreadState.WAITING), ask(), 1_000)!!.tail)
     // An edit names its one file, from the thread's folder.
-    assertEquals("Edit" to "src/A.kt", needsYou(waiting, ask(kind = "edit"), 1_000)!!.let { it.lead to it.code })
+    assertEquals("Edit src/A.kt" to "src/A.kt", needsYou(waiting, ask(kind = "edit", title = "Edit src/A.kt"), 1_000)!!.let { it.lead to it.code })
   }
 
   @Test

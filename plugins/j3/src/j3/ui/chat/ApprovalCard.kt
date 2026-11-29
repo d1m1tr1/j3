@@ -119,12 +119,14 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
   val whole = when {
     // Said in so many words: the heading the agent announced is not what it is asking for.
     mismatch -> (listOf("The request does not match what the agent announced (${tool!!.kind}).") + said + paths).joinToString("\n")
-    // No tool call: the first line of the request is the heading, and the rest is what it is about.
-    tool == null -> (lines.drop(1) + paths).joinToString("\n").ifBlank { null }
+    // No tool call. With a heading of j3's own, all of the request's text is what it is about. Else its first line
+    // is the heading, and the rest is what it is about.
+    tool == null -> ((if (kind in NAMED_KINDS) lines else lines.drop(1)) + paths).joinToString("\n").ifBlank { null }
     // What the request says, and under it every file it names.
     else -> (said + paths).joinToString("\n")
   }
-  val escaped = !showsWhole(question) || (whole != null && !showsWhole(whole))
+  // The words of the choices too: the agent wrote them, and a click answers by them.
+  val escaped = !showsWhole(question) || (whole != null && !showsWhole(whole)) || item.choices.any { !showsWhole(it.label) }
   val pieces = whole?.let { visiblePieces(it) }.orEmpty()
   val detail = whole?.let { visible(it) }
   // Allow once, then the choice that keeps applying, then the refusals. The one-time allow is `Approve` and the first
@@ -180,7 +182,11 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
  * A plan review as the chat shows it: the agent's plan and the agent's own choices. [outcome] is the one line left
  * of it once it is answered.
  */
-data class PlanCard(val heading: String, val plan: String, val buttons: List<ApprovalButton>, val outcome: String?)
+data class PlanCard(
+  val heading: String, val plan: String, val buttons: List<ApprovalButton>, val outcome: String?,
+  /** The plan or a choice holds a character that is not drawn: it stands in [plan] as its number, and the card says so. */
+  val escaped: Boolean = false,
+)
 
 /**
  * The plan card for a plan review; null for any other request. It offers exactly the agent's choices under the
@@ -192,10 +198,13 @@ fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?): P
   val default = item.choices.firstOrNull { it.allows && it.once }
   val ordered = listOfNotNull(default) + item.choices.filter { it.allows && it != default } + item.choices.filter { !it.allows }
   val chosen = item.choices.firstOrNull { it.id == item.chosenId }
+  // The plan is the text of the tool call. A request without a tool call has only its own words after the question.
+  val plan = if (tool != null) tool.output.orEmpty() else item.title.lines().drop(1).joinToString("\n")
   return PlanCard(
     heading = "The agent proposes a plan",
-    // The plan is the text of the tool call. A request without a tool call has only its own words after the question.
-    plan = if (tool != null) tool.output.orEmpty() else item.title.lines().drop(1).joinToString("\n"),
+    // A character that is not drawn stands in the plan as its number. A tab stays: it is the indent of code.
+    plan = visible(plan, tabs = true),
+    escaped = !showsWhole(plan, tabs = true) || item.choices.any { !showsWhole(it.label) },
     buttons = ordered.map { ApprovalButton(it.id, visible(it.label), primary = it == default) },
     outcome = when {
       !item.resolved -> null
@@ -205,3 +214,5 @@ fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?): P
   )
 }
 
+/** The kinds of request that j3 has a heading of its own for. */
+private val NAMED_KINDS = setOf("execute", "edit", "delete", "move", "read")

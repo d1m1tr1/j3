@@ -17,7 +17,9 @@ class RequestWordsTest {
   @Test
   fun `a request that says what its tool call said has one text`() {
     assertEquals(RequestWords("pwd", null), requestWords(ask("pwd"), tool("pwd")))
-    assertEquals(RequestWords("pwd", null), requestWords(ask("  pwd\n"), tool("pwd ")))
+    // Not a character is taken off either text before they are compared and shown: a space more is another text.
+    assertEquals(RequestWords("  pwd\n", "pwd "), requestWords(ask("  pwd\n"), tool("pwd ")))
+    assertEquals(RequestWords("\tpwd", null), requestWords(ask(PERMISSION_UNTITLED), tool("\tpwd")))
     assertFalse(requestWords(ask("pwd"), tool("pwd")).differs)
   }
 

@@ -37,7 +37,7 @@ class NeedsYouAnswerTest {
       waitFor { store.get(id)?.state == ThreadState.WAITING && card() != null }
       // The first request: answered from the card of Details.
       val first = card()!!
-      assertEquals("Edit", first.lead)
+      assertEquals("Edit src/notes.txt", first.lead)
       assertNotNull(first.allowId)
       assertNull(row(first.key).outcome)
       answerRequest(background, session, first.key, first.allowId, first.revision).join()

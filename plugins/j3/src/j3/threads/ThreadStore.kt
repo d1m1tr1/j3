@@ -63,11 +63,26 @@ class ThreadStore(
    */
   val revision: StateFlow<Long> = _revision
 
+  /** Every thread, by id. Read from disk once, when the store is created. Read and written under [lock] only. */
+  private val threads = HashMap<String, J3Thread>()
+
   /**
-   * Every thread, by id. Read from disk once, when the store is created. Written under [lock] only. Read without
-   * it by [get] and [list]: a window on the UI thread never waits for a write of the store.
+   * Every thread as it stood when the last write of it was over, file and all ([settled]). [get] and [list] read
+   * this without the lock: a window on the UI thread never waits for a write of the store, and never sees a thread
+   * in a state that its file does not have yet.
    */
-  private val threads: MutableMap<String, J3Thread> = java.util.concurrent.ConcurrentHashMap()
+  private val seen: MutableMap<String, J3Thread> = java.util.concurrent.ConcurrentHashMap()
+
+  /** [block] under [lock]; when it is over, however it ends, the thread [id] is what readers see from then on. */
+  private inline fun <T> settled(id: String, block: () -> T): T = synchronized(lock) {
+    try {
+      block()
+    }
+    finally {
+      val now = threads[id]
+      if (now == null) seen.remove(id) else seen[id] = now
+    }
+  }
 
   /**
    * The transcript of each thread whose transcript is in memory, as it stood after its last change. Written under
@@ -96,15 +111,16 @@ class ThreadStore(
         if (loaded !== thread) write(loaded)
         threads[loaded.id] = loaded
       }
+      seen.putAll(threads)
     }
     notLoaded = refused
   }
 
   /** Newest first by last update. Takes no lock. */
-  fun list(): List<J3Thread> = ArrayList(threads.values).sortedByDescending { it.updatedAt }
+  fun list(): List<J3Thread> = ArrayList(seen.values).sortedByDescending { it.updatedAt }
 
   /** The thread [id] as it stood after its last change. Takes no lock. */
-  fun get(id: String): J3Thread? = threads[id]
+  fun get(id: String): J3Thread? = seen[id]
 
   fun create(
     projectPath: String, agentId: String, modelId: String?, title: String, wantsWorktree: Boolean = false,
@@ -113,7 +129,7 @@ class ThreadStore(
     val now = System.currentTimeMillis()
     val thread = J3Thread(UUID.randomUUID().toString(), title, projectPath, agentId, modelId, ThreadState.IDLE, null, now, now,
                           permissionMode = permissionMode, effortId = effortId, wantsWorktree = wantsWorktree, baseBranch = baseBranch)
-    synchronized(lock) {
+    settled(thread.id) {
       write(thread)
       threads[thread.id] = thread
     }
@@ -122,7 +138,7 @@ class ThreadStore(
   }
 
   fun update(id: String, change: (J3Thread) -> J3Thread): J3Thread {
-    val updated = synchronized(lock) {
+    val updated = settled(id) {
       val current = threads[id] ?: error("Thread $id does not exist.")
       val changed = change(current)
       // A change that hands the thread back as it is, is none: nothing is written and the thread is not touched.
@@ -249,7 +265,7 @@ class ThreadStore(
    * false, and nothing is noted. A look noted for "the thread in front" asks there whether it still is.
    */
   fun markRead(id: String, at: Long = System.currentTimeMillis(), leaving: Boolean = false, onlyIf: () -> Boolean = { true }) {
-    synchronized(lock) {
+    settled(id) {
       val current = threads[id] ?: return
       if (!onlyIf()) return
       val unread = leaving && current.unreadWhenLeft
@@ -268,7 +284,7 @@ class ThreadStore(
    * between pressing the button and this call came first too.
    */
   fun setContinueAt(id: String, at: Long?, seenUpdatedAt: Long? = null) {
-    synchronized(lock) {
+    settled(id) {
       val current = threads[id] ?: return
       if (at != null && seenUpdatedAt != null && current.updatedAt != seenUpdatedAt) return
       val asked = current.copy(continueAt = at, continueAskedAt = if (at == null) null else current.updatedAt)
@@ -284,7 +300,7 @@ class ThreadStore(
    * answer is to send or to forget, the wish is gone from the thread before this returns, so it is acted on once.
    */
   fun takeContinue(id: String, now: Long): ContinueStep {
-    val step = synchronized(lock) {
+    val step = settled(id) {
       val current = threads[id] ?: return ContinueStep.None
       val step = continueStep(current, now)
       if (step != ContinueStep.Send && step != ContinueStep.Forget) return step
@@ -303,7 +319,7 @@ class ThreadStore(
    * to the thread itself, so it does not count as its last update.
    */
   fun setPinned(id: String, pinned: Boolean) {
-    synchronized(lock) {
+    settled(id) {
       val current = threads[id] ?: return
       if (current.pinned == pinned) return
       val changed = current.copy(pinned = pinned)
@@ -315,7 +331,7 @@ class ThreadStore(
 
   /** Turns the thread's pin round, in one step. Returns what it is now; null when there is no such thread. */
   fun togglePin(id: String): Boolean? {
-    val pinned = synchronized(lock) {
+    val pinned = settled(id) {
       val current = threads[id] ?: return null
       val turned = current.copy(pinned = !current.pinned)
       write(turned)
@@ -332,7 +348,7 @@ class ThreadStore(
    * the same step: false, and nothing is written. Returns whether the counts are the thread's now.
    */
   fun setLines(id: String, lines: Pair<Int, Int>?, onlyIf: (J3Thread) -> Boolean = { true }): Boolean {
-    synchronized(lock) {
+    settled(id) {
       val current = threads[id] ?: return false
       if (!onlyIf(current)) return false
       if (current.linesAdded == lines?.first && current.linesRemoved == lines?.second) return true
@@ -363,7 +379,7 @@ class ThreadStore(
    * written before the tab is left, and applied by that, or the thread is unread at once.
    */
   fun markUnread(id: String, visible: () -> Boolean) {
-    synchronized(lock) {
+    settled(id) {
       val current = threads[id] ?: return
       // Unread means "a finished turn not looked at". A thread that has finished none has nothing to be unread.
       if (current.finishedAt == null) return
@@ -447,7 +463,7 @@ class ThreadStore(
 
   /** Takes the thread out of the store. The folder its files were moved to; null when it had none. */
   private fun deleteFiles(id: String): Path? {
-    val moved = synchronized(lock) {
+    val moved = settled(id) {
       val folder = folder(id)
       // The files first: when they cannot be moved, the thread is still known here. Only a folder that is not
       // there counts as none: one that cannot be reached fails the deletion.

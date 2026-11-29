@@ -121,6 +121,27 @@ class ThreadSessionRequestRevisionTest {
   }
 
   @Test
+  fun `an answer is refused when the tool call is no longer what the revision was made from`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, emptyList())
+      val turn = launch { f.session.send("go") }
+      f.await { f.open() != null }
+      val drawn = f.open()!!
+      // The tool call as the agent's next update leaves it in the thread, in the moment before the request hears of it.
+      val tool = f.store.transcript(f.id).filterIsInstance<TranscriptItem.ToolCall>().single()
+      f.store.append(f.id, tool.copy(title = "rm -rf build"))
+      f.session.answer(drawn.key, "allow", drawn.revision)
+      assertEquals(emptyList<String>(), f.connection.told)
+      assertEquals(listOf(REQUEST_CHANGED), f.notices())
+      val now = f.open()!!
+      assertEquals(1, now.revision)
+      f.session.answer(now.key, "reject", now.revision)
+      withTimeout(10_000) { turn.join() }
+      assertEquals(listOf("answer:reject"), f.connection.told)
+    }
+  }
+
+  @Test
   fun `a command that became a plan review while its row was drawn is not answered as the command`() = withTempHome {
     agentTest { background ->
       val f = fixture(background, listOf(AgentEvent.ToolCallUpdated("c1", null, null, "1. Remove the build folder", null, kind = "switch_mode")))

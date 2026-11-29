@@ -805,7 +805,12 @@ class ThreadSession(
             steered = false
             reducer.split()
           }
-          reducer.apply(event, stopped = stopRequested).also { made -> if (made != null && made !is TranscriptItem.Permission) store.append(threadId, made) }
+          reducer.apply(event, stopped = stopRequested).also { made ->
+            if (made != null && made !is TranscriptItem.Permission) store.append(threadId, made)
+            // In the same step as the writing of the tool call: no answer is taken between the new text of the
+            // call and the new revision of its request.
+            if (made is TranscriptItem.ToolCall) requestChanged(made.key)
+          }
         }
         if (item is TranscriptItem.Permission && event is AgentEvent.PermissionAsked) {
           asked(connection, item, event, number)
@@ -816,7 +821,6 @@ class ThreadSession(
           if (item.parent != null || item.toolName in j3.threads.SUBAGENT_TOOLS) subagentsSeen = true
           noteSubagents()
         }
-        if (item is TranscriptItem.ToolCall) requestChanged(item.key)
         if (item is TranscriptItem.Question && event is AgentEvent.QuestionAsked) {
           questionAsked(connection, item, event)
           return@collect
@@ -1406,11 +1410,18 @@ class ThreadSession(
     }
     val connection = connection
     // The request is taken and Stop is looked at in one step, under the lock Stop sets its flag under.
-    val (open, refused) = synchronized(gate) {
-      val open = openPermissions[permissionKey] ?: return
-      // The request is taken only as the version the answer saw. One that changed since, also in this moment, stays open.
-      if (open.revision != seenRevision || !openPermissions.remove(permissionKey, open)) null
-      else open to (choiceId != null && (stopRequested || connection == null || !running.get() || open.turn != turnNumber))
+    // One step with the writing of a tool call ([requestChanged]): the request is looked at and taken with no
+    // change of its tool call in between.
+    val (open, refused) = synchronized(transcriptOrder) {
+      // What the thread holds now is what a click would be about: a tool call that is not what the revision was
+      // made from makes a new revision first, and the answer is then one to an earlier revision.
+      (store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission)?.let { requestChanged(it.toolCallKey) }
+      synchronized(gate) {
+        val open = openPermissions[permissionKey] ?: return
+        // The request is taken only as the version the answer saw. One that changed since, also in this moment, stays open.
+        if (open.revision != seenRevision || !openPermissions.remove(permissionKey, open)) null
+        else open to (choiceId != null && (stopRequested || connection == null || !running.get() || open.turn != turnNumber))
+      }
     } ?: run {
       store.append(threadId, TranscriptItem.Notice("changed-$permissionKey", j3.threads.REQUEST_CHANGED, isError = false))
       return

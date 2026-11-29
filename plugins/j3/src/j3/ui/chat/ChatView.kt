@@ -599,7 +599,9 @@ private fun PlanCardView(card: PlanCard, onAnswer: (String) -> Unit) {
       Text(card.heading, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
       Text("Plan", color = blue, fontSize = 12.sp, modifier = Modifier.background(blue.copy(alpha = 0.15f), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 1.dp))
     }
-    if (card.plan.isBlank()) Text("The agent sent no text for its plan.", color = colors.text.info) else MarkdownMessage(card.plan)
+    // Drawn anew for each text: a plan that changed is never shown as it was while the buttons answer the new one.
+    if (card.plan.isBlank()) Text("The agent sent no text for its plan.", color = colors.text.info) else androidx.compose.runtime.key(card.plan) { MarkdownMessage(card.plan) }
+    if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       for (button in card.buttons) {
         if (button.primary) DefaultButton(onClick = { onAnswer(button.id) }) { Text(button.label) }

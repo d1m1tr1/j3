@@ -639,8 +639,8 @@ private fun blank(point: Int): Boolean =
   point == 0x3164 || point == 0xFFA0 || point in 0xFE00..0xFE0F || point in 0xE0100..0xE01EF
 
 /** Whether the code point [point] is drawn as itself: a space and a line break are, a character with no picture or one that turns the writing is not. */
-private fun drawn(point: Int): Boolean {
-  if (point == ' '.code || point == '\n'.code) return true
+private fun drawn(point: Int, tabs: Boolean = false): Boolean {
+  if (point == ' '.code || point == '\n'.code || (tabs && point == '\t'.code)) return true
   if (blank(point)) return false
   return when (Character.getType(point).toByte()) {
     Character.CONTROL, Character.FORMAT, Character.SURROGATE, Character.UNASSIGNED, Character.PRIVATE_USE,
@@ -654,12 +654,13 @@ private fun drawn(point: Int): Boolean {
  * False for a soft hyphen, a character of no width, a control of the direction, any other format or control
  * character (a tab too), a space that is not the plain one, a surrogate without its pair, and a code point that
  * names no character. The row of a request and its card in Details both ask this before they offer an answer.
+ * With [tabs] a tab passes: in the text of a plan it is the indent of code.
  */
-fun showsWhole(text: String): Boolean {
+fun showsWhole(text: String, tabs: Boolean = false): Boolean {
   var at = 0
   while (at < text.length) {
     val point = text.codePointAt(at)
-    if (!drawn(point)) return false
+    if (!drawn(point, tabs)) return false
     at += Character.charCount(point)
   }
   return true
@@ -669,13 +670,13 @@ fun showsWhole(text: String): Boolean {
 data class Piece(val text: String, val escaped: Boolean)
 
 /** [text] in runs, with every character that [showsWhole] refuses as its name: `A`, `⟨U+00AD⟩`, `B`. */
-fun visiblePieces(text: String): List<Piece> {
+fun visiblePieces(text: String, tabs: Boolean = false): List<Piece> {
   val out = ArrayList<Piece>()
   val run = StringBuilder()
   var at = 0
   while (at < text.length) {
     val point = text.codePointAt(at)
-    if (drawn(point)) run.appendCodePoint(point)
+    if (drawn(point, tabs)) run.appendCodePoint(point)
     else {
       if (run.isNotEmpty()) out += Piece(run.toString(), false)
       run.setLength(0)
@@ -688,7 +689,7 @@ fun visiblePieces(text: String): List<Piece> {
 }
 
 /** [text] with every character that is not drawn made visible: `A⟨U+00AD⟩B`. */
-fun visible(text: String): String = if (showsWhole(text)) text else visiblePieces(text).joinToString("") { it.text }
+fun visible(text: String, tabs: Boolean = false): String = if (showsWhole(text, tabs)) text else visiblePieces(text, tabs).joinToString("") { it.text }
 
 /**
  * Text from the agent as plain text of at most [limit] characters, with `…` when it was longer. It is cut before
