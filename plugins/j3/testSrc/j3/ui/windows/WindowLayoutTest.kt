@@ -79,18 +79,24 @@ class WindowLayoutTest {
   @Test
   fun `a hidden window reads nothing from git or the disk`() {
     val hidden = folderReads(ChangeScope.UNCOMMITTED, shown = emptySet())
-    assertEquals(FolderReads(sinceStart = false, uncommitted = false, thisTurn = false, branch = false, scripts = false, snapshots = false), hidden)
+    assertEquals(FolderReads(sinceStart = false, uncommitted = false, thisTurn = false, branchScope = false, branchBase = false, branch = false, scripts = false, snapshots = false), hidden)
     // Changes reads the list of its scope, the list since the start for the line "branch: N files", and how the branch stands.
-    assertEquals(FolderReads(sinceStart = true, uncommitted = true, thisTurn = false, branch = true, scripts = false, snapshots = false),
+    // It also reads which branch the scope Branch would compare with: the drop-down offers the scope by it.
+    assertEquals(FolderReads(sinceStart = true, uncommitted = true, thisTurn = false, branchScope = false, branchBase = true, branch = true, scripts = false, snapshots = false),
                  folderReads(ChangeScope.UNCOMMITTED, setOf(J3Window.CHANGES)))
-    assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = true, branch = true, scripts = false, snapshots = false),
+    assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = true, branchScope = false, branchBase = true, branch = true, scripts = false, snapshots = false),
                  folderReads(ChangeScope.THIS_TURN, setOf(J3Window.CHANGES)))
+    // The list of the branch is read only while its scope is picked.
+    assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = false, branchScope = true, branchBase = true, branch = true, scripts = false, snapshots = false),
+                 folderReads(ChangeScope.BRANCH, setOf(J3Window.CHANGES)))
     // Files marks what changed since the start, and reads nothing else.
-    assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = false, branch = false, scripts = false, snapshots = false),
+    assertEquals(FolderReads(sinceStart = true, uncommitted = false, thisTurn = false, branchScope = false, branchBase = false, branch = false, scripts = false, snapshots = false),
                  folderReads(ChangeScope.THIS_TURN, setOf(J3Window.FILES)))
     // Details has the scripts, the branch and the snapshots; the scope of a hidden Changes window costs nothing.
-    assertEquals(FolderReads(sinceStart = false, uncommitted = false, thisTurn = false, branch = true, scripts = true, snapshots = true),
+    assertEquals(FolderReads(sinceStart = false, uncommitted = false, thisTurn = false, branchScope = false, branchBase = false, branch = true, scripts = true, snapshots = true),
                  folderReads(ChangeScope.UNCOMMITTED, setOf(J3Window.DETAILS)))
+    assertEquals(FolderReads(sinceStart = false, uncommitted = false, thisTurn = false, branchScope = false, branchBase = false, branch = true, scripts = true, snapshots = true),
+                 folderReads(ChangeScope.BRANCH, setOf(J3Window.DETAILS)))
     // The windows that are not about a folder read nothing.
     assertEquals(hidden, folderReads(ChangeScope.SINCE_START, setOf(J3Window.THREADS, J3Window.TERMINAL, J3Window.GIT_LOG, J3Window.NOTIFICATIONS)))
   }

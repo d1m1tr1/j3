@@ -8,8 +8,11 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** A thread's own checkout: where it is, the branch made for it, and the commit it was cut from. */
-data class Worktree(val path: String, val branch: String, val baseCommit: String)
+/**
+ * A thread's own checkout: where it is, the branch made for it, and the commit it was cut from. [baseBranch] is the
+ * local branch that was at that commit: the branch that was asked for, else the branch the checkout was on.
+ */
+data class Worktree(val path: String, val branch: String, val baseCommit: String, val baseBranch: String? = null)
 
 /**
  * What would be lost if a worktree were removed now. [ignoredEntries] are files and folders git ignores: usually build
@@ -139,6 +142,14 @@ class WorktreeManager(
     return read(folder, "rev-parse", "HEAD").takeIf { it.ok }?.output?.takeIf { it.matches(COMMIT_ID) }
   }
 
+  /** The local branch that the checkout at [folder] is on. Null when it is on none, and for a folder that is not a repository. */
+  fun currentBranch(folder: String): String? {
+    if (!isRepository(folder)) return null
+    // The full name of the ref: a checkout that is on no branch gives none.
+    val ref = read(folder, "symbolic-ref", "-q", "HEAD").takeIf { it.ok }?.output ?: return null
+    return ref.removePrefix("refs/heads/").takeIf { ref.startsWith("refs/heads/") && it.isNotEmpty() }
+  }
+
   /**
    * The commit at the tip of the local branch called exactly [name]; null when there is no such branch. The name is
    * looked up as a ref and never read as an expression: `main~1`, a tag or `HEAD` is not a branch.
@@ -204,10 +215,12 @@ class WorktreeManager(
 
   /**
    * Creates a worktree named after [title], on a new branch that starts from [baseBranch], or from where the
-   * checkout is when that is null. A name already taken by a folder or a branch gets a number appended.
+   * checkout is when that is null. The answer names the branch it started from, when there is one. A name already taken by a folder or a branch gets a number appended.
    */
   fun create(repository: String, title: String, baseBranch: String? = null): Worktree {
     if (!isRepository(repository)) throw WorktreeException("$repository is not a git repository, so a worktree cannot be made from it.")
+    // Asked before the commit: a checkout that moves on between the two gives a branch that is not at the commit, and no name.
+    val on = if (baseBranch == null) currentBranch(repository) else baseBranch
     val base = if (baseBranch == null) headCommit(repository) ?: throw WorktreeException("$repository has no commits yet, so a worktree cannot be made from it.")
                else branchCommit(repository, baseBranch)
                     ?: throw WorktreeException("The branch $baseBranch was not found in $repository, so a worktree cannot start from it.")
@@ -220,7 +233,8 @@ class WorktreeManager(
       if (Files.exists(path) || read(repository, "show-ref", "--verify", "--quiet", "refs/heads/$branch").ok) continue
       Files.createDirectories(parent)
       git(repository, "worktree", "add", "-b", branch, path.toString(), base).orThrow()
-      return Worktree(path.toString(), branch, base)
+      // The name is recorded only for a branch that is at the commit the worktree starts from.
+      return Worktree(path.toString(), branch, base, on?.takeIf { baseBranch != null || branchCommit(repository, it) == base })
     }
     throw WorktreeException("Could not find a free worktree name starting with \"$name\".")
   }

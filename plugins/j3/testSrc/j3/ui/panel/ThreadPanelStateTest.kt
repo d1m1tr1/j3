@@ -214,4 +214,16 @@ class ThreadPanelStateTest {
     assertEquals("dev-app, test", quickActionsFact(listOf(ProjectScript("dev-app", "a"), ProjectScript("test", "b", runOnWorktreeCreate = true))))
     assertEquals(null, quickActionsFact(emptyList()))
   }
+  @Test
+  fun `the state has the base of the branch scope, its list, and the commit of the folder as seven characters`() {
+    val list = j3.changes.ThreadChanges(emptyList(), null, base = "608e29d0aa", ahead = 3)
+    val state = threadPanelState(thread("/w/a", branch = "j3/a"), null, null, branchBase = "main", branchScope = list, head = "74145a5f0c2e4b6d8a9c74145a5f0c2e4b6d8a9c")!!
+    assertEquals("main", state.branchBase)
+    assertEquals(list, state.branchScope)
+    assertEquals("74145a5", state.head)
+    // With no base there is no list of a branch scope, whatever was read before the base went.
+    assertNull(threadPanelState(thread("/w/a", branch = "j3/a"), null, null, branchScope = list)!!.branchScope)
+    val none = threadPanelState(thread(), null, null)!!
+    assertEquals(listOf(null, null, null), listOf(none.branchBase, none.branchScope, none.head))
+  }
 }

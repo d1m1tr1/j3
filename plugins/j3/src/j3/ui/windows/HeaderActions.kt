@@ -16,6 +16,7 @@ import com.intellij.util.ui.JBUI
 import j3.ui.J3Colors
 import j3.ui.right.ChangeScope
 import j3.ui.right.ScopeMenu
+import j3.ui.right.scopeLabel
 import java.awt.Cursor
 import java.awt.Graphics
 import java.awt.Graphics2D
@@ -87,7 +88,7 @@ internal class ScopeAction(private val menu: () -> ScopeMenu?, private val shown
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent = HeaderChoice { component ->
     val now = menu() ?: return@HeaderChoice
     val group = DefaultActionGroup()
-    for (scope in now.entries) group.add(object : DumbAwareToggleAction(scope.label) {
+    for (scope in now.entries) group.add(object : DumbAwareToggleAction(scopeLabel(scope, now.base)) {
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
       override fun isSelected(e: AnActionEvent) = shown() == scope
       override fun setSelected(e: AnActionEvent, state: Boolean) {

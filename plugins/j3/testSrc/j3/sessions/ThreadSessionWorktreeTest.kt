@@ -316,6 +316,38 @@ class ThreadSessionWorktreeTest {
   }
 
   @Test
+  fun `a worktree made where the checkout is records the branch that the checkout is on as the thread's base`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      assertNull(f.thread().baseBranch)
+      f.session.send("pwd")
+      assertEquals("main", f.thread().baseBranch)
+      assertEquals(git(f.repo, "rev-parse", "main"), f.thread().baseCommit)
+    }
+  }
+
+  @Test
+  fun `a base that was picked stays the thread's base, and a checkout on no branch records none`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true)
+      git(f.repo, "branch", "release")
+      git(f.repo, "commit", "-q", "--allow-empty", "-m", "on main only")
+      f.store.update(f.id) { it.copy(baseBranch = "release") }
+      f.session.send("pwd")
+      assertEquals("release", f.thread().baseBranch)
+      // A checkout that is on no branch: the worktree starts at its commit, and there is no branch to name.
+      git(f.repo, "checkout", "-q", "--detach")
+      val other = f.store.create(f.repo.toString(), "replay", null, "New thread", true).id
+      val session = ThreadSession(other, f.store, AgentDefinitions.replay, background, WorktreeManager(f.home.resolve("worktrees")), setupScripts = { emptyList() },
+                                  setupApprovals = SetupApprovals(f.home.resolve("approved-setup.json")))
+      // The same words again: the folder gets a number.
+      session.send("pwd")
+      assertEquals(git(f.repo, "rev-parse", "HEAD"), f.store.get(other)!!.baseCommit)
+      assertNull(f.store.get(other)!!.baseBranch)
+    }
+  }
+
+  @Test
   fun `an answer to the setup question that comes after Stop is not recorded, and nothing runs`() = withTempHome { home ->
     agentTest { background ->
       repeat(25) { round ->

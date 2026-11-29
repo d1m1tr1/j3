@@ -102,7 +102,23 @@ internal class ThreadPanelController(private val project: Project, private val s
     val folder: String? = null,
     /** The branch the folder is on, read for a thread that has no branch of its own. */
     val headBranch: String? = null,
+    /** The branch that the scope Branch compares with, what the thread's branch has that it lacks, and the commit the folder is at. */
+    val branchBase: String? = null, val branchScope: j3.changes.ThreadChanges? = null, val head: String? = null,
   )
+
+  /**
+   * The branch that the scope Branch compares [thread] with. A name is looked up as a branch before it counts. A
+   * thread that waits for its worktree has no branch of its own yet: its folder is still the project's.
+   */
+  private fun branchBaseOf(reader: ChangesReader, thread: j3.threads.J3Thread): String? {
+    if (thread.wantsWorktree && thread.worktreePath == null) return null
+    val recorded = thread.baseBranch
+    val known = reader.localBranches(thread.workDir, listOfNotNull(recorded))
+    // The project's checkout is asked only when the recorded branch does not answer.
+    val project = if (recorded in known || thread.branch == null) null else reader.branchOf(thread.projectPath)
+    val local = known + reader.localBranches(thread.workDir, listOfNotNull(project))
+    return j3.ui.right.branchBase(recorded, thread.branch, project, local)
+  }
 
   /** What the transcript of [threadId] says about the snapshot from before its last turn. */
   private fun turnSnapshotOf(threadId: String): j3.changes.TurnSnapshot {
@@ -415,6 +431,9 @@ internal class ThreadPanelController(private val project: Project, private val s
       // The folder as the thread names it now: a first turn can have given the thread its worktree since it was read above.
       val turnFolder = sessions.store.get(thread.id)?.workDir
       val thisTurn = if (turn == null || turnFolder == null) null else runCatching { reader.readThisTurn(turnFolder, thread.id, turn.index) }.getOrNull()
+      val branchBase = if (!wanted.branchBase) null else runCatching { branchBaseOf(reader, thread) }.getOrNull()
+      val branchScope = if (!wanted.branchScope || branchBase == null) null else runCatching { reader.readBranch(thread.workDir, branchBase) }.getOrNull()
+      val headCommit = if (!wanted.branchBase) null else runCatching { reader.head(thread.workDir) }.getOrNull()
       val branch = if (!wanted.branch || thread.baseCommit == null) null else runCatching { j3.git.readBranchState(thread.workDir, thread.baseBranch, thread.baseCommit) }.getOrNull()
       // A list and a comparison per snapshot.
       val details = wanted.snapshots
@@ -422,7 +441,8 @@ internal class ThreadPanelController(private val project: Project, private val s
       val snapshots = if (!details) null else if (!repository) emptyList() else runCatching { snapshotFacts(thread) }.getOrNull()
       // For the title bar, which is always on screen: one short command, and none for a thread with a branch of its own.
       val head = if (thread.branch != null) null else runCatching { j3.git.runGit(thread.workDir, "symbolic-ref", "--short", "-q", "HEAD").takeIf { it.ok }?.output?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
-      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir, headBranch = head)
+      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir, headBranch = head,
+                  branchBase = branchBase, branchScope = branchScope, head = headCommit)
     }
   }
 
@@ -454,7 +474,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       }
       threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch,
                        snapshots = read?.snapshots, repository = read?.repository ?: true, turnSnapshot = turn, thisTurn = read?.thisTurn?.takeIf { current },
-                       headBranch = read?.headBranch)
+                       headBranch = read?.headBranch, branchBase = read?.branchBase, branchScope = read?.branchScope, head = read?.head)
     }
   }
 

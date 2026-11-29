@@ -100,6 +100,10 @@ data class FolderReads(
   val sinceStart: Boolean,
   val uncommitted: Boolean,
   val thisTurn: Boolean,
+  /** What the branch has that its base lacks: the list of the scope Branch. */
+  val branchScope: Boolean,
+  /** Which branch the scope Branch compares with, and the commit the folder is at. */
+  val branchBase: Boolean,
   /** How the folder's branch stands against the thread's base. */
   val branch: Boolean,
   /** The scripts of `j3.json`, and what the worktree holds that is not saved. */
@@ -118,6 +122,8 @@ fun folderReads(scope: ChangeScope, shown: Set<J3Window>): FolderReads {
     sinceStart = changes || J3Window.FILES in shown,
     uncommitted = changes && scope == ChangeScope.UNCOMMITTED,
     thisTurn = changes && scope == ChangeScope.THIS_TURN,
+    branchScope = changes && scope == ChangeScope.BRANCH,
+    branchBase = changes,
     branch = changes || details,
     scripts = details,
     snapshots = details,

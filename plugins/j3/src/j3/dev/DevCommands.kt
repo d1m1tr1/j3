@@ -899,11 +899,12 @@ internal class DevCommands : ProjectActivity {
       controller.refresh()
       delay(3500)
       val state = controller.state.value?.takeIf { it.threadId == thread.id }
-      chips = state?.let { j3.ui.right.scopesFor(it.turnSnapshot).map { offered -> offered.label } }
+      chips = state?.let { j3.ui.right.scopesFor(it.turnSnapshot, it.branchBase).map { offered -> j3.ui.right.scopeLabel(offered, it.branchBase) } }
       val files = when (scope) {
         j3.ui.right.ChangeScope.SINCE_START -> state?.sinceStart
         j3.ui.right.ChangeScope.THIS_TURN -> state?.thisTurn
         j3.ui.right.ChangeScope.UNCOMMITTED -> state?.uncommitted
+        j3.ui.right.ChangeScope.BRANCH -> state?.branchScope
       }
       seen += "${scope.label}=${files?.problem ?: files?.files?.map { it.path }}"
     }
@@ -961,8 +962,45 @@ internal class DevCommands : ProjectActivity {
     sessions.get(thread.id).send("pwd")
     delay(1500)
     val counted = sessions.store.get(thread.id)
-    LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem} lines=+${counted?.linesAdded} -${counted?.linesRemoved} " +
+    val branch = changesBranch(project)
+    LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem} lines=+${counted?.linesAdded} -${counted?.linesRemoved} branch=[$branch] " +
              "tab=[$seen] toolbar=[$toolbar commented=[$commented]] comments=$comments refused=[selected=${refused.selected} notice=${refused.notice}] details=${controller.state.value?.let { it.agent + " | " + it.started }}")
+  }
+
+  /**
+   * A Replay thread in its own worktree of the dev repository, with a commit, an edit that is not committed and a new
+   * file. The scope Branch is picked, and the answer says what Changes shows. The thread is left in front.
+   */
+  private suspend fun changesBranch(project: Project): String {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(devRepository(), AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val made = sessions.store.get(thread.id) ?: return "no thread"
+    val folder = made.worktreePath ?: return "no worktree"
+    withContext(Dispatchers.IO) {
+      Files.writeString(java.nio.file.Path.of(folder, "committed.txt"), "one\ntwo\n")
+      for (args in listOf(listOf("add", "-A"),
+                          listOf("-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "a commit of the branch"))) {
+        ProcessBuilder(listOf("git") + args).directory(java.io.File(folder)).redirectErrorStream(true).start().waitFor()
+      }
+      Files.writeString(java.nio.file.Path.of(folder, "README.md"), "j3 dev repository\nedited in the worktree\n")
+      Files.writeString(java.nio.file.Path.of(folder, "untracked.txt"), "new\n")
+    }
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    controller.right.choose(thread.id) { it.copy(scope = j3.ui.right.ChangeScope.BRANCH, selected = null, notice = null) }
+    controller.refresh()
+    delay(4500)
+    val state = controller.state.value?.takeIf { it.threadId == thread.id }
+    val tab = withContext(Dispatchers.EDT) {
+      ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }?.describe()
+    }
+    return "recorded=${made.baseBranch} base=${state?.branchBase} head=${state?.head} ahead=${state?.branchScope?.ahead} " +
+           "files=${state?.branchScope?.problem ?: state?.branchScope?.files?.map { it.path }} tab=[${tab?.substringBefore(" push=")}]"
   }
 
   /**

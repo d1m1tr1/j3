@@ -5,22 +5,55 @@ import j3.changes.FileChange
 import j3.changes.ThreadChanges
 import j3.changes.TurnSnapshot
 
-/** Which changes the Changes tab lists. */
-enum class ChangeScope(val label: String) { SINCE_START("Since start"), THIS_TURN("This turn"), UNCOMMITTED("Uncommitted") }
+/**
+ * Which changes the Changes tab lists. [label] is what the drop-down says for every scope but [BRANCH]: that one
+ * names the branch it compares with ([scopeLabel]).
+ */
+enum class ChangeScope(val label: String) { SINCE_START("Since start"), THIS_TURN("This turn"), UNCOMMITTED("Uncommitted"), BRANCH("Branch") }
 
-/** The scopes the tab offers. "This turn" only for a thread whose last turn has a snapshot from before it, taken or on its way. */
-fun scopesFor(turn: TurnSnapshot): List<ChangeScope> = if (turn == TurnSnapshot.None) ChangeScope.entries - ChangeScope.THIS_TURN else ChangeScope.entries
-
-/** The scope the tab shows for the scope [picked]: "This turn" gives way to since start while the last turn has no snapshot. */
-fun scopeShown(picked: ChangeScope, turn: TurnSnapshot): ChangeScope = if (picked in scopesFor(turn)) picked else ChangeScope.SINCE_START
-
-/** The scope drop-down beside the title of Changes: the scope that is shown, and the scopes it offers. */
-data class ScopeMenu(val label: String, val entries: List<ChangeScope>)
-
-fun scopeMenu(picked: ChangeScope, turn: TurnSnapshot): ScopeMenu = ScopeMenu(scopeShown(picked, turn).label, scopesFor(turn))
+/** What the drop-down says for [scope]. [base] is the branch that the thread is compared with: `Branch vs develop`. */
+fun scopeLabel(scope: ChangeScope, base: String?): String = if (scope == ChangeScope.BRANCH) "Branch vs ${base ?: "base"}" else scope.label
 
 /**
- * The line under the header of Changes: `2 files  +102  −2` at the left, `branch: 18 files` at the right. [added]
+ * The branch that the scope [ChangeScope.BRANCH] compares a thread with. It is the [recorded] base branch of the
+ * thread when that is a local branch. Else, for a thread with a branch of its own ([ownBranch]), it is the branch
+ * that the checkout of its project is on ([projectBranch]), when that is another branch. Else there is none.
+ * [local] are the local branches of the repository among these names.
+ */
+fun branchBase(recorded: String?, ownBranch: String?, projectBranch: String?, local: Set<String>): String? = when {
+  recorded != null && recorded in local -> recorded
+  // A thread that works in the checkout itself is on the checkout's branch: there is no other branch to name.
+  ownBranch != null && projectBranch != null && projectBranch != ownBranch && projectBranch in local -> projectBranch
+  else -> null
+}
+
+/**
+ * The scopes the tab offers, in the order of the drop-down. "This turn" only for a thread whose last turn has a
+ * snapshot from before it, taken or on its way. The branch scope only for a thread with a [base] to compare with.
+ */
+fun scopesFor(turn: TurnSnapshot, base: String? = null): List<ChangeScope> = ChangeScope.entries.filter {
+  when (it) {
+    ChangeScope.THIS_TURN -> turn != TurnSnapshot.None
+    ChangeScope.BRANCH -> base != null
+    else -> true
+  }
+}
+
+/** The scope the tab shows for the scope [picked]: a scope that is not offered gives way to since start. */
+fun scopeShown(picked: ChangeScope, turn: TurnSnapshot, base: String? = null): ChangeScope = if (picked in scopesFor(turn, base)) picked else ChangeScope.SINCE_START
+
+/** The scope drop-down beside the title of Changes: the scope that is shown, the scopes it offers, and the [base] that the branch scope names. */
+data class ScopeMenu(val label: String, val entries: List<ChangeScope>, val base: String? = null)
+
+fun scopeMenu(picked: ChangeScope, turn: TurnSnapshot, base: String? = null): ScopeMenu =
+  ScopeMenu(scopeLabel(scopeShown(picked, turn, base), base), scopesFor(turn, base), base)
+
+/** The left of the line for the branch scope: `18 files · 30 commits ahead`. [ahead] is null when the commits could not be counted. */
+fun branchSummary(files: Int, ahead: Int?): String = filesText(files) + (ahead?.let { " · $it ${if (it == 1) "commit" else "commits"} ahead" } ?: "")
+
+/**
+ * The line under the header of Changes: `2 files  +102  −2` at the left, `branch: 18 files` at the right. For the
+ * branch scope the left is `18 files · 30 commits ahead`, and the right is not there. [added]
  * and [removed] are null when nothing changed, for a list that is cut, and when the lines of a file could not be
  * counted: such totals are not those of the changes.
  */
@@ -33,15 +66,17 @@ private fun fileCount(changes: ThreadChanges): Int = changes.files.size + change
 
 /**
  * The line for [changes] read in [scope]. [sinceStart] is what the thread's branch changed since the thread started.
- * It is not said for the scope Since start, which is that list, or while it is not read. Null while [changes] are
- * not read, and when they cannot be read.
+ * It is not said for the scope Since start, which is that list, for the branch scope, which is about the branch
+ * itself, or while it is not read. Null while [changes] are not read, and when they cannot be read.
  */
 fun changesSummary(scope: ChangeScope, changes: ThreadChanges?, sinceStart: ThreadChanges?): ChangesSummary? {
   if (changes == null || changes.problem != null) return null
   // A new file whose lines could not be counted makes the totals too small.
   val whole = changes.files.isNotEmpty() && changes.notListed == 0 && changes.unnamed == 0 && changes.uncounted == 0
-  val branch = sinceStart?.takeIf { scope != ChangeScope.SINCE_START && it.problem == null }?.let { "branch: ${filesText(fileCount(it))}" }
-  return ChangesSummary(filesText(fileCount(changes)), if (whole) "+${changes.added}" else null, if (whole) "−${changes.removed}" else null, branch)
+  val ofBranch = scope == ChangeScope.SINCE_START || scope == ChangeScope.BRANCH
+  val branch = sinceStart?.takeIf { !ofBranch && it.problem == null }?.let { "branch: ${filesText(fileCount(it))}" }
+  val files = if (scope == ChangeScope.BRANCH) branchSummary(fileCount(changes), changes.ahead) else filesText(fileCount(changes))
+  return ChangesSummary(files, if (whole) "+${changes.added}" else null, if (whole) "−${changes.removed}" else null, branch)
 }
 
 /**
@@ -60,9 +95,10 @@ data class ChangesTabState(
 
 /**
  * The tab's state for [changes] read in [scope]; null [changes] are not read yet. A [selected] file that is not
- * among the changes gives way to the first file, and the note says so. [notice] comes first in the note.
+ * among the changes gives way to the first file, and the note says so. [notice] comes first in the note. [base] is
+ * the branch that the branch scope compares with.
  */
-fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: String?, notice: String? = null): ChangesTabState {
+fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: String?, notice: String? = null, base: String? = null): ChangesTabState {
   if (changes == null) return ChangesTabState(scope, emptyList(), "", null, notice)
   if (changes.problem != null) return ChangesTabState(scope, emptyList(), "", null, listOfNotNull(notice, changes.problem).joinToString(" "), problem = true)
   val files = changes.files
@@ -74,6 +110,7 @@ fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: Strin
       ChangeScope.UNCOMMITTED -> "Nothing is uncommitted."
       ChangeScope.THIS_TURN -> "Nothing changed in this turn."
       ChangeScope.SINCE_START -> "No changes yet."
+      ChangeScope.BRANCH -> "Nothing differs from ${base ?: "the base branch"}."
     } else null,
     changes.notListed.takeIf { it > 0 }?.let { "Only the first ${files.size} files are listed: $it more are not shown." },
     changes.unnamed.takeIf { it > 0 }?.let { if (it == 1) "1 file with a name j3 cannot show is left out." else "$it files with names j3 cannot show are left out." },

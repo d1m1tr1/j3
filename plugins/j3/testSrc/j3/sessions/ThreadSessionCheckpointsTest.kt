@@ -186,7 +186,7 @@ class ThreadSessionCheckpointsTest {
       val f = fixture(background, home, wantsWorktree = true)
       assertEquals(listOf(j3.ui.right.ChangeScope.SINCE_START, j3.ui.right.ChangeScope.UNCOMMITTED) to null, thisTurn(f))
       f.turnWith(this) { Files.writeString(f.folder().resolve("a.txt"), "first turn\n") }
-      assertEquals(j3.ui.right.ChangeScope.entries.toList() to listOf("a.txt"), thisTurn(f))
+      assertEquals((j3.ui.right.ChangeScope.entries - j3.ui.right.ChangeScope.BRANCH) to listOf("a.txt"), thisTurn(f))
       // While the second turn runs, this turn is that turn: the file of the first is not in it.
       var during: List<String>? = null
       f.turnWith(this) {
@@ -194,7 +194,7 @@ class ThreadSessionCheckpointsTest {
         during = thisTurn(f).second
       }
       assertEquals(listOf("b.txt"), during)
-      assertEquals(j3.ui.right.ChangeScope.entries.toList() to listOf("b.txt"), thisTurn(f))
+      assertEquals((j3.ui.right.ChangeScope.entries - j3.ui.right.ChangeScope.BRANCH) to listOf("b.txt"), thisTurn(f))
       assertEquals(listOf("a.txt", "b.txt"), j3.changes.ChangesReader().read(f.thread().workDir, f.thread().baseCommit).files.map { it.path })
       // What the user does after the turn is measured from the same snapshot.
       Files.delete(f.folder().resolve("b.txt"))
@@ -231,7 +231,7 @@ class ThreadSessionCheckpointsTest {
       assertEquals(emptyList<String>(), thisTurn(f).second)
       // The snapshots of the thread are removed: one line, and no files.
       f.checkpoints().deleteAll()
-      assertEquals(j3.ui.right.ChangeScope.entries.toList() to listOf(j3.changes.SNAPSHOT_GONE), thisTurn(f))
+      assertEquals((j3.ui.right.ChangeScope.entries - j3.ui.right.ChangeScope.BRANCH) to listOf(j3.changes.SNAPSHOT_GONE), thisTurn(f))
     }
   }
 }

@@ -399,6 +399,21 @@ internal fun showGit(
   runGit(dir, *args, extraEnvironment = extraEnvironment + settings, maxOutputBytes = maxOutputBytes, unset = SHOW_UNSET, stdin = stdin, alone = true, folder = folder)
 }
 
+/**
+ * Whether [name] is the plain name of a branch, by git's own rules for the name of a ref. Such a name cannot be read
+ * as an option of a command or as an expression: it does not start with `-`, and it has no `..`, `~`, `^`, `:` or `@{`.
+ */
+internal fun isBranchName(name: String): Boolean {
+  if (name.isEmpty() || name.length > MAX_BRANCH_NAME || name == "@") return false
+  if (name.startsWith("-") || name.startsWith("/") || name.endsWith("/") || name.endsWith(".")) return false
+  if (".." in name || "//" in name || "@{" in name) return false
+  if (name.any { it.code < 0x20 || it.code == 0x7f || it in " ~^:?*[\\" }) return false
+  return name.split('/').none { it.startsWith(".") || it.endsWith(".lock") }
+}
+
+/** The longest name of a branch that j3 gives to git. A file system holds no longer name of a file. */
+private const val MAX_BRANCH_NAME = 250
+
 /** [path] as git reads a path with any byte in it from a list of paths: in quotes, every odd byte as its number. */
 internal fun gitQuoted(path: String): String {
   val out = StringBuilder("\"")

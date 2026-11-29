@@ -45,6 +45,12 @@ data class ThreadPanelState(
   val turnSnapshot: j3.changes.TurnSnapshot = j3.changes.TurnSnapshot.None,
   /** The changes of the last turn, read from that very snapshot; null while they are not read. */
   val thisTurn: ThreadChanges? = null,
+  /** The branch that the scope Branch compares the thread with; null when there is none, and while it is not read. */
+  val branchBase: String? = null,
+  /** What the thread's branch has that [branchBase] lacks, as read; null while it is not read. */
+  val branchScope: ThreadChanges? = null,
+  /** The commit the folder is at, as its first 7 characters; null while it is not read, and when there is none. */
+  val head: String? = null,
   /** The agent with the model and effort picked for the thread. */
   val agent: String = "",
   /** When the thread was made and how many turns it has had. */
@@ -68,6 +74,9 @@ data class ThreadPanelState(
   /** The thread is in plan mode. */
   val planning: Boolean = false,
 )
+
+/** The characters of a commit id that the windows show. */
+const val SHORT_ID = 7
 
 /** The scripts of `j3.json` as Details names them: `dev-app, test`. Null when there is none. */
 fun quickActionsFact(scripts: List<ProjectScript>): String? = scripts.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.name }
@@ -120,6 +129,7 @@ fun threadPanelState(
   snapshots: List<SnapshotFacts>? = null, repository: Boolean = true,
   turnSnapshot: j3.changes.TurnSnapshot = j3.changes.TurnSnapshot.None, thisTurn: ThreadChanges? = null,
   headBranch: String? = null,
+  branchBase: String? = null, branchScope: ThreadChanges? = null, head: String? = null,
 ): ThreadPanelState? {
   if (thread == null) return null
   val scratch = Scratch.isScratch(thread.projectPath)
@@ -164,6 +174,9 @@ fun threadPanelState(
     uncommitted = if (scratch) null else uncommitted,
     turnSnapshot = if (scratch) j3.changes.TurnSnapshot.None else turnSnapshot,
     thisTurn = if (scratch) null else thisTurn,
+    branchBase = if (scratch) null else branchBase,
+    branchScope = if (scratch || branchBase == null) null else branchScope,
+    head = if (scratch) null else head?.take(SHORT_ID),
     agent = listOfNotNull(AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, thread.modelId, thread.effortId).joinToString(" · "),
     started = startedText(thread.createdAt, nowSeconds * 1000, turns, zone),
     folderReads = folderReads,

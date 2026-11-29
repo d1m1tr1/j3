@@ -149,11 +149,91 @@ class ChangesTabStateTest {
   }
 
   @Test
-  fun `the chips are Since start, This turn and Uncommitted, in that order`() {
-    assertEquals(listOf("Since start", "This turn", "Uncommitted"), ChangeScope.entries.map { it.label })
-    assertEquals(ChangeScope.entries.toList(), scopesFor(TurnSnapshot.Taken(3)))
-    // The snapshot of a turn that has just started is on its way: the chip stays.
-    assertEquals(ChangeScope.entries.toList(), scopesFor(TurnSnapshot.Pending))
+  fun `the scopes are Since start, This turn, Uncommitted and Branch vs main, in that order`() {
+    assertEquals(listOf("Since start", "This turn", "Uncommitted", "Branch vs main"), ChangeScope.entries.map { scopeLabel(it, "main") })
+    assertEquals(ChangeScope.entries.toList(), scopesFor(TurnSnapshot.Taken(3), "main"))
+    // The snapshot of a turn that has just started is on its way: the scope stays.
+    assertEquals(ChangeScope.entries.toList(), scopesFor(TurnSnapshot.Pending, "main"))
+  }
+
+  @Test
+  fun `the branch scope names the base of the thread`() {
+    assertEquals("Branch vs develop", scopeLabel(ChangeScope.BRANCH, "develop"))
+    assertEquals("Branch vs release/1.2", scopeLabel(ChangeScope.BRANCH, "release/1.2"))
+    // The other scopes say the same for every base.
+    assertEquals("Since start", scopeLabel(ChangeScope.SINCE_START, "develop"))
+    assertEquals("This turn", scopeLabel(ChangeScope.THIS_TURN, null))
+    assertEquals("Uncommitted", scopeLabel(ChangeScope.UNCOMMITTED, "develop"))
+  }
+
+  @Test
+  fun `the base of a thread is its recorded branch while that is a local branch`() {
+    assertEquals("develop", branchBase("develop", "j3/paste-fix", "main", setOf("develop", "main")))
+    // The project's checkout is not asked: the recorded branch answers.
+    assertEquals("develop", branchBase("develop", "j3/paste-fix", null, setOf("develop")))
+  }
+
+  @Test
+  fun `a recorded base that was deleted gives way to the branch of the project's checkout`() {
+    assertEquals("main", branchBase("develop", "j3/paste-fix", "main", setOf("main")))
+    // Neither is a branch: there is nothing to compare with.
+    assertNull(branchBase("develop", "j3/paste-fix", "main", emptySet()))
+    assertNull(branchBase("develop", "j3/paste-fix", null, emptySet()))
+  }
+
+  @Test
+  fun `a thread with no recorded base is compared with the branch its project is on`() {
+    assertEquals("main", branchBase(null, "j3/paste-fix", "main", setOf("main")))
+    // The project's checkout is on no branch.
+    assertNull(branchBase(null, "j3/paste-fix", null, setOf("main")))
+  }
+
+  @Test
+  fun `a branch is not compared with itself, and a thread with no branch of its own has no base from its project`() {
+    // The project's checkout is on the thread's own branch.
+    assertNull(branchBase(null, "j3/paste-fix", "j3/paste-fix", setOf("j3/paste-fix")))
+    // A thread that works in the checkout itself: the checkout's branch is its own.
+    assertNull(branchBase(null, null, "main", setOf("main")))
+  }
+
+  @Test
+  fun `Branch vs main is offered last, and only to a thread with a base`() {
+    assertEquals(listOf(ChangeScope.SINCE_START, ChangeScope.THIS_TURN, ChangeScope.UNCOMMITTED, ChangeScope.BRANCH), scopesFor(TurnSnapshot.Taken(1), "main"))
+    assertEquals(listOf(ChangeScope.SINCE_START, ChangeScope.UNCOMMITTED, ChangeScope.BRANCH), scopesFor(TurnSnapshot.None, "main"))
+    assertEquals(listOf(ChangeScope.SINCE_START, ChangeScope.THIS_TURN, ChangeScope.UNCOMMITTED), scopesFor(TurnSnapshot.Taken(1), null))
+    assertEquals(listOf(ChangeScope.SINCE_START, ChangeScope.UNCOMMITTED), scopesFor(TurnSnapshot.None, null))
+    assertEquals(ChangeScope.BRANCH, scopeShown(ChangeScope.BRANCH, TurnSnapshot.None, "main"))
+    // The base was deleted since the scope was picked: the tab is the tab of since start.
+    assertEquals(ChangeScope.SINCE_START, scopeShown(ChangeScope.BRANCH, TurnSnapshot.Taken(1), null))
+    assertEquals(ScopeMenu("Branch vs develop", listOf(ChangeScope.SINCE_START, ChangeScope.UNCOMMITTED, ChangeScope.BRANCH), "develop"), scopeMenu(ChangeScope.BRANCH, TurnSnapshot.None, "develop"))
+    assertEquals(ScopeMenu("Since start", listOf(ChangeScope.SINCE_START, ChangeScope.UNCOMMITTED)), scopeMenu(ChangeScope.BRANCH, TurnSnapshot.None, null))
+  }
+
+  @Test
+  fun `the line of the branch scope counts the files and the commits ahead`() {
+    assertEquals("18 files · 30 commits ahead", branchSummary(18, 30))
+    assertEquals("1 file · 1 commit ahead", branchSummary(1, 1))
+    assertEquals("0 files · 0 commits ahead", branchSummary(0, 0))
+    assertEquals("2 files · 0 commits ahead", branchSummary(2, 0))
+    // The commits could not be counted.
+    assertEquals("18 files", branchSummary(18, null))
+    assertEquals("1 file", branchSummary(1, null))
+  }
+
+  @Test
+  fun `the branch scope has its line, does not say the branch twice, and says when nothing differs`() {
+    val since = ThreadChanges((1..4).map { change("f$it.kt") }, null, base = "abc")
+    val branch = ThreadChanges((1..18).map { change("f$it.kt", 2, 1) }, null, base = "abc", ahead = 30)
+    assertEquals(ChangesSummary("18 files · 30 commits ahead", "+36", "−18", null), changesSummary(ChangeScope.BRANCH, branch, since))
+    assertEquals(ChangesSummary("18 files", "+36", "−18", null), changesSummary(ChangeScope.BRANCH, branch.copy(ahead = null), since))
+    // A list that is cut counts every file and gives no lines.
+    assertEquals(ChangesSummary("58 files · 30 commits ahead", null, null, null), changesSummary(ChangeScope.BRANCH, branch.copy(notListed = 40), since))
+    assertEquals("Nothing differs from develop.", changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), null, base = "abc", ahead = 0), null, base = "develop").note)
+    assertEquals("Nothing differs from main.", changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), null, base = "abc"), null, base = "main").note)
+    // A problem is said as it is, in place of the list.
+    val gone = changesTabState(ChangeScope.BRANCH, ThreadChanges(emptyList(), "The branch main is gone, so there is nothing to compare with."), "a.kt", base = "main")
+    assertEquals(ChangesTabState(ChangeScope.BRANCH, emptyList(), "", null, "The branch main is gone, so there is nothing to compare with.", problem = true), gone)
+    assertNull(changesSummary(ChangeScope.BRANCH, gone.let { ThreadChanges(emptyList(), it.note) }, since))
   }
 
   @Test

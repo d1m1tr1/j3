@@ -1,6 +1,7 @@
 package j3.changes
 
 import j3.git.GitUnavailable
+import j3.git.isBranchName
 import j3.git.oneGitAtATime
 import j3.git.showGit
 import j3.threads.TranscriptItem
@@ -17,6 +18,9 @@ enum class ChangeKind { ADDED, MODIFIED, DELETED }
 
 /** What the "This turn" list says when the snapshot it is measured from cannot be read. */
 const val SNAPSHOT_GONE = "The snapshot from before this turn is gone."
+
+/** What the branch scope says for a base branch whose name j3 does not put on git's command line. */
+const val BASE_NOT_NAMED = "The base branch of this thread has a name that j3 does not give to git, so there is nothing to compare with."
 
 /** What a thread's transcript says about the snapshot of its folder taken before its last turn. */
 sealed interface TurnSnapshot {
@@ -64,6 +68,8 @@ data class ThreadChanges(
   val base: String? = null,
   /** Changed files that are left out of the list: their names are not valid UTF-8, and j3 can neither show nor open them. */
   val unnamed: Int = 0,
+  /** The commits of the folder's branch that the branch it is compared with lacks. Only [ChangesReader.readBranch] counts them. Null when they are not counted. */
+  val ahead: Int? = null,
 ) {
   val added: Int get() = files.sumOf { it.added }
   val removed: Int get() = files.sumOf { it.removed }
@@ -140,6 +146,87 @@ class ChangesReader(
     }
     catch (_: GitUnavailable) {
       gone
+    }
+  }
+
+  /** A seam for tests: gets each git command that looks a branch up or compares two commits, before it runs. */
+  internal var beforeBranchGit: ((args: List<String>) -> Unit)? = null
+
+  /**
+   * What the branch of the folder has that the local branch [baseBranch] lacks, as a pull request shows it: from the
+   * last commit that both have to the folder as it is now, uncommitted work included. The answer's
+   * [ThreadChanges.base] is that commit, and [ThreadChanges.ahead] counts the commits since it.
+   */
+  fun readBranch(workDir: String, baseBranch: String): ThreadChanges = oneGitAtATime(workDir) {
+    fun problem(text: String) = ThreadChanges(emptyList(), text)
+    try {
+      if (!worktrees.isRepository(workDir)) return@oneGitAtATime problem("$workDir is not a git repository.")
+      // Said without the name: it is not a name to show either.
+      if (!isBranchName(baseBranch)) return@oneGitAtATime problem(BASE_NOT_NAMED)
+      val tip = branchTip(workDir, baseBranch) ?: return@oneGitAtATime problem("The branch $baseBranch is gone, so there is nothing to compare with.")
+      val head = headNow(workDir) ?: return@oneGitAtATime problem("This repository has no commit yet, so there is nothing to compare with.")
+      // Two ids: git answers with the last commit that both have, and with nothing at all when they have none.
+      val merged = branchGit(workDir, "merge-base", tip, head)
+      val start = merged.output.takeIf { merged.ok && OBJECT_ID.matches(it) }
+      if (start == null) {
+        val unrelated = !merged.ok && merged.stdout.isEmpty() && merged.errors.isBlank()
+        return@oneGitAtATime problem(
+          if (unrelated) "This branch and $baseBranch have no commit in common, so they cannot be compared."
+          else "j3 could not find the commit where this branch left $baseBranch, so they cannot be compared."
+        )
+      }
+      val ahead = branchGit(workDir, "rev-list", "--count", "$start..$head", "--").takeIf { it.ok }?.output?.toIntOrNull()
+      val changes = readNow(workDir, start)
+      if (changes.problem == null) changes.copy(ahead = ahead) else changes
+    }
+    catch (_: GitUnavailable) {
+      problem("git was not found, so changes cannot be listed.")
+    }
+  }
+
+  /** The names among [names] that are local branches of the repository at [workDir]. None when that cannot be read. */
+  fun localBranches(workDir: String, names: Collection<String>): Set<String> = oneGitAtATime(workDir) {
+    try {
+      if (names.isEmpty() || !worktrees.isRepository(workDir)) emptySet() else names.filterTo(LinkedHashSet()) { branchTip(workDir, it) != null }
+    }
+    catch (_: GitUnavailable) {
+      emptySet()
+    }
+  }
+
+  /** Runs a git command that looks a branch up or compares two commits. It only shows something ([showGit]). */
+  private fun branchGit(workDir: String, vararg args: String): j3.git.GitRun {
+    beforeBranchGit?.invoke(args.toList())
+    return showGit(workDir, *args)
+  }
+
+  /**
+   * The commit at the tip of the local branch called exactly [name]; null when there is no such branch. Only a plain
+   * name goes to git ([isBranchName]), and only as the full name of its ref: git reads it neither as an option nor
+   * as an expression. A tag, `HEAD` and `main~1` are no branch.
+   */
+  private fun branchTip(workDir: String, name: String): String? {
+    if (!isBranchName(name)) return null
+    val ref = "refs/heads/$name"
+    // What show-ref --verify prints is "<commit> <ref>".
+    val shown = branchGit(workDir, "show-ref", "--verify", ref)
+    val (commit, named) = shown.takeIf { it.ok }?.output?.lines()?.singleOrNull()?.split(' ', limit = 2)?.takeIf { it.size == 2 } ?: return null
+    return commit.takeIf { named == ref && OBJECT_ID.matches(it) }
+  }
+
+  private fun headNow(workDir: String): String? =
+    branchGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").takeIf { it.ok }?.output?.takeIf { OBJECT_ID.matches(it) }
+
+  /** The local branch that the checkout at [folder] is on. Null when it is on none, and when that cannot be read. */
+  fun branchOf(folder: String): String? = try { worktrees.currentBranch(folder) } catch (_: Exception) { null }
+
+  /** The commit that the folder [workDir] is at. Null when it has none, and when that cannot be read. */
+  fun head(workDir: String): String? = oneGitAtATime(workDir) {
+    try {
+      if (!worktrees.isRepository(workDir)) null else headNow(workDir)
+    }
+    catch (_: GitUnavailable) {
+      null
     }
   }
 

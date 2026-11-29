@@ -327,7 +327,7 @@ internal class ChangesTab(
 
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
-    "files=${files.items.map { it.path }} selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { it.label }}" }} summary='$summaryText' " +
+    "files=${files.items.map { it.path }} selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
     "note=${state?.note} diff=${shown?.path} viewer=${viewer != null} " +
     "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' toolbar=[${describeToolbar()}] " +
     "commit=${if (commitButton.isVisible) "'${commitButton.toolTipText}'" else "hidden"} pushTip='${pushButton.toolTipText}' message='${message.text}' status='${status.text}'"
@@ -347,10 +347,10 @@ internal class ChangesTab(
   }
 
   /** The scope drop-down of the header, for the thread that is shown. Null when there is none: no thread, or one with no repository. */
-  fun scopeMenu(): ScopeMenu? = thread?.let { scopeMenu(choices.choiceOf(it.threadId).scope, it.turnSnapshot) }
+  fun scopeMenu(): ScopeMenu? = thread?.let { scopeMenu(choices.choiceOf(it.threadId).scope, it.turnSnapshot, it.branchBase) }
 
   /** The scope that is shown now. */
-  fun scopeShownNow(): ChangeScope? = thread?.let { scopeShown(choices.choiceOf(it.threadId).scope, it.turnSnapshot) }
+  fun scopeShownNow(): ChangeScope? = thread?.let { scopeShown(choices.choiceOf(it.threadId).scope, it.turnSnapshot, it.branchBase) }
 
   /** Reads the folder of the thread in front again. */
   fun refresh() = actions.refresh()
@@ -422,12 +422,14 @@ internal class ChangesTab(
       return
     }
     val choice = choices.choiceOf(now.threadId)
-    val changes = when (scopeShown(choice.scope, now.turnSnapshot)) {
+    val scope = scopeShown(choice.scope, now.turnSnapshot, now.branchBase)
+    val changes = when (scope) {
       ChangeScope.SINCE_START -> now.sinceStart
       ChangeScope.THIS_TURN -> now.thisTurn
       ChangeScope.UNCOMMITTED -> now.uncommitted
+      ChangeScope.BRANCH -> now.branchScope
     }
-    val state = changesTabState(scopeShown(choice.scope, now.turnSnapshot), changes, choice.selected, choice.notice)
+    val state = changesTabState(scope, changes, choice.selected, choice.notice, now.branchBase)
     this.state = state
     showSummary(changesSummary(state.scope, changes, now.sinceStart), busy || changes == null)
     note.text = state.note.orEmpty()
@@ -511,6 +513,8 @@ internal class ChangesTab(
     val scopeStart = when (state?.scope) {
       ChangeScope.UNCOMMITTED -> "Last commit"
       ChangeScope.THIS_TURN -> "Before this turn"
+      // The branch and the commit that both branches have, as its short id.
+      ChangeScope.BRANCH -> listOfNotNull(thread?.branchBase, key.base.take(j3.ui.panel.SHORT_ID)).joinToString(" · ")
       else -> "When the thread started"
     }
     val leftTitle = if (key.change.kind == ChangeKind.ADDED) "New file" else scopeStart

@@ -28,6 +28,95 @@ class ChangesReaderTest {
   private val reader = ChangesReader()
 
   @Test
+  fun `the branch is compared from where it left main, with what is not committed, and main's later commits are not listed`() = withRepo { repo, base ->
+    git(repo, "checkout", "-q", "-b", "j3/work")
+    Files.writeString(repo.resolve("committed.txt"), "a\nb\n")
+    commit(repo, "one")
+    Files.writeString(repo.resolve("README.md"), "hello\nworld\n")
+    commit(repo, "two")
+    // main goes on after the branch left it.
+    git(repo, "checkout", "-q", "main")
+    Files.writeString(repo.resolve("main-only.txt"), "later\n")
+    commit(repo, "main goes on")
+    git(repo, "checkout", "-q", "j3/work")
+    Files.writeString(repo.resolve("other.txt"), "one\ntwo\n")
+    Files.writeString(repo.resolve("new.txt"), "n\n")
+
+    val changes = reader.readBranch(repo.toString(), "main")
+    assertNull(changes.problem)
+    // The commit that both have, and not the tip of main: the file that only main has is not listed as deleted.
+    assertEquals(base, changes.base)
+    assertEquals(2, changes.ahead)
+    assertEquals(listOf("README.md MODIFIED +1 -0", "committed.txt ADDED +2 -0", "new.txt ADDED +1 -0", "other.txt MODIFIED +0 -1"), counts(changes))
+    assertEquals(listOf(true, true, false, false), changes.files.map { it.committed })
+    // The old side of a file is read from the same commit.
+    assertEquals("hello\n", reader.before(repo.toString(), changes.base!!, "README.md"))
+    assertEquals(git(repo, "rev-parse", "HEAD"), reader.head(repo.toString()))
+    assertEquals("j3/work", reader.branchOf(repo.toString()))
+    assertEquals(setOf("main", "j3/work"), reader.localBranches(repo.toString(), listOf("main", "j3/work", "develop")))
+  }
+
+  @Test
+  fun `a branch that has nothing of its own differs in nothing, and a checkout on no branch has no branch`() = withRepo { repo, base ->
+    git(repo, "branch", "develop")
+    val same = reader.readBranch(repo.toString(), "develop")
+    assertEquals(ThreadChanges(emptyList(), null, base = base, ahead = 0), same)
+    git(repo, "checkout", "-q", "--detach")
+    assertNull(reader.branchOf(repo.toString()))
+    assertEquals(base, reader.head(repo.toString()))
+    // A folder that is no repository has neither.
+    val plain = Files.createDirectories(repo.parent.resolve("plain"))
+    assertNull(reader.branchOf(plain.toString()))
+    assertNull(reader.head(plain.toString()))
+    assertEquals(emptySet<String>(), reader.localBranches(plain.toString(), listOf("main")))
+    assertEquals("$plain is not a git repository.", reader.readBranch(plain.toString(), "main").problem)
+  }
+
+  @Test
+  fun `a base branch that was deleted is said in words, and is no local branch`() = withRepo { repo, _ ->
+    git(repo, "branch", "develop")
+    git(repo, "checkout", "-q", "-b", "j3/work")
+    assertNull(reader.readBranch(repo.toString(), "develop").problem)
+    git(repo, "branch", "-D", "develop")
+    assertEquals(ThreadChanges(emptyList(), "The branch develop is gone, so there is nothing to compare with."), reader.readBranch(repo.toString(), "develop"))
+    assertEquals(setOf("main"), reader.localBranches(repo.toString(), listOf("develop", "main")))
+    // A tag and an expression are no branch.
+    git(repo, "tag", "v1")
+    assertEquals(emptySet<String>(), reader.localBranches(repo.toString(), listOf("v1", "HEAD", "main~0", "refs/heads/main")))
+  }
+
+  @Test
+  fun `two branches with no commit in common are said to be so, in words`() = withRepo { repo, _ ->
+    git(repo, "checkout", "-q", "--orphan", "other")
+    commit(repo, "a history of its own")
+    git(repo, "checkout", "-q", "main")
+    assertEquals(ThreadChanges(emptyList(), "This branch and other have no commit in common, so they cannot be compared."), reader.readBranch(repo.toString(), "other"))
+  }
+
+  @Test
+  fun `a branch whose name reads as an option never reaches git's command line`() = withRepo { repo, _ ->
+    // git itself makes no branch of this name, and a ref of this name can still be written.
+    git(repo, "update-ref", "refs/heads/--upload-pack=x", "HEAD")
+    val seen = ArrayList<List<String>>()
+    val watched = ChangesReader().also { it.beforeBranchGit = { args -> seen += args } }
+    assertEquals(setOf("main"), watched.localBranches(repo.toString(), listOf("--upload-pack=x", "main", "-q", "main..main", "main^{commit}")))
+    val refused = watched.readBranch(repo.toString(), "--upload-pack=x")
+    assertEquals(ThreadChanges(emptyList(), "The base branch of this thread has a name that j3 does not give to git, so there is nothing to compare with."), refused)
+    assertNull(watched.readBranch(repo.toString(), "main").problem)
+    // The commands were seen, and each names the branch main or an id.
+    assertTrue(seen.any { it.take(2) == listOf("show-ref", "--verify") && it.last() == "refs/heads/main" })
+    assertTrue(seen.any { it.first() == "merge-base" })
+    assertEquals(emptyList<String>(), seen.flatten().filter { "upload-pack" in it || it == "-q" || "main.." in it || "main^" in it })
+  }
+
+  @Test
+  fun `a plain branch name has nothing that git reads as an option or an expression`() {
+    for (name in listOf("main", "release/1.2", "j3/paste-fix", "feature_x", "v1.0-rc", "a@b", "ünïcode")) assertTrue(j3.git.isBranchName(name), name)
+    val refused = listOf("", "--upload-pack=x", "-x", "main~1", "a..b", "a b", "a:b", "a^", "x@{1}", "@", "/a", "a/", "a//b", ".hidden", "a/.b", "a.lock", "a.lock/b", "a.", "a\nb", "a\u007fb", "a?", "a*", "a[", "a\\b", "x".repeat(300))
+    assertEquals(emptyList<String>(), refused.filter { j3.git.isBranchName(it) })
+  }
+
+  @Test
   fun `line totals are given only when every changed line was counted`() = withRepo { repo, base ->
     Files.writeString(repo.resolve("README.md"), "hello\nworld\n")
     Files.writeString(repo.resolve("new.txt"), "a\nb\n")

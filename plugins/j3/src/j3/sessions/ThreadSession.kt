@@ -1924,7 +1924,8 @@ class ThreadSession(
       store.append(threadId, reducer.notice("${thread.projectPath} is not a git repository, so this thread works in the folder itself.", isError = true))
       return true
     }
-    store.update(threadId) { it.copy(worktreePath = worktree.path, branch = worktree.branch, baseCommit = worktree.baseCommit) }
+    // The branch that the worktree left is recorded once, here: Changes compares the thread's branch with it.
+    store.update(threadId) { it.copy(worktreePath = worktree.path, branch = worktree.branch, baseCommit = worktree.baseCommit, baseBranch = worktree.baseBranch ?: it.baseBranch) }
     store.append(threadId, reducer.notice("Working in a new worktree on branch ${worktree.branch}.", isError = false))
 
     if (stopRequested) return true
