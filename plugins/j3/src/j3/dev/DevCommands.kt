@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -77,6 +78,8 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("threads-width ")) return@watched threadsWidth(project, command.removePrefix("threads-width ").trim().toIntOrNull() ?: return@watched)
         // `changes-width <px>` makes the Changes window that wide, and says how its header is drawn then.
         if (command.startsWith("changes-width ")) return@watched changesWidth(project, command.removePrefix("changes-width ").trim().toIntOrNull() ?: return@watched)
+        // `dev-many`, `dev-many gitlog`, `dev-many init`, `dev-many changes commit`, `dev-many terminal`: a project folder of several repositories.
+        if (command == "dev-many" || command.startsWith("dev-many ")) return@watched devMany(project, command.removePrefix("dev-many").trim())
         when (command) {
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -1365,14 +1368,155 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev merge-foreign: race: $race; window: $window; afterTheDevCommandTookItsOwnBack: open=$clean")
   }
 
+  private fun devManyMarker() = J3Paths.home().resolve("dev-many.marker")
+
+  /** The thread of `dev-many init`, for `dev-many init-allow`. */
+  private var manyInitThread: String? = null
+
+  /** Runs git in [folder] as a dev command does, with an identity of its own, and says whether it went through. */
+  private fun devGitOk(folder: java.nio.file.Path, vararg args: String): Boolean {
+    val command = listOf("git", "-c", "user.name=j3 dev", "-c", "user.email=j3-dev@example.invalid", "-c", "commit.gpgsign=false") + args
+    val process = ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start()
+    process.inputStream.readAllBytes()
+    return process.waitFor() == 0
+  }
+
+  /**
+   * The project folder `many/` of the dev home: the repositories `backend` and `web`; in `backend` the submodule
+   * `libs/proto`, initialised, and `libs/later`, not initialised. The submodules come from bare repositories in
+   * `many-sources/` of the dev home. git takes a submodule from a folder only when it is told to:
+   * `protocol.file.allow=always` is given to that one command, and is written to no settings. Made once, in the
+   * dev home only. Null when it cannot be made.
+   */
+  private fun devManyFolder(): java.nio.file.Path? {
+    if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) != null) return null
+    val home = J3Paths.home()
+    val many = home.resolve("many")
+    val sources = home.resolve("many-sources")
+    if (Files.exists(devManyMarker())) return many.takeIf { Files.isDirectory(it) && !Files.isSymbolicLink(it) && liesIn(it.toString(), home.toString()) }
+    // Never take over a folder that is already there: it would later be deleted as the folder of a dev command.
+    if (Files.exists(many) || Files.exists(sources)) return null
+    Files.writeString(devManyMarker(), "made by j3 dev commands\n")
+    fun repository(folder: java.nio.file.Path, file: String, text: String): Boolean {
+      Files.createDirectories(folder)
+      Files.writeString(folder.resolve(file), text)
+      return devGitOk(folder, "init", "-q", "-b", "main") && devGitOk(folder, "add", "-A") && devGitOk(folder, "commit", "-q", "-m", "initial") &&
+             devGitOk(folder, "config", "user.name", "j3 dev") && devGitOk(folder, "config", "user.email", "j3-dev@example.invalid") && devGitOk(folder, "config", "commit.gpgsign", "false")
+    }
+    var ok = true
+    for (name in listOf("proto", "later")) {
+      ok = ok && repository(sources.resolve("$name-work"), "$name.txt", "the $name library\n") && devGitOk(sources, "clone", "-q", "--bare", "$name-work", "$name.git")
+    }
+    val backend = many.resolve("backend")
+    ok = ok && repository(backend, "server.kt", "fun main() {}\n") && repository(many.resolve("web"), "index.html", "<p>web</p>\n")
+    for (name in listOf("proto", "later")) {
+      ok = ok && devGitOk(backend, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", sources.resolve("$name.git").toString(), "libs/$name")
+    }
+    ok = ok && devGitOk(backend, "commit", "-q", "-m", "two submodules") && devGitOk(backend, "submodule", "deinit", "-q", "-f", "--", "libs/later")
+    // The submodule that is there commits with the identity of the dev commands too.
+    val proto = backend.resolve("libs/proto")
+    ok = ok && devGitOk(proto, "config", "user.name", "j3 dev") && devGitOk(proto, "config", "user.email", "j3-dev@example.invalid") && devGitOk(proto, "config", "commit.gpgsign", "false")
+    return many.takeIf { ok }
+  }
+
+  /** The j3 project `many`, scanned and attached. Gives its folder; null, with a line in the log, when it is not there. */
+  private suspend fun devManyProject(project: Project, what: String): String? {
+    val folder = withContext(Dispatchers.IO) { devManyFolder() }?.toString()
+    if (folder == null) {
+      LOG.info("j3 dev dev-many $what: not run: this is not the dev home, or its folder many could not be made")
+      return null
+    }
+    val repos = j3.repos.RepoService.getInstance()
+    J3Projects().add(folder)
+    repos.ensure(J3Projects().list())
+    withTimeoutOrNull(20_000) { while (repos.repos.value[folder] == null) delay(200) }
+    project.service<j3.projects.RootAttacher>().sync()
+    delay(1500)
+    return folder
+  }
+
+  /**
+   * A project folder of several repositories, in the dev home only. With no word: what the scan found and which
+   * roots are attached. `gitlog`: what the Git log shows for all projects, for the project, and for a thread.
+   * `init`: a thread in a worktree of `backend`, whose submodules are not initialised, and a press of Initialise.
+   */
+  private suspend fun devMany(project: Project, what: String) {
+    val folder = devManyProject(project, what) ?: return
+    val repos = j3.repos.RepoService.getInstance()
+    val attacher = project.service<j3.projects.RootAttacher>()
+    val sessions = ThreadSessions.getInstance()
+    fun short(root: String) = root.removePrefix(J3Paths.home().toString() + "/")
+    when (what) {
+      "" -> {
+        val found = repos.repos.value[folder]
+        val labels = found?.repos?.map { j3.repos.repoLabel(it, found.repos) + if (it.initialised) "" else " (not initialised)" }
+        LOG.info("j3 dev dev-many: repos=$labels looked=${found?.looked} capped=${found?.capped} attached=${attacher.attached().map(::short).sorted()} " +
+                 "bareFolderAttached=${folder in attacher.attached()} stored=${Files.exists(J3Paths.home().resolve("repos.json"))}")
+      }
+      "init" -> {
+        // A thread of the repository backend in a worktree of its own: git makes a worktree without its submodules.
+        val backend = "$folder/backend"
+        J3Projects().add(backend)
+        repos.ensure(J3Projects().list())
+        val thread = sessions.store.create(backend, AgentDefinitions.replay.id, null, "Submodules in a worktree", wantsWorktree = true)
+        rememberDevThread(thread.id)
+        sessions.get(thread.id).send("pwd")
+        val tree = sessions.store.get(thread.id)?.worktreePath
+        if (tree == null || !liesIn(tree, J3Paths.home().toString())) {
+          LOG.info("j3 dev dev-many init: no worktree under the dev home")
+          return
+        }
+        withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+        attacher.sync()
+        withTimeoutOrNull(15_000) { while (repos.worktreeRepos.value[thread.id] == null) delay(200) }
+        delay(500)
+        val before = repos.submoduleLineNow(thread.id)
+        // As the user's git refuses a submodule from a folder: the failure is said in the line.
+        repos.initialise(thread.id)
+        delay(500)
+        withTimeoutOrNull(30_000) { while (repos.inits.stateOf(thread.id) is j3.repos.InitState.Running) delay(200) }
+        delay(1500)
+        val refused = repos.submoduleLineNow(thread.id)
+        manyInitThread = thread.id
+        LOG.info("j3 dev dev-many init: before=[$before] refused=[${refused?.copy(problem = refused.problem?.replace("\n", " | "))}] " +
+                 "worktree=${repos.worktreeRepos.value[thread.id]?.map { it.name + if (it.initialised) "" else " (not initialised)" }} attached=${attacher.attached().map(::short).sorted()}")
+      }
+      "init-allow" -> {
+        val threadId = manyInitThread ?: run {
+          LOG.info("j3 dev dev-many init-allow: run dev-many init first")
+          return
+        }
+        // For this one run git is told that a folder is allowed, in the environment of the command alone.
+        repos.initEnvironment = mapOf("GIT_CONFIG_COUNT" to "1", "GIT_CONFIG_KEY_0" to "protocol.file.allow", "GIT_CONFIG_VALUE_0" to "always")
+        try {
+          repos.initialise(threadId)
+          delay(500)
+          withTimeoutOrNull(30_000) { while (repos.inits.stateOf(threadId) is j3.repos.InitState.Running) delay(200) }
+        }
+        finally {
+          repos.initEnvironment = emptyMap()
+        }
+        delay(2500)
+        attacher.sync()
+        delay(500)
+        LOG.info("j3 dev dev-many init-allow: after=[${repos.submoduleLineNow(threadId)}] " +
+                 "worktree=${repos.worktreeRepos.value[threadId]?.map { it.name + if (it.initialised) "" else " (not initialised)" }} attached=${attacher.attached().map(::short).sorted()}")
+      }
+      else -> LOG.info("j3 dev dev-many $what: no such part")
+    }
+  }
+
   /**
    * Whether [repository] is the dev repository that a dev command made, as a folder of the dev home: its marker is
    * there, the folder and its `.git` are no links, and it lies in the dev home under whatever name it is reached.
+   * The folder that worktrees are made in lies in the dev home too.
    */
   private fun devRepositoryIsOurs(repository: String): Boolean {
     val folder = java.nio.file.Path.of(repository)
     return devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null && Files.exists(devRepositoryMarker()) &&
-           !Files.isSymbolicLink(folder) && Files.isDirectory(folder.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS) && liesIn(repository, J3Paths.home().toString())
+           !Files.isSymbolicLink(folder) && Files.isDirectory(folder.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS) && liesIn(repository, J3Paths.home().toString()) &&
+           // Where a thread of it gets its worktree: asked before a thread is started, so that git writes nowhere else.
+           liesIn(j3.worktrees.WorktreeRoot.current().toString(), J3Paths.home().toString())
   }
 
   /** The Changes window of the project, when it has its content. */
@@ -1802,7 +1946,22 @@ internal class DevCommands : ProjectActivity {
       Files.deleteIfExists(devRepositoryMarker())
       removedRepository = true
     }
+    // The project folder of several repositories: made by `dev-many`, in the dev home only.
+    var removedMany = false
+    if (inDevHome && Files.exists(devManyMarker())) {
+      val many = J3Paths.home().resolve("many")
+      val sources = J3Paths.home().resolve("many-sources")
+      J3Projects().remove(many.resolve("backend").toString())
+      J3Projects().remove(many.toString())
+      withContext(Dispatchers.IO) {
+        for (folder in listOf(many, sources)) if (!Files.isSymbolicLink(folder) && liesIn(folder.toString(), home)) folder.toFile().deleteRecursively()
+      }
+      Files.deleteIfExists(devManyMarker())
+      j3.repos.RepoService.getInstance().ensure(J3Projects().list())
+      removedMany = true
+    }
     Files.deleteIfExists(devThreadsFile())
+    if (removedMany) LOG.info("j3 dev dev-clean: the folder many of dev-many is removed")
     LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads, ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
   }
 

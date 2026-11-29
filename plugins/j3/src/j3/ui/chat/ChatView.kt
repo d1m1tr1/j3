@@ -89,6 +89,9 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       addQuickAction = { addQuickAction(project, model) },
       showPlace = { j3.ui.showBranchPopup(project) },
       settle = { project.service<j3.ui.ThreadsController>().actions.settle(threadId, true) },
+      submodules = j3.repos.RepoService.getInstance().submoduleLine(threadId),
+      initSubmodules = { j3.repos.RepoService.getInstance().initialise(threadId) },
+      stopSubmodules = { j3.repos.RepoService.getInstance().inits.stop(threadId) },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {

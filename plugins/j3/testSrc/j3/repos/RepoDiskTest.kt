@@ -65,7 +65,7 @@ class RepoDiskTest {
   @Test
   fun `a repository without a gitmodules file is not asked about submodules`() = withTempHome { home ->
     val repo = gitRepo(home.toRealPath().resolve("plain"))
-    assertEquals(null to null, readSubmodules(repo.toString(), environment))
+    assertEquals(null to null, readSubmodules(repo.toString(), repo.toString(), environment))
     assertEquals(listOf(Repo(repo.toString(), repo.toString(), "plain", RepoKind.SELF)), scanProject(repo.toString(), environment).repos)
   }
 
@@ -84,15 +84,59 @@ class RepoDiskTest {
   }
 
   @Test
-  fun `a folder is listed with what is a folder and what is a link, and a folder that is gone gives nothing`() = withTempHome { home ->
+  fun `a folder is listed with its folders alone, and a folder that is gone gives nothing`() = withTempHome { home ->
     val dir = Files.createDirectories(home.resolve("x"))
     Files.createDirectories(dir.resolve("sub"))
     Files.writeString(dir.resolve("file.txt"), "")
     Files.createSymbolicLink(dir.resolve("link"), dir.resolve("sub"))
     assertEquals(
-      setOf(Entry("sub", folder = true, link = false), Entry("file.txt", folder = false, link = false), Entry("link", folder = false, link = true)),
+      setOf(Entry("sub", folder = true, link = false)),
       listFolder(dir.toString())?.toSet(),
     )
     assertNull(listFolder(home.resolve("gone").toString()))
+  }
+
+  @Test
+  fun `only folders and the git entry of a folder are kept, and no more than the cap`() = withTempHome { home ->
+    val dir = Files.createDirectories(home.resolve("wide"))
+    for (i in 0 until 8) Files.createDirectories(dir.resolve("d$i"))
+    for (i in 0 until 8) Files.writeString(dir.resolve("f$i.txt"), "")
+    Files.writeString(dir.resolve(".git"), "gitdir: elsewhere\n")
+    val all = listFolder(dir.toString())!!
+    assertEquals(9, all.size)
+    assertTrue(all.any { it.name == ".git" && !it.folder })
+    assertEquals(3, listFolder(dir.toString(), maxEntries = 3)!!.size)
+  }
+
+  @Test
+  fun `a gitmodules file that is a link, or too large, is not read`() = withTempHome { home ->
+    val repo = gitRepo(home.toRealPath().resolve("r"))
+    val outside = home.toRealPath().resolve("outside.txt")
+    Files.writeString(outside, "[submodule \"x\"]\n\tpath = x\n")
+    Files.createSymbolicLink(repo.resolve(".gitmodules"), outside)
+    assertEquals(null to null, readSubmodules(repo.toString(), repo.toString(), environment))
+    Files.delete(repo.resolve(".gitmodules"))
+    assertNull(readBounded(outside, maxBytes = 10))
+    assertEquals("[submodule \"x\"]\n\tpath = x\n", readBounded(outside, maxBytes = 1000))
+  }
+
+  @Test
+  fun `git for a repository in a project is never a file of that project`() = withTempHome { home ->
+    val many = many(home)
+    // A program called git in the project, first on the search path: a scan must not start it.
+    val bin = Files.createDirectories(many.resolve("bin"))
+    val trap = bin.resolve("git")
+    val ran = home.toRealPath().resolve("trap-ran")
+    Files.writeString(trap, "#!/bin/sh\ntouch '$ran'\nexit 1\n")
+    Files.setPosixFilePermissions(trap, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"))
+    val before = j3.git.searchPathForGit
+    j3.git.searchPathForGit = "$bin:${System.getenv("PATH")}"
+    try {
+      scanProject(many.toString(), environment)
+    }
+    finally {
+      j3.git.searchPathForGit = before
+    }
+    assertFalse(Files.exists(ran))
   }
 }

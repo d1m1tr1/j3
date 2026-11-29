@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -124,6 +125,12 @@ class ThreadTabActions(
   val settle: (() -> Unit)? = null,
   /** Opens a file of the disk as a tab: the file of a skill. Null where there are no tabs. */
   val openFile: ((java.nio.file.Path) -> Unit)? = null,
+  /** The line about the submodules of the thread's worktree; null while there is nothing to say. */
+  val submodules: kotlinx.coroutines.flow.StateFlow<j3.repos.SubmoduleLine?> = kotlinx.coroutines.flow.MutableStateFlow(null),
+  /** Runs `git submodule update --init` in the thread's worktree. Only ever the user's click. */
+  val initSubmodules: () -> Unit = {},
+  /** Stops that command. */
+  val stopSubmodules: () -> Unit = {},
 )
 
 /**
@@ -134,6 +141,7 @@ class ThreadTabActions(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
+  val submodules by actions.submodules.collectAsState()
   val soft = shadeColor(J3Palette.soft)
   val faint = shadeColor(J3Palette.faint)
   val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
@@ -171,6 +179,21 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
             }
             if (chips.more > 0) Text("+${chips.more}", color = soft, fontSize = 11.sp, maxLines = 1, softWrap = false)
           }
+        }
+      }
+    }
+    submodules?.let { line ->
+      // Its own part of the line: what is not there yet, and the one button that fetches it. Nothing runs without the click.
+      Row(Modifier.heightIn(min = 26.dp).align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(line.note, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Tooltip(tooltip = { Text(line.tooltip) }) {
+          val shape = RoundedCornerShape(6.dp)
+          Text(line.button, maxLines = 1, softWrap = false,
+               modifier = Modifier.clip(shape).border(1.dp, themeColor(ThemeKeys.LINE, J3Palette.line), shape)
+                 .clickable(onClick = if (line.running) actions.stopSubmodules else actions.initSubmodules).padding(horizontal = 10.dp, vertical = 3.dp))
+        }
+        line.problem?.let { problem ->
+          Tooltip(tooltip = { Text(problem) }) { Text(problem.lineSequence().last(), color = shadeColor(J3Palette.red), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
         }
       }
     }

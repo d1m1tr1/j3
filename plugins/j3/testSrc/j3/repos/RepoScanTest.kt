@@ -241,10 +241,38 @@ class RepoScanTest {
     val b = "b".repeat(40)
     val index = listOf("160000 $a 0\tlibs/proto", "160000 $b 0\tlibs/later", "160000 $a 1\tconflicted", "160000 $b 2\tconflicted", "100644 $a 0\tREADME.md", "junk")
     val status = statusFromIndex(index) { it == "libs/proto" || it == "conflicted" }
-    assertEquals(" $a libs/proto\n-$b libs/later\nU$a conflicted\n", status)
+    assertEquals(" $a libs/proto (index)\n-$b libs/later\nU$a conflicted (index)\n", status)
     assertEquals(
       mapOf("libs/proto" to SubmoduleState(SubmoduleStatus.OK, a), "libs/later" to SubmoduleState(SubmoduleStatus.NOT_INITIALISED, b), "conflicted" to SubmoduleState(SubmoduleStatus.CONFLICT, a)),
       submoduleStates(status),
     )
+  }
+
+  @Test
+  fun `a path with brackets or a blank at its end comes through the status text as it is`() {
+    val a = "a".repeat(40)
+    val status = statusFromIndex(listOf("160000 $a 0\tlib (copy)", "160000 $a 0\tlib", "160000 $a 0\tend "), initialised = { it != "lib" })
+    assertEquals(
+      mapOf("lib (copy)" to SubmoduleState(SubmoduleStatus.OK, a), "lib" to SubmoduleState(SubmoduleStatus.NOT_INITIALISED, a), "end " to SubmoduleState(SubmoduleStatus.OK, a)),
+      submoduleStates(status),
+    )
+  }
+
+  @Test
+  fun `a submodule in conflict that has no repository in its folder is not initialised`() {
+    val a = "a".repeat(40)
+    val states = submoduleStates(statusFromIndex(listOf("160000 $a 1\tgone", "160000 $a 2\tgone", "160000 $a 1\tthere"), initialised = { it == "there" }))
+    assertEquals(mapOf("gone" to SubmoduleState(SubmoduleStatus.NOT_INITIALISED, a), "there" to SubmoduleState(SubmoduleStatus.CONFLICT, a)), states)
+  }
+
+  @Test
+  fun `no more folders are kept for the next level than the scan may still look at`() {
+    var listed = 0
+    // One folder with a million folders in it: the scan asks about its cap of them, and says that it stopped.
+    val result = scanFolder("/p/wide", { path -> listed++; if (path == "/p/wide") (0 until 100_000).map { folder("d$it") } else emptyList() }, maxFolders = 50)
+    assertEquals(50, result.looked)
+    assertEquals(50, listed)
+    assertTrue(result.capped)
+    assertEquals(49, scanQueueFor(entries = (0 until 100_000).map { folder("d$it") }, room = 49).size)
   }
 }

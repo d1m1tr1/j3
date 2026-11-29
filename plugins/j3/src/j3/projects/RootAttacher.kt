@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 private val LOG = logger<RootAttacher>()
 
 /**
- * Keeps the workspace window's git roots equal to the j3 project list and the worktrees of threads in use. The user's repositories are not opened as
+ * Keeps the workspace window's git roots equal to the repositories of the j3 projects and the worktrees of the threads whose tabs are open. The user's repositories are not opened as
  * projects; they are attached to the one workspace project as version-control roots, which is what lets the diff
  * viewer, commit and git log work on all of them in one window.
  */
@@ -44,7 +44,14 @@ class RootAttacher(private val project: Project, private val scope: CoroutineSco
   fun sync() {
     val manager = ProjectLevelVcsManager.getInstance(project)
     val mappings = manager.getDirectoryMappings()
-    val wanted = wantedRoots(J3Projects().list(), ThreadSessions.getInstance().store.list())
+    val projects = J3Projects().list()
+    val threads = ThreadSessions.getInstance().store.list()
+    val repos = j3.repos.RepoService.getInstance()
+    // A project that is new is scanned once, off this thread: its repositories are attached at a later sync.
+    repos.ensure(projects)
+    val open = openThreads()
+    repos.readWorktrees(threads.filter { it.id in open && it.state != j3.threads.ThreadState.SETTLED }.mapNotNull { thread -> thread.worktreePath?.let { Triple(thread.id, it, thread.projectPath) } })
+    val wanted = wantedRoots(projects, threads, repos.lists(), open, repos.worktreeRepos.value)
     // The workspace project is j3's own, so every git root in it is j3's to manage, including ones the platform
     // remembered from an earlier run. Leaving those alone left roots behind whose folders no longer existed.
     val attached = mappings.map { it.directory }.filter { it.isNotEmpty() }.map(J3Projects::normalise)
@@ -55,6 +62,14 @@ class RootAttacher(private val project: Project, private val scope: CoroutineSco
     manager.setDirectoryMappings(kept + plan.attach.map { VcsDirectoryMapping(it, "Git") })
     LOG.info("j3 roots: attached ${plan.attach.size}, detached ${plan.detach.size}")
   }
+
+  /** The ids of the threads whose tabs are open. */
+  private fun openThreads(): Set<String> =
+    com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles.mapNotNull { (it as? j3.ui.chat.ThreadVirtualFile)?.threadId }.toSet()
+
+  /** The folders that are attached as git roots now. */
+  fun attached(): Set<String> =
+    ProjectLevelVcsManager.getInstance(project).getDirectoryMappings().map { it.directory }.filter { it.isNotEmpty() }.map(J3Projects::normalise).toSet()
 
   private companion object {
     const val SYNC_EVERY_MS = 5_000L

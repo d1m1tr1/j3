@@ -9,6 +9,18 @@ private val SKIPPED = setOf("node_modules", "vendor", "build", "out", "dist", "t
 fun skippedByName(name: String): Boolean = name.startsWith(".") || name in SKIPPED || name.startsWith("bazel-")
 
 /**
+ * The names of the folders among [entries] that the scan looks at next, in the order of their names: no link, no
+ * folder that is [skippedByName], and no more than [room] of them. More are never asked about, so they are not kept.
+ */
+internal fun scanQueueFor(entries: List<Entry>, room: Int): List<String> {
+  if (room <= 0) return emptyList()
+  val names = ArrayList<String>()
+  for (entry in entries) if (entry.folder && !entry.link && !skippedByName(entry.name)) names += entry.name
+  names.sort()
+  return if (names.size > room) names.subList(0, room) else names
+}
+
+/**
  * The repositories in the folder [project] and up to [maxDepth] levels below it. [list] gives the entries of a
  * folder, null when it cannot be read. The project folder is [RepoKind.SELF] when it has `.git`. Below it, level
  * by level, a folder with `.git`, a file or a folder, is a [RepoKind.SIBLING], and nothing inside it is looked at.
@@ -22,11 +34,12 @@ fun scanFolder(project: String, list: (String) -> List<Entry>?, maxDepth: Int = 
   var level = listOf(top)
   var depth = 0
   var capped = false
-  while (level.isNotEmpty() && depth <= maxDepth && !capped) {
+  while (level.isNotEmpty() && depth <= maxDepth) {
     val next = ArrayList<String>()
-    for (folder in level) {
+    for ((at, folder) in level.withIndex()) {
       if (looked >= maxFolders) {
         capped = true
+        next.clear()
         break
       }
       looked++
@@ -35,8 +48,13 @@ fun scanFolder(project: String, list: (String) -> List<Entry>?, maxDepth: Int = 
       if (isRepo) repos += if (depth == 0) Repo(top, top, folderName(top), RepoKind.SELF) else Repo(folder, top, folder.removePrefix(top).trim('/'), RepoKind.SIBLING)
       // The files of a repository below the project are its own. The project folder is looked into also when it is one.
       if (isRepo && depth > 0) continue
-      if (depth < maxDepth) for (entry in entries.sortedBy { it.name }) {
-        if (entry.folder && !entry.link && !skippedByName(entry.name)) next += "${folder.trimEnd('/')}/${entry.name}"
+      if (depth < maxDepth) {
+        // What the scan may still look at after this folder and the folders that wait already.
+        val room = maxFolders - looked - (level.size - at - 1) - next.size
+        val wanted = entries.count { it.folder && !it.link && !skippedByName(it.name) }
+        val taken = scanQueueFor(entries, room)
+        if (taken.size < wanted) capped = true
+        for (name in taken) next += "${folder.trimEnd('/')}/$name"
       }
     }
     level = next
@@ -85,7 +103,7 @@ private val STATUS_LINE = Regex("([ +\\-U])([0-9a-f]{7,64}) (.+)")
 fun submoduleStates(statusOutput: String): Map<String, SubmoduleState> {
   val states = LinkedHashMap<String, SubmoduleState>()
   for (line in statusOutput.lines()) {
-    val match = STATUS_LINE.matchEntire(line.trimEnd()) ?: continue
+    val match = STATUS_LINE.matchEntire(line) ?: continue
     val status = when (match.groupValues[1]) {
       " " -> SubmoduleStatus.OK
       "-" -> SubmoduleStatus.NOT_INITIALISED
@@ -104,8 +122,10 @@ private val INDEX_ENTRY = Regex("160000 ([0-9a-f]{7,64}) ([0-3])\t(.+)", RegexOp
 /**
  * What `git submodule status` would say, from the [entries] of `git ls-files --stage` for the paths of the
  * submodules: that command starts no other program, and `git submodule` does. [initialised] says whether the folder
- * of a path has a repository in it. A path that is in conflict is said once. A submodule whose commit is not the
- * recorded one is not told apart here.
+ * of a path has a repository in it: a path without one is not initialised, also when it is in conflict. A path
+ * that is in conflict is said once. A submodule whose commit is not the recorded one is not told apart here. Each
+ * line of a path with a repository ends in ` (index)`, where git says what the commit is called: [submoduleStates]
+ * takes one such end off, and a path that ends in brackets itself comes through whole.
  */
 fun statusFromIndex(entries: List<String>, initialised: (path: String) -> Boolean): String {
   val lines = LinkedHashMap<String, String>()
@@ -113,7 +133,7 @@ fun statusFromIndex(entries: List<String>, initialised: (path: String) -> Boolea
     val match = INDEX_ENTRY.matchEntire(entry) ?: continue
     val (id, stage, path) = match.destructured
     if (path in lines || '\n' in path) continue
-    lines[path] = (if (stage != "0") "U" else if (initialised(path)) " " else "-") + id + " " + path
+    lines[path] = if (!initialised(path)) "-$id $path" else (if (stage != "0") "U" else " ") + "$id $path (index)"
   }
   return lines.values.joinToString("") { it + "\n" }
 }

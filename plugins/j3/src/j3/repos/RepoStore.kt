@@ -23,7 +23,8 @@ private val FORMAT = Json { ignoreUnknownKeys = true }
  * the list of repositories is remembered here. The file is written whole, through a temporary file.
  */
 class RepoStore(private val file: Path = J3Paths.home().resolve("repos.json")) {
-  private val lock = Any()
+  // One lock for every store of the process: two stores of one file do not write over each other.
+  private val lock = LOCK
 
   /** What the last scan of [project] found; null when the project was never scanned. */
   fun of(project: String): ScanResult? = synchronized(lock) { read()[project] }
@@ -53,6 +54,10 @@ class RepoStore(private val file: Path = J3Paths.home().resolve("repos.json")) {
       // Unreadable: treated as empty, and left alone until there is something to write.
       emptyMap()
     }
+  }
+
+  private companion object {
+    val LOCK = Any()
   }
 
   private fun write(scans: Map<String, ScanResult>) {
