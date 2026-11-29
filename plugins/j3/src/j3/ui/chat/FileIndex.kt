@@ -35,7 +35,8 @@ fun listFiles(folder: Path, limit: Int = 20_000): List<String> {
         if (dir.fileName?.toString() == ".git") FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
 
       override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-        if (attrs.isRegularFile) found += folder.relativize(file).joinToString("/")
+        // A submodule has a file where a repository has its folder: it is git's, like the folder.
+        if (attrs.isRegularFile && file.fileName?.toString() != ".git") found += folder.relativize(file).joinToString("/")
         return if (found.size >= limit) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
       }
 

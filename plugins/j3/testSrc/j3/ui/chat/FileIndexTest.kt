@@ -149,4 +149,12 @@ class FileIndexTest {
     assertEquals(emptyList<String>(), ignoredEntries(plain))
     assertEquals(emptyList<String>(), ignoredEntries(dir.resolve("nowhere")))
   }
+
+  @Test
+  fun `the file that stands for git's folder in a submodule is not listed`(@TempDir dir: Path) {
+    val plain = Files.createDirectories(dir.resolve("plain"))
+    write(plain, "libs/proto/proto.txt")
+    Files.writeString(plain.resolve("libs/proto/.git"), "gitdir: ../../.git/modules/proto\n")
+    assertEquals(listOf("libs/proto/proto.txt"), listFiles(plain))
+  }
 }

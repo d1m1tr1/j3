@@ -22,6 +22,7 @@ import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.tree.TreeUtil
 import j3.changes.FileChange
 import j3.ui.J3Colors
+import j3.ui.J3Palette
 import j3.ui.chat.ComposerRequests
 import j3.ui.chat.ignoredEntries
 import j3.ui.chat.listFiles
@@ -93,11 +94,41 @@ internal suspend fun openInEditor(
   return true
 }
 
-/** What was read of a folder for the tree. */
-private data class Listed(val paths: List<String>, val ignored: List<String>, val touched: Set<String>, val repository: Boolean)
+/**
+ * What was read of a folder for the tree. [notes] are the branches of the repositories in it, by their folders, and
+ * [repos] those folders with what each repository is called: both empty for a folder with one repository at most.
+ */
+private data class Listed(
+  val paths: List<String>, val ignored: List<String>, val touched: Set<String>, val repository: Boolean,
+  val notes: Map<String, String> = emptyMap(), val repos: List<Pair<String, String>> = emptyList(),
+)
 
-/** The first row of the tree, with the folder it stands for. */
-private data class TopRow(val row: RootRow)
+/** What the window lists: the folders, and what is known of each when it was asked for. */
+private data class ListKey(val roots: List<FilesRoot>, val reads: Long, val repos: List<j3.repos.Repo>)
+
+/** The first row of a folder of the tree. */
+private data class TopRow(val row: RootRow, val root: FilesRoot)
+
+/** A row below it: a file or a folder of [root]. */
+private data class Entry(val root: FilesRoot, val node: FileNode)
+
+/** The dot of a project, in its colour, before its name. */
+private class Dot(private val colour: java.awt.Color) : javax.swing.Icon {
+  override fun getIconWidth(): Int = JBUI.scale(16)
+  override fun getIconHeight(): Int = JBUI.scale(16)
+  override fun paintIcon(c: java.awt.Component?, g: Graphics, x: Int, y: Int) {
+    val g2 = g.create() as Graphics2D
+    try {
+      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+      g2.color = colour
+      val size = JBUI.scale(8)
+      g2.fillOval(x + (iconWidth - size) / 2, y + (iconHeight - size) / 2, size, size)
+    }
+    finally {
+      g2.dispose()
+    }
+  }
+}
 
 /** One entry of the switch over the tree, as the boards draw it: small words in a rounded outline, filled when it is the choice. */
 private class Pill(val show: FilesShow, onClick: (FilesShow) -> Unit) : JBLabel() {
@@ -144,8 +175,8 @@ private class Pill(val show: FilesShow, onClick: (FilesShow) -> Unit) : JBLabel(
 }
 
 /**
- * The Files window: the switch All / Changed / This thread, and the files of the folder of the thread in front as
- * a tree, each with the mark of its type and its name in the colour of what git says of it. The list is git's when
+ * The Files window: the switch All / Changed / This thread, and the files of where the user is as a tree: the
+ * folder of the thread in front, else the folder of the project of the filter, else every project as a row of its own, each with the mark of its type and its name in the colour of what git says of it. The list is git's when
  * the folder is a checkout; links are never followed. A click opens the file in the tab of a click, a double click
  * or Enter opens it to stay. It follows [threadState] and reads only while it is on screen. Made and used on the UI
  * thread; git and the disk are read off it. What it makes ends when it is disposed.
@@ -158,14 +189,18 @@ internal class FilesTab(
   private val visibleThread: () -> String?,
   /** The files that the conversation of the thread with this id touched, from the top of the folder. Off the UI thread. */
   private val touchedOf: (threadId: String, folder: String) -> Set<String> = { _, _ -> emptySet() },
+  /** Where the user is; null while that is not known yet. */
+  private val place: StateFlow<j3.repos.Place?> = MutableStateFlow(null),
+  /** The projects of j3, in their order. Off the UI thread. */
+  private val projects: () -> List<String> = { emptyList() },
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val filter = JBTextField().apply { emptyText.text = "Go to file" }
   private val filterRow = JPanel(BorderLayout()).apply { border = JBUI.Borders.empty(0, 8, 6, 8); add(filter, BorderLayout.CENTER); isVisible = false; isOpaque = false }
   private val pills = FilesShow.entries.map { Pill(it) { show -> pick(show) } }
   private val pillRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), 0)).apply { border = JBUI.Borders.empty(0, 6, 8, 10); isOpaque = false }
-  private val root = DefaultMutableTreeNode()
-  private val model = DefaultTreeModel(root)
+  private val treeRoot = DefaultMutableTreeNode()
+  private val model = DefaultTreeModel(treeRoot)
   private val tree = Tree(model).apply {
     isRootVisible = true
     showsRootHandles = true
@@ -187,14 +222,24 @@ internal class FilesTab(
     }
   }
 
-  private val listWanted = MutableStateFlow<FilesList?>(null)
+  private val listWanted = MutableStateFlow<ListKey?>(null)
+
+  /** The folders that are shown, and the thread in front when the one folder is its. */
+  private var roots: List<FilesRoot> = emptyList()
   private var thread: ThreadPanelState? = null
-  private var listed: Listed? = null
-  private var rows: List<FileNode>? = null
-  private var top: RootRow? = null
+
+  /** What was read of each folder, by the key of its root. */
+  private var listed: Map<String, Listed>? = null
+  private var rows: List<Pair<FilesRoot, List<FileNode>>>? = null
 
   /** What the tree on screen was built from. */
-  private var built: TreeKey? = null
+  private var built: List<TreeKey>? = null
+
+  /** The projects of j3 as they were last read, for the place that is every project. */
+  private val known = MutableStateFlow<List<String>>(emptyList())
+
+  /** The one folder that is shown; null when there is none, or several. */
+  private val root: FilesRoot? get() = roots.singleOrNull()
 
   /** Goes up when this window changed the folder itself: the folder is listed again. */
   private var ownReads = 0L
@@ -206,13 +251,15 @@ internal class FilesTab(
     tree.rowHeight = JBUI.scale(22)
     tree.cellRenderer = object : ColoredTreeCellRenderer() {
       override fun customizeCellRenderer(tree: JTree, value: Any?, selected: Boolean, expanded: Boolean, leaf: Boolean, row: Int, hasFocus: Boolean) {
-        when (val node = (value as? DefaultMutableTreeNode)?.userObject) {
+        when (val shown = (value as? DefaultMutableTreeNode)?.userObject) {
           is TopRow -> {
-            icon = J3Icons.of(FolderTone.OTHER)
-            append(node.row.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, null))
-            append("  " + node.row.path, SimpleTextAttributes(SimpleTextAttributes.STYLE_SMALLER, J3Colors.dim))
+            // One folder has the mark of a folder. Among several, each project has its dot, in its colour.
+            icon = if (roots.size > 1) J3Palette.projects[j3.ui.projectColor(shown.row.name)].let { Dot(com.intellij.ui.JBColor(it.light, it.dark)) } else J3Icons.of(FolderTone.OTHER)
+            append(shown.row.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, null))
+            append("  " + shown.row.path, SimpleTextAttributes(SimpleTextAttributes.STYLE_SMALLER, J3Colors.dim))
           }
-          is FileNode -> {
+          is Entry -> {
+            val node = shown.node
             icon = if (node.folder) J3Icons.of(treeFolderTone(node.name)) else TypeMarkIcon(typeMark(node.name.substringAfterLast('/')))
             val colour = when (node.status) {
               FileStatus.ADDED -> J3Colors.fileAdded
@@ -221,6 +268,8 @@ internal class FilesTab(
               null -> null
             }
             append(node.name, if (colour == null || selected) SimpleTextAttributes.REGULAR_ATTRIBUTES else SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, colour))
+            // The branch of a repository, or the count of its files: dim, after the name.
+            node.note?.let { append("  $it", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim)) }
           }
         }
       }
@@ -248,9 +297,8 @@ internal class FilesTab(
     filter.registerKeyboardAction({ hideFilter() }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_FOCUSED)
     tree.addTreeSelectionListener {
       if (filling) return@addTreeSelectionListener
-      val node = selectedNode() ?: return@addTreeSelectionListener
-      val id = thread?.threadId ?: return@addTreeSelectionListener
-      if (!node.folder) choices.pickFile(id, node.path)
+      val entry = selectedEntry() ?: return@addTreeSelectionListener
+      if (!entry.node.folder) choices.pickFile(entry.root.key, entry.node.path)
     }
     tree.addMouseListener(object : MouseAdapter() {
       override fun mouseClicked(e: MouseEvent) {
@@ -258,12 +306,12 @@ internal class FilesTab(
         val path = tree.getClosestPathForLocation(e.x, e.y) ?: return
         // A click beside the rows, or on the handle of a folder, opens nothing.
         if (tree.getPathBounds(path)?.contains(e.point) != true) return
-        val node = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? FileNode ?: return
-        if (node.folder) return
-        if (e.clickCount == 1) open(node.path, preview = true) else if (e.clickCount == 2) open(node.path, preview = false)
+        val entry = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? Entry ?: return
+        if (entry.node.folder) return
+        if (e.clickCount == 1) open(entry.node.path, preview = true, entry.root) else if (e.clickCount == 2) open(entry.node.path, preview = false, entry.root)
       }
     })
-    tree.registerKeyboardAction({ selectedNode()?.takeIf { !it.folder }?.let { open(it.path, preview = false) } }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
+    tree.registerKeyboardAction({ selectedEntry()?.takeIf { !it.node.folder }?.let { open(it.node.path, preview = false, it.root) } }, KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), JComponent.WHEN_FOCUSED)
     tree.addMouseListener(object : PopupHandler() {
       override fun invokePopup(comp: java.awt.Component, x: Int, y: Int) {
         val path = tree.getClosestPathForLocation(x, y) ?: return
@@ -273,21 +321,22 @@ internal class FilesTab(
       }
     })
     scope.launch {
-      combine(threadState, choices.files, choices.shows) { thread, _, _ -> thread }.collect { render(it) }
+      combine(threadState, place, known, choices.files, choices.shows) { _, _, _, _, _ -> }.collect { render() }
+    }
+    scope.launch {
+      // The projects of j3 are a file: read off the UI thread, when the place is told, and again with it.
+      place.collectLatest { known.value = runInterruptible(Dispatchers.IO) { projects() } }
     }
     // A window that is hidden reads nothing; it reads again when it is back in sight.
     addHierarchyListener { event ->
-      if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) render(thread)
+      if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) render()
     }
     scope.launch {
       listWanted.collectLatest { key ->
         if (key == null) return@collectLatest
-        // Interruptible: a thread that the window leaves stops the git command that lists for it.
-        val read = runInterruptible(Dispatchers.IO) {
-          val folder = Path.of(key.folder)
-          Listed(listFiles(folder), ignoredEntries(folder), touchedOf(key.threadId, key.folder), Files.exists(folder.resolve(".git")))
-        }
-        // Asked for by a thread or a folder that the window has left since.
+        // Interruptible: a place that the window leaves stops the git command that lists for it.
+        val read = runInterruptible(Dispatchers.IO) { key.roots.associate { it.key to list(it, key) } }
+        // Asked for by a place that the window has left since.
         if (listWanted.value != key) return@collectLatest
         listed = read
         showRows()
@@ -295,30 +344,54 @@ internal class FilesTab(
     }
   }
 
+  /** Reads one folder: its files, what git ignores, what the thread touched, and its repositories with their branches, each asked once. Off the UI thread. */
+  private fun list(root: FilesRoot, key: ListKey): Listed {
+    val folder = Path.of(root.folder)
+    // Several folders share the cap of one.
+    val limit = (20_000 / key.roots.size).coerceAtLeast(2_000)
+    val below = reposBelow(root.folder, key.repos)
+    val notes = HashMap<String, String>()
+    for ((at, repo) in below) {
+      if (at.isEmpty()) continue
+      val branch = if (!repo.initialised) null else j3.git.showGit(repo.root, "symbolic-ref", "--short", "-q", "HEAD", folder = root.folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
+      val head = if (!repo.initialised || branch != null) null else j3.git.showGit(repo.root, "rev-parse", "--short", "HEAD", folder = root.folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
+      branchNote(repo.initialised, branch, head)?.let { notes[at] = it }
+    }
+    val all = below.map { it.second }
+    return Listed(
+      listFiles(folder, limit), ignoredEntries(folder), root.threadId?.let { touchedOf(it, root.folder) }.orEmpty(),
+      // Changes are known for the folder of a thread only: a project with no thread in front has no Changed and no legend.
+      repository = root.threadId != null && (Files.exists(folder.resolve(".git")) || below.isNotEmpty()),
+      notes = notes, repos = below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
+    )
+  }
+
   override fun dispose() {
     scope.cancel()
     removeAll()
   }
 
-  private fun selectedNode(): FileNode? = (tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject as? FileNode
+  private fun selectedEntry(): Entry? = (tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject as? Entry
 
   /**
-   * Selects the file at [absolutePath] in the tree, when it is inside the folder of the thread that is shown. The
-   * disk is asked off the UI thread. A file of another place is said in the line under the tree.
+   * Selects the file at [absolutePath] in the tree, when it is inside a folder that is shown. The disk is asked off
+   * the UI thread. A file of another place is said in the line under the tree.
    */
   fun locate(absolutePath: String) {
-    val now = thread ?: return
+    val shown = roots
+    if (shown.isEmpty()) return
     scope.launch {
-      val inside = withContext(Dispatchers.IO) { insideFolder(Path.of(now.folder), absolutePath) }
-      // The window may have gone on to another thread while the disk was read.
-      if (thread?.threadId != now.threadId || thread?.folder != now.folder) return@launch
-      if (inside == null) say("${absolutePath.substringAfterLast('/')} is not inside the thread's folder.")
+      val found = withContext(Dispatchers.IO) { shown.firstNotNullOfOrNull { root -> insideFolder(Path.of(root.folder), absolutePath)?.let { root to it } } }
+      // The window may have gone on to another place while the disk was read.
+      if (roots != shown) return@launch
+      if (found == null) say("${absolutePath.substringAfterLast('/')} is not inside ${if (shown.size == 1 && shown[0].threadId != null) "the thread's folder" else "a folder that is shown"}.")
       else {
         say("")
         // The file may not be among what the filter finds, or among what the switch lists.
         if (filter.text.isNotEmpty()) filter.text = ""
-        if (inside.relative !in shown()) choices.show(now.threadId, FilesShow.ALL)
-        choices.pickFile(now.threadId, inside.relative)
+        val key = showKey()
+        if (key != null && found.second.relative !in shownOf(found.first)) choices.show(key, FilesShow.ALL)
+        choices.pickFile(found.first.key, found.second.relative)
       }
     }
   }
@@ -341,7 +414,7 @@ internal class FilesTab(
   fun expandAll() {
     val folders = ArrayList<TreePath>()
     var files = 0
-    val nodes = root.breadthFirstEnumeration()
+    val nodes = treeRoot.breadthFirstEnumeration()
     while (nodes.hasMoreElements() && files + folders.size < EXPAND_ALL_ROWS) {
       val node = nodes.nextElement() as DefaultMutableTreeNode
       if (node.childCount > 0) folders += TreePath(node.path) else files++
@@ -355,21 +428,23 @@ internal class FilesTab(
     TreeUtil.collapseAll(tree, 1)
   }
 
-  /** Whether there is a thread to act for. */
-  fun hasThread(): Boolean = thread != null
+  /** Whether there is a folder to act in. */
+  fun hasThread(): Boolean = roots.isNotEmpty()
 
   /** A line for whoever checks the window without looking at it. */
   fun describe(): String {
-    val now = thread
     val labels = pills.filter { it.isVisible }.map { it.text }
     val drawn = (0 until minOf(tree.rowCount, 60)).mapNotNull { row ->
-      when (val node = (tree.getPathForRow(row).lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
-        is FileNode -> (if (node.folder) "[${treeFolderTone(node.name).name.lowercase()}]" else typeMark(node.name.substringAfterLast('/')).text) + " " + node.name + " " + (node.status?.name?.lowercase() ?: "plain")
+      when (val shown = (tree.getPathForRow(row).lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
+        is Entry -> shown.node.let { node ->
+          (if (node.folder) "[${treeFolderTone(node.name).name.lowercase()}]" else typeMark(node.name.substringAfterLast('/')).text) + " " + node.name + (node.note?.let { " ($it)" } ?: "") + " " + (node.status?.name?.lowercase() ?: "plain")
+        }
+        is TopRow -> "<${shown.row.name} ${shown.row.path}>"
         else -> null
       }
     }
-    return "show=${now?.let { choices.showOf(it.threadId) }} labels=$labels root=${top?.let { "${it.name} ${it.path}" }} files=${listed?.paths?.size} " +
-           "rows=${tree.rowCount} shown=$drawn selected=${now?.threadId?.let { choices.fileOf(it) }} filter=${filterRow.isVisible} legend=${legend.isVisible} status='${status.text}'"
+    return "show=${showKey()?.let { choices.showOf(it) }} labels=$labels roots=${roots.map { it.name }} files=${listed?.values?.sumOf { it.paths.size }} " +
+           "rows=${tree.rowCount} shown=$drawn selected=${root?.let { choices.fileOf(it.key) }} filter=${filterRow.isVisible} legend=${legend.isVisible} status='${status.text}'"
   }
 
   private fun say(text: String) {
@@ -377,19 +452,27 @@ internal class FilesTab(
     status.isVisible = text.isNotEmpty()
   }
 
-  private fun pick(show: FilesShow) {
-    val id = thread?.threadId ?: return
-    choices.show(id, show)
+  /** What the choice of the switch is remembered under: the one folder's key, and one key for every project together. */
+  private fun showKey(): String? = when (roots.size) {
+    0 -> null
+    1 -> roots[0].key
+    else -> "projects"
   }
 
-  private fun render(state: ThreadPanelState?) {
-    val before = thread
-    thread = state
-    if (!samePlace(before?.threadId, before?.folder, state?.threadId, state?.folder)) {
-      // Nothing of the thread that was shown stays: its files, its filter, the entries of its switch and its legend go.
+  private fun pick(show: FilesShow) {
+    choices.show(showKey() ?: return, show)
+  }
+
+  private fun render() {
+    val state = threadState.value
+    // The thread the windows are about keeps the tree while a file or a diff of it is in front.
+    val about = state?.let { FilesRoot(it.threadId, it.threadId, it.projectPath, it.project.ifEmpty { it.folder.trimEnd('/').substringAfterLast('/') }, it.folder) }
+    val wanted = filesRoots(place.value, known.value, about)
+    if (wanted != roots) {
+      // Nothing of the place that was shown stays: its files, its filter, the entries of its switch and its legend go.
+      roots = wanted
       listed = null
       rows = null
-      top = null
       built = null
       pillRow.removeAll()
       for (pill in pills) pill.isVisible = false
@@ -400,49 +483,59 @@ internal class FilesTab(
       try {
         filter.text = ""
         filterRow.isVisible = false
-        root.userObject = null
-        root.removeAllChildren()
+        treeRoot.userObject = null
+        treeRoot.removeAllChildren()
         model.reload()
       }
       finally {
         filling = false
       }
       say("")
-      tree.emptyText.text = if (state == null) "Open a thread to see its files." else ""
+      tree.emptyText.text = if (wanted.isEmpty()) "Open a thread to see its files." else ""
     }
-    tree.isRootVisible = state != null
-    pillRow.isVisible = state != null
-    val work = filesWork(state?.threadId, state?.folder, isShowing, null, (state?.folderReads ?: 0) + ownReads)
+    // What is known of the thread in front counts only for the folder that is its.
+    thread = state?.takeIf { now -> root?.let { it.threadId == now.threadId && it.folder == now.folder } == true }
+    tree.isRootVisible = roots.size == 1
+    tree.showsRootHandles = true
+    pillRow.isVisible = roots.isNotEmpty()
+    val work = if (roots.isEmpty() || !isShowing) null else ListKey(roots, (thread?.folderReads ?: 0) + ownReads, place.value?.repos.orEmpty())
     // Set also when there is nothing to read: a read that is on its way for what the window has left is dropped.
-    listWanted.value = work.list
+    listWanted.value = work
     // The colours follow the changes, also when the list of files is the same; so do the switch and the selection.
-    if (work.list != null && listed != null) showRows()
+    if (work != null && listed != null) showRows()
   }
 
-  private fun changes(): List<FileChange> = thread?.sinceStart?.files.orEmpty()
+  /** The changes of [root]: known for the folder of the thread in front, of its own repository and of every other one in it. */
+  private fun changes(root: FilesRoot): List<FileChange> {
+    val now = thread?.takeIf { it.threadId == root.threadId } ?: return emptyList()
+    val others = underRoot(root.folder, (now.repoChanges.orEmpty() + now.others).map { it.repo.root to it.changes?.files.orEmpty() })
+    return (now.sinceStart?.files.orEmpty() + others).distinctBy { it.path }
+  }
 
-  /** The paths that the switch lists now. */
-  private fun shown(): List<String> {
-    val now = thread ?: return emptyList()
-    val read = listed ?: return emptyList()
-    return shownPaths(choices.showOf(now.threadId), read.paths, changes(), read.touched)
+  /** The paths of [root] that the switch lists now. */
+  private fun shownOf(root: FilesRoot): List<String> {
+    val read = listed?.get(root.key) ?: return emptyList()
+    return shownPaths(showKey()?.let { choices.showOf(it) } ?: FilesShow.ALL, read.paths, changes(root), read.touched)
   }
 
   /** Puts the switch and the files on screen, as a tree or as what the filter finds. The tree is left alone when its rows are the same. */
   private fun showRows() {
-    val now = thread ?: return
     val read = listed ?: return
-    val changes = changes()
-    val show = choices.showOf(now.threadId)
-    val wantedTop = rootRow(now.project.ifEmpty { now.folder.trimEnd('/').substringAfterLast('/') }, now.folder, System.getProperty("user.home"))
-    val key = TreeKey(read.paths, read.ignored, changes, show, filter.text.trim(), wantedTop, read.touched)
+    val key = showKey() ?: return
+    val show = choices.showOf(key)
+    val home = System.getProperty("user.home")
+    val query = filter.text.trim()
+    val keys = roots.mapNotNull { root ->
+      read[root.key]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), it.touched) }
+    }
     // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
-    if (key == built) {
+    if (keys == built) {
       reveal()
       return
     }
-    built = key
-    val labels = showLabels(if (read.repository) changedCount(read.paths, changes) else null, read.paths.any { it in read.touched }).toMap()
+    built = keys
+    val one = root?.let { read[it.key] }
+    val labels = (if (one != null) showLabels(if (one.repository) changedCount(one.paths, changes(root!!)) else null, one.paths.any { it in one.touched }) else showLabels(null, false)).toMap()
     // A choice that has no entry any more is All again.
     val shownAs = show.takeIf { it in labels } ?: FilesShow.ALL
     pillRow.removeAll()
@@ -458,51 +551,73 @@ internal class FilesTab(
     }
     pillRow.revalidate()
     pillRow.repaint()
-    legend.isVisible = read.repository
-    val paths = shownPaths(shownAs, read.paths, changes, read.touched)
-    val wanted = if (key.query.isNotEmpty()) filteredFiles(paths, key.query, changes)
-    else fileTree(paths, changes, if (shownAs == FilesShow.ALL) read.ignored else emptyList())
-    if (wanted == rows && wantedTop == top) {
+    legend.isVisible = one?.repository == true
+    val wanted = roots.map { root ->
+      val of = read[root.key]
+      val changes = changes(root)
+      val paths = if (of == null) emptyList() else shownPaths(shownAs, of.paths, changes, of.touched)
+      root to when {
+        of == null -> emptyList()
+        query.isNotEmpty() -> filteredFiles(paths, query, changes)
+        // A short list of a place with several repositories has the repository as its first level, with its count.
+        shownAs != FilesShow.ALL && of.repos.isNotEmpty() -> byRepository(paths, changes, of.repos)
+        else -> fileTree(paths, changes, if (shownAs == FilesShow.ALL) of.ignored else emptyList(), if (shownAs == FilesShow.ALL) of.notes else emptyMap())
+      }
+    }
+    if (wanted == rows) {
       reveal()
       return
     }
     val first = rows == null
     rows = wanted
-    top = wantedTop
-    val open = HashSet<String>()
+    val open = HashSet<Pair<String, String>>()
     for (row in 0 until tree.rowCount) {
       val path = tree.getPathForRow(row)
-      if (tree.isExpanded(path)) ((path.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? FileNode)?.let { open += it.path }
-    }
-    val selected = choices.fileOf(now.threadId)
-    // The folders on the way to the selected file are open, so the file is in sight.
-    if (selected != null) {
-      var at = selected.substringBeforeLast('/', "")
-      while (at.isNotEmpty()) {
-        open += at
-        at = at.substringBeforeLast('/', "")
+      if (!tree.isExpanded(path)) continue
+      when (val shown = (path.lastPathComponent as? DefaultMutableTreeNode)?.userObject) {
+        is Entry -> open += shown.root.key to shown.node.path
+        is TopRow -> open += shown.root.key to ""
       }
     }
-    val onWay = withFoldersAbove(open)
+    val selected = root?.let { choices.fileOf(it.key) }
+    val onWay = roots.associate { root ->
+      val mine = open.filter { it.first == root.key }.mapTo(HashSet()) { it.second }
+      // The folders on the way to the selected file are open, so the file is in sight.
+      if (selected != null && roots.size == 1) mine += selected.substringBeforeLast('/', "")
+      root.key to withFoldersAbove(mine)
+    }
     filling = true
     try {
-      root.userObject = TopRow(wantedTop)
-      root.removeAllChildren()
+      treeRoot.removeAllChildren()
       val toOpen = ArrayList<DefaultMutableTreeNode>()
       var toSelect: DefaultMutableTreeNode? = null
-      fun add(parent: DefaultMutableTreeNode, nodes: List<FileNode>) {
+      fun add(parent: DefaultMutableTreeNode, root: FilesRoot, nodes: List<FileNode>) {
         for (node in nodes) {
-          val made = DefaultMutableTreeNode(node)
+          val made = DefaultMutableTreeNode(Entry(root, node))
           parent.add(made)
           // A row of several folders is on the way when the path goes through it. A short list is all open.
-          if (node.folder && (shownAs != FilesShow.ALL || node.path in onWay)) toOpen += made
-          if (!node.folder && node.path == selected) toSelect = made
-          add(made, node.children)
+          if (node.folder && (shownAs != FilesShow.ALL || node.path in onWay[root.key].orEmpty())) toOpen += made
+          if (!node.folder && roots.size == 1 && node.path == selected) toSelect = made
+          add(made, root, node.children)
         }
       }
-      add(root, wanted)
+      if (roots.size == 1) {
+        val only = roots[0]
+        treeRoot.userObject = TopRow(rootRow(only.name, only.folder, home), only)
+        add(treeRoot, only, wanted[0].second)
+        toOpen += treeRoot
+      }
+      else {
+        treeRoot.userObject = null
+        for ((root, nodes) in wanted) {
+          val top = DefaultMutableTreeNode(TopRow(rootRow(root.name, root.folder, home), root))
+          treeRoot.add(top)
+          add(top, root, nodes)
+          // A project is closed until it is opened: every project at once would be a long list.
+          if ((root.key to "") in open) toOpen += top
+        }
+      }
       model.reload()
-      tree.expandPath(TreePath(root.path))
       for (node in toOpen) tree.expandPath(TreePath(node.path))
       toSelect?.let { tree.selectionPath = TreePath(it.path) }
       if (first) tree.scrollRowToVisible(0)
@@ -514,10 +629,11 @@ internal class FilesTab(
 
   /** Opens the folders on the way to the selected file and selects it, when the tree has it and does not show it selected yet. */
   private fun reveal() {
-    val selected = thread?.threadId?.let { choices.fileOf(it) } ?: return
-    if (selectedNode()?.path == selected) return
-    val node = root.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
-      .firstOrNull { (it.userObject as? FileNode)?.let { file -> !file.folder && file.path == selected } == true } ?: return
+    val only = root ?: return
+    val selected = choices.fileOf(only.key) ?: return
+    if (selectedEntry()?.node?.path == selected) return
+    val node = treeRoot.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
+      .firstOrNull { (it.userObject as? Entry)?.node?.let { file -> !file.folder && file.path == selected } == true } ?: return
     filling = true
     try {
       tree.selectionPath = TreePath(node.path)
@@ -529,51 +645,51 @@ internal class FilesTab(
   }
 
   /** The menu of a row: of a file, or of a folder. */
-  private fun rowMenu(node: Any?): javax.swing.JPopupMenu? {
+  private fun rowMenu(shown: Any?): javax.swing.JPopupMenu? {
     val entries: List<Pair<String, () -> Unit>> = when {
-      node is FileNode && !node.folder -> listOf(
-        "Open" to { open(node.path, preview = false) },
-        "Edit File" to { edit(node.path) },
-        "Add File to Message" to { addToMessage(node.path) },
-        "Copy Path" to { copyPath(node.path) },
+      shown is Entry && !shown.node.folder -> listOf(
+        "Open" to { open(shown.node.path, preview = false, shown.root) },
+        "Edit File" to { edit(shown.node.path, shown.root) },
+        "Add File to Message" to { addToMessage(shown.node.path, shown.root) },
+        "Copy Path" to { copyPath(shown.node.path, shown.root) },
       )
-      node is FileNode -> listOfNotNull("Copy Path" to { copyPath(node.path) }, ("New File…" to { askNewFile(node.path) }).takeIf { node.status != FileStatus.IGNORED })
-      node is TopRow -> listOf("Copy Path" to { copyPath("") }, "New File…" to { askNewFile("") })
+      shown is Entry -> listOfNotNull("Copy Path" to { copyPath(shown.node.path, shown.root) }, ("New File…" to { askNewFile(shown.node.path, shown.root) }).takeIf { shown.node.status != FileStatus.IGNORED })
+      shown is TopRow -> listOf("Copy Path" to { copyPath("", shown.root) }, "New File…" to { askNewFile("", shown.root) })
       else -> return null
     }
     return javax.swing.JPopupMenu().apply { for ((name, run) in entries) add(javax.swing.JMenuItem(name).apply { addActionListener { run() } }) }
   }
 
   /**
-   * Opens the file at [path] of the thread's folder as a tab that is read. A file that is binary or too large is
-   * not opened: the line under the tree says why.
+   * Opens the file at [path] of [at], the one folder when none is named, as a tab that is read. A file that is
+   * binary or too large is not opened: the line under the tree says why.
    */
-  internal fun open(path: String, preview: Boolean) {
-    val now = thread ?: return
+  internal fun open(path: String, preview: Boolean, at: FilesRoot? = root) {
+    val now = at ?: return
     scope.launch {
       val refusal = withContext(Dispatchers.IO) { notShown(now.folder, path) }
-      if (thread?.threadId != now.threadId || thread?.folder != now.folder) return@launch
+      if (now !in roots) return@launch
       if (refusal != null) {
         say(refusal)
         return@launch
       }
-      val opened = openInEditor(project, now.folder, path, preview, owner = owner(now)) { thread?.threadId == now.threadId && thread?.folder == now.folder }
-      if (thread?.threadId == now.threadId) say(if (opened) "" else cannotOpen(path))
+      val opened = openInEditor(project, now.folder, path, preview, owner = owner(now)) { now in roots }
+      if (now in roots) say(if (opened) "" else cannotOpen(path, now))
     }
   }
 
   /** Opens the file at [path] where it can be edited. */
-  internal fun edit(path: String) {
-    val now = thread ?: return
+  internal fun edit(path: String, at: FilesRoot? = root) {
+    val now = at ?: return
     scope.launch {
       val refusal = withContext(Dispatchers.IO) { notShown(now.folder, path) }
-      if (thread?.threadId != now.threadId || thread?.folder != now.folder) return@launch
+      if (now !in roots) return@launch
       if (refusal != null) {
         say(refusal)
         return@launch
       }
-      val opened = openInEditor(project, now.folder, path, editable = true, owner = owner(now)) { thread?.threadId == now.threadId && thread?.folder == now.folder }
-      if (thread?.threadId == now.threadId) say(if (opened) "" else cannotOpen(path))
+      val opened = openInEditor(project, now.folder, path, editable = true, owner = owner(now)) { now in roots }
+      if (now in roots) say(if (opened) "" else cannotOpen(path, now))
     }
   }
 
@@ -587,64 +703,73 @@ internal class FilesTab(
     }
   }
 
-  /** Whom a tab opened from this window belongs to: the thread that is shown. */
-  private fun owner(now: ThreadPanelState) = j3.ui.files.Owner(now.threadId, now.projectPath, now.folder)
+  /** Whom a tab opened from this window belongs to: the thread of the folder, or its project when no thread is in front. */
+  private fun owner(now: FilesRoot) = j3.ui.files.Owner(now.threadId, now.project, now.folder)
 
-  private fun cannotOpen(path: String) = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
+  private fun cannotOpen(path: String, at: FilesRoot) =
+    "$path cannot be opened: it is gone, or it is not inside ${if (at.threadId != null) "the thread's folder" else "the project's folder"}."
 
   /**
    * Puts a mention of the file into the draft of the thread's message. A conversation that is not in front, as
-   * behind the tab of a file, is brought to the front with the caret in its box. Nothing is sent.
+   * behind the tab of a file, is brought to the front with the caret in its box. Nothing is sent. A project with
+   * no thread in front has no message to add to.
    */
-  internal fun addToMessage(path: String) {
-    val now = thread ?: return
-    if (visibleThread() == now.threadId) ComposerRequests.insert(now.threadId, mention(path))
-    else j3.ui.files.addToThread(project, now.threadId, path)
+  internal fun addToMessage(path: String, at: FilesRoot? = root) {
+    val threadId = at?.threadId
+    if (threadId == null) {
+      say("Open a thread to add a file to its message.")
+      return
+    }
+    if (visibleThread() == threadId) ComposerRequests.insert(threadId, mention(path))
+    else j3.ui.files.addToThread(project, threadId, path)
     say("Added to the message.")
   }
 
-  private fun copyPath(path: String) {
-    val now = thread ?: return
-    CopyPasteManager.getInstance().setContents(StringSelection(if (path.isEmpty()) now.folder else Path.of(now.folder, path).toString()))
+  private fun copyPath(path: String, at: FilesRoot) {
+    CopyPasteManager.getInstance().setContents(StringSelection(if (path.isEmpty()) at.folder else Path.of(at.folder, path).toString()))
     say("Copied.")
   }
 
   /** The folder a new file goes into: that of the selected row, and the top with nothing selected. */
-  fun newFileBase(): String = selectedNode()?.takeIf { it.status != FileStatus.IGNORED }?.let { if (it.folder) it.path else it.path.substringBeforeLast('/', "") }.orEmpty()
+  fun newFileBase(): String = selectedEntry()?.node?.takeIf { it.status != FileStatus.IGNORED }?.let { if (it.folder) it.path else it.path.substringBeforeLast('/', "") }.orEmpty()
 
-  /** Asks for the name of a new file in the folder [base] of the thread's folder, and makes it. */
-  fun askNewFile(base: String = newFileBase()) {
-    val existing = listed?.paths?.toSet().orEmpty()
+  /** Asks for the name of a new file in the folder [base] of [at], and makes it. With several folders shown, the folder of the selected row. */
+  fun askNewFile(base: String = newFileBase(), at: FilesRoot? = selectedEntry()?.root ?: (tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject.let { (it as? TopRow)?.root } ?: root) {
+    if (at == null) {
+      say("Select a project to make a file in it.")
+      return
+    }
+    val existing = listed?.get(at.key)?.paths?.toSet().orEmpty()
     val asked = Messages.showInputDialog(
-      project, if (base.isEmpty()) "Name of the new file:" else "Name of the new file in $base:", "New File", null, "",
+      project, if (base.isEmpty()) "Name of the new file in ${at.name}:" else "Name of the new file in $base:", "New File", null, "",
       object : InputValidatorEx {
         override fun getErrorText(input: String): String? = (newFileTarget(base, input, existing) as? NewFileTarget.Refused)?.reason
         override fun checkInput(input: String): Boolean = getErrorText(input) == null
         override fun canClose(input: String): Boolean = checkInput(input)
       },
     ) ?: return
-    newFile(base, asked)
+    newFile(base, asked, at)
   }
 
   /** Makes the empty file that [typed] names below [base], never over a file that is there, and opens it for editing. What happened is said under the tree. */
-  internal fun newFile(base: String, typed: String) {
-    val now = thread ?: return
-    val target = newFileTarget(base, typed, listed?.paths?.toSet().orEmpty())
+  internal fun newFile(base: String, typed: String, at: FilesRoot? = root) {
+    val now = at ?: return
+    val target = newFileTarget(base, typed, listed?.get(now.key)?.paths?.toSet().orEmpty())
     if (target !is NewFileTarget.Ok) {
       say((target as NewFileTarget.Refused).reason)
       return
     }
     scope.launch {
       val refusal = withContext(Dispatchers.IO) { createNewFile(Path.of(now.folder), target.relative) }
-      if (thread?.threadId != now.threadId || thread?.folder != now.folder) return@launch
+      if (now !in roots) return@launch
       if (refusal != null) {
         say(refusal)
         return@launch
       }
       ownReads++
-      choices.pickFile(now.threadId, target.relative)
-      render(thread)
-      edit(target.relative)
+      choices.pickFile(now.key, target.relative)
+      render()
+      edit(target.relative, now)
     }
   }
 

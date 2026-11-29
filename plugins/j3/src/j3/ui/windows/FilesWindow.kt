@@ -12,6 +12,9 @@ import com.intellij.openapi.wm.ToolWindowFactory
 import j3.ui.panel.ThreadPanelController
 import j3.ui.right.FilesTab
 import j3.workspace.J3Workspace
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 
 /** The Files window, on the left stripe: the files of the folder of the thread in front. */
 internal class FilesWindowFactory : ToolWindowFactory, DumbAware {
@@ -19,12 +22,20 @@ internal class FilesWindowFactory : ToolWindowFactory, DumbAware {
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val controller = project.service<ThreadPanelController>()
+    // Where the user is, as the Git log follows it: the tree follows the same place.
+    val follow = project.service<GitLogFollow>().also { it.start() }
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     val files = FilesTab(
       project, controller.state, controller.right, { controller.visible.value },
       touchedOf = { threadId, folder ->
         j3.ui.right.threadFiles(j3.threads.visibleItems(j3.sessions.ThreadSessions.getInstance().store.peekTranscript(threadId)), folder)
       },
+      place = follow.view.map { it?.place }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, follow.view.value?.place),
+      projects = { j3.projects.J3Projects().list() },
     )
+    com.intellij.openapi.util.Disposer.register(files) { scope.cancel() }
+    // Beside the title, dim: where the user is, as the Git log says it.
+    (toolWindow as? com.intellij.openapi.wm.ex.ToolWindowEx)?.setTabActions(DimTitleAction { follow.view.value?.title })
     val content = toolWindow.contentManager.factory.createContent(files, "", false)
     content.setDisposer(files)
     content.isCloseable = false
@@ -45,7 +56,7 @@ internal class FilesWindowFactory : ToolWindowFactory, DumbAware {
       private fun inFront() = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.takeIf { it.isInLocalFileSystem && !it.isDirectory }
 
       override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = controller.state.value != null && inFront() != null
+        e.presentation.isEnabled = files.hasThread() && inFront() != null
       }
 
       override fun actionPerformed(e: AnActionEvent) {

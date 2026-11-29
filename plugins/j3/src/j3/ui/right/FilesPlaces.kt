@@ -1,0 +1,101 @@
+package j3.ui.right
+
+import j3.changes.FileChange
+import j3.repos.Place
+import j3.repos.Repo
+
+/**
+ * A folder whose files the Files window lists. [key] is what its choices are remembered under: the thread's id, or
+ * `project:` and the project's folder. [threadId] is null for a project with no thread in front.
+ */
+data class FilesRoot(val key: String, val threadId: String?, val project: String, val name: String, val folder: String)
+
+private fun lastName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+
+/**
+ * The folders the tree shows for [place]: the folder of the thread in front; else the folder of the project of
+ * the filter; else one for each of [projects], the projects of j3 in their order. Folders of threads with no
+ * project are not among them. [about] is the thread the windows are still about while a tab that is no conversation
+ * is in front, a file or a diff of it: its folder stays, so that opening a file does not take the tree away.
+ */
+fun filesRoots(place: Place?, projects: List<String>, about: FilesRoot? = null): List<FilesRoot> = when {
+  place is Place.Thread -> listOf(FilesRoot(place.threadId, place.threadId, place.project ?: place.folder, lastName(place.project ?: place.folder), place.folder))
+  about != null -> listOf(about)
+  place is Place.Project -> listOf(projectRoot(place.project))
+  place is Place.All -> projects.map { projectRoot(it) }
+  else -> emptyList()
+}
+
+private fun projectRoot(project: String) = FilesRoot("project:$project", null, project, lastName(project), project)
+
+/** What the row of a repository says after its name: its branch, `detached at 3f2a9c1`, or `not initialised`. Null when nothing is known. */
+fun branchNote(initialised: Boolean, branch: String?, head: String?): String? = when {
+  !initialised -> "not initialised"
+  branch != null -> branch
+  head != null -> "detached at $head"
+  else -> null
+}
+
+/**
+ * The repositories among [repos] that lie in [folder], each with its path from the folder (empty for the folder
+ * itself), by path. Empty when there is one at most: a folder with one repository names none.
+ */
+fun reposBelow(folder: String, repos: List<Repo>): List<Pair<String, Repo>> {
+  val top = folder.trimEnd('/')
+  val below = repos.mapNotNull { repo ->
+    when {
+      repo.root == top -> "" to repo
+      repo.root.startsWith("$top/") -> repo.root.substring(top.length + 1) to repo
+      else -> null
+    }
+  }.sortedBy { it.first }
+  return if (below.size > 1) below else emptyList()
+}
+
+private fun prefixed(nodes: List<FileNode>, prefix: String): List<FileNode> =
+  if (prefix.isEmpty()) nodes else nodes.map { it.copy(path = "$prefix/${it.path}", children = prefixed(it.children, prefix)) }
+
+/**
+ * [paths] as a tree whose first level is the repository: each of [repos], a path from the root (empty for the root
+ * itself) and what the repository is called, with the count of its files, and below it its files from its own
+ * top. A file belongs to the deepest repository that holds it. A repository with no file is no row; a file of no
+ * repository comes last, as it is.
+ */
+fun byRepository(paths: List<String>, changes: List<FileChange>, repos: List<Pair<String, String>>): List<FileNode> {
+  val deepestFirst = repos.sortedByDescending { it.first.length }
+  val held = LinkedHashMap<String, MutableList<String>>()
+  val loose = ArrayList<String>()
+  for (path in paths) {
+    val home = deepestFirst.firstOrNull { (folder, _) -> folder.isEmpty() || path.startsWith("$folder/") }
+    if (home == null) loose += path else held.getOrPut(home.first) { ArrayList() } += path.removePrefix(home.first).trimStart('/')
+  }
+  val rows = ArrayList<FileNode>()
+  for ((folder, label) in repos.sortedBy { it.first }) {
+    val files = held[folder] ?: continue
+    val own = changes.mapNotNull { change ->
+      when {
+        folder.isEmpty() -> change
+        change.path.startsWith("$folder/") -> change.copy(path = change.path.substring(folder.length + 1))
+        else -> null
+      }
+    }
+    rows += FileNode(label, folder, folder = true, children = prefixed(fileTree(files, own), folder), note = files.size.toString())
+  }
+  return rows + fileTree(loose, changes)
+}
+
+/**
+ * The changes of several repositories as changes of the one folder [root] that holds them: each list is of the
+ * repository at the path it comes with, and its paths are from that repository's top. A repository that is not in
+ * the folder is left out.
+ */
+fun underRoot(root: String, perRepo: List<Pair<String, List<FileChange>>>): List<FileChange> {
+  val top = root.trimEnd('/')
+  return perRepo.flatMap { (repo, changes) ->
+    when {
+      repo == top -> changes
+      repo.startsWith("$top/") -> changes.map { it.copy(path = repo.substring(top.length + 1) + "/" + it.path) }
+      else -> emptyList()
+    }
+  }
+}

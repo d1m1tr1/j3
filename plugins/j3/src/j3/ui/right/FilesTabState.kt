@@ -148,7 +148,11 @@ fun rootRow(projectName: String, folder: String, home: String): RootRow {
  * A row of the file tree. [path] is from the top of the thread's folder. A folder that holds one folder only is one
  * row with it. [status] is the file's; a folder has one only when git ignores it, and is then a row with nothing in it.
  */
-data class FileNode(val name: String, val path: String, val folder: Boolean, val children: List<FileNode> = emptyList(), val status: FileStatus? = null)
+data class FileNode(
+  val name: String, val path: String, val folder: Boolean, val children: List<FileNode> = emptyList(), val status: FileStatus? = null,
+  /** What is said after the name, dim: the branch of a folder that is a repository, or how many files it holds. */
+  val note: String? = null,
+)
 
 private class Folder(var ignored: Boolean = false) {
   val folders = java.util.TreeMap<String, Folder>()
@@ -158,9 +162,10 @@ private class Folder(var ignored: Boolean = false) {
 /**
  * [paths], relative with `/` between the names, as a tree: folders before files, each by name. Changed files carry
  * their status. [ignored] is what git ignores, a folder ending in `/`: an ignored file is a row, an ignored folder
- * one row that is not read into.
+ * one row that is not read into. [notes] are what is said after the row of a folder, by its path: a folder with a
+ * note is a row of its own, also when it holds nothing that is listed.
  */
-fun fileTree(paths: List<String>, changes: List<FileChange>, ignored: List<String> = emptyList()): List<FileNode> {
+fun fileTree(paths: List<String>, changes: List<FileChange>, ignored: List<String> = emptyList(), notes: Map<String, String> = emptyMap()): List<FileNode> {
   val statuses = HashMap<String, FileStatus>()
   for (change in changes) statusOf(change.kind)?.let { statuses[change.path] = it }
   val root = Folder()
@@ -174,6 +179,7 @@ fun fileTree(paths: List<String>, changes: List<FileChange>, ignored: List<Strin
     if (names.isEmpty()) continue
     folderOf(names.dropLast(1)).files += names.last()
   }
+  for (noted in notes.keys) folderOf(noted.split('/').filter { it.isNotEmpty() })
   for (entry in ignored) {
     val names = entry.split('/').filter { it.isNotEmpty() }
     if (names.isEmpty()) continue
@@ -193,13 +199,14 @@ fun fileTree(paths: List<String>, changes: List<FileChange>, ignored: List<Strin
       // A chain of folders with nothing else in them reads as one row. An ignored folder is a row of its own.
       var name = first
       var inner = below
-      while (!inner.ignored && inner.files.isEmpty() && inner.folders.size == 1 && !inner.folders.values.first().ignored) {
+      // So is a folder with a note, a repository: the chain ends at it, and does not start a new one through it.
+      while (prefix + name !in notes && !inner.ignored && inner.files.isEmpty() && inner.folders.size == 1 && !inner.folders.values.first().ignored) {
         val (next, deeper) = inner.folders.entries.first()
         name = "$name/$next"
         inner = deeper
       }
       rows += if (inner.ignored) FileNode(name, prefix + name, folder = true, status = FileStatus.IGNORED)
-      else FileNode(name, prefix + name, folder = true, children = rows(inner, "$prefix$name/"))
+      else FileNode(name, prefix + name, folder = true, children = rows(inner, "$prefix$name/"), note = notes[prefix + name])
     }
     for (file in folder.files) rows += FileNode(file, prefix + file, folder = false, status = statuses[prefix + file])
     return rows

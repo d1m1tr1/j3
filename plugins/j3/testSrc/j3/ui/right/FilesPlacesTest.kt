@@ -1,0 +1,108 @@
+package j3.ui.right
+
+import j3.changes.ChangeKind
+import j3.changes.FileChange
+import j3.repos.Place
+import j3.repos.Repo
+import j3.repos.RepoKind
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+class FilesPlacesTest {
+  private fun repo(root: String, project: String, kind: RepoKind = RepoKind.SELF, initialised: Boolean = true) =
+    Repo(root, project, root.substringAfterLast('/'), kind, initialised = initialised)
+
+  private fun change(path: String, kind: ChangeKind = ChangeKind.MODIFIED) = FileChange(path, kind, 1, 0, binary = false, committed = false)
+
+  @Test
+  fun `the roots of the tree follow the place`() {
+    val projects = listOf("/work/j3", "/work/sintick")
+    // A thread in front: its folder, also when that is a worktree.
+    assertEquals(
+      listOf(FilesRoot("T1", "T1", "/work/j3", "j3", "/trees/t1")),
+      filesRoots(Place.Thread("T1", "/work/j3", "/trees/t1", emptyList()), projects),
+    )
+    // A thread with no project is named by its folder.
+    assertEquals(listOf(FilesRoot("T2", "T2", "/scratch/x", "x", "/scratch/x")), filesRoots(Place.Thread("T2", null, "/scratch/x", emptyList()), projects))
+    // The project of the filter and no thread: that project's folder.
+    assertEquals(listOf(FilesRoot("project:/work/sintick", null, "/work/sintick", "sintick", "/work/sintick")), filesRoots(Place.Project("/work/sintick", emptyList()), projects))
+    // Neither: one root for each project, in the order of the list.
+    assertEquals(
+      listOf(FilesRoot("project:/work/j3", null, "/work/j3", "j3", "/work/j3"), FilesRoot("project:/work/sintick", null, "/work/sintick", "sintick", "/work/sintick")),
+      filesRoots(Place.All(emptyList()), projects),
+    )
+    assertEquals(emptyList<FilesRoot>(), filesRoots(null, projects))
+  }
+
+  @Test
+  fun `a file of a thread in front does not take the tree away from that thread`() {
+    val projects = listOf("/work/j3", "/work/sintick")
+    // The tab in front is a file or a diff: no conversation is in front, and the windows are still about the thread.
+    val about = FilesRoot("T1", "T1", "/work/j3", "j3", "/trees/t1")
+    assertEquals(listOf(about), filesRoots(Place.All(emptyList()), projects, about))
+    assertEquals(listOf(about), filesRoots(Place.Project("/work/sintick", emptyList()), projects, about))
+    assertEquals(listOf(about), filesRoots(null, projects, about))
+    // A conversation in front is the place, whatever the windows were about a moment ago.
+    assertEquals(listOf(FilesRoot("T2", "T2", "/work/j3", "j3", "/work/j3")), filesRoots(Place.Thread("T2", "/work/j3", "/work/j3", emptyList()), projects, about))
+  }
+
+  @Test
+  fun `a repository's row says its branch`() {
+    assertEquals("main", branchNote(initialised = true, branch = "main", head = "3f2a9c1"))
+    assertEquals("detached at 3f2a9c1", branchNote(initialised = true, branch = null, head = "3f2a9c1"))
+    assertEquals("not initialised", branchNote(initialised = false, branch = null, head = null))
+    // Nothing is known: nothing is said.
+    assertEquals(null, branchNote(initialised = true, branch = null, head = null))
+  }
+
+  @Test
+  fun `the repositories below a root are named by their folders from it, with more than one only`() {
+    val repos = listOf(repo("/work/s/backend", "/work/s"), repo("/work/s/web", "/work/s"), repo("/work/s/backend/libs/proto", "/work/s", RepoKind.SUBMODULE, initialised = false), repo("/elsewhere/x", "/work/s"))
+    assertEquals(listOf("backend", "backend/libs/proto", "web"), reposBelow("/work/s", repos).map { it.first })
+    // The root itself is a repository, with a submodule: the root is "" and is not a row.
+    assertEquals(listOf("", "libs/proto"), reposBelow("/work/j3", listOf(repo("/work/j3", "/work/j3"), repo("/work/j3/libs/proto", "/work/j3", RepoKind.SUBMODULE))).map { it.first })
+    assertEquals(emptyList<String>(), reposBelow("/work/j3", listOf(repo("/work/j3", "/work/j3"))).map { it.first })
+  }
+
+  private fun names(nodes: List<FileNode>, depth: Int = 0): List<String> =
+    nodes.flatMap { node -> listOf("  ".repeat(depth) + node.name + (if (node.folder) "/" else "") + (node.note?.let { " ($it)" } ?: "")) + names(node.children, depth + 1) }
+
+  @Test
+  fun `a folder that is a repository carries its note, and is a row of its own`() {
+    val paths = listOf("services/backend/src/A.kt", "services/web/index.ts", "README.md")
+    val tree = fileTree(paths, emptyList(), notes = mapOf("services/backend" to "main", "services/web" to "detached at 3f2a9c1"))
+    assertEquals(listOf("services/", "  backend/ (main)", "    src/", "      A.kt", "  web/ (detached at 3f2a9c1)", "    index.ts", "README.md"), names(tree))
+    // A chain of single folders ends at a repository: its row is its own.
+    val chained = fileTree(listOf("a/b/c/x.kt"), emptyList(), notes = mapOf("a/b" to "main"))
+    assertEquals(listOf("a/b/ (main)", "  c/", "    x.kt"), names(chained))
+    // An uninitialised submodule has no files: it is a row all the same.
+    assertEquals(listOf("libs/proto/ (not initialised)", "a.kt"), names(fileTree(listOf("a.kt"), emptyList(), notes = mapOf("libs/proto" to "not initialised"))))
+  }
+
+  @Test
+  fun `with several repositories a short list has the repository as its first level, with its count`() {
+    val paths = listOf("backend/src/A.kt", "backend/src/B.kt", "backend/libs/proto/p.proto", "web/index.ts", "notes.txt")
+    val changes = listOf(change("backend/src/A.kt"), change("web/index.ts", ChangeKind.ADDED))
+    val repos = listOf("backend" to "backend", "backend/libs/proto" to "backend › libs/proto", "web" to "web")
+    val tree = byRepository(paths, changes, repos)
+    assertEquals(
+      listOf("backend/ (2)", "  src/", "    A.kt", "    B.kt", "backend › libs/proto/ (1)", "  p.proto", "web/ (1)", "  index.ts", "notes.txt"),
+      names(tree),
+    )
+    // Every row still knows its path from the root, and its status.
+    assertEquals("backend/src/A.kt", tree[0].children[0].children[0].path)
+    assertEquals(FileStatus.MODIFIED, tree[0].children[0].children[0].status)
+    assertEquals("backend/libs/proto/p.proto", tree[1].children[0].path)
+    assertEquals("backend/libs/proto", tree[1].path)
+    assertEquals(FileStatus.ADDED, tree[2].children[0].status)
+    // A repository with none of the files is not a row.
+    assertEquals(listOf("web/ (1)", "  index.ts"), names(byRepository(listOf("web/index.ts"), emptyList(), repos)))
+    // The root's own repository holds what no other does.
+    assertEquals(listOf("j3/ (1)", "  a.kt", "libs/proto/ (1)", "  p.proto"), names(byRepository(listOf("a.kt", "libs/proto/p.proto"), emptyList(), listOf("" to "j3", "libs/proto" to "libs/proto"))))
+  }
+
+  @Test
+  fun `the changes of every repository of a thread are told from its folder`() {
+    assertEquals(listOf(change("backend/src/A.kt"), change("x.kt")), underRoot("/work/s", listOf("/work/s/backend" to listOf(change("src/A.kt")), "/work/s" to listOf(change("x.kt")), "/other" to listOf(change("y.kt")))))
+  }
+}
