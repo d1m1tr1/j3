@@ -93,13 +93,53 @@ internal fun readInScan(file: Path, scanned: Path, budget: SetupBudget): String?
   }
 }
 
-/** The entries of [dir] by name, when it is a folder inside [scanned], links resolved; at most what the budget has left. */
+/**
+ * The entries of [dir], when it is a folder inside [scanned], links resolved: as many as the budget has left, by
+ * name. A folder of any size is read no further than that: the rest of it is not looked at.
+ */
 internal fun listInScan(dir: Path, scanned: Path, budget: SetupBudget): List<Path> = try {
   if (!Files.isDirectory(dir) || !dir.toRealPath().startsWith(scanned.toRealPath())) emptyList()
-  else Files.newDirectoryStream(dir).use { stream -> stream.sortedBy { it.fileName.toString() }.takeWhile { budget.take() } }
+  else Files.newDirectoryStream(dir).use { stream ->
+    val taken = ArrayList<Path>()
+    val entries = stream.iterator()
+    while (entries.hasNext() && budget.take()) taken.add(entries.next())
+    taken.sortedBy { it.fileName.toString() }
+  }
 }
 catch (_: IOException) {
   emptyList()
+}
+
+/**
+ * Whether [file] may be named as a row and opened as a tab: a plain file that is there, that is not one of the
+ * files j3 never opens, and that is no link to one. Asked when a row is made, and again when its file is opened.
+ */
+fun safeToOpen(file: Path): Boolean = try {
+  val real = file.toRealPath()
+  !neverOpened(file) && !neverOpened(real) && Files.isRegularFile(real)
+}
+catch (_: IOException) {
+  false
+}
+
+/** An instruction file in [dir] as a row: only a file that lies in that folder itself, links resolved, and is safe to open. */
+private fun instruction(dir: Path, name: String, detail: String, source: String, budget: SetupBudget): SetupRow? {
+  val file = dir.resolve(name)
+  if (!Files.exists(file) || !budget.take() || !safeToOpen(file)) return null
+  val inside = try { file.toRealPath().startsWith(dir.toRealPath()) } catch (_: IOException) { false }
+  return if (inside) SetupRow(name, detail, source, file) else null
+}
+
+/**
+ * The folder of a plugin that its list names as [installPath]: only a whole path that lies inside [pluginHome],
+ * the folder of plugins, with its dots and its links resolved. Null for any other: nothing of it is read.
+ */
+internal fun pluginFolder(installPath: String, pluginHome: Path): Path? = try {
+  val named = Path.of(installPath)
+  if (!named.isAbsolute) null else named.toRealPath().takeIf { it.startsWith(pluginHome.toRealPath()) && it != pluginHome.toRealPath() }
+}
+catch (_: Exception) {
+  null
 }
 
 /** `name` and `description` from the lines between the two `---` at the top of a Markdown file. Nothing else of it is kept. */
@@ -110,7 +150,9 @@ internal fun frontMatter(text: String): Map<String, String> {
   for (line in lines.drop(1)) {
     if (line.trim() == "---") break
     val key = line.substringBefore(':', "").trim()
-    if (key == "name" || key == "description") found[key] = line.substringAfter(':').trim().trim('"', '\'')
+    val value = line.substringAfter(':').trim().trim('"', '\'')
+    // A key with nothing after it says nothing: the file's own name stands for it.
+    if ((key == "name" || key == "description") && value.isNotBlank()) found[key] = value
   }
   return found
 }
@@ -190,15 +232,14 @@ class ClaudeSetupReader : AgentSetupReader {
     val project = folder.resolve(".claude")
     val plugins = installedPlugins(readInScan(user.resolve("plugins/installed_plugins.json"), user, budget))
     // A plugin's folder is read only where the list says it is and only inside the folder of plugins.
-    val pluginFolders = plugins.mapNotNull { plugin -> plugin.path?.let { runCatching { Path.of(it) }.getOrNull() }?.takeIf { it.startsWith(user.resolve("plugins")) }?.let { plugin to it } }
     val pluginHome = user.resolve("plugins")
+    val pluginFolders = plugins.mapNotNull { plugin -> plugin.path?.let { pluginFolder(it, pluginHome) }?.let { plugin to it } }
 
     val instructions = ArrayList<SetupRow>()
     for (dir in upToRepository(folder)) for (name in listOf("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")) {
-      val file = dir.resolve(name)
-      if (Files.isRegularFile(file) && budget.take()) instructions += SetupRow(name, if (dir == folder) "" else dir.fileName?.toString().orEmpty(), "Project", file)
+      instruction(dir, name, if (dir == folder) "" else dir.fileName?.toString().orEmpty(), "Project", budget)?.let { instructions += it }
     }
-    user.resolve("CLAUDE.md").takeIf { Files.isRegularFile(it) && budget.take() }?.let { instructions += SetupRow("CLAUDE.md", "", "User", it) }
+    instruction(user, "CLAUDE.md", "", "User", budget)?.let { instructions += it }
 
     val skills = skillsIn(user.resolve("skills"), user, "User", budget) + skillsIn(project.resolve("skills"), folder, "Project", budget) +
                  pluginFolders.flatMap { (plugin, at) -> skillsIn(at.resolve("skills"), pluginHome, "Plugin ${plugin.name}", budget) }
@@ -238,11 +279,10 @@ class CodexSetupReader : AgentSetupReader {
     val way = upToRepository(folder)
     val instructions = ArrayList<SetupRow>()
     val own = home.resolve(".codex")
-    (listOf("AGENTS.override.md", "AGENTS.md").map { own.resolve(it) }.firstOrNull { Files.isRegularFile(it) })?.takeIf { budget.take() }?.let { instructions += SetupRow(it.fileName.toString(), "", "User", it) }
+    listOf("AGENTS.override.md", "AGENTS.md").firstOrNull { Files.exists(own.resolve(it)) }?.let { name -> instruction(own, name, "", "User", budget) }?.let { instructions += it }
     // From the top of the repository down to the folder, as Codex reads them.
     for (dir in way.asReversed()) {
-      val file = dir.resolve("AGENTS.md")
-      if (Files.isRegularFile(file) && budget.take()) instructions += SetupRow("AGENTS.md", if (dir == folder) "" else dir.fileName?.toString().orEmpty(), "Project", file)
+      instruction(dir, "AGENTS.md", if (dir == folder) "" else dir.fileName?.toString().orEmpty(), "Project", budget)?.let { instructions += it }
     }
     val top = way.last()
     val skills = way.flatMap { skillsIn(it.resolve(".agents/skills"), top, "Project", budget) } + skillsIn(home.resolve(".agents/skills"), home.resolve(".agents"), "User", budget)

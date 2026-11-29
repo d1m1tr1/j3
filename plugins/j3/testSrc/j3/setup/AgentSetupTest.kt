@@ -195,4 +195,49 @@ class AgentSetupTest {
     assertEquals(Path.of("/Users/me"), setupHome("", "/Users/me"))
     assertEquals(Path.of("/Users/me/.j3-dev/dev-setup/home"), setupHome("/Users/me/.j3-dev", "/Users/me"))
   }
+
+  @Test
+  fun `an instruction file that is a link to the account file is no row, and is never opened`(@TempDir dir: Path) {
+    val home = Files.createDirectories(dir.resolve("home"))
+    val folder = Files.createDirectories(dir.resolve("work"))
+    val account = write(home, ".claude.json", """{"token": "$secret"}""")
+    Files.createSymbolicLink(folder.resolve("CLAUDE.md"), account)
+    Files.createSymbolicLink(folder.resolve("AGENTS.md"), account)
+    write(folder, "CLAUDE.local.md", "fine")
+    assertEquals(listOf("CLAUDE.local.md"), names(ClaudeSetupReader().read(home, folder), SetupGroup.INSTRUCTIONS))
+    assertNull(CodexSetupReader().read(home, folder).groups[SetupGroup.INSTRUCTIONS])
+    // Asked again where a file is opened: whatever named it.
+    assertFalse(safeToOpen(folder.resolve("CLAUDE.md")))
+    assertFalse(safeToOpen(account))
+    assertFalse(safeToOpen(dir.resolve("not-there.md")))
+    assertTrue(safeToOpen(folder.resolve("CLAUDE.local.md")))
+  }
+
+  @Test
+  fun `a plugin's folder named through dots is not read`(@TempDir dir: Path) {
+    val home = Files.createDirectories(dir.resolve("home"))
+    val folder = Files.createDirectories(dir.resolve("work"))
+    val elsewhere = Files.createDirectories(dir.resolve("elsewhere"))
+    write(elsewhere, "skills/stolen/SKILL.md", "---\nname: stolen\n---\n")
+    Files.createDirectories(home.resolve(".claude/plugins"))
+    val dotted = home.resolve(".claude/plugins").toString() + "/../../../elsewhere"
+    assertEquals(null, pluginFolder(dotted, home.resolve(".claude/plugins")))
+    assertEquals(null, pluginFolder("relative/path", home.resolve(".claude/plugins")))
+    val inside = Files.createDirectories(home.resolve(".claude/plugins/cache/p"))
+    assertEquals(inside.toRealPath(), pluginFolder(inside.toString(), home.resolve(".claude/plugins")))
+    write(home, ".claude/plugins/installed_plugins.json", """{"plugins": {"p@m": [{"installPath": "$dotted", "version": "1"}]}}""")
+    assertNull(ClaudeSetupReader().read(home, folder).groups[SetupGroup.SKILLS])
+  }
+
+  @Test
+  fun `a folder of any size costs no more than the budget, and a skill with an empty name is called by its folder`(@TempDir dir: Path) {
+    val big = Files.createDirectories(dir.resolve("big"))
+    for (i in 1..700) Files.createFile(big.resolve("f$i"))
+    val budget = SetupBudget(files = 50)
+    assertEquals(50, listInScan(big, dir, budget).size)
+    assertFalse(budget.take())
+    val home = Files.createDirectories(dir.resolve("home"))
+    write(home, ".claude/skills/quiet/SKILL.md", "---\nname:\ndescription: x\n---\n")
+    assertEquals(listOf("quiet"), names(ClaudeSetupReader().read(home, Files.createDirectories(dir.resolve("work"))), SetupGroup.SKILLS))
+  }
 }

@@ -29,8 +29,8 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val commands by remember(threadId) {
         threadId?.let { id -> j3.sessions.ThreadSessions.getInstance().getOrNull(id)?.commands } ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
       }.collectAsState()
-      // Read off the UI thread, again when the thread, its folder or what was read of the folder is another.
-      val setup by produceState(emptyList<j3.setup.SetupGroupView>(), threadId, state?.folder, state?.folderReads, commands) {
+      // Read off the UI thread, once for a thread, its folder and its commands: not with every word of the agent.
+      val setup by produceState(emptyList<j3.setup.SetupGroupView>(), threadId, state?.folder, commands) {
         val now = state
         value = if (now == null) emptyList() else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           val agent = j3.sessions.ThreadSessions.getInstance().store.get(now.threadId)?.agentId.orEmpty()
@@ -52,6 +52,8 @@ private fun withSetupFiles(project: Project, actions: j3.ui.panel.ThreadPanelAct
   openSetupFile = { file ->
     com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
       // The file is one the reader named, inside a folder it scanned. It is found off the UI thread and opened on it.
+      // Asked again here, whatever made the row: an account or sign-in file, or a link to one, is never opened.
+      if (!j3.setup.safeToOpen(file)) return@executeOnPooledThread
       val found = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)?.takeIf { !it.isDirectory } ?: return@executeOnPooledThread
       com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
         if (!project.isDisposed) com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(found, true)
