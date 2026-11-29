@@ -183,6 +183,9 @@ private fun buffered(image: Image): BufferedImage? {
   return copy
 }
 
+/** What the box says when a message is typed for a settled thread: the session takes none ([j3.sessions.ThreadSession.submit]). */
+internal const val SETTLED_REFUSAL = "Not sent: this thread is settled. Reopen it in Threads, then send again."
+
 /**
  * Where the user types: one box holding what is waiting to go out (queued follow-ups, review comments), the text, and
  * under it who answers and how much they may do. Enter sends, Shift+Enter starts a new line. While a turn runs the
@@ -302,6 +305,11 @@ fun Composer(
     // No agent is started where there is no folder: what was typed stays in the box.
     if (state.gone != null) {
       refusal = "Not sent: this thread's folder is gone."
+      return
+    }
+    // The session takes no message for a settled thread: what was typed stays in the box.
+    if (state.settled) {
+      refusal = SETTLED_REFUSAL
       return
     }
     // A long paste is still being made into a file: the message would go without it.

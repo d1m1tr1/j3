@@ -95,6 +95,8 @@ data class ChatState(
   val shownModes: j3.sessions.ShownModes = j3.sessions.ShownModes(permissionModes.map { j3.sessions.ModeEntry(it.label, it) }, permissionModes.indexOf(permissionMode).coerceAtLeast(0)),
   /** The folder the thread works in is gone: what the tab says and offers. Null while it is there. */
   val gone: GoneFolder? = null,
+  /** The thread is settled: it takes no message until it is opened again. */
+  val settled: Boolean = false,
   /** How many requests wait for the user: approvals that are not answered, and the agent's question. */
   val openRequests: Int = 0,
   /** The request and the choice that a press of Enter in an empty box approves; null when there is none: see [ApprovalCard.enterChoice]. */
@@ -895,6 +897,7 @@ class ChatViewModel(
     val requests = openRequests(items, running, question != null, thread?.permissionMode ?: PermissionMode.SUPERVISED)
     return ChatState(
       gone = gone,
+      settled = thread?.state == ThreadState.SETTLED,
       openRequests = requests.count,
       enter = requests.enter,
       turn = turnOf(items),

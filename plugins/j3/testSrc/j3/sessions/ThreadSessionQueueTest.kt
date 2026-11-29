@@ -40,6 +40,30 @@ class ThreadSessionQueueTest {
   }
 
   @Test
+  fun `a thread that is settled or deleted takes no message`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, slow = false)
+      f.store.update(f.id) { it.copy(state = ThreadState.SETTLED) }
+      var dropped = 0
+      assertEquals(null, f.session.submit("count", onDropped = { dropped++ }))
+      assertEquals(1, dropped)
+      delay(200)
+      assertEquals(emptyList<String>(), f.userMessages())
+      assertEquals(ThreadState.SETTLED, f.state())
+      assertTrue(f.session.queued.value.isEmpty())
+      // Opened again, the thread takes a message as before.
+      f.store.update(f.id) { it.copy(state = ThreadState.IDLE) }
+      assertEquals(false, f.session.submit("count")?.waiting)
+      withTimeout(10_000) { while (f.answers().isEmpty() || f.state() != ThreadState.IDLE) delay(10) }
+      assertEquals(listOf("count"), f.userMessages())
+      // Deleted: nothing is taken, and the sender is told.
+      f.store.delete(f.id)
+      assertEquals(null, f.session.submit("count", onDropped = { dropped++ }))
+      assertEquals(2, dropped)
+    }
+  }
+
+  @Test
   fun `a queued message is sent when the turn ends`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

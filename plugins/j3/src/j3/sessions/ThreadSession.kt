@@ -251,6 +251,12 @@ class ThreadSession(
     }
   }
 
+  /**
+   * Whether [thread] takes a message at the moment of sending. A thread that is gone takes none, and neither does
+   * a settled one: the user opens it again first. Every sender goes through [submit], so this is the one check.
+   */
+  private fun takesMessage(thread: j3.threads.J3Thread?): Boolean = thread != null && thread.state != ThreadState.SETTLED
+
   /** What [submit] did with a message: [waiting] is true when a turn was running and the message was put behind it. */
   class Submitted(val message: QueuedMessage, val waiting: Boolean)
 
@@ -371,7 +377,9 @@ class ThreadSession(
 
   /**
    * Gives the session a message to send. With nothing running it starts at once, ahead of anything left waiting from
-   * before; otherwise it waits behind the running turn. Never loses a message. Null for blank text.
+   * before; otherwise it waits behind the running turn. Never loses a message. Null for blank text. Null also for
+   * a thread that is settled or deleted at this moment: nothing is taken, and the sender is told through its
+   * `onDropped`.
    */
   fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? = submit(Message(text), onAccepted, onDropped)
 
@@ -380,9 +388,11 @@ class ThreadSession(
     if (message.text.isBlank() && message.attachments.isEmpty()) return null
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments)
     val refused = Any()
+    // Asked of the store before the gate: the store answers under a lock of its own.
+    val takes = takesMessage(store.get(threadId))
     val token = synchronized(gate) {
       // Decided in one step with taking the message: a thread that is being deleted takes none.
-      if (retired) return@synchronized refused
+      if (retired || !takes) return@synchronized refused
       val token = if (workerActive) null else claim()
       if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting)) else pending.addLast(Pending(message, onAccepted, onDropped))
       publishQueued()
@@ -494,8 +504,9 @@ class ThreadSession(
     }
     if (outcome == SteerOutcome.NO_RUNNING_TURN || outcome == SteerOutcome.UNSUPPORTED) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
+      // A message that is refused is told to its sender by [submit] itself.
       val submitted = submit(message, onAccepted, onDropped, onWaiting)
-      if (submitted == null) onDropped() else if (submitted.waiting) onWaiting()
+      if (submitted?.waiting == true) onWaiting()
       return@launch
     }
     try {
