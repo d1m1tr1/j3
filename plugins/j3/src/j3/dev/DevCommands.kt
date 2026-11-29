@@ -937,8 +937,20 @@ internal class DevCommands : ProjectActivity {
       ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
     }
     val seen = withContext(Dispatchers.EDT) { tab?.describe() }
+    // The icon buttons above the diff, through the actions plugin.xml registers for them, as a press of a button runs them.
+    val toolbar = withContext(Dispatchers.EDT) {
+      val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+      val ids = j3.ui.right.CHANGES_ACTION_IDS
+      fun press(id: String) = manager.getAction(id)?.let { manager.tryToExecute(it, null, tab, j3.ui.right.CHANGES_TOOLBAR, true) }
+      press(j3.ui.right.CHANGES_COLLAPSE)
+      val folded = tab?.describeToolbar()
+      press(j3.ui.right.CHANGES_COLLAPSE)
+      press(j3.ui.right.CHANGES_NEXT)
+      "registered=${ids.count { manager.getAction(it) != null }}/${ids.size} keys=${j3.ui.right.changesShortcuts(ids)} folded=[$folded] next=[${tab?.describeToolbar()}]"
+    }
     withContext(Dispatchers.EDT) { tab?.commentOnAll("Say who changed it and why.") }
     delay(1500)
+    val commented = withContext(Dispatchers.EDT) { tab?.describeToolbar() }
     val comments = withContext(Dispatchers.IO) { sessions.comments.list(after.id).map { "${it.path}:${it.startLine}-${it.endLine} '${it.quote.lines().first()}'" } }
     // A path of an agent that leaves the thread's folder: refused, with a line in the tab.
     openDiff(project, j3.agents.FileDiff("/etc/hosts", null, "x"), after.id)
@@ -950,7 +962,7 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     val counted = sessions.store.get(thread.id)
     LOG.info("j3 dev changes: files=${read.files.size} summary=$summary problem=${read.problem} lines=+${counted?.linesAdded} -${counted?.linesRemoved} " +
-             "tab=[$seen] comments=$comments refused=[selected=${refused.selected} notice=${refused.notice}] details=${controller.state.value?.let { it.agent + " | " + it.started }}")
+             "tab=[$seen] toolbar=[$toolbar commented=[$commented]] comments=$comments refused=[selected=${refused.selected} notice=${refused.notice}] details=${controller.state.value?.let { it.agent + " | " + it.started }}")
   }
 
   /**

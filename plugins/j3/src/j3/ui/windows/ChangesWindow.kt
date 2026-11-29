@@ -23,7 +23,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     val changes = ChangesTab(
       project, controller.state, controller.right, controller.refreshing,
       ChangesTabActions(
-        commit = controller.actions.commit, gitLog = controller.actions.gitLog, refresh = controller::refresh,
+        commit = controller.actions.commit, refresh = controller::refresh,
         askPush = controller::askPush, confirmPush = controller::confirmPush, dismissPush = controller::dismissPush,
         browse = { com.intellij.ide.BrowserUtil.browse(it) },
       ),

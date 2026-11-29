@@ -90,6 +90,18 @@
       <keyboard-shortcut keymap="$default" first-keystroke="control alt C"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta alt C" replace-all="true"/>
     </action>
+    <action id="j3.Changes.PreviousChange" class="j3.ui.right.PreviousChangeAction" text="Previous Change"
+            description="Go to the change above the caret in the diff of Changes" use-shortcut-of="PreviousDiff"/>
+    <action id="j3.Changes.NextChange" class="j3.ui.right.NextChangeAction" text="Next Change"
+            description="Go to the change below the caret in the diff of Changes" use-shortcut-of="NextDiff"/>
+    <action id="j3.Changes.CommentOnLines" class="j3.ui.right.CommentOnLinesAction" text="Comment on Lines"
+            description="Leave a note for the agent on the lines selected in the diff of Changes"/>
+    <action id="j3.Changes.OpenInEditor" class="j3.ui.right.OpenChangeInEditorAction" text="Open in Editor"
+            description="Open the file chosen in Changes in the editor" use-shortcut-of="EditSource"/>
+    <action id="j3.Changes.CollapseUnchanged" class="j3.ui.right.CollapseUnchangedAction" text="Collapse or Show Unchanged Lines"
+            description="Fold the unchanged lines of the diff of Changes, or show them again"/>
+    <action id="j3.Changes.DiffOptions" class="j3.ui.right.DiffOptionsAction" text="Diff Options"
+            description="Choose how the diff of Changes is compared and drawn"/>
     <action id="j3.FindInThread" class="j3.ui.chat.FindInThreadAction" text="Find in Thread" description="Find text in the conversation in front">
       <keyboard-shortcut keymap="$default" first-keystroke="control F"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta F" replace-all="true"/>

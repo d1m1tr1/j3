@@ -1,0 +1,100 @@
+package j3.ui.right
+
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionToolbar
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.PlatformCoreDataKeys
+import com.intellij.openapi.actionSystem.impl.ActionButton
+import com.intellij.openapi.keymap.KeymapUtil
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.util.ui.UIUtil
+import j3.palette.PalettePopup
+import j3.ui.windows.J3Icons
+import j3.ui.windows.J3Window
+import j3.workspace.J3Workspace
+import javax.swing.Icon
+import javax.swing.SwingUtilities
+
+/** The place of the icon buttons above the diff of Changes. */
+internal const val CHANGES_TOOLBAR = "j3.Changes"
+
+/** The picture of the icon name [name] of an [ActionView]. */
+internal fun changesIcon(name: String): Icon = when (name) {
+  "previous" -> AllIcons.Actions.PreviousOccurence
+  "next" -> AllIcons.Actions.NextOccurence
+  "comment" -> J3Icons.Comment
+  "openInEditor" -> AllIcons.Actions.EditSource
+  "collapse" -> AllIcons.Actions.Collapseall
+  "expand" -> AllIcons.Actions.Expandall
+  "options" -> AllIcons.General.GearPlain
+  else -> AllIcons.General.Warning
+}
+
+/** The key of each action in [ids] as the keymap in use has it, as text. An action with no key is left out. */
+internal fun changesShortcuts(ids: List<String>): Map<String, String> = ids.mapNotNull { id ->
+  val action = ActionManager.getInstance().getAction(id) ?: return@mapNotNull null
+  KeymapUtil.getFirstKeyboardShortcutText(action).takeIf { it.isNotBlank() }?.let { id to it }
+}.toMap()
+
+/**
+ * One icon button of the toolbar. It runs the action that `plugin.xml` registers under [id], and it shows what
+ * the [ActionView] of that action says. The tooltip is the text of the view, with nothing added.
+ */
+internal class ChangesIconButton(val id: String, action: AnAction) :
+  ActionButton(action, action.templatePresentation.clone(), CHANGES_TOOLBAR, ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE) {
+  /** The view says the key itself. */
+  override fun getShortcutText(): String? = null
+
+  fun show(view: ActionView) {
+    presentation.icon = changesIcon(view.icon)
+    presentation.setText(view.hover, false)
+    presentation.isEnabled = view.enabled
+  }
+}
+
+/**
+ * An action of the Changes window. The window decides whether it runs: see [changesActions] and [changesActionRuns].
+ * The palette and a button reach the window when it is shown. A key reaches it with the focus inside it.
+ */
+internal abstract class ChangesAction(private val id: String) : DumbAwareAction() {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  private fun tab(e: AnActionEvent): ChangesTab? {
+    val focused = e.getData(PlatformCoreDataKeys.CONTEXT_COMPONENT)
+    generateSequence(focused) { it.parent }.firstNotNullOfOrNull { it as? ChangesTab }?.let { return it }
+    val project = e.project?.takeIf { J3Workspace.isWorkspace(it) } ?: return null
+    val window = ToolWindowManager.getInstance(project).getToolWindow(J3Window.CHANGES.id)?.takeIf { it.isVisible } ?: return null
+    return UIUtil.findComponentOfType(window.component, ChangesTab::class.java)
+  }
+
+  private fun runs(tab: ChangesTab, e: AnActionEvent): Boolean {
+    val focused = e.getData(PlatformCoreDataKeys.CONTEXT_COMPONENT)
+    return changesActionRuns(
+      tab.actionView(id), byName = e.place == CHANGES_TOOLBAR || e.place == PalettePopup.PLACE,
+      focusInChanges = focused != null && SwingUtilities.isDescendingFrom(focused, tab), typing = tab.isTyping(focused),
+    )
+  }
+
+  final override fun update(e: AnActionEvent) {
+    val tab = tab(e)
+    e.presentation.isVisible = tab?.actionView(id) != null
+    e.presentation.isEnabled = tab != null && runs(tab, e)
+  }
+
+  final override fun actionPerformed(e: AnActionEvent) {
+    val tab = tab(e) ?: return
+    // The key can come between an update and now.
+    if (runs(tab, e)) tab.perform(id)
+  }
+}
+
+internal class PreviousChangeAction : ChangesAction(CHANGES_PREVIOUS)
+internal class NextChangeAction : ChangesAction(CHANGES_NEXT)
+internal class CommentOnLinesAction : ChangesAction(CHANGES_COMMENT)
+internal class OpenChangeInEditorAction : ChangesAction(CHANGES_OPEN)
+internal class CollapseUnchangedAction : ChangesAction(CHANGES_COLLAPSE)
+internal class DiffOptionsAction : ChangesAction(CHANGES_OPTIONS)

@@ -23,6 +23,7 @@ internal object J3Icons {
   val Branch: Icon = icon("branch")
   val Stop: Icon = icon("stop")
   val NewThread: Icon = icon("newThread")
+  val Comment: Icon = icon("comment")
 
   /** The icon of the stripe button of [window]. */
   fun of(window: J3Window): Icon = when (window) {

@@ -3,6 +3,18 @@ package j3.ui.right
 import com.intellij.diff.DiffContentFactory
 import com.intellij.diff.FrameDiffTool
 import com.intellij.diff.impl.DiffRequestPanelImpl
+import com.intellij.diff.impl.ui.DiffHeaderToolbarPanel
+import com.intellij.diff.tools.util.base.DiffViewerListener
+import com.intellij.icons.AllIcons
+import com.intellij.ide.DataManager
+import com.intellij.ide.ui.laf.darcula.ui.DarculaButtonUI
+import com.intellij.openapi.actionSystem.ActionGroup
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.editor.event.CaretEvent
+import com.intellij.openapi.editor.event.CaretListener
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.ui.ClientProperty
+import javax.swing.SwingUtilities
 import com.intellij.diff.requests.SimpleDiffRequest
 import com.intellij.diff.tools.fragmented.UnifiedDiffTool
 import com.intellij.diff.tools.fragmented.UnifiedDiffViewer
@@ -67,7 +79,7 @@ internal val J3_RIGHT_PANEL: Key<(FrameDiffTool.DiffViewer) -> Unit> = Key.creat
 
 /** What the Changes tab asks of the window around it. */
 internal class ChangesTabActions(
-  val commit: () -> Unit = {}, val gitLog: () -> Unit = {}, val refresh: () -> Unit = {},
+  val commit: () -> Unit = {}, val refresh: () -> Unit = {},
   /** Works out what a push of the thread would do and shows it. Pushes nothing. */
   val askPush: (threadId: String) -> Unit = {},
   /** Runs the push that is shown for the thread. */
@@ -77,7 +89,7 @@ internal class ChangesTabActions(
   val browse: (String) -> Unit = {},
 )
 
-/** The line under the buttons about a thread's push, and the buttons that go with it: label to what it does. */
+/** The line under Commit… and Push about a thread's push, and the buttons that go with it: label to what it does. */
 internal class PushLine(val text: String, val problem: Boolean = false, val confirm: Boolean = false, val dismiss: String? = null, val link: String? = null)
 
 /** What the Changes tab says about a push in [state]. Null when there is nothing to say. */
@@ -183,13 +195,30 @@ internal class ChangesTab(
   private val cards = CardLayout()
   private val center = JPanel(cards)
   private val message = plainText().apply { border = JBUI.Borders.empty(14); foreground = UIUtil.getContextHelpForeground() }
-  private val commentButton = JButton("Comment on lines").apply { isEnabled = false }
+
+  /** The icon buttons above the diff, each with the action of its id. [refreshToolbar] makes them say what [changesActions] says. */
+  private val buttons: List<ChangesIconButton> = CHANGES_ACTION_IDS.mapNotNull { id -> ActionManager.getInstance().getAction(id)?.let { ChangesIconButton(id, it) } }
+  private val toolbar = JPanel(BorderLayout()).apply {
+    border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(JBColor.border()), JBUI.Borders.empty(2, 6))
+    fun group(ids: List<String>) = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(2), 0)).apply {
+      isOpaque = false
+      buttons.filter { it.id in ids }.forEach { add(it) }
+    }
+    add(group(listOf(CHANGES_PREVIOUS, CHANGES_NEXT, CHANGES_COMMENT, CHANGES_OPEN)), BorderLayout.WEST)
+    add(group(listOf(CHANGES_COLLAPSE, CHANGES_OPTIONS)), BorderLayout.EAST)
+  }
+
+  /** The keys of the actions of [buttons], as the tooltips say them. Read again each time the window is filled. */
+  private var shortcuts: Map<String, String> = emptyMap()
+  private val commentTitle = JBLabel().apply { foreground = UIUtil.getContextHelpForeground(); font = JBUI.Fonts.smallFont() }
   private val commentText = JBTextArea(3, 20).apply { lineWrap = true; wrapStyleWord = true }
   private val commentBox = JPanel(BorderLayout(0, JBUI.scale(4)))
   private val status = plainText().apply { foreground = UIUtil.getContextHelpForeground() }
-  private val openButton = JButton("Open in editor")
-  private val commitButton = JButton("Commit…")
-  private val pushButton = JButton("Push").apply { addActionListener { thread?.threadId?.let { id -> actions.askPush(id) } } }
+  private val commitButton = JButton("Commit…", AllIcons.Actions.Commit).apply {
+    ClientProperty.put(this, DarculaButtonUI.DEFAULT_STYLE_KEY, true)
+    toolTipText = commitTooltip()
+  }
+  private val pushButton = JButton("Push", AllIcons.Vcs.Push).apply { addActionListener { thread?.threadId?.let { id -> actions.askPush(id) } } }
   private val pushText = plainText()
   private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> actions.confirmPush(id) } } }
   private val pushDismiss = JButton("Cancel").apply { addActionListener { thread?.threadId?.let { id -> actions.dismissPush(id) } } }
@@ -223,6 +252,8 @@ internal class ChangesTab(
 
   init {
     Disposer.register(this, diff)
+    // j3 draws the toolbar of the diff itself: the header of the platform's panel would show the same buttons again.
+    UIUtil.findComponentOfType(diff.component, DiffHeaderToolbarPanel::class.java)?.parent?.isVisible = false
     val top = JPanel(VerticalLayout(JBUI.scale(4))).apply {
       add(summaryLine.apply { border = JBUI.Borders.empty(0, 12, 2, 12) })
       add(note.apply { border = JBUI.Borders.empty(0, 12) })
@@ -231,25 +262,21 @@ internal class ChangesTab(
     center.add(message, MESSAGE)
     center.add(diff.component, DIFF)
 
+    commentBox.add(commentTitle, BorderLayout.NORTH)
     commentBox.add(JBScrollPane(commentText), BorderLayout.CENTER)
     commentBox.add(JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
       add(JButton("Add to message").apply { addActionListener { addComment() } })
       add(JButton("Cancel").apply { addActionListener { closeComment() } })
     }, BorderLayout.SOUTH)
     commentBox.isVisible = false
-    commentButton.addActionListener { openComment() }
-    openButton.addActionListener { openInEditor() }
     commitButton.addActionListener { actions.commit() }
     val bottom = JPanel(VerticalLayout(JBUI.scale(6))).apply {
       border = JBUI.Borders.compound(JBUI.Borders.customLineTop(JBColor.border()), JBUI.Borders.empty(8))
-      add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { add(commentButton) })
       add(commentBox)
       add(status)
       add(JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
         add(commitButton)
         add(pushButton)
-        add(JButton("Git log").apply { addActionListener { actions.gitLog() } })
-        add(openButton)
       })
       add(pushText)
       add(pushButtons.apply {
@@ -260,8 +287,12 @@ internal class ChangesTab(
       add(branchLine)
     }
     add(top, BorderLayout.NORTH)
-    add(center, BorderLayout.CENTER)
+    add(JPanel(BorderLayout()).apply {
+      add(toolbar, BorderLayout.NORTH)
+      add(center, BorderLayout.CENTER)
+    }, BorderLayout.CENTER)
     add(bottom, BorderLayout.SOUTH)
+    refreshToolbar()
 
     list.addListSelectionListener { event ->
       if (filling || event.valueIsAdjusting) return@addListSelectionListener
@@ -298,12 +329,18 @@ internal class ChangesTab(
   fun describe(): String =
     "files=${files.items.map { it.path }} selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { it.label }}" }} summary='$summaryText' " +
     "note=${state?.note} diff=${shown?.path} viewer=${viewer != null} " +
-    "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' comment='${commentButton.text}' enabled=${commentButton.isEnabled} message='${message.text}' status='${status.text}'"
+    "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' toolbar=[${describeToolbar()}] " +
+    "commit=${if (commitButton.isVisible) "'${commitButton.toolTipText}'" else "hidden"} pushTip='${pushButton.toolTipText}' message='${message.text}' status='${status.text}'"
+
+  /** The icon buttons that are drawn: the action of each without the prefix of its id, whether it can be pressed, and its tooltip. */
+  fun describeToolbar(): String = buttons.filter { toolbar.isVisible && it.isVisible }.joinToString(", ") {
+    "${it.id.removePrefix("j3.Changes.")} ${if (it.presentation.isEnabled) "on" else "off"} '${it.presentation.text}'"
+  }
 
   /** For the dev command that tries the comment out: selects all of the diff, opens the box and adds [text]. */
   fun commentOnAll(text: String) {
     viewer?.let { editorOf(it).selectionModel.setSelection(0, editorOf(it).document.textLength) }
-    refreshCommentButton()
+    refreshToolbar()
     openComment()
     commentText.text = text
     addComment()
@@ -347,6 +384,7 @@ internal class ChangesTab(
     // Only a thread with a branch of its own is pushed.
     pushButton.isVisible = now?.branch != null
     pushButton.isEnabled = !running
+    pushButton.toolTipText = pushTooltip(running)
     pushText.text = line?.text.orEmpty()
     pushText.isVisible = line != null
     pushText.foreground = if (line?.problem == true) J3Colors.red else UIUtil.getLabelForeground()
@@ -378,8 +416,7 @@ internal class ChangesTab(
       showSummary(null, false)
       note.text = ""
       note.isVisible = false
-      commitButton.isEnabled = false
-      openButton.isEnabled = false
+      commitButton.isVisible = false
       wanted.value = null
       clearDiff(j3.ui.windows.changesEmptyText(thread != null, thread?.scratch == true).orEmpty())
       return
@@ -398,8 +435,7 @@ internal class ChangesTab(
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
     row.dots = state.scope == ChangeScope.SINCE_START
     fill(state.files, state.selected)
-    commitButton.isEnabled = true
-    openButton.isEnabled = state.selected != null
+    commitButton.isVisible = true
     val change = state.files.firstOrNull { it.path == state.selected }
     val base = changes?.base
     if (change == null || base == null) {
@@ -410,6 +446,8 @@ internal class ChangesTab(
       // A hidden window reads no file: the diff is read when the window is back on screen.
       wanted.value = j3.ui.windows.diffWanted(isShowing, DiffKey(now.threadId, now.folder, base, change, now.folderReads))
     }
+    shortcuts = changesShortcuts(CHANGES_ACTION_IDS)
+    refreshToolbar()
     revalidate()
     repaint()
   }
@@ -481,7 +519,7 @@ internal class ChangesTab(
     shown = ShownDiff(key.threadId, key.workDir, key.change.path, loaded.before, loaded.after)
     diff.setRequest(SimpleDiffRequest(key.change.path, side(loaded.before), side(loaded.after), leftTitle, rightTitle))
     cards.show(center, DIFF)
-    refreshCommentButton()
+    refreshToolbar()
   }
 
   /** Takes the diff off the screen and says [text] in its place. */
@@ -492,16 +530,83 @@ internal class ChangesTab(
     viewer = null
     message.text = text
     cards.show(center, MESSAGE)
-    refreshCommentButton()
+    refreshToolbar()
   }
 
   private fun viewerCreated(created: FrameDiffTool.DiffViewer) {
     val unified = created as? UnifiedDiffViewer
     viewer = unified
-    unified?.let { editorOf(it) }?.selectionModel?.addSelectionListener(object : SelectionListener {
-      override fun selectionChanged(e: SelectionEvent) = refreshCommentButton()
+    // What the buttons can do follows the selection, the caret and the changes the viewer has found.
+    unified?.let { editorOf(it) }?.let { editor ->
+      editor.selectionModel.addSelectionListener(object : SelectionListener {
+        override fun selectionChanged(e: SelectionEvent) = refreshToolbar()
+      })
+      editor.caretModel.addCaretListener(object : CaretListener {
+        override fun caretPositionChanged(event: CaretEvent) = refreshToolbar()
+      })
+    }
+    unified?.addListener(object : DiffViewerListener() {
+      override fun onAfterRediff() = refreshToolbar()
     })
-    refreshCommentButton()
+    refreshToolbar()
+  }
+
+  /** The viewer of the diff that is on screen, or null. */
+  private fun liveViewer(): UnifiedDiffViewer? = viewer?.takeIf { !it.isDisposed && shown != null }
+
+  /** What the toolbar depends on, as it is now. */
+  private fun actionsState(): ChangesActionsState {
+    val unified = liveViewer()
+    val steps = unified?.differenceIterable
+    val selected = state?.selected
+    return ChangesActionsState(
+      thread = thread != null, selected = selected, deleted = state?.files?.firstOrNull { it.path == selected }?.kind == ChangeKind.DELETED,
+      diff = unified != null, lines = commenting ?: selectedLines(), commenting = commenting != null,
+      previous = steps?.canGoPrev() == true, next = steps?.canGoNext() == true, collapsed = unified?.textSettings?.isExpandByDefault == false,
+    )
+  }
+
+  /** The button of the action [id] as it would be drawn now. Null when it is not drawn. */
+  fun actionView(id: String): ActionView? = changesActions(actionsState(), shortcuts).firstOrNull { it.id == id }
+
+  /** Whether [focused] is where the user types a comment. */
+  fun isTyping(focused: Component?): Boolean = focused != null && SwingUtilities.isDescendingFrom(focused, commentBox)
+
+  /** Does what the action [id] of the toolbar does. The caller has checked that it can run. */
+  fun perform(id: String) {
+    when (id) {
+      CHANGES_PREVIOUS -> liveViewer()?.differenceIterable?.takeIf { it.canGoPrev() }?.goPrev()
+      CHANGES_NEXT -> liveViewer()?.differenceIterable?.takeIf { it.canGoNext() }?.goNext()
+      CHANGES_COMMENT -> openComment()
+      CHANGES_OPEN -> openInEditor()
+      CHANGES_COLLAPSE -> liveViewer()?.let { unified ->
+        // As the platform's own button does it: the choice is kept for the next diff, and this diff follows it now.
+        val expand = !unified.textSettings.isExpandByDefault
+        unified.textSettings.isExpandByDefault = expand
+        unified.foldingModel.expandAll(expand)
+      }
+      CHANGES_OPTIONS -> showOptions()
+    }
+    refreshToolbar()
+  }
+
+  /** The platform's menu of how the diff is compared and drawn, under its button. */
+  private fun showOptions() {
+    val unified = liveViewer() ?: return
+    val group = unified.createRightToolbarActions().filterIsInstance<ActionGroup>().firstOrNull() ?: return
+    val context = DataManager.getInstance().getDataContext(editorOf(unified).contentComponent)
+    val popup = JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, true)
+    buttons.firstOrNull { it.id == CHANGES_OPTIONS && it.isShowing }?.let { popup.showUnderneathOf(it) } ?: popup.showInCenterOf(this)
+  }
+
+  private fun refreshToolbar() {
+    val views = changesActions(actionsState(), shortcuts)
+    for (button in buttons) {
+      val view = views.firstOrNull { it.id == button.id }
+      button.isVisible = view != null
+      view?.let { button.show(it) }
+    }
+    toolbar.isVisible = views.isNotEmpty()
   }
 
   /** The viewer's editor as a plain editor. */
@@ -520,19 +625,14 @@ internal class ChangesTab(
     return commentLines((first..last).map { line -> unified.transferLineFromOnesideStrict(Side.LEFT, line) to unified.transferLineFromOnesideStrict(Side.RIGHT, line) })
   }
 
-  private fun refreshCommentButton() {
-    val lines = if (commenting == null) selectedLines() else commenting
-    commentButton.isEnabled = lines != null && commenting == null
-    commentButton.text = if (lines == null) "Comment on lines" else commentRange(lines.first + 1, lines.last + 1) + if (lines.now) "" else " (as it was)"
-  }
-
   private fun openComment() {
     val lines = selectedLines() ?: return
     commenting = lines
+    commentTitle.text = commentRange(lines.first + 1, lines.last + 1) + if (lines.now) "" else " (as it was)"
     commentText.text = ""
     commentBox.isVisible = true
     status.text = ""
-    refreshCommentButton()
+    refreshToolbar()
     revalidate()
     commentText.requestFocusInWindow()
   }
@@ -542,7 +642,7 @@ internal class ChangesTab(
     commenting = null
     commentText.text = ""
     commentBox.isVisible = false
-    refreshCommentButton()
+    refreshToolbar()
     revalidate()
   }
 
