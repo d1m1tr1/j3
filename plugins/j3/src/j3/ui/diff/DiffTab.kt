@@ -297,15 +297,106 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     }
   }
   private val commentButton = OutlineButton("Comment on lines").apply { isVisible = false; addActionListener { openComment(selectedLines()) } }
-  private val askButton = OutlineButton("Ask about this file").apply { toolTipText = "Start a message about this file"; addActionListener { askAboutFile() } }
+  private val askButton = OutlineButton(ASK_FULL).apply { toolTipText = "Start a message about this file"; addActionListener { askAboutFile() } }
   private val status = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
   private val nextFileButton = OutlineButton("Next file").apply { addActionListener { goToFile(forward = true) } }
-  private val footerLeft = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply { isOpaque = false; add(chip); add(commentButton); add(status) }
-  private val footerRight = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), 0)).apply { isOpaque = false; add(askButton); add(nextFileButton) }
-  private val footer = JPanel(BorderLayout()).apply {
+
+  /** What the chip says in whole, and the number alone; what `Next file` says in whole, its key, and what it says under the pointer. */
+  private var chipFull = ""
+  private var chipCount = ""
+  private var nextFull = "Next file"
+  private var nextKey: String? = null
+  private var nextTip: String? = null
+
+  /** How the footer was last laid out. */
+  private var footerFit: FooterFit? = null
+
+  /**
+   * The footer: the chip and `Comment on lines` at the left, the two buttons at the right, and the sentence in the
+   * room between them. What each part says at the footer's width is [footerFit]'s to decide, so that no part lies
+   * over another: it is asked again with every layout, which follows every change of width and of a part.
+   */
+  private inner class FooterLayout : java.awt.LayoutManager {
+    private val gap get() = JBUI.scale(8)
+    private fun wide(part: javax.swing.JComponent, text: String): Int =
+      if (!part.isVisible || text.isEmpty()) 0 else part.getFontMetrics(part.font).stringWidth(text) + part.insets.left + part.insets.right
+
+    private fun widths() = FooterWidths(
+      chip = wide(chip, chipFull), chipShort = wide(chip, chipCount), comment = wide(commentButton, commentButton.text.orEmpty()),
+      status = wide(status, status.text.orEmpty()),
+      ask = wide(askButton, ASK_FULL), askShort = wide(askButton, ASK_SHORT),
+      next = wide(nextFileButton, nextFull), nextNoKey = wide(nextFileButton, NEXT_NO_KEY), nextIcon = wide(nextFileButton, NEXT_ICON),
+    )
+
+    private fun rowHeight() = listOf(chip, commentButton, askButton, nextFileButton, status).maxOf { it.preferredSize.height }
+
+    private fun fitAt(parent: java.awt.Container): FooterFit {
+      val box = parent.insets
+      return footerFit(parent.width - box.left - box.right, widths(), gap)
+    }
+
+    override fun addLayoutComponent(name: String?, comp: java.awt.Component?) {}
+    override fun removeLayoutComponent(comp: java.awt.Component?) {}
+    override fun minimumLayoutSize(parent: java.awt.Container): java.awt.Dimension = preferredLayoutSize(parent).also { it.width = 0 }
+
+    override fun preferredLayoutSize(parent: java.awt.Container): java.awt.Dimension {
+      val box = parent.insets
+      val rows = if (fitAt(parent).twoRows) 2 else 1
+      return java.awt.Dimension(box.left + box.right, box.top + box.bottom + rows * rowHeight() + (rows - 1) * gap)
+    }
+
+    override fun layoutContainer(parent: java.awt.Container) {
+      val fit = fitAt(parent)
+      val rowsBefore = footerFit?.twoRows
+      footerFit = fit
+      fun say(label: javax.swing.JComponent, text: String, tip: String?) {
+        when (label) {
+          is JBLabel -> if (label.text != text) label.text = text
+          is javax.swing.AbstractButton -> if (label.text != text) label.text = text
+        }
+        if (label.toolTipText != tip) label.toolTipText = tip
+      }
+      say(chip, if (fit.chipShort) chipCount else chipFull, chipFull.takeIf { fit.chipShort })
+      say(askButton, if (fit.askShort) ASK_SHORT else ASK_FULL, "Start a message about this file")
+      say(nextFileButton, when (fit.next) {
+        NextShown.FULL -> nextFull
+        NextShown.NO_KEY -> NEXT_NO_KEY
+        NextShown.ICON -> NEXT_ICON
+      }, if (fit.next == NextShown.ICON && nextFileButton.isEnabled) "Next file" + (nextKey?.let { " ($it)" } ?: "") else nextTip)
+      // The whole sentence under the pointer when it is cut.
+      status.toolTipText = status.text?.takeIf { it.isNotEmpty() && fit.status < wide(status, it) }
+      val box = parent.insets
+      val height = rowHeight()
+      fun place(part: javax.swing.JComponent, x: Int, row: Int, width: Int) {
+        val own = part.preferredSize.height
+        part.setBounds(x, box.top + row * (height + gap) + (height - own) / 2, width, own)
+      }
+      var x = box.left
+      for (part in listOf(chip, commentButton)) {
+        if (!part.isVisible) continue
+        val width = part.preferredSize.width
+        place(part, x, 0, width)
+        x += width + gap
+      }
+      if (fit.status > 0 && !status.text.isNullOrEmpty()) place(status, x, 0, fit.status) else status.setBounds(0, 0, 0, 0)
+      var right = parent.width - box.right
+      for (part in listOf(nextFileButton, askButton)) {
+        if (!part.isVisible) continue
+        val width = part.preferredSize.width
+        right -= width
+        place(part, right, if (fit.twoRows) 1 else 0, width)
+        right -= gap
+      }
+      // The footer is another height with two rows: whoever lays it out is asked again.
+      if (rowsBefore != null && rowsBefore != fit.twoRows) javax.swing.SwingUtilities.invokeLater { parent.revalidate() }
+    }
+  }
+
+  private val footer = JPanel().apply {
+    layout = FooterLayout()
+    isOpaque = false
     border = JBUI.Borders.compound(JBUI.Borders.customLineTop(J3Colors.hover), JBUI.Borders.empty(8, 12))
-    add(footerLeft, BorderLayout.WEST)
-    add(footerRight, BorderLayout.EAST)
+    add(chip); add(commentButton); add(status); add(askButton); add(nextFileButton)
   }
 
   /** How the two sides are laid out. Kept for the application. */
@@ -388,7 +479,9 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       // How many comments wait for the next message of this thread. Read from disk, off the UI thread.
       sessions.comments.revision.collectLatest {
         val ready = withContext(Dispatchers.IO) { runCatching { sessions.comments.pending(threadId).size }.getOrDefault(0) }
-        chip.text = j3.review.readyText(ready).orEmpty()
+        chipFull = j3.review.readyText(ready).orEmpty()
+        chipCount = ready.toString()
+        chip.text = chipFull
         chip.isVisible = ready > 0
         footer.revalidate()
         footer.repaint()
@@ -448,7 +541,8 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   fun describeSizes(): String {
     fun wants(panel: java.awt.Container) = panel.components.filter { it.isVisible }.map { it.preferredSize.width }
     val parts = toolbar.components.filterIsInstance<JPanel>()
-    return "tab=$width bar=${toolbar.width}x${toolbar.height} fit=$fit position='${position.text}' parts=${parts.map { wants(it) }} box=${commentCard.width}x${commentCard.height} " +
+    val overlaps = footer.components.filter { it.isVisible && it.width > 0 }.let { parts -> parts.any { a -> parts.any { b -> a !== b && a.bounds.intersects(b.bounds) } } }
+    return "footer=${footer.width}x${footer.height} footerFit=$footerFit footerOverlaps=$overlaps tab=$width bar=${toolbar.width}x${toolbar.height} fit=$fit position='${position.text}' parts=${parts.map { wants(it) }} box=${commentCard.width}x${commentCard.height} " +
            "boxButtons=${UIUtil.findComponentsOfType(commentCard, OutlineButton::class.java).filter { it.isVisible }.map { "${it.text}@${it.x},${it.y}+${it.width}" }}"
   }
 
@@ -464,7 +558,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   }
 
   /** The controls of the footer that are drawn, with what each says under the pointer. */
-  fun describeFooter(): String = (footerLeft.components + footerRight.components).filter { it.isVisible }.mapNotNull { part ->
+  fun describeFooter(): String = footer.components.filter { it.isVisible && it.width > 0 }.mapNotNull { part ->
     when (part) {
       is OutlineButton -> "${part.text} ${if (part.isEnabled) "on" else "off"} '${part.toolTipText}'"
       is JBLabel -> part.text.takeIf { it.isNotEmpty() }?.let { "'$it'" }
@@ -571,11 +665,15 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       nextFileButton.isEnabled = next != null
       nextFileButton.isVisible = state != null
       val key = changesShortcuts(listOf(NEXT_FILE))[NEXT_FILE]
-      nextFileButton.text = listOfNotNull("Next file", key).joinToString(" ")
-      nextFileButton.toolTipText = when {
+      nextKey = key
+      nextFull = listOfNotNull(NEXT_NO_KEY, key).joinToString(" ")
+      nextTip = when {
         next != null -> "Next changed file" + (key?.let { " ($it)" } ?: "")
         else -> "Next file: this is the last changed file"
       }
+      nextFileButton.text = nextFull
+      nextFileButton.toolTipText = nextTip
+      footer.revalidate()
     }
     finally {
       filling = false
@@ -1069,6 +1167,12 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
 }
 
 /** The action that goes to the next changed file from a diff tab. */
+private const val ASK_FULL = "Ask about this file"
+private const val ASK_SHORT = "Ask"
+private const val NEXT_NO_KEY = "Next file"
+
+/** `Next file` as an arrow, where there is no room for the words. */
+private const val NEXT_ICON = "→"
 internal const val NEXT_FILE = "j3.Diff.NextFile"
 internal const val PREVIOUS_FILE = "j3.Diff.PreviousFile"
 

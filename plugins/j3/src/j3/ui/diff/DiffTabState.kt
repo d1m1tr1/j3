@@ -194,3 +194,70 @@ fun diffSource(path: String?, folder: String, scope: ChangeScope, own: j3.change
   val found = own?.takeIf { it.problem == null }?.files?.firstOrNull { it.path == path } ?: return null
   return DiffSource(folder, found, scope, own.base, own = true)
 }
+
+/**
+ * How wide the parts of the footer of a diff tab are, each in its whole form and in its shorter ones: the chip of
+ * the comments that wait and its count alone, `Comment on lines`, the sentence of what just happened,
+ * `Ask about this file` and `Ask`, `Next file` with its key, without it, and as an arrow. Zero for a part that is not there.
+ */
+data class FooterWidths(
+  val chip: Int, val chipShort: Int, val comment: Int, val status: Int, val ask: Int, val askShort: Int, val next: Int, val nextNoKey: Int, val nextIcon: Int,
+)
+
+/** How `Next file` is drawn. */
+enum class NextShown { FULL, NO_KEY, ICON }
+
+/**
+ * What the footer draws at its width. [status] is the room of the sentence, zero when it is not drawn; less than
+ * the sentence is wide when it is cut. With [twoRows] the chip and `Comment on lines` are above the two buttons.
+ */
+data class FooterFit(val status: Int, val next: NextShown, val askShort: Boolean, val chipShort: Boolean, val twoRows: Boolean)
+
+/** The least room in which the sentence of the footer is drawn at all: a few words and the dots. */
+const val FOOTER_STATUS_MIN = 80
+
+private fun row(gap: Int, vararg parts: Int): Int = parts.filter { it > 0 }.let { it.sum() + gap * (it.size - 1).coerceAtLeast(0) }
+
+private fun nextWidth(shown: NextShown, widths: FooterWidths): Int = when (shown) {
+  NextShown.FULL -> widths.next
+  NextShown.NO_KEY -> widths.nextNoKey
+  NextShown.ICON -> widths.nextIcon
+}
+
+/** How wide each row of the footer is as [fit] draws it. */
+fun footerRows(fit: FooterFit, widths: FooterWidths, gap: Int): List<Int> {
+  val chip = if (fit.chipShort) widths.chipShort else widths.chip
+  val ask = if (fit.askShort) widths.askShort else widths.ask
+  val next = nextWidth(fit.next, widths)
+  return if (fit.twoRows) listOf(row(gap, chip, widths.comment), row(gap, ask, next)) else listOf(row(gap, chip, widths.comment, fit.status, ask, next))
+}
+
+/**
+ * What the footer draws when it is [width] wide, so that nothing in it lies over anything else. As the width
+ * shrinks: the sentence takes only the room that is left and is cut; then it is not drawn; then `Next file` loses
+ * its key, and is an arrow; then `Ask about this file` is `Ask`; then the chip is its count; and below that the
+ * footer is two rows, each as whole as its row lets it be. A [width] of zero is a footer that is not laid out yet.
+ */
+fun footerFit(width: Int, widths: FooterWidths, gap: Int): FooterFit {
+  val whole = FooterFit(widths.status, NextShown.FULL, askShort = false, chipShort = false, twoRows = false)
+  if (width <= 0) return whole
+  val fixed = row(gap, widths.chip, widths.comment, widths.ask, widths.next)
+  if (widths.status > 0) {
+    val room = minOf(widths.status, width - fixed - (if (fixed > 0) gap else 0))
+    if (room >= minOf(FOOTER_STATUS_MIN, widths.status)) return whole.copy(status = room)
+  }
+  // From here on the sentence is not drawn. Each step is taken only when the one before it is not enough.
+  val steps = listOf(
+    FooterFit(0, NextShown.FULL, askShort = false, chipShort = false, twoRows = false),
+    FooterFit(0, NextShown.NO_KEY, askShort = false, chipShort = false, twoRows = false),
+    FooterFit(0, NextShown.ICON, askShort = false, chipShort = false, twoRows = false),
+    FooterFit(0, NextShown.ICON, askShort = true, chipShort = false, twoRows = false),
+    FooterFit(0, NextShown.ICON, askShort = true, chipShort = true, twoRows = false),
+  )
+  steps.firstOrNull { footerRows(it, widths, gap).single() <= width }?.let { return it }
+  // Two rows: the chip gives way in its row, the two buttons in theirs, in the same order.
+  val chipShort = row(gap, widths.chip, widths.comment) > width
+  val below = listOf(NextShown.FULL to false, NextShown.NO_KEY to false, NextShown.ICON to false, NextShown.ICON to true)
+  val (next, askShort) = below.firstOrNull { (next, short) -> row(gap, if (short) widths.askShort else widths.ask, nextWidth(next, widths)) <= width } ?: below.last()
+  return FooterFit(0, next, askShort, chipShort, twoRows = true)
+}
