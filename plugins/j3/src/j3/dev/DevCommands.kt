@@ -1300,8 +1300,8 @@ internal class DevCommands : ProjectActivity {
     }
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
-    if (!Files.exists(devRepositoryMarker()) || !java.nio.file.Path.of(repository).startsWith(J3Paths.home())) {
-      LOG.info("j3 dev merge-foreign: not run: the dev repository was not made by a dev command")
+    if (!devRepositoryIsOurs(repository)) {
+      LOG.info("j3 dev merge-foreign: not run: the dev repository was not made by a dev command, or is not a folder of the dev home")
       return
     }
     withContext(Dispatchers.IO) { devIdentity(repository) }
@@ -1311,7 +1311,7 @@ internal class DevCommands : ProjectActivity {
     val made = sessions.store.get(thread.id)
     val folder = made?.worktreePath
     val branch = made?.branch
-    if (folder == null || branch == null || !java.nio.file.Path.of(folder).startsWith(J3Paths.home())) {
+    if (folder == null || branch == null || !liesIn(folder, J3Paths.home().toString())) {
       LOG.info("j3 dev merge-foreign: no worktree under the dev home")
       return
     }
@@ -1323,12 +1323,16 @@ internal class DevCommands : ProjectActivity {
     }
     val mark = java.nio.file.Path.of(repository, ".git", "MERGE_HEAD")
     fun openHead() = if (Files.exists(mark)) Files.readString(mark).trim() else "none"
-    fun openForeign() = devGit(repository, "merge", "--no-commit", "--no-ff", head)
+    fun openForeign() {
+      devGit(repository, "merge", "--no-commit", "--no-ff", head)
+      if (openHead() != head) LOG.error("j3 dev merge-foreign: FAILED: the merge of the other person was not opened")
+    }
     // The other merge is opened after j3 read everything again, and before its git runs.
     val race = withContext(Dispatchers.IO) {
       val plan = j3.git.readMergeFacts(folder, branch, "main", emptySet())?.let { j3.git.mergePlan(it) } as? j3.git.MergePlan.Ready
       val result = plan?.let { j3.git.mergeBranch(it, beforeGit = { openForeign() }) }
       val line = "result=[${(result as? j3.git.MergeResult.Refused)?.reason?.replace("\n", " | ") ?: result}] stillOpen=${openHead() == head}"
+      if (openHead() != head) LOG.error("j3 dev merge-foreign: FAILED: the merge of the other person is not open after the merge of j3")
       devGit(repository, "merge", "--abort")
       line
     }
@@ -1351,12 +1355,24 @@ internal class DevCommands : ProjectActivity {
     withTimeout(40_000) { while (controller.merges.stateOf(thread.id).let { it is j3.git.MergeState.Reading || it is j3.git.MergeState.Asking || it is j3.git.MergeState.Running }) delay(200) }
     delay(1500)
     val shown = withContext(Dispatchers.EDT) { changesTab(project)?.describeMerge() }
-    val window = "asked=${question != null} state=${controller.merges.stateOf(thread.id)} shown=[$shown] stillOpen=${withContext(Dispatchers.IO) { openHead() } == head}"
+    val still = withContext(Dispatchers.IO) { openHead() } == head
+    if (!still) LOG.error("j3 dev merge-foreign: FAILED: the merge of the other person is not open after the merge from the window")
+    val window = "asked=${question != null} state=${controller.merges.stateOf(thread.id)} shown=[$shown] stillOpen=$still"
     val clean = withContext(Dispatchers.IO) {
       devGit(repository, "merge", "--abort")
       "${openHead()} status='${devGit(repository, "status", "--porcelain", "--untracked-files=no")}'"
     }
     LOG.info("j3 dev merge-foreign: race: $race; window: $window; afterTheDevCommandTookItsOwnBack: open=$clean")
+  }
+
+  /**
+   * Whether [repository] is the dev repository that a dev command made, as a folder of the dev home: its marker is
+   * there, the folder and its `.git` are no links, and it lies in the dev home under whatever name it is reached.
+   */
+  private fun devRepositoryIsOurs(repository: String): Boolean {
+    val folder = java.nio.file.Path.of(repository)
+    return devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null && Files.exists(devRepositoryMarker()) &&
+           !Files.isSymbolicLink(folder) && Files.isDirectory(folder.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS) && liesIn(repository, J3Paths.home().toString())
   }
 
   /** The Changes window of the project, when it has its content. */
