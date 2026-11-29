@@ -133,6 +133,8 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
    */
   private fun apply(next: LogView) {
     val ui = mainLog() ?: return
+    watch(ui)
+    disown(ui)
     val known = ui.logData.roots.associateBy { J3Projects.normalise(it.path) }
     if (next.roots.isEmpty() || !known.keys.containsAll(next.roots)) return
     // Nothing is new: the same roots are wanted of a log with the same roots, and the same branches.
@@ -152,7 +154,15 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
       if (wanted.isNotEmpty()) filters = filters.with(VcsLogFilterObject.fromBranches(wanted))
     }
     installedBranches = branch.installed
-    if (filters != before) ui.filterUi.setFilters(filters)
+    if (filters != before) {
+      applying = true
+      try {
+        ui.filterUi.setFilters(filters)
+      }
+      finally {
+        applying = false
+      }
+    }
     setRoots = next.roots
     knownThen = known.keys.toSet()
     askedBranches = next.branches
@@ -166,6 +176,24 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
    */
   private fun mainLog(): com.intellij.vcs.log.ui.MainVcsLogUi? =
     com.intellij.vcs.log.impl.VcsLogContentUtil.findLogUi(project, com.intellij.vcs.log.ui.MainVcsLogUi::class.java, false) { it.id == com.intellij.vcs.log.impl.VcsLogManager.MAIN_LOG_ID }
+
+  /** True while j3 itself sets the filters of the log: a change then is not the user's. */
+  private var applying = false
+  private var watched: java.lang.ref.WeakReference<com.intellij.vcs.log.ui.MainVcsLogUi>? = null
+
+  /** The branch filter is j3's no more once the log has another: the user changed it, and a filter the user sets later is the user's, whatever it names. */
+  private fun disown(ui: com.intellij.vcs.log.ui.MainVcsLogUi) {
+    if (installedBranches.isEmpty()) return
+    val now = ui.filterUi.filters.get(VcsLogFilterCollection.BRANCH_FILTER)?.textPresentation?.toList().orEmpty()
+    if (now != installedBranches) installedBranches = emptyList()
+  }
+
+  /** Hears every change of the filters of [ui], once for each log: a change that j3 did not make is looked at at once. */
+  private fun watch(ui: com.intellij.vcs.log.ui.MainVcsLogUi) {
+    if (watched?.get() === ui) return
+    watched = java.lang.ref.WeakReference(ui)
+    ui.filterUi.addFilterListener { if (!applying) disown(ui) }
+  }
 
   /** Ticks or unticks [root] in the chooser. */
   fun pick(root: String, on: Boolean) {

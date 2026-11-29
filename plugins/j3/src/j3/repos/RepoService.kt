@@ -230,15 +230,16 @@ class RepoService(private val scope: CoroutineScope) {
       loaded && _repos.value.keys == current
     }
     if (fits) return
-    scope.launch(Dispatchers.IO) { fit(projects) }
+    scope.launch(Dispatchers.IO) { fit() }
   }
 
-  private fun fit(projects: List<String>) {
+  /** Fits what is known to the projects as [ensure] last heard them: a call that was asked for earlier never brings an older list back. */
+  private fun fit() {
     // The file is read and written outside [lock]: a caller on the UI thread that takes the lock never waits for the disk.
     val stored = if (synchronized(lock) { loaded }) null else store.all()
     val gone = ArrayList<String>()
     val unknown = synchronized(lock) {
-      current = projects.toSet()
+      val projects = current?.toList() ?: return
       if (!loaded) {
         _repos.value = stored.orEmpty() + _repos.value
         loaded = true
@@ -268,6 +269,8 @@ class RepoService(private val scope: CoroutineScope) {
       }
       if (!kept) return
       store.put(project, found)
+      // The project was removed between the two: its entry of the file, written a moment ago, goes again.
+      if (synchronized(lock) { current?.contains(project) == false }) store.forget(project)
       LOG.info("j3 repos: ${found.repos.size} in ${folderName(project)}, looked at ${found.looked} folders${if (found.capped) ", capped" else ""}")
     }
     catch (e: Exception) {
