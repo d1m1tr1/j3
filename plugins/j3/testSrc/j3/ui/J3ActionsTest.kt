@@ -164,4 +164,20 @@ class J3ActionsTest {
     assertEquals(listOf(1, 0), order.tried(2))
     assertEquals(listOf(0, 2, 1), keyOrder(listOf("GotoLine", "j3.FocusComposer", "Other"), focus = FocusKind.DIFF) { true }!!.tried(3))
   }
+
+  @Test
+  fun `a key of the window that has the focus goes before the palette, and the palette keeps the key in the keymap`() {
+    // The commit key of Changes is registered on that window: with the focus there it is among the actions of the key, with no id.
+    assertEquals(KeyOrder(listOf(0)), keyOrder(listOf(null, "j3.Palette"), ofWindow = listOf(0)))
+    assertEquals(KeyOrder(listOf(1)), keyOrder(listOf("j3.Palette", null), focus = FocusKind.TEXT_EDITOR, ofWindow = listOf(1)))
+    // Everywhere else the key is the palette's.
+    assertEquals(KeyOrder(listOf(0)), keyOrder(listOf("j3.Palette", "CheckinProject")))
+    assertNull(keyOrder(listOf(null, "j3.Palette"), inModalWindow = true, ofWindow = listOf(0)))
+    val plugin = javaClass.classLoader.getResources("META-INF/plugin.xml").asSequence().map { it.readText() }.first { "<id>j3</id>" in it }
+    val palette = Regex("""<action id="j3\.Palette".*?</action>""", RegexOption.DOT_MATCHES_ALL).find(plugin)!!.value
+    assertTrue("""<keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta K" replace-all="true"/>""" in palette)
+    assertTrue("""<keyboard-shortcut keymap="${'$'}default" first-keystroke="control K"/>""" in palette)
+    // No other action of j3 takes the key in the keymap.
+    assertEquals(1, Regex("""first-keystroke="meta K"""").findAll(plugin).count())
+  }
 }

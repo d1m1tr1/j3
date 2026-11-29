@@ -128,6 +128,7 @@ internal class DevCommands : ProjectActivity {
           "changes" -> changes(project)
           "changes-turn" -> changesTurn(project)
           "diff-tab" -> diffTab(project)
+          "commit" -> commit(project)
           "junk" -> junk(project)
           "viewed" -> viewed(project)
           "dev-clean" -> devClean(project)
@@ -1080,6 +1081,102 @@ internal class DevCommands : ProjectActivity {
       LOG.error("j3 dev diff-tab: the scheme ${scheme.name} does not resolve the grounds of the boards: deleted=$deleted inserted=$inserted wanted=$wanted")
     }
     return "scheme='${scheme.name}' deleted=$deleted inserted=$inserted"
+  }
+
+  /** Runs git in [folder] and gives what it printed. For the dev repository and its worktrees only. */
+  private fun devGit(folder: String, vararg args: String): String {
+    val process = ProcessBuilder(listOf("git") + args).directory(java.io.File(folder)).redirectErrorStream(true).start()
+    val said = process.inputStream.bufferedReader().readText().trim()
+    process.waitFor()
+    return said
+  }
+
+  /**
+   * Gives the dev repository an identity of its own and no signing, in its own settings. A commit that j3 makes
+   * there is then made with these, whatever the user's git has. Only ever the dev repository.
+   */
+  private fun devIdentity(repository: String) {
+    if (!Files.exists(devRepositoryMarker())) return
+    devGit(repository, "config", "user.name", "j3 dev")
+    devGit(repository, "config", "user.email", "j3-dev@example.invalid")
+    devGit(repository, "config", "commit.gpgsign", "false")
+  }
+
+  /**
+   * A Replay thread in its own worktree of the dev repository. Two files are written there, a message is typed into
+   * the commit area and Commit is pressed. The line says the area before and after, and the last commit. Then Amend
+   * changes the message of that commit. At the end two files are changed again and the message of board 1 is typed,
+   * for the picture. Every commit is made in the worktree of the dev thread under the dev home, and nothing is pushed.
+   */
+  private suspend fun commit(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    if (!Files.exists(devRepositoryMarker())) {
+      LOG.info("j3 dev commit: not run: the dev repository was not made by a dev command")
+      return
+    }
+    withContext(Dispatchers.IO) { devIdentity(repository) }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "Fix paste into composer", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val folder = sessions.store.get(thread.id)?.worktreePath
+    // Only ever a folder under the dev home.
+    if (folder == null || !java.nio.file.Path.of(folder).startsWith(J3Paths.home())) {
+      LOG.info("j3 dev commit: no worktree under the dev home")
+      return
+    }
+    fun write(name: String, text: String) {
+      val file = java.nio.file.Path.of(folder, name)
+      Files.createDirectories(file.parent)
+      Files.writeString(file, text)
+    }
+    withContext(Dispatchers.IO) {
+      write("src/j3/ui/chat/Composer.kt", "class Composer {\n  fun paste() {\n    val image = read()\n  }\n}\n")
+      write("testSrc/j3/ui/chat/ComposerPasteTest.kt", "class ComposerPasteTest\n")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.refresh()
+    delay(3500)
+    val changes = changesTab(project)
+    if (changes == null) {
+      LOG.info("j3 dev commit: no Changes window")
+      return
+    }
+    suspend fun area() = withContext(Dispatchers.EDT) { changes.commitArea().describe() }
+    val empty = area()
+    withContext(Dispatchers.EDT) { changes.commitArea().type("add the paste test") }
+    delay(800)
+    val typed = area()
+    val pressed = withContext(Dispatchers.EDT) { changes.commitArea().press(andPush = false) }
+    delay(4000)
+    val done = area()
+    val last = withContext(Dispatchers.IO) { devGit(folder, "log", "-1", "--format=%h %an: %s") }
+    val status = withContext(Dispatchers.IO) { devGit(folder, "status", "--porcelain") }
+    val rows = withContext(Dispatchers.EDT) { changes.describeRows() }
+    // Amend: the message of the commit comes into the empty box, and a new message changes that commit alone.
+    withContext(Dispatchers.EDT) { changes.commitArea().tickAmend(true) }
+    delay(2500)
+    val amending = area()
+    withContext(Dispatchers.EDT) { changes.commitArea().type("add the paste test, amended") }
+    delay(800)
+    withContext(Dispatchers.EDT) { changes.commitArea().press(andPush = false) }
+    delay(4000)
+    val amended = area()
+    val log = withContext(Dispatchers.IO) { devGit(folder, "log", "-3", "--format=%s") }.lines()
+    // For the picture: two files changed again, and the message of board 1 in the box.
+    withContext(Dispatchers.IO) {
+      write("src/j3/ui/chat/Composer.kt", "class Composer {\n  fun paste() {\n    val image = read()\n    if (image != null) attach(image)\n  }\n}\n")
+      write("testSrc/j3/ui/chat/ComposerPasteTest.kt", "class ComposerPasteTest {\n  fun pastes() {}\n}\n")
+    }
+    controller.right.choose(thread.id) { it.copy(scope = j3.ui.right.ChangeScope.UNCOMMITTED) }
+    controller.refresh()
+    delay(3500)
+    withContext(Dispatchers.EDT) { changes.commitArea().type("fix(composer): paste images from the clipboard\n\nJewel's panel handled Paste itself and dropped images.") }
+    delay(800)
+    LOG.info("j3 dev commit: empty=[$empty] typed=[$typed] pressed=$pressed done=[$done] last='$last' status='${status.replace("\n", "; ")}' rows=$rows " +
+             "amending=[$amending] amended=[$amended] log=$log picture=[${area()}] more=${withContext(Dispatchers.EDT) { changes.describeMore() }}")
   }
 
   /** The Changes window of the project, when it has its content. */

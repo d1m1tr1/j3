@@ -37,8 +37,18 @@ class RightPanelController(
 
   fun pickFile(threadId: String, path: String) = _files.update { it + (threadId to path) }
 
+  private val _commitDrafts = MutableStateFlow<Map<String, CommitDraft>>(emptyMap())
+
+  /** What is typed for the next commit of each thread that has something typed. In memory only: a restart loses it. */
+  val commitDrafts: StateFlow<Map<String, CommitDraft>> = _commitDrafts
+
+  fun commitDraftOf(threadId: String): CommitDraft = _commitDrafts.value[threadId] ?: CommitDraft()
+
+  fun draftCommit(threadId: String, draft: CommitDraft) = _commitDrafts.update { if (draft == CommitDraft()) it - threadId else it + (threadId to draft) }
+
   /** Forgets every thread that is not among [threadIds]. */
   fun retain(threadIds: Set<String>) {
+    _commitDrafts.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
     _files.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
     _changes.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
   }

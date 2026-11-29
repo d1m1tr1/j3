@@ -1,0 +1,76 @@
+package j3.ui.right
+
+import j3.git.CommitSelection
+import j3.git.CommitState
+
+/** What is typed for the next commit of a thread: the message, and whether Amend is ticked. Kept in memory only. */
+data class CommitDraft(val message: String = "", val amend: Boolean = false)
+
+/**
+ * The commit area at the bottom of Changes as it is drawn. [commit] says the two commit buttons can be pressed, and
+ * [whyNot] why they cannot. [pushShown] says `Commit and Push…` is drawn. [amend] says the Amend box can be
+ * ticked. [note] is the one line under the buttons, a problem when [problem] is true. [running] says a commit of
+ * the thread runs: the note then has a Stop link.
+ */
+data class CommitAreaState(
+  val shown: Boolean, val commit: Boolean, val pushShown: Boolean, val amend: Boolean, val note: String?, val problem: Boolean, val running: Boolean,
+  val whyNot: String? = null,
+)
+
+/** What the note says while a commit runs. */
+const val COMMITTING = "Committing…"
+
+/** What the note says while a turn of the thread runs. A commit then takes the files as they are on disk at the press. */
+const val TURN_RUNS_NOTE = "A turn is running: files may still change."
+
+/**
+ * The commit area for the scope [scope] of a thread. It is not drawn for a thread with no project ([scratch]) and
+ * in the scope Branch, where the merge button has its place. [selection] are the files a commit would take,
+ * [message] and [amend] what the user typed and ticked, [amendRefusal] why the last commit is not amended,
+ * [turnRuns] whether a turn of the thread runs, [branch] the branch of the thread's own, and [state] where its
+ * commit is.
+ *
+ * A commit needs a message, no commit that runs, no refusal, and a file to commit or Amend ticked. A running turn
+ * does not turn the buttons off: the note says the files may still change. One note at a time, the first that
+ * applies: where the commit is, why the list is not committed from, why the last commit is not amended, that
+ * there is nothing to commit, that a turn runs.
+ */
+fun commitAreaState(
+  scope: ChangeScope, scratch: Boolean, selection: CommitSelection, message: String, amend: Boolean, amendRefusal: String?, turnRuns: Boolean, branch: String?,
+  state: CommitState,
+): CommitAreaState {
+  if (scratch || scope == ChangeScope.BRANCH) return CommitAreaState(shown = false, commit = false, pushShown = false, amend = false, note = null, problem = false, running = false)
+  val running = state is CommitState.Running
+  val nothing = selection.paths.isEmpty() && !amend
+  val whyNot = when {
+    running -> "Commit: a commit of this thread is running. Wait until it ends, or stop it"
+    selection.refusal != null -> "Commit: ${selection.refusal}"
+    amend && amendRefusal != null -> "Commit: $amendRefusal"
+    nothing -> "Commit: nothing to commit. No listed file has an uncommitted change"
+    message.isBlank() -> "Commit: write a commit message first"
+    else -> null
+  }
+  val (note, problem) = when {
+    state is CommitState.Running -> COMMITTING to false
+    state is CommitState.Done -> state.text to false
+    state is CommitState.Failed -> state.reason to true
+    selection.refusal != null -> selection.refusal to true
+    amend && amendRefusal != null -> amendRefusal to true
+    nothing -> "Nothing to commit." to false
+    turnRuns -> TURN_RUNS_NOTE to false
+    else -> null to false
+  }
+  return CommitAreaState(shown = true, commit = whyNot == null, pushShown = branch != null, amend = !running, note = note, problem = problem, running = running, whyNot = whyNot)
+}
+
+/** What the two commit buttons say under the pointer, with their keys. A button that cannot be pressed says why. */
+fun commitTooltips(state: CommitAreaState, commitKey: String, pushKey: String): Pair<String, String> {
+  fun keyed(words: String, key: String) = if (key.isBlank()) words else "$words ($key)"
+  val why = state.whyNot
+  return if (why != null) why to why.replaceFirst("Commit:", "Commit and Push:")
+  else keyed("Commit the selected changes", commitKey) to keyed("Commit, then choose where to push", pushKey)
+}
+
+
+/** What the area knows of the last commit while Amend is ticked: why it is not amended, and its message for an empty box. */
+data class AmendView(val refusal: String?, val message: String?)

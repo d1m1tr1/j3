@@ -160,13 +160,6 @@ const val CHANGES_OPTIONS = "j3.Changes.DiffOptions"
 /** The actions of the toolbar above the diff, in the order their buttons are drawn. */
 val CHANGES_ACTION_IDS: List<String> = listOf(CHANGES_PREVIOUS, CHANGES_NEXT, CHANGES_COMMENT, CHANGES_OPEN, CHANGES_COLLAPSE, CHANGES_OPTIONS)
 
-/** What the button Commit… says under the pointer. */
-fun commitTooltip(): String = "Commit the changes in the folder of this thread"
-
-/** What the button Push says under the pointer. [running] is true while a push of the thread runs: the button is disabled then. */
-fun pushTooltip(running: Boolean): String =
-  if (running) "Push: a push of this thread is running. Wait until it ends" else "Push the branch of this thread. j3 shows what goes where and asks first"
-
 /** The names an [ActionView] gives its icon. The window maps each to a picture. */
 val CHANGES_ICONS: Set<String> = setOf("previous", "next", "comment", "openInEditor", "collapse", "expand", "options", "refresh", "group", "expandAll", "collapseAll")
 

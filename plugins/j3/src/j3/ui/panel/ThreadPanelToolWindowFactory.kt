@@ -208,6 +208,14 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** The pushes of the threads. Declared before `init`, whose coroutines use it. */
   val pushes = j3.git.Pushes({ workDir, branch -> j3.git.pushPlan(workDir, branch) }, { workDir, branch, address -> j3.git.pushBranch(workDir, branch, address) })
 
+  /** The commits of the threads, made with the user's own git. Declared before `init`, whose coroutines use it. */
+  val commits = j3.git.Commits { workDir, selection, message, amend, base -> j3.git.commitFiles(workDir, selection, message, amend, base) }
+
+  private val _amends = MutableStateFlow<Map<String, j3.ui.right.AmendView>>(emptyMap())
+
+  /** What is known of the last commit of each thread that has Amend ticked. */
+  val amends: StateFlow<Map<String, j3.ui.right.AmendView>> = _amends
+
   private val facts = MutableStateFlow<FolderFacts?>(null)
   private val refreshes = MutableStateFlow(0L)
   private val _refreshing = MutableStateFlow(false)
@@ -305,10 +313,13 @@ internal class ThreadPanelController(private val project: Project, private val s
         .collect { id ->
           _title.value = j3.ui.toolbarTitle(id?.let { sessions.store.get(it) })
           // Nothing is remembered for a thread that was deleted.
-          if (right.changes.value.isNotEmpty() || right.files.value.isNotEmpty() || pushes.states.value.isNotEmpty()) {
+          if (right.changes.value.isNotEmpty() || right.files.value.isNotEmpty() || pushes.states.value.isNotEmpty() || right.commitDrafts.value.isNotEmpty() ||
+              commits.states.value.isNotEmpty() || _amends.value.isNotEmpty()) {
             val ids = sessions.store.list().mapTo(HashSet()) { it.id }
             right.retain(ids)
             pushes.retain { it in ids }
+            commits.retain { it in ids }
+            _amends.update { all -> if (all.keys.all { it in ids }) all else all.filterKeys { it in ids } }
           }
         }
     }
@@ -386,6 +397,52 @@ internal class ThreadPanelController(private val project: Project, private val s
   }
 
   fun dismissPush(threadId: String) = pushes.dismiss(threadId)
+
+  /**
+   * The user typed a commit message for [threadId], or ticked or unticked Amend. What the last commit said goes
+   * away with the first key. With Amend ticked the last commit is read: whether it may be amended, and its message.
+   */
+  fun draftCommit(threadId: String, draft: j3.ui.right.CommitDraft) {
+    val before = right.commitDraftOf(threadId)
+    right.draftCommit(threadId, draft)
+    commits.dismiss(threadId)
+    if (draft.amend && !before.amend) readAmend(threadId) else if (!draft.amend) _amends.update { it - threadId }
+  }
+
+  /** Reads the last commit of the folder of [threadId], off the UI thread. An empty message box gets its message. Reading only. */
+  private fun readAmend(threadId: String) {
+    scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId) ?: return@launch
+      val read = runCatching { j3.git.readAmendFacts(thread.workDir, thread.baseCommit) }.getOrNull()
+      val view = j3.ui.right.AmendView(if (read == null) "j3 could not read the last commit, so it does not amend it." else read.refusal(thread.baseCommit), read?.message)
+      val draft = right.commitDraftOf(threadId)
+      // Unticked while git was asked: nothing is shown for it.
+      if (!draft.amend) return@launch
+      _amends.update { it + (threadId to view) }
+      if (view.refusal == null && draft.message.isBlank() && !view.message.isNullOrBlank()) right.draftCommit(threadId, draft.copy(message = view.message))
+    }
+  }
+
+  /**
+   * The user pressed Commit for [threadId]: commits exactly the files of [selection], which is the list the user
+   * sees, in the folder of the thread and nowhere else, with the message and the Amend that are typed and ticked.
+   * Then the box is emptied, Amend is unticked and the folder is read again. A commit that was not made leaves both.
+   */
+  fun commit(threadId: String, selection: j3.git.CommitSelection) {
+    scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId)?.takeIf { !Scratch.isScratch(it.projectPath) } ?: return@launch
+      val draft = right.commitDraftOf(threadId)
+      val result = commits.start(thread.id, thread.workDir, selection, draft.message, draft.amend, thread.baseCommit)
+      if (result is j3.git.CommitResult.Done) {
+        right.draftCommit(threadId, j3.ui.right.CommitDraft())
+        _amends.update { it - threadId }
+      }
+      refresh()
+    }
+  }
+
+  /** The user pressed Stop on the commit of [threadId] that runs. */
+  fun stopCommit(threadId: String) = commits.stop(threadId)
 
   /**
    * Shows what differs between snapshot [number] of [thread] and its folder now, file by file, in the platform's

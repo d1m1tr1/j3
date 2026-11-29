@@ -1,0 +1,224 @@
+package j3.ui.right
+
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionToolbar
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CustomShortcutSet
+import com.intellij.openapi.actionSystem.impl.ActionButton
+import com.intellij.openapi.keymap.KeymapUtil
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.util.SystemInfo
+import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.components.ActionLink
+import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextArea
+import com.intellij.ui.components.panels.VerticalLayout
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
+import j3.ui.J3Colors
+import j3.ui.diff.OutlineButton
+import java.awt.BorderLayout
+import java.awt.FlowLayout
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
+import javax.swing.Box
+import javax.swing.BoxLayout
+import javax.swing.JComponent
+import javax.swing.JPanel
+import javax.swing.KeyStroke
+import javax.swing.event.DocumentEvent
+
+/** What the commit area asks of the window around it. */
+internal class CommitAreaActions(
+  /** The user pressed `Commit`, or `Commit and Push…` when [andPush] is true. */
+  val commit: (andPush: Boolean) -> Unit,
+  /** The user pressed Stop while a commit runs. */
+  val stop: () -> Unit,
+  /** The user typed in the message box, or ticked or unticked Amend. */
+  val drafted: (CommitDraft) -> Unit,
+  /** The user pressed ⋮: the menu opens under [under]. */
+  val more: (under: JComponent) -> Unit,
+)
+
+/**
+ * An action with a key that holds only while the focus is inside one window of j3. The key is registered on the
+ * component of that window, and the keymap keeps the key for its own action everywhere else.
+ */
+internal abstract class WindowKeyAction : DumbAwareAction()
+
+/**
+ * The commit area at the bottom of Changes, as board 1 draws it: the label `Commit message`, a box of three rows,
+ * `Amend`, the buttons `Commit` and `Commit and Push…`, and ⋮ at the right. Under them one line says where the
+ * commit is. The area only draws: what it shows comes from [show], and what the user does goes to [actions].
+ * Made and used on the UI thread.
+ */
+internal class CommitArea(private val actions: CommitAreaActions) : JPanel(VerticalLayout(JBUI.scale(8))) {
+  private val label = JBLabel("Commit message").apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+  private val message = JBTextArea(3, 20).apply {
+    lineWrap = true
+    wrapStyleWord = true
+    font = UIUtil.getLabelFont()
+    background = J3Colors.window
+    border = JBUI.Borders.empty(6, 8)
+    accessibleContext.accessibleName = "Commit message"
+  }
+  private val amend = JBCheckBox("Amend").apply {
+    isOpaque = false
+    font = JBUI.Fonts.smallFont()
+    foreground = J3Colors.soft
+    toolTipText = "Change the last commit of this thread instead of making a new one"
+    addActionListener { if (!filling) actions.drafted(CommitDraft(message.text, isSelected)) }
+  }
+  private val commitButton = OutlineButton("Commit", main = true).apply { border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(false) } }
+  private val pushButton = OutlineButton("Commit and Push…").apply { border = JBUI.Borders.empty(4, 12); addActionListener { actions.commit(true) } }
+  private val moreAction = object : DumbAwareAction("More commit options", null, AllIcons.Actions.More) {
+    override fun actionPerformed(e: AnActionEvent) = actions.more(moreButton)
+  }
+  private val moreButton: ActionButton = ActionButton(moreAction, moreAction.templatePresentation.clone(), "j3.Changes.Commit", ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE)
+  private val note = plainText().apply { font = JBUI.Fonts.smallFont() }
+  private val stop = ActionLink("Stop") { actions.stop() }.apply { font = JBUI.Fonts.smallFont(); toolTipText = "Stop the commit. Nothing is committed" }
+
+  /** True while the controls are filled from the state: a change made then is not the user's. */
+  private var filling = false
+  private var state: CommitAreaState? = null
+
+  /** The keys of the two buttons. They hold while the focus is in the window that [registerKeys] names. */
+  private val commitKey = KeyStroke.getKeyStroke(KeyEvent.VK_K, if (SystemInfo.isMac) InputEvent.META_DOWN_MASK else InputEvent.CTRL_DOWN_MASK)
+  private val pushKey = KeyStroke.getKeyStroke(KeyEvent.VK_K, (if (SystemInfo.isMac) InputEvent.META_DOWN_MASK else InputEvent.CTRL_DOWN_MASK) or InputEvent.ALT_DOWN_MASK)
+
+  init {
+    isOpaque = false
+    border = JBUI.Borders.empty(0)
+    add(JPanel(VerticalLayout(JBUI.scale(4))).apply {
+      isOpaque = false
+      add(label)
+      add(object : JPanel(BorderLayout()) {
+        init {
+          isOpaque = false
+          border = JBUI.Borders.empty(1)
+          add(JBScrollPane(message).apply { border = JBUI.Borders.empty(); isOpaque = false; viewport.isOpaque = false }, BorderLayout.CENTER)
+        }
+
+        override fun paintComponent(g: java.awt.Graphics) {
+          val g2 = g.create() as java.awt.Graphics2D
+          try {
+            g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+            val arc = JBUI.scale(6) * 2
+            g2.color = J3Colors.window
+            g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
+            g2.color = if (message.isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.line
+            g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+          }
+          finally {
+            g2.dispose()
+          }
+        }
+      })
+    })
+    add(amend)
+    add(JPanel().apply {
+      layout = BoxLayout(this, BoxLayout.X_AXIS)
+      isOpaque = false
+      add(commitButton)
+      add(Box.createHorizontalStrut(JBUI.scale(6)))
+      add(pushButton)
+      add(Box.createHorizontalGlue())
+      add(moreButton)
+    })
+    add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
+      isOpaque = false
+      add(note, BorderLayout.CENTER)
+      add(JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply { isOpaque = false; add(stop) }, BorderLayout.EAST)
+    })
+    message.document.addDocumentListener(object : DocumentAdapter() {
+      override fun textChanged(e: DocumentEvent) {
+        if (!filling) actions.drafted(CommitDraft(message.text, amend.isSelected))
+      }
+    })
+    message.addFocusListener(object : java.awt.event.FocusAdapter() {
+      override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
+      override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
+    })
+    note.isVisible = false
+    stop.isVisible = false
+  }
+
+  /**
+   * Gives the two commit buttons their keys for as long as the focus is inside [window]. A key runs what a press
+   * of its button runs, and nothing when the button cannot be pressed.
+   */
+  fun registerKeys(window: JComponent) {
+    fun key(stroke: KeyStroke, andPush: Boolean) = object : WindowKeyAction() {
+      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+      override fun update(e: AnActionEvent) {
+        e.presentation.isEnabled = isShowing && state?.commit == true && (!andPush || state?.pushShown == true)
+      }
+
+      override fun actionPerformed(e: AnActionEvent) {
+        if (isShowing && state?.commit == true && (!andPush || state?.pushShown == true)) actions.commit(andPush)
+      }
+    }.registerCustomShortcutSet(CustomShortcutSet(stroke), window)
+    key(commitKey, andPush = false)
+    key(pushKey, andPush = true)
+  }
+
+  /** Draws [state] with what the user typed and ticked in [draft]. The box is filled only when it says something else. */
+  fun show(state: CommitAreaState, draft: CommitDraft) {
+    this.state = state
+    filling = true
+    try {
+      isVisible = state.shown
+      if (message.text != draft.message) {
+        message.text = draft.message
+        // A message that was not typed here is shown from its first line.
+        message.caretPosition = 0
+      }
+      amend.isSelected = draft.amend
+      amend.isEnabled = state.amend
+      message.isEditable = !state.running
+      commitButton.isEnabled = state.commit
+      pushButton.isEnabled = state.commit
+      pushButton.isVisible = state.pushShown
+      val (commitTip, pushTip) = commitTooltips(state, KeymapUtil.getKeystrokeText(commitKey), KeymapUtil.getKeystrokeText(pushKey))
+      commitButton.toolTipText = commitTip
+      pushButton.toolTipText = pushTip
+      note.text = state.note.orEmpty()
+      note.isVisible = state.note != null
+      note.foreground = if (state.problem) J3Colors.red else J3Colors.dim
+      stop.isVisible = state.running
+    }
+    finally {
+      filling = false
+    }
+    revalidate()
+    repaint()
+  }
+
+  /** For the dev commands: types [text] into the box, as the keyboard does. */
+  fun type(text: String) {
+    message.text = text
+    message.caretPosition = 0
+  }
+
+  /** For the dev commands: ticks or unticks Amend, as a click does. */
+  fun tickAmend(on: Boolean) {
+    if (amend.isSelected != on) amend.doClick()
+  }
+
+  /** For the dev commands: presses `Commit`, or `Commit and Push…`, when the button can be pressed. */
+  fun press(andPush: Boolean): Boolean {
+    val button = if (andPush) pushButton else commitButton
+    if (!button.isVisible || !button.isEnabled) return false
+    button.doClick()
+    return true
+  }
+
+  /** A line for whoever checks the area without looking at it. */
+  fun describe(): String = if (!isVisible) "hidden" else
+    "message='${message.text.lines().firstOrNull().orEmpty()}' amend=${amend.isSelected}${if (amend.isEnabled) "" else " (off)"} " +
+    "commit=${if (commitButton.isEnabled) "on" else "off"} '${commitButton.toolTipText}' " +
+    "push=${if (!pushButton.isVisible) "none" else if (pushButton.isEnabled) "on" else "off"} '${pushButton.toolTipText}' more='${moreAction.templatePresentation.text}' " +
+    "note='${note.text}'${if (stop.isVisible) " [Stop]" else ""}"
+}

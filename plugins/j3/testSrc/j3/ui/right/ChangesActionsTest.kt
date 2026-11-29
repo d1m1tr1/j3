@@ -111,11 +111,8 @@ class ChangesActionsTest {
   }
 
   @Test
-  fun `the labelled buttons say what they do, and Push says why it is disabled`() {
+  fun `the actions of the diff toolbar are these six, in this order`() {
     assertEquals(listOf(CHANGES_PREVIOUS, CHANGES_NEXT, CHANGES_COMMENT, CHANGES_OPEN, CHANGES_COLLAPSE, CHANGES_OPTIONS), CHANGES_ACTION_IDS)
-    assertEquals("Commit the changes in the folder of this thread", commitTooltip())
-    assertEquals("Push the branch of this thread. j3 shows what goes where and asks first", pushTooltip(running = false))
-    assertEquals("Push: a push of this thread is running. Wait until it ends", pushTooltip(running = true))
   }
 
   @Test

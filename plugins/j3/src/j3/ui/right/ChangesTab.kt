@@ -2,9 +2,7 @@ package j3.ui.right
 
 import com.intellij.diff.FrameDiffTool
 import com.intellij.icons.AllIcons
-import com.intellij.ide.ui.laf.darcula.ui.DarculaButtonUI
 import com.intellij.openapi.actionSystem.ActionManager
-import com.intellij.ui.ClientProperty
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
@@ -52,7 +50,15 @@ internal val J3_RIGHT_PANEL: Key<(FrameDiffTool.DiffViewer) -> Unit> = Key.creat
 
 /** What the Changes tab asks of the window around it. */
 internal class ChangesTabActions(
-  val commit: () -> Unit = {}, val refresh: () -> Unit = {},
+  /** Brings up the platform's own commit window, where single files and lines can be chosen. */
+  val openCommitWindow: () -> Unit = {}, val refresh: () -> Unit = {},
+  /** Brings up the Git log. */
+  val gitLog: () -> Unit = {},
+  /** Commits the files of the selection for the thread, with what is typed and ticked for it. */
+  val commit: (threadId: String, selection: j3.git.CommitSelection) -> Unit = { _, _ -> },
+  val stopCommit: (threadId: String) -> Unit = {},
+  /** The user typed a commit message for the thread, or ticked or unticked Amend. */
+  val draftCommit: (threadId: String, draft: CommitDraft) -> Unit = { _, _ -> },
   /** Works out what a push of the thread would do and shows it. Pushes nothing. */
   val askPush: (threadId: String) -> Unit = {},
   /** Runs the push that is shown for the thread. */
@@ -66,7 +72,7 @@ internal class ChangesTabActions(
   val setViewed: (threadId: String, path: String, viewed: Boolean) -> Unit = { _, _, _ -> },
 )
 
-/** The line under Commit… and Push about a thread's push, and the buttons that go with it: label to what it does. */
+/** The line under the commit area about a thread's push, and the buttons that go with it: label to what it does. */
 internal class PushLine(val text: String, val problem: Boolean = false, val confirm: Boolean = false, val dismiss: String? = null, val link: String? = null)
 
 /** What the Changes tab says about a push in [state]. Null when there is nothing to say. */
@@ -209,6 +215,8 @@ internal class ChangesTab(
   refreshing: StateFlow<Boolean>,
   private val actions: ChangesTabActions,
   private val pushes: StateFlow<Map<String, j3.git.PushState>> = MutableStateFlow(emptyMap()),
+  private val commits: StateFlow<Map<String, j3.git.CommitState>> = MutableStateFlow(emptyMap()),
+  private val amends: StateFlow<Map<String, AmendView>> = MutableStateFlow(emptyMap()),
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val counts = SimpleColoredComponent().apply { isOpaque = false; font = JBUI.Fonts.smallFont() }
@@ -272,11 +280,16 @@ internal class ChangesTab(
 
   /** The lines of a `.gitignore` file that cover the junk of the list that is shown. */
   private var junkLines: List<String> = emptyList()
-  private val commitButton = JButton("Commit…", AllIcons.Actions.Commit).apply {
-    ClientProperty.put(this, DarculaButtonUI.DEFAULT_STYLE_KEY, true)
-    toolTipText = commitTooltip()
-  }
-  private val pushButton = JButton("Push", AllIcons.Vcs.Push).apply { addActionListener { thread?.threadId?.let { id -> actions.askPush(id) } } }
+  /** The files a press of Commit takes: the listed files of the scope in front that have something uncommitted. */
+  private var selection = j3.git.CommitSelection(emptyList(), emptyList(), null)
+
+  /** The commit area of board 1. It commits what the list shows. */
+  private val commitArea = CommitArea(CommitAreaActions(
+    commit = { _ -> thread?.threadId?.let { id -> actions.commit(id, selection) } },
+    stop = { thread?.threadId?.let { id -> actions.stopCommit(id) } },
+    drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft) } },
+    more = { under -> showMore(under) },
+  ))
   private val pushText = plainText()
   private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> actions.confirmPush(id) } } }
   private val pushDismiss = JButton("Cancel").apply { addActionListener { thread?.threadId?.let { id -> actions.dismissPush(id) } } }
@@ -304,14 +317,11 @@ internal class ChangesTab(
     }
     center.add(message, MESSAGE)
     center.add(listScroll, LIST)
-    commitButton.addActionListener { actions.commit() }
-    val bottom = JPanel(VerticalLayout(JBUI.scale(6))).apply {
-      border = JBUI.Borders.compound(JBUI.Borders.customLineTop(JBColor.border()), JBUI.Borders.empty(8))
+    // As board 1 draws the bottom of Changes: a line above, 10 by 12 px around, 8 px between the parts.
+    val bottom = JPanel(VerticalLayout(JBUI.scale(8))).apply {
+      border = JBUI.Borders.compound(JBUI.Borders.customLineTop(J3Colors.hover), JBUI.Borders.empty(10, 12))
+      add(commitArea)
       add(status)
-      add(JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
-        add(commitButton)
-        add(pushButton)
-      })
       add(pushText)
       add(pushButtons.apply {
         add(pushConfirm)
@@ -365,7 +375,45 @@ internal class ChangesTab(
     scope.launch {
       combine(threadState, choices.changes, refreshing, pushes) { thread, _, busy, _ -> thread to busy }.collect { (thread, busy) -> render(thread, busy) }
     }
+    // The commit area follows what is typed for the thread, where its commit is, and what is known of its last commit.
+    scope.launch {
+      kotlinx.coroutines.flow.merge(choices.commitDrafts, commits, amends).collect { render(threadState.value, lastBusy) }
+    }
+    commitArea.registerKeys(this)
+    status.isVisible = false
   }
+
+  /** Says [text] in the line under the commit area. An empty line takes no room. */
+  private fun say(text: String) {
+    status.text = text
+    status.isVisible = text.isNotEmpty()
+  }
+
+  /** The ⋮ menu of the commit area, under its button: what the board draws no button for. */
+  private fun showMore(under: javax.swing.JComponent) {
+    val now = thread ?: return
+    val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
+    for ((label, act) in moreMenu(now)) group.add(object : com.intellij.openapi.project.DumbAwareAction(label) {
+      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = act()
+    })
+    val context = com.intellij.ide.DataManager.getInstance().getDataContext(under)
+    com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
+      .createActionGroupPopup(null, group, context, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(under)
+  }
+
+  /** The entries of the ⋮ menu for [now], in their order, each with what it does. */
+  private fun moreMenu(now: ThreadPanelState): List<Pair<String, () -> Unit>> = listOfNotNull(
+    // Only a thread with a branch of its own is pushed. j3 shows what goes where and asks first.
+    ("Push…" to { actions.askPush(now.threadId) }).takeIf { now.branch != null },
+    "Show Git Log" to { actions.gitLog() },
+    "Open Commit Window" to { actions.openCommitWindow() },
+  )
+
+  /** The labels of the ⋮ menu, for whoever checks the window without looking at it. */
+  fun describeMore(): List<String> = thread?.let { now -> moreMenu(now).map { it.first } }.orEmpty()
+
+  /** The commit area, for the dev commands. */
+  fun commitArea(): CommitArea = commitArea
 
   override fun dispose() {
     scope.cancel()
@@ -376,8 +424,7 @@ internal class ChangesTab(
   fun describe(): String =
     "files=${state?.files?.map { it.path }.orEmpty()} rows=${describeRows()} grouped=$grouped header=[${describeHeader()}] selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
     "note=${state?.note} viewed='${viewedWords.text}' bar=${if (viewedPanel.isVisible) "%.2f".format(java.util.Locale.ROOT, viewedBar.share) else "none"} junk='${describeJunk()}' " +
-    "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' " +
-    "commit=${if (commitButton.isVisible) "'${commitButton.toolTipText}'" else "hidden"} pushTip='${pushButton.toolTipText}' message='${message.text}' status='${status.text}'"
+    "push='${pushText.text}' branch='${branchLine.text}' commitArea=[${commitArea.describe()}] more=${describeMore()} message='${message.text}' status='${status.text}'"
 
   /** The rows of the list, each as a word: a group as `[label count]` with `+` when it is closed, a file as its name and counts. */
   fun describeRows(): List<String> = rows.items.map { row ->
@@ -459,7 +506,7 @@ internal class ChangesTab(
     val lines = junkLines.takeIf { it.isNotEmpty() } ?: return
     scope.launch {
       val wrote = withContext(Dispatchers.IO) { j3.changes.addToGitignore(Path.of(now.folder), lines) }
-      if (thread?.threadId == now.threadId) status.text = j3.changes.gitignoreNote(wrote)
+      if (thread?.threadId == now.threadId) say(j3.changes.gitignoreNote(wrote))
       actions.refresh()
     }
   }
@@ -533,11 +580,6 @@ internal class ChangesTab(
   /** Shows where the push of the thread is, with the buttons that fit: every line names the branch, the remote and its address. */
   private fun showPush(now: ThreadPanelState?) {
     val line = now?.let { pushLine(pushes.value[it.threadId] ?: j3.git.PushState.Idle) }
-    val running = now != null && pushes.value[now.threadId] is j3.git.PushState.Running
-    // Only a thread with a branch of its own is pushed.
-    pushButton.isVisible = now?.branch != null
-    pushButton.isEnabled = !running
-    pushButton.toolTipText = pushTooltip(running)
     pushText.text = line?.text.orEmpty()
     pushText.isVisible = line != null
     pushText.foreground = if (line?.problem == true) J3Colors.red else UIUtil.getLabelForeground()
@@ -558,7 +600,7 @@ internal class ChangesTab(
     val now = this.thread
     showPush(now)
     // Nothing of the thread that was shown stays.
-    if (before?.threadId != now?.threadId) status.text = ""
+    if (before?.threadId != now?.threadId) say("")
     if (now == null) {
       state = null
       fill(emptyList(), null)
@@ -567,7 +609,8 @@ internal class ChangesTab(
       showViewed(0, 0)
       note.text = ""
       note.isVisible = false
-      commitButton.isVisible = false
+      selection = j3.git.CommitSelection(emptyList(), emptyList(), null)
+      commitArea.show(CommitAreaState(shown = false, commit = false, pushShown = false, amend = false, note = null, problem = false, running = false), CommitDraft())
       message.text = j3.ui.windows.changesEmptyText(thread != null, thread?.scratch == true).orEmpty()
       cards.show(center, MESSAGE)
       return
@@ -589,7 +632,16 @@ internal class ChangesTab(
     fill(changeTree(state.files, grouped, choice.collapsed, now.viewed), state.selected)
     showViewed(state.files.count { it.path in now.viewed }, state.files.size)
     showJunk(changes, choice.showJunk)
-    commitButton.isVisible = true
+    // What a press of Commit takes is what the list shows now.
+    selection = j3.git.commitSelection(changes)
+    val draft = choices.commitDraftOf(now.threadId)
+    commitArea.show(
+      commitAreaState(
+        scope, scratch = false, selection, draft.message, draft.amend, amends.value[now.threadId]?.refusal, turnRuns = now.running, branch = null,
+        state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
+      ),
+      draft,
+    )
     message.text = ""
     cards.show(center, LIST)
     revalidate()
@@ -619,7 +671,7 @@ internal class ChangesTab(
     if (path == null) return
     scope.launch {
       val opened = openInEditor(project, now.folder, path) { thread?.threadId == now.threadId && thread?.folder == now.folder }
-      if (!opened && thread?.threadId == now.threadId) status.text = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
+      if (!opened && thread?.threadId == now.threadId) say("$path cannot be opened: it is gone, or it is not inside the thread's folder.")
     }
   }
 

@@ -75,6 +75,8 @@ data class ThreadPanelState(
   val turns: Int = 0,
   /** The thread is in plan mode. */
   val planning: Boolean = false,
+  /** A turn of the thread runs. */
+  val running: Boolean = false,
 )
 
 /** The characters of a commit id that the windows show. */
@@ -191,5 +193,6 @@ fun threadPanelState(
     project = if (scratch) "Scratch" else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath },
     turns = turns,
     planning = thread.permissionMode == j3.permissions.PermissionMode.PLAN,
+    running = thread.state == j3.threads.ThreadState.WORKING || thread.state == j3.threads.ThreadState.WAITING,
   )
 }

@@ -131,9 +131,13 @@ data class KeyOrder(val first: List<Int>) {
  * its keys stay its own.
  */
 fun keyOrder(
-  actionIds: List<String?>, inModalWindow: Boolean = false, focus: FocusKind = FocusKind.OTHER, enabled: (String) -> Boolean = { true },
+  actionIds: List<String?>, inModalWindow: Boolean = false, focus: FocusKind = FocusKind.OTHER,
+  /** The positions of the actions whose key holds only in the window that has the focus ([j3.ui.right.WindowKeyAction]). They go first: the focus is in their window. */
+  ofWindow: List<Int> = emptyList(),
+  enabled: (String) -> Boolean = { true },
 ): KeyOrder? {
   if (inModalWindow) return null
+  if (ofWindow.isNotEmpty()) return KeyOrder(ofWindow)
   val (owners, others) = actionIds.indices.partition { ownsItsKey(actionIds[it]) }
   if (owners.isEmpty() || others.isEmpty()) return null
   val promoted = owners.filter { at -> val id = actionIds[at]!!; promote(enabled(id), J3Key.of(id)!!, focus) }
@@ -167,9 +171,10 @@ internal class J3KeyPromoter : ActionPromoter {
     if (!J3Workspace.isWorkspace(project)) return null
     val manager = ActionManager.getInstance()
     val ids = actions.map { manager.getId(it) }
-    if (ids.none { ownsItsKey(it) }) return null
+    val ofWindow = actions.indices.filter { actions[it] is j3.ui.right.WindowKeyAction }
+    if (ids.none { ownsItsKey(it) } && ofWindow.isEmpty()) return null
     val window = com.intellij.openapi.actionSystem.PlatformCoreDataKeys.CONTEXT_COMPONENT.getData(context)?.let { javax.swing.SwingUtilities.getWindowAncestor(it) ?: it as? java.awt.Window }
-    return keyOrder(ids, inModalWindow = window is java.awt.Dialog && window.isModal, focus = focus ?: focusKind(context)) { id ->
+    return keyOrder(ids, inModalWindow = window is java.awt.Dialog && window.isModal, focus = focus ?: focusKind(context), ofWindow = ofWindow) { id ->
       canRun(actions[ids.indexOf(id)], context)
     }
   }
