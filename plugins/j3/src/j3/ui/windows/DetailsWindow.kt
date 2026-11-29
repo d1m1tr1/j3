@@ -73,7 +73,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { model.facts(ask) }
       }
       // What was made for another thread is not shown for this one.
-      val facts = j3.ui.details.shownFacts(made, threadId, state?.title.orEmpty())
+      val facts = j3.ui.details.shownFacts(made, threadId, state?.title.orEmpty(), state?.folder)
       val terminals = remember { project.service<j3.ui.panel.ThreadTerminals>() }
       val terminalsRevision by terminals.revision.collectAsState()
       val owner = threadId ?: facts.project?.path?.let { projectOwner(it) }

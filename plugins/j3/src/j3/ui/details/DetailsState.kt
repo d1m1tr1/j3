@@ -217,7 +217,8 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
       val verb = kind.replaceFirstChar { it.uppercase() }
       when (paths.size) {
         0 -> Triple("$verb a file", null, "").also { whole = false }
-        1 -> Triple(verb, short(paths[0]), "").also { whole = !it.second.endsWith("…") && kind != "move" }
+        // Answered here only when the card shows the name as it is: one with a character that is not drawn is not.
+        1 -> Triple(verb, short(paths[0]), "").also { whole = it.second == paths[0].removePrefix(thread.workDir.trimEnd('/') + "/") && kind != "move" }
         else -> Triple("$verb ${paths.size} files", null, "").also { whole = false }
       }
     }
@@ -545,10 +546,11 @@ fun withTerminals(facts: DetailsFacts, terminals: Map<String, Int>): DetailsFact
 /**
  * What the window shows for the thread [threadId] in front (null for none), when [made] is what was last made:
  * [made] only when it was made for that very thread. What was made for another thread is never shown for this one:
- * until its own is made, the window shows its [title] and nothing else.
+ * until its own is made, the window shows its [title] and nothing else. With [folder], the folder the thread works
+ * in now, what was made for the thread in another folder is not shown either: its commands are that folder's.
  */
-fun shownFacts(made: DetailsFacts?, threadId: String?, title: String): DetailsFacts =
-  made?.takeIf { it.threadId == threadId } ?: DetailsFacts(title = title, threadId = threadId)
+fun shownFacts(made: DetailsFacts?, threadId: String?, title: String, folder: String? = null): DetailsFacts =
+  made?.takeIf { it.threadId == threadId && (threadId == null || folder == null || it.workspace?.folder == folder) } ?: DetailsFacts(title = title, threadId = threadId)
 
 /**
  * How many lines of the command of [card] are drawn. A request that is answered from the card is drawn whole: what

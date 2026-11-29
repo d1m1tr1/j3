@@ -417,4 +417,21 @@ class DetailsStateTest {
     assertEquals(emptyList<SetupGroupView>(), setupFor(read, "a", "/w/wt"))
     assertEquals(emptyList<SetupGroupView>(), setupFor(null, "a", "/w/a"))
   }
+
+  @Test
+  fun `a file whose name the card cannot show as it is, is answered in the thread`() {
+    val waiting = thread(ThreadState.WAITING, worktree = "/w")
+    for (name in listOf("/w/src/A\tB.kt", "/w/src/A\u202EB.kt", "/w/src/A\nB.kt")) {
+      val items = ask(kind = "edit").map { if (it is TranscriptItem.ToolCall) it.copy(paths = listOf(name)) else it }
+      assertNull(needsYou(waiting, items, 1_000)!!.allowId, name)
+    }
+  }
+
+  @Test
+  fun `what was made for a thread in another folder is not shown for it in this one`() {
+    val made = DetailsFacts(title = "A", threadId = "a", workspace = Workspace(emptyList(), "/p/one", listOf(CommandRow("dev", "make dev", null))))
+    assertEquals(made, shownFacts(made, "a", "A", "/p/one"))
+    // The thread was given another project since: the commands of the old one are not its commands.
+    assertEquals(DetailsFacts(title = "A", threadId = "a"), shownFacts(made, "a", "A", "/p/two"))
+  }
 }

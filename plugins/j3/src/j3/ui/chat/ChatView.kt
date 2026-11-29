@@ -622,13 +622,15 @@ private fun DocumentsCardView(block: ChatBlock.Documents, workDir: String?, tab:
   val colors = JewelTheme.globalColors
   val shape = RoundedCornerShape(8.dp)
   var again by remember(block.key) { mutableStateOf(0) }
-  val looks by androidx.compose.runtime.produceState(emptyMap<String, j3.threads.DocLook>(), block.card, workDir, again) {
+  // With the folder they were made in: a look in the folder the thread had before opens nothing in this one.
+  val looked by androidx.compose.runtime.produceState<Pair<String?, Map<String, j3.threads.DocLook>>>(null to emptyMap(), block.card, workDir, again) {
     // Looked at again while the card is drawn: a file that is deleted loses its `Open` without a click.
     while (true) {
-      value = if (workDir == null) emptyMap() else withContext(Dispatchers.IO) { block.card.rows.associate { it.path to j3.threads.lookAt(java.nio.file.Path.of(workDir), it.path) } }
+      value = workDir to if (workDir == null) emptyMap() else withContext(Dispatchers.IO) { block.card.rows.associate { it.path to j3.threads.lookAt(java.nio.file.Path.of(workDir), it.path) } }
       kotlinx.coroutines.delay(DOCUMENT_LOOK_MS)
     }
   }
+  val looks = if (workDir != null && j3.ui.details.mayOpenDocument(looked.first, workDir)) looked.second else emptyMap()
   DisableSelection {
     Column(Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       block.card.line?.let { line ->

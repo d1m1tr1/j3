@@ -443,7 +443,11 @@ internal class ThreadPanelController(private val project: Project, private val s
         return@launch
       }
       val owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir)
-      val opened = j3.ui.right.openInEditor(project, thread.workDir, path, owner = owner) { sessions.store.get(threadId)?.workDir == thread.workDir }
+      val opened = j3.ui.right.openInEditor(project, thread.workDir, path, owner = owner) {
+        // Asked of what the panel holds, on the UI thread: the store may be writing to the disk.
+        val now = _state.value
+        now == null || now.threadId != threadId || now.folder == thread.workDir
+      }
       if (!opened) gone()
       else {
         // As the row asked, for this tab and for now: what the user chose for the window stays chosen.
