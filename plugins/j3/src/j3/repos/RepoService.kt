@@ -252,6 +252,14 @@ class RepoService(private val scope: CoroutineScope) {
     }
     for (project in gone) store.forget(project)
     for (project in unknown) scan(project)
+    // At the first look after a start: a project whose scan is older than a day is scanned again, here in the background.
+    if (stored != null) {
+      val now = System.currentTimeMillis()
+      // The times are read from the file outside the lock, as the scans were.
+      val old = stored.keys.filter { rescanDue(store.scannedAt(it), now) }.toSet()
+      val due = synchronized(lock) { current.orEmpty().filter { it in old && it !in unknown && scanning.add(it) } }
+      for (project in due) scan(project)
+    }
   }
 
   /** Scans [project] again, off the UI thread. Does nothing while a scan of it runs. */
