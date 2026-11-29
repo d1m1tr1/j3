@@ -135,4 +135,33 @@ class FilesPlacesTest {
     assertEquals(ofProject, placeRepos(Place.All(ofProject), null, "T1" to own))
     assertEquals(emptyList<Repo>(), placeRepos(null, null, null))
   }
+
+  @Test
+  fun `a repository that became a link out of the folder is not listed through`() {
+    val real = "/private/work/j3"
+    // Every repository is where its path says, links resolved: also one behind a link that stays in the folder.
+    assertEquals(
+      mapOf("libs/proto" to Reach.THERE, "web" to Reach.THERE),
+      reaches(real, listOf("libs/proto" to "/private/work/j3/libs/proto", "web" to "/private/work/j3/apps/web")),
+    )
+    // One leads out of the folder now: it is one row, and a repository below it is no row at all.
+    assertEquals(
+      mapOf("libs" to Reach.ELSEWHERE, "libs/proto" to Reach.HIDDEN, "libs/proto/deep" to Reach.HIDDEN, "web" to Reach.THERE),
+      reaches(real, listOf("libs" to "/elsewhere/libs", "libs/proto" to "/elsewhere/libs/proto", "libs/proto/deep" to "/elsewhere/libs/proto/deep", "web" to "/private/work/j3/web")),
+    )
+    // A folder next to it whose name starts the same is not below it.
+    assertEquals(mapOf("libs" to Reach.ELSEWHERE, "libs-old" to Reach.THERE), reaches(real, listOf("libs" to "/elsewhere", "libs-old" to "/private/work/j3/libs-old")))
+    // A folder whose path starts like the folder's is outside it; so is the folder itself, and a folder above it.
+    assertEquals(
+      mapOf("a" to Reach.ELSEWHERE, "b" to Reach.ELSEWHERE, "c" to Reach.ELSEWHERE),
+      reaches(real, listOf("a" to "/private/work/j3-other/a", "b" to "/private/work/j3", "c" to "/private/work")),
+    )
+    // One that is gone is no row, and nothing below it; a folder that cannot be resolved has no repository to list.
+    assertEquals(mapOf("gone" to Reach.HIDDEN, "gone/sub" to Reach.HIDDEN, "web" to Reach.THERE), reaches(real, listOf("gone" to null, "gone/sub" to null, "web" to "/private/work/j3/web")))
+    assertEquals(mapOf("web" to Reach.HIDDEN), reaches(null, listOf("web" to "/private/work/j3/web")))
+    assertEquals(mapOf("web" to Reach.THERE), reaches("/private/work/j3/", listOf("web" to "/private/work/j3/web")))
+    // The row says so after the name, and holds nothing.
+    assertEquals("now leads elsewhere", LEADS_ELSEWHERE)
+    assertEquals(listOf(FileNode("libs", "libs", folder = true, note = LEADS_ELSEWHERE), FileNode("a.kt", "a.kt", folder = false)), fileTree(listOf("a.kt"), emptyList(), notes = mapOf("libs" to LEADS_ELSEWHERE)))
+  }
 }

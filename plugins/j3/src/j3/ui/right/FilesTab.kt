@@ -361,15 +361,20 @@ internal class FilesTab(
     val limit = (20_000 / key.roots.size).coerceAtLeast(2_000)
     val below = reposBelow(root.folder, key.repos)
     val notes = HashMap<String, String>()
+    // Asked before any repository is read: one whose path leads out of the folder now is not listed, and no git runs in it.
+    fun real(path: String): String? = try { Path.of(path).toRealPath().toString() } catch (_: java.io.IOException) { null }
+    val reach = reaches(real(root.folder), below.filter { it.first.isNotEmpty() }.map { (at, repo) -> at to real(repo.root) })
     for ((at, repo) in below) {
       if (at.isEmpty()) continue
+      if (reach[at] == Reach.ELSEWHERE) notes[at] = LEADS_ELSEWHERE
+      if (reach[at] != Reach.THERE) continue
       val branch = if (!repo.initialised) null else j3.git.showGit(repo.root, "symbolic-ref", "--short", "-q", "HEAD", folder = root.folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
       val head = if (!repo.initialised || branch != null) null else j3.git.showGit(repo.root, "rev-parse", "--short", "HEAD", folder = root.folder).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
       branchNote(repo.initialised, branch, head)?.let { notes[at] = it }
     }
     val all = below.map { it.second }
     // A repository inside the folder has its files listed by itself: git names a submodule in its parent as one entry.
-    val inner = below.filter { it.first.isNotEmpty() }.map { (at, repo) -> at to if (repo.initialised) listFiles(Path.of(repo.root), limit) else emptyList() }
+    val inner = below.filter { it.first.isNotEmpty() }.map { (at, repo) -> at to if (repo.initialised && reach[at] == Reach.THERE) listFiles(Path.of(repo.root), limit) else emptyList() }
     return Listed(
       withRepoFiles(listFiles(folder, limit), inner).take(limit), ignoredEntries(folder), root.threadId?.let { touchedOf(it, root.folder) }.orEmpty(),
       // Changes are known for the folder of a thread only: a project with no thread in front has no Changed and no legend.

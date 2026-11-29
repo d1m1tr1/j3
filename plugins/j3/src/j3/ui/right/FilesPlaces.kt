@@ -123,3 +123,39 @@ fun placeRepos(place: Place?, about: FilesRoot?, remembered: Pair<String, List<R
   about != null && remembered != null && remembered.first == about.threadId -> remembered.second
   else -> place?.repos.orEmpty()
 }
+
+/** How a repository below a folder is reached now, with the links on its path resolved. */
+enum class Reach {
+  /** It lies inside the folder: it is listed. */
+  THERE,
+
+  /** Its path leads out of the folder now: it is one row that says so, with nothing below it, and no git runs in it. */
+  ELSEWHERE,
+
+  /** It is gone, or it is below a repository that is not [THERE]: it is no row, and no git runs in it. */
+  HIDDEN,
+}
+
+/** What the row of a repository says after its name when its path leads out of the folder. */
+const val LEADS_ELSEWHERE = "now leads elsewhere"
+
+/**
+ * How each repository below a folder is reached. [folderReal] is the folder with its links resolved, null when it
+ * cannot be resolved. [reals] are the repositories by their paths from the folder, each with its own folder
+ * resolved the same way, null when it is not there. A repository is listed only while its real path lies inside
+ * the real path of the folder: a folder on its path that became a link can lead anywhere.
+ */
+fun reaches(folderReal: String?, reals: List<Pair<String, String?>>): Map<String, Reach> {
+  val top = folderReal?.trimEnd('/')
+  val found = LinkedHashMap<String, Reach>()
+  // The shortest path first: a repository is settled before those below it.
+  for ((at, real) in reals.sortedBy { it.first.length }) {
+    val below = found.any { (other, reach) -> reach != Reach.THERE && at.startsWith("$other/") }
+    found[at] = when {
+      top == null || real == null || below -> Reach.HIDDEN
+      real.startsWith("$top/") -> Reach.THERE
+      else -> Reach.ELSEWHERE
+    }
+  }
+  return found
+}
