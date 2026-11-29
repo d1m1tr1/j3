@@ -94,6 +94,55 @@ class ChangesReaderTest {
   }
 
   @Test
+  fun `in a shallow clone the missing history is named, not a missing common commit`() = withRepo { repo, _ ->
+    git(repo, "checkout", "-q", "-b", "j3/work")
+    Files.writeString(repo.resolve("work.txt"), "w\n")
+    commit(repo, "work")
+    git(repo, "checkout", "-q", "main")
+    Files.writeString(repo.resolve("main-only.txt"), "later\n")
+    commit(repo, "main goes on")
+    // One commit of each branch: the commit that both have is not in the clone.
+    val shallow = repo.parent.resolve("shallow")
+    git(repo.parent, "clone", "-q", "--depth", "1", "--no-single-branch", "--branch", "j3/work", "file://$repo", shallow.toString())
+    git(shallow, "branch", "-q", "main", "origin/main")
+    assertEquals(
+      ThreadChanges(emptyList(), "The history of this repository is not available here (shallow clone), so this branch cannot be compared with main."),
+      reader.readBranch(shallow.toString(), "main"),
+    )
+    // The whole history has the commit.
+    assertNull(reader.readBranch(repo.toString(), "j3/work").problem)
+  }
+
+  @Test
+  fun `where two commits left each other is asked of git once, and again when one of them changes`() = withRepo { repo, base ->
+    git(repo, "checkout", "-q", "-b", "j3/work")
+    Files.writeString(repo.resolve("work.txt"), "w\n")
+    commit(repo, "work")
+    val seen = ArrayList<List<String>>()
+    fun watched() = ChangesReader().also { it.beforeBranchGit = { args -> seen += args } }
+    fun asked(command: String) = seen.count { it.first() == command }
+    val first = watched().readBranch(repo.toString(), "main")
+    assertEquals(base to 1, first.base to first.ahead)
+    assertEquals(1 to 1, asked("merge-base") to asked("rev-list"))
+    // Another reader, the same two commits: the answer is known. What is uncommitted is still read.
+    Files.writeString(repo.resolve("new.txt"), "n\n")
+    val second = watched().readBranch(repo.toString(), "main")
+    assertEquals(base to 1, second.base to second.ahead)
+    assertEquals(listOf("new.txt", "work.txt"), second.files.map { it.path })
+    assertEquals(1 to 1, asked("merge-base") to asked("rev-list"))
+    // A new commit on the branch: asked again.
+    commit(repo, "more")
+    val third = watched().readBranch(repo.toString(), "main")
+    assertEquals(base to 2, third.base to third.ahead)
+    assertEquals(2 to 2, asked("merge-base") to asked("rev-list"))
+    // The base branch moved: asked again.
+    git(repo, "branch", "-f", "main", "HEAD~1")
+    val fourth = watched().readBranch(repo.toString(), "main")
+    assertEquals(1, fourth.ahead)
+    assertEquals(3 to 3, asked("merge-base") to asked("rev-list"))
+  }
+
+  @Test
   fun `a branch whose name reads as an option never reaches git's command line`() = withRepo { repo, _ ->
     // git itself makes no branch of this name, and a ref of this name can still be written.
     git(repo, "update-ref", "refs/heads/--upload-pack=x", "HEAD")

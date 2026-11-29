@@ -130,6 +130,14 @@ fun folderReads(scope: ChangeScope, shown: Set<J3Window>): FolderReads {
   )
 }
 
+/**
+ * Whether the list since the thread started is read. Files marks its files by it. Changes shows it, and says its
+ * count beside the lists of a turn and of what is uncommitted. Changes does not need it while it shows the branch
+ * against [branchBase]: with no such branch the scope gives way to Since start ([j3.ui.right.scopeShown]).
+ */
+fun readsSinceStart(scope: ChangeScope, shown: Set<J3Window>, branchBase: String?): Boolean =
+  J3Window.FILES in shown || (J3Window.CHANGES in shown && !(scope == ChangeScope.BRANCH && branchBase != null))
+
 /** The name of the tab of a plain shell: `zsh · paste-fix`, the shell and the name of the folder it starts in. */
 fun shellTabName(shell: String, folder: String): String {
   val name = folder.trimEnd('/').substringAfterLast('/')

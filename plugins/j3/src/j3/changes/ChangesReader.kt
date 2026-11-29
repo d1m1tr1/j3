@@ -165,24 +165,37 @@ class ChangesReader(
       if (!isBranchName(baseBranch)) return@oneGitAtATime problem(BASE_NOT_NAMED)
       val tip = branchTip(workDir, baseBranch) ?: return@oneGitAtATime problem("The branch $baseBranch is gone, so there is nothing to compare with.")
       val head = headNow(workDir) ?: return@oneGitAtATime problem("This repository has no commit yet, so there is nothing to compare with.")
-      // Two ids: git answers with the last commit that both have, and with nothing at all when they have none.
-      val merged = branchGit(workDir, "merge-base", tip, head)
-      val start = merged.output.takeIf { merged.ok && OBJECT_ID.matches(it) }
-      if (start == null) {
-        val unrelated = !merged.ok && merged.stdout.isEmpty() && merged.errors.isBlank()
-        return@oneGitAtATime problem(
-          if (unrelated) "This branch and $baseBranch have no commit in common, so they cannot be compared."
-          else "j3 could not find the commit where this branch left $baseBranch, so they cannot be compared."
-        )
+      // What two commits have in common does not change: it is asked once for the two, and the folder is read each time.
+      val key = Triple(workDir, tip, head)
+      val known = synchronized(LEFT_AT) { LEFT_AT[key] }
+      val left = known ?: run {
+        // Two ids: git answers with the last commit that both have, and with nothing at all when they have none.
+        val merged = branchGit(workDir, "merge-base", tip, head)
+        val start = merged.output.takeIf { merged.ok && OBJECT_ID.matches(it) }
+        if (start == null) {
+          val unrelated = !merged.ok && merged.stdout.isEmpty() && merged.errors.isBlank()
+          // A clone without its whole history lacks the commit, which is not to say that there is none.
+          val shallow = unrelated && branchGit(workDir, "rev-parse", "--is-shallow-repository").let { it.ok && it.output == "true" }
+          return@oneGitAtATime problem(
+            if (shallow) "The history of this repository is not available here (shallow clone), so this branch cannot be compared with $baseBranch."
+            else if (unrelated) "This branch and $baseBranch have no commit in common, so they cannot be compared."
+            else "j3 could not find the commit where this branch left $baseBranch, so they cannot be compared."
+          )
+        }
+        val ahead = branchGit(workDir, "rev-list", "--count", "$start..$head", "--").takeIf { it.ok }?.output?.toIntOrNull()
+        // Kept only when both are known: a count that failed is asked for again.
+        LeftAt(start, ahead).also { if (ahead != null) synchronized(LEFT_AT) { LEFT_AT[key] = it } }
       }
-      val ahead = branchGit(workDir, "rev-list", "--count", "$start..$head", "--").takeIf { it.ok }?.output?.toIntOrNull()
-      val changes = readNow(workDir, start)
-      if (changes.problem == null) changes.copy(ahead = ahead) else changes
+      val changes = readNow(workDir, left.start)
+      if (changes.problem == null) changes.copy(ahead = left.ahead) else changes
     }
     catch (_: GitUnavailable) {
       problem("git was not found, so changes cannot be listed.")
     }
   }
+
+  /** Where two commits left each other: the last commit that both have, and the commits the second has since. */
+  private class LeftAt(val start: String, val ahead: Int?)
 
   /** The names among [names] that are local branches of the repository at [workDir]. None when that cannot be read. */
   fun localBranches(workDir: String, names: Collection<String>): Set<String> = oneGitAtATime(workDir) {
@@ -525,6 +538,14 @@ class ChangesReader(
   }
 
   private companion object {
+    /** The most pairs of commits whose common commit is kept. */
+    const val LEFT_AT_KEPT = 64
+
+    /** By folder and the two commits. The pairs asked for longest ago go first. Used under its own lock. */
+    val LEFT_AT = object : LinkedHashMap<Triple<String, String, String>, LeftAt>(16, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<String, String, String>, LeftAt>?): Boolean = size > LEFT_AT_KEPT
+    }
+
     const val MAX_TEXT_BYTES = 1_000_000
     const val BINARY_SNIFF_BYTES = 8_000
     const val MAX_LISTED = 200

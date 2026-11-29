@@ -102,6 +102,19 @@ class WindowLayoutTest {
   }
 
   @Test
+  fun `the list since the start is not read while Changes shows the branch and nothing else needs it`() {
+    val changes = setOf(J3Window.CHANGES)
+    assertEquals(false, readsSinceStart(ChangeScope.BRANCH, changes, branchBase = "main"))
+    // The scope gives way to Since start when there is no branch to compare with.
+    assertEquals(true, readsSinceStart(ChangeScope.BRANCH, changes, branchBase = null))
+    // The line "branch: N files" of the other scopes, and the list itself.
+    for (scope in listOf(ChangeScope.SINCE_START, ChangeScope.THIS_TURN, ChangeScope.UNCOMMITTED)) assertEquals(true, readsSinceStart(scope, changes, "main"), scope.name)
+    // Files marks what changed since the start.
+    assertEquals(true, readsSinceStart(ChangeScope.BRANCH, changes + J3Window.FILES, "main"))
+    assertEquals(false, readsSinceStart(ChangeScope.SINCE_START, setOf(J3Window.DETAILS), "main"))
+  }
+
+  @Test
   fun `a shell's tab is named after the shell and the folder, as on the board`() {
     assertEquals("zsh · paste-fix", shellTabName("zsh", "/Users/me/j3/.j3-worktrees/paste-fix"))
     assertEquals("zsh · paste-fix", shellTabName("zsh", "/Users/me/j3/.j3-worktrees/paste-fix/"))
