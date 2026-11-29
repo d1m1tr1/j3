@@ -138,6 +138,7 @@ class ThreadStore(
   }
 
   fun update(id: String, change: (J3Thread) -> J3Thread): J3Thread {
+    var refused: Exception? = null
     val updated = settled(id) {
       val current = threads[id] ?: error("Thread $id does not exist.")
       val changed = change(current)
@@ -155,12 +156,13 @@ class ThreadStore(
           write(it)
         }
         catch (e: Exception) {
-          changed(id)
-          throw e
+          refused = e
         }
       }
     }
+    // Readers are told when the thread is what they see, also when the disk refused it. The error goes to the caller after that.
     changed(id)
+    refused?.let { throw it }
     return updated
   }
 
@@ -348,6 +350,7 @@ class ThreadStore(
    * the same step: false, and nothing is written. Returns whether the counts are the thread's now.
    */
   fun setLines(id: String, lines: Pair<Int, Int>?, onlyIf: (J3Thread) -> Boolean = { true }): Boolean {
+    var refused: Exception? = null
     settled(id) {
       val current = threads[id] ?: return false
       if (!onlyIf(current)) return false
@@ -359,11 +362,12 @@ class ThreadStore(
         write(counted)
       }
       catch (e: Exception) {
-        changed(id)
-        throw e
+        refused = e
       }
     }
+    // As for an update: readers are told after the counts are what they see, and the error goes to the caller then.
     changed(id)
+    refused?.let { throw it }
     return true
   }
 

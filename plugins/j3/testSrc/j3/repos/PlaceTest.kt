@@ -64,6 +64,32 @@ class PlaceTest {
   }
 
   @Test
+  fun `a choice made with a thread in front is not taken back when the news of that thread comes late`() {
+    val a = ThreadRef("a", "/p/j3")
+    // The tab of a came to the front, and the user chose another project before that was looked at: the choice stays.
+    assertFalse(chooserFollows(a, last = null, frontAtChoice = "a"))
+    assertFalse(chooserFollows(a, last = ThreadRef("c", "/p/x"), frontAtChoice = "a"))
+    // A tab that comes to the front after the choice moves the chooser.
+    assertTrue(chooserFollows(a, last = ThreadRef("c", "/p/x"), frontAtChoice = "c"))
+    assertTrue(chooserFollows(a, last = null, frontAtChoice = null))
+    // The thread in front got another project: the chooser follows, whenever the choice was made.
+    assertTrue(chooserFollows(ThreadRef("a", "/p/sintick"), last = a, frontAtChoice = "a"))
+    // Nothing new in front: nothing to follow.
+    assertFalse(chooserFollows(a, last = a, frontAtChoice = null))
+  }
+
+  @Test
+  fun `an action acts on the thread of the windows only while that was worked out for the tab and the chooser as they are`() {
+    assertEquals("a", actionThread("a", "a" to null, tab = "a", filter = null))
+    // The tab changed a moment ago: not the thread before, and not the new one before it is worked out.
+    assertNull(actionThread("a", "a" to null, tab = "b", filter = null))
+    // The chooser changed a moment ago.
+    assertNull(actionThread("a", "a" to null, tab = "a", filter = "/p/sintick"))
+    assertNull(actionThread(null, "a" to "/p/sintick", tab = "a", filter = "/p/sintick"))
+    assertNull(actionThread("a", null, tab = "a", filter = null))
+  }
+
+  @Test
   fun `All projects moves no tab, and the thread in front is the place again`() {
     val open = listOf(ThreadRef("a", "/p/j3"), ThreadRef("b1", "/p/sintick"))
     assertNull(afterFilterChange(null, open, front = "a"))

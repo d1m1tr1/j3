@@ -124,7 +124,7 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
     val roots = logRoots(place, allProjects.value, pick, threadBranches.value, attached, all, worktrees)
     val base = project.service<ThreadPanelController>().state.value?.takeIf { it.threadId == frontId }?.branchBase
     val branches = if (allProjects.value || threadBranches.value) emptyList() else logBranches(place, front?.branch, base)
-    return LogView(place, placeTitle(place, front?.branch), roots, branches)
+    return LogView(place, placeTitle(place, front?.branch.takeIf { place is Place.Thread }), roots, branches)
   }
 
   /**

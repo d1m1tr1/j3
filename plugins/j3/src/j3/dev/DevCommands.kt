@@ -2412,8 +2412,16 @@ internal class DevCommands : ProjectActivity {
       delay(2200)
       val terminal = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.let { j3.ui.windows.TerminalWindow.of(it) }?.newChoices()?.map { it.folder.substringAfterLast('/') } }
       val changes = withContext(Dispatchers.EDT) { changesTab(project)?.let { tab -> tab.shownThreadName() } }
-      steps += "$what: chooser='${threads.currentProjectName()}' front=${name(panel.visible.value)} threads=${threads.state.value.threadIds.size} files='${follow.view.value?.title}' gitlog='${follow.view.value?.title}' " +
-               "place=${follow.view.value?.place?.let { it.javaClass.simpleName }} details='${j3.ui.windows.DetailsDev.title.value}' terminal+=$terminal changes='${changes ?: "no thread"}' windowsThread=${name(panel.selectedThreadId())}"
+      // Only what the two fixtures are called is written: a name of anything else that is open then is `other`.
+      val names = listOf(a, b).map { it.substringAfterLast('/') }
+      fun own(text: String?) = when {
+        text == null -> "none"
+        text == "All projects" || text == ofA.title || text == ofB.title || names.any { text == it || text.startsWith("$it · ") } -> text
+        else -> "other"
+      }
+      val folders = terminal?.map { if (it in names || it == "backend" || it == "web") it else "other" }
+      steps += "$what: chooser='${own(threads.currentProjectName())}' front=${name(panel.visible.value)} threads=${threads.state.value.threadIds.size} files='${own(follow.view.value?.title)}' gitlog='${own(follow.view.value?.title)}' " +
+               "place=${follow.view.value?.place?.let { it.javaClass.simpleName }} details='${own(j3.ui.windows.DetailsDev.title.value)}' terminal+=$folders changes='${own(changes)}' windowsThread=${name(panel.selectedThreadId())}"
     }
     front(ofA.id)
     front(ofB.id)

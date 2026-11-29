@@ -253,11 +253,16 @@ internal class ThreadsController(private val project: Project, private val scope
    */
   fun showProject(path: String?, bring: Boolean = true) {
     val chosen = path?.trimEnd('/')?.ifEmpty { "/" }
+    // The thread in sight at the choice: news of it that comes late does not take the choice back ([j3.repos.chooserFollows]).
+    frontAtChoice = visibleId()
     projectFilter.value = chosen
     refresh()
     scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
     if (bring && chosen != null) scope.launch(Dispatchers.IO) { bringForward(chosen) }
   }
+
+  /** The thread that was in front when the chooser was last set by [showProject]. */
+  @Volatile private var frontAtChoice: String? = null
 
   /** Whether the thread with this folder as its project has no project, as the file system said once. */
   private val scratchOf = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -292,8 +297,11 @@ internal class ThreadsController(private val project: Project, private val scope
     var last: j3.repos.ThreadRef? = null
     combine(visible, sessions.store.revision.sample(FRONT_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }.collect { id ->
       val ref = id?.let { sessions.store.get(it) }?.let(::refOf)
-      if (ref == last) return@collect
+      val follows = j3.repos.chooserFollows(ref, last, frontAtChoice)
+      // Another thread came to the front: the choice was not made with it in sight.
+      if (id != frontAtChoice) frontAtChoice = null
       last = ref
+      if (!follows) return@collect
       val now = projectFilter.value
       val next = j3.repos.filterAfterFront(ref, now)
       // Only while that thread is still in front, and the chooser is as it was looked at.
@@ -557,11 +565,13 @@ internal class ThreadsController(private val project: Project, private val scope
     scope.launch(settling) {
       // A thread that was deleted meanwhile is not settled.
       val thread = try {
-        sessions.store.update(threadId) { it.copy(state = if (settled) ThreadState.SETTLED else ThreadState.IDLE) }
+        // Decided on the thread as it is at the write: one that works since the click is left as it is.
+        sessions.store.update(threadId) { now -> stateAfterSettle(now.state, settled)?.let { now.copy(state = it) } ?: now }
       }
       catch (_: IllegalStateException) {
         return@launch
       }
+      if (thread.state != (if (settled) ThreadState.SETTLED else ThreadState.IDLE)) return@launch
       if (!settled) {
         // Brought back, by Undo or by Reopen: the bar has nothing left to offer.
         bars.takeAway(threadId)

@@ -9,6 +9,17 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ThreadsPanelStateTest {
+  @Test
+  fun `only an idle thread is settled, and only a settled one is brought back`() {
+    assertEquals(ThreadState.SETTLED, stateAfterSettle(ThreadState.IDLE, settle = true))
+    // The thread got a message between the click and the write: it works on.
+    assertEquals(null, stateAfterSettle(ThreadState.WORKING, settle = true))
+    assertEquals(null, stateAfterSettle(ThreadState.WAITING, settle = true))
+    assertEquals(null, stateAfterSettle(ThreadState.SETTLED, settle = true))
+    assertEquals(ThreadState.IDLE, stateAfterSettle(ThreadState.SETTLED, settle = false))
+    assertEquals(null, stateAfterSettle(ThreadState.WORKING, settle = false))
+  }
+
   private fun thread(id: String, project: String, state: ThreadState, updatedAt: Long = 0) =
     // With a session of the agent: a thread that has had a message. One without is a draft.
     J3Thread(id, "Title $id", project, "replay", null, state, "session-$id", 0, updatedAt)

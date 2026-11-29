@@ -122,6 +122,8 @@ class DetailsModelTest {
     val one = model(threads, projects = listOf(a)).facts(DetailsAsk(null, emptyList(), null, null))
     assertEquals("alpha" to NONE_FOOTER, one.project!!.name to one.footer)
     assertEquals("1 working", one.project!!.threads)
+    // The chooser on the threads with no project: the only project there is does not stand in for it.
+    assertNull(model(threads, projects = listOf(a)).facts(DetailsAsk(null, emptyList(), j3.repos.NO_PROJECT_FILTER, null)).project)
     // No project at all: nothing to show.
     assertEquals(DetailsFacts(title = ""), model(emptyList()).facts(DetailsAsk(null, emptyList(), null, null)))
   }

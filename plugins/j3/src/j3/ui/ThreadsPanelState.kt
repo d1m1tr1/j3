@@ -366,6 +366,17 @@ data class MessageHits(val query: String = "", val items: List<PaletteItem.Messa
 /** What stands for "threads without a project" where a project's folder is expected. */
 const val SCRATCH_PROJECT = j3.repos.NO_PROJECT_FILTER
 
+/**
+ * The state of a thread after a click on Settle ([settle]) or on Reopen and Undo, when it is in the state [now] at
+ * the moment of the write; null to leave it as it is. Only an idle thread is settled: one that got a message
+ * since the click works on. Only a settled thread is brought back.
+ */
+fun stateAfterSettle(now: ThreadState, settle: Boolean): ThreadState? = when {
+  settle && now == ThreadState.IDLE -> ThreadState.SETTLED
+  !settle && now == ThreadState.SETTLED -> ThreadState.IDLE
+  else -> null
+}
+
 /** One entry of the project switcher. [path] is null for "All projects" and [SCRATCH_PROJECT] for threads without one. */
 data class ProjectChoice(val path: String?, val name: String, val threads: Int)
 

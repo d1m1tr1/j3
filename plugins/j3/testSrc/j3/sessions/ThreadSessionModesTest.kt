@@ -889,7 +889,10 @@ class ThreadSessionModesTest {
         val open = f.awaitOpenPermission()
         val answering = launch(kotlinx.coroutines.Dispatchers.Default) { f.session.answer(open.key, "no") }
         val relabelling = launch(kotlinx.coroutines.Dispatchers.Default) { go.complete(Unit) }
-        answering.join(); relabelling.join(); turn.join()
+        answering.join(); relabelling.join()
+        // An answer that the relabelling got ahead of was refused: it is given again, to the request as it is now.
+        f.permissions().single().takeIf { !it.resolved }?.let { f.session.answer(it.key, "no") }
+        turn.join()
         val shown = f.permissions().single()
         assertTrue(shown.resolved, "round $round: $shown")
         assertEquals("no", shown.chosenId, "round $round")

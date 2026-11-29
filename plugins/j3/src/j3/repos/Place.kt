@@ -51,6 +51,22 @@ fun afterFilterChange(filter: String?, openThreads: List<ThreadRef>, front: Stri
 fun filterAfterFront(front: ThreadRef?, filter: String?): String? = if (filter == null || front == null) filter else front.project
 
 /**
+ * Whether the chooser follows the thread [front] that is in front now, when [last] was in front at the look before.
+ * Not for a thread that was in front already when the user last set the chooser ([frontAtChoice]) and has come to
+ * the front since the look before: that choice was made with this thread in sight, and stays.
+ */
+fun chooserFollows(front: ThreadRef?, last: ThreadRef?, frontAtChoice: String?): Boolean =
+  front != last && !(front != null && front.id == frontAtChoice && last?.id != front.id)
+
+/**
+ * The thread that an action of the window acts on: [selected], when it was worked out for the tab thread [tab] and
+ * the chooser [filter] as they are now ([selectedFor]). In the moment after a change of either, none: an action
+ * then acts on nothing, never on the thread before.
+ */
+fun actionThread(selected: String?, selectedFor: Pair<String?, String?>?, tab: String?, filter: String?): String? =
+  selected?.takeIf { selectedFor == (tab to filter) }
+
+/**
  * The place: the thread in front [front] when it is the place under the filter [filter] ([frontIsPlace]), else the
  * project of the filter, else all projects. A thread of another project than the chosen one is not the place:
  * the chooser wins. [repos] are the repositories of each project, and [worktreeRepos] those of the worktree of

@@ -126,8 +126,8 @@ internal class DetailsModel(
     val all = threads()
     fun name(path: String) = path.substringAfterLast('/').ifEmpty { path }
     fun of(path: String) = all.filter { !Scratch.isScratch(it.projectPath) && it.projectPath.trimEnd('/').ifEmpty { "/" } == path }
-    val asked = if (ask.filter != null) ask.filter else ask.picked
-    val path = asked?.takeIf { it in known } ?: known.singleOrNull()
+    // A chooser that names no known project, as the one for threads with no project, shows no project in its place.
+    val path = if (ask.filter != null) ask.filter.takeIf { it in known } else ask.picked?.takeIf { it in known } ?: known.singleOrNull()
     if (path == null) {
       val rows = known.map { project -> threadCounts(of(project)).let { (said, dim) -> ProjectRow(project, name(project), j3.ui.projectColor(name(project)), said, dim) } }
       return DetailsFacts(title = if (rows.isEmpty()) "" else "${rows.size} projects", projects = rows, footer = NONE_FOOTER.takeIf { rows.isNotEmpty() })

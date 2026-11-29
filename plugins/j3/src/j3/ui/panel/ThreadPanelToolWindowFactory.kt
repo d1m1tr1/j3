@@ -52,6 +52,9 @@ internal class ThreadPanelController(private val project: Project, private val s
    */
   private val selected = MutableStateFlow<String?>(null)
 
+  /** The tab thread and the chooser that [selected] was worked out for. */
+  @Volatile private var selectedFor: Pair<String?, String?>? = null
+
   /** Whether the thread with this folder as its project has no project, as the file system said once. */
   private val scratchOf = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
   // Declared up here because the listeners started below use it straight away.
@@ -320,7 +323,10 @@ internal class ThreadPanelController(private val project: Project, private val s
         // A thread that is not in the store yet, or no more, is left to what follows the store.
         val next = if (thread == null) tab else tab.takeIf { j3.repos.frontIsPlace(ref, chosen) }
         // Only when both are still as they were looked at: the next look is on its way otherwise.
-        if (tabThread.value == tab && filter.value == chosen) selected.value = next
+        if (tabThread.value == tab && filter.value == chosen) {
+          selected.value = next
+          selectedFor = tab to chosen
+        }
       }
     }
     scope.launch {
@@ -433,8 +439,12 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** What the window's title bar says. Worked out here, off the UI thread: it asks the file system about the thread's folder. */
   val title: StateFlow<j3.ui.ToolbarTitle> = _title
 
-  /** The thread whose tab is selected, for actions elsewhere in the window that act "on the current thread". */
-  fun selectedThreadId(): String? = selected.value
+  /**
+   * The thread the windows are about, for actions elsewhere in the window that act "on the current thread". None in
+   * the moment after the tab or the chooser changed ([j3.repos.actionThread]): never the thread before.
+   */
+  fun selectedThreadId(): String? =
+    j3.repos.actionThread(selected.value, selectedFor, tabThread.value, project.service<j3.ui.ThreadsController>().projectFilter.value)
 
   private fun showToolWindow(id: String) {
     val manager = ToolWindowManager.getInstance(project)
@@ -449,7 +459,9 @@ internal class ThreadPanelController(private val project: Project, private val s
    * does not make the thread read again afterwards. The thread in front becomes unread when its tab is left.
    */
   fun markUnread(threadId: String) {
-    scope.launch(looks) { sessions.store.markUnread(threadId) { _visible.value == threadId } }
+    // Whether it is in front is what it is at the click. A tab that is left after the click comes after it in the queue.
+    val visible = _visible.value == threadId
+    scope.launch(looks) { sessions.store.markUnread(threadId) { visible } }
   }
 
   /**
