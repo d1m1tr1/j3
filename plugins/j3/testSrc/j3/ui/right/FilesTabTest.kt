@@ -205,4 +205,30 @@ class FilesTabTest {
     assertEquals(FilesShow.ALL, controller.showOf("A"))
     assertEquals(FilesShow.THREAD, controller.showOf("B"))
   }
+
+  @Test
+  fun `what was read of one folder is not shown for another`() {
+    assertEquals(true, samePlace("A", "/work/a", "A", "/work/a"))
+    // Another thread, and the same thread in another folder: nothing of what was shown stays.
+    assertEquals(false, samePlace("A", "/work/a", "B", "/work/a"))
+    assertEquals(false, samePlace("A", "/work/a", "A", "/trees/a"))
+    assertEquals(false, samePlace("A", "/work/a", null, null))
+    assertEquals(true, samePlace(null, null, null, null))
+  }
+
+  @Test
+  fun `the folders on the way to open rows are found without asking every row about every other`() {
+    assertEquals(setOf("a", "a/b", "a/b/c", "x"), withFoldersAbove(setOf("a/b/c", "x")))
+    assertEquals(emptySet<String>(), withFoldersAbove(emptySet()))
+  }
+
+  @Test
+  fun `the tree is built again only when what it is built from is another`() {
+    val paths = listOf("a.kt")
+    val key = TreeKey(paths, emptyList(), emptyList(), FilesShow.ALL, "", RootRow("j3", "~/j3"), emptySet())
+    assertEquals(key, TreeKey(paths, emptyList(), emptyList(), FilesShow.ALL, "", RootRow("j3", "~/j3"), emptySet()))
+    assertEquals(false, key == key.copy(show = FilesShow.CHANGED))
+    assertEquals(false, key == key.copy(changes = listOf(change("a.kt", ChangeKind.MODIFIED))))
+    assertEquals(false, key == key.copy(query = "a"))
+  }
 }

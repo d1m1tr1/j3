@@ -71,6 +71,8 @@ data class ThreadPanelState(
   val baseBranch: String? = null,
   /** The name of the thread's project: its folder's name, or `Scratch`. */
   val project: String = "",
+  /** The folder of the thread's project. */
+  val projectPath: String = "",
   /** How many messages started a turn. */
   val turns: Int = 0,
   /**
@@ -204,6 +206,7 @@ fun threadPanelState(
     headBranch = if (scratch) null else headBranch,
     worktree = thread.worktreePath != null,
     baseBranch = thread.baseBranch,
+    projectPath = thread.projectPath,
     project = if (scratch) "Scratch" else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath },
     turns = turns,
     planning = thread.permissionMode == j3.permissions.PermissionMode.PLAN,

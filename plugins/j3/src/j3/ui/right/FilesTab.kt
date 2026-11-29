@@ -68,10 +68,13 @@ import javax.swing.tree.TreeSelectionModel
  * Opens the file at [path] of a thread's [folder] as a tab of the editor area. False when there is no such file
  * inside the folder: it is gone, or the path leaves the folder, links followed. The file is opened only if
  * [stillWanted] says so after the disk was read. With [preview] it opens in the one tab that the next such file
- * uses again, and the focus stays where it is. Called on the UI thread; the disk is read off it.
+ * uses again, and the focus stays where it is. The tab is read-only unless [editable]: then this file, and no
+ * other, can be changed until its last tab closes. [owner] is whom the tab is opened for; the tab remembers it.
+ * Called on the UI thread; the disk is read off it.
  */
 internal suspend fun openInEditor(
-  project: Project, folder: String, path: String, preview: Boolean = false, stillWanted: () -> Boolean = { true },
+  project: Project, folder: String, path: String, preview: Boolean = false, editable: Boolean = false, owner: j3.ui.files.Owner? = null,
+  stillWanted: () -> Boolean = { true },
 ): Boolean {
   val file = withContext(Dispatchers.IO) {
     val inside = insideFolder(Path.of(folder), path)
@@ -81,6 +84,8 @@ internal suspend fun openInEditor(
   } ?: return false
   // The panel may have gone on to another thread while the disk was read: its file is not opened then.
   if (project.isDisposed || !stillWanted()) return true
+  if (owner != null) file.putUserData(j3.ui.files.OWNER, owner)
+  if (editable) j3.ui.files.UnlockedFiles.of(project).unlock(file)
   val manager = FileEditorManagerEx.getInstanceEx(project)
   manager.openFile(file, null, FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview))
   // A file that was in the tab of a click and is now opened to stay keeps its tab.
@@ -153,9 +158,6 @@ internal class FilesTab(
   private val visibleThread: () -> String?,
   /** The files that the conversation of the thread with this id touched, from the top of the folder. Off the UI thread. */
   private val touchedOf: (threadId: String, folder: String) -> Set<String> = { _, _ -> emptySet() },
-  /** Opens the file for editing: [openInEditor], and what makes its tab writable. */
-  private val openEditable: suspend (folder: String, path: String, stillWanted: () -> Boolean) -> Boolean =
-    { folder, path, wanted -> openInEditor(project, folder, path, stillWanted = wanted) },
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val filter = JBTextField().apply { emptyText.text = "Go to file" }
@@ -190,6 +192,9 @@ internal class FilesTab(
   private var listed: Listed? = null
   private var rows: List<FileNode>? = null
   private var top: RootRow? = null
+
+  /** What the tree on screen was built from. */
+  private var built: TreeKey? = null
 
   /** Goes up when this window changed the folder itself: the folder is listed again. */
   private var ownReads = 0L
@@ -380,11 +385,17 @@ internal class FilesTab(
   private fun render(state: ThreadPanelState?) {
     val before = thread
     thread = state
-    if (before?.threadId != state?.threadId) {
-      // Nothing of the thread that was shown stays: its files and its filter go.
+    if (!samePlace(before?.threadId, before?.folder, state?.threadId, state?.folder)) {
+      // Nothing of the thread that was shown stays: its files, its filter, the entries of its switch and its legend go.
       listed = null
       rows = null
       top = null
+      built = null
+      pillRow.removeAll()
+      for (pill in pills) pill.isVisible = false
+      pillRow.revalidate()
+      pillRow.repaint()
+      legend.isVisible = false
       filling = true
       try {
         filter.text = ""
@@ -421,9 +432,19 @@ internal class FilesTab(
   private fun showRows() {
     val now = thread ?: return
     val read = listed ?: return
-    val labels = showLabels(if (read.repository) changedCount(read.paths, changes()) else null, read.paths.any { it in read.touched }).toMap()
+    val changes = changes()
+    val show = choices.showOf(now.threadId)
+    val wantedTop = rootRow(now.project.ifEmpty { now.folder.trimEnd('/').substringAfterLast('/') }, now.folder, System.getProperty("user.home"))
+    val key = TreeKey(read.paths, read.ignored, changes, show, filter.text.trim(), wantedTop, read.touched)
+    // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
+    if (key == built) {
+      reveal()
+      return
+    }
+    built = key
+    val labels = showLabels(if (read.repository) changedCount(read.paths, changes) else null, read.paths.any { it in read.touched }).toMap()
     // A choice that has no entry any more is All again.
-    val show = choices.showOf(now.threadId).takeIf { it in labels } ?: FilesShow.ALL
+    val shownAs = show.takeIf { it in labels } ?: FilesShow.ALL
     pillRow.removeAll()
     for (pill in pills) {
       val label = labels[pill.show]
@@ -431,18 +452,16 @@ internal class FilesTab(
       if (label != null) {
         pill.text = label
         pill.toolTipText = label
-        pill.chosen = pill.show == show
+        pill.chosen = pill.show == shownAs
         pillRow.add(pill)
       }
     }
     pillRow.revalidate()
     pillRow.repaint()
     legend.isVisible = read.repository
-    val wantedTop = rootRow(now.project.ifEmpty { now.folder.trimEnd('/').substringAfterLast('/') }, now.folder, System.getProperty("user.home"))
-    val paths = shownPaths(show, read.paths, changes(), read.touched)
-    val query = filter.text.trim()
-    val wanted = if (query.isNotEmpty()) filteredFiles(paths, query, changes())
-    else fileTree(paths, changes(), if (show == FilesShow.ALL) read.ignored else emptyList())
+    val paths = shownPaths(shownAs, read.paths, changes, read.touched)
+    val wanted = if (key.query.isNotEmpty()) filteredFiles(paths, key.query, changes)
+    else fileTree(paths, changes, if (shownAs == FilesShow.ALL) read.ignored else emptyList())
     if (wanted == rows && wantedTop == top) {
       reveal()
       return
@@ -464,6 +483,7 @@ internal class FilesTab(
         at = at.substringBeforeLast('/', "")
       }
     }
+    val onWay = withFoldersAbove(open)
     filling = true
     try {
       root.userObject = TopRow(wantedTop)
@@ -475,7 +495,7 @@ internal class FilesTab(
           val made = DefaultMutableTreeNode(node)
           parent.add(made)
           // A row of several folders is on the way when the path goes through it. A short list is all open.
-          if (node.folder && (show != FilesShow.ALL || node.path in open || open.any { it.startsWith(node.path + "/") })) toOpen += made
+          if (node.folder && (shownAs != FilesShow.ALL || node.path in onWay)) toOpen += made
           if (!node.folder && node.path == selected) toSelect = made
           add(made, node.children)
         }
@@ -531,20 +551,13 @@ internal class FilesTab(
   internal fun open(path: String, preview: Boolean) {
     val now = thread ?: return
     scope.launch {
-      val refusal = withContext(Dispatchers.IO) {
-        val inside = insideFolder(Path.of(now.folder), path) ?: return@withContext null
-        when (readText(Path.of(now.folder), inside)) {
-          FileText.TooLarge -> previewMessage(PreviewKind.TOO_LARGE)
-          FileText.Binary -> previewMessage(PreviewKind.BINARY)
-          else -> null
-        }
-      }
+      val refusal = withContext(Dispatchers.IO) { notShown(now.folder, path) }
       if (thread?.threadId != now.threadId || thread?.folder != now.folder) return@launch
       if (refusal != null) {
         say(refusal)
         return@launch
       }
-      val opened = openInEditor(project, now.folder, path, preview) { thread?.threadId == now.threadId && thread?.folder == now.folder }
+      val opened = openInEditor(project, now.folder, path, preview, owner = owner(now)) { thread?.threadId == now.threadId && thread?.folder == now.folder }
       if (thread?.threadId == now.threadId) say(if (opened) "" else cannotOpen(path))
     }
   }
@@ -553,21 +566,40 @@ internal class FilesTab(
   internal fun edit(path: String) {
     val now = thread ?: return
     scope.launch {
-      val opened = openEditable(now.folder, path) { thread?.threadId == now.threadId && thread?.folder == now.folder }
+      val refusal = withContext(Dispatchers.IO) { notShown(now.folder, path) }
+      if (thread?.threadId != now.threadId || thread?.folder != now.folder) return@launch
+      if (refusal != null) {
+        say(refusal)
+        return@launch
+      }
+      val opened = openInEditor(project, now.folder, path, editable = true, owner = owner(now)) { thread?.threadId == now.threadId && thread?.folder == now.folder }
       if (thread?.threadId == now.threadId) say(if (opened) "" else cannotOpen(path))
     }
   }
 
+  /** Why the file at [path] of [folder] is not opened as text: it is binary, or too large. Null for a file that is. Off the UI thread. */
+  private fun notShown(folder: String, path: String): String? {
+    val inside = insideFolder(Path.of(folder), path) ?: return null
+    return when (readText(Path.of(folder), inside)) {
+      FileText.TooLarge -> previewMessage(PreviewKind.TOO_LARGE)
+      FileText.Binary -> previewMessage(PreviewKind.BINARY)
+      else -> null
+    }
+  }
+
+  /** Whom a tab opened from this window belongs to: the thread that is shown. */
+  private fun owner(now: ThreadPanelState) = j3.ui.files.Owner(now.threadId, now.projectPath, now.folder)
+
   private fun cannotOpen(path: String) = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
 
-  /** Puts a mention of the file into the draft of the thread's message. Nothing is sent. */
+  /**
+   * Puts a mention of the file into the draft of the thread's message. A conversation that is not in front, as
+   * behind the tab of a file, is brought to the front with the caret in its box. Nothing is sent.
+   */
   internal fun addToMessage(path: String) {
     val now = thread ?: return
-    if (visibleThread() != now.threadId) {
-      say("Bring the thread's conversation to the front to add to its message.")
-      return
-    }
-    ComposerRequests.insert(now.threadId, mention(path))
+    if (visibleThread() == now.threadId) ComposerRequests.insert(now.threadId, mention(path))
+    else j3.ui.files.addToThread(project, now.threadId, path)
     say("Added to the message.")
   }
 

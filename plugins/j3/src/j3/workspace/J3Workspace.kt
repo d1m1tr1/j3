@@ -49,6 +49,8 @@ internal class J3WorkspaceStarter : AppLifecycleListener {
     j3.ui.removePlatformToolbarEntries()
     // j3 is no product of JetBrains: nothing in it opens their pages, their forms or their shop of plugins.
     j3.ui.removeForeignEntries()
+    // A file that is only read is not rewritten with other line ends either.
+    j3.ui.files.guardConverters()
     // The bottom bar is j3's too: of the platform's widgets only the ones the boards draw stay.
     j3.ui.keepOnlyJ3Widgets()
     service<J3WorkspaceOpener>().open()
@@ -107,6 +109,8 @@ internal class J3WorkspaceOpenedMarker : ProjectActivity {
   override suspend fun execute(project: Project) {
     if (!J3Workspace.isWorkspace(project)) return
     LOG.info("j3 workspace opened")
+    // Files are read until the user asks to edit one: j3's rule, and no second question from the platform.
+    j3.ui.files.ownWriteRule(project)
     project.service<RootAttacher>().start()
     // From here on the user is told about threads that need them. What happened before the window opened is not told.
     project.service<j3.attention.AttentionService>()

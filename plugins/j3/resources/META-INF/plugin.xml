@@ -50,6 +50,8 @@
     <fileEditorProvider implementation="j3.ui.chat.ThreadEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
     <fileEditorProvider implementation="j3.ui.diff.DiffTabEditorProvider"/>
+    <!-- A file on disk: the platform's text editor, with j3's actions at the right of the tab row. -->
+    <fileEditorProvider implementation="j3.ui.files.J3TextEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.diff.DiffTabTitleProvider"/>
     <!-- At the right of the bottom bar, as the boards draw it: needs you, working, context, then the agents' limits. -->
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
@@ -59,7 +61,10 @@
     <applicationService serviceInterface="com.intellij.ide.ui.ThemeListProvider" serviceImplementation="j3.ui.J3ThemeListProvider" overrides="true"/>
     <applicationService serviceInterface="com.intellij.openapi.editor.colors.EditorColorSchemesSorter" serviceImplementation="j3.ui.J3EditorSchemesSorter"
                         overrides="true"/>
-    <statusBarWidgetFactory id="j3.Status" implementation="j3.ui.J3StatusWidgetFactory" order="before j3.Usage"/>
+    <statusBarWidgetFactory id="j3.Status" implementation="j3.ui.J3StatusWidgetFactory" order="after Encoding, before j3.Usage"/>
+    <!-- A file opens to be read: "Edit File" unlocks one file at a time. Its icon is its type mark, as in the tree of Files. -->
+    <writingAccessProvider implementation="j3.ui.files.J3WritingAccessProvider"/>
+    <fileIconProvider implementation="j3.ui.files.TypeMarkIconProvider" order="first"/>
     <statusBarWidgetFactory id="j3.Usage" implementation="j3.ui.UsageWidgetFactory" order="last"/>
     <notificationGroup displayType="BALLOON" id="j3.threads"/>
     <actionPromoter implementation="j3.ui.J3KeyPromoter" order="last"/>
@@ -112,6 +117,15 @@
             description="Open every group of changed files in Changes"/>
     <action id="j3.Changes.CollapseAll" class="j3.ui.right.CollapseAllChangesAction" text="Collapse All Groups of Changes"
             description="Close every group of changed files in Changes"/>
+    <!-- At the right of the tab row of a file, as the boards draw it: Add file to message, then Tab options. -->
+    <group id="j3.FileTab">
+      <action id="j3.File.AddToMessage" class="j3.ui.files.AddFileToMessageAction" text="Add file to message"
+              description="Put this file's path into the message of its thread"/>
+      <group id="j3.File.TabOptions" class="j3.ui.files.TabOptionsGroup" popup="true" text="Tab options" description="What else can be done with this file">
+        <action id="j3.File.Edit" class="j3.ui.files.EditFileAction" text="Edit File" description="Let this tab change the file"/>
+        <action id="j3.File.CopyPath" class="j3.ui.files.CopyFilePathAction" text="Copy Path" description="Copy the whole path of this file"/>
+      </group>
+    </group>
     <action id="j3.FindInThread" class="j3.ui.chat.FindInThreadAction" text="Find in Thread" description="Find text in the conversation in front">
       <keyboard-shortcut keymap="$default" first-keystroke="control F"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta F" replace-all="true"/>

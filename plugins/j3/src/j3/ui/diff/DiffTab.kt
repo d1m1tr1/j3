@@ -1055,7 +1055,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     val now = thread ?: return
     val asked = path ?: return
     scope.launch {
-      val opened = openInEditor(project, now.folder, asked)
+      val opened = openInEditor(project, now.folder, asked, editable = true, owner = j3.ui.files.Owner(now.threadId, now.projectPath, now.folder))
       if (!opened) status.text = "$asked cannot be opened: it is gone, or it is not inside the thread's folder."
     }
   }

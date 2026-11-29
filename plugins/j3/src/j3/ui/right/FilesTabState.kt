@@ -207,6 +207,27 @@ fun fileTree(paths: List<String>, changes: List<FileChange>, ignored: List<Strin
   return rows(root, "")
 }
 
+/** Whether the Files window still shows the same place: the same thread in the same folder. What was read of another is not shown. */
+fun samePlace(threadBefore: String?, folderBefore: String?, threadNow: String?, folderNow: String?): Boolean =
+  threadBefore == threadNow && folderBefore == folderNow
+
+/** [paths] and every folder above each of them: a row is on the way to an open one when its path is among these. */
+fun withFoldersAbove(paths: Set<String>): Set<String> {
+  val all = HashSet<String>()
+  for (path in paths) {
+    var at = path
+    // A folder that is known already has its folders above it known too.
+    while (at.isNotEmpty() && all.add(at)) at = at.substringBeforeLast('/', "")
+  }
+  return all
+}
+
+/** What the tree of Files is built from. The same key: the same tree, and nothing is built. */
+data class TreeKey(
+  val paths: List<String>, val ignored: List<String>, val changes: List<FileChange>, val show: FilesShow, val query: String, val root: RootRow,
+  val touched: Set<String>,
+)
+
 /** The files among [paths] that [query] finds, best first, as rows named by their whole paths. */
 fun filteredFiles(paths: List<String>, query: String, changes: List<FileChange>, limit: Int = 200): List<FileNode> {
   val statuses = changes.associate { it.path to statusOf(it.kind) }

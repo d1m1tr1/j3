@@ -868,7 +868,7 @@ internal class ChangesTab(
     val now = thread ?: return
     if (path == null) return
     scope.launch {
-      val opened = openInEditor(project, now.folder, path) { thread?.threadId == now.threadId && thread?.folder == now.folder }
+      val opened = openInEditor(project, now.folder, path, editable = true, owner = j3.ui.files.Owner(now.threadId, now.projectPath, now.folder)) { thread?.threadId == now.threadId && thread?.folder == now.folder }
       if (!opened && thread?.threadId == now.threadId) say("$path cannot be opened: it is gone, or it is not inside the thread's folder.")
     }
   }

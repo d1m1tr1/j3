@@ -180,6 +180,8 @@ internal class DevCommands : ProjectActivity {
           }
           "files" -> files(project)
           "terminal-tab" -> terminalTab(project)
+          "services" -> services(project)
+          "file-tab" -> fileTab(project)
           "push" -> push(project)
           "settings-page" -> {
             // The page is in a modal window, which `frame` does not draw: it is built here and what it holds is logged.
@@ -764,6 +766,108 @@ internal class DevCommands : ProjectActivity {
   /** Brings a tool window of the j3 window up, as a click on its stripe button does. */
   private suspend fun showWindow(project: Project, window: j3.ui.windows.J3Window) {
     withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(window.id)?.show() }
+  }
+
+  /**
+   * A Kotlin file of a Replay thread's folder opened as a tab: what kind of editor it is, whether typing and the
+   * line-end converter change it, and the same after Edit File.
+   */
+  private suspend fun fileTab(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val kotlin = java.nio.file.Path.of(repository, "src", "share", "ShareLink.kt")
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(kotlin.parent)
+      Files.writeString(kotlin, "package share\n\nclass ShareLink(val token: String)\n")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(1500)
+    val owner = j3.ui.files.Owner(thread.id, repository, repository)
+    LOG.info("j3 file-tab step: opening")
+    withContext(Dispatchers.EDT) { j3.ui.right.openInEditor(project, repository, "src/share/ShareLink.kt", owner = owner) }
+    delay(2000)
+    /** Types one letter as the keyboard does, and says the length of the text before and after. */
+    suspend fun type(): String = withContext(Dispatchers.EDT) {
+      val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return@withContext "no editor"
+      val before = editor.document.textLength
+      val context = com.intellij.ide.DataManager.getInstance().getDataContext(editor.contentComponent)
+      runCatching { com.intellij.openapi.editor.actionSystem.TypedAction.getInstance().actionPerformed(editor, 'x', context) }
+      "$before->${editor.document.textLength}"
+    }
+    /** Asks the platform's converter to Windows line ends for the file in front, and says whether the bytes on disk changed. */
+    suspend fun convert(): String {
+      val before = withContext(Dispatchers.IO) { Files.readAllBytes(kotlin) }
+      val enabled = withContext(Dispatchers.EDT) {
+        val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return@withContext null
+        val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("ConvertToWindowsLineSeparators") ?: return@withContext null
+        val context = com.intellij.ide.DataManager.getInstance().getDataContext(editor.contentComponent)
+        val event = com.intellij.openapi.actionSystem.AnActionEvent.createEvent(action, context, null, "j3.dev", com.intellij.openapi.actionSystem.ActionUiKind.NONE, null)
+        com.intellij.openapi.actionSystem.ex.ActionUtil.updateAction(action, event)
+        val enabled = event.presentation.isEnabled
+        if (enabled) com.intellij.openapi.actionSystem.ex.ActionUtil.performAction(action, event)
+        enabled
+      }
+      delay(800)
+      val after = withContext(Dispatchers.IO) { Files.readAllBytes(kotlin) }
+      return "enabled=$enabled changed=${!before.contentEquals(after)}"
+    }
+    val seen = withContext(Dispatchers.EDT) {
+      val manager = FileEditorManager.getInstance(project)
+      val file = manager.selectedFiles.firstOrNull()
+      val editor = manager.selectedEditor
+      val icon = file?.let { com.intellij.util.IconUtil.getIcon(it, 0, project) }
+      "front=${file?.name} editor=${editor?.javaClass?.simpleName} writable=${file?.let { !j3.ui.files.UnlockedFiles.of(project).locked(it) }} " +
+      "icon=${if (icon is j3.ui.files.TypeMarkIcon || icon.toString().contains("TypeMarkIcon")) file?.let { j3.ui.right.typeMark(it.name).text } else icon?.javaClass?.simpleName} " +
+      "owner=${file?.let { j3.ui.files.ownerNow(it)?.threadId == thread.id }}"
+    }
+    LOG.info("j3 file-tab step: opened $seen")
+    val typed = type()
+    LOG.info("j3 file-tab step: typed $typed")
+    val converted = convert()
+    LOG.info("j3 file-tab step: converted $converted")
+    val status = j3.ui.J3StatusWidgetFactory.describe(project)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.let { j3.ui.files.UnlockedFiles.of(project).unlock(it) } }
+    delay(500)
+    val typedAfter = type()
+    val statusAfter = j3.ui.J3StatusWidgetFactory.describe(project)
+    withContext(Dispatchers.EDT) { com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments() }
+    LOG.info("j3 dev file-tab: $seen typed=$typed converter=[$converted] status=[$status] afterEditFile: typed=$typedAfter status=[$statusAfter]")
+  }
+
+  /**
+   * A trial: which plugins that are not bundled are loaded, whether Docker's is, and what the platform's Services
+   * window holds. The window is made available and shown for this run only.
+   */
+  private suspend fun services(project: Project) {
+    // Asked by name: the class that knows the plugins is in no module that j3 names.
+    val all = runCatching {
+      val core = Class.forName("com.intellij.ide.plugins.PluginManagerCore")
+      (core.getMethod("getLoadedPlugins").invoke(null) as List<*>).filterIsInstance<com.intellij.openapi.extensions.PluginDescriptor>()
+    }.getOrElse { emptyList() }
+    val plugins = all.filter { !it.isBundled }.map { "${it.pluginId.idString} ${it.version}" }
+    val found = all.firstOrNull { it.pluginId.idString == "Docker" }
+    val docker = if (found != null) "loaded" else "not loaded: no plugin with the id Docker is among the ${all.size} loaded plugins"
+    val contributors = runCatching {
+      com.intellij.openapi.extensions.ExtensionPointName.create<Any>("com.intellij.serviceViewContributor").extensionList.map { it.javaClass.simpleName }
+    }.getOrElse { listOf("extension point not there: ${it.javaClass.simpleName}") }
+    val (window, shownWindow) = withContext(Dispatchers.EDT) {
+      val window = ToolWindowManager.getInstance(project).getToolWindow("Services")
+      val before = "exists=${window != null} available=${window?.isAvailable}"
+      window?.setAvailable(true)
+      window?.show()
+      before to window
+    }
+    delay(3000)
+    val roots = withContext(Dispatchers.EDT) {
+      val model = shownWindow?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, javax.swing.JTree::class.java) }?.model
+      val top = model?.root
+      if (model == null || top == null) emptyList() else (0 until minOf(model.getChildCount(top), 10)).map { model.getChild(top, it).toString().take(60) }
+    }
+    LOG.info("j3 dev services: plugins=$plugins docker=$docker window=$window contributors=$contributors roots=$roots")
   }
 
   /** One tool window as `id anchor order visible available`. */

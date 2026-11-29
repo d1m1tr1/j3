@@ -56,10 +56,13 @@ internal class J3StatusWidgetFactory : StatusBarWidgetFactory {
 private val SHOWN = com.intellij.openapi.util.Key.create<String>("j3.status.shown")
 
 /** What is in front, from the tab in front and what the windows know about their thread. Reads only what is kept in memory. */
-internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?): Front? = when {
+internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?, owner: j3.ui.files.Owner? = null): Front? = when {
   file == null -> null
   // The windows follow the tab by a moment: nothing of the thread before is said for this one.
   file is ThreadVirtualFile -> state?.takeIf { it.threadId == file.threadId }?.let { Front.Thread(it.project, it.title, it.turns, it.planning) }
+  // A file says the project and the folder of whom its tab belongs to, not of whatever thread came to the front later.
+  file.isInLocalFileSystem && owner != null && owner.threadId != state?.threadId ->
+    Front.File(owner.project.trimEnd('/').substringAfterLast('/').ifEmpty { owner.project }, owner.folder, file.path, type = typeOf(file))
   file.isInLocalFileSystem -> Front.File(state?.project, state?.folder, file.path, type = typeOf(file))
   // The diff tab of a thread: the file it shows, under the thread's project. Nothing of another thread is said for it.
   file is j3.ui.diff.DiffTabFile -> state?.takeIf { it.threadId == file.threadId }?.let { thread ->
@@ -105,9 +108,13 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   private val working = part()
   private val context = part()
   private val fileType = part()
+
+  /** `read-only` for a file that is only read. Words, not a button. */
+  private val readOnly = part()
   private val panel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(14), 0)).apply {
     isOpaque = false
     add(fileType)
+    add(readOnly)
     add(needsYou)
     add(working)
     add(context)
@@ -165,7 +172,8 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
       kotlinx.coroutines.withContext(ui) {
         claimLeft(statusBar)
         front.value = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
-        combine(front, panels.state, threads.state) { file, thread, all -> Triple(file, thread, all) }.collect { (file, thread, all) -> show(file, thread, all) }
+        val unlocked = j3.ui.files.UnlockedFiles.of(project).unlocked.flow
+        combine(front, panels.state, threads.state, unlocked) { file, thread, all, _ -> Triple(file, thread, all) }.collect { (file, thread, all) -> show(file, thread, all) }
       }
     }
   }
@@ -198,14 +206,16 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   }
 
   private fun show(file: VirtualFile?, thread: ThreadPanelState?, threads: ThreadsPanelState) {
-    val front = frontOf(file, thread)
+    val local = file != null && file.isInLocalFileSystem && !file.isDirectory
+    val front = frontOf(file, thread, file?.takeIf { local }?.let { j3.ui.files.ownerNow(it) })
     val where = breadcrumbText(breadcrumb(front))
     crumbs.text = where
     set(fileType, fileTypeText(front))
+    set(readOnly, j3.ui.files.readOnlyText(local, file?.path, j3.ui.files.UnlockedFiles.of(project).unlocked.paths()))
     set(needsYou, needsYouText(threads.needsYouCount))
     set(working, workingText(threads.workingCount))
     set(context, contextText(contextShown((file as? ThreadVirtualFile)?.threadId, thread)))
-    project.putUserData(SHOWN, "where='$where' right=${listOf(fileType, needsYou, working, context).filter { it.isVisible }.map { it.text }}")
+    project.putUserData(SHOWN, "where='$where' right=${listOf(fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { it.text }}")
     panel.revalidate()
     panel.repaint()
   }

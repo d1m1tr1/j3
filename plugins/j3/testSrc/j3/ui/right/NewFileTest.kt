@@ -60,4 +60,30 @@ class NewFileTest {
     assertTrue(createNewFile(folder, "dangling") != null)
     assertFalse(Files.exists(dir.resolve("nowhere")))
   }
+
+  @Test
+  fun `a folder on the way that becomes a link while the file is made leads nowhere outside`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.resolve("work"))
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    Files.createDirectories(folder.resolve("d"))
+    // The folder was looked at and found inside; then it is put away and a link to another place stands there.
+    val refusal = createNewFile(folder, "d/sub/new.txt", afterLook = {
+      Files.delete(folder.resolve("d"))
+      Files.createSymbolicLink(folder.resolve("d"), outside)
+    })
+    assertEquals("The name leaves the thread's folder.", refusal)
+    assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
+  }
+
+  @Test
+  fun `a folder on the way that becomes a link after the folders were made is not written through`(@TempDir dir: Path) {
+    val folder = Files.createDirectories(dir.resolve("work"))
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    val refusal = createNewFile(folder, "d/new.txt", beforeWrite = {
+      Files.delete(folder.resolve("d"))
+      Files.createSymbolicLink(folder.resolve("d"), outside)
+    })
+    assertEquals("The name leaves the thread's folder.", refusal)
+    assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
+  }
 }
