@@ -20,6 +20,25 @@ import javax.swing.plaf.basic.BasicButtonUI
 
 private fun smooth(g: Graphics): Graphics2D = (g.create() as Graphics2D).apply { setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON) }
 
+/** How a button is drawn: its fill, null for none, its outline and its words, each as `0xRRGGBB`. */
+data class ButtonLook(val ground: Int?, val line: Int, val text: Int)
+
+/**
+ * The look of an [OutlineButton]. A button that is disabled has no fill, also the [main] one and one that is [on],
+ * a quiet outline, and words that are dimmer than those of an enabled button and still plainly readable on the panel.
+ */
+fun buttonLook(main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dark: Boolean): ButtonLook {
+  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
+  if (!enabled) return ButtonLook(null, of(j3.ui.J3Palette.line), of(j3.ui.J3Palette.disabledText))
+  if (main) return ButtonLook(of(j3.ui.J3Palette.accent), of(j3.ui.J3Palette.accent), of(j3.ui.J3Palette.onAccent))
+  val ground = when {
+    on -> of(j3.ui.J3Palette.selection)
+    hover -> of(j3.ui.J3Palette.hover)
+    else -> null
+  }
+  return ButtonLook(ground, of(j3.ui.J3Palette.strongLine), if (dark) 0xDFE1E5 else 0x000000)
+}
+
 /**
  * A button as the boards draw one: its words in a thin rounded outline. [main] fills it with the accent, for the
  * one main act of a row. [small] is the size of a control of a toolbar. [bare] has no outline: `Cancel`.
@@ -61,14 +80,24 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
 
   override fun updateUI() = setUI(BasicButtonUI())
 
+  override fun setEnabled(enabled: Boolean) {
+    super.setEnabled(enabled)
+    // A button that does nothing does not offer the hand.
+    cursor = if (enabled) Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else Cursor.getDefaultCursor()
+  }
+
   override fun paintComponent(g: Graphics) {
     val g2 = smooth(g)
     try {
+      com.intellij.ide.ui.UISettings.setupAntialiasing(g2)
       val arc = JBUI.scale(6) * 2
+      // A disabled button is drawn from its look alone; an enabled one in the colours of the theme, as before.
+      val off = if (isEnabled) null else buttonLook(main, on, enabled = false, hover = false, dark = !com.intellij.ui.JBColor.isBright())
       val ground = when {
-        main && isEnabled -> J3Colors.accent
+        off != null -> null
+        main -> J3Colors.accent
         on -> J3Colors.selection
-        model.isRollover && isEnabled && !bare -> J3Colors.hover
+        model.isRollover && !bare -> J3Colors.hover
         else -> null
       }
       if (ground != null) {
@@ -77,23 +106,33 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       }
       if (!bare) {
         g2.color = when {
+          off != null -> java.awt.Color(off.line)
           isFocusOwner -> JBUI.CurrentTheme.Focus.focusColor()
-          main && isEnabled -> J3Colors.accent
+          main -> J3Colors.accent
           small -> J3Colors.line
           else -> J3Colors.strongLine
         }
         g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
       }
+      // The words, once, in the middle of what the border leaves: where the platform's own painter put them, without
+      // its second, shifted pass for a disabled button.
+      g2.color = when {
+        off != null -> java.awt.Color(off.text)
+        main -> J3Colors.onAccent
+        bare -> J3Colors.dim
+        else -> UIUtil.getLabelForeground()
+      }
+      g2.font = font
+      val metrics = g2.fontMetrics
+      val box = insets
+      val words = text.orEmpty()
+      val x = box.left + (width - box.left - box.right - metrics.stringWidth(words)) / 2
+      val y = box.top + (height - box.top - box.bottom - metrics.height) / 2 + metrics.ascent
+      g2.drawString(words, x, y)
     }
     finally {
       g2.dispose()
     }
-    foreground = when {
-      main && isEnabled -> J3Colors.onAccent
-      bare -> J3Colors.dim
-      else -> UIUtil.getLabelForeground()
-    }
-    super.paintComponent(g)
   }
 }
 
