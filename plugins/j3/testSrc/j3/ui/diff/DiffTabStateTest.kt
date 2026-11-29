@@ -214,4 +214,22 @@ class DiffTabStateTest {
     // A repository that is not below the folder of the thread is none of its files.
     assertNull(diffSource("proto.txt", "/p/other", ChangeScope.UNCOMMITTED, null, listOf(inLib)))
   }
+
+  @Test
+  fun `the diff on screen does not stay for the same path in another repository`() {
+    org.junit.jupiter.api.Assertions.assertTrue(diffStays("lib/a", ChangeScope.UNCOMMITTED, "c1", "lib/a", ChangeScope.UNCOMMITTED, "c1", shownRoot = "/p/app/lib", root = "/p/app/lib"))
+    org.junit.jupiter.api.Assertions.assertFalse(diffStays("lib/a", ChangeScope.UNCOMMITTED, "c1", "lib/a", ChangeScope.UNCOMMITTED, "c1", shownRoot = "/p/app/lib", root = "/p/app"))
+    // While the list is read again the repository is not known: the diff stays.
+    org.junit.jupiter.api.Assertions.assertTrue(diffStays("lib/a", ChangeScope.UNCOMMITTED, "c1", "lib/a", ChangeScope.UNCOMMITTED, null, shownRoot = "/p/app/lib", root = null))
+  }
+
+  @Test
+  fun `a path that another repository of the place lists is once among the files, as a file of that repository`() {
+    val nested = j3.repos.Repo("/p/app/lib", "/p/app", "lib", j3.repos.RepoKind.SIBLING)
+    val inNested = j3.changes.RepoChanges(nested, "main", j3.changes.ThreadChanges(listOf(open("a")), null, base = "n1"))
+    val own = j3.changes.ThreadChanges(listOf(change("lib/a"), change("lib/b"), change("src/a.kt")), null, base = "c1")
+    assertEquals(listOf("lib/b", "src/a.kt"), withoutShadowed(own, "/p/app", listOf(inNested))?.files?.map { it.path })
+    assertEquals(own, withoutShadowed(own, "/p/app", emptyList()))
+    assertNull(withoutShadowed(null, "/p/app", listOf(inNested)))
+  }
 }

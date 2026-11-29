@@ -32,6 +32,13 @@ internal fun loadDiff(key: DiffKey, beforeKnown: Boolean, beforeText: String?): 
   val change = key.change
   val name = change.path.substringAfterLast('/')
   fun problem(text: String) = LoadedDiff(key, "", "", text)
+  // A file of another repository: the repository is a folder below the folder of the thread, reached through no
+  // link. One that was replaced by a link since it was found is not read, on either side.
+  if (key.root != key.workDir) {
+    val below = key.root.removePrefix(key.workDir.trimEnd('/') + "/")
+    val inside = below != key.root && below.isNotEmpty() && j3.changes.namesOf(below) != null && j3.repos.reachedWithoutLink(key.workDir, below)
+    if (!inside) return problem("${change.path} is not inside the thread's folder, so it is not shown.")
+  }
   if (change.binary) return problem("$name is a binary file, so it cannot be shown as a text diff.")
   val before = when {
     change.kind == ChangeKind.ADDED -> ""
@@ -40,8 +47,8 @@ internal fun loadDiff(key: DiffKey, beforeKnown: Boolean, beforeText: String?): 
   } ?: return problem("$name is too large to show as a text diff, or was binary before.")
   if (change.kind == ChangeKind.DELETED) return LoadedDiff(key, before, "", null)
   // The path is git's: a link is shown as the place it names, and a file only when it is inside the thread's folder.
-  // Read from the top of its repository down, with no link followed.
-  val now = changedText(Path.of(key.root), key.rel) ?: return problem("${change.path} is not inside the thread's folder, so it is not shown.")
+  // Read from the folder of the thread down, with no link followed: also the folder of the repository is no link then.
+  val now = changedText(Path.of(key.workDir), change.path) ?: return problem("${change.path} is not inside the thread's folder, so it is not shown.")
   return when (now) {
     is FileText.Text -> LoadedDiff(key, before, now.text, null)
     FileText.TooLarge -> problem("$name is too large to show as a text diff.")
@@ -49,3 +56,6 @@ internal fun loadDiff(key: DiffKey, beforeKnown: Boolean, beforeText: String?): 
     FileText.Missing -> problem("$name can no longer be found.")
   }
 }
+
+/** What the kept text of the file as it was belongs to: one file of one repository, measured from one commit. */
+internal fun beforePlace(key: DiffKey): List<String> = listOf(key.threadId, key.base, key.root, key.rel)

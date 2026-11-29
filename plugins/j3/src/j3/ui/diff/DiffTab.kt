@@ -98,7 +98,7 @@ import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
 /** The diff that is on screen: comments are made on this one, whatever is chosen by then. */
-private class ShownDiff(val threadId: String, val workDir: String, val path: String, val before: String, val after: String, val scope: ChangeScope, val base: String)
+private class ShownDiff(val threadId: String, val workDir: String, val path: String, val before: String, val after: String, val scope: ChangeScope, val base: String, val root: String)
 
 /**
  * The diff of a thread as an editor tab, as board 2 draws it: a toolbar, a label over each side, the two sides of
@@ -346,7 +346,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private var filling = false
 
   /** The file as it was, of the last diff read: it does not change while the thread, the commit and the path stay. */
-  private var beforeKept: Pair<Triple<String, String, String>, String?>? = null
+  private var beforeKept: Pair<List<String>, String?>? = null
 
   init {
     makePanel()
@@ -397,7 +397,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     scope.launch {
       wanted.collectLatest { key ->
         if (key == null) return@collectLatest
-        val place = Triple(key.threadId, key.base, key.change.path)
+        val place = beforePlace(key)
         val kept = beforeKept?.takeIf { it.first == place }
         // Interruptible: a file that the tab leaves stops the git command that reads for it.
         val read = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { loadDiff(key, kept != null, kept?.second) }
@@ -512,7 +512,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     val scopeNow = source?.scope ?: threadScope
     shownScope = scopeNow
     otherRepo = if (elsewhere) source?.root?.let { root -> state.repos.firstOrNull { it.root == root } }?.let { j3.repos.repoLabel(it, state.repos) } else null
-    ownFiles = own?.takeIf { it.problem == null }?.files.orEmpty()
+    ownFiles = withoutShadowed(own, state.folder, others)?.takeIf { it.problem == null }?.files.orEmpty()
     otherReads = others
     files = rows().filterIsInstance<j3.ui.right.ChangeRow.File>().map { it.change }
     // Known by its path in the folder of the thread, whichever repository it is in.
@@ -527,12 +527,12 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       wanted.value = null
       // While the list is read again, the diff of the same file in the same scope stays; anything else takes it off the screen.
       val on = shown
-      if (!(sentence == "" && diffStays(on?.path, on?.scope, on?.base, path, scopeNow, null))) clearDiff(sentence.orEmpty())
+      if (!(sentence == "" && diffStays(on?.path, on?.scope, on?.base, path, scopeNow, null, on?.root, source?.root))) clearDiff(sentence.orEmpty())
     }
     else {
       // Another file, scope or commit was chosen: the diff of before goes at once, and is not seen under the new labels.
       val on = shown
-      if (on != null && !diffStays(on.path, on.scope, on.base, path, scopeNow, base)) clearDiff("")
+      if (on != null && !diffStays(on.path, on.scope, on.base, path, scopeNow, base, on.root, source.root)) clearDiff("")
       // A hidden tab reads no file: the diff is read when the tab is back on screen.
       wanted.value = if (isShowing) DiffKey(threadId, state.folder, base, found, state.folderReads, scopeNow, root = source.root, rel = source.change.path) else null
     }
@@ -603,10 +603,10 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     }
     val current = shown
     // The same two texts of the same comparison: the diff stays as it is, with its scroll position and its selection.
-    if (current != null && current.threadId == key.threadId && current.path == key.change.path && current.scope == key.scope && current.base == key.base &&
+    if (current != null && current.threadId == key.threadId && current.path == key.change.path && current.scope == key.scope && current.base == key.base && current.root == key.root &&
         current.before == read.before && current.after == read.after) return
     closeComment()
-    shown = ShownDiff(key.threadId, key.workDir, key.change.path, read.before, read.after, key.scope, key.base)
+    shown = ShownDiff(key.threadId, key.workDir, key.change.path, read.before, read.after, key.scope, key.base, key.root)
     loaded = read
     request(read)
   }

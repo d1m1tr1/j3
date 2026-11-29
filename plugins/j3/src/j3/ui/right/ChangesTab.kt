@@ -746,7 +746,9 @@ internal class ChangesTab(
     // The thread's own files, with the moved pointers of its submodules above them, and a head for each other repository under them.
     val pointers = now.ownPointers.map { ChangeRow.Pointer(now.folder, it.path, j3.changes.pointerText(it), pointerKey(now.folder, it.path) !in choice.pointersOff) }
     val beside = if (now.others.isEmpty()) emptyList() else repoRows(now.others, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
-    fill(pointers + changeTree(state.files, grouped, choice.collapsed, now.viewed) + beside, state.selected)
+    // A path that another repository lists too is shown once, under that repository.
+    val ownFiles = j3.ui.diff.withoutShadowed(changes, now.folder, now.others)?.takeIf { it.problem == null }?.files ?: state.files
+    fill(pointers + changeTree(ownFiles, grouped, choice.collapsed, now.viewed) + beside, state.selected)
     showViewed(state.files.count { it.path in now.viewed }, state.files.size)
     showJunk(changes, choice.showJunk)
     showMerge(mergeButton(scope, now.branch, now.branchBase, changes?.takeIf { scope == ChangeScope.BRANCH && it.problem == null }?.ahead, merges.value[now.threadId] ?: j3.git.MergeState.Idle))

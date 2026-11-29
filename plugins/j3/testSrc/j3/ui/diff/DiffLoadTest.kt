@@ -51,4 +51,31 @@ class DiffLoadTest {
     assertEquals("", read.after)
     assertEquals("secret.txt can no longer be found.", read.problem)
   }
+
+  @Test
+  fun `a repository that became a link out of the folder of the thread is not read, on either side`() = withTempHome { home ->
+    val folder = home.toRealPath().resolve("many")
+    Files.createDirectories(folder)
+    // Outside the folder of the thread: a repository with the same file.
+    val outside = gitRepo(home.toRealPath().resolve("outside"))
+    Files.writeString(outside.resolve("README.md"), "secret now\n")
+    val head = git(outside, "rev-parse", "HEAD")
+    Files.createSymbolicLink(folder.resolve("backend"), outside)
+    val root = folder.resolve("backend").toString()
+    val key = DiffKey("t", folder.toString(), head, changed("backend/README.md"), 0, ChangeScope.UNCOMMITTED, root = root, rel = "README.md")
+    val read = loadDiff(key, beforeKnown = false, beforeText = null)
+    assertEquals("" to "", read.before to read.after)
+    assertEquals("backend/README.md is not inside the thread's folder, so it is not shown.", read.problem)
+    // Also a repository that is not below the folder at all.
+    val away = loadDiff(key.copy(root = outside.toString()), beforeKnown = false, beforeText = null)
+    assertEquals("backend/README.md is not inside the thread's folder, so it is not shown.", away.problem)
+  }
+
+  @Test
+  fun `the file as it was is kept for one file of one repository, and for no other of the same path`() {
+    val inParent = DiffKey("t", "/p/app", "c1", changed("lib/a"), 0, ChangeScope.UNCOMMITTED)
+    val inNested = DiffKey("t", "/p/app", "c1", changed("lib/a"), 0, ChangeScope.UNCOMMITTED, root = "/p/app/lib", rel = "a")
+    org.junit.jupiter.api.Assertions.assertNotEquals(beforePlace(inParent), beforePlace(inNested))
+    assertEquals(beforePlace(inParent), beforePlace(inParent.copy(reads = 9)))
+  }
 }

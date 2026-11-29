@@ -105,8 +105,21 @@ fun keyGoesToFile(focusInDiffTab: Boolean): Boolean = focusInDiffTab
  * again. For anything else the diff of before is taken off the screen at once, so it is never seen under the
  * name of another file or another scope.
  */
-fun diffStays(shownPath: String?, shownScope: ChangeScope?, shownBase: String?, path: String?, scope: ChangeScope, base: String?): Boolean =
-  shownPath != null && shownPath == path && shownScope == scope && (base == null || base == shownBase)
+fun diffStays(
+  shownPath: String?, shownScope: ChangeScope?, shownBase: String?, path: String?, scope: ChangeScope, base: String?,
+  /** The repository of the diff on screen, and the repository the tab goes on with: null while that is not known. */
+  shownRoot: String? = null, root: String? = null,
+): Boolean = shownPath != null && shownPath == path && shownScope == scope && (base == null || base == shownBase) && (root == null || root == shownRoot)
+
+/**
+ * The thread's [own] list without the files that another repository of the place lists under the same path in
+ * [folder]: such a path is shown once, as the file of that repository ([diffSource]).
+ */
+fun withoutShadowed(own: j3.changes.ThreadChanges?, folder: String, others: List<j3.changes.RepoChanges>): j3.changes.ThreadChanges? {
+  if (own == null || others.isEmpty()) return own
+  val kept = own.files.filter { diffSource(it.path, folder, ChangeScope.UNCOMMITTED, null, others) == null }
+  return if (kept.size == own.files.size) own else own.copy(files = kept)
+}
 
 /** How the toolbar of a diff tab says where the user is: in words, in numbers alone, or not at all. */
 enum class PositionShown { FULL, SHORT, NONE }
