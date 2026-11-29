@@ -137,6 +137,43 @@ class SkillsTest {
   }
 
   @Test
+  fun `a copy of a plugin that is a link to another plugin's copy is not that plugin's`() = withTempHome { temp ->
+    val home = temp.toRealPath().resolve("home")
+    val cache = home.resolve(".claude/plugins/cache")
+    val foreign = file(cache.resolve("market/other/1.0.0/skills/brainstorming/SKILL.md"))
+    // The version is a link to the version of another plugin: inside the cache, and not this plugin.
+    Files.createDirectories(cache.resolve("market/mine"))
+    Files.createSymbolicLink(cache.resolve("market/mine/1.0.0"), cache.resolve("market/other/1.0.0"))
+    assertNull(skillFile("mine:brainstorming", home, null))
+    // The plugin's folder is such a link.
+    Files.createSymbolicLink(cache.resolve("market/alias"), cache.resolve("market/other"))
+    assertNull(skillFile("alias:brainstorming", home, null))
+    assertEquals(foreign, skillFile("other:brainstorming", home, null))
+    // The cache itself may be a link, as the place of the user's skills may be.
+    val kept = file(temp.toRealPath().resolve("kept/market/superpowers/1.0.0/skills/planning/SKILL.md"))
+    val linked = temp.toRealPath().resolve("home2")
+    Files.createDirectories(linked.resolve(".claude/plugins"))
+    Files.createSymbolicLink(linked.resolve(".claude/plugins/cache"), temp.toRealPath().resolve("kept"))
+    assertEquals(kept, skillFile("superpowers:planning", linked, null))
+  }
+
+  @Test
+  fun `the skills folder that was checked is the one the file must lie in, also when a link has taken its place since`() = withTempHome { temp ->
+    val home = temp.toRealPath().resolve("home")
+    val cache = home.resolve(".claude/plugins/cache")
+    val own = cache.resolve("market/mine/1.0.0/skills")
+    val real = file(own.resolve("planning/SKILL.md"))
+    assertEquals(real, skillFileIn(own, own, "planning"))
+    // Checked, and then changed for a link to the skills of another plugin: what is found there is not given.
+    file(cache.resolve("market/other/1.0.0/skills/planning/SKILL.md"))
+    Files.delete(real)
+    Files.delete(real.parent)
+    Files.delete(own)
+    Files.createSymbolicLink(own, cache.resolve("market/other/1.0.0/skills"))
+    assertNull(skillFileIn(own, own, "planning"))
+  }
+
+  @Test
   fun `the file given is the real one, and its text is read only while no link stands in its way`() = withTempHome { temp ->
     val home = temp.toRealPath().resolve("home")
     val kept = temp.toRealPath().resolve("kept")
