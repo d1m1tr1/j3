@@ -49,7 +49,9 @@ class JunkTest {
     assertEquals("out/\r\nbuild/\r\n.DS_Store\r\n*.orig\r\n", gitignoreWith("out/\r\nbuild/\r\n", listOf(".DS_Store", "*.orig")))
     assertEquals("out/\r\nbuild/\r\n.DS_Store\r\n", gitignoreWith("out/\r\nbuild/", listOf(".DS_Store")))
     // A line that is there is not added again, whatever stands around it; each line is added once.
-    assertEquals("  .DS_Store  \n*.orig\n", gitignoreWith("  .DS_Store  \n", listOf(".DS_Store", "*.orig", "*.orig")))
+    assertEquals(".DS_Store  \n*.orig\n", gitignoreWith(".DS_Store  \n", listOf(".DS_Store", "*.orig", "*.orig")))
+    // Spaces before a line are part of what git reads: such a line is another line.
+    assertEquals("  .DS_Store\n.DS_Store\n", gitignoreWith("  .DS_Store\n", listOf(".DS_Store")))
     assertNull(gitignoreWith(".DS_Store\n*.orig\n", listOf(".DS_Store", "*.orig")))
     assertNull(gitignoreWith("*.orig\r\n.DS_Store", listOf(".DS_Store")))
     assertNull(gitignoreWith("anything", emptyList()))
@@ -68,6 +70,37 @@ class JunkTest {
     assertEquals("Added 2 lines to .gitignore.", gitignoreNote(GitignoreWrite.Added(2)))
     assertEquals("Added 1 line to .gitignore.", gitignoreNote(GitignoreWrite.Added(1)))
     assertEquals(".gitignore has these lines already.", gitignoreNote(GitignoreWrite.Nothing))
+  }
+
+  @Test
+  fun `a gitignore file that changes between its read and its write is not written from what was read`() = withTempHome { home ->
+    val top = home.toRealPath()
+    // Written over, by an agent, after j3 read it: the new lines would be joined to a line j3 never saw.
+    val folder = Files.createDirectories(top.resolve("work"))
+    val file = Files.writeString(folder.resolve(".gitignore"), "out/\n")
+    assertEquals(GitignoreWrite.Failed, addToGitignore(folder, listOf(".DS_Store")) { Files.writeString(file, "build/") })
+    assertEquals("build/", Files.readString(file))
+    // Changed for another file of that name: the other file is not written, and j3 does not say that it was.
+    val other = Files.createDirectories(top.resolve("other"))
+    val swapped = Files.writeString(other.resolve(".gitignore"), "out/\n")
+    assertEquals(GitignoreWrite.Failed, addToGitignore(other, listOf(".DS_Store")) {
+      Files.delete(swapped)
+      Files.writeString(swapped, "mine\n")
+    })
+    assertEquals("mine\n", Files.readString(swapped))
+    // Changed for a link.
+    val linked = Files.createDirectories(top.resolve("linked"))
+    val target = Files.writeString(top.resolve("target.txt"), "kept\n")
+    val name = Files.writeString(linked.resolve(".gitignore"), "out/\n")
+    assertEquals(GitignoreWrite.Failed, addToGitignore(linked, listOf(".DS_Store")) {
+      Files.delete(name)
+      Files.createSymbolicLink(name, target)
+    })
+    assertEquals("kept\n", Files.readString(target))
+    // Left alone, the write goes through.
+    val calm = Files.createDirectories(top.resolve("calm"))
+    assertEquals(GitignoreWrite.Added(1), addToGitignore(calm, listOf(".DS_Store")) {})
+    assertEquals(".DS_Store\n", Files.readString(calm.resolve(".gitignore")))
   }
 
   @Test
@@ -90,6 +123,16 @@ class JunkTest {
     assertEquals(GitignoreWrite.Failed, addToGitignore(odd, listOf(".DS_Store")))
     assertEquals(GitignoreWrite.Failed, addToGitignore(top.resolve("no-folder"), listOf(".DS_Store")))
     assertEquals(".gitignore could not be written.", gitignoreNote(GitignoreWrite.Failed))
+    // Something that is no file and would hold an open for good.
+    val pipe = Files.createDirectories(top.resolve("pipe"))
+    check(ProcessBuilder("mkfifo", pipe.resolve(".gitignore").toString()).start().waitFor() == 0)
+    assertEquals(GitignoreWrite.Failed, addToGitignore(pipe, listOf(".DS_Store")))
+    // The folder itself is a link: what it leads to is not the thread's folder, and is not written.
+    val real = Files.createDirectories(top.resolve("real"))
+    Files.createSymbolicLink(top.resolve("linked"), real)
+    assertEquals(GitignoreWrite.FolderLink, addToGitignore(top.resolve("linked"), listOf(".DS_Store")))
+    assertEquals(false, Files.exists(real.resolve(".gitignore")))
+    assertEquals("The folder of this thread is a link, so j3 did not write .gitignore.", gitignoreNote(GitignoreWrite.FolderLink))
     // A file too long to read as a list of lines is left as it is.
     val long = Files.createDirectories(top.resolve("long"))
     Files.writeString(long.resolve(".gitignore"), "x\n".repeat(600_000))
