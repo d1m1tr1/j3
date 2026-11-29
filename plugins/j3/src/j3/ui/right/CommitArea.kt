@@ -160,8 +160,19 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     message.document.addDocumentListener(object : DocumentAdapter() {
       override fun textChanged(e: DocumentEvent) {
         if (!filling) actions.drafted(CommitDraft(message.text, amend.isSelected))
-        // The box grows and shrinks with the text.
+        // The box grows and shrinks with the text. The scroll pane ends a validation: the area itself is laid out again.
         messageScroll.revalidate()
+        this@CommitArea.revalidate()
+      }
+    })
+    // A text wraps into other rows at another width: the height is worked out again for the width the box has now.
+    message.addComponentListener(object : java.awt.event.ComponentAdapter() {
+      private var width = -1
+      override fun componentResized(e: java.awt.event.ComponentEvent) {
+        if (message.width == width) return
+        width = message.width
+        messageScroll.revalidate()
+        this@CommitArea.revalidate()
       }
     })
     message.addFocusListener(object : java.awt.event.FocusAdapter() {
