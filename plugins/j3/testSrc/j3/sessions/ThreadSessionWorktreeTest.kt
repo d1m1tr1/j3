@@ -441,4 +441,52 @@ class ThreadSessionWorktreeTest {
     Files.move(away, Path.of(mine.path))
     assertEquals("A  staged.txt", git(Path.of(mine.path), "status", "--porcelain").trimEnd())
   }
+
+  @Test
+  fun `with a line break in the folder of the worktrees a folder is made again, and another branch's entry at the place is still kept`() = withTempHome { home ->
+    val real = home.toRealPath()
+    val repo = real.resolve("repo")
+    gitRepo(repo)
+    val worktrees = WorktreeManager(real.resolve("work\ntrees"))
+    val mine = worktrees.create(repo.toString(), "mine")
+    val other = worktrees.create(repo.toString(), "other")
+    Files.writeString(Path.of(other.path).resolve("staged.txt"), "only in the index")
+    git(Path.of(other.path), "add", "staged.txt")
+    // Git's own stale entry of this folder and this branch is recognised, and the folder is made.
+    Path.of(mine.path).toFile().deleteRecursively()
+    worktrees.recreate(repo.toString(), mine.path, mine.branch)
+    assertEquals(mine.branch, git(Path.of(mine.path), "branch", "--show-current"))
+    assertEquals("A  staged.txt", git(Path.of(other.path), "status", "--porcelain").trimEnd())
+    // The same place as the worktree of another branch, out of reach: that entry is somebody else's and stays.
+    git(repo, "worktree", "remove", "--force", mine.path)
+    git(repo, "worktree", "add", "-b", "theirs", mine.path)
+    Files.writeString(Path.of(mine.path).resolve("staged.txt"), "theirs")
+    git(Path.of(mine.path), "add", "staged.txt")
+    val away = real.resolve("away")
+    Files.move(Path.of(mine.path), away)
+    assertEquals("Git lists ${mine.path} as the worktree of the branch theirs, so nothing was made.",
+                 runCatching { worktrees.recreate(repo.toString(), mine.path, mine.branch) }.exceptionOrNull()?.message)
+    assertFalse(Path.of(mine.path).exists())
+    Files.move(away, Path.of(mine.path))
+    assertEquals("A  staged.txt", git(Path.of(mine.path), "status", "--porcelain").trimEnd())
+  }
+
+  @Test
+  fun `a place git has no entry for is made without overriding anything`() = withTempHome { home ->
+    val real = home.toRealPath()
+    val repo = real.resolve("repo")
+    gitRepo(repo)
+    val worktrees = WorktreeManager(real.resolve("worktrees"))
+    val mine = worktrees.create(repo.toString(), "mine")
+    Path.of(mine.path).toFile().deleteRecursively()
+    git(repo, "worktree", "prune")
+    val asked = ArrayList<List<String>>()
+    worktrees.beforeGit = { _, args -> asked += args; null }
+    worktrees.recreate(repo.toString(), mine.path, mine.branch)
+    assertEquals(listOf("worktree", "add", mine.path, mine.branch), asked.last())
+    // With the stale entry of this branch there, that one entry is overridden.
+    Path.of(mine.path).toFile().deleteRecursively()
+    worktrees.recreate(repo.toString(), mine.path, mine.branch)
+    assertEquals(listOf("worktree", "add", "-f", mine.path, mine.branch), asked.last())
+  }
 }

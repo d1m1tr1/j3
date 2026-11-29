@@ -20,6 +20,38 @@ data class WorktreeStatus(val exists: Boolean, val uncommittedFiles: Int, val un
   val safeToRemove: Boolean get() = !exists || (uncommittedFiles == 0 && unsavedCommits == 0)
 }
 
+/** One worktree as git lists it: its folder, the branch checked out in it when there is one, and whether it is on no branch. */
+data class WorktreeEntry(val path: String, val branch: String?, val detached: Boolean)
+
+/** The worktrees in the answer [listed] of `git worktree list --porcelain -z`. */
+fun worktreeEntries(listed: String): List<WorktreeEntry> {
+  // A record is the fields of one worktree, each ended by NUL; an empty field ends the record. A path is taken whole:
+  // it may hold a line break, and then a line of it can read like a field.
+  val entries = ArrayList<WorktreeEntry>()
+  var path: String? = null
+  var branch: String? = null
+  var detached = false
+  fun close() {
+    path?.let { entries += WorktreeEntry(it, branch, detached) }
+    path = null
+    branch = null
+    detached = false
+  }
+  for (field in listed.split('\u0000')) {
+    when {
+      field.isEmpty() -> close()
+      field.startsWith("worktree ") -> {
+        close()
+        path = field.removePrefix("worktree ")
+      }
+      field.startsWith("branch refs/heads/") -> branch = field.removePrefix("branch refs/heads/")
+      field == "detached" -> detached = true
+    }
+  }
+  close()
+  return entries
+}
+
 /** Something about a worktree went wrong. The message is written for the user. */
 class WorktreeException(message: String) : Exception(message)
 
@@ -130,23 +162,25 @@ class WorktreeManager(
     if (parent != null) Files.createDirectories(parent)
     // The folder as git writes it: its parent as it really is, and its name.
     val mine = setOf(folder.toAbsolutePath().normalize().toString(), runCatching { parent?.toRealPath()?.resolve(folder.fileName)?.toString() }.getOrNull())
-    val listed = read(repository, "worktree", "list", "--porcelain")
+    val listed = read(repository, "worktree", "list", "--porcelain", "-z")
     if (!listed.ok) throw WorktreeException("git could not list the worktrees of $repository, so nothing was made.")
-    var at: String? = null
-    for (line in listed.output.lines()) {
-      if (line.startsWith("worktree ")) at = line.removePrefix("worktree ")
-      if (line == "branch refs/heads/$branch" && at != null && at !in mine) {
-        throw WorktreeException("The branch $branch is checked out in $at, so it is not checked out a second time.")
+    var stale = false
+    for (entry in worktreeEntries(listed.output)) {
+      if (entry.path !in mine) {
+        if (entry.branch == branch) throw WorktreeException("The branch $branch is checked out in ${entry.path}, so it is not checked out a second time.")
+        continue
       }
       // The entry git has for this very place is overridden below: only when it is the entry of this branch. An entry
       // of another branch, or of no branch, is somebody else's worktree, with an index of its own.
-      if (at != null && at in mine && (line.startsWith("branch ") || line == "detached") && line != "branch refs/heads/$branch") {
-        val theirs = if (line == "detached") "no branch" else "the branch " + line.removePrefix("branch refs/heads/")
+      if (entry.branch != branch) {
+        val theirs = if (entry.branch == null) "no branch" else "the branch ${entry.branch}"
         throw WorktreeException("Git lists $path as the worktree of $theirs, so nothing was made.")
       }
+      stale = true
     }
-    // `-f` once: it overrides the entry of this very path, whose folder is missing. It does not override a lock.
-    git(repository, "worktree", "add", "-f", path, branch).orThrow()
+    // `-f` only over the one entry that was matched: this very path, on this branch, whose folder is missing. It does
+    // not override a lock. With no such entry nothing is overridden, whatever git finds at the place meanwhile.
+    if (stale) git(repository, "worktree", "add", "-f", path, branch).orThrow() else git(repository, "worktree", "add", path, branch).orThrow()
   }
 
   /**
@@ -320,7 +354,8 @@ class WorktreeManager(
     catch (_: GitUnavailable) {
       throw WorktreeException("git was not found. Install git to use worktrees.")
     }
-    return GitResult(run.ok, run.output, run.errors)
+    // A NUL-separated answer is kept as it is: what stands at its ends belongs to its fields.
+    return GitResult(run.ok, if ("-z" in args) run.stdout.decodeToString() else run.output, run.errors)
   }
 
   private companion object {
