@@ -116,6 +116,27 @@ class SkillsTest {
   }
 
   @Test
+  fun `a plugin's skill lies in that plugin's own skills, not merely among the plugins`() = withTempHome { temp ->
+    val home = temp.toRealPath().resolve("home")
+    val cache = home.resolve(".claude/plugins/cache")
+    // Another plugin's skill, inside the cache: a link to it from this plugin's skills is not this plugin's skill.
+    val foreign = file(cache.resolve("market/other/1.0.0/skills/brainstorming/SKILL.md"))
+    Files.createDirectories(cache.resolve("market/superpowers/1.0.0/skills"))
+    Files.createSymbolicLink(cache.resolve("market/superpowers/1.0.0/skills/brainstorming"), foreign.parent)
+    assertNull(skillFile("superpowers:brainstorming", home, null))
+    // The file alone being such a link is no better.
+    Files.createDirectories(cache.resolve("market/superpowers/1.0.0/skills/planning"))
+    Files.createSymbolicLink(cache.resolve("market/superpowers/1.0.0/skills/planning/SKILL.md"), foreign)
+    assertNull(skillFile("superpowers:planning", home, null))
+    // The plugin's skills folder being a link to another plugin's is not looked into.
+    Files.createDirectories(cache.resolve("market/linked/1.0.0"))
+    Files.createSymbolicLink(cache.resolve("market/linked/1.0.0/skills"), cache.resolve("market/other/1.0.0/skills"))
+    assertNull(skillFile("linked:brainstorming", home, null))
+    // Its own skill is found as before.
+    assertEquals(foreign, skillFile("other:brainstorming", home, null))
+  }
+
+  @Test
   fun `the file given is the real one, and its text is read only while no link stands in its way`() = withTempHome { temp ->
     val home = temp.toRealPath().resolve("home")
     val kept = temp.toRealPath().resolve("kept")

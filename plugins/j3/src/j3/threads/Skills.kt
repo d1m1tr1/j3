@@ -50,7 +50,8 @@ private val PART = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 /**
  * The file of the skill the agent calls [name], when it is found where Claude keeps skills: in the thread's
- * [folder], then in the user's [home], and for a skill of a plugin in the newest copy of that plugin. Null when it
+ * [folder], then in the user's [home], and for a skill of a plugin in the newest copy of that plugin,
+ * and there only in that plugin's own skills. Null when it
  * is not found, and for any name that is not plain names: a name is the agent's text, and is made into a path only
  * when each part of it can be nothing but the name of one folder. Only names of folders are read, never a file.
  * The file is given as the path it really has, with no link in it. Asks the file system: not for the UI thread.
@@ -61,12 +62,12 @@ fun skillFile(name: String, home: Path, folder: Path?): Path? {
   val skill = parts.last()
   // The file must lie in the place it was looked for in, as that place really is: a link in it that leads somewhere
   // else is not followed. The place itself may be a link: the user keeps skills where the user likes.
-  fun fileIn(skills: Path, root: Path = skills): Path? {
+  fun fileIn(skills: Path): Path? {
     val file = skills.resolve(skill).resolve("SKILL.md")
     if (!Files.isRegularFile(file)) return null
     return try {
       // The real file is what is given: the path through the place could lead elsewhere a moment later.
-      file.toRealPath().takeIf { it.startsWith(root.toRealPath()) }
+      file.toRealPath().takeIf { it.startsWith(skills.toRealPath()) }
     }
     catch (_: IOException) {
       null
@@ -79,7 +80,20 @@ fun skillFile(name: String, home: Path, folder: Path?): Path? {
   val cache = home.resolve(".claude").resolve("plugins").resolve("cache")
   return folders(cache).flatMap { folders(it.resolve(parts[0])) }
     .sortedByDescending { runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) }
-    .firstNotNullOfOrNull { fileIn(it.resolve("skills"), cache) }
+    .firstNotNullOfOrNull { copy -> ownSkills(copy, cache)?.let { fileIn(it) } }
+}
+
+/**
+ * The skills folder of the plugin's [copy], as the path it really has; null when the copy is not really inside the
+ * [cache] of plugins, or its `skills` is a link to another place (another plugin's skills are inside the cache too).
+ */
+private fun ownSkills(copy: Path, cache: Path): Path? = try {
+  val real = copy.toRealPath()
+  val skills = copy.resolve("skills").toRealPath()
+  skills.takeIf { real.startsWith(cache.toRealPath()) && it == real.resolve("skills") }
+}
+catch (_: IOException) {
+  null
 }
 
 /** The folders in [dir], at most [LISTED] of them, among its first entries; none when it cannot be listed. */
