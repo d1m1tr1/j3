@@ -166,8 +166,9 @@ class ChangesReader(
       val tip = branchTip(workDir, baseBranch) ?: return@oneGitAtATime problem("The branch $baseBranch is gone, so there is nothing to compare with.")
       val head = headNow(workDir) ?: return@oneGitAtATime problem("This repository has no commit yet, so there is nothing to compare with.")
       // What two commits have in common does not change: it is asked once for the two, and the folder is read each time.
-      val key = Triple(workDir, tip, head)
-      val known = synchronized(LEFT_AT) { LEFT_AT[key] }
+      // Not in a clone without its whole history: more of the history can arrive, and the answer for the same two commits changes.
+      val key = Triple(workDir, tip, head).takeIf { wholeHistory(Path.of(workDir)) }
+      val known = key?.let { synchronized(LEFT_AT) { LEFT_AT[it] } }
       val left = known ?: run {
         // Two ids: git answers with the last commit that both have, and with nothing at all when they have none.
         val merged = branchGit(workDir, "merge-base", tip, head)
@@ -177,14 +178,15 @@ class ChangesReader(
           // A clone without its whole history lacks the commit, which is not to say that there is none.
           val shallow = unrelated && branchGit(workDir, "rev-parse", "--is-shallow-repository").let { it.ok && it.output == "true" }
           return@oneGitAtATime problem(
-            if (shallow) "The history of this repository is not available here (shallow clone), so this branch cannot be compared with $baseBranch."
+            // Said so that it is true also for two branches that have nothing in common anywhere.
+            if (shallow) "The history of this repository is not all here (shallow clone), so j3 cannot tell where this branch left $baseBranch."
             else if (unrelated) "This branch and $baseBranch have no commit in common, so they cannot be compared."
             else "j3 could not find the commit where this branch left $baseBranch, so they cannot be compared."
           )
         }
         val ahead = branchGit(workDir, "rev-list", "--count", "$start..$head", "--").takeIf { it.ok }?.output?.toIntOrNull()
         // Kept only when both are known: a count that failed is asked for again.
-        LeftAt(start, ahead).also { if (ahead != null) synchronized(LEFT_AT) { LEFT_AT[key] = it } }
+        LeftAt(start, ahead).also { if (ahead != null && key != null) synchronized(LEFT_AT) { LEFT_AT[key] = it } }
       }
       val changes = readNow(workDir, left.start)
       if (changes.problem == null) changes.copy(ahead = left.ahead) else changes
@@ -192,6 +194,24 @@ class ChangesReader(
     catch (_: GitUnavailable) {
       problem("git was not found, so changes cannot be listed.")
     }
+  }
+
+  /**
+   * Whether the repository of the checkout at [folder] has its whole history: it has no file `shallow`, which git
+   * keeps beside the objects of a clone that lacks some. Read from the files, with no git command. False when that
+   * cannot be told.
+   */
+  private fun wholeHistory(folder: Path): Boolean = try {
+    fun named(file: Path, prefix: String): String? =
+      Files.newInputStream(file).use { String(it.readNBytes(GIT_FILE_BYTES), Charsets.UTF_8) }.lineSequence().firstOrNull()?.trim()?.removePrefix(prefix)?.trim()?.takeIf { it.isNotEmpty() }
+    val dotGit = folder.resolve(".git")
+    // A worktree has a file there that names its own folder inside the repository, and that folder names the repository.
+    val own = if (Files.isDirectory(dotGit)) dotGit else named(dotGit, "gitdir:")?.let { folder.resolve(it).normalize() }
+    val common = own?.let { dir -> dir.resolve("commondir").takeIf { Files.isRegularFile(it) }?.let { named(it, "")?.let { name -> dir.resolve(name).normalize() } } ?: dir }
+    common != null && Files.isDirectory(common.resolve("objects")) && !Files.exists(common.resolve("shallow"), LinkOption.NOFOLLOW_LINKS)
+  }
+  catch (_: Exception) {
+    false
   }
 
   /** Where two commits left each other: the last commit that both have, and the commits the second has since. */
@@ -540,6 +560,9 @@ class ChangesReader(
   private companion object {
     /** The most pairs of commits whose common commit is kept. */
     const val LEFT_AT_KEPT = 64
+
+    /** The most that is read of a file of git that names a folder. */
+    const val GIT_FILE_BYTES = 4096
 
     /** By folder and the two commits. The pairs asked for longest ago go first. Used under its own lock. */
     val LEFT_AT = object : LinkedHashMap<Triple<String, String, String>, LeftAt>(16, 0.75f, true) {

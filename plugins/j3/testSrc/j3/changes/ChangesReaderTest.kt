@@ -106,7 +106,7 @@ class ChangesReaderTest {
     git(repo.parent, "clone", "-q", "--depth", "1", "--no-single-branch", "--branch", "j3/work", "file://$repo", shallow.toString())
     git(shallow, "branch", "-q", "main", "origin/main")
     assertEquals(
-      ThreadChanges(emptyList(), "The history of this repository is not available here (shallow clone), so this branch cannot be compared with main."),
+      ThreadChanges(emptyList(), "The history of this repository is not all here (shallow clone), so j3 cannot tell where this branch left main."),
       reader.readBranch(shallow.toString(), "main"),
     )
     // The whole history has the commit.
@@ -140,6 +140,38 @@ class ChangesReaderTest {
     val fourth = watched().readBranch(repo.toString(), "main")
     assertEquals(1, fourth.ahead)
     assertEquals(3 to 3, asked("merge-base") to asked("rev-list"))
+  }
+
+  @Test
+  fun `in a shallow clone nothing about its history is kept, because more of the history can arrive`() = withRepo { repo, _ ->
+    git(repo, "checkout", "-q", "-b", "j3/work")
+    Files.writeString(repo.resolve("work.txt"), "w\n")
+    commit(repo, "work")
+    // The branch and the commit it left main at are both in the clone.
+    val shallow = repo.parent.resolve("shallow")
+    git(repo.parent, "clone", "-q", "--depth", "2", "--no-single-branch", "--branch", "j3/work", "file://$repo", shallow.toString())
+    git(shallow, "branch", "-q", "main", "origin/main")
+    val seen = ArrayList<List<String>>()
+    fun watched() = ChangesReader().also { it.beforeBranchGit = { args -> seen += args } }
+    fun asked(command: String) = seen.count { it.first() == command }
+    assertEquals(1, watched().readBranch(shallow.toString(), "main").ahead)
+    assertEquals(1, watched().readBranch(shallow.toString(), "main").ahead)
+    assertEquals(2 to 2, asked("merge-base") to asked("rev-list"))
+    // The whole history is here now: from here on the answer is kept.
+    git(shallow, "fetch", "-q", "--unshallow")
+    assertEquals(1, watched().readBranch(shallow.toString(), "main").ahead)
+    assertEquals(1, watched().readBranch(shallow.toString(), "main").ahead)
+    assertEquals(3 to 3, asked("merge-base") to asked("rev-list"))
+    // A worktree of a shallow repository is shallow too.
+    val other = repo.parent.resolve("shallow2")
+    git(repo.parent, "clone", "-q", "--depth", "2", "--no-single-branch", "--branch", "j3/work", "file://$repo", other.toString())
+    git(other, "branch", "-q", "main", "origin/main")
+    val tree = repo.parent.resolve("tree")
+    git(other, "worktree", "add", "-q", "-b", "j3/more", tree.toString())
+    seen.clear()
+    assertEquals(1, watched().readBranch(tree.toString(), "main").ahead)
+    assertEquals(1, watched().readBranch(tree.toString(), "main").ahead)
+    assertEquals(2 to 2, asked("merge-base") to asked("rev-list"))
   }
 
   @Test
