@@ -102,6 +102,14 @@
             description="Fold the unchanged lines of the diff of Changes, or show them again"/>
     <action id="j3.Changes.DiffOptions" class="j3.ui.right.DiffOptionsAction" text="Diff Options"
             description="Choose how the diff of Changes is compared and drawn"/>
+    <action id="j3.Changes.Refresh" class="j3.ui.right.RefreshChangesAction" text="Refresh Changes"
+            description="Read the folder of the thread again"/>
+    <action id="j3.Changes.GroupByFolder" class="j3.ui.right.GroupChangesAction" text="Group Changes by Folder"
+            description="List the changed files of Changes in groups, one for each folder, or as one list"/>
+    <action id="j3.Changes.ExpandAll" class="j3.ui.right.ExpandAllChangesAction" text="Expand All Groups of Changes"
+            description="Open every group of changed files in Changes"/>
+    <action id="j3.Changes.CollapseAll" class="j3.ui.right.CollapseAllChangesAction" text="Collapse All Groups of Changes"
+            description="Close every group of changed files in Changes"/>
     <action id="j3.FindInThread" class="j3.ui.chat.FindInThreadAction" text="Find in Thread" description="Find text in the conversation in front">
       <keyboard-shortcut keymap="$default" first-keystroke="control F"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta F" replace-all="true"/>

@@ -63,14 +63,6 @@ class ChangesTabStateTest {
   }
 
   @Test
-  fun `a file's counts are written by its kind`() {
-    assertEquals("+38 −4", changeTag(change("a", 38, 4)))
-    assertEquals("new +11", changeTag(change("a", 11, 0, ChangeKind.ADDED)))
-    assertEquals("deleted", changeTag(change("a", 0, 9, ChangeKind.DELETED)))
-    assertEquals("binary", changeTag(change("a", 0, 0, binary = true)))
-  }
-
-  @Test
   fun `the comment button names the lines`() {
     assertEquals("Comment on line 41", commentRange(41, 41))
     assertEquals("Comment on lines 41–42", commentRange(41, 42))

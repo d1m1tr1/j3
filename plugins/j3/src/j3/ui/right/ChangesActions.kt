@@ -31,6 +31,10 @@ internal fun changesIcon(name: String): Icon = when (name) {
   "collapse" -> AllIcons.Actions.Collapseall
   "expand" -> AllIcons.Actions.Expandall
   "options" -> AllIcons.General.GearPlain
+  "refresh" -> J3Icons.Refresh
+  "group" -> AllIcons.Actions.GroupByPackage
+  "expandAll" -> AllIcons.Actions.Expandall
+  "collapseAll" -> AllIcons.Actions.Collapseall
   else -> AllIcons.General.Warning
 }
 
@@ -56,6 +60,45 @@ internal class ChangesIconButton(val id: String, action: AnAction) :
   }
 }
 
+/** The Changes window that an action is about: the one the focus is in, or the one of the project when it is shown. */
+private fun changesTabOf(e: AnActionEvent): ChangesTab? {
+  val focused = e.getData(PlatformCoreDataKeys.CONTEXT_COMPONENT)
+  generateSequence(focused) { it.parent }.firstNotNullOfOrNull { it as? ChangesTab }?.let { return it }
+  val project = e.project?.takeIf { J3Workspace.isWorkspace(it) } ?: return null
+  val window = ToolWindowManager.getInstance(project).getToolWindow(J3Window.CHANGES.id)?.takeIf { it.isVisible } ?: return null
+  return UIUtil.findComponentOfType(window.component, ChangesTab::class.java)
+}
+
+/**
+ * An action of the header of Changes. Its button says what [changesHeaderActions] says for it. The platform adds
+ * the key of the action to the tooltip itself.
+ */
+internal abstract class ChangesHeaderAction(private val id: String) : DumbAwareAction() {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  final override fun update(e: AnActionEvent) {
+    val tab = changesTabOf(e)
+    val view = tab?.headerView(id)
+    e.presentation.isVisible = view != null
+    e.presentation.isEnabled = view?.enabled == true
+    if (view != null) {
+      e.presentation.icon = changesIcon(view.icon)
+      e.presentation.text = view.hover
+      com.intellij.openapi.actionSystem.Toggleable.setSelected(e.presentation, id == CHANGES_GROUP && tab.grouped)
+    }
+  }
+
+  final override fun actionPerformed(e: AnActionEvent) {
+    val tab = changesTabOf(e) ?: return
+    if (tab.headerView(id)?.enabled == true) tab.performHeader(id)
+  }
+}
+
+internal class RefreshChangesAction : ChangesHeaderAction(CHANGES_REFRESH)
+internal class GroupChangesAction : ChangesHeaderAction(CHANGES_GROUP), com.intellij.openapi.actionSystem.Toggleable
+internal class ExpandAllChangesAction : ChangesHeaderAction(CHANGES_EXPAND_ALL)
+internal class CollapseAllChangesAction : ChangesHeaderAction(CHANGES_COLLAPSE_ALL)
+
 /**
  * An action of the Changes window. The window decides whether it runs: see [changesActions] and [changesActionRuns].
  * The palette and a button reach the window when it is shown. A key reaches it with the focus inside it.
@@ -63,13 +106,7 @@ internal class ChangesIconButton(val id: String, action: AnAction) :
 internal abstract class ChangesAction(private val id: String) : DumbAwareAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
-  private fun tab(e: AnActionEvent): ChangesTab? {
-    val focused = e.getData(PlatformCoreDataKeys.CONTEXT_COMPONENT)
-    generateSequence(focused) { it.parent }.firstNotNullOfOrNull { it as? ChangesTab }?.let { return it }
-    val project = e.project?.takeIf { J3Workspace.isWorkspace(it) } ?: return null
-    val window = ToolWindowManager.getInstance(project).getToolWindow(J3Window.CHANGES.id)?.takeIf { it.isVisible } ?: return null
-    return UIUtil.findComponentOfType(window.component, ChangesTab::class.java)
-  }
+  private fun tab(e: AnActionEvent): ChangesTab? = changesTabOf(e)
 
   private fun runs(tab: ChangesTab, e: AnActionEvent): Boolean {
     val focused = e.getData(PlatformCoreDataKeys.CONTEXT_COMPONENT)

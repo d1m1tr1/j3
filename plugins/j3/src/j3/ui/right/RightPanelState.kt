@@ -23,7 +23,8 @@ class RightPanelController(
    * measured since the thread started. With no [path], [notice] says why the file is not shown.
    */
   fun showFile(threadId: String, path: String?, notice: String?) {
-    choose(threadId) { ChangesChoice(ChangeScope.SINCE_START, path ?: it.selected, notice) }
+    // The group of the file is opened: the file is in sight.
+    choose(threadId) { it.copy(scope = ChangeScope.SINCE_START, selected = path ?: it.selected, notice = notice, collapsed = path?.let { asked -> groupOf(asked) }?.let { group -> it.collapsed - group } ?: it.collapsed) }
     showChanges()
   }
 

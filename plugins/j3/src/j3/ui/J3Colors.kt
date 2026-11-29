@@ -85,6 +85,9 @@ object J3Palette {
 
   /** A link. */
   val link = Shade(0x2F5BD3, 0x6B9BFA)
+
+  /** The tick of a changed file that was viewed. */
+  val tick = Shade(0x3F7D4E, 0x7FB08A)
 }
 
 /**
@@ -107,6 +110,7 @@ object J3Colors {
   val window: JBColor = themed(ThemeKeys.WINDOW, J3Palette.window)
   val markGround: JBColor = of(J3Palette.markGround)
   val markText: JBColor = of(J3Palette.markText)
+  val tick: JBColor = of(J3Palette.tick)
 }
 
 /** The theme's keys for the colours of [J3Palette] that a theme has. */

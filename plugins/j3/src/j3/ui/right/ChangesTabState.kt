@@ -81,9 +81,13 @@ fun changesSummary(scope: ChangeScope, changes: ThreadChanges?, sinceStart: Thre
 
 /**
  * What the user picked in a thread's Changes tab. [selected] is a path relative to the thread's folder. [notice] is a
- * line about a file that was asked for and cannot be shown.
+ * line about a file that was asked for and cannot be shown. Kept in memory, for as long as the thread is there.
  */
-data class ChangesChoice(val scope: ChangeScope = ChangeScope.SINCE_START, val selected: String? = null, val notice: String? = null)
+data class ChangesChoice(
+  val scope: ChangeScope = ChangeScope.SINCE_START, val selected: String? = null, val notice: String? = null,
+  /** The groups that are closed, each by its key ([ChangeRow.Folder.key]). Every group is open at first. */
+  val collapsed: Set<String> = emptySet(),
+)
 
 /**
  * What the Changes tab shows. [selected] is one of [files], or null. [note] is a line above the list: a problem
@@ -118,14 +122,6 @@ fun changesTabState(scope: ChangeScope, changes: ThreadChanges?, selected: Strin
   // The totals of a list that was cut off, or that leaves files out, are not the totals of the changes.
   val totals = if (files.isEmpty() || changes.notListed > 0 || changes.unnamed > 0) "" else "+${changes.added} −${changes.removed}"
   return ChangesTabState(scope, files, totals, shown, notes.joinToString(" ").ifEmpty { null })
-}
-
-/** The counts of one changed file, as its row shows them. */
-fun changeTag(change: FileChange): String = when {
-  change.binary -> "binary"
-  change.kind == ChangeKind.ADDED -> "new +${change.added}"
-  change.kind == ChangeKind.DELETED -> "deleted"
-  else -> "+${change.added} −${change.removed}"
 }
 
 /** The text of the button that comments on lines [startLine] to [endLine], counted from 1. */
@@ -170,7 +166,7 @@ fun pushTooltip(running: Boolean): String =
   if (running) "Push: a push of this thread is running. Wait until it ends" else "Push the branch of this thread. j3 shows what goes where and asks first"
 
 /** The names an [ActionView] gives its icon. The window maps each to a picture. */
-val CHANGES_ICONS: Set<String> = setOf("previous", "next", "comment", "openInEditor", "collapse", "expand", "options")
+val CHANGES_ICONS: Set<String> = setOf("previous", "next", "comment", "openInEditor", "collapse", "expand", "options", "refresh", "group", "expandAll", "collapseAll")
 
 /**
  * One icon button as it is drawn. [id] is the id of its action in `plugin.xml`. [icon] is one of [CHANGES_ICONS].

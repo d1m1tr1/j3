@@ -1,8 +1,6 @@
 package j3.ui.windows
 
-import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.components.service
-import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
@@ -35,10 +33,9 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     content.setDisposer(changes)
     content.isCloseable = false
     toolWindow.contentManager.addContent(content)
-    // Beside the title: which changes are listed. At the right: read the folder again.
+    // Beside the title: which changes are listed. At the right: read the folder again, and how the files are listed.
     (toolWindow as? ToolWindowEx)?.setTabActions(ScopeAction(changes::scopeMenu, changes::scopeShownNow, changes::pickScope))
-    toolWindow.setTitleActions(listOf(object : DumbAwareAction("Refresh", "Read the folder of the thread again", J3Icons.Refresh) {
-      override fun actionPerformed(e: AnActionEvent) = changes.refresh()
-    }))
+    val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+    toolWindow.setTitleActions(j3.ui.right.CHANGES_HEADER_IDS.mapNotNull { manager.getAction(it) })
   }
 }

@@ -49,7 +49,6 @@ import j3.review.commentTarget
 import j3.ui.chat.J3_DIFF_PATH
 import j3.ui.chat.J3_DIFF_THREAD
 import j3.ui.panel.ThreadPanelState
-import j3.ui.panel.changeName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -115,34 +114,84 @@ internal fun plainText(): JBTextArea = JBTextArea().apply {
   isFocusable = false
 }
 
-/** One changed file as a row: its name, the folder dim, and its counts at the right. */
-private class ChangeRow : JPanel(BorderLayout()), ListCellRenderer<FileChange> {
-  private val name = SimpleColoredComponent()
-  private val tag = SimpleColoredComponent()
-
-  /** A dot marks a file that still has something uncommitted. It says nothing where every file listed is uncommitted. */
-  var dots = true
+/**
+ * One row of the list as board 2 draws it. A group: a chevron, a folder, the folder's name and the number of its
+ * files. A file: the icon of its type, its name in the colour of its status, a tick when it is viewed, and its
+ * counts. The row that is picked has a rounded ground.
+ */
+private class ChangeRowView : JPanel(BorderLayout(JBUI.scale(6), 0)), ListCellRenderer<ChangeRow> {
+  private val chevron = JBLabel()
+  private val name = SimpleColoredComponent().apply { isOpaque = false; iconTextGap = JBUI.scale(6); ipad = JBUI.emptyInsets(); myBorder = null }
+  private val tag = SimpleColoredComponent().apply { isOpaque = false; ipad = JBUI.emptyInsets(); myBorder = null }
+  private var picked = false
 
   init {
-    border = JBUI.Borders.empty(2, 6)
-    name.isOpaque = false
-    tag.isOpaque = false
+    isOpaque = false
+    add(chevron, BorderLayout.WEST)
     add(name, BorderLayout.CENTER)
     add(tag, BorderLayout.EAST)
   }
 
-  override fun getListCellRendererComponent(list: JList<out FileChange>, value: FileChange, index: Int, selected: Boolean, focused: Boolean): Component {
-    val (file, folder) = changeName(value.path)
-    val text = UIUtil.getListForeground(selected, focused)
-    val dim = if (selected) SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, text) else SimpleTextAttributes.GRAYED_ATTRIBUTES
+  override fun getListCellRendererComponent(list: JList<out ChangeRow>, value: ChangeRow, index: Int, selected: Boolean, focused: Boolean): Component {
+    picked = selected
+    val small = SimpleTextAttributes.STYLE_SMALLER
+    val dim = SimpleTextAttributes(small, J3Colors.dim)
     name.clear()
-    if (dots) name.append(if (value.committed) "   " else "● ", dim)
-    name.append(file, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, text))
-    if (folder.isNotEmpty()) name.append("  $folder", dim)
     tag.clear()
-    tag.append(changeTag(value), dim)
-    background = UIUtil.getListBackground(selected, focused)
+    when (value) {
+      is ChangeRow.Folder -> {
+        border = JBUI.Borders.empty(3, 6)
+        chevron.icon = if (value.open) AllIcons.General.ArrowDown else AllIcons.General.ArrowRight
+        chevron.isVisible = true
+        name.icon = AllIcons.Nodes.Folder
+        name.append(value.label, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, UIUtil.getListForeground()))
+        name.append("  ${value.count}", dim)
+      }
+      is ChangeRow.File -> {
+        // Under the name of its group, as drawn. A file in no group stands under the icons of the groups.
+        val grouped = value.folder.isEmpty() && '/' in value.change.path
+        border = JBUI.Borders.empty(3, if (grouped) FILE_INDENT else TOP_INDENT, 3, 6)
+        chevron.isVisible = false
+        name.icon = FileTypeManager.getInstance().getFileTypeByFileName(value.change.path.substringAfterLast('/')).icon
+        name.append(value.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, statusColor(value.change.kind) ?: UIUtil.getListForeground()))
+        if (value.folder.isNotEmpty()) name.append("  ${value.folder}", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim))
+        if (value.viewed) tag.append("✓  ", SimpleTextAttributes(small, J3Colors.tick))
+        val (added, removed) = changeCounts(value.change)
+        added?.let { tag.append(it, SimpleTextAttributes(small, J3Colors.green)) }
+        if (added != null && removed != null) tag.append(" ", dim)
+        removed?.let { tag.append(it, SimpleTextAttributes(small, J3Colors.red)) }
+        changeWord(value.change)?.let { tag.append(it, dim) }
+      }
+    }
     return this
+  }
+
+  override fun paintComponent(g: java.awt.Graphics) {
+    if (picked) {
+      val g2 = g.create() as java.awt.Graphics2D
+      try {
+        g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+        g2.color = J3Colors.selection
+        val arc = JBUI.scale(4) * 2
+        g2.fillRoundRect(0, 0, width, height, arc, arc)
+      }
+      finally {
+        g2.dispose()
+      }
+    }
+    super.paintComponent(g)
+  }
+
+  private companion object {
+    val FILE_INDENT get() = 40
+    val TOP_INDENT get() = 22
+
+    /** The colour the theme gives a file of this status. */
+    fun statusColor(kind: ChangeKind): java.awt.Color? = when (kind) {
+      ChangeKind.ADDED -> com.intellij.openapi.vcs.FileStatus.ADDED.color
+      ChangeKind.MODIFIED -> com.intellij.openapi.vcs.FileStatus.MODIFIED.color
+      ChangeKind.DELETED -> com.intellij.openapi.vcs.FileStatus.DELETED.color
+    }
   }
 }
 
@@ -184,13 +233,19 @@ internal class ChangesTab(
   /** What [summaryLine] says, for whoever checks the window without looking at it. */
   private var summaryText = ""
   private val note = plainText()
-  private val files = CollectionListModel<FileChange>()
-  private val row = ChangeRow()
-  private val list = JBList(files).apply {
+  private val rows = CollectionListModel<ChangeRow>()
+  private val list = JBList(rows).apply {
     selectionMode = ListSelectionModel.SINGLE_SELECTION
-    cellRenderer = row
+    cellRenderer = ChangeRowView()
     emptyText.text = ""
+    border = JBUI.Borders.empty(0, 6)
+    // The row draws its own ground, rounded.
+    selectionBackground = background
   }
+
+  /** Whether the files are listed in groups, one for each folder. Kept for the application. */
+  var grouped: Boolean = com.intellij.ide.util.PropertiesComponent.getInstance().getBoolean(GROUPED_KEY, true)
+    private set
   private val listScroll = JBScrollPane(list).apply { border = JBUI.Borders.customLine(JBColor.border(), 1, 0, 1, 0) }
   private val cards = CardLayout()
   private val center = JPanel(cards)
@@ -296,9 +351,37 @@ internal class ChangesTab(
 
     list.addListSelectionListener { event ->
       if (filling || event.valueIsAdjusting) return@addListSelectionListener
-      val picked = list.selectedValue ?: return@addListSelectionListener
-      thread?.threadId?.let { id -> choices.choose(id) { it.copy(selected = picked.path, notice = null) } }
+      // A group that is picked changes nothing: the file that is shown stays.
+      val picked = list.selectedValue as? ChangeRow.File ?: return@addListSelectionListener
+      thread?.threadId?.let { id -> choices.choose(id) { it.copy(selected = picked.change.path, notice = null) } }
     }
+    list.addMouseListener(object : java.awt.event.MouseAdapter() {
+      override fun mouseClicked(e: java.awt.event.MouseEvent) {
+        if (e.button != java.awt.event.MouseEvent.BUTTON1) return
+        val at = list.locationToIndex(e.point).takeIf { it >= 0 && list.getCellBounds(it, it)?.contains(e.point) == true } ?: return
+        (rows.getElementAt(at) as? ChangeRow.Folder)?.let { toggle(it.key) }
+      }
+    })
+    // A group opens and closes with the arrows, and with Enter and Space, as a folder of a tree does.
+    fun onKey(key: Int, act: (ChangeRow.Folder) -> Unit) = list.registerKeyboardAction(
+      { (list.selectedValue as? ChangeRow.Folder)?.let(act) }, javax.swing.KeyStroke.getKeyStroke(key, 0), javax.swing.JComponent.WHEN_FOCUSED,
+    )
+    onKey(java.awt.event.KeyEvent.VK_ENTER) { toggle(it.key) }
+    onKey(java.awt.event.KeyEvent.VK_SPACE) { toggle(it.key) }
+    onKey(java.awt.event.KeyEvent.VK_LEFT) { if (it.open) toggle(it.key) }
+    onKey(java.awt.event.KeyEvent.VK_RIGHT) { if (!it.open) toggle(it.key) }
+    list.addMouseListener(object : com.intellij.ui.PopupHandler() {
+      override fun invokePopup(comp: Component, x: Int, y: Int) {
+        val at = list.locationToIndex(java.awt.Point(x, y)).takeIf { it >= 0 && list.getCellBounds(it, it)?.contains(x, y) == true } ?: return
+        val file = rows.getElementAt(at) as? ChangeRow.File ?: return
+        list.selectedIndex = at
+        val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
+        for ((label, act) in rowMenu(file)) group.add(object : com.intellij.openapi.project.DumbAwareAction(label) {
+          override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = act()
+        })
+        ActionManager.getInstance().createActionPopupMenu(ROW_MENU, group).component.show(comp, x, y)
+      }
+    })
     addHierarchyListener { event ->
       if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) render(threadState.value, lastBusy)
     }
@@ -327,7 +410,7 @@ internal class ChangesTab(
 
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
-    "files=${files.items.map { it.path }} selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
+    "files=${state?.files?.map { it.path }.orEmpty()} rows=${describeRows()} grouped=$grouped header=[${describeHeader()}] selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
     "note=${state?.note} diff=${shown?.path} viewer=${viewer != null} " +
     "push='${pushText.text}' pushButton=${pushButton.isVisible} branch='${branchLine.text}' toolbar=[${describeToolbar()}] " +
     "commit=${if (commitButton.isVisible) "'${commitButton.toolTipText}'" else "hidden"} pushTip='${pushButton.toolTipText}' message='${message.text}' status='${status.text}'"
@@ -336,6 +419,54 @@ internal class ChangesTab(
   fun describeToolbar(): String = buttons.filter { toolbar.isVisible && it.isVisible }.joinToString(", ") {
     "${it.id.removePrefix("j3.Changes.")} ${if (it.presentation.isEnabled) "on" else "off"} '${it.presentation.text}'"
   }
+
+  /** The rows of the list, each as a word: a group as `[label count]` with `+` when it is closed, a file as its name and counts. */
+  fun describeRows(): List<String> = rows.items.map { row ->
+    when (row) {
+      is ChangeRow.Folder -> "[${row.label} ${row.count}${if (row.open) "" else " +"}]"
+      is ChangeRow.File -> listOfNotNull(row.name, if (row.viewed) "✓" else null, changeCounts(row.change).first, changeCounts(row.change).second, changeWord(row.change)).joinToString(" ")
+    }
+  }
+
+  /** The buttons of the header: the action of each without the prefix of its id, whether it can be pressed, and its tooltip. */
+  fun describeHeader(): String = CHANGES_HEADER_IDS.mapNotNull { headerView(it) }.joinToString(", ") { "${it.id.removePrefix("j3.Changes.")} ${if (it.enabled) "on" else "off"} '${it.hover}'" }
+
+  /** The button of the header action [id] as it would be drawn now. Null when it is not drawn. */
+  fun headerView(id: String): ActionView? = changesHeaderActions(thread != null, grouped, groupKeys(state?.files.orEmpty()).size).firstOrNull { it.id == id }
+
+  /** Does what the action [id] of the header does. The caller has checked that it can run. */
+  fun performHeader(id: String) {
+    val now = thread
+    when (id) {
+      CHANGES_REFRESH -> refresh()
+      CHANGES_GROUP -> {
+        grouped = !grouped
+        com.intellij.ide.util.PropertiesComponent.getInstance().setValue(GROUPED_KEY, grouped, true)
+      }
+      CHANGES_EXPAND_ALL -> now?.let { choices.choose(it.threadId) { choice -> choice.copy(collapsed = emptySet()) } }
+      CHANGES_COLLAPSE_ALL -> now?.let { choices.choose(it.threadId) { choice -> choice.copy(collapsed = groupKeys(state?.files.orEmpty())) } }
+    }
+    render(threadState.value, lastBusy)
+  }
+
+  private fun toggle(key: String) {
+    val id = thread?.threadId ?: return
+    choices.choose(id) { it.copy(collapsed = toggled(it.collapsed, key)) }
+  }
+
+  /** What the menu of the row of a file offers, in its order: each with what it does. */
+  private fun rowMenu(row: ChangeRow.File): List<Pair<String, () -> Unit>> {
+    val path = row.change.path
+    return listOfNotNull(
+      "Open Diff" to { thread?.threadId?.let { id -> choices.choose(id) { it.copy(selected = path, notice = null) } }; Unit },
+      // A file that is gone has nothing to open.
+      ("Open in Editor" to { openInEditor(path) }).takeIf { row.change.kind != ChangeKind.DELETED },
+      "Copy Path" to { thread?.let { com.intellij.openapi.ide.CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(Path.of(it.folder, path).toString())) }; Unit },
+    )
+  }
+
+  /** The labels of the menu of the row of [path], for whoever checks the window without looking at it. */
+  fun describeRowMenu(path: String): List<String> = rows.items.filterIsInstance<ChangeRow.File>().firstOrNull { it.change.path == path }?.let { row -> rowMenu(row).map { it.first } }.orEmpty()
 
   /** For the dev command that tries the comment out: selects all of the diff, opens the box and adds [text]. */
   fun commentOnAll(text: String) {
@@ -435,8 +566,7 @@ internal class ChangesTab(
     note.text = state.note.orEmpty()
     note.isVisible = state.note != null
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
-    row.dots = state.scope == ChangeScope.SINCE_START
-    fill(state.files, state.selected)
+    fill(changeTree(state.files, grouped, choice.collapsed, emptySet()), state.selected)
     commitButton.isVisible = true
     val change = state.files.firstOrNull { it.path == state.selected }
     val base = changes?.base
@@ -454,14 +584,17 @@ internal class ChangesTab(
     repaint()
   }
 
-  private fun fill(changes: List<FileChange>, selected: String?) {
+  /** Puts [wanted] into the list. The row of the [selected] file is picked, unless a group is: that one stays picked. */
+  private fun fill(wanted: List<ChangeRow>, selected: String?) {
     filling = true
     try {
-      if (files.items != changes) files.replaceAll(changes)
-      val at = changes.indexOfFirst { it.path == selected }
+      val group = (list.selectedValue as? ChangeRow.Folder)?.key
+      if (rows.items != wanted) rows.replaceAll(wanted)
+      val at = wanted.indexOfFirst { it is ChangeRow.Folder && it.key == group }.takeIf { group != null && it >= 0 }
+        ?: wanted.indexOfFirst { it is ChangeRow.File && it.change.path == selected }
       if (at < 0) list.clearSelection() else if (list.selectedIndex != at) list.selectedIndex = at
-      list.visibleRowCount = changes.size.coerceIn(1, MAX_ROWS)
-      listScroll.isVisible = changes.isNotEmpty()
+      list.visibleRowCount = wanted.size.coerceIn(1, MAX_ROWS)
+      listScroll.isVisible = wanted.isNotEmpty()
     }
     finally {
       filling = false
@@ -672,10 +805,10 @@ internal class ChangesTab(
     }
   }
 
-  /** Opens the selected file itself in the editor area, where it can be edited. */
-  private fun openInEditor() {
+  /** Opens the file at [path] itself in the editor area, where it can be edited: the selected file when none is given. */
+  private fun openInEditor(path: String? = state?.selected) {
     val now = thread ?: return
-    val path = state?.selected ?: return
+    if (path == null) return
     scope.launch {
       val opened = openInEditor(project, now.folder, path) { thread?.threadId == now.threadId && thread?.folder == now.folder }
       if (!opened && thread?.threadId == now.threadId) status.text = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
@@ -686,5 +819,7 @@ internal class ChangesTab(
     const val MESSAGE = "message"
     const val DIFF = "diff"
     const val MAX_ROWS = 8
+    const val GROUPED_KEY = "j3.changes.grouped"
+    const val ROW_MENU = "j3.Changes.RowMenu"
   }
 }
