@@ -442,7 +442,11 @@ fun commitDoneText(done: CommitResult.Done): String =
  * The commits of the threads. One commit per thread runs at a time. [commit] runs git: [start] is not for the UI
  * thread, and it returns when the commit is over.
  */
-class Commits(private val commit: (workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String?) -> CommitResult) {
+class Commits(
+  /** For an amend of one given commit: [expectedHead] goes with its own request, and with no other. Without it, such an amend runs as any other. */
+  private val commitExpecting: ((workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String?, expectedHead: String) -> CommitResult)? = null,
+  private val commit: (workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String?) -> CommitResult,
+) {
   private val runners = HashMap<String, Thread>()
   private val _states = MutableStateFlow<Map<String, CommitState>>(emptyMap())
 
@@ -456,14 +460,14 @@ class Commits(private val commit: (workDir: String, selection: CommitSelection, 
   }
 
   /** Commits for the thread and says how it ended. Null, and nothing runs, while a commit of the thread runs. */
-  fun start(threadId: String, workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String?): CommitResult? {
+  fun start(threadId: String, workDir: String, selection: CommitSelection, message: String, amend: Boolean, base: String?, expectedHead: String? = null): CommitResult? {
     synchronized(this) {
       if (stateOf(threadId) is CommitState.Running) return null
       runners[threadId] = Thread.currentThread()
       set(threadId, CommitState.Running)
     }
     val result = try {
-      commit(workDir, selection, message, amend, base)
+      if (expectedHead != null && commitExpecting != null) commitExpecting(workDir, selection, message, amend, base, expectedHead) else commit(workDir, selection, message, amend, base)
     }
     catch (e: Exception) {
       // What went wrong inside is not shown: it can hold an address with a secret in it.

@@ -143,4 +143,12 @@ class GitLogFollowStateTest {
     org.junit.jupiter.api.Assertions.assertFalse(rootNamesShown(setOf("/p/a")))
     org.junit.jupiter.api.Assertions.assertFalse(rootNamesShown(emptySet()))
   }
+
+  @Test
+  fun `the names of the repositories are set when other roots are shown or the log is a new one, and a choice by hand stays until then`() {
+    org.junit.jupiter.api.Assertions.assertTrue(rootNamesDue(lastRoots = null, roots = setOf("/a", "/b"), sameLog = true))
+    org.junit.jupiter.api.Assertions.assertTrue(rootNamesDue(lastRoots = setOf("/a"), roots = setOf("/a", "/b"), sameLog = true))
+    org.junit.jupiter.api.Assertions.assertTrue(rootNamesDue(lastRoots = setOf("/a", "/b"), roots = setOf("/a", "/b"), sameLog = false))
+    org.junit.jupiter.api.Assertions.assertFalse(rootNamesDue(lastRoots = setOf("/a", "/b"), roots = setOf("/a", "/b"), sameLog = true))
+  }
 }

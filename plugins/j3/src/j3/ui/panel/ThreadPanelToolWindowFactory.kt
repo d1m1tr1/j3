@@ -223,10 +223,10 @@ internal class ThreadPanelController(private val project: Project, private val s
   val pushes = j3.git.Pushes({ workDir, branch -> j3.git.pushPlan(workDir, branch) }, { workDir, branch, address -> j3.git.pushBranch(workDir, branch, address) })
 
   /** The commits of the threads, made with the user's own git. Declared before `init`, whose coroutines use it. */
-  val commits = j3.git.Commits { workDir, selection, message, amend, base -> j3.git.commitFiles(workDir, selection, message, amend, base, expectedHead = expectedHeads.remove(workDir)) }
-
-  /** For an amend in a repository that is not the thread's own: the one commit that may be amended, by the folder, for the commit that starts next. */
-  private val expectedHeads = java.util.concurrent.ConcurrentHashMap<String, String>()
+  val commits = j3.git.Commits(
+    commitExpecting = { workDir, selection, message, amend, base, expectedHead -> j3.git.commitFiles(workDir, selection, message, amend, base, expectedHead = expectedHead) },
+    commit = { workDir, selection, message, amend, base -> j3.git.commitFiles(workDir, selection, message, amend, base) },
+  )
 
   /** Counts the ticks of Amend: what is read of a last commit is taken by the tick that asked for it alone. */
   private val amendTicks = java.util.concurrent.atomic.AtomicLong()
@@ -518,9 +518,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       }
       val base = if (root == null) thread.baseCommit else headBefore?.takeIf { draft.amend }?.let { ownCommits.parentOf(threadId, folder, it) }
       // The commit operation itself amends this very commit, or nothing.
-      if (root != null && draft.amend && headBefore != null) expectedHeads[folder] = headBefore else expectedHeads.remove(folder)
-      val result = commits.start(thread.id, folder, selection, draft.message, draft.amend, base)
-      expectedHeads.remove(folder)
+      val result = commits.start(thread.id, folder, selection, draft.message, draft.amend, base, expectedHead = headBefore.takeIf { root != null && draft.amend })
       if (result is j3.git.CommitResult.Done) {
         if (root != null) {
           // The commit that was made, by its whole id, and what it stands on: the parent of the commit it replaced when it was amended.

@@ -140,7 +140,10 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
     // The platform's own column of root names: on while more than one repository is shown, so a row says more than a colour.
     val names = rootNamesShown(next.roots)
     val shows = com.intellij.vcs.log.impl.CommonUiProperties.SHOW_ROOT_NAMES
-    if (ui.properties.exists(shows) && ui.properties.get(shows) != names) ui.properties.set(shows, names)
+    if (rootNamesDue(namesFor?.second, next.roots, namesFor?.first?.get() === ui)) {
+      if (ui.properties.exists(shows) && ui.properties.get(shows) != names) ui.properties.set(shows, names)
+      namesFor = java.lang.ref.WeakReference(ui) to next.roots
+    }
     // Nothing is new: the same roots are wanted of a log with the same roots, and the same branches.
     if (next.roots == setRoots && known.keys == knownThen && next.branches == askedBranches) return
     val before = ui.filterUi.filters
@@ -180,6 +183,9 @@ internal class GitLogFollow(private val project: Project, private val scope: Cor
    */
   private fun mainLog(): com.intellij.vcs.log.ui.MainVcsLogUi? =
     com.intellij.vcs.log.impl.VcsLogContentUtil.findLogUi(project, com.intellij.vcs.log.ui.MainVcsLogUi::class.java, false) { it.id == com.intellij.vcs.log.impl.VcsLogManager.MAIN_LOG_ID }
+
+  /** The log and the roots that the names of the repositories were last set for. */
+  private var namesFor: Pair<java.lang.ref.WeakReference<com.intellij.vcs.log.ui.MainVcsLogUi>, Set<String>>? = null
 
   /** True while j3 itself sets the filters of the log: a change then is not the user's. */
   private var applying = false

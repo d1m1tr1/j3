@@ -554,4 +554,14 @@ class CommitTest {
     assertEquals(theirs, head(repo))
     assertEquals("another's", git(repo, "log", "-1", "--format=%B").trim())
   }
+
+  @Test
+  fun `the commit that an amend expects goes with its own request, whatever another thread commits in the same folder`() {
+    val seen = java.util.Collections.synchronizedList(ArrayList<Pair<String, String?>>())
+    val commits = Commits({ _, _, message, _, _, expected -> seen += message to expected; CommitResult.Done("e", "main", 0, amended = true) }) { _, _, _, _, _ -> seen += "plain" to null; CommitResult.Done("p", "main", 0) }
+    commits.start("A", "/work", CommitSelection(emptyList(), emptyList(), null), "of A", amend = true, base = "b", expectedHead = "aaa")
+    commits.start("B", "/work", CommitSelection(listOf("x"), emptyList(), null), "of B", amend = false, base = "b")
+    commits.start("C", "/work", CommitSelection(emptyList(), emptyList(), null), "of C", amend = true, base = "b", expectedHead = "ccc")
+    assertEquals(listOf("of A" to "aaa", "plain" to null, "of C" to "ccc"), seen.toList())
+  }
 }

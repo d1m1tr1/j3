@@ -98,3 +98,9 @@ fun rootFilterFor(wanted: Set<String>, known: Set<String>): Set<String>? = wante
 
 /** Whether the log names the repository on each row: only while it shows more than one. With one, the name says nothing. */
 fun rootNamesShown(roots: Set<String>): Boolean = roots.size > 1
+
+/**
+ * Whether j3 sets the names of the repositories on the log now: when other [roots] are shown than at the last time
+ * ([lastRoots]), or the log is a new one. Between those the user's own choice in the log's settings stays.
+ */
+fun rootNamesDue(lastRoots: Set<String>?, roots: Set<String>, sameLog: Boolean): Boolean = !sameLog || lastRoots != roots
