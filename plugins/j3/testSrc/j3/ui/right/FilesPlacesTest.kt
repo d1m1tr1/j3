@@ -181,4 +181,47 @@ class FilesPlacesTest {
     // A file whose name starts like a repository's stays.
     assertEquals(listOf("a/b.kt", "a/b/x.kt"), withRepoFiles(listOf("a"), listOf("a" to listOf("b", "b.kt"), "a/b" to listOf("x.kt"))))
   }
+
+  @Test
+  fun `git is asked only for a repository that is in the folder, and by its real path`() {
+    val below = listOf(
+      "" to repo("/work/j3", "/work/j3"), "libs" to repo("/work/j3/libs", "/work/j3", RepoKind.SUBMODULE), "libs/deep" to repo("/work/j3/libs/deep", "/work/j3", RepoKind.SUBMODULE),
+      "raw" to repo("/work/j3/raw", "/work/j3", RepoKind.SUBMODULE, initialised = false), "web" to repo("/work/j3/web", "/work/j3", RepoKind.SUBMODULE),
+    )
+    val reals = mapOf("/work/j3/libs" to "/elsewhere/libs", "/work/j3/libs/deep" to "/elsewhere/libs/deep", "/work/j3/raw" to "/private/work/j3/raw", "/work/j3/web" to "/private/work/j3/web")
+    val asked = ArrayList<String>()
+    val read = readRepos(
+      "/private/work/j3", below, real = { reals[it] },
+      note = { root, repo -> asked += "note $root"; if (repo.initialised) "main" else "not initialised" }, files = { root -> asked += "files $root"; listOf("a.ts") },
+    )
+    // Nothing is asked of the repository that leads out, of the one below it, or by a path that was not resolved.
+    assertEquals(listOf("files /private/work/j3/web", "note /private/work/j3/raw", "note /private/work/j3/web"), asked.sorted())
+    assertEquals(mapOf("libs" to LEADS_ELSEWHERE, "raw" to "not initialised", "web" to "main"), read.notes)
+    assertEquals(listOf("libs" to emptyList(), "libs/deep" to emptyList(), "raw" to emptyList(), "web" to listOf("a.ts")), read.files)
+    assertEquals(setOf("libs", "libs/deep"), read.blocked)
+    // A folder that cannot be resolved: nothing is asked.
+    asked.clear()
+    assertEquals(setOf("libs", "libs/deep", "raw", "web"), readRepos(null, below, { reals[it] }, { _, _ -> asked += "note"; null }, { asked += "files"; emptyList() }).blocked)
+    assertEquals(emptyList<String>(), asked)
+  }
+
+  @Test
+  fun `nothing is listed at or below a repository that is not read`() {
+    val listed = listOf("README.md", "libs", "libs/", "libs/a.kt", "libs/deep/b.kt", "libs-old/a.kt", "web/libs/c.kt")
+    assertEquals(listOf("README.md", "libs-old/a.kt", "web/libs/c.kt"), withoutBlocked(listed, setOf("libs", "libs/deep")))
+    assertEquals(listed, withoutBlocked(listed, emptySet()))
+    // The row of the one that leads out holds nothing, also when the root's own list names files in it.
+    val merged = withoutBlocked(withRepoFiles(listOf("README.md", "libs/a.kt", "web"), listOf("libs" to emptyList(), "web" to listOf("libs", "c.kt"), "web/libs" to emptyList())), setOf("libs", "web/libs"))
+    assertEquals(listOf("README.md", "web/c.kt"), merged)
+    assertEquals(emptyList<FileNode>(), fileTree(merged, emptyList(), notes = mapOf("libs" to LEADS_ELSEWHERE)).single { it.name == "libs" }.children)
+  }
+
+  @Test
+  fun `a repository that a list names with a slash at its end is no file row`() {
+    // git names a repository that it does not track with a slash at its end.
+    assertEquals(listOf("a/b/x.kt"), withRepoFiles(listOf("a"), listOf("a" to listOf("b/"), "a/b" to listOf("x.kt"))))
+    assertEquals(listOf("a/x.kt", "r.md"), withRepoFiles(listOf("a/", "r.md"), listOf("a" to listOf("x.kt"))))
+    // Another folder that git names so stays as it is.
+    assertEquals(listOf("a/x.kt", "other/"), withRepoFiles(listOf("a/", "other/"), listOf("a" to listOf("x.kt"))))
+  }
 }

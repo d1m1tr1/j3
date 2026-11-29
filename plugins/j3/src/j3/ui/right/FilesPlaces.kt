@@ -110,8 +110,9 @@ fun withRepoFiles(rootPaths: List<String>, perRepo: List<Pair<String, List<Strin
   if (perRepo.isEmpty()) return rootPaths
   val entries = perRepo.mapTo(HashSet()) { it.first }
   val all = java.util.TreeSet<String>()
-  for (path in rootPaths) if (path !in entries) all += path
-  for ((at, files) in perRepo) for (file in files) if ("$at/$file" !in entries) all += "$at/$file"
+  // git names a repository that it does not track with a slash at its end: it is that entry all the same.
+  for (path in rootPaths) if (path.trimEnd('/') !in entries) all += path
+  for ((at, files) in perRepo) for (file in files) if ("$at/${file.trimEnd('/')}" !in entries) all += "$at/$file"
   return all.toList()
 }
 
@@ -160,3 +161,41 @@ fun reaches(folderReal: String?, reals: List<Pair<String, String?>>): Map<String
   }
   return found
 }
+
+/**
+ * What was read of the repositories below a folder: [notes], what the row of each says after its name, by its path
+ * from the folder; [files], the files of each from its own top, empty for one that was not read; and [blocked],
+ * the paths of those that are not [Reach.THERE].
+ */
+data class ReposRead(val notes: Map<String, String>, val files: List<Pair<String, List<String>>>, val blocked: Set<String>)
+
+/**
+ * Reads the repositories [below] a folder, each by its path from the folder; the folder itself, at the empty path,
+ * is not among what is read here. [real] resolves the links of a path, [note] asks git what the row of a
+ * repository says, and [files] lists a repository. Both are called only for a repository that [reaches] finds
+ * [Reach.THERE], and with its real path, the one that was checked: never with the path that was remembered, which
+ * can lead elsewhere by now. A repository that is not initialised is not listed.
+ */
+fun readRepos(
+  folderReal: String?, below: List<Pair<String, Repo>>, real: (String) -> String?, note: (realRoot: String, repo: Repo) -> String?, files: (realRoot: String) -> List<String>,
+): ReposRead {
+  val inner = below.filter { it.first.isNotEmpty() }
+  val reals = inner.associate { (at, repo) -> at to real(repo.root) }
+  val reach = reaches(folderReal, inner.map { (at, _) -> at to reals[at] })
+  val notes = LinkedHashMap<String, String>()
+  val read = ArrayList<Pair<String, List<String>>>()
+  for ((at, repo) in inner) {
+    val there = reals[at]?.takeIf { reach[at] == Reach.THERE }
+    if (reach[at] == Reach.ELSEWHERE) notes[at] = LEADS_ELSEWHERE
+    if (there != null) note(there, repo)?.let { notes[at] = it }
+    read += at to if (there != null && repo.initialised) files(there) else emptyList()
+  }
+  return ReposRead(notes, read, reach.filterValues { it != Reach.THERE }.keys)
+}
+
+/**
+ * [paths] without those at or below one of [blocked], the repositories that are not read. A path of git's list
+ * can end in `/`. Nothing stands in the tree below a repository that leads elsewhere, whatever list named it.
+ */
+fun withoutBlocked(paths: List<String>, blocked: Set<String>): List<String> =
+  if (blocked.isEmpty()) paths else paths.filter { path -> blocked.none { path.trimEnd('/') == it || path.startsWith("$it/") } }
