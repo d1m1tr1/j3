@@ -125,6 +125,7 @@ internal class DevCommands : ProjectActivity {
           "panel" -> panel(project)
           "changes" -> changes(project)
           "changes-turn" -> changesTurn(project)
+          "diff-tab" -> diffTab(project)
           "junk" -> junk(project)
           "viewed" -> viewed(project)
           "dev-clean" -> devClean(project)
@@ -916,6 +917,87 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev changes-turn: chips=$chips ${seen.joinToString(" ")} tab=[${tab?.substringBefore(" push=")}]")
   }
 
+  /**
+   * A Replay thread in its own worktree of the dev repository, with a commit on its branch that changes two files
+   * in a folder, an edit that is not committed and a new file. The first changed file is opened as Changes opens it.
+   * One line says the tab: its title, its place, its labels and its layout, then the same after Unified was picked,
+   * after Next file, and after the scope was changed in the tab. The tab is left side by side.
+   */
+  private suspend fun diffTab(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    fun writeIn(folder: String, name: String, text: String) {
+      val file = java.nio.file.Path.of(folder, name)
+      Files.createDirectories(file.parent)
+      Files.writeString(file, text)
+    }
+    fun gitIn(folder: String, vararg args: String) = ProcessBuilder(listOf("git", "-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "-c", "commit.gpgsign=false") + args)
+      .directory(java.io.File(folder)).redirectErrorStream(true).start().waitFor()
+    val before = (1..12).joinToString("\n") { "line $it" } + "\n"
+    // The file as it was, on the branch of the dev repository, before the thread leaves it.
+    withContext(Dispatchers.IO) {
+      writeIn(repository, "src/j3/ui/chat/Composer.kt", "class Composer {\n  fun paste() {\n    superPaste()\n  }\n\n$before  fun attach() {\n    revalidate()\n  }\n}\n")
+      gitIn(repository, "add", "-A")
+      gitIn(repository, "commit", "-q", "-m", "the file as it was")
+    }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "Fix paste into composer", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val folder = sessions.store.get(thread.id)?.worktreePath
+    if (folder == null) {
+      LOG.info("j3 dev diff-tab: no worktree")
+      return
+    }
+    fun write(name: String, text: String) = writeIn(folder, name, text)
+    fun git(vararg args: String) = gitIn(folder, *args)
+    withContext(Dispatchers.IO) {
+      write("src/j3/ui/chat/Composer.kt", "class Composer {\n  fun paste() {\n    val image = read()\n    if (image != null) attach(image)\n    else superPaste()\n  }\n\n$before  fun attach() {\n    revalidate(); repaint()\n  }\n}\n")
+      write("src/j3/ui/ClipboardImage.kt", "object ClipboardImage {\n  fun read(): Any? = null\n}\n")
+      write("testSrc/j3/ui/chat/ComposerPasteTest.kt", "class ComposerPasteTest\n")
+      write("docs/superpowers/plan.md", "# Plan\n")
+      write("tools/dev.sh", "echo dev\n")
+      git("add", "-A")
+      git("commit", "-q", "-m", "paste images")
+      write(".DS_Store", "x")
+      write("src/a.orig", "x\n")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.right.choose(thread.id) { it.copy(scope = j3.ui.right.ChangeScope.BRANCH, collapsed = setOf("docs", "tools")) }
+    controller.refresh()
+    delay(3500)
+    val changes = changesTab(project)
+    withContext(Dispatchers.EDT) {
+      changes?.setViewed("src/j3/ui/ClipboardImage.kt", true)
+      changes?.setViewed("testSrc/j3/ui/chat/ComposerPasteTest.kt", true)
+      changes?.openDiff("src/j3/ui/chat/Composer.kt")
+    }
+    delay(4000)
+    val tabs = project.service<j3.ui.diff.DiffTabs>()
+    suspend fun seen() = withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.describe() }
+    val opened = seen()
+    val where = j3.ui.J3StatusWidgetFactory.describe(project)
+    withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.pickLayout(j3.ui.diff.DiffLayout.UNIFIED) }
+    delay(2500)
+    val unified = seen()?.substringBefore(" toolbar=")
+    withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.goToFile(forward = true) }
+    delay(3000)
+    val next = seen()?.substringBefore(" toolbar=")
+    withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.pickScope(j3.ui.right.ChangeScope.UNCOMMITTED) }
+    delay(3500)
+    val uncommitted = seen()?.substringBefore(" toolbar=")
+    val both = withContext(Dispatchers.EDT) { changes?.describe()?.substringBefore(" summary=") }
+    // Back to the file and the layout of the board, for the picture.
+    withContext(Dispatchers.EDT) {
+      tabs.tab(thread.id)?.pickLayout(j3.ui.diff.DiffLayout.SIDE_BY_SIDE)
+      tabs.tab(thread.id)?.pickScope(j3.ui.right.ChangeScope.BRANCH)
+      changes?.openDiff("src/j3/ui/chat/Composer.kt")
+    }
+    delay(3500)
+    LOG.info("j3 dev diff-tab: opened=[$opened] bar=[$where] unified=[$unified] next=[$next] uncommitted=[$uncommitted] changes=[$both] back=[${seen()?.substringBefore(" toolbar=")}]")
+  }
+
   /** The Changes window of the project, when it has its content. */
   private suspend fun changesTab(project: Project): j3.ui.right.ChangesTab? = withContext(Dispatchers.EDT) {
     ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
@@ -1020,25 +1102,27 @@ internal class DevCommands : ProjectActivity {
     val summary = threadPanelState(after, null, null, read)?.changesSummary
     read.files.firstOrNull { it.path == "README.md" }?.let { openChange(project, after.id, it) }
     delay(4000)
-    // The Changes tab as it stands, then a comment made through it on the whole diff, as its button does.
+    // The Changes window as it stands, and the diff tab that the file opened in.
     val tab = withContext(Dispatchers.EDT) {
       ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
     }
-    val seen = withContext(Dispatchers.EDT) { tab?.describe() }
-    // The icon buttons above the diff, through the actions plugin.xml registers for them, as a press of a button runs them.
+    val diffTab = withContext(Dispatchers.EDT) { project.service<j3.ui.diff.DiffTabs>().tab(after.id) }
+    val seen = withContext(Dispatchers.EDT) { "${tab?.describe()} diff=[${diffTab?.describe()}]" }
+    // The icon buttons of the diff tab, through the actions plugin.xml registers for them, as a press of a button runs them.
     val toolbar = withContext(Dispatchers.EDT) {
       val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
       val ids = j3.ui.right.CHANGES_ACTION_IDS
-      fun press(id: String) = manager.getAction(id)?.let { manager.tryToExecute(it, null, tab, j3.ui.right.CHANGES_TOOLBAR, true) }
+      fun press(id: String) = manager.getAction(id)?.let { manager.tryToExecute(it, null, diffTab, j3.ui.right.CHANGES_TOOLBAR, true) }
       press(j3.ui.right.CHANGES_COLLAPSE)
-      val folded = tab?.describeToolbar()
+      val folded = diffTab?.describeToolbar()
       press(j3.ui.right.CHANGES_COLLAPSE)
       press(j3.ui.right.CHANGES_NEXT)
-      "registered=${ids.count { manager.getAction(it) != null }}/${ids.size} keys=${j3.ui.right.changesShortcuts(ids)} folded=[$folded] next=[${tab?.describeToolbar()}]"
+      "registered=${ids.count { manager.getAction(it) != null }}/${ids.size} keys=${j3.ui.right.changesShortcuts(ids)} folded=[$folded] next=[${diffTab?.describeToolbar()}]"
     }
-    withContext(Dispatchers.EDT) { tab?.commentOnAll("Say who changed it and why.") }
+    // A comment made through the tab on the whole file, as its button does.
+    withContext(Dispatchers.EDT) { diffTab?.commentOnAll("Say who changed it and why.") }
     delay(1500)
-    val commented = withContext(Dispatchers.EDT) { tab?.describeToolbar() }
+    val commented = withContext(Dispatchers.EDT) { diffTab?.describeToolbar() }
     val comments = withContext(Dispatchers.IO) { sessions.comments.list(after.id).map { "${it.path}:${it.startLine}-${it.endLine} '${it.quote.lines().first()}'" } }
     // A path of an agent that leaves the thread's folder: refused, with a line in the tab.
     openDiff(project, j3.agents.FileDiff("/etc/hosts", null, "x"), after.id)

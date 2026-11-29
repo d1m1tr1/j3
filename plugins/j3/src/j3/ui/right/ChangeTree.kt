@@ -110,11 +110,18 @@ fun changesHeaderActions(thread: Boolean, grouped: Boolean, groups: Int, shortcu
 }
 
 /**
- * The row of [rows] that is picked, or -1. The [group] the user stands on stays picked while the list is only read
- * again. When the user [navigated] (another file was asked for, or another thread is shown) the row of the
- * [selected] file is picked, as it is with no group.
+ * The row of [rows] that is picked, or -1. The row the user stands on ([standing]: a group, or a file reached with
+ * the arrow keys) stays picked while the list is only read again. When the user [navigated] (another file was asked
+ * for, or another thread is shown) the row of the [selected] file is picked, as it is when the user stands on no row
+ * or the row is gone.
  */
-fun pickedRow(rows: List<ChangeRow>, group: String?, selected: String?, navigated: Boolean): Int {
-  if (group != null && !navigated) rows.indexOfFirst { it is ChangeRow.Folder && it.key == group }.takeIf { it >= 0 }?.let { return it }
+fun pickedRow(rows: List<ChangeRow>, standing: ChangeRow?, selected: String?, navigated: Boolean): Int {
+  if (standing != null && !navigated) {
+    val still = when (standing) {
+      is ChangeRow.Folder -> rows.indexOfFirst { it is ChangeRow.Folder && it.key == standing.key }
+      is ChangeRow.File -> rows.indexOfFirst { it is ChangeRow.File && it.change.path == standing.change.path }
+    }
+    if (still >= 0) return still
+  }
   return if (selected == null) -1 else rows.indexOfFirst { it is ChangeRow.File && it.change.path == selected }
 }

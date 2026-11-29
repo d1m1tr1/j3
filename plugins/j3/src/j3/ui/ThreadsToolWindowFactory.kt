@@ -539,6 +539,7 @@ internal class ThreadsController(private val project: Project, private val scope
                                           "Delete Thread", "Delete", "Cancel", null)
     if (answer != Messages.YES) return
     project.service<ThreadFiles>().close(threadId)
+    project.service<j3.ui.diff.DiffTabs>().close(threadId)
     // Not here: this is the UI thread, and closing a session can wait.
     // Once the thread is gone, its worktree is cleaned up when the settings say so.
     sessions.closeAndDelete(threadId)?.invokeOnCompletion { j3.worktrees.WorktreeCleanupService.getInstance().auto(j3.worktrees.CleanupCause.DELETED) }

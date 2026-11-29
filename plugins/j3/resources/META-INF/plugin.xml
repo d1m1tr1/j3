@@ -49,6 +49,8 @@
     <postStartupActivity implementation="j3.dev.DevCommands"/>
     <fileEditorProvider implementation="j3.ui.chat.ThreadEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
+    <fileEditorProvider implementation="j3.ui.diff.DiffTabEditorProvider"/>
+    <editorTabTitleProvider implementation="j3.ui.diff.DiffTabTitleProvider"/>
     <!-- At the right of the bottom bar, as the boards draw it: needs you, working, context, then the agents' limits. -->
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
     <!-- A removed line of a diff on the red ground of the boards, an added one on the green: in the viewer and in the chat. -->
@@ -91,17 +93,17 @@
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta alt C" replace-all="true"/>
     </action>
     <action id="j3.Changes.PreviousChange" class="j3.ui.right.PreviousChangeAction" text="Previous Change"
-            description="Go to the change above the caret in the diff of Changes" use-shortcut-of="PreviousDiff"/>
+            description="Go to the change above the caret in the diff tab" use-shortcut-of="PreviousDiff"/>
     <action id="j3.Changes.NextChange" class="j3.ui.right.NextChangeAction" text="Next Change"
-            description="Go to the change below the caret in the diff of Changes" use-shortcut-of="NextDiff"/>
+            description="Go to the change below the caret in the diff tab" use-shortcut-of="NextDiff"/>
     <action id="j3.Changes.CommentOnLines" class="j3.ui.right.CommentOnLinesAction" text="Comment on Lines"
-            description="Leave a note for the agent on the lines selected in the diff of Changes"/>
+            description="Leave a note for the agent on the lines selected in the diff tab"/>
     <action id="j3.Changes.OpenInEditor" class="j3.ui.right.OpenChangeInEditorAction" text="Open in Editor"
-            description="Open the file chosen in Changes in the editor" use-shortcut-of="EditSource"/>
+            description="Open the file of the diff tab in the editor" use-shortcut-of="EditSource"/>
     <action id="j3.Changes.CollapseUnchanged" class="j3.ui.right.CollapseUnchangedAction" text="Collapse or Show Unchanged Lines"
-            description="Fold the unchanged lines of the diff of Changes, or show them again"/>
+            description="Fold the unchanged lines of the diff tab, or show them again"/>
     <action id="j3.Changes.DiffOptions" class="j3.ui.right.DiffOptionsAction" text="Diff Options"
-            description="Choose how the diff of Changes is compared and drawn"/>
+            description="Choose how the diff of the diff tab is compared and drawn"/>
     <action id="j3.Changes.Refresh" class="j3.ui.right.RefreshChangesAction" text="Refresh Changes"
             description="Read the folder of the thread again"/>
     <action id="j3.Changes.GroupByFolder" class="j3.ui.right.GroupChangesAction" text="Group Changes by Folder"
@@ -134,6 +136,16 @@
     <action id="j3.PinThread" class="j3.ui.PinThreadAction" text="Pin or Unpin Thread" description="Keep the thread in front at the top of the list, or stop keeping it there">
       <keyboard-shortcut keymap="$default" first-keystroke="control shift P"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift P" replace-all="true"/>
+    </action>
+    <action id="j3.Diff.NextFile" class="j3.ui.diff.NextFileAction" text="Next Changed File"
+            description="Show the next changed file in the diff tab that has the focus">
+      <keyboard-shortcut keymap="$default" first-keystroke="control shift CLOSE_BRACKET"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift CLOSE_BRACKET" replace-all="true"/>
+    </action>
+    <action id="j3.Diff.PreviousFile" class="j3.ui.diff.PreviousFileAction" text="Previous Changed File"
+            description="Show the changed file before this one in the diff tab that has the focus">
+      <keyboard-shortcut keymap="$default" first-keystroke="control shift OPEN_BRACKET"/>
+      <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift OPEN_BRACKET" replace-all="true"/>
     </action>
     <action id="j3.NextThread" class="j3.ui.NextThreadAction" text="Next Thread" description="Open the next thread of the list">
       <keyboard-shortcut keymap="$default" first-keystroke="control shift CLOSE_BRACKET"/>

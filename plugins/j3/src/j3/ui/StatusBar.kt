@@ -61,6 +61,10 @@ internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?): Front? = whe
   // The windows follow the tab by a moment: nothing of the thread before is said for this one.
   file is ThreadVirtualFile -> state?.takeIf { it.threadId == file.threadId }?.let { Front.Thread(it.project, it.title, it.turns, it.planning) }
   file.isInLocalFileSystem -> Front.File(state?.project, state?.folder, file.path, type = typeOf(file))
+  // The diff tab of a thread: the file it shows, under the thread's project. Nothing of another thread is said for it.
+  file is j3.ui.diff.DiffTabFile -> state?.takeIf { it.threadId == file.threadId }?.let { thread ->
+    file.shownPath?.let { Front.File(thread.project, thread.folder, thread.folder.trimEnd('/') + "/" + it) }
+  }
   // A diff, or another page that is no file on disk: its name, under the project of the thread it came from.
   state != null -> Front.File(state.project, state.folder, state.folder.trimEnd('/') + "/" + file.name)
   else -> Front.File(null, null, "/" + file.name)

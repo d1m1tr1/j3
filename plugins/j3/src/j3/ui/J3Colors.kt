@@ -111,6 +111,10 @@ object J3Colors {
   val markGround: JBColor = of(J3Palette.markGround)
   val markText: JBColor = of(J3Palette.markText)
   val tick: JBColor = of(J3Palette.tick)
+  val soft: JBColor = of(J3Palette.soft)
+  val strongLine: JBColor = of(J3Palette.strongLine)
+  val accent: JBColor = of(J3Palette.accent)
+  val onAccent: JBColor = of(J3Palette.onAccent)
 
   /** The filled part of the bar of the viewed files: the colour of a link. */
   val viewedBar: JBColor = of(J3Palette.link)

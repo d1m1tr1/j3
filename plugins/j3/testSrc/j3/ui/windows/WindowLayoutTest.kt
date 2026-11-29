@@ -117,6 +117,15 @@ class WindowLayoutTest {
   }
 
   @Test
+  fun `a diff tab on screen has the list of its thread read as Changes has, also while Changes is hidden`() {
+    assertEquals(setOf(J3Window.CHANGES), windowsRead(emptySet(), diffTab = true))
+    assertEquals(setOf(J3Window.FILES, J3Window.CHANGES), windowsRead(setOf(J3Window.FILES), diffTab = true))
+    assertEquals(setOf(J3Window.FILES), windowsRead(setOf(J3Window.FILES), diffTab = false))
+    assertEquals(true, folderReads(ChangeScope.BRANCH, windowsRead(emptySet(), diffTab = true)).let { it.branchScope && it.viewed })
+    assertEquals(false, folderReads(ChangeScope.BRANCH, windowsRead(emptySet(), diffTab = false)).let { it.branchScope || it.viewed })
+  }
+
+  @Test
   fun `a shell's tab is named after the shell and the folder, as on the board`() {
     assertEquals("zsh · paste-fix", shellTabName("zsh", "/Users/me/j3/.j3-worktrees/paste-fix"))
     assertEquals("zsh · paste-fix", shellTabName("zsh", "/Users/me/j3/.j3-worktrees/paste-fix/"))

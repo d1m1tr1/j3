@@ -1,0 +1,167 @@
+package j3.ui.diff
+
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
+import j3.ui.J3Colors
+import java.awt.Cursor
+import java.awt.Dimension
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
+import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import javax.swing.JButton
+import javax.swing.JComponent
+import javax.swing.KeyStroke
+import javax.swing.plaf.basic.BasicButtonUI
+
+private fun smooth(g: Graphics): Graphics2D = (g.create() as Graphics2D).apply { setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON) }
+
+/**
+ * A button as the boards draw one: its words in a thin rounded outline. [main] fills it with the accent, for the
+ * one main act of a row. [small] is the size of a control of a toolbar. [bare] has no outline: `Cancel`.
+ * While [on] is true the button is filled as a choice that is picked.
+ */
+internal class OutlineButton(text: String, private val main: Boolean = false, private val small: Boolean = false, private val bare: Boolean = false) : JButton(text) {
+  var on: Boolean = false
+    set(value) {
+      field = value
+      repaint()
+    }
+
+  init {
+    setUI(BasicButtonUI())
+    isOpaque = false
+    isContentAreaFilled = false
+    isBorderPainted = false
+    isFocusPainted = false
+    isRolloverEnabled = true
+    border = if (small) JBUI.Borders.empty(1, 8) else JBUI.Borders.empty(3, 10)
+    font = if (small) JBUI.Fonts.smallFont() else UIUtil.getLabelFont()
+    cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+  }
+
+  override fun updateUI() = setUI(BasicButtonUI())
+
+  override fun paintComponent(g: Graphics) {
+    val g2 = smooth(g)
+    try {
+      val arc = JBUI.scale(6) * 2
+      val ground = when {
+        main && isEnabled -> J3Colors.accent
+        on -> J3Colors.selection
+        model.isRollover && isEnabled && !bare -> J3Colors.hover
+        else -> null
+      }
+      if (ground != null) {
+        g2.color = ground
+        g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
+      }
+      if (!bare) {
+        g2.color = when {
+          isFocusOwner -> JBUI.CurrentTheme.Focus.focusColor()
+          main && isEnabled -> J3Colors.accent
+          small -> J3Colors.line
+          else -> J3Colors.strongLine
+        }
+        g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+      }
+    }
+    finally {
+      g2.dispose()
+    }
+    foreground = when {
+      main && isEnabled -> J3Colors.onAccent
+      bare -> J3Colors.dim
+      else -> UIUtil.getLabelForeground()
+    }
+    super.paintComponent(g)
+  }
+}
+
+/**
+ * A choice of one of a few words, drawn as one outline with a line between the words: `Side by side | Unified`.
+ * A click on a word picks it, and so do the arrow keys. [onPick] gets the place of the word that the user picked.
+ */
+internal class Segmented(private val words: List<String>, private val onPick: (Int) -> Unit) : JComponent() {
+  var picked: Int = 0
+    set(value) {
+      field = value
+      repaint()
+    }
+
+  init {
+    font = JBUI.Fonts.smallFont()
+    isFocusable = true
+    cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    addMouseListener(object : MouseAdapter() {
+      override fun mousePressed(e: MouseEvent) {
+        if (!isEnabled) return
+        requestFocusInWindow()
+        at(e.x)?.takeIf { it != picked }?.let(onPick)
+      }
+    })
+    fun onKey(key: Int, step: Int) = registerKeyboardAction({
+      val next = (picked + step).coerceIn(0, words.lastIndex)
+      if (isEnabled && next != picked) onPick(next)
+    }, KeyStroke.getKeyStroke(key, 0), WHEN_FOCUSED)
+    onKey(KeyEvent.VK_LEFT, -1)
+    onKey(KeyEvent.VK_RIGHT, 1)
+    addFocusListener(object : FocusAdapter() {
+      override fun focusGained(e: FocusEvent) = repaint()
+      override fun focusLost(e: FocusEvent) = repaint()
+    })
+  }
+
+  private fun pad() = JBUI.scale(8)
+  private fun widths(): List<Int> = getFontMetrics(font).let { metrics -> words.map { metrics.stringWidth(it) + 2 * pad() } }
+
+  /** The place of the word under the point [x], or null. */
+  private fun at(x: Int): Int? {
+    var left = 0
+    for ((index, width) in widths().withIndex()) {
+      if (x < left + width) return index
+      left += width
+    }
+    return null
+  }
+
+  override fun getPreferredSize(): Dimension = Dimension(widths().sum() + 1, getFontMetrics(font).height + JBUI.scale(2) + 2)
+  override fun getMinimumSize(): Dimension = preferredSize
+  override fun getMaximumSize(): Dimension = preferredSize
+
+  override fun paintComponent(g: Graphics) {
+    val g2 = smooth(g)
+    try {
+      val arc = JBUI.scale(6) * 2
+      val metrics = g2.getFontMetrics(font)
+      val shape = java.awt.geom.RoundRectangle2D.Float(0f, 0f, (width - 1).toFloat(), (height - 1).toFloat(), arc.toFloat(), arc.toFloat())
+      val clip = g2.clip
+      g2.clip(shape)
+      var left = 0
+      for ((index, width) in widths().withIndex()) {
+        if (index == picked) {
+          g2.color = J3Colors.selection
+          g2.fillRect(left, 0, width, height)
+        }
+        if (index > 0) {
+          g2.color = J3Colors.line
+          g2.drawLine(left, 0, left, height)
+        }
+        g2.color = if (index == picked) UIUtil.getLabelForeground() else J3Colors.soft
+        g2.font = font
+        g2.drawString(words[index], left + pad(), (height - metrics.height) / 2 + metrics.ascent)
+        left += width
+      }
+      g2.clip = clip
+      g2.color = if (isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.line
+      g2.draw(shape)
+    }
+    finally {
+      g2.dispose()
+    }
+  }
+}

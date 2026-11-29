@@ -19,7 +19,20 @@ import j3.workspace.J3Workspace
 import javax.swing.Icon
 import javax.swing.SwingUtilities
 
-/** The place of the icon buttons above the diff of Changes. */
+/** Whether the files of Changes are listed in groups, one for each folder. Kept for the application; on at first. */
+internal const val CHANGES_GROUPED_KEY = "j3.changes.grouped"
+
+internal fun changesGrouped(): Boolean = com.intellij.ide.util.PropertiesComponent.getInstance().getBoolean(CHANGES_GROUPED_KEY, true)
+
+/** The diff tab that an action is about: the one the focus is in, or the one in front in the editor area. */
+internal fun diffTabOf(e: AnActionEvent): j3.ui.diff.DiffTab? {
+  val focused = e.getData(PlatformCoreDataKeys.CONTEXT_COMPONENT)
+  generateSequence(focused) { it.parent }.firstNotNullOfOrNull { it as? j3.ui.diff.DiffTab }?.let { return it }
+  val project = e.project?.takeIf { J3Workspace.isWorkspace(it) } ?: return null
+  return project.getService(j3.ui.diff.DiffTabs::class.java)?.front()
+}
+
+/** The place of the icon buttons of the toolbar of a diff tab. */
 internal const val CHANGES_TOOLBAR = "j3.Changes"
 
 /** The picture of the icon name [name] of an [ActionView]. */
@@ -100,15 +113,16 @@ internal class ExpandAllChangesAction : ChangesHeaderAction(CHANGES_EXPAND_ALL)
 internal class CollapseAllChangesAction : ChangesHeaderAction(CHANGES_COLLAPSE_ALL)
 
 /**
- * An action of the Changes window. The window decides whether it runs: see [changesActions] and [changesActionRuns].
- * The palette and a button reach the window when it is shown. A key reaches it with the focus inside it.
+ * An action of the toolbar of a diff tab. The tab decides whether it runs: see [changesActions] and
+ * [changesActionRuns]. The palette and a button reach the tab that is in front. A key reaches it with the focus
+ * inside it. The ids say Changes: the diff was a part of that window before it was a tab, and the keys stay.
  */
 internal abstract class ChangesAction(private val id: String) : DumbAwareAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
-  private fun tab(e: AnActionEvent): ChangesTab? = changesTabOf(e)
+  private fun tab(e: AnActionEvent): j3.ui.diff.DiffTab? = diffTabOf(e)
 
-  private fun runs(tab: ChangesTab, e: AnActionEvent): Boolean {
+  private fun runs(tab: j3.ui.diff.DiffTab, e: AnActionEvent): Boolean {
     val focused = e.getData(PlatformCoreDataKeys.CONTEXT_COMPONENT)
     return changesActionRuns(
       tab.actionView(id), byName = e.place == CHANGES_TOOLBAR || e.place == PalettePopup.PLACE,

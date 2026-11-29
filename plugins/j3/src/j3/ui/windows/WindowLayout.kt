@@ -171,3 +171,9 @@ fun headerWords(title: String, max: Int = HEADER_WORDS): String {
 
 /** The diff that Changes reads: [key] while the window is [showing], none while it is hidden. */
 fun <K> diffWanted(showing: Boolean, key: K?): K? = key.takeIf { showing }
+
+/**
+ * The windows that the folder of a thread is read for. A diff tab of the thread that is on screen ([diffTab]) needs
+ * what Changes needs: the list of the scope, the branch to compare with, and the marks of the viewed files.
+ */
+fun windowsRead(shown: Set<J3Window>, diffTab: Boolean): Set<J3Window> = if (diffTab) shown + J3Window.CHANGES else shown

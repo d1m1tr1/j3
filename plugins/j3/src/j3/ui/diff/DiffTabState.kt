@@ -1,0 +1,100 @@
+package j3.ui.diff
+
+import j3.changes.ChangeKind
+import j3.ui.right.ChangeRow
+import j3.ui.right.ChangeScope
+
+/** How the two sides of a diff are laid out. [label] is what its button says. */
+enum class DiffLayout(val label: String) { SIDE_BY_SIDE("Side by side"), UNIFIED("Unified") }
+
+/** The layout kept under [saved]: side by side when nothing is kept, and for a word that is no layout. */
+fun diffLayout(saved: String?): DiffLayout = DiffLayout.entries.firstOrNull { it.name == saved } ?: DiffLayout.SIDE_BY_SIDE
+
+/** The title of the diff tab of a thread: `Branch diff · Composer.kt`. With no file it is the kind of diff alone. */
+fun diffTabTitle(scope: ChangeScope, path: String?): String {
+  val kind = when (scope) {
+    ChangeScope.BRANCH -> "Branch diff"
+    ChangeScope.THIS_TURN -> "Turn diff"
+    ChangeScope.SINCE_START -> "Thread diff"
+    ChangeScope.UNCOMMITTED -> "Uncommitted diff"
+  }
+  val name = path?.substringAfterLast('/')?.takeIf { it.isNotEmpty() } ?: return kind
+  return "$kind · $name"
+}
+
+/**
+ * Where the user is in the diff: `change 1 of 2 · file 1 of 18`. [change] and [file] count from 1. With no change
+ * to step through it is `file 1 of 18`. Empty when the file is not in the list ([file] is null).
+ */
+fun positionText(change: Int?, changes: Int, file: Int?, files: Int): String {
+  if (file == null || files <= 0) return ""
+  val where = "file $file of $files"
+  return if (change == null || changes <= 0) where else "change ${change.coerceIn(1, changes)} of $changes · $where"
+}
+
+/**
+ * The change the caret stands at, counted from 1: the last of the changes that begin at or above the caret, and the
+ * first when the caret is above them all. [starts] are the first lines of the changes, in order. Null with no change.
+ */
+fun changeAt(starts: List<Int>, caretLine: Int): Int? = if (starts.isEmpty()) null else starts.indexOfLast { it <= caretLine }.coerceAtLeast(0) + 1
+
+/** The characters of a commit id that a label shows. */
+private const val SHORT = 7
+
+/**
+ * What stands over the two sides of the diff of a file changed as [kind] says, in [scope]. [base] is the branch the
+ * scope Branch compares with and [baseId] the commit the left side is read from. [branch] is the branch of the
+ * folder and [head] the commit it is at. [uncommitted] says the file has work that is not committed.
+ * An added file has `New file` at the left, and a deleted file `Deleted` at the right.
+ */
+fun revisionLabels(scope: ChangeScope, kind: ChangeKind, base: String?, baseId: String?, branch: String?, head: String?, uncommitted: Boolean): Pair<String, String> {
+  fun named(name: String, id: String?) = listOfNotNull(name, id?.take(SHORT)?.takeIf { it.isNotEmpty() }).joinToString(" · ")
+  val here = named(branch ?: "HEAD", head) + if (uncommitted) " + uncommitted" else ""
+  val (left, right) = when (scope) {
+    ChangeScope.BRANCH -> named(base ?: "base", baseId) to here
+    ChangeScope.SINCE_START -> named("thread start", baseId) to here
+    ChangeScope.THIS_TURN -> "before this turn" to "now"
+    ChangeScope.UNCOMMITTED -> named("last commit", baseId) to "uncommitted"
+  }
+  return (if (kind == ChangeKind.ADDED) "New file" else left) to (if (kind == ChangeKind.DELETED) "Deleted" else right)
+}
+
+/** The two labels as the one line of a diff in one column: `main · 608e29d → j3/paste-fix · 74145a5`. */
+fun unifiedLabel(labels: Pair<String, String>): String = "${labels.first} → ${labels.second}"
+
+/**
+ * The file after [current] in the order Changes draws its files, or before it when not [forward]. [rows] are the
+ * rows with every group open. Null at the end of the list. A [current] that is not in the list goes to the first
+ * file, or to the last when not [forward].
+ */
+fun nextFile(rows: List<ChangeRow>, current: String?, forward: Boolean): String? {
+  val files = rows.filterIsInstance<ChangeRow.File>().map { it.change.path }
+  val at = files.indexOf(current)
+  if (at < 0) return if (forward) files.firstOrNull() else files.lastOrNull()
+  return files.getOrNull(if (forward) at + 1 else at - 1)
+}
+
+/** The place of [path] among the files of [rows], counted from 1; null when it is not there. */
+fun fileNumber(rows: List<ChangeRow>, path: String?): Int? =
+  rows.filterIsInstance<ChangeRow.File>().indexOfFirst { it.change.path == path }.takeIf { it >= 0 }?.let { it + 1 }
+
+/**
+ * What the diff tab of a thread says in place of a diff; null when it shows the diff of [path]. [thread] is false
+ * when the thread is gone, [settled] says it is settled, [read] that its list of changes is read, [listed] that the
+ * file is in that list, and [problem] is what the list says is wrong.
+ */
+fun diffTabSentence(thread: Boolean, settled: Boolean, path: String?, read: Boolean, problem: String?, listed: Boolean): String? = when {
+  !thread -> "The thread of this diff is gone."
+  settled -> "This thread is settled, so its changes are not shown here."
+  path == null -> "No file is chosen. Choose a file in Changes."
+  !read -> ""
+  problem != null -> problem
+  !listed -> "${path.substringAfterLast('/')} is not among these changes now."
+  else -> null
+}
+
+/**
+ * Whether the key of the next and the previous thread goes to the next and the previous changed file: only while a
+ * diff tab has the focus. Everywhere else it stays the key of the threads.
+ */
+fun keyGoesToFile(focusInDiffTab: Boolean): Boolean = focusInDiffTab

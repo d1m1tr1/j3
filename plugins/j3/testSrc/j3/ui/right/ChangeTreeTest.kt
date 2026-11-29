@@ -93,19 +93,25 @@ class ChangeTreeTest {
   }
 
   @Test
-  fun `a picked group stays picked while the list is read again, and gives way when a file is asked for`() {
+  fun `the row the user stands on stays picked while the list is read again, and gives way when a file is asked for`() {
     val rows = changeTree(board, grouped = true, collapsed = emptySet(), viewed = emptySet())
     val composer = "src/j3/ui/chat/Composer.kt"
     val file = rows.indexOfFirst { it is ChangeRow.File && it.change.path == composer }
     val group = rows.indexOfFirst { it is ChangeRow.Folder && it.key == "docs" }
-    // No group is picked: the row of the file that is shown.
-    assertEquals(file, pickedRow(rows, group = null, selected = composer, navigated = false))
-    // The list was read again: the group the user stands on stays.
-    assertEquals(group, pickedRow(rows, group = "docs", selected = composer, navigated = false))
-    // Another file was asked for, or another thread is shown: its row is picked, not the group of before.
-    assertEquals(file, pickedRow(rows, group = "docs", selected = composer, navigated = true))
-    // The group is gone: the file. The file is in a closed group, or is gone: nothing.
-    assertEquals(file, pickedRow(rows, group = "gone", selected = composer, navigated = false))
+    val other = rows.indexOfFirst { it is ChangeRow.File && it.change.path == "tools/dev-app.sh" }
+    // The user stands on no row: the row of the file that is shown.
+    assertEquals(file, pickedRow(rows, standing = null, selected = composer, navigated = false))
+    // The list was read again: the group the user stands on stays, and so does a file reached with the arrows.
+    assertEquals(group, pickedRow(rows, standing = rows[group], selected = composer, navigated = false))
+    assertEquals(other, pickedRow(rows, standing = rows[other], selected = composer, navigated = false))
+    // The same file with other counts and a tick is still that row.
+    val read = changeTree(board.map { it.copy(added = 99) }, true, emptySet(), setOf("tools/dev-app.sh"))
+    assertEquals(other, pickedRow(read, standing = rows[other], selected = composer, navigated = false))
+    // Another file was asked for, or another thread is shown: its row is picked, not the row of before.
+    assertEquals(file, pickedRow(rows, standing = rows[group], selected = composer, navigated = true))
+    assertEquals(file, pickedRow(rows, standing = rows[other], selected = composer, navigated = true))
+    // The row is gone: the file. The file is in a closed group, or is gone: nothing.
+    assertEquals(file, pickedRow(rows, standing = ChangeRow.Folder("gone", "gone", 1, true), selected = composer, navigated = false))
     assertEquals(-1, pickedRow(changeTree(board, true, setOf("src"), emptySet()), null, composer, false))
     assertEquals(-1, pickedRow(rows, null, null, true))
   }

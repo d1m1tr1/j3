@@ -204,18 +204,21 @@ internal abstract class J3WindowAction : DumbAwareAction() {
   /** Whether the action can run now. Reads only what is kept in memory. */
   protected open fun enabled(controller: ThreadsController): Boolean = true
 
+  /** Whether the action is for the place the event comes from. */
+  protected open fun here(e: AnActionEvent): Boolean = true
+
   protected abstract fun perform(project: Project, controller: ThreadsController)
 
   final override fun update(e: AnActionEvent) {
     val controller = controller(e)
     e.presentation.isVisible = controller != null
-    e.presentation.isEnabled = controller != null && enabled(controller)
+    e.presentation.isEnabled = controller != null && here(e) && enabled(controller)
   }
 
   final override fun actionPerformed(e: AnActionEvent) {
     val controller = controller(e) ?: return
     // The key can come between an update and now.
-    if (enabled(controller)) perform(e.project ?: return, controller)
+    if (here(e) && enabled(controller)) perform(e.project ?: return, controller)
   }
 }
 
@@ -248,6 +251,9 @@ internal class PinThreadAction : J3WindowAction() {
 }
 
 internal abstract class NeighbourThreadAction(private val forward: Boolean) : J3WindowAction() {
+  // With the focus in a diff tab the same key goes to the next changed file ([j3.ui.diff.NextFileAction]).
+  override fun here(e: AnActionEvent): Boolean = !j3.ui.diff.keyGoesToFile(j3.ui.diff.focusInDiffTab(e))
+
   private fun target(controller: ThreadsController) = neighbourThread(controller.shownIds(), controller.visibleId(), forward)
   override fun enabled(controller: ThreadsController) = target(controller) != null
   override fun perform(project: Project, controller: ThreadsController) {

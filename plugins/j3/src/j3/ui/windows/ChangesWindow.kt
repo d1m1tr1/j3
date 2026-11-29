@@ -6,7 +6,6 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
-import j3.sessions.ThreadSessions
 import j3.ui.panel.ThreadPanelController
 import j3.ui.right.ChangesTab
 import j3.ui.right.ChangesTabActions
@@ -25,8 +24,8 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
         askPush = controller::askPush, confirmPush = controller::confirmPush, dismissPush = controller::dismissPush,
         browse = { com.intellij.ide.BrowserUtil.browse(it) },
         setViewed = controller::setViewed,
+        openDiff = controller::openDiffTab,
       ),
-      comments = { ThreadSessions.getInstance().comments },
       pushes = controller.pushes.states,
     )
     val content = toolWindow.contentManager.factory.createContent(changes, "", false)

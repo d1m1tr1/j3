@@ -1,0 +1,122 @@
+package j3.ui.diff
+
+import j3.changes.ChangeKind
+import j3.changes.FileChange
+import j3.ui.right.ChangeScope
+import j3.ui.right.changeTree
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class DiffTabStateTest {
+  private fun change(path: String) = FileChange(path, ChangeKind.MODIFIED, 1, 0, false, committed = true)
+
+  @Test
+  fun `the tab is named after the scope and the file`() {
+    assertEquals("Branch diff · Composer.kt", diffTabTitle(ChangeScope.BRANCH, "src/j3/ui/chat/Composer.kt"))
+    assertEquals("Turn diff · Composer.kt", diffTabTitle(ChangeScope.THIS_TURN, "Composer.kt"))
+    assertEquals("Thread diff · Composer.kt", diffTabTitle(ChangeScope.SINCE_START, "a/Composer.kt"))
+    assertEquals("Uncommitted diff · Composer.kt", diffTabTitle(ChangeScope.UNCOMMITTED, "a/Composer.kt"))
+    assertEquals("Branch diff", diffTabTitle(ChangeScope.BRANCH, null))
+    assertEquals("Thread diff", diffTabTitle(ChangeScope.SINCE_START, "odd/"))
+  }
+
+  @Test
+  fun `the position says the change and the file, the file alone, or nothing`() {
+    assertEquals("change 1 of 2 · file 1 of 18", positionText(1, 2, 1, 18))
+    assertEquals("change 2 of 2 · file 18 of 18", positionText(2, 2, 18, 18))
+    // No change to step through: a binary file, or two sides that are the same.
+    assertEquals("file 1 of 18", positionText(null, 0, 1, 18))
+    assertEquals("file 3 of 18", positionText(1, 0, 3, 18))
+    // The file is not in the list.
+    assertEquals("", positionText(1, 2, null, 18))
+    assertEquals("", positionText(null, 0, null, 0))
+  }
+
+  @Test
+  fun `the change at the caret is the last that begins at or above it`() {
+    val starts = listOf(5, 40, 90)
+    assertEquals(1, changeAt(starts, 0))
+    assertEquals(1, changeAt(starts, 5))
+    assertEquals(1, changeAt(starts, 39))
+    assertEquals(2, changeAt(starts, 40))
+    assertEquals(3, changeAt(starts, 500))
+    assertNull(changeAt(emptyList(), 3))
+  }
+
+  @Test
+  fun `the labels name what stands on each side, for each scope`() {
+    fun labels(scope: ChangeScope, kind: ChangeKind = ChangeKind.MODIFIED, branch: String? = "j3/paste-fix", uncommitted: Boolean = false) =
+      revisionLabels(scope, kind, "main", "608e29d0aa11bb22", branch, "74145a5", uncommitted)
+    assertEquals("main · 608e29d" to "j3/paste-fix · 74145a5", labels(ChangeScope.BRANCH))
+    assertEquals("thread start · 608e29d" to "j3/paste-fix · 74145a5", labels(ChangeScope.SINCE_START))
+    assertEquals("before this turn" to "now", labels(ChangeScope.THIS_TURN))
+    assertEquals("last commit · 608e29d" to "uncommitted", labels(ChangeScope.UNCOMMITTED))
+    // Work that is not committed is said where the right side is a commit.
+    assertEquals("main · 608e29d" to "j3/paste-fix · 74145a5 + uncommitted", labels(ChangeScope.BRANCH, uncommitted = true))
+    assertEquals("thread start · 608e29d" to "j3/paste-fix · 74145a5 + uncommitted", labels(ChangeScope.SINCE_START, uncommitted = true))
+    assertEquals("before this turn" to "now", labels(ChangeScope.THIS_TURN, uncommitted = true))
+    assertEquals("last commit · 608e29d" to "uncommitted", labels(ChangeScope.UNCOMMITTED, uncommitted = true))
+    // A checkout on no branch.
+    assertEquals("main · 608e29d" to "HEAD · 74145a5", labels(ChangeScope.BRANCH, branch = null))
+    // An added and a deleted file.
+    assertEquals("New file" to "j3/paste-fix · 74145a5", labels(ChangeScope.BRANCH, ChangeKind.ADDED))
+    assertEquals("main · 608e29d" to "Deleted", labels(ChangeScope.BRANCH, ChangeKind.DELETED))
+    assertEquals("New file" to "now", labels(ChangeScope.THIS_TURN, ChangeKind.ADDED))
+    // What is not known is left out.
+    assertEquals("base" to "HEAD", revisionLabels(ChangeScope.BRANCH, ChangeKind.MODIFIED, null, null, null, null, false))
+    assertEquals("main · 608e29d → j3/paste-fix · 74145a5", unifiedLabel(labels(ChangeScope.BRANCH)))
+  }
+
+  private val files = listOf("tools/dev.sh", "src/j3/ui/chat/Composer.kt", "src/j3/ui/ClipboardImage.kt", "README.md").map { change(it) }
+
+  @Test
+  fun `the next file is the next in the order Changes draws, closed groups included`() {
+    // Drawn: src/j3/ui { chat/Composer.kt, ClipboardImage.kt }, tools { dev.sh }, README.md.
+    val rows = changeTree(files, grouped = true, collapsed = emptySet(), viewed = emptySet())
+    assertEquals("src/j3/ui/ClipboardImage.kt", nextFile(rows, "src/j3/ui/chat/Composer.kt", forward = true))
+    assertEquals("tools/dev.sh", nextFile(rows, "src/j3/ui/ClipboardImage.kt", forward = true))
+    assertEquals("README.md", nextFile(rows, "tools/dev.sh", forward = true))
+    // The last file has none after it, and the first none before it.
+    assertNull(nextFile(rows, "README.md", forward = true))
+    assertNull(nextFile(rows, "src/j3/ui/chat/Composer.kt", forward = false))
+    assertEquals("tools/dev.sh", nextFile(rows, "README.md", forward = false))
+    // A file that is gone from the list goes to an end of it.
+    assertEquals("src/j3/ui/chat/Composer.kt", nextFile(rows, "gone.kt", forward = true))
+    assertEquals("README.md", nextFile(rows, null, forward = false))
+    assertNull(nextFile(emptyList(), "a", forward = true))
+    // Not grouped, the order is that list's.
+    val flat = changeTree(files, grouped = false, collapsed = emptySet(), viewed = emptySet())
+    assertEquals("src/j3/ui/chat/Composer.kt", nextFile(flat, "src/j3/ui/ClipboardImage.kt", forward = true))
+    assertEquals(1 to 4, fileNumber(rows, "src/j3/ui/chat/Composer.kt") to fileNumber(rows, "README.md"))
+    assertNull(fileNumber(rows, "gone.kt"))
+  }
+
+  @Test
+  fun `the tab says a plain sentence when it has no diff to show`() {
+    fun says(thread: Boolean = true, settled: Boolean = false, path: String? = "src/a.kt", read: Boolean = true, problem: String? = null, listed: Boolean = true) =
+      diffTabSentence(thread, settled, path, read, problem, listed)
+    assertNull(says())
+    assertEquals("The thread of this diff is gone.", says(thread = false))
+    assertEquals("This thread is settled, so its changes are not shown here.", says(settled = true))
+    assertEquals("No file is chosen. Choose a file in Changes.", says(path = null))
+    // While the list is read nothing is said, and nothing of before is shown.
+    assertEquals("", says(read = false))
+    assertEquals("git was not found, so changes cannot be listed.", says(problem = "git was not found, so changes cannot be listed.", listed = false))
+    assertEquals("a.kt is not among these changes now.", says(listed = false))
+  }
+
+  @Test
+  fun `the key of the next thread goes to the next file only while a diff tab has the focus`() {
+    assertEquals(true, keyGoesToFile(focusInDiffTab = true))
+    assertEquals(false, keyGoesToFile(focusInDiffTab = false))
+  }
+
+  @Test
+  fun `the layout is side by side at first, and what was kept after that`() {
+    assertEquals(DiffLayout.SIDE_BY_SIDE, diffLayout(null))
+    assertEquals(DiffLayout.SIDE_BY_SIDE, diffLayout("nonsense"))
+    assertEquals(DiffLayout.UNIFIED, diffLayout("UNIFIED"))
+    assertEquals(listOf("Side by side", "Unified"), DiffLayout.entries.map { it.label })
+  }
+}

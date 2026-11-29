@@ -83,6 +83,21 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** The tool windows that are on screen. A hidden window has nothing read for it. Declared before `init`. */
   private val shownWindows = MutableStateFlow<Set<J3Window>>(emptySet())
 
+  /** The threads that have a diff tab on screen. Declared before `init`. */
+  private val diffTabs = MutableStateFlow<Set<String>>(emptySet())
+
+  /** Says that the diff tab of [threadId] came on screen or left it: the list of its scope is read for it while it is there. */
+  fun diffTabShown(threadId: String, shown: Boolean) {
+    diffTabs.update { if (shown) it + threadId else it - threadId }
+  }
+
+  /** Brings the diff tab of [threadId] to the front. It shows the file that is chosen for the thread in Changes. */
+  fun openDiffTab(threadId: String) {
+    scope.launch(Dispatchers.EDT) {
+      if (!project.isDisposed && sessions.store.get(threadId) != null) project.service<j3.ui.diff.DiffTabs>().open(threadId)
+    }
+  }
+
   private fun readShownWindows() {
     val manager = ToolWindowManager.getInstance(project)
     shownWindows.value = J3Window.entries.filterTo(HashSet()) { manager.getToolWindow(it.id)?.isVisible == true }
@@ -217,7 +232,9 @@ internal class ThreadPanelController(private val project: Project, private val s
           (event.oldFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId, leaving = true) }
           (event.newFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId) }
           // With no tab left the windows are about no thread: the welcome page never shows the last one.
-          selected.value = j3.ui.windows.threadAfterTabChange(selected.value, (event.newFile as? ThreadVirtualFile)?.threadId, event.newFile != null)
+          // The diff tab of a thread is that thread's: the windows are about it while the tab is in front.
+          val thread = (event.newFile as? ThreadVirtualFile)?.threadId ?: (event.newFile as? j3.ui.diff.DiffTabFile)?.threadId
+          selected.value = j3.ui.windows.threadAfterTabChange(selected.value, thread, event.newFile != null)
         }
       })
       val first = (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId
@@ -280,6 +297,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     }
     // A window that comes on screen shows the folder as it is now.
     scope.launch { shownWindows.collect { refresh() } }
+    scope.launch { diffTabs.collect { refresh() } }
     scope.launch(Dispatchers.IO) {
       combine(_visible, sessions.store.revision.sample(REFRESH_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }
         .collect { id ->
@@ -450,6 +468,8 @@ internal class ThreadPanelController(private val project: Project, private val s
       val inside = j3.ui.right.insideFolder(java.nio.file.Path.of(thread.workDir), path)
       right.showFile(thread.id, inside?.relative, if (inside == null) "$path is not inside the thread's folder, so it is not shown." else null)
       refresh()
+      // The diff itself is in the tab of the thread. A path that is refused opens none: Changes says why.
+      if (inside != null) openDiffTab(thread.id)
     }
   }
 
@@ -462,7 +482,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       val choice = right.choiceOf(thread.id)
       val scope = choice.scope
       val junk = choice.showJunk
-      val shown = shownWindows.value
+      val shown = j3.ui.windows.windowsRead(shownWindows.value, thread.id in diffTabs.value)
       val wanted = folderReads(scope, shown)
       // The file the thread's tab reads: the worktree's, or the project's when only the project has one.
       fun hasCommands(folder: String?) = folder != null && java.nio.file.Files.isRegularFile(java.nio.file.Path.of(folder, ProjectActions.FILE_NAME))
@@ -490,7 +510,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       // For the title bar, which is always on screen: one short command, and none for a thread with a branch of its own.
       val head = if (thread.branch != null) null else runCatching { j3.git.runGit(thread.workDir, "symbolic-ref", "--short", "-q", "HEAD").takeIf { it.ok }?.output?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
       // Asked again here, after the git commands: a window hidden meanwhile has no file read for it.
-      val viewed = if (!wanted.viewed || J3Window.CHANGES !in shownWindows.value) emptySet() else runCatching { viewedOf(thread) }.getOrDefault(emptySet())
+      val viewed = if (!wanted.viewed || J3Window.CHANGES !in j3.ui.windows.windowsRead(shownWindows.value, thread.id in diffTabs.value)) emptySet() else runCatching { viewedOf(thread) }.getOrDefault(emptySet())
       FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir, headBranch = head,
                   branchBase = branchBase, branchScope = branchScope, head = headCommit, viewed = viewed)
     }
