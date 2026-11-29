@@ -13,8 +13,8 @@ class ViewedMarksTest {
   private fun viewedAfterRead(marks: ViewedMarks, threadId: String, folder: Path): Set<String> {
     val saved = marks.marks(threadId)
     val now = saved.keys.associateWith { fingerprint(folder, it) }
-    marks.keep(threadId, saved.keys - viewedStale(saved, now))
-    return viewedNow(marks.marks(threadId), now)
+    marks.forget(threadId, saved.filterKeys { it in viewedStale(saved, now) })
+    return viewedNow(saved, now)
   }
 
   @Test
@@ -75,6 +75,9 @@ class ViewedMarksTest {
     Files.createDirectories(folder.resolve("dir"))
     assertNull(fingerprint(folder, "dir"))
     assertNull(fingerprint(folder, "../secret.txt"))
+    // Whether something is there is not asked outside the folder, nor through a link.
+    assertNull(fingerprint(folder, "../missing.txt"))
+    assertNull(fingerprint(folder, "out/missing.txt"))
     assertNull(fingerprint(folder, ""))
     // Two files with the same bytes have the same fingerprint, and it is not the bytes.
     Files.writeString(folder.resolve("a"), "same\n")
@@ -103,6 +106,51 @@ class ViewedMarksTest {
     // A file that cannot be read as marks is no marks.
     Files.writeString(top.resolve("threads/t1/viewed.json"), "not json")
     assertEquals(emptyMap<String, String>(), marks.marks("t1"))
+  }
+
+  @Test
+  fun `a mark that was made again while the folder was read is not deleted by what that read found`() = withTempHome { home ->
+    val marks = ViewedMarks(home.toRealPath().resolve("threads"))
+    marks.mark("t1", "a.kt", "old")
+    marks.mark("t1", "gone.kt", "old")
+    // The read judged these two as stale. Since then the user marked a.kt again, for its new bytes, and b.kt too.
+    val judged = marks.marks("t1")
+    marks.mark("t1", "a.kt", "new")
+    marks.mark("t1", "b.kt", "new")
+    marks.forget("t1", judged)
+    assertEquals(mapOf("a.kt" to "new", "b.kt" to "new"), marks.marks("t1"))
+    val before = marks.revision.value
+    marks.forget("t1", judged)
+    marks.forget("t2", judged)
+    assertEquals(before, marks.revision.value)
+  }
+
+  @Test
+  fun `a file is read again only when the system says it changed, and a file too large is not marked`() = withTempHome { home ->
+    val folder = Files.createDirectories(home.toRealPath().resolve("work"))
+    val file = Files.writeString(folder.resolve("a.kt"), "one\n")
+    var hashed = 0
+    val prints = Fingerprints { root, path -> hashed++; fingerprint(root, path) }
+    val first = prints.of(folder, "a.kt")
+    assertEquals(fingerprint(folder, "a.kt"), first)
+    assertEquals(first, prints.of(folder, "a.kt"))
+    assertEquals(1, hashed)
+    Files.writeString(file, "longer than before\n")
+    val second = prints.of(folder, "a.kt")
+    assertNotEquals(first, second)
+    assertEquals(2, hashed)
+    // Gone, and back with other bytes of the same length.
+    Files.delete(file)
+    assertEquals("deleted", prints.of(folder, "a.kt"))
+    Files.writeString(file, "LONGER THAN BEFORE\n")
+    assertNotEquals(second, prints.of(folder, "a.kt"))
+    // Another folder has files of its own under the same names.
+    val other = Files.createDirectories(home.toRealPath().resolve("other"))
+    Files.writeString(other.resolve("a.kt"), "one\n")
+    assertEquals(first, prints.of(other, "a.kt"))
+    // Too large to read on every look at the folder: it has no fingerprint, and cannot be marked.
+    assertNull(fingerprint(folder, "a.kt", max = 5))
+    assertEquals(40, fingerprint(folder, "a.kt", max = 19)!!.length)
   }
 
   @Test

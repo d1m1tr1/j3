@@ -116,11 +116,16 @@ internal class ThreadPanelController(private val project: Project, private val s
     val saved = sessions.viewed.marks(thread.id)
     if (saved.isEmpty()) return emptySet()
     val folder = java.nio.file.Path.of(thread.workDir)
-    val now = saved.keys.associateWith { j3.review.fingerprint(folder, it) }
+    // A file is read again only when the system says it changed: most looks at the folder read no file.
+    val now = saved.keys.associateWith { fingerprints.of(folder, it) }
     val stale = j3.review.viewedStale(saved, now)
-    if (stale.isNotEmpty()) sessions.viewed.keep(thread.id, saved.keys - stale)
+    // Only the marks that were judged: a mark made again while the files were read stays.
+    if (stale.isNotEmpty()) sessions.viewed.forget(thread.id, saved.filterKeys { it in stale })
     return j3.review.viewedNow(saved, now)
   }
+
+  /** The fingerprints of the marked files, kept between the reads of the folder. */
+  private val fingerprints = j3.review.Fingerprints()
 
   /**
    * Marks the file at [path] of the thread [threadId] as viewed, or takes the mark back, and reads the folder again.
@@ -132,8 +137,12 @@ internal class ThreadPanelController(private val project: Project, private val s
       if (!viewed) sessions.viewed.unmark(threadId, path)
       else {
         val now = j3.review.fingerprint(java.nio.file.Path.of(thread.workDir), path)
-        if (now == null) right.choose(threadId) { it.copy(notice = "$path cannot be read, so it is not marked as viewed.") }
-        else sessions.viewed.mark(threadId, path, now)
+        when {
+          now == null -> right.choose(threadId) { it.copy(notice = "$path cannot be read, or is too large, so it is not marked as viewed.") }
+          // Not for a thread that was deleted while the file was read: its folder of marks would come back.
+          sessions.store.get(threadId) == null || sessions.isDeleting(threadId) -> return@launch
+          else -> sessions.viewed.mark(threadId, path, now)
+        }
       }
       refresh()
     }
@@ -480,7 +489,8 @@ internal class ThreadPanelController(private val project: Project, private val s
       val snapshots = if (!details) null else if (!repository) emptyList() else runCatching { snapshotFacts(thread) }.getOrNull()
       // For the title bar, which is always on screen: one short command, and none for a thread with a branch of its own.
       val head = if (thread.branch != null) null else runCatching { j3.git.runGit(thread.workDir, "symbolic-ref", "--short", "-q", "HEAD").takeIf { it.ok }?.output?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
-      val viewed = if (!wanted.viewed) emptySet() else runCatching { viewedOf(thread) }.getOrDefault(emptySet())
+      // Asked again here, after the git commands: a window hidden meanwhile has no file read for it.
+      val viewed = if (!wanted.viewed || J3Window.CHANGES !in shownWindows.value) emptySet() else runCatching { viewedOf(thread) }.getOrDefault(emptySet())
       FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir, headBranch = head,
                   branchBase = branchBase, branchScope = branchScope, head = headCommit, viewed = viewed)
     }
