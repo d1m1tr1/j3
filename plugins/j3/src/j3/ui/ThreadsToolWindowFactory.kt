@@ -299,7 +299,7 @@ internal class ThreadsController(private val project: Project, private val scope
       val before = last
       last = ref
       // Only while that thread is still in front, and the chooser is as this look saw it ([j3.repos.ProjectChooser.look]).
-      if (chooser.look(ref, before, inFrontNow = visible.value)) {
+      if (chooser.look(ref, before) { visible.value }) {
         refresh()
         _choices.value = readChoices()
       }

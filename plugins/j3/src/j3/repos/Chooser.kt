@@ -43,15 +43,16 @@ class ProjectChooser {
    * nothing and forgets nothing. Otherwise the chooser follows as [chooserFollows] and [filterAfterFront] say, unless
    * a pick was made since this look began. Returns whether the chooser moved.
    */
-  fun look(front: ThreadRef?, last: ThreadRef?, inFrontNow: String?): Boolean {
-    if (front?.id != inFrontNow) return false
+  fun look(front: ThreadRef?, last: ThreadRef?, inFrontNow: () -> String?): Boolean = synchronized(lock) {
+    // What is in front is asked in the same step as the move: a pick waits for this look, and then stands.
+    if (front?.id != inFrontNow()) return false
     val seen = seen()
     val follows = chooserFollows(front, last, seen.frontAtChoice)
     // Another thread came to the front: the pick was not made with it in sight.
     if (front?.id != seen.frontAtChoice) forgetFront(seen)
     if (!follows) return false
     val next = filterAfterFront(front, seen.filter)
-    return next != seen.filter && follow(seen, next)
+    next != seen.filter && follow(seen, next)
   }
 
   /** Forgets the thread that was in front at the last pick, unless the chooser was picked again since [seen]. */

@@ -102,6 +102,9 @@ class ChatViewModelTest {
       val shown = model.await { !it.loading }
       assertEquals(THREAD_NOT_READ, shown.readProblem)
       assertFalse(shown.canSend)
+      // Nor does a press of Enter send anything: the thread could not be read.
+      assertFalse(model.send("hello"))
+      assertFalse(model.steer("hello"))
     }
   }
 

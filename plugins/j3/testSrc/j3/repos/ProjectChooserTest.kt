@@ -62,10 +62,10 @@ class ProjectChooserTest {
     val b = ThreadRef("t-b", "/p/b")
     // B is in front; the user picks C. A look at A, from before B came, arrives late.
     chooser.pick("/p/c", front = "t-b")
-    assertFalse(chooser.look(a, last = null, inFrontNow = "t-b"))
+    assertFalse(chooser.look(a, last = null) { "t-b" })
     assertEquals("t-b", chooser.seen().frontAtChoice)
     // The look at B that follows keeps the pick: it was made with B in sight.
-    assertFalse(chooser.look(b, last = a, inFrontNow = "t-b"))
+    assertFalse(chooser.look(b, last = a) { "t-b" })
     assertEquals("/p/c", chooser.filter.value)
   }
 
@@ -74,7 +74,29 @@ class ProjectChooserTest {
     val chooser = ProjectChooser()
     chooser.pick("/p/a", front = "t-a")
     val b = ThreadRef("t-b", "/p/b")
-    assertTrue(chooser.look(b, last = ThreadRef("t-a", "/p/a"), inFrontNow = "t-b"))
+    assertTrue(chooser.look(b, last = ThreadRef("t-a", "/p/a")) { "t-b" })
     assertEquals("/p/b", chooser.filter.value)
+  }
+
+  @Test
+  fun `a switch of tab and a pick made while a look checks what is in front wait for that look and then stand`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-a")
+    val a = ThreadRef("t-a", "/p/x")
+    val checking = java.util.concurrent.CountDownLatch(1)
+    // The user brings B forward and picks C while the look at A asks what is in front.
+    val user = Thread {
+      checking.await()
+      chooser.pick("/p/c", front = "t-b")
+    }
+    user.start()
+    chooser.look(a, last = null) {
+      checking.countDown()
+      Thread.sleep(300)
+      "t-a"
+    }
+    user.join()
+    assertEquals("/p/c", chooser.filter.value)
+    assertEquals("t-b", chooser.seen().frontAtChoice)
   }
 }

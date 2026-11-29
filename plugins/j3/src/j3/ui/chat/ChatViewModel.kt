@@ -449,6 +449,8 @@ class ChatViewModel(
 
   @OptIn(DelicateCoroutinesApi::class)
   private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean): Boolean {
+    // A thread that could not be read takes no message: the user has not seen what it holds.
+    if (_state.value.readProblem != null) return false
     // A thread whose agent is gone takes no message: nobody would answer.
     if (missingAgentNow()) return false
     // A settled or deleted thread takes none either: the caller keeps what was typed, and nothing is cleared.
