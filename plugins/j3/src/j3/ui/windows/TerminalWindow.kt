@@ -111,11 +111,14 @@ internal class TerminalWindow(
   /** The project folder of an owner: its own for a project, and that of its thread. From memory. */
   private fun projectOf(owner: String): String? = ownerProject(owner) ?: sessions.store.get(owner)?.projectPath
 
+  /** Whose terminal the tab in front shows. */
+  private fun selectedOwner(): String? = manager.selectedContent?.getUserData(TERMINAL_ID)?.let { terminals.ownerOf(it) }
+
   /** Where `+` can start a terminal now ([newTerminals]). */
   private fun choices(): List<NewTerminal> {
     val now = shownThread()?.let { sessions.store.get(it) }
-    // A thread is in front and the window has not caught up with it: a press then starts nothing.
-    if (thread != null && now == null) return emptyList()
+    // The thread in front and the thread the window shows are not the same one yet, either way round: a press then starts nothing.
+    if (currentThread() != thread?.threadId) return emptyList()
     val front = now?.let { TerminalFront(it.id, it.workDir, it.projectPath, it.worktreePath != null) }
     return newTerminals(front, filter.value, projects(), j3.repos.RepoService.getInstance().lists())
   }
@@ -124,7 +127,7 @@ internal class TerminalWindow(
     val addSelectionAction = object : DumbAwareAction("Add Selection to Message", "Put the text selected in the terminal into the message of the thread", J3Icons.AddToMessage) {
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
       override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = shownThread()?.let { terminals.shown(it) } != null
+        e.presentation.isEnabled = selectionGoesTo(selectedOwner(), shownThread())
       }
 
       override fun actionPerformed(e: AnActionEvent) = addSelection()
@@ -226,8 +229,17 @@ internal class TerminalWindow(
         tab.putUserData(ToolWindow.SHOW_CONTENT_ICON, dot != null)
         if (tab.icon !== dot && !(tab.icon is ProjectDot && dot is ProjectDot && (tab.icon as ProjectDot).project == dot.project)) tab.icon = dot
       }
-      val wanted = tabs().firstOrNull { it.getUserData(TERMINAL_ID) == shown?.id }
-      if (wanted != null && manager.selectedContent !== wanted) manager.setSelectedContent(wanted)
+      // The tabs stand in the order of the list: those of a project together. Tabs that stand otherwise are put in again.
+      val order = entries.map { it.id }
+      if (tabs().mapNotNull { it.getUserData(TERMINAL_ID) } != order) {
+        val standing = manager.selectedContent?.getUserData(TERMINAL_ID)
+        val byId = tabs().associateBy { it.getUserData(TERMINAL_ID) }
+        for (tab in byId.values) manager.removeContent(tab, false)
+        for (id in order) byId[id]?.let { manager.addContent(it) }
+        byId[standing]?.let { manager.setSelectedContent(it) }
+      }
+      val toFront = terminalToFront(allThreads.value, manager.selectedContent?.getUserData(TERMINAL_ID), shown?.id, order)
+      tabs().firstOrNull { toFront != null && it.getUserData(TERMINAL_ID) == toFront }?.let { manager.setSelectedContent(it) }
     }
     finally {
       syncing = false
@@ -257,9 +269,10 @@ internal class TerminalWindow(
   /** Starts the terminal of [choice]. For the dev commands too. */
   fun start(choice: NewTerminal) {
     val thread = sessions.store.get(choice.owner)
-    // The folder of the thread itself: started as every terminal of a thread is, in the folder the thread has then.
-    if (thread != null && choice.folder == thread.workDir) terminals.open(choice.owner) { it?.widget?.widget?.requestFocus() }
-    else terminals.openIn(choice.owner, choice.folder, terminalTabName(terminals.shell(), null, choice.folder)) { it?.widget?.widget?.requestFocus() }
+    // Always in the folder that the menu named, also when the thread has got another folder since. The folder of the
+    // thread itself is named after the thread, and a repository of its project folder after the repository.
+    val name = if (thread != null && choice.folder == thread.workDir) terminalTabName(terminals.shell(), thread.title, null) else terminalTabName(terminals.shell(), null, choice.folder)
+    terminals.openIn(choice.owner, choice.folder, name) { it?.widget?.widget?.requestFocus() }
   }
 
   /** Where `+` can start a terminal now, and the switch All threads, for the dev commands. */
@@ -275,8 +288,11 @@ internal class TerminalWindow(
 
   /** Puts the text selected in the terminal into the draft of the thread's message, as a block. Nothing is sent. */
   private fun addSelection() {
+    // The terminal of the tab in front, and only when it is a terminal of the thread in front.
     val id = shownThread() ?: return
-    val widget = terminals.shown(id)?.widget?.widget ?: return
+    val tab = manager.selectedContent?.getUserData(TERMINAL_ID) ?: return
+    if (!selectionGoesTo(terminals.ownerOf(tab), id)) return
+    val widget = terminals.of(id).firstOrNull { it.id == tab }?.widget?.widget ?: return
     val excerpt = terminalExcerpt(JBTerminalWidget.asJediTermWidget(widget)?.selectedText.orEmpty())
     when {
       excerpt.isEmpty() -> say("Select text in the terminal first.")

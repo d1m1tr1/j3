@@ -239,3 +239,21 @@ fun newTerminals(front: TerminalFront?, filter: String?, projects: List<String>,
   // One folder is no choice: it is said by its path.
   return if (found.size == 1) found.map { it.copy(label = it.folder) } else found
 }
+
+/**
+ * The terminal whose tab is brought to the front after the tabs were made to fit the [listed] terminals; null to
+ * leave the tab that is in front. [wanted] is the terminal that the owner in front shows, and [selected] the
+ * terminal of the tab in front. With [all], the switch All threads, a tab the user chose stays in front for as
+ * long as it is listed: it may be the terminal of another owner.
+ */
+fun terminalToFront(all: Boolean, selected: Int?, wanted: Int?, listed: List<Int>): Int? = when {
+  wanted == null || wanted !in listed || selected == wanted -> null
+  all && selected != null && selected in listed -> null
+  else -> wanted
+}
+
+/**
+ * Whether text selected in the terminal of [owner] goes into a message: only for a terminal of a thread, and only
+ * into the message of that very thread while its conversation is in [front]. A terminal of a project has no thread.
+ */
+fun selectionGoesTo(owner: String?, front: String?): Boolean = owner != null && ownerProject(owner) == null && owner == front

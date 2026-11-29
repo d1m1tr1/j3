@@ -224,4 +224,27 @@ class WindowLayoutTest {
     assertEquals(emptyList<NewTerminal>(), newTerminals(null, "no project", listOf("/p/j3"), repos))
     assertEquals(emptyList<NewTerminal>(), newTerminals(null, null, emptyList(), repos))
   }
+
+  @Test
+  fun `with All threads the tab the user chose stays in front, and without it the terminal of the thread in front comes`() {
+    // One thread's terminals: the one it shows comes to the front.
+    assertEquals(2, terminalToFront(all = false, selected = 1, wanted = 2, listed = listOf(1, 2)))
+    assertNull(terminalToFront(all = false, selected = 2, wanted = 2, listed = listOf(1, 2)))
+    // Every thread's terminals: the user stands on the terminal of another owner, and stays there.
+    assertNull(terminalToFront(all = true, selected = 7, wanted = 2, listed = listOf(1, 2, 7)))
+    // The tab the user stood on is gone, or none was in front: the terminal of the thread in front comes.
+    assertEquals(2, terminalToFront(all = true, selected = 9, wanted = 2, listed = listOf(1, 2, 7)))
+    assertEquals(2, terminalToFront(all = true, selected = null, wanted = 2, listed = listOf(1, 2, 7)))
+    assertNull(terminalToFront(all = true, selected = null, wanted = null, listed = listOf(7)))
+    assertNull(terminalToFront(all = false, selected = 1, wanted = 5, listed = listOf(1)))
+  }
+
+  @Test
+  fun `the selection of a terminal goes to the message of its own thread alone, and only while that thread is in front`() {
+    assertTrue(selectionGoesTo(owner = "t1", front = "t1"))
+    assertFalse(selectionGoesTo(owner = "t2", front = "t1"))
+    assertFalse(selectionGoesTo(owner = projectOwner("/p/s"), front = "t1"))
+    assertFalse(selectionGoesTo(owner = null, front = "t1"))
+    assertFalse(selectionGoesTo(owner = "t1", front = null))
+  }
 }
