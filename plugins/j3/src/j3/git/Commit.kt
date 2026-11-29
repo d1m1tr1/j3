@@ -59,7 +59,8 @@ fun commitResult(exitCode: Int, output: String, timedOut: Boolean, stopped: Bool
   if (stopped) return "Stopped. Nothing was committed."
   if (timedOut) return "The commit did not finish in 10 minutes and was stopped. A hook may be waiting for input."
   if (exitCode == 0) return null
-  val text = shownOutput(output)
+  // The sentences of git are looked for in all of it. What is shown is its last lines alone.
+  val text = output
   return when {
     "nothing to commit" in text || "no changes added to commit" in text || "nothing added to commit" in text -> NOTHING_TO_COMMIT
     "Please tell me who you are" in text || "empty ident name" in text || "unable to auto-detect email address" in text || "auto-detection is disabled" in text ->
@@ -69,23 +70,53 @@ fun commitResult(exitCode: Int, output: String, timedOut: Boolean, stopped: Bool
     "index.lock" in text -> "Another git command is running in this folder. Try again when it ends."
     "unmerged files" in text || "unresolved conflict" in text -> "Some files have merge conflicts. Resolve them first."
     else -> {
-      val last = text.lines().map { it.trimEnd() }.filter { it.isNotBlank() }.takeLast(5)
+      val last = lastLines(text)
       if (last.isEmpty()) "The commit was refused. git or a hook said nothing." else "The commit was refused. git or a hook said:\n" + last.joinToString("\n")
     }
   }
 }
 
 private val AUTHORIZATION = Regex("(?i)\\b(authorization\\s*:)\\s*\\S.*")
-private val NAMED_SECRET = Regex("(?i)([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]*)\\s*([=:])\\s*\\S.*")
+
+/** A name with `=`: `API_TOKEN=…`, anywhere in a line. */
+private val ASSIGNED_SECRET = Regex("(?i)\\b([A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})=\\S.*")
+
+/** A name with `:` at the start of a line: `password: …`. A tool that says `Unexpected token: …` in the middle of a line names no secret. */
+private val LABELLED_SECRET = Regex("(?i)^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40}):\\s*\\S.*")
+
+/** The most characters of one line of git or a hook that j3 shows. */
+private const val SHOWN_LINE = 300
+
+/** The most lines of git or a hook that j3 shows. */
+private const val SHOWN_LINES = 5
 
 /**
- * What git or a hook printed, as j3 shows it. An address is shown without credentials ([withoutSecrets]). What
- * follows `Authorization:`, and the value of anything named like a token, a secret, a password or a key, is left
- * out to the end of its line. A hook can print anything: this takes out what looks like a secret, and no more.
+ * One line of what git or a hook printed, as j3 shows it. A long line is cut first. An address is shown without
+ * credentials ([withoutSecrets]). What follows `Authorization:`, and the value of anything named like a token, a
+ * secret, a password or a key, is left out to the end of the line. A hook can print anything: this takes out what
+ * looks like a secret, and no more.
  */
-internal fun shownOutput(output: String): String = withoutSecrets(output).lines().joinToString("\n") { line ->
-  NAMED_SECRET.replace(AUTHORIZATION.replace(line) { "${it.groupValues[1]} …" }) { "${it.groupValues[1]}${it.groupValues[2]}${if (it.groupValues[2] == ":") " " else ""}…" }
+internal fun shownLine(line: String): String {
+  val cut = if (line.length > SHOWN_LINE) line.take(SHOWN_LINE) + "…" else line
+  val plain = AUTHORIZATION.replace(withoutSecrets(cut)) { "${it.groupValues[1]} …" }
+  return LABELLED_SECRET.replace(ASSIGNED_SECRET.replace(plain) { "${it.groupValues[1]}=…" }) { "${it.groupValues[1]}: …" }
 }
+
+/** The last lines of [output] that say something, each as j3 shows it ([shownLine]). Only these lines are looked at: the rest costs nothing. */
+internal fun lastLines(output: String, skip: (String) -> Boolean = { false }): List<String> {
+  val last = ArrayList<String>()
+  var end = output.length
+  while (end > 0 && last.size < SHOWN_LINES) {
+    val start = output.lastIndexOf('\n', end - 1) + 1
+    val line = output.substring(start, minOf(end, start + SHOWN_LINE + 1)).trimEnd()
+    if (line.isNotBlank() && !skip(line)) last += shownLine(line)
+    end = start - 1
+  }
+  return last.reversed()
+}
+
+/** The id of the commit that git says it made: `[branch 74145a5] subject`. Null when it says none. */
+internal fun commitIdSaid(output: String): String? = Regex("(?m)^\\[[^\\]\\n]* ([0-9a-f]{7,64})\\]").find(output)?.groupValues?.get(1)
 
 /**
  * Whether the commit [after], which the folder is at now, is the one this commit made. [before] is the commit the
@@ -289,9 +320,17 @@ internal fun commitFiles(
       null
     }
     val timedOut = run != null && !run.ok && run.errors.endsWith("did not finish within $timeoutSeconds seconds.")
-    // A commit is what the folder says: git can have written it and then be stopped, or a hook can have held its
-    // output open after it. A folder that someone else moved meanwhile is not this commit.
-    val id = if (run?.ok == true) steady { headNow() } else made()
+    // git ended and its answer could not be read to its end: a hook held the output open, or printed without end.
+    val unread = run != null && !run.ok && (run.errors.endsWith(LEFT_BEHIND) || " printed more than " in run.errors)
+    val id = when {
+      // git says it made the commit. The id is this commit's when the folder stands where it would stand; when
+      // the folder has moved on since, it is the id that git printed.
+      run?.ok == true -> made() ?: commitIdSaid(run.output) ?: steady { headNow() }
+      // Nobody heard how git ended: the commit is what the folder says. A folder that someone else moved is not this commit.
+      stopped || timedOut || unread -> made()
+      // git said no. Wherever the folder is now, this commit was not made.
+      else -> null
+    }
     if (id != null) return CommitResult.Done(id.take(7), on, paths.size, amended = amend)
     return refused(commitResult(1, run?.let { it.output + "\n" + it.errors }.orEmpty(), timedOut, stopped) ?: "The commit did not finish.")
   }
@@ -308,7 +347,7 @@ internal fun commitFiles(
 }
 
 /** git's own words are read to tell why a commit was refused: they are asked for in English. */
-private val ENGLISH = mapOf("LANGUAGE" to "en")
+internal val ENGLISH = mapOf("LANGUAGE" to "en")
 
 /** Where the commit of one thread is. */
 sealed interface CommitState {

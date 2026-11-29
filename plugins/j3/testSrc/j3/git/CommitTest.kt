@@ -457,6 +457,17 @@ class CommitTest {
       "The commit was refused. git or a hook said:\nAuthorization: …\nAPI_TOKEN=…\npassword: …\nexport GITHUB_SECRET=…\nthe token of the lexer is fine",
       commitResult(1, output, false, false),
     )
+    // What a tool says about a token of the code is not a secret: only a name at the start of a line, or a name with `=`, has one.
+    assertEquals(
+      "The commit was refused. git or a hook said:\nlint: Unexpected token: expected ';' after expression\nsrc/secret.kt:3: unused",
+      commitResult(1, "lint: Unexpected token: expected ';' after expression\nsrc/secret.kt:3: unused", false, false),
+    )
+    // A very long line costs no more than a short one: it is cut before it is looked at.
+    val long = "x".repeat(2_000_000)
+    val began = System.nanoTime()
+    val said = commitResult(1, "$long\n$long\nno", false, false)!!
+    assertTrue(System.nanoTime() - began < 2_000_000_000L)
+    assertTrue(said.endsWith("…\nno") && said.length < 2_000, said.takeLast(40))
   }
 
   @Test
@@ -470,5 +481,28 @@ class CommitTest {
       "x j3 added 3 files for the commit and could not take them out of the index again: a, b, c. Run git rm --cached on them in a terminal.",
       withLeftStaged("x", listOf("a", "b", "c")),
     )
+  }
+
+  @Test
+  fun `a commit of someone else that lands while git refuses this one is not taken for this one`() = withTempHome { home ->
+    val repo = threeDirty(home)
+    write(repo, "new.txt", "new\n")
+    val was = head(repo)
+    // The hook moves the branch on by a commit of its own, as another program can, and then refuses.
+    hook(repo, "pre-commit", "c=\$(git commit-tree -m other -p HEAD 'HEAD^{tree}') && git update-ref HEAD \"\$c\"\necho 'no' >&2\nexit 1")
+    val result = commitFiles(repo.toString(), CommitSelection(listOf("a.txt"), listOf("new.txt"), null), "mine", amend = false, environment = settings(home))
+    assertEquals(CommitResult.Refused("The commit was refused. git or a hook said:\nno"), result)
+    assertEquals("other", git(repo, "log", "-1", "--format=%s"))
+    assertEquals(was, git(repo, "rev-parse", "HEAD~1"))
+    // The file that j3 added for its commit is out of the index again.
+    assertEquals(listOf(" M a.txt", " M b.txt", " M c.txt", "?? new.txt"), status(repo).lines())
+  }
+
+  @Test
+  fun `the id of a commit is read from what git said, when the folder has moved on since`() {
+    assertEquals("74145a5", commitIdSaid("[j3/paste-fix 74145a5] fix\n 2 files changed"))
+    assertEquals("0a97589", commitIdSaid("hook says hello\n[main (root-commit) 0a97589] first"))
+    assertEquals("1a2b3c4d", commitIdSaid("[detached HEAD 1a2b3c4d] x"))
+    assertNull(commitIdSaid("nothing here [not an id]"))
   }
 }
