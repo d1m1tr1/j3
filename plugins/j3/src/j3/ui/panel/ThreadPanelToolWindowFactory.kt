@@ -399,13 +399,13 @@ internal class ThreadPanelController(private val project: Project, private val s
   fun dismissPush(threadId: String) = pushes.dismiss(threadId)
 
   /**
-   * The user typed a commit message for [threadId], or ticked or unticked Amend. What the last commit said goes
-   * away with the first key. With Amend ticked the last commit is read: whether it may be amended, and its message.
+   * The user typed a commit message for [threadId], or ticked or unticked Amend. With Amend ticked the last commit is read: whether it may be amended, and its message.
    */
   fun draftCommit(threadId: String, draft: j3.ui.right.CommitDraft) {
     val before = right.commitDraftOf(threadId)
     right.draftCommit(threadId, draft)
-    commits.dismiss(threadId)
+    // What a commit that was made said goes with the next key. Why a commit failed stays until the next commit.
+    if (commits.stateOf(threadId) is j3.git.CommitState.Done) commits.dismiss(threadId)
     if (draft.amend && !before.amend) readAmend(threadId) else if (!draft.amend) _amends.update { it - threadId }
   }
 
@@ -415,11 +415,10 @@ internal class ThreadPanelController(private val project: Project, private val s
       val thread = sessions.store.get(threadId) ?: return@launch
       val read = runCatching { j3.git.readAmendFacts(thread.workDir, thread.baseCommit) }.getOrNull()
       val view = j3.ui.right.AmendView(if (read == null) "j3 could not read the last commit, so it does not amend it." else read.refusal(thread.baseCommit), read?.message)
-      val draft = right.commitDraftOf(threadId)
       // Unticked while git was asked: nothing is shown for it.
-      if (!draft.amend) return@launch
+      if (!right.commitDraftOf(threadId).amend) return@launch
       _amends.update { it + (threadId to view) }
-      if (view.refusal == null && draft.message.isBlank() && !view.message.isNullOrBlank()) right.draftCommit(threadId, draft.copy(message = view.message))
+      if (view.refusal == null && !view.message.isNullOrBlank()) right.fillCommitMessage(threadId, view.message)
     }
   }
 
@@ -427,8 +426,10 @@ internal class ThreadPanelController(private val project: Project, private val s
    * The user pressed Commit for [threadId]: commits exactly the files of [selection], which is the list the user
    * sees, in the folder of the thread and nowhere else, with the message and the Amend that are typed and ticked.
    * Then the box is emptied, Amend is unticked and the folder is read again. A commit that was not made leaves both.
+   * With [andPush], and only after a commit that was made, a push of the thread's branch is worked out and shown,
+   * as a press of Push does: nothing is pushed before the user confirms what is shown.
    */
-  fun commit(threadId: String, selection: j3.git.CommitSelection) {
+  fun commit(threadId: String, selection: j3.git.CommitSelection, andPush: Boolean) {
     scope.launch(Dispatchers.IO) {
       val thread = sessions.store.get(threadId)?.takeIf { !Scratch.isScratch(it.projectPath) } ?: return@launch
       val draft = right.commitDraftOf(threadId)
@@ -438,6 +439,8 @@ internal class ThreadPanelController(private val project: Project, private val s
         _amends.update { it - threadId }
       }
       refresh()
+      val branch = thread.branch
+      if (branch != null && j3.ui.right.afterCommit(result, andPush, branch)) pushes.ask(thread.id, thread.workDir, branch, thread.baseBranch)
     }
   }
 

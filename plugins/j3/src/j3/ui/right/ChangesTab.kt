@@ -55,7 +55,8 @@ internal class ChangesTabActions(
   /** Brings up the Git log. */
   val gitLog: () -> Unit = {},
   /** Commits the files of the selection for the thread, with what is typed and ticked for it. */
-  val commit: (threadId: String, selection: j3.git.CommitSelection) -> Unit = { _, _ -> },
+  /** With [andPush] a push of the thread's branch is asked for after a commit that was made: j3 shows what goes where and asks first. */
+  val commit: (threadId: String, selection: j3.git.CommitSelection, andPush: Boolean) -> Unit = { _, _, _ -> },
   val stopCommit: (threadId: String) -> Unit = {},
   /** The user typed a commit message for the thread, or ticked or unticked Amend. */
   val draftCommit: (threadId: String, draft: CommitDraft) -> Unit = { _, _ -> },
@@ -285,7 +286,7 @@ internal class ChangesTab(
 
   /** The commit area of board 1. It commits what the list shows. */
   private val commitArea = CommitArea(CommitAreaActions(
-    commit = { _ -> thread?.threadId?.let { id -> actions.commit(id, selection) } },
+    commit = { andPush -> thread?.threadId?.let { id -> actions.commit(id, selection, andPush) } },
     stop = { thread?.threadId?.let { id -> actions.stopCommit(id) } },
     drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft) } },
     more = { under -> showMore(under) },
@@ -402,12 +403,14 @@ internal class ChangesTab(
   }
 
   /** The entries of the ⋮ menu for [now], in their order, each with what it does. */
-  private fun moreMenu(now: ThreadPanelState): List<Pair<String, () -> Unit>> = listOfNotNull(
-    // Only a thread with a branch of its own is pushed. j3 shows what goes where and asks first.
-    ("Push…" to { actions.askPush(now.threadId) }).takeIf { now.branch != null },
-    "Show Git Log" to { actions.gitLog() },
-    "Open Commit Window" to { actions.openCommitWindow() },
-  )
+  private fun moreMenu(now: ThreadPanelState): List<Pair<String, () -> Unit>> = commitMenu(now.branch).map { label ->
+    label to when (label) {
+      // j3 shows what goes where and asks first.
+      "Push…" -> { -> actions.askPush(now.threadId) }
+      "Show Git Log" -> { -> actions.gitLog() }
+      else -> { -> actions.openCommitWindow() }
+    }
+  }
 
   /** The labels of the ⋮ menu, for whoever checks the window without looking at it. */
   fun describeMore(): List<String> = thread?.let { now -> moreMenu(now).map { it.first } }.orEmpty()
@@ -637,7 +640,7 @@ internal class ChangesTab(
     val draft = choices.commitDraftOf(now.threadId)
     commitArea.show(
       commitAreaState(
-        scope, scratch = false, selection, draft.message, draft.amend, amends.value[now.threadId]?.refusal, turnRuns = now.running, branch = null,
+        scope, scratch = false, selection, draft.message, draft.amend, amends.value[now.threadId]?.refusal, turnRuns = now.running, branch = now.branch,
         state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
       ),
       draft,

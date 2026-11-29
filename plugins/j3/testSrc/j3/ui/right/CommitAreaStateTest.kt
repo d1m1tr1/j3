@@ -1,5 +1,6 @@
 package j3.ui.right
 
+import j3.git.CommitResult
 import j3.git.CommitSelection
 import j3.git.CommitState
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -92,5 +93,37 @@ class CommitAreaStateTest {
     assertEquals("Commit the selected changes (⌘K)" to "Commit, then choose where to push (⌥⌘K)", commitTooltips(area(), "⌘K", "⌥⌘K"))
     assertEquals("Commit the selected changes" to "Commit, then choose where to push", commitTooltips(area(), "", ""))
     assertEquals("Commit: write a commit message first" to "Commit and Push: write a commit message first", commitTooltips(area(message = ""), "⌘K", "⌥⌘K"))
+  }
+
+  @Test
+  fun `a push is asked for only after a commit that was made with Commit and Push`() {
+    val done = CommitResult.Done("74145a5", "j3/paste-fix", 2)
+    assertTrue(afterCommit(done, andPush = true, branch = "j3/paste-fix"))
+    assertFalse(afterCommit(done, andPush = false, branch = "j3/paste-fix"))
+    assertFalse(afterCommit(done, andPush = true, branch = null))
+    assertFalse(afterCommit(CommitResult.Refused("no"), andPush = true, branch = "j3/paste-fix"))
+    assertFalse(afterCommit(null, andPush = true, branch = "j3/paste-fix"))
+  }
+
+  @Test
+  fun `the menu has the push only for a thread with a branch of its own`() {
+    assertEquals(listOf("Push…", "Show Git Log", "Open Commit Window"), commitMenu("j3/paste-fix"))
+    assertEquals(listOf("Show Git Log", "Open Commit Window"), commitMenu(null))
+  }
+
+  @Test
+  fun `the message of the last commit fills the box only while Amend is ticked and the box is empty`() {
+    val drafts = RightPanelController()
+    drafts.draftCommit("t", CommitDraft("", amend = true))
+    assertTrue(drafts.fillCommitMessage("t", "the last message"))
+    assertEquals(CommitDraft("the last message", amend = true), drafts.commitDraftOf("t"))
+    // Words typed while git was asked stay.
+    drafts.draftCommit("t", CommitDraft("typed meanwhile", amend = true))
+    assertFalse(drafts.fillCommitMessage("t", "the last message"))
+    assertEquals(CommitDraft("typed meanwhile", amend = true), drafts.commitDraftOf("t"))
+    // Amend unticked while git was asked: nothing is filled.
+    drafts.draftCommit("t", CommitDraft("", amend = false))
+    assertFalse(drafts.fillCommitMessage("t", "the last message"))
+    assertEquals(CommitDraft(), drafts.commitDraftOf("t"))
   }
 }

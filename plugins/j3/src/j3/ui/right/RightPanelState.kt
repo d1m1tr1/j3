@@ -46,6 +46,20 @@ class RightPanelController(
 
   fun draftCommit(threadId: String, draft: CommitDraft) = _commitDrafts.update { if (draft == CommitDraft()) it - threadId else it + (threadId to draft) }
 
+  /**
+   * Puts [message], the message of the last commit, into the box of [threadId]: only while Amend is ticked and the
+   * box is empty, decided in one step with the writing. Words typed meanwhile stay. Says whether it was put there.
+   */
+  fun fillCommitMessage(threadId: String, message: String): Boolean {
+    var filled = false
+    _commitDrafts.update { all ->
+      val now = all[threadId] ?: CommitDraft()
+      filled = now.amend && now.message.isBlank()
+      if (filled) all + (threadId to now.copy(message = message)) else all
+    }
+    return filled
+  }
+
   /** Forgets every thread that is not among [threadIds]. */
   fun retain(threadIds: Set<String>) {
     _commitDrafts.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }

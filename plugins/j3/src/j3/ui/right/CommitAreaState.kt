@@ -1,5 +1,6 @@
 package j3.ui.right
 
+import j3.git.CommitResult
 import j3.git.CommitSelection
 import j3.git.CommitState
 
@@ -74,3 +75,9 @@ fun commitTooltips(state: CommitAreaState, commitKey: String, pushKey: String): 
 
 /** What the area knows of the last commit while Amend is ticked: why it is not amended, and its message for an empty box. */
 data class AmendView(val refusal: String?, val message: String?)
+
+/** Whether a push is asked for after a commit: only after one that was made, when the user pressed `Commit and Push…`, for a thread with a branch of its own. */
+fun afterCommit(result: CommitResult?, andPush: Boolean, branch: String?): Boolean = result is CommitResult.Done && andPush && branch != null
+
+/** The entries of the ⋮ menu of the commit area, in their order. `Push…` only for a thread with a branch of its own. */
+fun commitMenu(branch: String?): List<String> = listOfNotNull("Push…".takeIf { branch != null }, "Show Git Log", "Open Commit Window")

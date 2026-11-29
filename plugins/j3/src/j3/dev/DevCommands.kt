@@ -1524,18 +1524,22 @@ internal class DevCommands : ProjectActivity {
       sessions.get(thread.id).send("pwd")
       val after = sessions.store.get(thread.id) ?: return
       withContext(Dispatchers.IO) {
+        devIdentity(repository)
         Files.writeString(java.nio.file.Path.of(after.workDir, "pushed.txt"), "pushed by the dev command\n")
-        j3.git.runProcess(after.workDir, listOf("git", "add", "-A"), 30)
-        j3.git.runProcess(after.workDir, listOf("git", "-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "commit", "-q", "-m", "work"), 30)
       }
       val controller = project.service<j3.ui.panel.ThreadPanelController>()
       showWindow(project, j3.ui.windows.J3Window.CHANGES)
-      controller.askPush(after.id)
-      delay(3000)
+      controller.refresh()
+      delay(3500)
+      val tab = changesTab(project)
+      // Commit and Push…: the commit is made by j3, and only then is the push worked out and shown.
+      withContext(Dispatchers.EDT) { tab?.commitArea()?.type("work") }
+      delay(800)
+      val area = withContext(Dispatchers.EDT) { tab?.commitArea()?.describe() }
+      val pressed = withContext(Dispatchers.EDT) { tab?.commitArea()?.press(andPush = true) }
+      delay(5000)
+      val committed = controller.commits.stateOf(after.id)
       val asked = controller.pushes.stateOf(after.id)
-      val tab = withContext(Dispatchers.EDT) {
-        ToolWindowManager.getInstance(project).getToolWindow("Changes")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.ChangesTab::class.java) }
-      }
       val shown = withContext(Dispatchers.EDT) { tab?.describe() }
       frame(project)
       // Confirmed only for the temporary repository of this command.
@@ -1546,7 +1550,7 @@ internal class DevCommands : ProjectActivity {
       val done = controller.pushes.stateOf(after.id)
       val remote = withContext(Dispatchers.IO) { j3.git.runProcess(bare.toString(), listOf("git", "rev-parse", "refs/heads/${after.branch}"), 30).output }
       val local = withContext(Dispatchers.IO) { j3.git.runProcess(after.workDir, listOf("git", "rev-parse", "HEAD"), 30).output }
-      LOG.info("j3 dev push: asked=$asked confirmed=$safe done=$done remoteHasCommit=${remote.isNotEmpty() && remote == local} branchState=${controller.state.value?.branchState} tab=[$shown]")
+      LOG.info("j3 dev push: commit=[area=[$area] pressed=$pressed state=$committed] asked=$asked confirmed=$safe done=$done remoteHasCommit=${remote.isNotEmpty() && remote == local} branchState=${controller.state.value?.branchState} tab=[$shown]")
     }
     finally {
       withContext(Dispatchers.IO) {
