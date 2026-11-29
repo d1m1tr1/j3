@@ -341,9 +341,9 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions, closed: 
 
 @Composable
 private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
-  // A row with something to say under the pointer says it over the whole row.
-  if (row.tip.isEmpty()) ThreadRowDrawn(row, actions, closed, onToggleChildren)
-  else org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(row.tip) }) { ThreadRowDrawn(row, actions, closed, onToggleChildren) }
+  // A row with something to say under the pointer says it over the whole row. The row keeps its place in either
+  // case: a tip that comes or goes does not take a press of the pointer away.
+  org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(row.tip) }, enabled = row.tip.isNotEmpty()) { ThreadRowDrawn(row, actions, closed, onToggleChildren) }
 }
 
 @Composable

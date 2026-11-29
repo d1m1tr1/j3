@@ -51,6 +51,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import j3.ui.panel.ThreadPanelController
 import kotlinx.coroutines.delay
 import org.jetbrains.jewel.bridge.addComposeTab
@@ -138,10 +139,29 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /**
    * Why the clean-up keeps the worktree of a settled thread, by the id of the thread: the row says it under the
-   * pointer. Filled when a thread is settled, and once after the start, off the UI thread. Declared before `_state`:
-   * reading the list uses it.
+   * pointer. Read whole from one plan of the clean-up, off the UI thread: once after the start, and after each
+   * settling. Declared before `_state`: reading the list uses it.
    */
   private val keptWhy = MutableStateFlow<Map<String, String>>(emptyMap())
+
+  /** One reading of [keptWhy] at a time: the reading that starts last ends last, and it has looked at the folders last. */
+  private val keptReads = kotlinx.coroutines.sync.Mutex()
+
+  /** Reads why the worktrees of the settled threads are kept, and shows it. It runs git: not for the UI thread. */
+  private suspend fun readKept() {
+    try {
+      keptReads.withLock {
+        keptWhy.value = j3.worktrees.keptReasons(j3.worktrees.WorktreeCleanupService.getInstance().plan())
+      }
+      refresh()
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (_: Exception) {
+      // The rows then say what they said before.
+    }
+  }
 
   /** Whether the done threads are shown under their projects. Kept between starts. Declared before `_state`: reading the list uses it. */
   val byProject = MutableStateFlow(com.intellij.ide.util.PropertiesComponent.getInstance().getBoolean(GROUP_BY_PROJECT_KEY))
@@ -351,18 +371,7 @@ internal class ThreadsController(private val project: Project, private val scope
     // Once after the start: the settled threads of earlier runs say why their worktrees are still there. It runs git.
     scope.launch(Dispatchers.IO) {
       delay(KEPT_READ_AFTER_MS)
-      try {
-        val read = j3.worktrees.keptReasons(j3.worktrees.WorktreeCleanupService.getInstance().plan())
-        // What was said at a settling since the start is newer than this reading.
-        keptWhy.value = read + keptWhy.value
-        refresh()
-      }
-      catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-      }
-      catch (_: Exception) {
-        // The rows then say nothing under the pointer.
-      }
+      readKept()
     }
     scope.launch {
       sessions.store.revision.collect {
@@ -499,6 +508,8 @@ internal class ThreadsController(private val project: Project, private val scope
         val results = j3.worktrees.WorktreeCleanupService.getInstance().clean(setOf(j3.worktrees.CleanupCause.SETTLED))
         val removed = results.any { it.removed && it.item.worktree.threadId == threadId }
         cleanedAfterSettle(bars, settlement, threadId, thread.title, removed, sessions.store.get(threadId)?.state == ThreadState.SETTLED)
+        // A worktree that the clean-up kept says why in its row.
+        readKept()
         return@launch
       }
       try {
@@ -512,6 +523,8 @@ internal class ThreadsController(private val project: Project, private val scope
           Messages.showErrorDialog(project, "The worktree of \"${thread.title}\" could not be looked at or removed: ${e.message ?: e.javaClass.simpleName}", "Settle Thread")
         }
       }
+      // After the question, whatever the answer: the row says why a worktree that is still there is kept.
+      readKept()
     }
   }
 
@@ -522,17 +535,9 @@ internal class ThreadsController(private val project: Project, private val scope
   private suspend fun offerWorktreeRemoval(thread: j3.threads.J3Thread, settlement: Long) {
     val threadId = thread.id
     val cleanup = j3.worktrees.WorktreeCleanupService.getInstance()
-    val offered = j3.worktrees.settleOffer(cleanup.plan(), threadId)
-    // A reason from an earlier settling of the thread does not hold any more.
-    if (offered !is j3.worktrees.SettleOffer.Kept && threadId in keptWhy.value) {
-      keptWhy.value -= threadId
-      refresh()
-    }
-    val item = when (val offer = offered) {
+    val item = when (val offer = j3.worktrees.settleOffer(cleanup.plan(), threadId)) {
       j3.worktrees.SettleOffer.None -> return
       is j3.worktrees.SettleOffer.Kept -> {
-        keptWhy.value += threadId to offer.reason
-        refresh()
         if (mayRemoveWorktree(thread, sessions.store.get(threadId))) bars.showLater(settleBar(threadId, thread.title, worktreeRemoved = false, kept = offer.reason), settlement)
         return
       }
