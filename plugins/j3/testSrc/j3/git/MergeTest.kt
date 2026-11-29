@@ -395,4 +395,82 @@ class MergeTest {
     assertEquals(MergeResult.Refused("The merge did not finish."), merges.confirm("t"))
     assertEquals(MergeState.Failed("The merge did not finish."), merges.stateOf("t"))
   }
+
+  private fun hook(repo: Path, name: String, script: String) {
+    val file = repo.resolve(".git/hooks/$name")
+    Files.createDirectories(file.parent)
+    Files.writeString(file, "#!/bin/sh\n$script\n")
+    Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"))
+  }
+
+  @Test
+  fun `a merge of someone else that is open in the folder of the base is not taken back`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    commit(t.main, "m.txt", "main\n", "on main")
+    git(t.main, "branch", "other", "HEAD~1")
+    git(t.main, "checkout", "-q", "other")
+    commit(t.main, "o.txt", "other\n", "on other")
+    git(t.main, "checkout", "-q", "main")
+    val other = git(t.main, "rev-parse", "refs/heads/other")
+    // j3's merge is refused by a hook. Before j3 looks at the folder again, the merge that is open there is a merge
+    // of another commit: a person in a terminal took j3's back and started their own.
+    hook(t.main, "pre-merge-commit", "exit 1")
+    val result = mergeBranch(mergePlan(facts(t, home)!!) as MergePlan.Ready, environment = settings(home), afterMerge = { Files.writeString(t.main.resolve(".git/MERGE_HEAD"), other + "\n") })
+    assertTrue(result is MergeResult.Refused, result.toString())
+    // Taken back, the merge of the other commit would be gone, with what was resolved in it.
+    assertEquals(other, Files.readString(t.main.resolve(".git/MERGE_HEAD")).trim())
+    assertEquals("branch\n", Files.readString(t.main.resolve("b.txt")))
+    intact(t)
+  }
+
+  @Test
+  fun `a merge that fails and cannot be taken back says that the folder is left in it`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    commit(t.main, "m.txt", "main\n", "on main")
+    // The hook changes a file of the merge before it refuses: git then does not take the merge back by itself.
+    hook(t.main, "pre-merge-commit", "echo changed >> b.txt\necho 'no' >&2\nexit 1")
+    val result = mergeBranch(mergePlan(facts(t, home)!!) as MergePlan.Ready, environment = settings(home)) as MergeResult.Refused
+    val open = Files.exists(t.main.resolve(".git/MERGE_HEAD"))
+    assertEquals(open, result.reason.endsWith("The folder ${t.main} is left in the middle of this merge: run git merge --abort there in a terminal."), result.reason)
+    assertTrue(result.reason.startsWith("The merge was refused. git or a hook said:\nno"), result.reason)
+    intact(t)
+  }
+
+  @Test
+  fun `a file that git ignores in the folder of the base is not written over by the merge`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.main, ".gitignore", "build.log\n", "ignore the log")
+    git(t.tree, "merge", "-q", "main")
+    write(t.tree, "build.log", "from the branch\n")
+    git(t.tree, "add", "-f", "--", "build.log")
+    git(t.tree, "commit", "-q", "-m", "the log, tracked")
+    write(t.main, "build.log", "the user's own log\n")
+    val was = head(t.main)
+    val result = mergeBranch(mergePlan(facts(t, home)!!) as MergePlan.Ready, environment = settings(home))
+    assertTrue(result is MergeResult.Refused, result.toString())
+    assertEquals("the user's own log\n", Files.readString(t.main.resolve("build.log")))
+    assertEquals(was, head(t.main))
+    assertFalse(Files.exists(t.main.resolve(".git/MERGE_HEAD")))
+    intact(t)
+  }
+
+  @Test
+  fun `a base that is checked out in two folders is not merged into`() {
+    val listing = "worktree /p/app\nHEAD aaa\nbranch refs/heads/main\n\nworktree /w/forced\nHEAD aaa\nbranch refs/heads/main\n"
+    assertEquals(listOf("/p/app", "/w/forced"), foldersOfBranch(listing, "main"))
+    assertEquals("main is checked out in more than one folder, so j3 does not merge into it.", reason(ready.copy(baseTwice = true)))
+  }
+
+  @Test
+  fun `a second question does not replace the one that is shown`() {
+    var asked = 0
+    val merges = Merges({ _, _, _ -> asked++; MergePlan.Ready(ready.copy(ahead = asked), "Merge $asked?") }, { plan -> MergeResult.Done(branch, "main", "a".repeat(40), "${plan.facts.ahead}".repeat(40)) })
+    merges.ask("t", "/w", branch, "main")
+    merges.ask("t", "/w", branch, "main")
+    assertEquals(1, asked)
+    assertEquals(MergeState.Asking("Merge 1?", "main", withoutCheckout = false), merges.stateOf("t"))
+    assertEquals(MergeResult.Done(branch, "main", "a".repeat(40), "1".repeat(40)), merges.confirm("t"))
+  }
 }

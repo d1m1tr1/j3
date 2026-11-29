@@ -18,6 +18,8 @@ data class MergeFacts(
   val branch: String, val branchId: String, val base: String, val baseId: String, val baseFolder: String?, val ahead: Int,
   val baseDirty: Boolean, val baseBusy: Boolean, val threadWorksThere: Boolean, val conflicts: List<String>?, val uncommittedHere: Int,
   val behind: Int = 0, val turnRunsHere: Boolean = false, val workDir: String = "",
+  /** [base] is checked out in more than one folder, which git allows only when it is forced. */
+  val baseTwice: Boolean = false,
 )
 
 /** A merge that can run, or why none can. */
@@ -50,6 +52,8 @@ fun mergePlan(facts: MergeFacts): MergePlan {
   return when {
     facts.turnRunsHere -> MergePlan.Refused("A turn is running in this thread. Merge when it ends.")
     facts.ahead == 0 -> MergePlan.Refused("$base already has every commit of $branch.")
+    // A merge in one of the folders would move the branch under the other.
+    facts.baseTwice -> MergePlan.Refused("$base is checked out in more than one folder, so j3 does not merge into it.")
     folder == null && facts.behind > 0 ->
       MergePlan.Refused("$base is not checked out in any folder, and it has commits that $branch does not have, so j3 cannot merge into it. Check it out in the project folder, then merge again.")
     folder == null -> MergePlan.Ready(
@@ -72,15 +76,19 @@ private val COMMIT_ID = Regex("[0-9a-fA-F]{7,64}")
 
 private fun real(folder: String): String = try { Path.of(folder).toRealPath().toString() } catch (_: Exception) { folder }
 
-/** The folder where [branch] is checked out, from `git worktree list --porcelain`; null when it is checked out nowhere. */
-internal fun folderOfBranch(listing: String, branch: String): String? {
+/** The folders where [branch] is checked out, from `git worktree list --porcelain`. More than one only when a checkout was forced. */
+internal fun foldersOfBranch(listing: String, branch: String): List<String> {
+  val folders = ArrayList<String>()
   var folder: String? = null
   for (line in listing.lines()) {
     if (line.startsWith("worktree ")) folder = line.removePrefix("worktree ")
-    else if (line == "branch refs/heads/$branch") return folder
+    else if (line == "branch refs/heads/$branch") folder?.let { folders += it }
   }
-  return null
+  return folders
 }
+
+/** The first folder where [branch] is checked out; null when it is checked out nowhere. */
+internal fun folderOfBranch(listing: String, branch: String): String? = foldersOfBranch(listing, branch).firstOrNull()
 
 /**
  * Reads what a merge of [branch] into [base] would meet. [workDir] is the thread's folder. [busyFolders] are the
@@ -99,7 +107,8 @@ internal fun readMergeFacts(
     val counted = showGit(workDir, "rev-list", "--left-right", "--count", "$baseId...$branchId", "--", extraEnvironment = environment)
     val (behind, ahead) = counted.takeIf { it.ok }?.output?.split(Regex("\\s+"))?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 2 } ?: return null
     val listing = showGit(workDir, "worktree", "list", "--porcelain", extraEnvironment = environment).takeIf { it.ok }?.output ?: return null
-    val folder = folderOfBranch(listing, base)
+    val folders = foldersOfBranch(listing, base)
+    val folder = folders.firstOrNull()
     val here = showGit(workDir, "status", "--porcelain", extraEnvironment = environment).takeIf { it.ok }?.output?.lines()?.count { it.isNotBlank() } ?: return null
     var dirty = false
     var busy = false
@@ -113,6 +122,7 @@ internal fun readMergeFacts(
     return MergeFacts(
       branch, branchId, base, baseId, folder, ahead, dirty, busy, threadWorksThere = folder != null && real(folder) in busyFolders.map { real(it) },
       conflicts = conflicts, uncommittedHere = here, behind = behind, turnRunsHere = turnRunsHere, workDir = workDir,
+      baseTwice = folders.size > 1,
     )
   }
   catch (_: GitUnavailable) {
@@ -169,20 +179,40 @@ private const val MERGE_TIMEOUT_SECONDS = 600L
 internal fun mergeBranch(
   plan: MergePlan.Ready, busyFolders: () -> Set<String> = { emptySet() }, turnRunsHere: () -> Boolean = { false },
   environment: Map<String, String> = emptyMap(), timeoutSeconds: Long = MERGE_TIMEOUT_SECONDS,
+  /** For tests: runs after git merge ended and before j3 looks at the folder again. */
+  afterMerge: () -> Unit = {},
 ): MergeResult {
   val was = plan.facts
   val moved = "${was.base} or ${was.branch} moved since you looked. Press Merge into ${was.base}… again."
   var started = false
   val folder = was.baseFolder
-  /** Takes a merge that this call left in progress back. */
-  fun abort() {
-    if (!started || folder == null) return
-    try {
-      if (operationInProgress(folder, environment) == true) runGit(folder, "merge", "--abort", extraEnvironment = environment)
+
+  /** The commit of the merge that is open in the folder of the base; null when none is. */
+  fun openMerge(): String? = folder?.let { showGit(it, "rev-parse", "--verify", "--quiet", "MERGE_HEAD^{commit}", extraEnvironment = environment).takeIf { run -> run.ok }?.output }
+
+  /**
+   * Takes back the merge that this call left open, and no other: a merge of another commit that is open there is
+   * someone else's. Says whether the folder is still in the middle of this merge after that. A second Stop does
+   * not cut it short.
+   */
+  fun leftOpen(): Boolean {
+    if (!started || folder == null) return false
+    repeat(3) {
+      try {
+        if (operationInProgress(folder, environment) != true || openMerge() != was.branchId) return false
+        runGit(folder, "merge", "--abort", extraEnvironment = environment, gentleStopMs = GENTLE_STOP_MS)
+        return operationInProgress(folder, environment) == true && openMerge() == was.branchId
+      }
+      catch (_: InterruptedException) {
+        Thread.interrupted()
+      }
+      catch (_: GitUnavailable) {
+        return true
+      }
     }
-    catch (_: GitUnavailable) {
-    }
+    return true
   }
+  fun refused(reason: String) = MergeResult.Refused(if (leftOpen()) "$reason The folder $folder is left in the middle of this merge: run git merge --abort there in a terminal." else reason)
   try {
     val now = readMergeFacts(was.workDir, was.branch, was.base, busyFolders(), turnRunsHere(), environment)
               ?: return MergeResult.Refused("j3 could not read the branches again, so it did not merge.")
@@ -203,7 +233,8 @@ internal fun mergeBranch(
     }
     var stopped = false
     started = true
-    val command = listOf("git", "merge", "--no-edit", "--message=Merge branch '${was.branch}'", was.branchId)
+    // An ignored file of the folder that the branch has as a tracked file is not written over: git refuses the merge then.
+    val command = listOf("git", "merge", "--no-edit", "--no-overwrite-ignore", "--message=Merge branch '${was.branch}'", was.branchId)
     val run = try {
       runProcess(folder, command, timeoutSeconds, mapOf("GIT_TERMINAL_PROMPT" to "0") + ENGLISH + environment, gentleStopMs = GENTLE_STOP_MS)
     }
@@ -214,22 +245,25 @@ internal fun mergeBranch(
       null
     }
     val timedOut = run != null && !run.ok && run.errors.endsWith("did not finish within $timeoutSeconds seconds.")
-    val head = showGit(folder, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", extraEnvironment = environment).takeIf { it.ok }?.output
-    // Merged is what the base folder says: its commit has the branch, and no merge is left open.
-    val merged = head != null && head != was.baseId && operationInProgress(folder, environment) == false &&
-                 showGit(folder, "merge-base", "--is-ancestor", was.branchId, head, extraEnvironment = environment).ok
-    if (merged) return MergeResult.Done(was.branch, was.base, was.baseId, head!!)
-    abort()
-    return MergeResult.Refused(mergeRefusal(run?.let { it.output + "\n" + it.errors }.orEmpty(), was.base, timedOut, stopped))
+    afterMerge()
+    // Merged is what the repository says: the base has the branch now, the folder is still on the base, and no merge is open there.
+    val on = showGit(folder, "symbolic-ref", "--short", "-q", "HEAD", extraEnvironment = environment).takeIf { it.ok }?.output
+    if (on != was.base) {
+      // Someone switched the folder between the last look and the merge. What git then did is not j3's to undo.
+      return MergeResult.Refused("The folder $folder was switched to another branch while j3 merged. Look at it in a terminal before you go on.")
+    }
+    val baseNow = showGit(folder, "show-ref", "--verify", "--hash", "refs/heads/${was.base}", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
+    val merged = baseNow != null && baseNow != was.baseId && operationInProgress(folder, environment) == false &&
+                 showGit(folder, "merge-base", "--is-ancestor", was.branchId, baseNow, extraEnvironment = environment).ok
+    if (merged) return MergeResult.Done(was.branch, was.base, was.baseId, baseNow!!)
+    return refused(mergeRefusal(run?.let { it.output + "\n" + it.errors }.orEmpty(), was.base, timedOut, stopped))
   }
   catch (_: GitUnavailable) {
-    abort()
-    return MergeResult.Refused("git was not found.")
+    return refused("git was not found.")
   }
   catch (_: InterruptedException) {
     Thread.interrupted()
-    try { abort() } catch (_: Exception) {}
-    return MergeResult.Refused(mergeRefusal("", was.base, timedOut = false, stopped = true))
+    return refused(mergeRefusal("", was.base, timedOut = false, stopped = true))
   }
 }
 
@@ -274,7 +308,8 @@ class Merges(
   /** Reads what a merge of [branch] into [base] would meet. Nothing is merged. Does nothing while a merge of the thread is read or runs. */
   fun ask(threadId: String, workDir: String, branch: String, base: String) {
     synchronized(this) {
-      if (busy(threadId)) return
+      // A question that is shown is not replaced under the user: it is answered or taken back first.
+      if (busy(threadId) || stateOf(threadId) is MergeState.Asking) return
       asked.remove(threadId)
       set(threadId, MergeState.Reading)
     }
