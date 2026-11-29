@@ -59,7 +59,9 @@ fun subagentsOf(items: List<TranscriptItem>, turnPrefix: String): List<SubagentI
       call.status == ToolStatus.FAILED -> if (call.interrupted) SubagentState.DONE else SubagentState.FAILED
       else -> SubagentState.RUNNING
     }
-    SubagentInfo(call.key, call.title.take(TASK_LIMIT), null, state, call.startedAt, call.endedAt)
+    // The kind is what the agent's own tool for subagents was given: another call's subject is not one.
+    val kind = call.subject?.takeIf { call.toolName in SUBAGENT_TOOLS && it.isNotBlank() }?.take(TASK_LIMIT)
+    SubagentInfo(call.key, call.title.take(TASK_LIMIT), kind, state, call.startedAt, call.endedAt)
   }
 }
 

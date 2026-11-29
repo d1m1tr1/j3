@@ -384,5 +384,29 @@ class ReplayAgentTest {
     assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
     c.close()
   }
-}
 
+  @Test
+  fun `plugin-check plays a skill being loaded and a check by the plugin of another agent, as Claude's adapter sends them`() = agentTest { background ->
+    val c = ReplayAgent.connect(background)
+    c.start(Path.of("/tmp"))
+    val events = mutableListOf<AgentEvent>()
+    c.prompt("plugin-check").collect { e ->
+      events += e
+      if (e is AgentEvent.PermissionAsked) c.answerPermission(e.requestId, "allow")
+    }
+    val started = events.filterIsInstance<AgentEvent.ToolCallStarted>()
+    val skill = started.single { it.toolName == "Skill" }
+    assertEquals(listOf("other", "superpowers:requesting-code-review", "Load skill: superpowers:requesting-code-review"), listOf(skill.kind, skill.subject, skill.title))
+    val check = started.single { it.toolName == "Agent" }
+    assertEquals(listOf<Any?>("think", "codex:codex-rescue", null), listOf(check.kind, check.subject, check.parent))
+    // What it does is under it: commands, and the call that hands its answer back.
+    assertEquals(listOf("Bash", "Bash", "SubagentHandback"), started.filter { it.parent == check.id }.map { it.toolName })
+    val updates = events.filterIsInstance<AgentEvent.ToolCallUpdated>().filter { it.id == check.id }
+    // Its text is first what it was asked, and at the end what it answered.
+    assertTrue(updates.first().output!!.startsWith("Read-only review"))
+    assertTrue(updates.last { it.output != null }.output!!.contains("## Findings"))
+    assertEquals(ToolStatus.DONE, updates.last { it.status != null }.status)
+    assertEquals("end_turn", (events.last() as AgentEvent.TurnEnded).reason)
+    c.close()
+  }
+}

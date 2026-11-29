@@ -39,13 +39,119 @@ sealed interface WorkRow {
    * A subagent: the call that launched it, and under it what it did. [steps] counts its tool calls. [forcedOpen] is
    * true while one of them runs or waits for the user.
    */
-  data class Agent(val line: StepLine, val agentKind: String?, val steps: Int, val children: List<WorkRow>, val forcedOpen: Boolean) : WorkRow
+  data class Agent(
+    val line: StepLine, val agentKind: String?, val steps: Int, val children: List<WorkRow>, val forcedOpen: Boolean,
+    /** What its card says, for a subagent the agent gave a kind. Null for one without: that one is a plain row. */
+    val card: AgentCard? = null,
+  ) : WorkRow
+
+  /**
+   * Two or more subagents in a row, as one line that counts them: `3 subagents · 1 running`. [agents] has the
+   * running ones first. [forcedOpen] is true while one of them waits for the user; [openAtFirst] is whether the
+   * group is open before the user has touched it, which a few are and many are not.
+   */
+  data class Agents(val key: String, val title: String, val agents: List<Agent>, val forcedOpen: Boolean, val openAtFirst: Boolean) : WorkRow
 
   /** A request that waits for the user: drawn as the full card, never folded away. */
   data class Ask(val item: TranscriptItem) : WorkRow
 
   /** The agent's list of what it will do. */
   data class Plan(val item: TranscriptItem.Plan) : WorkRow
+}
+
+/**
+ * The card of a subagent with a kind. [title] says what it is (`Codex check`, `Superpowers · code reviewer`,
+ * `Explore`), [mark] is j3's mark of a plugin it knows, [state] how it stands (`running 2m`, `3 findings · 4m`,
+ * `failed · 9s`), [failure] why it failed in one line, and [result] what it answered, as the agent wrote it.
+ */
+data class AgentCard(val title: String, val mark: String?, val state: String, val failure: String?, val result: String?)
+
+/** The first lines of a result, and whether there is [more] of it. */
+data class Folded(val text: String, val more: Boolean)
+
+private const val FOLD_LINES = 6
+private const val FOLD_CHARS = 600
+
+/** [text] folded to its first [FOLD_LINES] lines, and to [FOLD_CHARS] characters at most. */
+fun foldedResult(text: String): Folded {
+  var end = 0
+  var lines = 0
+  while (end < text.length && end < FOLD_CHARS) {
+    if (text[end] == '\n' && ++lines == FOLD_LINES) break
+    end++
+  }
+  if (end >= text.length) return Folded(text, more = false)
+  // Cut in the middle of a line, it says so; cut at the end of one, the line is whole.
+  return Folded(if (text[end] == '\n') text.substring(0, end) else text.substring(0, end) + "…", more = true)
+}
+
+/** Whether a group of subagents is open: what the user did with it, else as it is at first; always while it must be. */
+fun agentsOpen(toggled: Map<String, Boolean>, row: WorkRow.Agents): Boolean = row.forcedOpen || (toggled[row.key] ?: row.openAtFirst)
+
+/** A group of at most this many subagents is open at first. */
+private const val AGENTS_OPEN = 5
+private const val FAILURE_SHOWN = 200
+private const val FAILURE_SCANNED = 4_000
+
+/**
+ * The card of the subagent that [tool] launched, of the [kind] the agent gave it, which ended as [end]. While it
+ * runs, the text of the call is what it was asked: only a call that ended well has a result.
+ */
+private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd, now: Long): AgentCard? {
+  val title = j3.threads.subagentTitle(kind) ?: return null
+  val ref = j3.threads.pluginOf(kind.trim())
+  val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) j3.ui.shortElapsed((tool.endedAt - tool.startedAt) / 1000) else null
+  val result = tool.output?.takeIf { end == StepEnd.DONE && it.isNotBlank() }
+  val state = when (end) {
+    StepEnd.RUNNING -> listOfNotNull("running", tool.startedAt?.let { j3.ui.shortElapsed(((now - it) / 1000).coerceAtLeast(0)) }).joinToString(" ")
+    StepEnd.DONE -> listOfNotNull(
+      result?.let { j3.threads.findingsCount(it) }?.let { if (it == 1) "1 finding" else "$it findings" }, took,
+    ).joinToString(" · ").ifEmpty { "done" }
+    StepEnd.FAILED -> listOfNotNull("failed", took).joinToString(" · ")
+    StepEnd.REJECTED -> "rejected"
+    StepEnd.INTERRUPTED -> "interrupted"
+  }
+  val failure = if (end != StepEnd.FAILED) null
+                else tool.output?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
+  return AgentCard(title, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, state, failure, result)
+}
+
+/** Two or more subagents in a row become one group that counts them, the running ones first. */
+private fun groupedAgents(rows: List<WorkRow>): List<WorkRow> {
+  if (rows.count { it is WorkRow.Agent } < 2) return rows
+  val out = ArrayList<WorkRow>(rows.size)
+  val run = ArrayList<WorkRow.Agent>()
+  fun close() {
+    if (run.size == 1) out += run[0]
+    if (run.size > 1) {
+      val agents = run.toTypedArray().asList()
+      val running = agents.count { it.line.end == StepEnd.RUNNING }
+      out += WorkRow.Agents(
+        key = "group:${agents[0].line.key}",
+        title = "${agents.size} subagents" + if (running > 0) " · $running running" else "",
+        agents = agents.sortedBy { if (it.line.end == StepEnd.RUNNING) 0 else 1 },
+        forcedOpen = agents.any { asks(it) }, openAtFirst = agents.size <= AGENTS_OPEN,
+      )
+    }
+    run.clear()
+  }
+  for (row in rows) {
+    if (row is WorkRow.Agent) run += row
+    else {
+      close()
+      out += row
+    }
+  }
+  close()
+  return out
+}
+
+/** Whether a request that waits for the user is somewhere in [row]. */
+private fun asks(row: WorkRow): Boolean = when (row) {
+  is WorkRow.Ask -> true
+  is WorkRow.Agent -> row.children.any { asks(it) }
+  is WorkRow.Agents -> row.agents.any { asks(it) }
+  else -> false
 }
 
 /** The line over a work log. [counts] are the tool calls by kind, subagents' calls included; kinds with none are left out. */
@@ -229,7 +335,9 @@ fun workLog(
             // A subagent that ended well with steps that did not: said on its line, which is what a closed one shows.
             val failed = children.sumOf { failedIn(it) }
             val shown = if (failed > 0 && line.note == null && line.end != StepEnd.FAILED && line.end != StepEnd.REJECTED) line.copy(note = "$failed failed") else line
-            out += WorkRow.Agent(shown, null, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) })
+            // The kind is what the agent's own tool for subagents was given.
+            val agentKind = item.subject?.takeIf { item.toolName in AGENT_TOOLS && it.isNotBlank() }
+            out += WorkRow.Agent(shown, agentKind, children.sumOf { stepsIn(it) }, children, forcedOpen = children.any { needsOpen(it) }, card = agentKind?.let { agentCard(item, it, shown.end, now) })
           }
           else out += WorkRow.Step(line)
         }
@@ -248,7 +356,7 @@ fun workLog(
         else -> {}
       }
     }
-    return grouped(out, spent)
+    return groupedAgents(grouped(out, spent))
   }
 
   val rows = rows(null, 0)
@@ -342,6 +450,7 @@ private fun short(line: StepLine): String = when (line.kind) {
 
 private fun needsOpen(row: WorkRow): Boolean = when (row) {
   is WorkRow.Ask -> true
+  is WorkRow.Agents -> row.agents.any { needsOpen(it) }
   is WorkRow.Step -> row.line.end == StepEnd.RUNNING
   is WorkRow.Group -> row.forcedOpen
   is WorkRow.Agent -> row.forcedOpen || row.line.end == StepEnd.RUNNING
@@ -351,6 +460,7 @@ private fun needsOpen(row: WorkRow): Boolean = when (row) {
 private fun failedIn(row: WorkRow): Int = when (row) {
   is WorkRow.Step -> if (row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED) 1 else 0
   is WorkRow.Agent -> (if (row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED) 1 else 0) + row.children.sumOf { failedIn(it) }
+  is WorkRow.Agents -> row.agents.sumOf { failedIn(it) }
   else -> 0
 }
 
@@ -368,6 +478,7 @@ private fun stepsIn(row: WorkRow): Int = when (row) {
   is WorkRow.Step -> if (row.line.kind == StepKind.THOUGHT) 0 else 1
   is WorkRow.Group -> if (row.kind == StepKind.THOUGHT) 0 else row.steps.size
   is WorkRow.Agent -> 1 + row.steps
+  is WorkRow.Agents -> row.agents.sumOf { stepsIn(it) }
   else -> 0
 }
 
@@ -375,13 +486,17 @@ private fun stepsIn(row: WorkRow): Int = when (row) {
  * What of [rows] stays on show when the turn is folded: a request that waits, a step that failed or was rejected,
  * and a subagent with any of those inside it. A step the end of the turn cut off is not one of them.
  */
-fun outsideFold(rows: List<WorkRow>): List<WorkRow> = rows.filter { staysOut(it) }
+fun outsideFold(rows: List<WorkRow>): List<WorkRow> = rows.flatMap { row ->
+  // Of a group only its subagents that stay out, each as a row of its own: the line that counts them all is folded away.
+  if (row is WorkRow.Agents) row.agents.filter { staysOut(it) } else if (staysOut(row)) listOf(row) else emptyList()
+}
 
 private fun staysOut(row: WorkRow): Boolean = when (row) {
   is WorkRow.Ask -> true
   is WorkRow.Step -> row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED
   is WorkRow.Agent -> row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED || row.children.any { staysOut(it) }
   is WorkRow.Group -> row.steps.any { it.end == StepEnd.FAILED || it.end == StepEnd.REJECTED }
+  is WorkRow.Agents -> row.agents.any { staysOut(it) }
   else -> false
 }
 

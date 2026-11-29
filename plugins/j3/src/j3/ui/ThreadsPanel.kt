@@ -429,6 +429,8 @@ private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: B
         )
       }
       if (row.agentMark.isNotEmpty()) AgentMark(row.agentMark, row.agentTip, soft)
+      // A thread that another agent has checked carries that agent's mark beside its own.
+      for ((mark, tip) in row.checkMarks) AgentMark(mark, tip, soft)
     }
   }
 }

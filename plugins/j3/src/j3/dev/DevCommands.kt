@@ -227,6 +227,8 @@ internal class DevCommands : ProjectActivity {
           "worklog-find" -> workLogThread?.let { j3.ui.chat.FindRequests.open(it, "j3-tests_test"); delay(1500); LOG.info("j3 dev worklog-find: asked") }
           "worklog-done" -> workLogDone()
           "worklog-subagents" -> workLogSubagents(project)
+          "plugin-check" -> pluginCheck(project)
+          "plugin-check-done" -> pluginCheckDone()
           "snapshots" -> snapshots(project)
           "restore" -> restore(project)
           "missing-agent" -> {
@@ -1651,7 +1653,8 @@ internal class DevCommands : ProjectActivity {
         is j3.ui.chat.WorkRow.Say -> "say"
         is j3.ui.chat.WorkRow.Step -> "${row.line.verb} ${row.line.target.take(24)} [${row.line.meta}] ${row.line.note ?: ""}".trim()
         is j3.ui.chat.WorkRow.Group -> "${row.title} (${row.summary}) [${row.meta}]"
-        is j3.ui.chat.WorkRow.Agent -> "${row.line.verb} ${row.line.target} open=${row.forcedOpen} ${shape(row.children)}"
+        is j3.ui.chat.WorkRow.Agent -> "${row.card?.let { "[${it.title} · ${it.state}] " }.orEmpty()}${row.line.verb} ${row.line.target} open=${row.forcedOpen} ${shape(row.children)}"
+        is j3.ui.chat.WorkRow.Agents -> "${row.title} ${shape(row.agents)}"
         is j3.ui.chat.WorkRow.Ask -> "ASK"
         is j3.ui.chat.WorkRow.Plan -> "plan"
       }
@@ -1694,6 +1697,43 @@ internal class DevCommands : ProjectActivity {
     while (sessions.store.get(id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
     delay(1500)
     LOG.info("j3 dev worklog-done: subagentsRan=${sessions.store.get(id)?.subagentsRan} ${logShape(id)}")
+  }
+
+  /** What the thread list says of the thread [id] about checks: its third line, the marks, and who checked it. */
+  private fun checkShape(id: String): String {
+    val thread = ThreadSessions.getInstance().store.get(id) ?: return "no thread"
+    val row = j3.ui.threadsPanelState(listOf(thread)).groups.flatMap { it.rows }.firstOrNull()
+    return "third='${row?.subtitle}' marks=${listOfNotNull(row?.agentMark) + row?.checkMarks.orEmpty().map { it.first }} checkedBy=${thread.checkedBy} kinds=${thread.subagents.map { it.kind }}"
+  }
+
+  /**
+   * A Replay thread whose turn loads a skill and hands its work to Codex for a check, left waiting on the request of
+   * the check's command: the check runs. `plugin-check-done` allows the request, so the check ends with its findings.
+   */
+  private suspend fun pluginCheck(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    workLogThread = thread.id
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).start("plugin-check")
+    while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+    delay(1500)
+    LOG.info("j3 dev plugin-check: ${checkShape(thread.id)} ${logShape(thread.id)}")
+  }
+
+  private suspend fun pluginCheckDone() {
+    val id = workLogThread ?: return LOG.info("j3 dev plugin-check-done: run plugin-check first")
+    val sessions = ThreadSessions.getInstance()
+    val open = sessions.store.transcript(id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
+    if (open != null) sessions.get(id).answer(open.key, open.choices.first { it.allows && it.once }.id)
+    while (sessions.store.get(id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
+    // The turn is folded when it has ended: the card of the check is shown again, as a click on its line in the list does.
+    sessions.store.transcript(id).filterIsInstance<TranscriptItem.ToolCall>().firstOrNull { it.toolName in j3.threads.SUBAGENT_TOOLS }?.let { j3.ui.chat.FindRequests.show(id, it.key) }
+    delay(1500)
+    LOG.info("j3 dev plugin-check-done: ${checkShape(id)} ${logShape(id)}")
   }
 
   /** A Replay thread with two subagents, left waiting on the request of a step of the second one. */

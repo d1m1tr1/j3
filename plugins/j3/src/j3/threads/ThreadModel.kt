@@ -105,6 +105,8 @@ data class J3Thread(
    */
   val subagents: List<SubagentInfo> = emptyList(),
   val subagentsRan: Int = 0,
+  /** The other agents that have checked this thread's work through their plugin, by name: `Codex`. Kept for good. */
+  val checkedBy: List<String> = emptyList(),
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
@@ -159,6 +161,11 @@ sealed interface TranscriptItem {
     val exitCode: Int? = null,
     /** The turn ended while the call was still open: it did not fail by itself. */
     val interrupted: Boolean = false,
+    /**
+     * What the call names, when the agent says it: the sort of subagent it launches (`codex:codex-rescue`), or the
+     * skill it loads (`superpowers:brainstorming`). Text of the agent's: shown clipped, never used as a path.
+     */
+    val subject: String? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")

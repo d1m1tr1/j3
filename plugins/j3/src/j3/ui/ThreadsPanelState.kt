@@ -207,6 +207,8 @@ data class ThreadRow(
   /** The agent's mark at the right of the third line, and what its tooltip says: the agent and the model. */
   val agentMark: String = "",
   val agentTip: String = "",
+  /** The marks of the other agents that have checked the thread, after the agent's own: each a mark and its tooltip. */
+  val checkMarks: List<Pair<String, String>> = emptyList(),
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -545,6 +547,9 @@ const val NO_PROJECT = "No project"
  */
 fun projectColor(name: String): Int = Math.floorMod(name.fold(7) { sum, c -> sum * 31 + c.code }, J3Palette.projects.size)
 
+/** At most this many marks of checking agents stand on a row. */
+private const val CHECK_MARKS = 2
+
 /** The mark of the agent called [name]: its first two letters, the first one a capital. `?` for no name. */
 fun agentMark(name: String): String {
   val letters = name.trim().take(2)
@@ -615,7 +620,9 @@ fun threadsPanelState(
       threadId = thread.id,
       title = thread.title,
       // The count comes first: the end of a long subtitle is cut off.
-      subtitle = listOfNotNull(subagentsText(thread), detail).joinToString(" · "),
+      // A check that runs is said before the count: it is what the thread is doing now.
+      subtitle = listOfNotNull(j3.threads.checkingText(thread.subagents).takeIf { kept(thread) && live }, subagentsText(thread), detail).joinToString(" · "),
+      checkMarks = thread.checkedBy.take(CHECK_MARKS).map { agentMark(it) to "Checked by $it" },
       projectLabel = if (scratch) NO_PROJECT else project(thread),
       projectDot = if (scratch) null else projectColor(project(thread)),
       worktree = urgent == null && kind != RowKind.DRAFT && branch != null && thread.worktreePath != null,

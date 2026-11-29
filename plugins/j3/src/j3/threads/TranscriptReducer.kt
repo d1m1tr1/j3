@@ -45,7 +45,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
       val call = if (before == null) {
         TranscriptItem.ToolCall(
           toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
-          startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName,
+          startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName, subject = event.subject,
         )
       }
       else {
@@ -54,6 +54,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
           title = event.title, kind = if (isPlanReview(before.kind)) before.kind else event.kind, paths = (before.paths + event.paths).distinct(),
           interrupted = before.interrupted && !isPlanReview(event.kind),
           parent = before.parent ?: parentKey(event.id, event.parent), toolName = before.toolName ?: event.toolName,
+          subject = before.subject ?: event.subject,
         )
       }
       call.also { toolCalls[event.id] = it }
@@ -77,6 +78,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         endedAt = before.endedAt ?: if (status == ToolStatus.DONE || status == ToolStatus.FAILED) now() else null,
         parent = before.parent ?: parentKey(event.id, event.parent),
         toolName = before.toolName ?: event.toolName,
+        subject = before.subject ?: event.subject,
         exitCode = event.exitCode ?: before.exitCode,
       ).also { toolCalls[event.id] = it }
     }

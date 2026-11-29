@@ -170,6 +170,19 @@ catch (e: Exception) {
   SteerOutcome.UNKNOWN
 }
 
+/**
+ * What a tool call names in its raw input: the sort of subagent it launches (`subagent_type`), or the skill it loads
+ * (`skill`), as Claude's tools take them. One line of at most [SUBJECT_LIMIT] characters. Nothing else of the raw
+ * input is read.
+ */
+internal fun toolSubject(rawInput: JsonElement?): String? {
+  val input = rawInput as? JsonObject ?: return null
+  val named = sequenceOf("subagent_type", "skill").firstNotNullOfOrNull { key -> (input[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } } ?: return null
+  return named.take(SUBJECT_LIMIT).map { if (it < ' ') ' ' else it }.joinToString("").trim()
+}
+
+private const val SUBJECT_LIMIT = 200
+
 /** The plan in the raw input of a plan review's tool call: both adapters put it under `plan`. */
 internal fun planText(rawInput: JsonElement?): String? =
   ((rawInput as? JsonObject)?.get("plan") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
@@ -684,6 +697,7 @@ class AcpAgentConnection(
       val started = AgentEvent.ToolCallStarted(
         id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content),
         toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
+        subject = toolSubject(update.rawInput),
       )
       val code = exitCode(update.rawOutput)
       val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING) || code != null
@@ -694,7 +708,7 @@ class AcpAgentConnection(
       AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content),
                                  paths(update.locations, update.content), kind = update.kind?.name?.lowercase(),
                                  toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
-                                 exitCode = exitCode(update.rawOutput))
+                                 exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput))
     )
     is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
     // In either form the agent reports it: as a mode update, or as a change of its mode option.

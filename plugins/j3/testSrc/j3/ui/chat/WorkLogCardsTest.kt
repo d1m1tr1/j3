@@ -1,0 +1,138 @@
+package j3.ui.chat
+
+import j3.agents.PermissionChoice
+import j3.agents.ToolStatus
+import j3.threads.TranscriptItem
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class WorkLogCardsTest {
+  private fun agent(
+    id: String, kind: String?, status: ToolStatus = ToolStatus.DONE, output: String? = null, ms: Long = 240_000, title: String = "Review the last commit",
+    interrupted: Boolean = false,
+  ) = TranscriptItem.ToolCall(
+    "t1-tool-$id", title, "think", status, output, startedAt = 1_000,
+    endedAt = (1_000 + ms).takeIf { status == ToolStatus.DONE || status == ToolStatus.FAILED }, toolName = "Agent", subject = kind, interrupted = interrupted,
+  )
+
+  private fun step(id: String, parent: String, status: ToolStatus = ToolStatus.DONE) =
+    TranscriptItem.ToolCall("t1-tool-$id", "make test", "execute", status, startedAt = 1_000, endedAt = 1_300, parent = "t1-tool-$parent", toolName = "Bash")
+
+  private fun rows(vararg items: TranscriptItem, running: Boolean = false, now: Long = 121_000) = workLog(items.toList(), "/w", "/h", now, running).second
+
+  private fun card(vararg items: TranscriptItem, running: Boolean = false) = (rows(*items, running = running).single() as WorkRow.Agent).card
+
+  private val findings = "Read the commit.\n\n## Findings\n\n1. First\n2. Second\n3. Third\n"
+
+  @Test
+  fun `a check by another agent is a card that says who checks and for how long`() {
+    val running = card(agent("a", "codex:codex-rescue", ToolStatus.RUNNING, output = "The prompt it was given"), running = true)!!
+    assertEquals(AgentCard("Codex check", "Co", "running 2m", null, null), running)
+    val done = card(agent("a", "codex:codex-rescue", output = findings))!!
+    assertEquals(AgentCard("Codex check", "Co", "3 findings · 4m", null, findings), done)
+  }
+
+  @Test
+  fun `the count of findings is left out when the result has no list to count`() {
+    assertEquals("4m", card(agent("a", "codex:codex-rescue", output = "Looks fine to me."))!!.state)
+    assertEquals("1 finding · 4m", card(agent("a", "codex:codex-rescue", output = "## Findings\n- one"))!!.state)
+  }
+
+  @Test
+  fun `while it runs what a card holds is what it was asked, not a result`() {
+    assertNull(card(agent("a", "codex:codex-rescue", ToolStatus.RUNNING, output = findings), running = true)!!.result)
+    assertEquals("running 2m", card(agent("a", "codex:codex-rescue", ToolStatus.PENDING, output = findings), running = true)!!.state)
+  }
+
+  @Test
+  fun `a check that failed says why in one line`() {
+    val failed = card(agent("a", "codex:codex-rescue", ToolStatus.FAILED, output = "\nThe companion command was not found.\nTried twice.", ms = 9_000))!!
+    assertEquals("failed · 9s", failed.state)
+    assertEquals("The companion command was not found.", failed.failure)
+    assertNull(failed.result)
+    assertEquals("It did not say why.", card(agent("a", "codex:codex-rescue", ToolStatus.FAILED, output = " \n"))!!.failure)
+    // One the end of the turn cut off did not fail by itself.
+    val cut = card(agent("a", "codex:codex-rescue", ToolStatus.FAILED, interrupted = true))!!
+    assertEquals("interrupted" to null, cut.state to cut.failure)
+  }
+
+  @Test
+  fun `a subagent of any plugin, and one with a kind of its own, has a card by its role`() {
+    assertEquals("Superpowers · code reviewer" to "Su", card(agent("a", "superpowers:code-reviewer"))!!.let { it.title to it.mark })
+    assertEquals("acme · lint" to null, card(agent("a", "acme:lint"))!!.let { it.title to it.mark })
+    assertEquals("Explore" to null, card(agent("a", "Explore"))!!.let { it.title to it.mark })
+  }
+
+  @Test
+  fun `a subagent with no kind stays an ordinary subagent row`() {
+    val row = rows(agent("a", null)).single() as WorkRow.Agent
+    assertNull(row.card)
+    assertEquals("Subagent" to "Review the last commit", row.line.verb to row.line.target)
+    assertNull((rows(agent("a", "  ")).single() as WorkRow.Agent).card)
+  }
+
+  @Test
+  fun `the steps of a check stay under its card`() {
+    val row = rows(agent("a", "codex:codex-rescue", output = findings), step("s1", "a"), step("s2", "a")).single() as WorkRow.Agent
+    assertEquals(2, row.steps)
+    assertEquals("Review the last commit", row.line.target)
+  }
+
+  @Test
+  fun `several subagents in a row are one group that counts them, the running ones first`() {
+    val rows = rows(
+      agent("a", "codex:codex-rescue", output = findings), agent("b", null, ToolStatus.RUNNING), agent("c", "Explore"), step("s", "b", ToolStatus.RUNNING),
+      running = true,
+    )
+    val group = rows.single() as WorkRow.Agents
+    assertEquals("3 subagents · 1 running", group.title)
+    assertEquals(listOf("t1-tool-b", "t1-tool-a", "t1-tool-c"), group.agents.map { it.line.key })
+    assertEquals("group:t1-tool-a", group.key)
+    assertEquals("2 subagents", (rows(agent("a", "Explore"), agent("b", null)).single() as WorkRow.Agents).title)
+    // One subagent alone is no group.
+    assertTrue(rows(agent("a", "Explore")).single() is WorkRow.Agent)
+  }
+
+  @Test
+  fun `thirty subagents are one line until it is opened, and a request inside opens it`() {
+    val many = (1..30).map { agent("a$it", "Explore", ToolStatus.RUNNING) }.toTypedArray()
+    val group = rows(*many, running = true).single() as WorkRow.Agents
+    assertEquals("30 subagents · 30 running", group.title)
+    assertFalse(group.openAtFirst)
+    assertFalse(group.forcedOpen)
+    assertFalse(agentsOpen(emptyMap(), group))
+    assertTrue(agentsOpen(mapOf(group.key to true), group))
+    val few = rows(agent("a", "Explore"), agent("b", "Explore")).single() as WorkRow.Agents
+    assertTrue(agentsOpen(emptyMap(), few))
+    assertFalse(agentsOpen(mapOf(few.key to false), few))
+    val choices = listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))
+    val asking = rows(
+      *many, step("s", "a7", ToolStatus.PENDING), TranscriptItem.Permission("perm-s", "t1-tool-s", "Run it?", choices, null, false), running = true,
+    ).single() as WorkRow.Agents
+    assertTrue(asking.forcedOpen)
+    assertTrue(agentsOpen(mapOf(asking.key to false), asking))
+  }
+
+  @Test
+  fun `folded, a group shows only its subagents that must not be hidden, and a line in one is found through it`() {
+    val rows = rows(agent("a", "Explore"), agent("b", "Explore"), step("s", "b", ToolStatus.FAILED))
+    val group = rows.single() as WorkRow.Agents
+    assertEquals(listOf("t1-tool-b"), outsideFold(rows).map { (it as WorkRow.Agent).line.key })
+    assertEquals(listOf(group.key, "t1-tool-b", "t1-tool-s"), keysToOpen(rows, "t1-tool-s"))
+    assertEquals(listOf(group.key, "t1-tool-a"), keysToOpen(rows, "t1-tool-a"))
+    assertEquals(1, stepCount(rows))
+  }
+
+  @Test
+  fun `a long result is folded to its first lines`() {
+    val text = (1..20).joinToString("\n") { "line $it" }
+    assertEquals(Folded((1..6).joinToString("\n") { "line $it" }, more = true), foldedResult(text))
+    assertEquals(Folded("short\nanswer", more = false), foldedResult("short\nanswer"))
+    val wide = "w".repeat(2_000)
+    assertEquals(Folded("w".repeat(600) + "…", more = true), foldedResult(wide))
+    assertEquals(Folded("", more = false), foldedResult(""))
+  }
+}

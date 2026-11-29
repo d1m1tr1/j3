@@ -910,4 +910,23 @@ class ThreadsPanelStateTest {
     assertEquals("j3 was closed.", row.subtitle)
     assertTrue(!state.ticking)
   }
+
+  @Test
+  fun `a thread whose turn has a running check says so in its third line, and one that has had a check carries two marks`() {
+    val check = j3.threads.SubagentInfo("t1-tool-a", "Check the change", "codex:codex-rescue", j3.threads.SubagentState.RUNNING, startedAt = 0)
+    val working = thread("A", "/x/alpha", ThreadState.WORKING).copy(turnStartedAt = 0, branch = "main", subagents = listOf(check), checkedBy = listOf("Codex"))
+    val row = threadsPanelState(listOf(working)).groups.single().rows.single()
+    assertEquals("Codex checking · 1 subagent · main", row.subtitle)
+    assertEquals("Re", row.agentMark)
+    assertEquals(listOf("Co" to "Checked by Codex"), row.checkMarks)
+    // When the check has ended the line says the count as before, and the marks stay.
+    val done = working.copy(state = ThreadState.IDLE, subagents = emptyList(), subagentsRan = 1)
+    val after = threadsPanelState(listOf(done)).groups.single().rows.single()
+    assertEquals("1 subagent ran · main", after.subtitle)
+    assertEquals(listOf("Co" to "Checked by Codex"), after.checkMarks)
+    // A thread nobody checked has its own mark only; a list left by a turn j3 did not see end says nothing of a check.
+    assertEquals(emptyList<Pair<String, String>>(), threadsPanelState(listOf(thread("B", "/x/alpha", ThreadState.IDLE))).groups.single().rows.single().checkMarks)
+    val left = working.copy(state = ThreadState.IDLE)
+    assertTrue(!threadsPanelState(listOf(left)).groups.single().rows.single().subtitle.contains("checking"))
+  }
 }

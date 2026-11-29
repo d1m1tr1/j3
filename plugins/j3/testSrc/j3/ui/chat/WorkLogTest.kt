@@ -43,6 +43,7 @@ class WorkLogTest {
       is WorkRow.Step -> "${row.line.verb} ${row.line.target}".trim()
       is WorkRow.Group -> "G:${row.title}"
       is WorkRow.Agent -> "A:${row.line.verb} ${row.line.target}${shape(row.children)}"
+      is WorkRow.Agents -> "AS:${row.title}${shape(row.agents)}"
       is WorkRow.Ask -> "ASK"
       is WorkRow.Plan -> "PLAN"
     }
@@ -256,13 +257,16 @@ class WorkLogTest {
   @Test
   fun `a subagent's steps are under it, a child whose parent is not there stands at the top`() {
     val (head, rows) = log(*subagents, running = true)
+    // The two are one group; the one that still runs comes first in it.
     assertEquals(
-      listOf("S:Handing over.", "A:Subagent Review the clone code[Read Clone.kt, Failed make test]",
-             "A:Subagent Implement the plan[Read notes.txt, Waiting git status, ASK]", "Ran ls"),
+      listOf("S:Handing over.", "AS:2 subagents · 1 running[A:Subagent Implement the plan[Read notes.txt, Waiting git status, ASK], " +
+                                "A:Subagent Review the clone code[Read Clone.kt, Failed make test]]", "Ran ls"),
       shape(rows),
     )
-    val first = rows[1] as WorkRow.Agent
-    val second = rows[2] as WorkRow.Agent
+    val group = rows[1] as WorkRow.Agents
+    assertTrue(group.forcedOpen)
+    val first = group.agents[1]
+    val second = group.agents[0]
     assertEquals(listOf(2, false, "3m 10s"), listOf(first.steps, first.forcedOpen, first.line.meta))
     // The one with the open request opens itself.
     assertEquals(2 to true, second.steps to second.forcedOpen)
@@ -284,7 +288,8 @@ class WorkLogTest {
   fun `folded, a failed or rejected step stays, and a subagent with one inside, and a request that waits`() {
     val (_, rows) = log(*subagents, running = true)
     assertEquals(
-      listOf("A:Subagent Review the clone code[Read Clone.kt, Failed make test]", "A:Subagent Implement the plan[Read notes.txt, Waiting git status, ASK]"),
+      // As in their group: the one that still runs first.
+      listOf("A:Subagent Implement the plan[Read notes.txt, Waiting git status, ASK]", "A:Subagent Review the clone code[Read Clone.kt, Failed make test]"),
       shape(outsideFold(rows)),
     )
     val plain = rows(

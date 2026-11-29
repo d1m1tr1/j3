@@ -72,6 +72,7 @@ private fun path(rows: List<WorkRow>, itemKey: String): List<String>? {
         if (row.line.key == itemKey) return listOf(itemKey)
         path(row.children, itemKey)?.let { return listOf(row.line.key) + it }
       }
+      is WorkRow.Agents -> path(row.agents, itemKey)?.let { return listOf(row.key) + it }
     }
   }
   return null
@@ -171,10 +172,24 @@ private fun WorkRowView(row: WorkRow, context: LogContext) {
         for (line in row.steps) StepView(line, context)
       }
     }
+    is WorkRow.Agents -> {
+      val open = agentsOpen(toggled, row)
+      val dim = JewelTheme.globalColors.text.info
+      // One line for them all: thirty subagents are thirty rows only when it is opened.
+      LineRow("Subagents", dim, onClick = { toggled[row.key] = !open }) {
+        Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(if (open) "▾" else "▸", color = dim, fontSize = 11.sp)
+      }
+      if (open) Column(Modifier.padding(start = LOG_INDENT), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        for (agent in row.agents) WorkRowView(agent, context)
+      }
+    }
     is WorkRow.Agent -> {
       val open = rowOpen(toggled, row.line.key, row.forcedOpen)
       val steps = if (row.steps == 1) "1 step" else "${row.steps} steps"
-      StepRow(row.line, fold = open, extra = steps.takeIf { row.steps > 0 }, onOpenDiff = null) {
+      val card = row.card
+      if (card != null) AgentCardView(row, card, open, steps.takeIf { row.steps > 0 }, toggled)
+      else StepRow(row.line, fold = open, extra = steps.takeIf { row.steps > 0 }, onOpenDiff = null) {
         toggled[row.line.key] = !open
       }
       val children = childrenShown(row, open)
@@ -185,6 +200,62 @@ private fun WorkRowView(row: WorkRow, context: LogContext) {
           verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
           for (child in children) WorkRowView(child, context)
+        }
+      }
+    }
+  }
+}
+
+/**
+ * The card of a subagent with a kind: who it is and how it stands, what it was asked in one line, why it failed,
+ * and what it answered, drawn as markdown and folded to its first lines. A click on its head opens and closes the
+ * steps under it.
+ */
+@Composable
+private fun AgentCardView(row: WorkRow.Agent, card: AgentCard, open: Boolean, steps: String?, toggled: MutableMap<String, Boolean>) {
+  val colors = JewelTheme.globalColors
+  val dim = colors.text.info
+  val red = statusColor(ThreadStatus.FAILED)
+  val bad = row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED
+  val shape = RoundedCornerShape(8.dp)
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  Column(
+    Modifier.padding(start = LOG_INDENT).fillMaxWidth().border(1.dp, themeColor(ThemeKeys.LINE, J3Palette.line), shape)
+      .background(if (hovered) themeColor(ThemeKeys.HOVER, J3Palette.hover).copy(alpha = 0.35f) else Color.Transparent, shape).padding(horizontal = 10.dp, vertical = 7.dp),
+    verticalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    Row(
+      Modifier.fillMaxWidth().hoverable(source).clickable { toggled[row.line.key] = !open },
+      horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+      card.mark?.let { mark ->
+        Text(mark, color = shadeColor(J3Palette.soft), fontSize = 10.sp, maxLines = 1, softWrap = false,
+             modifier = Modifier.border(1.dp, shadeColor(J3Palette.soft).copy(alpha = 0.45f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
+      }
+      // The name and how it stands take what they need; a long name is cut. What is at the right keeps its place there.
+      Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(card.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text("·", color = shadeColor(J3Palette.faint))
+        Text(card.state, color = if (bad) red else if (row.line.end == StepEnd.RUNNING) statusColor(ThreadStatus.WORKING) else dim, maxLines = 1, softWrap = false)
+      }
+      Row(horizontalArrangement = Arrangement.End) {
+        row.line.note?.let { note -> Text(note, color = if (note == "needs you") statusColor(ThreadStatus.APPROVAL) else red, fontSize = 12.sp, maxLines = 1, softWrap = false) }
+      }
+      if (steps != null) Text(steps, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
+      Text(if (open) "▾" else "▸", color = dim, fontSize = 11.sp)
+    }
+    // What it was asked, in one line.
+    if (row.line.target.isNotEmpty()) Text(row.line.target, color = shadeColor(J3Palette.soft), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    card.failure?.let { Text(it, color = red, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    card.result?.let { result ->
+      val all = toggled["result:${row.line.key}"] == true
+      val folded = remember(result) { foldedResult(result) }
+      MarkdownMessage(if (all || !folded.more) result.take(RESULT_DRAWN) else folded.text)
+      if (folded.more) DisableSelection {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text(if (all) "Show less" else "Show all", color = shadeColor(J3Palette.link), fontSize = 12.sp, modifier = Modifier.clickable { toggled["result:${row.line.key}"] = !all })
+          Text("Copy", color = dim, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(result) })
         }
       }
     }
@@ -279,6 +350,7 @@ private fun StepRow(line: StepLine, fold: Boolean?, extra: String?, onOpenDiff: 
 
 /** How far the rows of a log stand in from its head, how wide the column of their words is, and the space after it. */
 private const val THOUGHT_DRAWN = 20_000
+private const val RESULT_DRAWN = 40_000
 private val LOG_INDENT = 18.dp
 private val LABEL_WIDTH = 54.dp
 private val LOG_GAP = 10.dp

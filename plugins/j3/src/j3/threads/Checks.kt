@@ -1,0 +1,142 @@
+package j3.threads
+
+/**
+ * A name of the form `<plugin>:<role>` as an agent gives it to a subagent, a skill or a command. [id] is the
+ * plugin's id in small letters and [name] what j3 calls the plugin: its own name for the few it [known]s, else the
+ * id. [role] is the rest of the name.
+ */
+data class PluginRef(val id: String, val name: String, val role: String, val known: Boolean) {
+  /** [role] in words: `code-reviewer` is `code reviewer`. */
+  val roleWords: String get() = role.replace('-', ' ').replace('_', ' ')
+}
+
+/** A check of the thread's work by another agent, through that agent's plugin: who checks, and as what. */
+data class CheckInfo(val agent: String, val role: String)
+
+/** What j3 calls a plugin it knows, and the agent whose plugin it is, when it is the plugin of another agent. */
+private class KnownPlugin(val name: String, val agent: String? = null)
+
+/**
+ * The one thing j3 knows per plugin: its name, and for the plugin of another agent, that agent. Everything else
+ * about what a plugin does is read from general signals. A plugin that is not here is shown by its own id.
+ */
+private val PLUGINS = mapOf(
+  "codex" to KnownPlugin("Codex", agent = "Codex"),
+  "superpowers" to KnownPlugin("Superpowers"),
+)
+
+private const val PLUGIN_SHOWN = 40
+private const val ROLE_SHOWN = 80
+private const val KIND_SHOWN = 60
+
+/** [text] for showing in a line: without characters that are not seen or that turn the writing round, and at most [limit] long. */
+private fun shown(text: String, limit: Int): String {
+  val out = StringBuilder(minOf(text.length, limit) + 1)
+  var cut = false
+  for (ch in text) {
+    if (ch < ' ' || ch == '\u007F' || ch in '\u0080'..'\u009F' || ch == '\u061C' || ch in '\u200B'..'\u200F' || ch in '\u202A'..'\u202E' || ch in '\u2060'..'\u2069' || ch == '\uFEFF') continue
+    if (out.length >= limit) {
+      cut = true
+      break
+    }
+    out.append(ch)
+  }
+  return if (cut) "$out…" else out.toString()
+}
+
+/**
+ * The plugin and the role in a name of the form `<plugin>:<role>`, split at its first colon; null for a name with
+ * no plugin in front. Both parts are shown clipped and are never used as a path.
+ */
+fun pluginOf(name: String): PluginRef? {
+  val at = name.indexOf(':')
+  if (at <= 0) return null
+  val plugin = shown(name.substring(0, at).trim(), PLUGIN_SHOWN)
+  val role = shown(name.substring(at + 1).trim(), ROLE_SHOWN)
+  if (plugin.isBlank() || role.isBlank()) return null
+  val id = plugin.lowercase()
+  val known = PLUGINS[id]
+  return PluginRef(id, known?.name ?: plugin, role, known != null)
+}
+
+/**
+ * The check [sub] is, when it is one: a subagent of the plugin of another agent (`codex:codex-rescue`). Null for a
+ * subagent with no kind, with a kind of its own, and of a plugin that is not another agent's.
+ */
+fun checkOf(sub: SubagentInfo): CheckInfo? {
+  val ref = sub.kind?.let { pluginOf(it) } ?: return null
+  val agent = PLUGINS[ref.id]?.agent ?: return null
+  return CheckInfo(agent, ref.role)
+}
+
+/**
+ * What a subagent of [kind] is called: `Codex check` for a check by another agent, `<Plugin> · <role>` for one of
+ * any other plugin, and the kind alone for one that has no plugin. Null for no kind.
+ */
+fun subagentTitle(kind: String?): String? {
+  val text = kind?.trim().orEmpty()
+  if (text.isEmpty()) return null
+  val ref = pluginOf(text) ?: return shown(text, KIND_SHOWN).ifBlank { null }
+  val agent = PLUGINS[ref.id]?.agent
+  return if (agent != null) "$agent check" else "${ref.name} · ${ref.roleWords}"
+}
+
+private const val FINDINGS_SCANNED = 200_000
+private val ATX = Regex("""^ {0,3}(#{1,6})\s+(.*)$""")
+private val ITEM = Regex("""^ ?(?:[-*+]|\d{1,3}[.)]) +\S""")
+private val RULE = Regex("""^[-*_ ]+$""")
+
+/**
+ * How many findings [result] lists, when that can be counted plainly: the items at the top level of the numbered or
+ * bulleted lists under a heading that has "finding" in it, the headings below that one included. A heading is a
+ * line of `#`s, a line that is bold as a whole, or a short line that ends with a colon. Null when there is no such
+ * heading or no item under it: then no number is said. Nothing is guessed from the words of the text.
+ */
+fun findingsCount(result: String): Int? {
+  var count = 0
+  // The level of the heading whose findings are being counted; 0 outside one. A heading that is not of `#`s is level 7.
+  var level = 0
+  var fenced = false
+  for (line in result.take(FINDINGS_SCANNED).lineSequence()) {
+    val trimmed = line.trim()
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      fenced = !fenced
+      continue
+    }
+    if (fenced) continue
+    val atx = ATX.find(line)
+    val heading = when {
+      atx != null -> atx.groupValues[1].length to atx.groupValues[2]
+      trimmed.length in 5..80 && trimmed.startsWith("**") && trimmed.endsWith("**") && trimmed.indexOf("**", 2) == trimmed.length - 2 -> 7 to trimmed
+      trimmed.length in 2..60 && trimmed.endsWith(":") && line == trimmed && !ITEM.containsMatchIn(line) && trimmed.count { it == ' ' } <= 3 -> 7 to trimmed
+      else -> null
+    }
+    if (heading != null) {
+      val names = heading.second.contains("finding", ignoreCase = true)
+      when {
+        // Inside a section a deeper heading is part of it; one of the same level or above ends it, or starts the next.
+        level in 1..6 && heading.first > level -> {}
+        names -> level = heading.first
+        heading.first <= 6 -> level = 0
+        // A bold line or a line with a colon that names no findings ends only a section begun by such a line.
+        level == 7 && atx == null -> {}
+      }
+      continue
+    }
+    if (level > 0 && ITEM.containsMatchIn(line) && !RULE.matches(trimmed)) count++
+  }
+  return count.takeIf { it > 0 }
+}
+
+/**
+ * The agents that have checked a thread, when [subagents] are those of its turn and [before] is what the thread
+ * has: each agent once, in the order of its first check. [before] itself when nothing is new.
+ */
+fun checkedWith(before: List<String>, subagents: List<SubagentInfo>): List<String> {
+  val new = subagents.mapNotNull { checkOf(it)?.agent }.distinct().filter { it !in before }
+  return if (new.isEmpty()) before else before + new
+}
+
+/** `Codex checking` while a check among [subagents] runs or waits for the user; null when none does. */
+fun checkingText(subagents: List<SubagentInfo>): String? =
+  subagents.firstNotNullOfOrNull { sub -> checkOf(sub)?.takeIf { sub.state == SubagentState.RUNNING || sub.state == SubagentState.WAITING } }?.let { "${it.agent} checking" }

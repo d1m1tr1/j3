@@ -65,6 +65,7 @@ internal object ReplayScenarios {
     "two-questions" -> twoQuestions
     "subagents" -> subagents
     "worklog" -> workLog
+    "plugin-check" -> pluginCheck
     "markdown" -> message(MARKDOWN, 6)
     "markdown-all" -> listOf(ReplayStep.Send(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("Check the **resolver** first, then `ShareLink.kt`.\n\n- [x] read it\n- [ ] change it")))) + message(MARKDOWN_ALL, 8)
     "markdown-cut" -> message(MARKDOWN.substringBefore("  links.find"), 3)
@@ -162,6 +163,24 @@ internal object ReplayScenarios {
     -  links.find(token)?.draft()
     +  links.find(token)?.takeIf { it.expiresAt > now }?.draft()
     ```
+  """.trimIndent()
+
+  private const val CHECK_ASKED = "Read-only review of the last commit: links that expire. Report findings as a numbered list."
+
+  private val CHECK_ANSWER = """
+    Read the commit and the test beside it.
+
+    ## Findings
+
+    1. **Important** `ShareLink.resolve` compares with `>`: a link is still open in the very second it expires.
+    2. **Important** The migration gives old rows no `expiresAt`, so `resolve` throws on them.
+    3. **Minor** The test builds its own clock; `FixedClock` from the test kit does the same.
+
+    ```kotlin
+    links.find(token)?.takeIf { it.expiresAt >= now }?.draft()
+    ```
+
+    Nothing else stood out. The naming follows the rest of the file.
   """.trimIndent()
 
   /** An answer with every kind of markdown the chat draws. */
@@ -391,6 +410,49 @@ internal object ReplayScenarios {
       allowed = listOf(childDone("a2-run", "agent-2", ToolCallContent.Content(ContentBlock.Text("nothing to commit"))), agentDone("agent-2", "Implemented.")) +
                 message("Both parts are back.", 1),
       refused = listOf(failed("a2-run"), agentDone("agent-2", "Stopped before the last command.")) + message("The second part did not finish.", 1),
+    ),
+  )
+
+  /**
+   * A turn of Claude with two plugins at work, in the shape Claude's adapter sends: a skill is loaded (a call of the
+   * tool `Skill`, of kind `other`, titled `Load skill: <plugin>:<skill>`, with the name under `skill` in its raw
+   * input), then the work is handed to Codex for a check (a call of the tool `Agent`, of kind `think`, titled by its
+   * short description, with `subagent_type` in its raw input; its text is first what it was asked and at the end
+   * what it answered). The check runs two commands, the second after asking, and hands its answer back through a
+   * call of its own. The shape is that of a real thread; every text here is made up.
+   */
+  val pluginCheck: List<ReplayStep> = message("The change is in. Before I call it done I am having it checked.", 2) + listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId("skill-1"), "Load skill: superpowers:requesting-code-review", ToolKind.OTHER, ToolCallStatus.PENDING,
+      rawInput = buildJsonObject { put("skill", "superpowers:requesting-code-review") }, _meta = claudeMeta("Skill"),
+    )),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("skill-1"), status = ToolCallStatus.COMPLETED, _meta = claudeMeta("Skill"))),
+    ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId("check-1"), "Check the expiry change", ToolKind.THINK, ToolCallStatus.PENDING,
+      content = listOf(ToolCallContent.Content(ContentBlock.Text(CHECK_ASKED))),
+      rawInput = buildJsonObject { put("description", "Check the expiry change"); put("prompt", CHECK_ASKED); put("subagent_type", "codex:codex-rescue") },
+      _meta = claudeMeta("Agent"),
+    )),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("check-1"), status = ToolCallStatus.IN_PROGRESS, _meta = claudeMeta("Agent"))),
+    child("check-1-show", "check-1", "git show --stat HEAD", ToolKind.EXECUTE, "Bash"),
+    childDone("check-1-show", "check-1", ToolCallContent.Content(ContentBlock.Text(" src/ShareLink.kt | 4 ++--\n 1 file changed"))),
+    child("check-1-run", "check-1", "codex-companion review --read-only", ToolKind.EXECUTE, "Bash"),
+    ReplayStep.Ask(
+      "check-1-run", "Run `codex-companion review --read-only`?", parent = "check-1",
+      allowed = listOf(
+        childDone("check-1-run", "check-1", ToolCallContent.Content(ContentBlock.Text("review finished"))),
+        child("check-1-back", "check-1", "Hand back the findings", ToolKind.OTHER, "SubagentHandback"),
+        childDone("check-1-back", "check-1"),
+        ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+          ToolCallId("check-1"), status = ToolCallStatus.COMPLETED, content = listOf(ToolCallContent.Content(ContentBlock.Text(CHECK_ANSWER))), _meta = claudeMeta("Agent"),
+        )),
+      ) + message("Codex found three things. I will fix the first two now.", 2),
+      refused = listOf(
+        failed("check-1-run"),
+        ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+          ToolCallId("check-1"), status = ToolCallStatus.FAILED, content = listOf(ToolCallContent.Content(ContentBlock.Text("The review command was not allowed to run."))), _meta = claudeMeta("Agent"),
+        )),
+      ) + message("The check did not run.", 1),
     ),
   )
 

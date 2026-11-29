@@ -879,9 +879,10 @@ class ThreadSession(
     subagentsSeen = false
     store.update(threadId) {
       // Every call and request of the turn is closed by now: what stays is a subagent that failed, or the number that ran.
-      val (kept, ran) = if (turnPrefix != null && hadSubagents) j3.threads.subagentsAfterTurn(j3.threads.subagentsOf(store.transcript(threadId), turnPrefix)) else emptyList<j3.threads.SubagentInfo>() to 0
+      val all = if (turnPrefix != null && hadSubagents) j3.threads.subagentsOf(store.transcript(threadId), turnPrefix) else emptyList()
+      val (kept, ran) = j3.threads.subagentsAfterTurn(all)
       it.copy(
-        subagents = kept, subagentsRan = ran,
+        subagents = kept, subagentsRan = ran, checkedBy = j3.threads.checkedWith(it.checkedBy, all),
         // A thread the user settled stays settled.
         state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
         turnStartedAt = null, finishedAt = System.currentTimeMillis(), outcome = outcome,
@@ -2170,7 +2171,7 @@ class ThreadSession(
     // Worked out in one step with the writing: two callers cannot write an older list over a newer one.
     store.update(threadId) {
       val now = j3.threads.subagentsOf(store.transcript(threadId), prefix)
-      if (it.subagents == now) it else it.copy(subagents = now)
+      if (it.subagents == now) it else it.copy(subagents = now, checkedBy = j3.threads.checkedWith(it.checkedBy, now))
     }
   }
 

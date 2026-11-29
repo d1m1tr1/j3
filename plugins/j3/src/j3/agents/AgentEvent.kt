@@ -19,6 +19,8 @@ sealed interface AgentEvent {
     val id: String, val title: String, val kind: String, val paths: List<String> = emptyList(),
     /** The agent's own name for the tool, and the id of the tool call that launched the subagent making this call. */
     val toolName: String? = null, val parent: String? = null,
+    /** What the call names: the sort of subagent it launches, or the skill it loads. Null when it names neither. */
+    val subject: String? = null,
   ) : AgentEvent
 
   /** A null [status] or [title] means "unchanged". */
@@ -32,6 +34,8 @@ sealed interface AgentEvent {
     val toolName: String? = null, val parent: String? = null,
     /** The exit code of the command, when the agent reports one. */
     val exitCode: Int? = null,
+    /** As on [ToolCallStarted]; null means "not said here". */
+    val subject: String? = null,
   ) : AgentEvent
   /**
    * [toolKind] and [paths] are what the request itself says it is about, which can differ from what the tool call said

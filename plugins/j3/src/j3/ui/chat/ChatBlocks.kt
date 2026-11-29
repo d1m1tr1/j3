@@ -43,7 +43,7 @@ fun turnTime(seconds: Long): String {
 }
 
 /** The steps of a turn's work: the lines seen when it is open. What the agent said, its plan and a request that waits are no steps. */
-fun stepCount(rows: List<WorkRow>): Int = rows.count { it is WorkRow.Step || it is WorkRow.Group || it is WorkRow.Agent }
+fun stepCount(rows: List<WorkRow>): Int = rows.count { it is WorkRow.Step || it is WorkRow.Group || it is WorkRow.Agent || it is WorkRow.Agents }
 
 private fun counted(count: Int, one: String, many: String): String = if (count == 1) one else many.replace("N", "$count")
 

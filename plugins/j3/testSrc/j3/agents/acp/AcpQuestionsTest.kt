@@ -164,6 +164,20 @@ class AcpQuestionsTest {
   }
 
   @Test
+  fun `what a call names is read from its raw input, the sort of subagent or the skill`() {
+    assertEquals("codex:codex-rescue", toolSubject(meta("""{"description":"Review","prompt":"Do it","subagent_type":"codex:codex-rescue"}""")))
+    assertEquals("superpowers:brainstorming", toolSubject(meta("""{"skill":"superpowers:brainstorming","args":"x"}""")))
+    assertEquals(null, toolSubject(meta("""{"subagent_type":"  "}""")))
+    assertEquals(null, toolSubject(meta("""{"subagent_type":7}""")))
+    assertEquals(null, toolSubject(meta("""{"command":"ls"}""")))
+    assertEquals(null, toolSubject(meta("""["skill"]""")))
+    assertEquals(null, toolSubject(null))
+    // A name is one line of bounded length, whatever the agent sends.
+    assertEquals("a b", toolSubject(meta("""{"skill":"a\nb"}""")))
+    assertEquals(200, toolSubject(meta("""{"skill":"${"x".repeat(500)}"}"""))!!.length)
+  }
+
+  @Test
   fun `the plan of a plan review is read from the raw input of its tool call`() {
     assertEquals("1. Do it", planText(meta("""{"plan":"1. Do it","allowedPrompts":[]}""")))
     assertEquals(null, planText(meta("""{"plan":"  "}""")))
