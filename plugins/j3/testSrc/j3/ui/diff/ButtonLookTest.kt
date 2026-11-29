@@ -33,7 +33,8 @@ class ButtonLookTest {
   fun `an enabled button looks as it did`() {
     // Dark.
     assertEquals(ButtonLook(0x3574F0, 0x3574F0, 0xFFFFFF), buttonLook(main = true, on = false, enabled = true, hover = false, dark = true))
-    assertEquals(ButtonLook(0x3574F0, 0x3574F0, 0xFFFFFF), buttonLook(main = true, on = true, enabled = true, hover = true, dark = true))
+    // The main button under the pointer is darker: its words are not harder to read there.
+    assertEquals(ButtonLook(0x2E66D4, 0x2E66D4, 0xFFFFFF), buttonLook(main = true, on = true, enabled = true, hover = true, dark = true))
     assertEquals(ButtonLook(null, 0x4E5157, 0xDFE1E5), buttonLook(main = false, on = false, enabled = true, hover = false, dark = true))
     assertEquals(ButtonLook(0x2B2D30, 0x4E5157, 0xDFE1E5), buttonLook(main = false, on = false, enabled = true, hover = true, dark = true))
     assertEquals(ButtonLook(0x2E436E, 0x4E5157, 0xDFE1E5), buttonLook(main = false, on = true, enabled = true, hover = true, dark = true))
@@ -62,5 +63,24 @@ class ButtonLookTest {
     assertEquals("…", clipped("Merge into main", 10, measure))
     assertEquals("", clipped("Merge into main", 5, measure))
     assertEquals("", clipped("", 100, measure))
+  }
+
+  @Test
+  fun `the words of every button are readable in each of its states, in the dark and in the light`() {
+    for (dark in listOf(true, false)) {
+      val inks = buttonInks(dark)
+      // White on the accent is as the boards draw the main button: known, and said in the states sheet.
+      assertEquals(listOf("main button"), inks.filter { !it.readable }.map { it.name }, "dark=$dark " + inks.filter { !it.readable }.joinToString { it.line() })
+      assertTrue(inks.any { it.name == "button that is off" } && inks.any { it.name == "icon button that is off" })
+    }
+  }
+
+  @Test
+  fun `the picture of an icon button that is off is drawn in a colour of its own, not in a faded one`() {
+    for (dark in listOf(true, false)) {
+      val panel = if (dark) j3.ui.J3Palette.panel.dark else j3.ui.J3Palette.panel.light
+      assertTrue(j3.ui.contrast(iconInk(enabled = false, dark = dark), panel) >= j3.ui.QUIET_CONTRAST)
+      assertTrue(j3.ui.contrast(iconInk(enabled = true, dark = dark), panel) > j3.ui.contrast(iconInk(enabled = false, dark = dark), panel))
+    }
   }
 }

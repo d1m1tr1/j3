@@ -92,6 +92,34 @@ object J3Palette {
   /** The words of a button that is disabled: dimmer than a label, and readable on the panel and in the box of a comment. */
   val disabledText = Shade(0x666A78, 0x868A91)
 
+  /** The words of a panel. */
+  val text = Shade(0x000000, 0xDFE1E5)
+
+  /** The ground of the main button under the pointer. */
+  val accentHover = Shade(0x2E66D4, 0x2E66D4)
+
+  /**
+   * The card of a request in the Details window, and its line about setup files: the ground, the outline, the
+   * heading, the age and the names, and the sentence.
+   */
+  val needGround = Shade(0xFBF1D3, 0x332B17)
+  val needLine = Shade(0xE0C46C, 0x6B5A26)
+  val needHead = Shade(0x7A5200, 0xF2C55C)
+  val needAge = Shade(0x6E5A14, 0xC9B37A)
+  val needText = Shade(0x5A4500, 0xF2DFA6)
+
+  /** The ground of a row that runs. */
+  val rowGround = Shade(0xF7F8FA, 0x26282C)
+
+  /** Something that runs: its dot, and its word. */
+  val live = Shade(0x2E7D32, 0x5FAD65)
+
+  /** The filled part of the bar of the context. */
+  val meter = Shade(0x4A6FA5, 0x6F8FBF)
+
+  /** A count beside a head, the line of a folded block, and the foot of a window. */
+  val quiet = Shade(0x6C707E, 0x868A91)
+
   /** The tick of a changed file that was viewed. */
   val tick = Shade(0x3F7D4E, 0x7FB08A)
 

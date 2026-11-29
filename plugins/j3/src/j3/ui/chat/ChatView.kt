@@ -92,6 +92,8 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       submodules = j3.repos.RepoService.getInstance().submoduleLine(threadId),
       initSubmodules = { j3.repos.RepoService.getInstance().initialise(threadId) },
       stopSubmodules = { j3.repos.RepoService.getInstance().inits.stop(threadId) },
+      openDocument = { path, source, gone -> project.service<j3.ui.panel.ThreadPanelController>().openDocument(threadId, path, source, gone) },
+      showChanges = { project.service<j3.ui.panel.ThreadPanelController>().showChangesWindow() },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
@@ -167,6 +169,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       when (block) {
         is ChatBlock.Single -> block.item.key == itemKey
         is ChatBlock.Activity -> block.steps.any { it.key == itemKey }
+        is ChatBlock.Documents -> false
       }
     }
     /** Shows the line of the item [key]; false when the conversation does not have it (yet). */
@@ -263,6 +266,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
             val found = currentKey != null && when (block) {
               is ChatBlock.Single -> block.item.key == currentKey
               is ChatBlock.Activity -> block.steps.any { it.key == currentKey }
+              is ChatBlock.Documents -> false
             }
             val mark = if (found) Modifier.border(1.dp, JewelTheme.globalColors.outlines.focused, RoundedCornerShape(8.dp)).padding(6.dp) else Modifier
             Box(mark) {
@@ -274,6 +278,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
                     ItemView(it, model, onOpenDiff)
                   }
                 }
+                is ChatBlock.Documents -> DocumentsCardView(block, state.workDir, tab)
               }
             }
           }
@@ -598,6 +603,50 @@ internal fun styled(text: String): AnnotatedString = buildAnnotatedString {
       InlineStyle.PLAIN -> append(span.text)
       InlineStyle.BOLD -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(span.text) }
       InlineStyle.CODE -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(span.text) }
+    }
+  }
+}
+
+/**
+ * The documents a turn wrote, at its end: each with its title and its path, and `Open` and `Open source` while the
+ * file is a plain file inside the thread's folder. That is looked at off the UI thread when the card is drawn, and
+ * again when a click found the file gone. A file that is gone or outside the folder says `removed` and opens nothing.
+ */
+@Composable
+private fun DocumentsCardView(block: ChatBlock.Documents, workDir: String?, tab: ThreadTabActions) {
+  val colors = JewelTheme.globalColors
+  val shape = RoundedCornerShape(8.dp)
+  var again by remember(block.key) { mutableStateOf(0) }
+  val looks by androidx.compose.runtime.produceState(emptyMap<String, j3.threads.DocLook>(), block.card, workDir, again) {
+    value = if (workDir == null) emptyMap() else withContext(Dispatchers.IO) { block.card.rows.associate { it.path to j3.threads.lookAt(java.nio.file.Path.of(workDir), it.path) } }
+  }
+  DisableSelection {
+    Column(Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      block.card.line?.let { line ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+          Text(line, modifier = Modifier.weight(1f, fill = false), maxLines = 1)
+          Text("Show in Changes", color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.showChanges() })
+        }
+      }
+      for (document in block.card.rows) {
+        val look = looks[document.path]
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f)) {
+            Text(document.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            val state = when (look?.state) {
+              j3.threads.DocState.REMOVED -> " · removed"
+              else -> ""
+            }
+            Text((look?.relative ?: plain(document.path, 200, oneLine = true)) + state, color = colors.text.info, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
+                 overflow = androidx.compose.ui.text.style.TextOverflow.StartEllipsis)
+          }
+          if (look?.state == j3.threads.DocState.THERE) {
+            val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
+            Text("Open", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, false) { again++ } })
+            Text("Open source", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, true) { again++ } })
+          }
+        }
+      }
     }
   }
 }

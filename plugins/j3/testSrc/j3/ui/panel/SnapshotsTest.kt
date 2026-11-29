@@ -19,13 +19,13 @@ class SnapshotsTest {
   @Test
   fun `the newest is first, each with its age and the files that changed up to it`() {
     val section = section()!!
-    assertEquals(listOf(SnapshotRow(2, "After turn 2", "now · 1 file"), SnapshotRow(1, "After turn 1", "31m · 2 files"), SnapshotRow(0, "Before the first message", "58m")), section.rows)
+    assertEquals(listOf(SnapshotRow(2, "After turn 2", "now · 1 file"), SnapshotRow(1, "After turn 1", "31m · 2 files"), SnapshotRow(0, "Before the first message", "58m")), section.rows.map { it.copy(label = "", age = "") })
     assertEquals(0, section.older)
     assertNull(section.note)
     assertNull(section.whyNotCompare)
     assertNull(section.whyNotRestore)
     assertEquals("3h", section(snapshots = listOf(facts(4, "before restore", 3 * 3600 + 5, 0)))!!.rows.single().detail)
-    assertEquals(SnapshotRow(5, "Before going back", "2d · 7 files"), section(snapshots = listOf(facts(5, "before going back", 2 * 86_400 + 5, 7)))!!.rows.single())
+    assertEquals(SnapshotRow(5, "Before going back", "2d · 7 files"), section(snapshots = listOf(facts(5, "before going back", 2 * 86_400 + 5, 7)))!!.rows.single().copy(label = "", age = ""))
   }
 
   @Test

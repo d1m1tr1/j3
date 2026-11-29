@@ -154,6 +154,17 @@ internal class MarkdownFileEditor(private val project: Project, source: TextEdit
     }
   }
 
+  /** Shows this tab as [layout] for now. The choice that is remembered for the window stays what it was. */
+  fun showAs(layout: PreviewLayout) {
+    restoring = true
+    try {
+      setLayout(platformLayout(layout))
+    }
+    finally {
+      restoring = false
+    }
+  }
+
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String = "layout=${ownLayout(getLayout()).label} previewChars=${preview.shown().length}"
 

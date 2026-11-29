@@ -23,6 +23,11 @@ sealed interface ChatBlock {
     /** The turn has work before this: a notice, a question or a steered message stood between. */
     val continued: Boolean = false,
   ) : ChatBlock
+
+  /** The Markdown files the turn [turn] wrote, at the end of that turn: see [j3.threads.documentCard]. */
+  data class Documents(val turn: Int, val card: j3.threads.DocumentCard) : ChatBlock {
+    override val key: String get() = "documents:$turn"
+  }
 }
 
 /** Time on a running clock: `0:24`, `12:05`, `1:02:03`. */
@@ -80,7 +85,8 @@ fun turnHead(turn: Int, continued: Boolean, steps: Int, running: Boolean, elapse
  * Groups a transcript for display. Everything the agent did in a turn is one activity: its thoughts, plans and tool
  * calls, the requests for permission, and what it said between two steps. What it says after its last step stands on
  * its own, and so do the user's messages, notices, questions and cuts, which end an activity. The activity's key
- * comes from its first step, so it stays the same block while steps are added to it.
+ * comes from its first step, so it stays the same block while steps are added to it. A turn that is over and wrote
+ * Markdown files has a card of them at its end.
  */
 fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBlock> {
   val blocks = ArrayList<ChatBlock>()
@@ -92,6 +98,11 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
   // The number of the turn being read, and whether an activity of it was made already.
   var turn = 0
   var turnHasWork = false
+  // The documents each turn wrote, by its number.
+  val written = j3.threads.documentsOf(items).groupBy { it.turn }
+  fun closeTurn() {
+    if (turn > 0) written[turn]?.let { j3.threads.documentCard(it) }?.let { blocks += ChatBlock.Documents(turn, it) }
+  }
   fun closeRun() {
     if (run.isNotEmpty()) {
       // Work before the first message, as a transcript that was handed over can have it, has the number 0: it is no turn's.
@@ -108,6 +119,7 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
       closeRun()
       // A steered message is part of the turn it went into; that turn's duration is on the message that started it.
       if (!item.steer) {
+        closeTurn()
         turnSeconds = item.seconds
         turn++
         turnHasWork = false
@@ -129,6 +141,7 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
     }
   }
   closeRun()
+  if (!turnRunning) closeTurn()
   if (turnRunning) {
     // The last activity runs for as long as nothing follows it but what the agent is saying.
     val last = blocks.indexOfLast { it is ChatBlock.Activity }

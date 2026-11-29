@@ -1,0 +1,106 @@
+package j3.threads
+
+import j3.agents.FileDiff
+import j3.agents.PermissionChoice
+import j3.agents.ToolStatus
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+
+class DocumentsTest {
+  private fun edit(key: String, path: String, after: String? = null, status: ToolStatus = ToolStatus.DONE, kind: String = "edit") =
+    TranscriptItem.ToolCall(key, "Write $path", kind, status, diff = after?.let { FileDiff(path, null, it) }, paths = listOf(path))
+
+  @Test
+  fun `the Markdown files a turn wrote, each once, with its heading as the title`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "design it"),
+      edit("t1-a", "/w/docs/specs/paste.md", "intro\n\n# Paste images: design\n\ntext"),
+      edit("t1-b", "/w/src/Paste.kt", "class Paste"),
+      TranscriptItem.UserMessage("t2-u", "plan it"),
+      edit("t2-a", "/w/docs/plans/paste.md", "## Paste images from the clipboard: **plan**\n"),
+      edit("t2-b", "/w/docs/plans/paste.md", "# Second title\n"),
+      edit("t2-c", "/w/NOTES.MD"),
+      TranscriptItem.UserMessage("t2-s", "also this", steer = true),
+      edit("t2-d", "/w/docs/more.markdown", "no heading here"),
+    )
+    assertEquals(listOf(
+      TurnDocument("/w/docs/specs/paste.md", "Paste images: design", 1),
+      // The last write of a file in a turn names it.
+      TurnDocument("/w/docs/plans/paste.md", "Second title", 2),
+      TurnDocument("/w/NOTES.MD", "NOTES.MD", 2),
+      // A steered message starts no turn.
+      TurnDocument("/w/docs/more.markdown", "more.markdown", 2),
+    ), documentsOf(items))
+  }
+
+  @Test
+  fun `a write that did not happen wrote no document`() {
+    val refused = listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("reject", "Reject", false))
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"),
+      edit("t1-a", "/w/a.md", "# A", status = ToolStatus.FAILED),
+      edit("t1-b", "/w/b.md", "# B", status = ToolStatus.RUNNING),
+      edit("t1-c", "/w/c.md", "# C"),
+      TranscriptItem.Permission("t1-p", "t1-c", "Edit?", refused, chosenId = "reject", resolved = true),
+      // Reading a document does not write it.
+      edit("t1-d", "/w/d.md", kind = "read"),
+      edit("t1-e", "/w/e.md").copy(interrupted = true, status = ToolStatus.FAILED),
+    )
+    assertEquals(emptyList<TurnDocument>(), documentsOf(items))
+  }
+
+  @Test
+  fun `a title is one plain line, and a long file is not read through`() {
+    assertEquals("Paste images", documentTitle("# Paste **images**\n", "/w/a.md"))
+    assertEquals("a.md", documentTitle("```\n# not a heading\n```\n", "/w/a.md"))
+    assertEquals("a.md", documentTitle("x".repeat(100_000) + "\n# Far away\n", "/w/a.md"))
+    assertEquals("a.md", documentTitle(null, "/w/a.md"))
+    assertTrue(documentTitle("# " + "t".repeat(500), "/w/a.md").length <= 80)
+    // Characters that turn the writing round are not shown.
+    assertEquals("Plan", documentTitle("# Plan‮\n", "/w/a.md"))
+  }
+
+  @Test
+  fun `the card of a turn lists up to five documents, and counts more`() {
+    fun docs(n: Int) = (1..n).map { TurnDocument("/w/docs/$it.md", "Doc $it", 1) }
+    assertNull(documentCard(emptyList()))
+    assertEquals(DocumentCard(docs(5), null), documentCard(docs(5)))
+    // A formatter over a folder: one line.
+    assertEquals(DocumentCard(emptyList(), "12 documents changed"), documentCard(docs(12)))
+  }
+
+  @Test
+  fun `the documents of a thread, newest first, each file once`() {
+    val docs = listOf(TurnDocument("/w/a.md", "A", 1), TurnDocument("/w/b.md", "B", 1), TurnDocument("/w/a.md", "A again", 3))
+    assertEquals(listOf(TurnDocument("/w/a.md", "A again", 3), TurnDocument("/w/b.md", "B", 1)), threadDocuments(docs))
+    assertEquals(DOCUMENTS_LISTED, threadDocuments((1..200).map { TurnDocument("/w/$it.md", "$it", it) }).size)
+  }
+
+  @Test
+  fun `a document that is gone or outside the folder is not opened`() {
+    val root = Files.createTempDirectory("j3-docs")
+    try {
+      val folder = Files.createDirectories(root.resolve("work"))
+      Files.createDirectories(folder.resolve("docs"))
+      Files.writeString(folder.resolve("docs/plan.md"), "# Plan\n")
+      Files.writeString(root.resolve("outside.md"), "# Out\n")
+      Files.createSymbolicLink(folder.resolve("docs/link.md"), root.resolve("outside.md"))
+      assertEquals(DocLook(DocState.THERE, "docs/plan.md"), lookAt(folder, folder.resolve("docs/plan.md").toString()))
+      assertEquals(DocLook(DocState.THERE, "docs/plan.md"), lookAt(folder, "docs/plan.md"))
+      assertEquals(DocState.REMOVED, lookAt(folder, "docs/gone.md").state)
+      assertEquals(DocState.REMOVED, lookAt(folder, root.resolve("outside.md").toString()).state)
+      assertEquals(DocState.REMOVED, lookAt(folder, "../outside.md").state)
+      // A link that leads out of the folder is not followed.
+      assertEquals(DocState.REMOVED, lookAt(folder, "docs/link.md").state)
+      assertEquals(DocState.REMOVED, lookAt(folder, "docs").state)
+      // A folder that cannot be asked: not known, and nothing is opened.
+      assertEquals(DocState.UNKNOWN, lookAt(root.resolve("no-such-folder"), "docs/plan.md").state)
+    }
+    finally {
+      root.toFile().deleteRecursively()
+    }
+  }
+}

@@ -1,0 +1,133 @@
+package j3.threads
+
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+
+/**
+ * A Markdown file that a turn wrote. [path] is the path as the agent gave it: text of the agent's, shown clipped
+ * and resolved inside the thread's folder before anything is opened ([lookAt]). [title] is the first heading of
+ * what was written, else the name of the file. [turn] is the number of the turn.
+ */
+data class TurnDocument(val path: String, val title: String, val turn: Int)
+
+/** At most this much of a written text is looked through for its first heading. */
+private const val TITLE_SCANNED = 20_000
+private const val TITLE_SHOWN = 80
+private const val PATH_MAX = 4_096
+
+/** The documents of a turn that are listed one by one. With more, the card of the turn is one line that counts them. */
+const val DOCUMENTS_IN_CARD = 5
+
+/** How many documents the Details window lists for a thread. */
+const val DOCUMENTS_LISTED = 50
+
+/** Whether [path] names a Markdown file. */
+fun isMarkdownPath(path: String): Boolean = path.length <= PATH_MAX && (path.endsWith(".md", ignoreCase = true) || path.endsWith(".markdown", ignoreCase = true))
+
+/**
+ * What a document is called: the first heading among the first [TITLE_SCANNED] characters of [text], as one plain
+ * line of at most [TITLE_SHOWN] characters; the name of the file at [path] when there is none, and for no text.
+ */
+fun documentTitle(text: String?, path: String): String {
+  val name = j3.ui.chat.plain(path.substringAfterLast('/'), TITLE_SHOWN - 1, oneLine = true).ifBlank { "document" }
+  if (text == null) return name
+  var fenced = false
+  for (line in text.take(TITLE_SCANNED).lineSequence()) {
+    val trimmed = line.trimStart()
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      fenced = !fenced
+      continue
+    }
+    if (fenced || line.length - trimmed.length > 3 || !trimmed.startsWith("#")) continue
+    val marks = trimmed.takeWhile { it == '#' }.length
+    if (marks > 6 || trimmed.getOrNull(marks)?.isWhitespace() != true) continue
+    val heading = j3.ui.chat.plain(j3.ui.chat.plainLine(trimmed.substring(marks).trim().trimEnd('#').trim()), TITLE_SHOWN - 1, oneLine = true).trim()
+    if (heading.isNotEmpty()) return heading
+  }
+  return name
+}
+
+/**
+ * The Markdown files that the turns of [items] wrote, in the order they were first written, each once in a turn.
+ * [items] is the transcript as it is shown. Only an edit that ended well wrote anything: not one that runs, failed,
+ * was refused or was cut off. The last write of a file in a turn gives its title.
+ */
+fun documentsOf(items: List<TranscriptItem>): List<TurnDocument> {
+  val answered = HashMap<String, TranscriptItem.Permission>()
+  for (item in items) if (item is TranscriptItem.Permission && item.resolved) answered[item.toolCallKey] = item
+  val out = ArrayList<TurnDocument>()
+  // Where each file of the turn that is read stands in [out].
+  val inTurn = HashMap<String, Int>()
+  var turn = 0
+  for (item in items) {
+    if (item is TranscriptItem.UserMessage && !item.steer) {
+      turn++
+      inTurn.clear()
+    }
+    if (item !is TranscriptItem.ToolCall || item.kind != "edit" || item.interrupted || callEnd(item, answered[item.key]) != CallEnd.DONE) continue
+    val paths = LinkedHashSet<String>()
+    item.diff?.path?.let { paths += it }
+    paths += item.paths
+    for (path in paths) {
+      if (!isMarkdownPath(path)) continue
+      val document = TurnDocument(path, documentTitle(item.diff?.takeIf { it.path == path }?.after, path), turn)
+      val at = inTurn[path]
+      if (at == null) {
+        inTurn[path] = out.size
+        out += document
+      }
+      // A later write without its text keeps the title the file has.
+      else if (item.diff?.path == path) out[at] = document
+    }
+  }
+  return out
+}
+
+/** The documents of one turn as its card: the [rows], or for more than [DOCUMENTS_IN_CARD] one [line] that counts them. */
+data class DocumentCard(val rows: List<TurnDocument>, val line: String?)
+
+/** The card for the [documents] of one turn; null for none. */
+fun documentCard(documents: List<TurnDocument>): DocumentCard? = when {
+  documents.isEmpty() -> null
+  documents.size > DOCUMENTS_IN_CARD -> DocumentCard(emptyList(), "${documents.size} documents changed")
+  else -> DocumentCard(documents, null)
+}
+
+/** The documents of a thread for the Details window: newest first, each file once as its latest turn wrote it, [DOCUMENTS_LISTED] at most. */
+fun threadDocuments(documents: List<TurnDocument>): List<TurnDocument> {
+  val seen = HashSet<String>()
+  return documents.asReversed().filter { seen.add(it.path) }.take(DOCUMENTS_LISTED)
+}
+
+/** Whether a document can be opened: it is a plain file inside the thread's folder, it is not, or the folder could not be asked. */
+enum class DocState { THERE, REMOVED, UNKNOWN }
+
+/** What a look at a document found, and its path from the top of the thread's folder; the path as given when it is not inside. */
+data class DocLook(val state: DocState, val relative: String)
+
+/**
+ * Looks at the document the agent called [path] in the thread's [folder]. It is [DocState.THERE] only when it is a
+ * plain file whose real path lies inside the folder's real path: a path that leaves the folder, also through a
+ * link, a folder and a file that is gone are [DocState.REMOVED]. A folder that cannot be asked gives
+ * [DocState.UNKNOWN]: nothing is opened then either, and nothing is called removed. Reads the disk: not for the UI thread.
+ */
+fun lookAt(folder: Path, path: String): DocLook {
+  val shown = j3.ui.chat.plain(path, 200, oneLine = true)
+  try {
+    if (!Files.isDirectory(folder)) return DocLook(DocState.UNKNOWN, shown)
+    val inside = j3.ui.right.insideFolder(folder, path) ?: return DocLook(DocState.REMOVED, shown)
+    val there = Files.isRegularFile(inside.file, LinkOption.NOFOLLOW_LINKS)
+    return DocLook(if (there) DocState.THERE else DocState.REMOVED, inside.relative)
+  }
+  catch (_: IOException) {
+    return DocLook(DocState.UNKNOWN, shown)
+  }
+  catch (_: SecurityException) {
+    return DocLook(DocState.UNKNOWN, shown)
+  }
+  catch (_: java.nio.file.InvalidPathException) {
+    return DocLook(DocState.REMOVED, shown)
+  }
+}

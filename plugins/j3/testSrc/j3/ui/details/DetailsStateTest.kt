@@ -1,0 +1,393 @@
+package j3.ui.details
+
+import j3.actions.ProjectScript
+import j3.agents.PermissionChoice
+import j3.agents.PlanEntry
+import j3.agents.ToolStatus
+import j3.setup.SetupGroup
+import j3.setup.SetupGroupView
+import j3.setup.SetupRow
+import j3.threads.DocState
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+import j3.threads.TranscriptItem
+import j3.ui.panel.threadPanelState
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class DetailsStateTest {
+  private fun thread(state: ThreadState = ThreadState.IDLE, worktree: String? = null, project: String = "/x/j3") =
+    J3Thread("id", "Fix paste into the composer", project, "claude", "Opus", state, null, 0, 0, worktreePath = worktree, branch = worktree?.let { "j3/paste-fix" })
+
+  private val choices = listOf(PermissionChoice("allow", "Allow", true), PermissionChoice("always", "Always allow", true, once = false), PermissionChoice("reject", "Reject", false))
+
+  private fun ids(blocks: List<Block>) = blocks.map { it.id }
+
+  private val working = DetailsFacts(
+    title = "Fix paste into the composer", threadId = "id",
+    needsYou = NeedsYou("p1", "Run", "./gradlew test", "in the worktree", "2m", "allow", "reject"),
+    workspace = Workspace(listOf(FactRow("Project", "j3")), "/w", emptyList()),
+    now = Now("turn 3 · 6m", TaskProgress("Task 3 of 7 · Write the failing test", "Task 3 of 7", 36), emptyList(), 0, emptyList(), "Task 3 of 7 · 1 check running"),
+    documents = listOf(DocumentRow("Plan", "docs/plan.md", 2, DocState.THERE)),
+    setup = Setup("Claude", emptyList(), emptySet(), emptyList(), "3 instructions · 12 skills"),
+    usage = UsageFacts(42, "84k", "of 200k", emptyList(), null, "context 84k of 200k"),
+    snapshots = Snapshots(listOf(SnapRow(3, "Turn 3", "before “add the test”", "6m")), 0, null, null),
+    thread = listOf(FactRow("Agent", "Claude", "· Opus")), started = true,
+  )
+
+  @Test
+  fun `a working thread has every block, in the order of the board`() {
+    val blocks = detailsBlocks(working, DEFAULT_FOLDED)
+    assertEquals(listOf(BlockId.NEEDS_YOU, BlockId.WORKSPACE, BlockId.NOW, BlockId.DOCUMENTS, BlockId.SETUP, BlockId.USAGE, BlockId.SNAPSHOTS, BlockId.THREAD), ids(blocks))
+    // Agent setup starts folded, and says what it holds at the right of its head.
+    assertEquals(listOf(BlockId.SETUP), blocks.filter { it.folded }.map { it.id })
+    assertEquals("3 instructions · 12 skills", blocks.first { it.id == BlockId.SETUP }.summary)
+  }
+
+  @Test
+  fun `a folded block says one line, and the card of a request never folds`() {
+    val blocks = detailsBlocks(working, setOf("NEEDS_YOU", "WORKSPACE", "NOW", "USAGE", "SNAPSHOTS", "DOCUMENTS"))
+    fun of(id: BlockId) = blocks.first { it.id == id }
+    assertFalse(of(BlockId.NEEDS_YOU).folded)
+    assertEquals("Task 3 of 7 · 1 check running", of(BlockId.NOW).summary)
+    assertEquals("context 84k of 200k", of(BlockId.USAGE).summary)
+    assertEquals("1", of(BlockId.SNAPSHOTS).summary)
+    assertEquals("1", of(BlockId.DOCUMENTS).summary)
+    assertTrue(of(BlockId.WORKSPACE).folded)
+    assertFalse(of(BlockId.SETUP).folded)
+  }
+
+  @Test
+  fun `a thread not started has where it works, the setup and the facts, and says what comes later`() {
+    val quiet = quietFacts(working.copy(needsYou = null, now = null, documents = emptyList(), usage = null, snapshots = null, started = false))
+    assertEquals(listOf(BlockId.WORKSPACE, BlockId.SETUP, BlockId.THREAD), ids(detailsBlocks(quiet, DEFAULT_FOLDED)))
+    assertEquals(QUIET_FOOTER, quiet.footer)
+    // A started thread says nothing at the foot.
+    assertNull(quietFacts(working).footer)
+  }
+
+  @Test
+  fun `no thread in front shows the project, and with no project one row for each`() {
+    val project = ProjectFacts("j3", "/x/j3", "~/x/j3", "2 working", "· 5 done", emptyList(), listOf(CommandRow("dev", "make dev", null)), canEdit = true)
+    val none = DetailsFacts(title = "j3 · 3 repositories", project = project, footer = NONE_FOOTER)
+    assertEquals(listOf(BlockId.PROJECT, BlockId.COMMANDS), ids(detailsBlocks(none, emptySet())))
+    // A project with no commands that can be given some keeps the block, for its Edit.
+    assertEquals(listOf(BlockId.PROJECT, BlockId.COMMANDS), ids(detailsBlocks(none.copy(project = project.copy(commands = emptyList())), emptySet())))
+    assertEquals(listOf(BlockId.PROJECT), ids(detailsBlocks(none.copy(project = project.copy(commands = emptyList(), canEdit = false)), emptySet())))
+    val all = DetailsFacts(title = "2 projects", projects = listOf(ProjectRow("/x/a", "a", 1, "1 working", ""), ProjectRow("/x/b", "b", 2, "none yet", "")))
+    assertEquals(listOf(BlockId.PROJECTS), ids(detailsBlocks(all, emptySet())))
+    assertEquals(emptyList<BlockId>(), ids(detailsBlocks(DetailsFacts(title = ""), emptySet())))
+  }
+
+  @Test
+  fun `a scratch thread has no branch row and no snapshots`() {
+    j3.withTempHome {
+      val scratch = java.nio.file.Files.createDirectories(j3.J3Paths.scratch().resolve("2026-01-01-s1")).toString()
+      val state = threadPanelState(thread(project = scratch), null, null)!!
+      assertTrue(state.scratch)
+      val space = workspace(state, home = "/home/u", commands = emptyList())
+      assertEquals(listOf("Project", "Place", "Folder"), space.rows.map { it.name })
+      assertEquals("No project", space.rows[0].value)
+      assertEquals("Scratch folder", space.rows[1].value)
+      assertFalse(space.canSetUp)
+      assertNull(snapshots(state.snapshots, emptyMap(), worktree = false))
+    }
+  }
+
+  @Test
+  fun `the workspace of a worktree says the project, the place, the branch and the folder`() {
+    val state = threadPanelState(thread(worktree = "/home/u/.j3/worktrees/j3/paste-fix").copy(baseBranch = "main"), null, null,
+                                 branchState = j3.git.BranchState(2, 0, "main"), headBranch = null)!!
+    val rows = workspace(state, home = "/home/u", commands = emptyList()).rows
+    assertEquals(listOf("Project", "Place", "Branch", "Folder"), rows.map { it.name })
+    assertEquals(FactRow("Place", "Worktree", "of j3"), rows[1])
+    assertEquals(FactRow("Branch", "j3/paste-fix", "from main · 2 ahead", style = FactStyle.MONO), rows[2])
+    assertEquals("~/.j3/worktrees/j3/paste-fix", rows[3].value)
+    // In the checkout itself: the branch the folder is on stands with the place, and there is no row Branch.
+    val here = workspace(threadPanelState(thread(), null, null, headBranch = "main")!!, "/home/u", emptyList()).rows
+    assertEquals(listOf(FactRow("Place", "This checkout", "· main")), here.filter { it.name == "Place" })
+    assertEquals(listOf("Project", "Place", "Folder"), here.map { it.name })
+    // Behind is said only when there is something behind.
+    val behind = threadPanelState(thread(worktree = "/w").copy(baseBranch = "main"), null, null, branchState = j3.git.BranchState(0, 3, "main"))!!
+    assertEquals("from main · 3 behind", workspace(behind, "/home/u", emptyList()).rows[2].dim)
+  }
+
+  @Test
+  fun `a project command is a row with its state, and no command says how to make one`() {
+    val scripts = listOf(ProjectScript("dev", "npm run dev"), ProjectScript("test", "./gradlew test"))
+    assertEquals(listOf(CommandRow("dev", "npm run dev", 7), CommandRow("test", "./gradlew test", null)), commandRows(scripts, mapOf("dev" to 7)))
+    val none = workspace(threadPanelState(thread(), j3.actions.ProjectActions(emptyList(), null), null)!!, "/h", emptyList())
+    assertEquals(NO_COMMANDS, none.commandsNote)
+    assertTrue(none.canSetUp)
+    val with = workspace(threadPanelState(thread(), j3.actions.ProjectActions(scripts, null), null)!!, "/h", commandRows(scripts, emptyMap()))
+    assertNull(with.commandsNote)
+  }
+
+  private fun ask(kind: String = "execute", title: String = "./gradlew test", mismatch: Boolean = false, resolved: Boolean = false) = listOf(
+    TranscriptItem.UserMessage("t1-u", "go"),
+    TranscriptItem.ToolCall("t1-c1", title, kind, ToolStatus.PENDING, startedAt = 1_000, paths = if (kind == "edit") listOf("/w/src/A.kt") else emptyList()),
+    TranscriptItem.Permission("t1-p1", "t1-c1", "Run it?", choices, kind = kind, kindMismatch = mismatch, resolved = resolved, chosenId = if (resolved) "allow" else null),
+  )
+
+  @Test
+  fun `the card of a request names the command and offers the one-time allow and the refusal`() {
+    val waiting = thread(ThreadState.WAITING, worktree = "/w").copy(waitingOn = "t1-p1")
+    val card = needsYou(waiting, ask(), nowMs = 121_000)!!
+    assertEquals(NeedsYou("t1-p1", "Run", "./gradlew test", "in the worktree", "2m", "allow", "reject"), card)
+    assertEquals("in the project folder", needsYou(thread(ThreadState.WAITING), ask(), 1_000)!!.tail)
+    // An edit names its one file, from the thread's folder.
+    assertEquals("Edit" to "src/A.kt", needsYou(waiting, ask(kind = "edit"), 1_000)!!.let { it.lead to it.code })
+  }
+
+  @Test
+  fun `a request that must be read in the thread has no answer in Details`() {
+    val waiting = thread(ThreadState.WAITING)
+    // What the agent asks for is not what it announced.
+    val odd = needsYou(waiting, ask(mismatch = true), 1_000)!!
+    assertNull(odd.allowId)
+    assertNull(odd.denyId)
+    // A plan is read before it is answered.
+    val plan = needsYou(waiting, ask(kind = "switch_mode"), 1_000)!!
+    assertNull(plan.allowId)
+    // A question has its own panel.
+    val question = needsYou(waiting.copy(question = true), listOf(TranscriptItem.Question("q1", "Which database?\nPick one.", emptyList())), 1_000)!!
+    assertEquals("Which database?", question.lead)
+    assertNull(question.allowId)
+    // Two requests at once: each is answered where it stands.
+    val two = ask() + listOf(TranscriptItem.ToolCall("t1-c2", "make lint", "execute", ToolStatus.PENDING), TranscriptItem.Permission("t1-p2", "t1-c2", "Run?", choices, kind = "execute"))
+    assertNull(needsYou(waiting, two, 1_000)!!.allowId)
+    assertEquals("2 requests wait", needsYou(waiting, two, 1_000)!!.lead)
+  }
+
+  @Test
+  fun `a request the card cannot show whole is answered in the thread, where it can be read`() {
+    val waiting = thread(ThreadState.WAITING, worktree = "/w")
+    // A command of two lines, one too long for the card, and a file whose path is cut.
+    for (items in listOf(ask(title = "make test\nrm -rf build"), ask(title = "echo " + "x".repeat(300)), ask(kind = "edit").map { if (it is TranscriptItem.ToolCall) it.copy(paths = listOf("/w/" + "d/".repeat(200) + "A.kt")) else it })) {
+      val card = needsYou(waiting, items, 1_000)!!
+      assertNull(card.allowId, card.toString())
+      assertNull(card.denyId, card.toString())
+    }
+    // An edit that names no file, or several, says so and is answered in the thread.
+    val several = ask(kind = "edit").map { if (it is TranscriptItem.ToolCall) it.copy(paths = listOf("/w/a.kt", "/w/b.kt")) else it }
+    assertEquals("Edit 2 files" to null, needsYou(waiting, several, 1_000)!!.let { it.lead to it.allowId })
+  }
+
+  @Test
+  fun `no card for a thread that does not wait, and none once the request is answered`() {
+    assertNull(needsYou(thread(ThreadState.WORKING), ask(), 1_000))
+    assertNull(needsYou(thread(ThreadState.WAITING), ask(resolved = true), 1_000))
+    // A request a turn left behind: the thread does not wait, the card is not drawn.
+    assertNull(needsYou(thread(ThreadState.IDLE), ask(), 1_000))
+  }
+
+  @Test
+  fun `the task list is one line and a bar`() {
+    fun entries(done: Int, all: Int) = (1..all).map { PlanEntry("Step $it", it <= done) }
+    assertEquals(TaskProgress("Task 3 of 7 · Step 3", "Task 3 of 7", 36), taskProgress(entries(2, 7)))
+    assertEquals(TaskProgress("7 of 7 tasks done", "7 of 7 done", 100), taskProgress(entries(7, 7)))
+    assertEquals(TaskProgress("Task 1 of 1 · Step 1", "Task 1 of 1", 50), taskProgress(entries(0, 1)))
+    assertNull(taskProgress(emptyList()))
+    // Markdown in a step is said plainly, and a long one is cut.
+    val long = taskProgress(listOf(PlanEntry("**Write** the `failing` test " + "x".repeat(200), false)))!!
+    assertTrue(long.line.startsWith("Task 1 of 1 · Write the failing test"))
+    assertTrue(long.line.length <= 120, long.line)
+  }
+
+  private fun call(key: String, kind: String?, status: ToolStatus, started: Long? = null, ended: Long? = null, output: String? = null, answered: Boolean? = null, title: String = "the paste handler") =
+    TranscriptItem.ToolCall(key, title, "other", status, output = output, startedAt = started, endedAt = ended, toolName = "Agent", subject = kind, answered = answered)
+
+  @Test
+  fun `subagents and checks are rows, the running ones first`() {
+    val findings = "## Findings\n\n1. one\n2. two\n3. three\n"
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "plan it"),
+      call("t1-a", "superpowers:code-reviewer", ToolStatus.DONE, 0, 240_000, "fine", true),
+      TranscriptItem.UserMessage("t2-u", "write the plan"),
+      call("t2-a", "codex:codex-rescue", ToolStatus.DONE, 0, 60_000, findings, true),
+      TranscriptItem.UserMessage("t3-u", "add the test"),
+      call("t3-a", "codex:codex-rescue", ToolStatus.RUNNING, 380_000),
+      call("t3-b", null, ToolStatus.FAILED, 0, 9_000),
+    )
+    val rows = agentRows(items, nowMs = 500_000, live = true)
+    assertEquals(listOf("t3-a", "t3-b", "t2-a", "t1-a"), rows.map { it.key })
+    assertEquals(AgentRow("t3-a", "Co", "Codex check", "the paste handler", "running 2m", Tone.RUNNING, null), rows[0])
+    assertEquals(Triple("Subagent", "failed", Tone.FAILED), rows[1].let { Triple(it.title, it.state, it.tone) })
+    // A finished check of an earlier turn says its turn and its findings, and they can be copied.
+    assertEquals(AgentRow("t2-a", "Co", "Codex check", "turn 2", "3 findings", Tone.QUIET, findings), rows[2])
+    // A subagent that is no check has nothing to copy.
+    assertEquals(AgentRow("t1-a", "Su", "Superpowers", "code reviewer", "done 4m", Tone.QUIET, null), rows[3])
+    // A turn that j3 did not see end leaves nothing that still runs.
+    assertEquals("interrupted", agentRows(items, 500_000, live = false).first { it.key == "t3-a" }.state)
+  }
+
+  @Test
+  fun `a subagent that waits for the user says so, and odd names are shown clipped`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"),
+      call("t1-a", "x".repeat(300) + ":role‮", ToolStatus.RUNNING, 0),
+      TranscriptItem.Permission("t1-p", "t1-a", "May it?", choices),
+    )
+    val row = agentRows(items, 1_000, live = true).single()
+    assertEquals("needs you", row.state)
+    assertEquals(Tone.ASK, row.tone)
+    assertTrue(row.title.length <= 60, row.title)
+    assertFalse('‮' in row.title + row.detail)
+    assertNull(row.mark)
+  }
+
+  @Test
+  fun `the block Now is there only when it has something to say`() {
+    val idle = listOf(TranscriptItem.UserMessage("t1-u", "hi"), TranscriptItem.AgentMessage("t1-m", "hello"))
+    assertNull(now(thread(), idle, 1_000))
+    // A turn that runs says its number and how long.
+    val running = now(thread(ThreadState.WORKING).copy(turnStartedAt = 1_000), idle, 361_000)!!
+    assertEquals("turn 1 · 6m", running.head)
+    assertEquals("turn 1 · 6m", running.summary)
+    // Many subagents: eight rows, and the rest counted.
+    val many = listOf(TranscriptItem.UserMessage("t1-u", "go")) + (1..30).map { call("t1-a$it", "Explore", ToolStatus.DONE, 0, 1_000) }
+    val shown = now(thread(), many, 5_000)!!
+    assertEquals(8 to 22, shown.rows.size to shown.more)
+    // A task list and a running check, folded: one line.
+    val busy = listOf(TranscriptItem.UserMessage("t1-u", "go"), TranscriptItem.Plan("t1-plan", listOf(PlanEntry("a", true), PlanEntry("b", false))),
+                      call("t1-a", "codex:codex-rescue", ToolStatus.RUNNING, 0), call("t1-s", "superpowers:brainstorming", ToolStatus.DONE).copy(toolName = "Skill"))
+    val folded = now(thread(ThreadState.WORKING).copy(turnStartedAt = 0), busy, 1_000)!!
+    assertEquals("Task 2 of 2 · 1 check running", folded.summary)
+    assertEquals(listOf("brainstorming"), folded.skills)
+  }
+
+  private fun group(group: SetupGroup, vararg names: String) = SetupGroupView(group, group.title, names.size, names.map { SetupRow(it, source = if (it == "brainstorming") "Plugin superpowers" else "User") }, collapsed = false)
+
+  @Test
+  fun `the setup says what it holds in one line, and which skills the thread used`() {
+    val groups = listOf(group(SetupGroup.INSTRUCTIONS, "CLAUDE.md", "AGENTS.md", "CLAUDE.md"), group(SetupGroup.SKILLS, "brainstorming", "tdd"), group(SetupGroup.COMMANDS, "/help"),
+                        group(SetupGroup.PLUGINS, "superpowers"), group(SetupGroup.MCP, "github", "postgres"), group(SetupGroup.HOOKS, "Stop"))
+    assertEquals("3 instructions · 2 skills · 1 plugin · 2 MCP", setupSummary(groups))
+    assertEquals("", setupSummary(emptyList()))
+    val items = listOf(call("t1-s", "superpowers:brainstorming", ToolStatus.DONE).copy(toolName = "Skill"), call("t1-t", "tdd", ToolStatus.DONE).copy(toolName = "Skill"),
+                       call("t1-o", "other:brainstorming", ToolStatus.DONE).copy(toolName = "Skill"))
+    val used = usedSkills(items)
+    assertTrue(skillUsed(SetupRow("brainstorming", source = "Plugin superpowers"), used))
+    assertTrue(skillUsed(SetupRow("tdd", source = "User"), used))
+    // A skill of the same name from another place is another skill.
+    assertFalse(skillUsed(SetupRow("brainstorming", source = "User"), used))
+    assertFalse(skillUsed(SetupRow("release", source = "Project"), used))
+  }
+
+  @Test
+  fun `a long group shows five rows and how many more`() {
+    val rows = (1..12).map { SetupRow("s$it") }
+    assertEquals(5 to 7, shownRows(rows, expanded = false).let { it.first.size to it.second })
+    assertEquals(12 to 0, shownRows(rows, expanded = true).let { it.first.size to it.second })
+    assertEquals(5 to 0, shownRows(rows.take(5), expanded = false).let { it.first.size to it.second })
+    // Commands are what the `/` menu lists: the group starts closed. The others start open.
+    assertTrue(groupClosedAtFirst(SetupGroup.COMMANDS))
+    assertFalse(groupClosedAtFirst(SetupGroup.SKILLS))
+  }
+
+  @Test
+  fun `setup files the project has and the worktree lacks are named, and a failed look says nothing`() {
+    assertEquals(listOf(".claude/settings.local.json", "CLAUDE.local.md"),
+                 missingSetupFiles(inProject = setOf(".claude/settings.local.json", "CLAUDE.local.md", ".mcp.json"), inWorktree = setOf(".mcp.json")))
+    assertEquals(emptyList<String>(), missingSetupFiles(setOf(".mcp.json"), setOf(".mcp.json")))
+    // Not known is not "missing".
+    assertEquals(emptyList<String>(), missingSetupFiles(null, setOf(".mcp.json")))
+    assertEquals(emptyList<String>(), missingSetupFiles(setOf(".mcp.json"), null))
+    assertEquals("2 setup files are not in this worktree", missingLine(2))
+    assertEquals("1 setup file is not in this worktree", missingLine(1))
+  }
+
+  @Test
+  fun `a snapshot is a turn, what it stands before, and its age`() {
+    val section = j3.ui.panel.SnapshotsSection(listOf(
+      j3.ui.panel.SnapshotRow(3, "Before turn 3", "6m", label = "before turn 3", age = "6m"),
+      j3.ui.panel.SnapshotRow(2, "After turn 2", "31m · 2 files", label = "after turn 2", age = "31m"),
+      j3.ui.panel.SnapshotRow(1, "Before the first message", "1h", label = "before turn 1", age = "1h"),
+    ), older = 4, whyNotRestore = "Not while a turn runs.")
+    val made = snapshots(section, mapOf(3 to "add the test, and then make sure that every other test of the module still passes"), worktree = true)!!
+    assertEquals(listOf(SnapRow(3, "Turn 3", "before “add the test, and then make…”", "6m"), SnapRow(2, "Turn 2", "after the turn", "31m"), SnapRow(1, "Start", "the worktree as made", "1h")), made.rows)
+    assertEquals(4, made.older)
+    assertEquals("Not while a turn runs.", made.whyNotRestore)
+    assertEquals("the folder before the first message", snapshots(section, emptyMap(), worktree = false)!!.rows[2].what)
+    // Not read yet, and a thread with none: no block.
+    assertNull(snapshots(null, emptyMap(), true))
+    assertNull(snapshots(j3.ui.panel.SnapshotsSection(emptyList(), note = "none"), emptyMap(), true))
+  }
+
+  @Test
+  fun `the facts of the thread`() {
+    val rows = threadRows(thread().copy(createdAt = 0), agentName = "Claude", turns = 3, nowMs = 3_600_000, zone = java.time.ZoneOffset.UTC, started = true)
+    assertEquals(listOf(FactRow("Agent", "Claude", "· Opus"), FactRow("Mode", "Supervised", "· Normal"), FactRow("Started", "today 00:00", "· 3 turns")), rows)
+    val planning = thread().copy(permissionMode = j3.permissions.PermissionMode.PLAN, modeBeforePlan = j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, modelId = null)
+    val quiet = threadRows(planning, "Claude", 0, 0, java.time.ZoneOffset.UTC, started = false)
+    assertEquals(listOf(FactRow("Agent", "Claude"), FactRow("Mode", "Auto-accept edits", "· Plan"), FactRow("Started", "not yet", style = FactStyle.DIM)), quiet)
+  }
+
+  @Test
+  fun `usage says the context in two parts, and what it is folded`() {
+    val usage = usage(j3.usage.ThreadUsage(84_000, 200_000, cost = 0.42), nowSeconds = 0, command = "/usage")!!
+    assertEquals(Triple(42, "84k", "of 200k"), Triple(usage.percent, usage.used, usage.size))
+    assertEquals("context 84k of 200k", usage.summary)
+    assertEquals(listOf("Cost of this session: $0.42"), usage.lines)
+    assertEquals("/usage", usage.command)
+    // Nothing reported and no command of the agent's: no block. A command alone keeps it, for its link.
+    assertNull(usage(null, 0, null))
+    assertEquals("", usage(null, 0, "/usage")!!.summary)
+  }
+
+  @Test
+  fun `the threads of a project are counted by what they do`() {
+    fun t(state: ThreadState, outcome: j3.threads.TurnOutcome? = null) = thread(state).copy(outcome = outcome, finishedAt = outcome?.let { 1 })
+    val threads = listOf(t(ThreadState.WORKING), t(ThreadState.WORKING), t(ThreadState.WAITING), t(ThreadState.IDLE, j3.threads.TurnOutcome.DONE), t(ThreadState.SETTLED, j3.threads.TurnOutcome.DONE), t(ThreadState.IDLE))
+    assertEquals("2 working" to "· 1 needs you · 2 done", threadCounts(threads))
+    assertEquals("1 needs you" to "", threadCounts(listOf(t(ThreadState.WAITING))))
+    assertEquals("none yet" to "", threadCounts(emptyList()))
+  }
+
+  @Test
+  fun `the repositories of a project, submodules under theirs`() {
+    val repos = listOf(
+      j3.repos.Repo("/p/backend", "/p", "backend", j3.repos.RepoKind.SIBLING), j3.repos.Repo("/p/backend/libs/proto", "/p", "proto", j3.repos.RepoKind.SUBMODULE, parent = "/p/backend"),
+      j3.repos.Repo("/p/backend/libs/later", "/p", "later", j3.repos.RepoKind.SUBMODULE, parent = "/p/backend", initialised = false), j3.repos.Repo("/p/web", "/p", "web", j3.repos.RepoKind.SIBLING),
+    )
+    val rows = repoRows(repos, mapOf("/p/backend" to "main", "/p/backend/libs/proto" to "detached at 3f2a9c1"))
+    assertEquals(listOf(
+      RepoRow("backend", "main", indent = false, dim = false), RepoRow("libs/proto", "detached at 3f2a9c1", indent = true, dim = false),
+      RepoRow("libs/later", "not initialised", indent = true, dim = true),
+      // What git did not say is not a branch.
+      RepoRow("web", "not read", indent = false, dim = false),
+    ), rows)
+    assertEquals("j3 · 3 repositories", projectTitle("j3", 3))
+    assertEquals("j3", projectTitle("j3", 1))
+  }
+
+  @Test
+  fun `the fold of each block is remembered, and the setup starts folded`() {
+    assertEquals(setOf("SETUP"), foldedOf(null))
+    assertEquals(emptySet<String>(), foldedOf(""))
+    // A name that is no block is not kept.
+    assertEquals(setOf("NOW", "USAGE"), foldedOf("NOW, USAGE,WHATEVER"))
+    assertEquals(setOf("SETUP", "NOW"), foldedAfter(setOf("SETUP"), BlockId.NOW))
+    assertEquals(emptySet<String>(), foldedAfter(setOf("SETUP"), BlockId.SETUP))
+    assertEquals(setOf("NOW", "USAGE"), foldedOf(foldedSaved(setOf("USAGE", "NOW"))))
+  }
+
+  @Test
+  fun `a command whose terminal is open says so, by its name`() {
+    val space = Workspace(emptyList(), "/w", listOf(CommandRow("dev", "npm run dev", null), CommandRow("test", "make test", 3)))
+    val made = withTerminals(DetailsFacts(title = "t", threadId = "id", workspace = space), mapOf("dev" to 9))
+    assertEquals(listOf(CommandRow("dev", "npm run dev", 9), CommandRow("test", "make test", null)), made.workspace!!.commands)
+  }
+
+  @Test
+  fun `every word of the window is readable on its ground, in the dark and in the light`() {
+    for (dark in listOf(true, false)) {
+      val low = detailsInks(dark).filter { !it.readable }.map { it.name }
+      assertEquals(listOf("Allow once"), low, "dark=$dark " + detailsInks(dark).filter { !it.readable }.joinToString { it.line() })
+      assertTrue(low.all { it in j3.ui.KNOWN_LOW_CONTRAST })
+    }
+  }
+}

@@ -411,6 +411,41 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** The thread the panel is showing right now. Buttons act on this one, never on a selection the panel has not caught up with. */
   private fun shown() = _state.value?.threadId?.let { sessions.store.get(it) }
 
+  /**
+   * The user answered the request [key] of the thread [threadId] from the Details window, with the choice [choiceId]:
+   * the answer goes the way the thread's own row sends it ([j3.sessions.answerRequest]).
+   */
+  fun answer(threadId: String, key: String, choiceId: String) {
+    val session = sessions.getOrNull(threadId) ?: return
+    j3.sessions.answerRequest(scope, session, key, choiceId)
+  }
+
+  /** Brings the Changes window up. */
+  fun showChangesWindow() = showToolWindow(J3Window.CHANGES.id)
+
+  /** Brings the Terminal window up. */
+  fun showTerminalWindow() = showToolWindow(J3Window.TERMINAL.id)
+
+  /**
+   * Opens the document at [path] of the folder of the thread [threadId] as a tab that is read. The path is looked
+   * at again at this moment, inside the folder the thread has now: a file that is gone, or that leads out of the
+   * folder, opens nothing, and [gone] runs so that its row is looked at again. A Markdown file opens as its preview,
+   * or with [source] as its text.
+   */
+  fun openDocument(threadId: String, path: String, source: Boolean = false, gone: () -> Unit = {}) {
+    scope.launch {
+      val thread = withContext(Dispatchers.IO) { sessions.store.get(threadId) } ?: return@launch
+      val owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir)
+      val opened = j3.ui.right.openInEditor(project, thread.workDir, path, owner = owner) { sessions.store.get(threadId)?.workDir == thread.workDir }
+      if (!opened) gone()
+      else withContext(Dispatchers.EDT) {
+        // As the row asked, for this tab and for now: what the user chose for the window stays chosen.
+        val editor = FileEditorManager.getInstance(project).selectedEditor as? j3.ui.files.MarkdownFileEditor
+        if (editor?.file?.name == path.substringAfterLast('/')) editor.showAs(if (source) j3.ui.files.PreviewLayout.SOURCE else j3.ui.files.PreviewLayout.PREVIEW)
+      }
+    }
+  }
+
   /** Starts a terminal of the thread [threadId] and brings the Terminal window up, so the terminal is seen and its shell starts. */
   fun openTerminal(threadId: String, name: String? = null, command: String? = null) {
     showToolWindow(J3Window.TERMINAL.id)

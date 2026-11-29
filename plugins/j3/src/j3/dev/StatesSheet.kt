@@ -1,0 +1,163 @@
+package j3.dev
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import j3.ui.LocalShown
+import j3.ui.Shown
+import j3.ui.shadeColor
+import org.jetbrains.jewel.ui.component.Text
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Density
+import j3.ui.Ink
+import j3.ui.J3Palette
+import java.awt.Color
+import java.awt.Font
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import javax.swing.JComponent
+
+/**
+ * The states sheet of the dev build: every control of a family in each state it has, at the three widths of a
+ * panel, in one picture, and the contrast of every colour of words on its ground. Drawn off screen: no window opens.
+ */
+internal object StatesSheet {
+  /** The widths of a panel that a sheet is drawn at. */
+  val WIDTHS = listOf(280, 360, 520)
+
+  /**
+   * [content] in j3's theme, [width] wide and as tall as it comes, [maxHeight] at most; with [whole], [maxHeight]
+   * tall whatever it holds, as a window is. On the UI thread only.
+   */
+  @OptIn(org.jetbrains.jewel.foundation.ExperimentalJewelApi::class)
+  fun compose(width: Int, maxHeight: Int = 1600, whole: Boolean = false, content: @Composable () -> Unit): BufferedImage {
+    var height = 0
+    val scene = androidx.compose.ui.ImageComposeScene(width, maxHeight, Density(1f)) {
+      org.jetbrains.jewel.bridge.theme.SwingBridgeTheme {
+        Box(Modifier.fillMaxWidth().onGloballyPositioned { height = it.size.height }) { content() }
+      }
+    }
+    try {
+      // The first frames lay the page out and let what it starts settle; the last one is the picture.
+      var image = scene.render(0)
+      for (frame in 1..3) image = scene.render(frame * 16_000_000L)
+      val bytes = image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes ?: return BufferedImage(width, 1, BufferedImage.TYPE_INT_RGB)
+      val drawn = javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(bytes))
+      return drawn.getSubimage(0, 0, width, if (whole) maxHeight else height.coerceIn(1, maxHeight))
+    }
+    finally {
+      scene.close()
+    }
+  }
+
+  /** [component] laid out [width] wide at the height it wants then, and drawn. On the UI thread only. */
+  fun swing(component: JComponent, width: Int): BufferedImage {
+    component.setSize(width, 10_000)
+    com.intellij.util.ui.UIUtil.uiTraverser(component).forEach { it.doLayout() }
+    val height = component.preferredSize.height.coerceIn(1, 4_000)
+    component.setSize(width, height)
+    com.intellij.util.ui.UIUtil.uiTraverser(component).forEach { it.doLayout() }
+    val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+    val graphics = image.createGraphics()
+    graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+    component.paint(graphics)
+    graphics.dispose()
+    return image
+  }
+
+  /** [images] one under the other, each under its [titles] line, on the ground of the window. */
+  fun stack(images: List<BufferedImage>, titles: List<String> = emptyList(), gap: Int = 12): BufferedImage {
+    val head = if (titles.isEmpty()) 0 else 18
+    val width = images.maxOfOrNull { it.width } ?: 1
+    val height = images.sumOf { it.height + head } + gap * (images.size - 1).coerceAtLeast(0)
+    val out = BufferedImage(width.coerceAtLeast(1), height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+    val graphics = out.createGraphics()
+    graphics.color = Color(J3Palette.window.dark)
+    graphics.fillRect(0, 0, out.width, out.height)
+    graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+    graphics.font = Font(Font.SANS_SERIF, Font.PLAIN, 11)
+    var y = 0
+    for ((at, image) in images.withIndex()) {
+      titles.getOrNull(at)?.let {
+        graphics.color = Color(J3Palette.dim.dark)
+        graphics.drawString(it, 4, y + 13)
+      }
+      graphics.drawImage(image, 0, y + head, null)
+      y += image.height + head + gap
+    }
+    graphics.dispose()
+    return out
+  }
+
+  /** [images] side by side, their tops level. */
+  fun beside(images: List<BufferedImage>, gap: Int = 24): BufferedImage {
+    val width = images.sumOf { it.width } + gap * (images.size + 1)
+    val height = (images.maxOfOrNull { it.height } ?: 1) + 2 * gap
+    val out = BufferedImage(width.coerceAtLeast(1), height, BufferedImage.TYPE_INT_RGB)
+    val graphics = out.createGraphics()
+    graphics.color = Color(J3Palette.window.dark)
+    graphics.fillRect(0, 0, out.width, out.height)
+    var x = gap
+    for (image in images) {
+      graphics.drawImage(image, x, gap, null)
+      x += image.width + gap
+    }
+    graphics.dispose()
+    return out
+  }
+
+  /**
+   * The contrast of each of [inks], as lines for the log: one that is under its limit begins with `ERROR`. The
+   * first of the pair is how many are under.
+   */
+  fun contrastLines(theme: String, inks: List<Ink>): Pair<Int, List<String>> =
+    inks.count { !it.readable } to inks.map { (if (it.readable) "ok " else "ERROR contrast under its limit: ") + "$theme · " + it.line() }
+}
+
+/** A row of the sheet: [content] as it is, and then once more as it is under the pointer. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun StateRow(title: String, content: @Composable () -> Unit) {
+  Text(title, color = shadeColor(J3Palette.dim), fontSize = 11.sp)
+  FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    content()
+    CompositionLocalProvider(LocalShown provides Shown(hovered = true)) { content() }
+  }
+}
+
+/** The buttons of the Compose parts in each of their states. [long] is a label longer than a panel is wide. */
+@Composable
+internal fun ButtonStatesPage(long: String) {
+  Column(Modifier.fillMaxWidth().background(shadeColor(J3Palette.panel)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    StateRow("PillButton: main, plain, both disabled; then all hovered") {
+      j3.ui.chat.PillButton("Approve", primary = true, tip = null) {}
+      j3.ui.chat.PillButton("Decline", primary = false, tip = null) {}
+      j3.ui.chat.PillButton("Approve", primary = true, tip = null, enabled = false) {}
+      j3.ui.chat.PillButton("Decline", primary = false, tip = null, enabled = false) {}
+    }
+    StateRow("PillButton with a long label") { j3.ui.chat.PillButton(long, primary = false, tip = null) {} }
+    StateRow("Icon buttons: enabled, disabled, of Details; then hovered") {
+      j3.ui.chat.IconBox("Attach", {}) { ink -> with(j3.ui.chat.ControlGlyphs) { plus(ink) } }
+      j3.ui.chat.IconBox("Attach", {}, enabled = false) { ink -> with(j3.ui.chat.ControlGlyphs) { plus(ink) } }
+      j3.ui.details.GlyphButton("Open a terminal here", j3.ui.details.terminalGlyph) {}
+      j3.ui.details.GlyphButton("Copy path", j3.ui.details.copyGlyph) {}
+      j3.ui.details.GlyphButton("Restore", j3.ui.details.restoreGlyph, box = 22.dp, picture = 14.dp, off = true) {}
+      j3.ui.details.GlyphButton("Run", j3.ui.details.runTriangle, box = 22.dp, picture = 14.dp) {}
+      j3.ui.details.GlyphButton("Stop", j3.ui.details.stopSquare, box = 22.dp, picture = 14.dp) {}
+    }
+    StateRow("Links") {
+      j3.ui.details.LinkText("Show in thread") {}
+      j3.ui.details.LinkText("Account limits", small = true) {}
+    }
+  }
+}

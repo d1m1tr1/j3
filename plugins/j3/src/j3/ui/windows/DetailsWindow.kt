@@ -1,6 +1,8 @@
 package j3.ui.windows
 
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.sample
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -10,40 +12,152 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ex.ToolWindowEx
-import j3.ui.panel.ThreadPanel
 import j3.ui.panel.ThreadPanelController
 import j3.workspace.J3Workspace
 import org.jetbrains.jewel.bridge.addComposeTab
 
-/** The Details window, on the right stripe: where the thread in front works, what it used, and its snapshots. */
+/** What is saved of the folded blocks of the Details window, for the j3 window. */
+private const val FOLDED_KEY = "j3.details.folded"
+
+/** The Details window, on the right stripe: what needs the user, where the thread in front works, what its agent does and brings, and its snapshots. */
 internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
   override suspend fun isApplicableAsync(project: Project): Boolean = J3Workspace.isWorkspace(project)
 
+  @OptIn(kotlinx.coroutines.FlowPreview::class)
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val controller = project.service<ThreadPanelController>()
+    // What stands beside the title of the window: the thread, or the project.
+    val beside = java.util.concurrent.atomic.AtomicReference<String?>(null)
     // The window is already titled "Details": an untitled single tab avoids a second title.
     toolWindow.addComposeTab("") {
       val state by controller.state.collectAsState()
       val threadId = state?.threadId
+      val sessions = j3.sessions.ThreadSessions.getInstance()
       // What the agent announced for the session, when the thread has one: the group Commands.
       val commands by remember(threadId) {
-        threadId?.let { id -> j3.sessions.ThreadSessions.getInstance().getOrNull(id)?.commands } ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+        threadId?.let { id -> sessions.getOrNull(id)?.commands } ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
       }.collectAsState()
+      // `Read again` reads the setup again.
+      var again by remember { androidx.compose.runtime.mutableStateOf(0) }
       // Read off the UI thread, once for a thread, its folder and its commands: not with every word of the agent.
-      val setup by produceState(emptyList<j3.setup.SetupGroupView>(), threadId, state?.folder, commands) {
+      val setup by produceState(emptyList<j3.setup.SetupGroupView>(), threadId, state?.folder, commands, again) {
         val now = state
         value = if (now == null) emptyList() else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-          val agent = j3.sessions.ThreadSessions.getInstance().store.get(now.threadId)?.agentId.orEmpty()
+          val agent = sessions.store.get(now.threadId)?.agentId.orEmpty()
           j3.setup.readSetupView(agent, now.folder, commands.map { it.name })
         }
       }
-      val actions = remember(controller) { withSetupFiles(project, controller.actions) }
-      ThreadPanel(state, actions, setup)
+      val threads = remember { project.service<j3.ui.ThreadsController>() }
+      val filter by threads.projectFilter.collectAsState()
+      var picked by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+      val model = remember {
+        j3.ui.details.DetailsModel(
+          thread = { sessions.store.get(it) }, threads = { sessions.store.list().filter { thread -> !sessions.isDeleting(thread.id) } },
+          transcript = { sessions.store.peekTranscript(it) }, projects = { j3.projects.J3Projects().list() },
+          repos = { j3.repos.RepoService.getInstance().lists()[it].orEmpty() },
+        )
+      }
+      // The conversation changes many times a second while an agent writes: looked at once a second at most. A clock moves what runs.
+      val revision by remember { sessions.store.revision.sample(DETAILS_EVERY_MS) }.collectAsState(0L)
+      val tick by produceState(0L) {
+        while (true) {
+          kotlinx.coroutines.delay(DETAILS_CLOCK_MS)
+          value++
+        }
+      }
+      // Made off the UI thread: it reads the conversation, looks at files and, with no thread in front, asks git.
+      val made by produceState<j3.ui.details.DetailsFacts?>(null, state, setup, filter, picked, revision, tick, again) {
+        val ask = j3.ui.details.DetailsAsk(state, setup, filter, picked)
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { model.facts(ask) }
+      }
+      // What was made for another thread is not shown for this one.
+      val facts = j3.ui.details.shownFacts(made, threadId, state?.title.orEmpty())
+      val terminals = remember { project.service<j3.ui.panel.ThreadTerminals>() }
+      val terminalsRevision by terminals.revision.collectAsState()
+      val owner = threadId ?: facts.project?.path?.let { projectOwner(it) }
+      val open = remember(owner, terminalsRevision) { owner?.let { terminals.of(it).associate { entry -> entry.name to entry.id } }.orEmpty() }
+      beside.set(facts.title)
+      val properties = remember { com.intellij.ide.util.PropertiesComponent.getInstance(project) }
+      var folded by remember { androidx.compose.runtime.mutableStateOf(j3.ui.details.foldedOf(properties.getValue(FOLDED_KEY))) }
+      val setupFiles = remember(controller) { withSetupFiles(project, controller.actions) }
+      val actions = j3.ui.details.DetailsActions(
+        toggle = { id ->
+          folded = j3.ui.details.foldedAfter(folded, id)
+          properties.setValue(FOLDED_KEY, j3.ui.details.foldedSaved(folded))
+        },
+        // To the thread whose card was drawn: a key is a thread's own, and names nothing in another thread.
+        answer = { key, choice -> facts.threadId?.let { controller.answer(it, key, choice) } },
+        showInThread = { key -> threadId?.let { showInThread(project, it, key) } },
+        openTerminal = controller.actions.openTerminal,
+        showFolder = { state?.folder?.let { revealFolder(java.nio.file.Path.of(it)) } },
+        copyPath = { state?.folder?.let { copyText(it) } },
+        runCommand = { row ->
+          val path = facts.project?.path
+          if (threadId != null) controller.openTerminal(threadId, row.name, row.command)
+          else if (path != null) {
+            controller.showTerminalWindow()
+            terminals.runIn(projectOwner(path), path, row.name, row.command)
+          }
+        },
+        stopCommand = { row -> if (owner != null && row.terminal != null) terminals.close(owner, row.terminal) },
+        setUpCommands = {
+          val path = facts.project?.path
+          if (threadId != null) controller.actions.projectCommands()
+          else if (path != null) j3.actions.openProjectCommands(project, folder = { j3.actions.editFolders(path, null) }) { again++ }
+        },
+        copyText = ::copyText,
+        openDocument = { path -> threadId?.let { controller.openDocument(it, path) { again++ } } },
+        openSetupFile = setupFiles.openSetupFile,
+        openSetupFolder = { facts.setup?.folder?.let { revealFolder(it) } },
+        manageSetup = { facts.setup?.cli?.let { cli -> threadId?.let { controller.openTerminal(it, cli, cli) } } },
+        readSetupAgain = { again++ },
+        askUsage = controller.actions.askUsage,
+        compareSnapshot = controller.actions.compareSnapshot,
+        restoreSnapshot = controller.actions.restoreSnapshot,
+        pickProject = { picked = it },
+        projectTerminal = {
+          facts.project?.path?.let { path ->
+            controller.showTerminalWindow()
+            terminals.openIn(projectOwner(path), path, terminalTabName(terminals.shell(), null, path))
+          }
+        },
+        rescan = {
+          facts.project?.path?.let { j3.repos.RepoService.getInstance().rescan(it) }
+          again++
+        },
+      )
+      // A dev run can fold the blocks as a board has them.
+      val forced by DetailsDev.folded.collectAsState()
+      j3.ui.details.DetailsView(j3.ui.details.withTerminals(facts, open), forced ?: folded, actions)
     }
-    // Beside the title, dim: the thread the details are of.
-    (toolWindow as? ToolWindowEx)?.setTabActions(DimTitleAction { controller.state.value?.title })
+    // Beside the title, dim: the thread the details are of, or the project.
+    (toolWindow as? ToolWindowEx)?.setTabActions(DimTitleAction { beside.get() ?: controller.state.value?.title })
   }
 }
+
+/** For dev runs alone: the blocks that are drawn folded, whatever the user folded. Null in every other run. */
+internal object DetailsDev {
+  val folded = kotlinx.coroutines.flow.MutableStateFlow<Set<String>?>(null)
+}
+
+private const val DETAILS_EVERY_MS = 1_000L
+private const val DETAILS_CLOCK_MS = 20_000L
+
+/** Brings the tab of the thread [threadId] to the front and shows the line of the item [key] in it. On the UI thread. */
+internal fun showInThread(project: Project, threadId: String, key: String) {
+  if (project.isDisposed) return
+  com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(project.service<j3.ui.chat.ThreadFiles>().file(threadId), true)
+  j3.ui.chat.FindRequests.show(threadId, key)
+}
+
+/** Shows [folder] in the file manager of the system, when it is a folder at that moment. Asked off the UI thread. */
+private fun revealFolder(folder: java.nio.file.Path) {
+  com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+    if (java.nio.file.Files.isDirectory(folder)) com.intellij.ide.actions.RevealFileAction.openDirectory(folder)
+  }
+}
+
+private fun copyText(text: String) = com.intellij.openapi.ide.CopyPasteManager.getInstance().setContents(java.awt.datatransfer.StringSelection(text))
 
 /** [actions] with the opening of a file of the agent's setup: as a tab that is read. */
 private fun withSetupFiles(project: Project, actions: j3.ui.panel.ThreadPanelActions) = j3.ui.panel.ThreadPanelActions(

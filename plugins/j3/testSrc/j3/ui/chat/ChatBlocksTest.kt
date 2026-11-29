@@ -216,4 +216,32 @@ class ChatBlocksTest {
     assertEquals(0, turnOf(listOf(tool("0"))))
     assertEquals("Earlier work · 2 steps · ran 2 commands", turnHead(0, false, 2, false, null, null, listOf(StepKind.COMMAND to 2), open = false))
   }
+
+  private fun wrote(key: String, path: String, title: String) = TranscriptItem.ToolCall(
+    key, "Write $path", "edit", j3.agents.ToolStatus.DONE, diff = j3.agents.FileDiff(path, null, "# $title\n"), paths = listOf(path))
+
+  @Test
+  fun `the documents a turn wrote stand in a card at its end, once the turn is over`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "design it"), wrote("t1-a", "/w/docs/spec.md", "Spec"), TranscriptItem.AgentMessage("t1-m", "Done."),
+      TranscriptItem.UserMessage("t2-u", "plan it"), wrote("t2-a", "/w/docs/plan.md", "Plan"), TranscriptItem.AgentMessage("t2-m", "Planned."),
+    )
+    val done = chatBlocks(items, turnRunning = false)
+    assertEquals(listOf("t1-u", "activity:t1-a", "t1-m", "documents:1", "t2-u", "activity:t2-a", "t2-m", "documents:2"), done.map { it.key })
+    val card = (done[3] as ChatBlock.Documents).card
+    assertEquals(listOf(j3.threads.TurnDocument("/w/docs/spec.md", "Spec", 1)), card.rows)
+    // The turn that runs has no card yet: it may write more.
+    assertEquals(listOf("t1-u", "activity:t1-a", "t1-m", "documents:1", "t2-u", "activity:t2-a", "t2-m"), chatBlocks(items, turnRunning = true).map { it.key })
+  }
+
+  @Test
+  fun `many documents of one turn are one line, and a turn that wrote none has no card`() {
+    val many = listOf(TranscriptItem.UserMessage("t1-u", "format the docs")) + (1..12).map { wrote("t1-a$it", "/w/docs/$it.md", "Doc $it") } +
+               listOf(TranscriptItem.UserMessage("t2-u", "thanks"), TranscriptItem.AgentMessage("t2-m", "Welcome."))
+    val blocks = chatBlocks(many, turnRunning = false)
+    val cards = blocks.filterIsInstance<ChatBlock.Documents>()
+    assertEquals(listOf("12 documents changed"), cards.map { it.card.line })
+    assertEquals(1, cards.single().turn)
+    assertEquals("t2-m", blocks.last().key)
+  }
 }

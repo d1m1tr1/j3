@@ -149,6 +149,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     }
   }
 
+  /** [openIn], and then [command], a command of the project that the user clicked, is typed there and run. */
+  fun runIn(owner: String, folder: String, name: String, command: String) = openIn(owner, folder, name) { it?.widget?.widget?.sendCommandToExecute(command) }
+
   /** The user's shell as a tab is named after it. */
   fun shell(): String = shellName()
 

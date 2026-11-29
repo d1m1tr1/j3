@@ -807,7 +807,7 @@ class ChatViewModel(
   }
 
   fun answer(permissionKey: String, choiceId: String?) {
-    scope.launch { session.answer(permissionKey, choiceId) }
+    j3.sessions.answerRequest(scope, session, permissionKey, choiceId)
   }
 
   /** The thread goes on by itself when the limit that stopped it resets: `continue` is sent then, once. */

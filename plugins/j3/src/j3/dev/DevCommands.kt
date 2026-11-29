@@ -80,7 +80,10 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("changes-width ")) return@watched changesWidth(project, command.removePrefix("changes-width ").trim().toIntOrNull() ?: return@watched)
         // `dev-many`, `dev-many gitlog`, `dev-many init`, `dev-many changes commit`, `dev-many terminal`: a project folder of several repositories.
         if (command == "dev-many" || command.startsWith("dev-many ")) return@watched devMany(project, command.removePrefix("dev-many").trim())
+        // `states <family>` draws every control of the family in each of its states to `dev-states-<family>.png`.
+        if (command.startsWith("states ")) return@watched states(command.removePrefix("states ").trim())
         when (command) {
+          "details-boards" -> detailsBoards(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
             val welcome = j3.welcome.WelcomeService.getInstance()
@@ -911,6 +914,9 @@ internal class DevCommands : ProjectActivity {
       val plugin = home.resolve(".claude/plugins/cache/dev/superpowers/1.0.0")
       write(home, ".claude/plugins/installed_plugins.json", "{\"version\": 2, \"plugins\": {\"superpowers@dev\": [{\"scope\": \"user\", \"installPath\": \"$plugin\", \"version\": \"1.0.0\"}]}}")
       write(plugin, "skills/executing-plans/SKILL.md", "---\nname: executing-plans\ndescription: Works a plan through\n---\n")
+      // The two skills that the turn of `details-boards` loads: Details marks them as used in the thread.
+      write(plugin, "skills/brainstorming/SKILL.md", "---\nname: brainstorming\ndescription: Before any creative work, find out what is wanted\n---\n")
+      write(plugin, "skills/test-driven-development/SKILL.md", "---\nname: test-driven-development\ndescription: Write the test first, watch it fail\n---\n")
       write(home, ".codex/AGENTS.md", "codex user rules\n")
       write(home, ".codex/config.toml", "[mcp_servers.github]\nenv = { TOKEN = \"fixture-secret-value\" }\n[plugins.helper]\n[agents.reviewer]\n[hooks]\n")
       write(work, ".agents/skills/lint/SKILL.md", "---\nname: lint\ndescription: Lints\n---\n")
@@ -3056,6 +3062,187 @@ internal class DevCommands : ProjectActivity {
     }
     LOG.info("j3 dev branding: actions with a foreign name=${named.size} ${named.sorted()}")
     LOG.info("j3 dev branding: done")
+  }
+
+  /** Draws the tool window [id] with its header, as it is on screen, to `dev-<name>.png`; null when it is not on screen. On the UI thread only. */
+  private fun drawWindow(project: Project, id: String, name: String): String? {
+    val window = ToolWindowManager.getInstance(project).getToolWindow(id) ?: return null
+    val whole = generateSequence(window.component as java.awt.Component) { it.parent }.firstOrNull { it.javaClass.name.contains("InternalDecorator") } ?: window.component
+    if (!whole.isShowing || whole.width <= 0 || whole.height <= 0) return null
+    val image = BufferedImage(whole.width, whole.height, BufferedImage.TYPE_INT_RGB)
+    val graphics = image.createGraphics()
+    whole.paint(graphics)
+    graphics.dispose()
+    ImageIO.write(image, "png", J3Paths.home().resolve("dev-$name.png").toFile())
+    return "${whole.width}x${whole.height}"
+  }
+
+  /** Makes the Details window [width] wide and draws it to `dev-details-<name>.png`. The answer is its size. */
+  private suspend fun frameDetails(project: Project, name: String, width: Int = 360): String? {
+    withContext(Dispatchers.EDT) {
+      val window = ToolWindowManager.getInstance(project).getToolWindow("Details") as? com.intellij.openapi.wm.ex.ToolWindowEx ?: return@withContext
+      window.show()
+      window.stretchWidth(width - window.component.width)
+    }
+    delay(3200)
+    return withContext(Dispatchers.EDT) { drawWindow(project, "Details", "details-$name") }
+  }
+
+  /**
+   * The four states of the Details boards, each drawn to `dev-details-<state>.png`: a thread in a worktree of the
+   * dev repository whose second Replay turn waits for an approval (`main`), the same after the answer with Agent
+   * setup opened and the others folded (`setup`), a thread that has not started (`quiet`), and no thread in front
+   * with the dev repository as the project (`none`). The request is answered through the way the card answers it.
+   * The setup shown is the fixture of `details`. Nothing of the user's is read; `dev-clean` removes what was made.
+   */
+  private suspend fun detailsBoards(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    withContext(Dispatchers.IO) {
+      devCommandsFile(repository)
+      // Files git does not know: a worktree of the repository lacks them. Only their names are ever looked at.
+      Files.createDirectories(java.nio.file.Path.of(repository, ".claude"))
+      Files.writeString(java.nio.file.Path.of(repository, ".claude", "settings.local.json"), "{}\n")
+      Files.writeString(java.nio.file.Path.of(repository, "CLAUDE.local.md"), "local rules of the dev fixture\n")
+    }
+    J3Projects().add(repository)
+    val base = J3Paths.home().resolve("dev-setup")
+    if (Files.isDirectory(base.resolve("work"))) j3.setup.devSetup = AgentDefinitions.claude.id to base.resolve("work")
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "Fix paste into the composer", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    val session = sessions.get(thread.id)
+    session.send("details-1")
+    session.awaitSnapshots()
+    sessions.store.update(thread.id) { it.copy(title = "Fix paste into the composer", usage = j3.usage.ThreadUsage(84_000, 200_000, cost = 0.42)) }
+    session.start("details-2")
+    while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+    // The documents the turns say they wrote are put where they say: Replay writes no file itself.
+    val folder = sessions.store.get(thread.id)?.worktreePath
+    if (folder != null) withContext(Dispatchers.IO) {
+      for ((path, title) in listOf("docs/specs/2026-11-29-paste.md" to "Paste images: design", "docs/plans/2026-11-29-paste.md" to "Paste images from the clipboard: plan")) {
+        val file = java.nio.file.Path.of(folder, path)
+        Files.createDirectories(file.parent)
+        Files.writeString(file, "# $title\n")
+      }
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.refresh()
+    val model = j3.ui.details.DetailsModel(
+      thread = { sessions.store.get(it) }, threads = { sessions.store.list() }, transcript = { sessions.store.peekTranscript(it) },
+      projects = { J3Projects().list() }, repos = { j3.repos.RepoService.getInstance().lists()[it].orEmpty() },
+    )
+    suspend fun facts(): j3.ui.details.DetailsFacts = withContext(Dispatchers.IO) {
+      val state = controller.state.value
+      val setup = if (state == null) emptyList() else j3.setup.readSetupView("claude", state.folder, emptyList())
+      model.facts(j3.ui.details.DetailsAsk(state, setup, null, null))
+    }
+    fun said(facts: j3.ui.details.DetailsFacts, folded: Set<String>) = j3.ui.details.detailsBlocks(facts, folded).joinToString(",") { it.id.name + if (it.folded) "(folded)" else "" }
+    j3.ui.windows.DetailsDev.folded.value = j3.ui.details.DEFAULT_FOLDED
+    val sizes = ArrayList<String>()
+    sizes += "main=${frameDetails(project, "main")}"
+    val main = facts()
+    val card = main.needsYou
+    // The answer goes the way the card sends it; the row of the thread is looked at afterwards.
+    if (card?.allowId != null) controller.answer(thread.id, card.key, card.allowId)
+    while (sessions.store.get(thread.id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
+    val row = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { it.key == card?.key }
+    val setupFolded = setOf("WORKSPACE", "NOW", "USAGE", "SNAPSHOTS")
+    j3.ui.windows.DetailsDev.folded.value = setupFolded
+    sizes += "setup=${frameDetails(project, "setup")}"
+    val opened = facts()
+    // A thread that has not started, in the checkout itself.
+    j3.ui.windows.DetailsDev.folded.value = j3.ui.details.DEFAULT_FOLDED
+    val fresh = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(fresh.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(fresh.id), true) }
+    controller.refresh()
+    sizes += "quiet=${frameDetails(project, "quiet")}"
+    val quiet = facts()
+    // No thread in front: the tabs are closed, and the project is the one of the filter.
+    withContext(Dispatchers.EDT) {
+      val manager = FileEditorManager.getInstance(project)
+      for (file in manager.openFiles) manager.closeFile(file)
+    }
+    project.service<j3.ui.ThreadsController>().showProject(repository)
+    j3.ui.windows.DetailsDev.folded.value = emptySet()
+    sizes += "none=${frameDetails(project, "none")}"
+    val none = withContext(Dispatchers.IO) { model.facts(j3.ui.details.DetailsAsk(null, emptyList(), repository, null)) }
+    project.service<j3.ui.ThreadsController>().showProject(null)
+    j3.ui.windows.DetailsDev.folded.value = null
+    val now = main.now
+    LOG.info("j3 dev details-boards: sizes=$sizes main=[${said(main, j3.ui.details.DEFAULT_FOLDED)}] card='${card?.lead} ${card?.code} ${card?.tail}' allow=${card?.allowId != null} deny=${card?.denyId != null} " +
+             "answeredInThread=${row?.resolved} chosen=${row?.chosenId} now='${now?.head}' task='${now?.progress?.line}' rows=${now?.rows?.map { "${it.mark}|${it.title}|${it.detail}|${it.state}|copy=${it.copy != null}" }} " +
+             "skills=${now?.skills} documents=${main.documents.map { "${it.title}|${it.path}|turn ${it.turn}|${it.state}" }} missing=${main.setup?.missing} setup='${main.setup?.summary}' usage='${main.usage?.summary}' " +
+             "snapshots=${main.snapshots?.rows?.map { "${it.turn}|${it.what}" }} thread=${main.thread.map { "${it.name}=${it.value} ${it.dim}".trim() }} " +
+             "setup=[${said(opened, setupFolded)}] cardAfterAnswer=${opened.needsYou != null} quiet=[${said(quiet, j3.ui.details.DEFAULT_FOLDED)}] foot=${quiet.footer != null} " +
+             "none=[${said(none, emptySet())}] title='${none.title}' project=${none.project?.let { "${it.threads} ${it.threadsDim}|repos=${it.repos.map { repo -> repo.name + " " + repo.note }}|commands=${it.commands.map { c -> c.name }}" }}")
+  }
+
+  /**
+   * The states sheet of a family of controls: `buttons`, `selects` or `details`. Every control of the family in
+   * each state it has, at the three widths of a panel, in one picture `dev-states-<family>.png`, drawn off screen
+   * in the dark theme. The contrast of every colour of words on its ground is said for the dark and for the light
+   * theme: a line that begins with `ERROR` is one under its limit.
+   */
+  private suspend fun states(family: String) {
+    val inks: (Boolean) -> List<j3.ui.Ink> = when (family) {
+      "buttons" -> { dark -> j3.ui.diff.buttonInks(dark) }
+      "details" -> { dark -> j3.ui.details.detailsInks(dark) }
+      else -> {
+        LOG.info("j3 dev states: no family '$family'; the families are buttons, details")
+        return
+      }
+    }
+    val size = withContext(Dispatchers.EDT) {
+      val columns = StatesSheet.WIDTHS.map { width ->
+        when (family) {
+          "buttons" -> buttonStates(width)
+          else -> StatesSheet.stack(detailsSamples().map { sample -> StatesSheet.compose(width, sample.height, whole = true) { j3.ui.details.DetailsView(sample.facts, sample.folded) } }, detailsSamples().map { "${it.name} · $width" })
+        }
+      }
+      val sheet = StatesSheet.beside(columns)
+      ImageIO.write(sheet, "png", J3Paths.home().resolve("dev-states-$family.png").toFile())
+      "${sheet.width}x${sheet.height}"
+    }
+    var under = 0
+    for ((theme, dark) in listOf("dark" to true, "light" to false)) {
+      val (low, lines) = StatesSheet.contrastLines(theme, inks(dark))
+      under += low
+      // Under its limit: said as a warning whose words begin with ERROR, so that whoever counts the errors of a run counts it.
+      for (line in lines) if (line.startsWith("ERROR")) LOG.warn("j3 states $family: $line") else LOG.info("j3 states $family: $line")
+    }
+    LOG.info("j3 dev states $family: wrote dev-states-$family.png $size widths=${StatesSheet.WIDTHS} inks=${inks(true).size} underLimit=$under")
+  }
+
+  /** Every button with words and every button that is a picture, in each of its states, in a panel [width] wide. On the UI thread only. */
+  private fun buttonStates(width: Int): BufferedImage {
+    val long = "A label that is longer than the panel is wide, so that it must be cut"
+    fun row(title: String, vararg buttons: javax.swing.JComponent) = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(4)).apply {
+      isOpaque = false
+      add(javax.swing.JLabel(title).apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
+      add(javax.swing.JPanel(com.intellij.util.ui.WrapLayout(java.awt.FlowLayout.LEFT, 6, 6)).apply {
+        isOpaque = false
+        for (button in buttons) add(button)
+      })
+    }
+    fun button(text: String, main: Boolean = false, small: Boolean = false, bare: Boolean = false, on: Boolean = false, enabled: Boolean = true, shown: j3.ui.Shown = j3.ui.Shown()) =
+      j3.ui.diff.OutlineButton(text, main, small, bare).apply { this.on = on; isEnabled = enabled; this.shown = shown }
+    val over = j3.ui.Shown(hovered = true)
+    val focus = j3.ui.Shown(focused = true)
+    val swing = javax.swing.JPanel(com.intellij.ui.components.panels.VerticalLayout(8)).apply {
+      background = java.awt.Color(j3.ui.J3Palette.panel.dark)
+      border = com.intellij.util.ui.JBUI.Borders.empty(10)
+      add(row("OutlineButton: enabled, hovered, focused, on, disabled", button("Commit and Push…"), button("Commit and Push…", shown = over), button("Commit and Push…", shown = focus), button("Unified", on = true), button("Commit and Push…", enabled = false)))
+      add(row("main: enabled, hovered, focused, disabled", button("Commit", main = true), button("Commit", main = true, shown = over), button("Commit", main = true, shown = focus), button("Commit", main = true, enabled = false)))
+      add(row("small: enabled, hovered, on, disabled", button("Ignore whitespace", small = true), button("Ignore whitespace", small = true, shown = over), button("Ignore whitespace", small = true, on = true), button("Ignore whitespace", small = true, enabled = false)))
+      add(row("bare: enabled, hovered, disabled", button("Cancel", bare = true), button("Cancel", bare = true, shown = over), button("Cancel", bare = true, enabled = false)))
+      // Each as wide as the panel lets it be, as in a row of a window: the button cuts its own words.
+      add(javax.swing.JLabel("a long label, in a row as wide as the panel").apply { foreground = j3.ui.J3Colors.dim; font = com.intellij.util.ui.JBUI.Fonts.smallFont() })
+      for (wide in listOf(button(long), button(long, main = true), button(long, enabled = false))) add(wide)
+    }
+    val compose = StatesSheet.compose(width) { ButtonStatesPage(long) }
+    return StatesSheet.stack(listOf(StatesSheet.swing(swing, width), compose), listOf("Swing · $width", "Compose · $width"))
   }
 
   private suspend fun smoke(project: Project) = coroutineScope {

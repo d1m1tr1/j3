@@ -1,0 +1,551 @@
+package j3.ui.details
+
+import j3.actions.ProjectScript
+import j3.agents.PlanEntry
+import j3.permissions.PermissionMode
+import j3.permissions.isPlanReview
+import j3.permissions.label
+import j3.setup.SetupGroup
+import j3.setup.SetupGroupView
+import j3.setup.SetupRow
+import j3.threads.CallEnd
+import j3.threads.DocState
+import j3.threads.J3Thread
+import j3.threads.SUBAGENT_TOOLS
+import j3.threads.ThreadState
+import j3.threads.TranscriptItem
+import j3.threads.TurnOutcome
+import j3.threads.callEnd
+import j3.threads.checkOf
+import j3.threads.pluginOf
+import j3.threads.skillName
+import j3.threads.skillsOfTurn
+import j3.threads.subagentTitle
+import j3.ui.chat.plain
+import j3.ui.chat.plainLine
+import j3.ui.panel.SnapshotsSection
+import j3.ui.panel.ThreadPanelState
+import j3.ui.panel.shortPath
+import j3.ui.panel.startedText
+import j3.ui.shortElapsed
+
+/** The blocks of the Details window, in the order of the boards. */
+enum class BlockId(val title: String) {
+  NEEDS_YOU("Needs you"), WORKSPACE("Workspace"), NOW("Now"), DOCUMENTS("Documents"), SETUP("Agent setup"), USAGE("Usage"),
+  SNAPSHOTS("Snapshots"), THREAD("Thread"), PROJECT("Project"), COMMANDS("Project commands"), PROJECTS("Projects"),
+}
+
+/** A block that is drawn. [folded] shows its head alone, with [summary] at the right: one line of what it holds. */
+data class Block(val id: BlockId, val folded: Boolean, val summary: String = "")
+
+/** The blocks that are folded before the user has folded or opened any, by the names of their ids. */
+val DEFAULT_FOLDED: Set<String> = setOf(BlockId.SETUP.name)
+
+/** How the value of a fact is drawn: plain, in the fixed-width letters of a name, as a path, or dim as a whole. */
+enum class FactStyle { PLAIN, MONO, PATH, DIM }
+
+/** One fact of a grid: its [name] at the left, its [value], and [dim] after the value: `Worktree` `of j3`. [dot] is the colour of a project's dot. */
+data class FactRow(val name: String, val value: String, val dim: String = "", val style: FactStyle = FactStyle.PLAIN, val dot: Int? = null)
+
+/**
+ * The card of a request that waits. The text is [lead], then [code] on its own ground, then [tail]:
+ * `Run` `./gradlew test` `in the worktree`. [allowId] and [denyId] are the one-time allow and the one-time refusal
+ * of the request [key]; null for a request that is read and answered in the thread.
+ */
+data class NeedsYou(val key: String, val lead: String, val code: String?, val tail: String, val age: String, val allowId: String?, val denyId: String?)
+
+/** A command of the project as a row. [terminal] is the id of the terminal that was opened for it and is still open. */
+data class CommandRow(val name: String, val command: String, val terminal: Int?)
+
+/**
+ * Where the thread works. [commandsNote] stands in place of the commands when there is none, with `Set up…`
+ * after it when [canSetUp]. [note] is a line about the worktree and [problem] what is wrong with `j3.json`.
+ */
+data class Workspace(
+  val rows: List<FactRow>, val folder: String, val commands: List<CommandRow>, val commandsNote: String? = null, val canSetUp: Boolean = false,
+  val note: String? = null, val problem: String? = null, val summary: String = "",
+)
+
+/** The agent's task list as one [line] and a bar filled to [percent]; [short] is the line without the task's words. */
+data class TaskProgress(val line: String, val short: String, val percent: Int)
+
+/** The colour of the state of a row: something that runs, something that needs the user, a failure, or nothing new. */
+enum class Tone { RUNNING, ASK, FAILED, QUIET }
+
+/**
+ * A subagent or a check as a row: j3's [mark] of a plugin it knows, what it is ([title]) and what it was given or
+ * which turn it was in ([detail]), and how it stands. [copy] is what a finished check answered, for `Copy findings`.
+ * [key] is the key of its line in the conversation.
+ */
+data class AgentRow(val key: String, val mark: String?, val title: String, val detail: String, val state: String, val tone: Tone, val copy: String?)
+
+/** What the agent is doing: the turn and its time, the task list, the subagents ([more] are not listed), the skills of the turn. */
+data class Now(val head: String, val progress: TaskProgress?, val rows: List<AgentRow>, val more: Int, val skills: List<String>, val summary: String)
+
+/** A document of the thread: its title, its path from the top of the folder, the turn that wrote it, and whether it can be opened. */
+data class DocumentRow(val title: String, val path: String, val turn: Int, val state: DocState)
+
+/**
+ * What the thread's agent brings with it. [used] are the skills the thread loaded ([usedSkills]) and [missing] the
+ * setup files the project has and this worktree lacks, by name. [cli] is the agent's own command for a terminal.
+ */
+data class Setup(
+  val agent: String, val groups: List<SetupGroupView>, val used: Set<String>, val missing: List<String>, val summary: String,
+  val cli: String? = null, val folder: java.nio.file.Path? = null,
+)
+
+/** The context as a bar of [percent] with `84k` and `of 200k`; null numbers before the agent has reported any. */
+data class UsageFacts(val percent: Int?, val used: String?, val size: String?, val lines: List<String>, val command: String?, val summary: String)
+
+/** A snapshot as a row: `Turn 3`, `before “add the test”`, `6m`. */
+data class SnapRow(val index: Int, val turn: String, val what: String, val age: String)
+
+data class Snapshots(val rows: List<SnapRow>, val older: Int, val whyNotCompare: String?, val whyNotRestore: String?)
+
+/** A repository of a project: its name, the branch it is on or what stands in its place, a submodule [indent]ed, one that is not initialised [dim]. */
+data class RepoRow(val name: String, val note: String, val indent: Boolean, val dim: Boolean)
+
+/** The project that is shown while no thread is in front. [threads] and [threadsDim] are [threadCounts]. */
+data class ProjectFacts(
+  val name: String, val path: String, val folder: String, val threads: String, val threadsDim: String, val repos: List<RepoRow>,
+  val commands: List<CommandRow>, val canEdit: Boolean, val problem: String? = null,
+)
+
+/** A project as one row, for when none is chosen. */
+data class ProjectRow(val path: String, val name: String, val dot: Int, val threads: String, val threadsDim: String)
+
+/**
+ * Everything the Details window shows, as one value. With a thread in front [threadId] is set. With none,
+ * [project] is the project that is shown, or [projects] lists them all. A part with nothing to say is null or empty.
+ */
+data class DetailsFacts(
+  val title: String,
+  val threadId: String? = null,
+  val needsYou: NeedsYou? = null,
+  val workspace: Workspace? = null,
+  val now: Now? = null,
+  val documents: List<DocumentRow> = emptyList(),
+  val setup: Setup? = null,
+  val usage: UsageFacts? = null,
+  val snapshots: Snapshots? = null,
+  val thread: List<FactRow> = emptyList(),
+  val started: Boolean = false,
+  val project: ProjectFacts? = null,
+  val projects: List<ProjectRow> = emptyList(),
+  val footer: String? = null,
+)
+
+const val QUIET_FOOTER = "Now, Documents, Usage and Snapshots appear once the thread has something to show in them."
+const val NONE_FOOTER = "Open a thread to see what its agent is doing, what it wrote and what it costs. With no project chosen this window lists the projects, one row each."
+const val NO_COMMANDS = "No project commands yet."
+
+/** [facts] with the line at the foot of a thread that has not started. */
+fun quietFacts(facts: DetailsFacts): DetailsFacts = facts.copy(footer = if (facts.threadId != null && !facts.started) QUIET_FOOTER else null)
+
+/**
+ * The blocks of the window for [facts], top to bottom. A block with nothing to say is not drawn. [folded] holds the
+ * names of the ids of the blocks the user has folded. The card of a request never folds.
+ */
+fun detailsBlocks(facts: DetailsFacts, folded: Set<String>): List<Block> {
+  val out = ArrayList<Block>()
+  fun add(id: BlockId, summary: String = "") {
+    out += Block(id, folded = id != BlockId.NEEDS_YOU && id.name in folded, summary = summary)
+  }
+  if (facts.threadId != null) {
+    if (facts.needsYou != null) add(BlockId.NEEDS_YOU)
+    facts.workspace?.let { add(BlockId.WORKSPACE, it.summary) }
+    facts.now?.let { add(BlockId.NOW, it.summary) }
+    if (facts.documents.isNotEmpty()) add(BlockId.DOCUMENTS, facts.documents.size.toString())
+    facts.setup?.let { add(BlockId.SETUP, it.summary) }
+    facts.usage?.let { add(BlockId.USAGE, it.summary) }
+    facts.snapshots?.takeIf { it.rows.isNotEmpty() }?.let { add(BlockId.SNAPSHOTS, it.rows.size.toString()) }
+    if (facts.thread.isNotEmpty()) add(BlockId.THREAD)
+    return out
+  }
+  val project = facts.project
+  if (project != null) {
+    add(BlockId.PROJECT)
+    if (project.commands.isNotEmpty() || project.canEdit) add(BlockId.COMMANDS)
+  }
+  else if (facts.projects.isNotEmpty()) add(BlockId.PROJECTS)
+  return out
+}
+
+private const val COMMAND_SHOWN = 120
+private const val LEAD_SHOWN = 160
+
+/**
+ * The card for what [thread] waits on, when [items] is its transcript as shown; null for a thread that does not
+ * wait. One approval of a command or of files that matches what the agent announced can be answered here, with its
+ * one-time allow and its one-time refusal, and only when the card shows all of what is asked: a command of several
+ * lines or one too long for the card, and a path that is cut, are answered where they can be read whole. A plan, a
+ * question, a request that does not match its tool call, and several requests at once are read and answered in the
+ * thread too: the card leads there.
+ */
+fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsYou? {
+  if (thread.state != ThreadState.WAITING) return null
+  val open = items.filter { (it is TranscriptItem.Permission && !it.resolved) || (it is TranscriptItem.Question && !it.resolved) }
+  val last = open.lastOrNull() ?: return null
+  fun age(since: Long?): String = shortElapsed(((nowMs - (since ?: thread.updatedAt)) / 1000).coerceAtLeast(0))
+  if (open.size > 1) return NeedsYou(last.key, "${open.size} requests wait", null, "", age(null), null, null)
+  if (last is TranscriptItem.Question) return NeedsYou(last.key, plain(j3.attention.firstLine(last.message), LEAD_SHOWN, oneLine = true).ifEmpty { "The agent asks a question" }, null, "", age(null), null, null)
+  val request = last as TranscriptItem.Permission
+  val tool = items.firstOrNull { it.key == request.toolCallKey } as? TranscriptItem.ToolCall
+  val since = tool?.startedAt
+  // j3's own question about setup scripts is written as a request with no tool call.
+  if (request.toolCallKey.isEmpty()) return NeedsYou(request.key, plain(j3.attention.firstLine(request.title), LEAD_SHOWN, oneLine = true), null, "", age(since), null, null)
+  if (isPlanReview(request.kind) || isPlanReview(tool?.kind)) return NeedsYou(request.key, "The agent proposes a plan", null, "", age(since), null, null)
+  val mismatch = tool == null || request.kindMismatch || (request.kind != null && request.kind != tool.kind)
+  if (mismatch) return NeedsYou(request.key, "A request that does not match what the agent announced", null, "", age(since), null, null)
+  val place = when {
+    thread.worktreePath != null -> "in the worktree"
+    j3.threads.Scratch.isScratch(thread.projectPath) -> "in the scratch folder"
+    else -> "in the project folder"
+  }
+  val paths = request.paths.ifEmpty { tool!!.paths }.distinct()
+  fun short(path: String): String = plain(path.removePrefix(thread.workDir.trimEnd('/') + "/"), COMMAND_SHOWN, oneLine = true)
+  // Whether the card shows all of what the request is about: only then is it answered from the card.
+  var whole = true
+  val (lead, code, tail) = when (val kind = request.kind ?: tool!!.kind) {
+    "execute" -> {
+      val command = tool!!.title.trim()
+      val shown = plain(j3.attention.firstLine(command, COMMAND_SHOWN), COMMAND_SHOWN, oneLine = true)
+      whole = shown == command && paths.isEmpty()
+      Triple("Run", shown.ifEmpty { null }, place)
+    }
+    "edit", "delete", "move", "read" -> {
+      val verb = kind.replaceFirstChar { it.uppercase() }
+      when (paths.size) {
+        0 -> Triple("$verb a file", null, "").also { whole = false }
+        1 -> Triple(verb, short(paths[0]), "").also { whole = !it.second.endsWith("…") && kind != "move" }
+        else -> Triple("$verb ${paths.size} files", null, "").also { whole = false }
+      }
+    }
+    else -> Triple(plain(j3.attention.firstLine(request.title), LEAD_SHOWN, oneLine = true), null, "").also { whole = false }
+  }
+  val allow = request.choices.firstOrNull { it.allows && it.once }?.takeIf { whole && code != null }
+  val deny = request.choices.firstOrNull { !it.allows && it.once }?.takeIf { allow != null }
+  return NeedsYou(request.key, if (code == null && lead == "Run") "Run a command" else lead, code, if (code == null) "" else tail, age(since), allow?.id, deny?.id)
+}
+
+/** The scripts of `j3.json` as rows. [terminals] are the terminals of the thread that are open, by their names. */
+fun commandRows(scripts: List<ProjectScript>, terminals: Map<String, Int>): List<CommandRow> = scripts.map { CommandRow(it.name, it.command, terminals[it.name]) }
+
+/** Where the thread of [state] works, with its project's [commands]. [home] is the user's home folder, shown as `~`. */
+fun workspace(state: ThreadPanelState, home: String, commands: List<CommandRow>): Workspace {
+  val rows = ArrayList<FactRow>()
+  if (state.scratch) rows += FactRow("Project", j3.ui.NO_PROJECT)
+  else rows += FactRow("Project", state.project, dot = j3.ui.projectColor(state.project))
+  rows += when {
+    state.scratch -> FactRow("Place", "Scratch folder")
+    state.worktree -> FactRow("Place", "Worktree", "of ${state.project}")
+    else -> FactRow("Place", "This checkout", state.headBranch?.let { "· $it" }.orEmpty())
+  }
+  val branch = state.branch
+  if (!state.scratch && state.worktree && branch != null) {
+    val stand = state.branchState
+    val dim = listOfNotNull(
+      (stand?.base ?: state.baseBranch)?.let { "from $it" },
+      stand?.takeIf { it.ahead > 0 || it.behind == 0 }?.let { "${it.ahead} ahead" },
+      stand?.takeIf { it.behind > 0 }?.let { "${it.behind} behind" },
+    ).joinToString(" · ")
+    rows += FactRow("Branch", branch, dim, style = FactStyle.MONO)
+  }
+  rows += FactRow("Folder", shortPath(state.folder, home, max = 200), style = FactStyle.PATH)
+  val summary = when {
+    state.scratch -> "scratch folder"
+    state.worktree -> listOfNotNull("worktree", branch).joinToString(" · ")
+    else -> listOfNotNull("this checkout", state.headBranch).joinToString(" · ")
+  }
+  return Workspace(
+    rows, state.folder, commands,
+    commandsNote = NO_COMMANDS.takeIf { commands.isEmpty() && !state.scratch && state.problem == null },
+    canSetUp = !state.scratch,
+    // What is unsaved in the worktree, and a worktree that is not there: said. That nothing is unsaved is not.
+    note = state.worktreeNote?.takeIf { it != "Nothing unsaved." },
+    problem = state.problem, summary = summary,
+  )
+}
+
+private const val TASK_SHOWN = 90
+
+/** The agent's task list in one line: the task it is at, of how many. Null for no list. The bar stands half-way into the task that runs. */
+fun taskProgress(entries: List<PlanEntry>): TaskProgress? {
+  if (entries.isEmpty()) return null
+  val all = entries.size
+  val at = entries.indexOfFirst { !it.done }
+  if (at < 0) return TaskProgress("$all of $all tasks done", "$all of $all done", 100)
+  val done = entries.count { it.done }
+  val words = plain(plainLine(entries[at].text), TASK_SHOWN, oneLine = true)
+  val short = "Task ${at + 1} of $all"
+  return TaskProgress(if (words.isEmpty()) short else "$short · $words", short, Math.round((done + 0.5) * 100 / all).toInt())
+}
+
+private const val ROW_TITLE = 59
+private const val ROW_DETAIL = 80
+
+/** How many skills of a turn the block shows as chips. */
+private const val SKILL_CHIPS = 12
+
+/** How many subagents the block lists; the rest are counted. */
+const val AGENT_ROWS = 8
+
+/**
+ * Every subagent and check of the thread whose transcript as shown is [items], as rows: those that run or wait
+ * first, then the newest. A row of the turn that is the last one says what the subagent was given, one of an
+ * earlier turn says its turn. [live] is whether a turn of the thread runs: a call left open by a turn that is over
+ * does not run.
+ */
+fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<AgentRow> {
+  val answered = HashMap<String, TranscriptItem.Permission>()
+  val asking = HashSet<String>()
+  val calls = HashMap<String, TranscriptItem.ToolCall>()
+  val parents = HashSet<String>()
+  for (item in items) {
+    when (item) {
+      is TranscriptItem.Permission -> if (item.resolved) answered[item.toolCallKey] = item else asking += item.toolCallKey
+      is TranscriptItem.ToolCall -> {
+        calls[item.key] = item
+        item.parent?.let { parents += it }
+      }
+      else -> {}
+    }
+  }
+  // A request reaches the call it is about and every subagent above that call.
+  val waiting = HashSet<String>()
+  for (key in asking) {
+    var at: String? = key
+    while (at != null && waiting.add(at)) at = calls[at]?.parent
+  }
+  val turns = j3.ui.chat.turnOf(items)
+  val rows = ArrayList<Pair<Int, AgentRow>>()
+  var turn = 0
+  for (item in items) {
+    if (item is TranscriptItem.UserMessage && !item.steer) turn++
+    if (item !is TranscriptItem.ToolCall || (item.toolName !in SUBAGENT_TOOLS && item.key !in parents)) continue
+    val kind = item.subject?.takeIf { item.toolName in SUBAGENT_TOOLS && it.isNotBlank() }
+    val ref = kind?.let { pluginOf(it.trim()) }
+    val check = kind != null && checkOf(j3.threads.SubagentInfo(item.key, "", kind)) != null
+    val named = subagentTitle(kind)
+    // `Superpowers · code reviewer` is two parts here: who, and as what.
+    val title = when {
+      named == null -> "Subagent"
+      check || ref == null -> named
+      else -> ref.name
+    }
+    val task = plain(plainLine(item.title), ROW_DETAIL, oneLine = true)
+    val detail = when {
+      ref != null && !check -> plain(ref.roleWords, ROW_DETAIL, oneLine = true)
+      turn != turns -> "turn $turn"
+      else -> task
+    }
+    val end = callEnd(item, answered[item.key])
+    val took = if (item.startedAt != null && item.endedAt != null && item.endedAt >= item.startedAt) shortElapsed((item.endedAt - item.startedAt) / 1000) else null
+    val result = item.output?.takeIf { end == CallEnd.DONE && item.answered == true && it.isNotBlank() }
+    val (state, tone, order) = when {
+      item.key in waiting && live -> Triple("needs you", Tone.ASK, 0)
+      end == CallEnd.OPEN && live && turn == turns ->
+        Triple(listOfNotNull("running", item.startedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }).joinToString(" "), Tone.RUNNING, 0)
+      end == CallEnd.OPEN || end == CallEnd.INTERRUPTED -> Triple("interrupted", Tone.QUIET, 1)
+      end == CallEnd.FAILED -> Triple("failed", Tone.FAILED, 1)
+      end == CallEnd.REJECTED -> Triple("rejected", Tone.QUIET, 1)
+      else -> {
+        val findings = result?.let { j3.threads.findingsCount(it) }?.let { if (it == 1) "1 finding" else "$it findings" }
+        Triple(findings ?: listOfNotNull("done", took).joinToString(" "), Tone.QUIET, 1)
+      }
+    }
+    val row = AgentRow(item.key, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, plain(title, ROW_TITLE, oneLine = true), detail, state, tone, result?.takeIf { check })
+    rows += order to row
+  }
+  // Those that run first, in the order they started; then the others, the newest first.
+  return rows.filter { it.first == 0 }.map { it.second } + rows.filter { it.first == 1 }.map { it.second }.asReversed()
+}
+
+/**
+ * The block Now for [thread] with [items], its transcript as shown; null when there is nothing to say: no turn
+ * runs, and the thread has no task list, no subagent and no skill of its last turn.
+ */
+fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): Now? {
+  val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
+  val turn = j3.ui.chat.turnOf(items)
+  if (turn == 0) return null
+  val from = items.indexOfLast { it is TranscriptItem.UserMessage && !it.steer }
+  // The task list of the last turn, as the agent last said it.
+  val plan = (from + 1 until items.size).mapNotNull { items[it] as? TranscriptItem.Plan }.lastOrNull()
+  val progress = plan?.let { taskProgress(it.entries) }
+  val all = agentRows(items, nowMs, live)
+  val skills = skillsOfTurn(items).take(SKILL_CHIPS).map { name -> plain(pluginOf(name)?.role ?: name.trim(), 40, oneLine = true) }
+  if (!live && progress == null && all.isEmpty() && skills.isEmpty()) return null
+  val head = listOfNotNull("turn $turn", thread.turnStartedAt?.takeIf { live }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }).joinToString(" · ")
+  val running = all.filter { it.tone == Tone.RUNNING || it.tone == Tone.ASK }
+  val checks = running.count { it.title.endsWith(" check") }
+  val others = running.size - checks
+  val busy = listOfNotNull(
+    checks.takeIf { it > 0 }?.let { "$it ${if (it == 1) "check" else "checks"} running" },
+    others.takeIf { it > 0 }?.let { "$it ${if (it == 1) "subagent" else "subagents"} running" },
+  )
+  val summary = (listOfNotNull(progress?.short) + busy).joinToString(" · ").ifEmpty { head }
+  return Now(head, progress, all.take(AGENT_ROWS), (all.size - AGENT_ROWS).coerceAtLeast(0), skills, summary)
+}
+
+/** `3 instructions · 12 skills · 2 plugins · 2 MCP`: what the setup holds, for the head of the folded block. Kinds with nothing are left out. */
+fun setupSummary(groups: List<SetupGroupView>): String {
+  fun count(group: SetupGroup) = groups.firstOrNull { it.group == group }?.count ?: 0
+  fun said(count: Int, one: String, many: String) = if (count <= 0) null else "$count ${if (count == 1) one else many}"
+  return listOfNotNull(
+    said(count(SetupGroup.INSTRUCTIONS), "instruction", "instructions"), said(count(SetupGroup.SKILLS), "skill", "skills"),
+    said(count(SetupGroup.PLUGINS), "plugin", "plugins"), said(count(SetupGroup.MCP), "MCP", "MCP"),
+  ).joinToString(" · ")
+}
+
+/** The skills the thread loaded, as the agent names them, in small letters: `superpowers:brainstorming`, `tdd`. */
+fun usedSkills(items: List<TranscriptItem>): Set<String> {
+  val used = HashSet<String>()
+  for (item in items) (item as? TranscriptItem.ToolCall)?.let { skillName(it) }?.let { used += it.trim().lowercase() }
+  return used
+}
+
+/**
+ * Whether the skill of [row] is among the [used] ones. A skill of a plugin is used when the agent named it with
+ * that plugin; a skill of the user or of the project when the agent named it alone.
+ */
+fun skillUsed(row: SetupRow, used: Set<String>): Boolean {
+  val name = row.name.trim().lowercase()
+  val plugin = row.source.takeIf { it.startsWith("Plugin ") }?.removePrefix("Plugin ")?.trim()?.lowercase()
+  return if (plugin != null) "$plugin:$name" in used else name in used
+}
+
+/** How many rows of a group are drawn before `Show N more`. */
+const val GROUP_ROWS = 5
+
+/** The rows of a group that are drawn, and how many more there are: all of them once the group is [expanded]. */
+fun shownRows(rows: List<SetupRow>, expanded: Boolean): Pair<List<SetupRow>, Int> =
+  if (expanded || rows.size <= GROUP_ROWS) rows to 0 else rows.take(GROUP_ROWS) to rows.size - GROUP_ROWS
+
+/** Whether a group of the setup is closed before the user has touched it: the commands, which the `/` menu lists. */
+fun groupClosedAtFirst(group: SetupGroup): Boolean = group == SetupGroup.COMMANDS
+
+/** The setup files that are looked for in a project folder and in its worktree: files git ignores, which a new worktree lacks. */
+val SETUP_FILES: List<String> = listOf(".claude/settings.local.json", "CLAUDE.local.md", ".mcp.json", "AGENTS.override.md")
+
+/**
+ * The setup files that the project folder has and the worktree lacks, in the order of [SETUP_FILES]. [inProject]
+ * and [inWorktree] are the names found in each; null for a folder that could not be asked, and then nothing is
+ * called missing.
+ */
+fun missingSetupFiles(inProject: Set<String>?, inWorktree: Set<String>?): List<String> =
+  if (inProject == null || inWorktree == null) emptyList() else SETUP_FILES.filter { it in inProject && it !in inWorktree }
+
+/** `2 setup files are not in this worktree`. */
+fun missingLine(count: Int): String = if (count == 1) "1 setup file is not in this worktree" else "$count setup files are not in this worktree"
+
+private const val QUOTE_SHOWN = 28
+
+/** The start of a message for a row, cut between words: `add the test, and then make…`. */
+private fun quoted(text: String): String {
+  val line = plain(plainLine(text), 200, oneLine = true).trim()
+  if (line.length <= QUOTE_SHOWN) return line
+  val cut = line.take(QUOTE_SHOWN + 1).substringBeforeLast(' ', line.take(QUOTE_SHOWN)).trimEnd(',', '.', ';', ':', ' ')
+  return "$cut…"
+}
+
+/**
+ * The snapshots of [section] as rows; null while they are not read and when there is none. [messages] are the
+ * messages that started the turns, by the number of the turn. [worktree] says the thread works in a worktree j3 made.
+ */
+fun snapshots(section: SnapshotsSection?, messages: Map<Int, String>, worktree: Boolean): Snapshots? {
+  if (section == null || section.rows.isEmpty()) return null
+  val rows = section.rows.map { row ->
+    val before = row.label.removePrefix("before turn ").toIntOrNull()?.takeIf { row.label.startsWith("before turn ") }
+    val after = row.label.removePrefix("after turn ").toIntOrNull()?.takeIf { row.label.startsWith("after turn ") }
+    when {
+      before == 1 -> SnapRow(row.index, "Start", if (worktree) "the worktree as made" else "the folder before the first message", row.age)
+      before != null -> SnapRow(row.index, "Turn $before", messages[before]?.let { "before “${quoted(it)}”" } ?: "before the turn", row.age)
+      after != null -> SnapRow(row.index, "Turn $after", "after the turn", row.age)
+      else -> SnapRow(row.index, "", row.title, row.age)
+    }
+  }
+  return Snapshots(rows, section.older, section.whyNotCompare, section.whyNotRestore)
+}
+
+/**
+ * The facts of [thread]: who answers, in which mode, since when. [agentName] is what j3 calls its agent, [turns]
+ * how many turns it has had, and [started] whether it has had a message.
+ */
+fun threadRows(thread: J3Thread, agentName: String, turns: Int, nowMs: Long, zone: java.time.ZoneId, started: Boolean): List<FactRow> {
+  val model = listOfNotNull(thread.modelId, thread.effortId).joinToString(" · ")
+  val planning = thread.permissionMode == PermissionMode.PLAN
+  val mode = if (planning) thread.modeBeforePlan?.label ?: PermissionMode.PLAN.label else thread.permissionMode.label
+  val since = startedText(thread.createdAt, nowMs, 0, zone)
+  return listOf(
+    FactRow("Agent", agentName, if (model.isEmpty()) "" else "· $model"),
+    FactRow("Mode", mode, if (planning) "· Plan" else "· Normal"),
+    if (started) FactRow("Started", since, if (turns > 0) "· $turns ${if (turns == 1) "turn" else "turns"}" else "")
+    else FactRow("Started", "not yet", style = FactStyle.DIM),
+  )
+}
+
+/**
+ * What the agent reported of [usage], and its own [command] for the account's limits; null when there is neither.
+ * [nowSeconds] is the time, for when a limit resets.
+ */
+fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?): UsageFacts? {
+  val meter = j3.ui.chat.contextMeter(usage)
+  val lines = j3.usage.usageLines(usage, nowSeconds, context = false)
+  if (meter == null && lines.isEmpty() && command == null) return null
+  val used = usage?.takeIf { meter != null }?.let { j3.usage.tokens(it.used.coerceAtLeast(0)) }
+  val size = usage?.takeIf { meter != null }?.let { "of ${j3.usage.tokens(it.size)}" }
+  return UsageFacts(meter?.percent, used, size, lines, command, if (used != null) "context $used $size" else lines.firstOrNull().orEmpty())
+}
+
+/** The threads of a project by what they do: `2 working` and, dim after it, `· 1 needs you · 5 done`. A draft counts as none of them. */
+fun threadCounts(threads: List<J3Thread>): Pair<String, String> {
+  val working = threads.count { it.state == ThreadState.WORKING }
+  val needs = threads.count { it.state == ThreadState.WAITING }
+  val done = threads.count { (it.state == ThreadState.IDLE || it.state == ThreadState.SETTLED) && it.outcome == TurnOutcome.DONE }
+  val parts = listOfNotNull(
+    working.takeIf { it > 0 }?.let { "$it working" }, needs.takeIf { it > 0 }?.let { "$it ${if (it == 1) "needs" else "need"} you" }, done.takeIf { it > 0 }?.let { "$it done" },
+  )
+  if (parts.isEmpty()) return "none yet" to ""
+  return parts.first() to parts.drop(1).joinToString("") { "· $it " }.trim()
+}
+
+/**
+ * The repositories of a project as rows, a submodule under its repository by its path there. [branches] is what git
+ * said each is on, by its folder: a repository git did not answer for says `not read`, never a branch.
+ */
+fun repoRows(repos: List<j3.repos.Repo>, branches: Map<String, String>): List<RepoRow> = repos.map { repo ->
+  val parent = repo.parent?.let { root -> repos.firstOrNull { it.root == root } }
+  val name = if (parent != null) repo.root.removePrefix(parent.root).trim('/') else repo.name
+  RepoRow(plain(name, 80, oneLine = true), if (!repo.initialised) "not initialised" else branches[repo.root] ?: "not read", indent = parent != null, dim = !repo.initialised)
+}
+
+/** What stands beside `Details` for a project: `j3 · 3 repositories`; the name alone for a project that is one repository. */
+fun projectTitle(name: String, repositories: Int): String = if (repositories > 1) "$name · $repositories repositories" else name
+
+/** The folded blocks as they were saved: the names of their ids with commas between; [DEFAULT_FOLDED] when nothing was saved yet. */
+fun foldedOf(saved: String?): Set<String> {
+  if (saved == null) return DEFAULT_FOLDED
+  val known = BlockId.entries.mapTo(HashSet()) { it.name }
+  return saved.split(',').map { it.trim() }.filterTo(LinkedHashSet()) { it in known }
+}
+
+/** [folded] after a click on the head of the block [id]: folded when it was open, open when it was folded. */
+fun foldedAfter(folded: Set<String>, id: BlockId): Set<String> = if (id.name in folded) folded - id.name else folded + id.name
+
+/** What is saved of [folded]. */
+fun foldedSaved(folded: Set<String>): String = folded.sorted().joinToString(",")
+
+/** [facts] with what is known of the terminals that are open for the commands, by the names of the commands. */
+fun withTerminals(facts: DetailsFacts, terminals: Map<String, Int>): DetailsFacts = facts.copy(
+  workspace = facts.workspace?.let { space -> space.copy(commands = space.commands.map { it.copy(terminal = terminals[it.name]) }) },
+  project = facts.project?.let { project -> project.copy(commands = project.commands.map { it.copy(terminal = terminals[it.name]) }) },
+)
+
+/**
+ * What the window shows for the thread [threadId] in front (null for none), when [made] is what was last made:
+ * [made] only when it was made for that very thread. What was made for another thread is never shown for this one:
+ * until its own is made, the window shows its [title] and nothing else.
+ */
+fun shownFacts(made: DetailsFacts?, threadId: String?, title: String): DetailsFacts =
+  made?.takeIf { it.threadId == threadId } ?: DetailsFacts(title = title, threadId = threadId)

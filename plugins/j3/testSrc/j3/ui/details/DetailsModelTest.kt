@@ -1,0 +1,119 @@
+package j3.ui.details
+
+import j3.agents.FileDiff
+import j3.agents.ToolStatus
+import j3.setup.SetupGroup
+import j3.setup.SetupGroupView
+import j3.setup.SetupRow
+import j3.threads.DocState
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+import j3.threads.TranscriptItem
+import j3.ui.panel.threadPanelState
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+
+class DetailsModelTest {
+  private fun <T> inFolder(block: (Path) -> T): T {
+    val root = Files.createTempDirectory("j3-details").toRealPath()
+    try {
+      return block(root)
+    }
+    finally {
+      root.toFile().deleteRecursively()
+    }
+  }
+
+  private fun thread(id: String, project: Path, worktree: Path? = null, state: ThreadState = ThreadState.IDLE) =
+    J3Thread(id, "Thread $id", project.toString(), "replay", null, state, "s", 0, 0, worktreePath = worktree?.toString(), branch = worktree?.let { "j3/x" })
+
+  private fun model(threads: List<J3Thread>, items: Map<String, List<TranscriptItem>> = emptyMap(), projects: List<String> = emptyList()) =
+    DetailsModel(thread = { id -> threads.firstOrNull { it.id == id } }, threads = { threads }, transcript = { items[it].orEmpty() }, projects = { projects }, repos = { emptyList() }, home = "/home/u")
+
+  private val setup = listOf(SetupGroupView(SetupGroup.SKILLS, "Skills", 1, listOf(SetupRow("tdd", source = "User")), collapsed = false))
+
+  private fun wrote(key: String, path: String) = TranscriptItem.ToolCall(key, "Write $path", "edit", ToolStatus.DONE, diff = FileDiff(path, null, "# Title of $path\n"), paths = listOf(path))
+
+  @Test
+  fun `the documents of a thread say whether each can still be opened`() = inFolder { root ->
+    val project = Files.createDirectories(root.resolve("project"))
+    Files.createDirectories(project.resolve("docs"))
+    Files.writeString(project.resolve("docs/plan.md"), "# Plan\n")
+    Files.writeString(root.resolve("secret.md"), "# Outside\n")
+    val shown = thread("a", project)
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "docs/plan.md"), wrote("t1-b", "docs/gone.md"), wrote("t1-c", root.resolve("secret.md").toString()))
+    val facts = model(listOf(shown), mapOf("a" to items)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null))
+    assertEquals(listOf(DocState.REMOVED, DocState.REMOVED, DocState.THERE), facts.documents.map { it.state })
+    assertEquals("docs/plan.md", facts.documents.last().path)
+    assertEquals("a", facts.threadId)
+    // No setup was read for the thread: no block of it, and nothing said about files of it.
+    assertNull(facts.setup)
+  }
+
+  @Test
+  fun `setup files that only the project folder has are named for a thread in a worktree`() = inFolder { root ->
+    val project = Files.createDirectories(root.resolve("project"))
+    val worktree = Files.createDirectories(root.resolve("worktree"))
+    Files.createDirectories(project.resolve(".claude"))
+    Files.writeString(project.resolve(".claude/settings.local.json"), "{\"env\": {\"KEY\": \"fixture-secret-value\"}}")
+    Files.writeString(project.resolve("CLAUDE.local.md"), "fixture-secret-value")
+    Files.writeString(project.resolve(".mcp.json"), "{}")
+    Files.writeString(worktree.resolve(".mcp.json"), "{}")
+    val shown = thread("a", project, worktree)
+    val facts = model(listOf(shown)).facts(DetailsAsk(threadPanelState(shown, null, null), setup, null, null))
+    assertEquals(listOf(".claude/settings.local.json", "CLAUDE.local.md"), facts.setup!!.missing)
+    // Names only: nothing of a file is anywhere in what the window shows.
+    assertTrue("fixture-secret-value" !in facts.toString())
+    // In the project folder itself nothing is missing, and a project folder that cannot be asked says nothing.
+    assertEquals(emptyList<String>(), model(listOf(thread("b", project))).facts(DetailsAsk(threadPanelState(thread("b", project), null, null), setup, null, null)).setup!!.missing)
+    val lost = thread("c", root.resolve("no-such-folder"), worktree)
+    assertEquals(emptyList<String>(), model(listOf(lost)).facts(DetailsAsk(threadPanelState(lost, null, null), setup, null, null)).setup!!.missing)
+    assertNull(setupFilesIn(root.resolve("no-such-folder").toString()))
+  }
+
+  @Test
+  fun `a link in place of a setup file is not a setup file`() = inFolder { root ->
+    val project = Files.createDirectories(root.resolve("project"))
+    Files.writeString(root.resolve("elsewhere.md"), "x")
+    Files.createSymbolicLink(project.resolve("CLAUDE.local.md"), root.resolve("elsewhere.md"))
+    assertEquals(emptySet<String>(), setupFilesIn(project.toString()))
+  }
+
+  @Test
+  fun `with no thread in front the window is about one project, or lists them`() = inFolder { root ->
+    val a = Files.createDirectories(root.resolve("alpha")).toString()
+    val b = Files.createDirectories(root.resolve("beta")).toString()
+    val threads = listOf(thread("1", Path.of(a), state = ThreadState.WORKING), thread("2", Path.of(b), state = ThreadState.WAITING))
+    val both = model(threads, projects = listOf(a, b))
+    // No project chosen: one row for each.
+    val listed = both.facts(DetailsAsk(null, emptyList(), null, null))
+    assertEquals(listOf("alpha" to "1 working", "beta" to "1 needs you"), listed.projects.map { it.name to it.threads })
+    assertEquals("2 projects", listed.title)
+    assertNull(listed.project)
+    // The project of the filter of the thread list; one picked in this window goes before it.
+    assertEquals("alpha", both.facts(DetailsAsk(null, emptyList(), a, null)).project!!.name)
+    assertEquals("beta", both.facts(DetailsAsk(null, emptyList(), a, b)).project!!.name)
+    // A project that is not known is not shown: the list is.
+    assertNull(both.facts(DetailsAsk(null, emptyList(), "/no/such/project", null)).project)
+    // The only project there is needs no choosing.
+    val one = model(threads, projects = listOf(a)).facts(DetailsAsk(null, emptyList(), null, null))
+    assertEquals("alpha" to NONE_FOOTER, one.project!!.name to one.footer)
+    assertEquals("1 working", one.project!!.threads)
+    // No project at all: nothing to show.
+    assertEquals(DetailsFacts(title = ""), model(emptyList()).facts(DetailsAsk(null, emptyList(), null, null)))
+  }
+
+  @Test
+  fun `what was made for another thread is not shown for the thread in front`() {
+    val made = DetailsFacts(title = "A", threadId = "a", thread = listOf(FactRow("Agent", "Claude")))
+    assertEquals(made, shownFacts(made, "a", "A"))
+    assertEquals(DetailsFacts(title = "B", threadId = "b"), shownFacts(made, "b", "B"))
+    // The facts of a thread are not shown once no thread is in front, and those of a project not for a thread.
+    assertEquals(DetailsFacts(title = ""), shownFacts(made, null, ""))
+    assertEquals(DetailsFacts(title = "A", threadId = "a"), shownFacts(DetailsFacts(title = "p", project = null, footer = NONE_FOOTER), "a", "A"))
+  }
+}

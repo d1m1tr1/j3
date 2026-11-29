@@ -30,13 +30,39 @@ data class ButtonLook(val ground: Int?, val line: Int, val text: Int)
 fun buttonLook(main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dark: Boolean): ButtonLook {
   fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
   if (!enabled) return ButtonLook(null, of(j3.ui.J3Palette.line), of(j3.ui.J3Palette.disabledText))
-  if (main) return ButtonLook(of(j3.ui.J3Palette.accent), of(j3.ui.J3Palette.accent), of(j3.ui.J3Palette.onAccent))
+  if (main) return (if (hover) j3.ui.J3Palette.accentHover else j3.ui.J3Palette.accent).let { ButtonLook(of(it), of(it), of(j3.ui.J3Palette.onAccent)) }
   val ground = when {
     on -> of(j3.ui.J3Palette.selection)
     hover -> of(j3.ui.J3Palette.hover)
     else -> null
   }
   return ButtonLook(ground, of(j3.ui.J3Palette.strongLine), if (dark) 0xDFE1E5 else 0x000000)
+}
+
+/** The colour of the picture of an icon button, as `0xRRGGBB`: one that is off has a colour of its own, which is still seen on the panel. */
+fun iconInk(enabled: Boolean, dark: Boolean): Int = (if (enabled) j3.ui.J3Palette.soft else j3.ui.J3Palette.disabledText).let { if (dark) it.dark else it.light }
+
+/**
+ * The words of every kind of button in every state on the ground they stand on, in the theme that is [dark] or
+ * light: for the states sheet and for the test of their contrast. A button with no fill stands on the panel, and
+ * one that is off also in the box of a comment.
+ */
+fun buttonInks(dark: Boolean): List<j3.ui.Ink> {
+  val palette = j3.ui.J3Palette
+  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
+  fun look(name: String, main: Boolean = false, on: Boolean = false, enabled: Boolean = true, hover: Boolean = false, ground: j3.ui.Shade = palette.panel, limit: Double = j3.ui.TEXT_CONTRAST): j3.ui.Ink {
+    val made = buttonLook(main, on, enabled, hover, dark)
+    return j3.ui.Ink(name, made.text, made.ground ?: of(ground), limit)
+  }
+  return listOf(
+    look("button"), look("button under the pointer", hover = true), look("button that is on", on = true), look("main button", main = true),
+    look("main button under the pointer", main = true, hover = true), look("button that is off", enabled = false, limit = j3.ui.QUIET_CONTRAST),
+    look("main button that is off", main = true, enabled = false, limit = j3.ui.QUIET_CONTRAST),
+    look("button that is off, in the box of a comment", enabled = false, ground = palette.commentGround, limit = j3.ui.QUIET_CONTRAST),
+    j3.ui.Ink("button without an outline", of(palette.dim), of(palette.panel)),
+    j3.ui.Ink("icon button", iconInk(true, dark), of(palette.panel), j3.ui.QUIET_CONTRAST), j3.ui.Ink("icon button under the pointer", iconInk(true, dark), of(palette.hover), j3.ui.QUIET_CONTRAST),
+    j3.ui.Ink("icon button that is off", iconInk(false, dark), of(palette.panel), j3.ui.QUIET_CONTRAST),
+  )
 }
 
 /**
@@ -63,6 +89,9 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       field = value
       repaint()
     }
+
+  /** For the states sheet: the pointer and the keyboard as the button is drawn with, whatever they do. Null in every window. */
+  var shown: j3.ui.Shown? = null
 
   /** Drawn at the size of a control of a toolbar, for a row with little room. */
   var compact: Boolean = false
@@ -105,11 +134,13 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       val arc = JBUI.scale(6) * 2
       // A disabled button is drawn from its look alone; an enabled one in the colours of the theme, as before.
       val off = if (isEnabled) null else buttonLook(main, on, enabled = false, hover = false, dark = !com.intellij.ui.JBColor.isBright())
+      val over = shown?.hovered ?: model.isRollover
+      val focused = shown?.focused ?: isFocusOwner
       val ground = when {
         off != null -> null
-        main -> J3Colors.accent
+        main -> java.awt.Color(buttonLook(main = true, on = on, enabled = true, hover = over, dark = !com.intellij.ui.JBColor.isBright()).ground!!)
         on -> J3Colors.selection
-        model.isRollover && !bare -> J3Colors.hover
+        over && !bare -> J3Colors.hover
         else -> null
       }
       if (ground != null) {
@@ -119,8 +150,8 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       if (!bare) {
         g2.color = when {
           off != null -> java.awt.Color(off.line)
-          isFocusOwner -> JBUI.CurrentTheme.Focus.focusColor()
-          main -> J3Colors.accent
+          focused -> JBUI.CurrentTheme.Focus.focusColor()
+          main -> ground ?: J3Colors.accent
           small -> J3Colors.line
           else -> J3Colors.strongLine
         }

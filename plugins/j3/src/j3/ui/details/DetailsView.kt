@@ -1,0 +1,538 @@
+package j3.ui.details
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import j3.setup.SetupFile
+import j3.setup.SetupGroup
+import j3.setup.SetupGroupView
+import j3.threads.DocState
+import j3.ui.J3Palette
+import j3.ui.shadeColor
+import org.jetbrains.jewel.ui.component.Text
+import org.jetbrains.jewel.ui.component.Tooltip
+import java.nio.file.Path
+
+/** What the Details window can do. Each is the user's click. */
+class DetailsActions(
+  val toggle: (BlockId) -> Unit = {},
+  /** Answers the request with this key by the choice with this id: the way the thread's own row answers it. */
+  val answer: (String, String) -> Unit = { _, _ -> },
+  /** Shows the line of the item with this key in the thread. */
+  val showInThread: (String) -> Unit = {},
+  val openTerminal: () -> Unit = {},
+  val showFolder: () -> Unit = {},
+  val copyPath: () -> Unit = {},
+  val runCommand: (CommandRow) -> Unit = {},
+  val stopCommand: (CommandRow) -> Unit = {},
+  val setUpCommands: () -> Unit = {},
+  val copyText: (String) -> Unit = {},
+  /** Opens the document at this path of the thread's folder, as a tab that is read. */
+  val openDocument: (String) -> Unit = {},
+  val openSetupFile: (SetupFile, () -> Unit) -> Unit = { _, _ -> },
+  val openSetupFolder: () -> Unit = {},
+  val manageSetup: () -> Unit = {},
+  val readSetupAgain: () -> Unit = {},
+  val askUsage: () -> Unit = {},
+  val compareSnapshot: (Int) -> Unit = {},
+  val restoreSnapshot: (Int) -> Unit = {},
+  val pickProject: (String) -> Unit = {},
+  val projectTerminal: () -> Unit = {},
+  val rescan: () -> Unit = {},
+)
+
+private val MONO = FontFamily.Monospace
+
+@Composable private fun dim() = shadeColor(J3Palette.dim)
+@Composable private fun quiet() = shadeColor(J3Palette.quiet)
+@Composable private fun soft() = shadeColor(J3Palette.soft)
+@Composable private fun words() = shadeColor(J3Palette.text)
+@Composable private fun link() = shadeColor(J3Palette.link)
+
+/** A button that is a picture, [box] wide with a picture of [picture], lighter under the pointer. [tip] is its tooltip; a button that is [off] says there why. */
+@Composable
+internal fun GlyphButton(tip: String, glyph: Glyph, box: Dp = 24.dp, picture: Dp = 16.dp, ink: Color = dim(), off: Boolean = false, onClick: () -> Unit) {
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  val over = j3.ui.LocalShown.current?.hovered ?: hovered
+  Tooltip(tooltip = { Text(tip) }) {
+    Box(
+      Modifier.size(box).clip(RoundedCornerShape(6.dp)).background(if (over && !off) shadeColor(J3Palette.hover) else Color.Transparent)
+        .hoverable(source).clickable(enabled = !off, onClick = onClick).semantics { contentDescription = tip },
+      contentAlignment = Alignment.Center,
+    ) {
+      val drawn = if (off) shadeColor(J3Palette.disabledText) else ink
+      Canvas(Modifier.size(picture)) { glyph(drawn) }
+    }
+  }
+}
+
+/** Words that are a link. */
+@Composable
+internal fun LinkText(text: String, modifier: Modifier = Modifier, small: Boolean = false, onClick: () -> Unit) {
+  Text(text, color = link(), fontSize = if (small) 12.sp else 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+       modifier = modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onClick))
+}
+
+/** The head of a block: its mark, its name, something beside the name, and at the right what [right] draws, or the summary of a folded block. */
+@Composable
+private fun Head(block: Block, beside: String?, onToggle: () -> Unit, right: @Composable RowScope.() -> Unit = {}) {
+  Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable(onClick = onToggle).semantics { contentDescription = "${block.id.title}, ${if (block.folded) "folded" else "open"}" },
+      horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    val mark = quiet()
+    Canvas(Modifier.size(12.dp)) { (if (block.folded) chevronRight else chevronDown)(mark) }
+    Text(block.id.title.uppercase(), color = dim(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.06.em, maxLines = 1, softWrap = false)
+    if (beside != null && !block.folded) Text(beside, color = quiet(), fontSize = 12.sp, maxLines = 1, softWrap = false)
+    // The whole line is under the pointer, for a window too narrow for it.
+    if (block.folded) Tooltip(tooltip = { Text(block.summary.ifEmpty { block.id.title }) }, modifier = Modifier.weight(1f)) {
+      Text(block.summary, color = quiet(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
+    }
+    else {
+      Spacer(Modifier.weight(1f))
+      right()
+    }
+  }
+}
+
+/** A grid of facts: the names in a column of 76, the values beside them. */
+@Composable
+private fun Facts(rows: List<FactRow>) {
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    for (row in rows) {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(row.name, color = dim(), maxLines = 1, softWrap = false, modifier = Modifier.width(76.dp))
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          row.dot?.let { Box(Modifier.size(8.dp).background(shadeColor(J3Palette.projects[it]), CircleShape)) }
+          val dimmed = dim()
+          val value = buildAnnotatedString {
+            when (row.style) {
+              FactStyle.MONO -> withStyle(SpanStyle(fontFamily = MONO, fontSize = 12.sp)) { append(row.value) }
+              else -> append(row.value)
+            }
+            if (row.dim.isNotEmpty()) withStyle(SpanStyle(color = dimmed)) { append(" " + row.dim) }
+          }
+          when (row.style) {
+            // A path is not cut: it breaks where it must.
+            FactStyle.PATH -> Text(value, color = soft(), fontFamily = MONO, fontSize = 12.sp)
+            FactStyle.DIM -> Text(value, color = dimmed)
+            else -> Text(value, color = words())
+          }
+        }
+      }
+    }
+  }
+}
+
+/** A command of the project as a row: a dot that says whether its terminal is open, its name, the command, and Run or Stop. */
+@Composable
+private fun Command(row: CommandRow, runTip: String, onRun: () -> Unit, onStop: () -> Unit) {
+  val running = row.terminal != null
+  Row(Modifier.fillMaxWidth().background(if (running) shadeColor(J3Palette.rowGround) else Color.Transparent, RoundedCornerShape(6.dp)).padding(start = 8.dp, top = 4.dp, end = 6.dp, bottom = 4.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (running) Box(Modifier.size(7.dp).background(shadeColor(J3Palette.live), CircleShape))
+    else Box(Modifier.size(7.dp).border(1.dp, shadeColor(J3Palette.faint), CircleShape))
+    // The name keeps its width up to a part of the row; the command has the rest, and the button stands at the right edge.
+    Text(row.name, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+    Text(row.command, color = dim(), fontFamily = MONO, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    if (running) GlyphButton("Stop: close its terminal", stopSquare, box = 22.dp, picture = 14.dp, ink = soft(), onClick = onStop)
+    else GlyphButton(runTip, runTriangle, box = 22.dp, picture = 14.dp, ink = soft(), onClick = onRun)
+  }
+}
+
+/** A bar of 4, filled to [percent]. */
+@Composable
+private fun Bar(percent: Int, fill: Color) {
+  Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(shadeColor(J3Palette.hover))) {
+    if (percent > 0) Box(Modifier.fillMaxWidth(percent.coerceIn(0, 100) / 100f).fillMaxHeight().background(fill))
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NeedsYouCard(card: NeedsYou, actions: DetailsActions) {
+  val shape = RoundedCornerShape(8.dp)
+  Column(Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp).fillMaxWidth().background(shadeColor(J3Palette.needGround), shape).border(1.dp, shadeColor(J3Palette.needLine), shape)
+           .padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text("NEEDS YOU", color = shadeColor(J3Palette.needHead), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.04.em, maxLines = 1, softWrap = false)
+      Spacer(Modifier.weight(1f))
+      Text(card.age, color = shadeColor(J3Palette.needAge), fontSize = 12.sp, maxLines = 1, softWrap = false)
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text(card.lead, color = words(), modifier = Modifier.align(Alignment.CenterVertically))
+      card.code?.let {
+        Text(it, color = words(), fontFamily = MONO, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+             modifier = Modifier.background(shadeColor(J3Palette.panel), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
+      }
+      if (card.tail.isNotEmpty()) Text(card.tail, color = words(), modifier = Modifier.align(Alignment.CenterVertically))
+    }
+    // The buttons wrap in a narrow window: none is cut and none lies on another.
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      val button = RoundedCornerShape(6.dp)
+      if (card.allowId != null) {
+        Tooltip(tooltip = { Text("Allow this once. The thread's own row gives the other answers.") }) {
+          Text("Allow once", color = shadeColor(J3Palette.onAccent), fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+               modifier = Modifier.clip(button).background(shadeColor(J3Palette.accent)).clickable { actions.answer(card.key, card.allowId) }.padding(horizontal = 12.dp, vertical = 4.dp))
+        }
+      }
+      if (card.denyId != null) {
+        Text("Deny", color = words(), maxLines = 1, softWrap = false,
+             modifier = Modifier.clip(button).border(1.dp, shadeColor(J3Palette.needLine), button).clickable { actions.answer(card.key, card.denyId) }.padding(horizontal = 12.dp, vertical = 4.dp))
+      }
+      Spacer(Modifier.weight(1f))
+      LinkText("Show in thread", Modifier.align(Alignment.CenterVertically).padding(4.dp)) { actions.showInThread(card.key) }
+    }
+  }
+}
+
+@Composable
+private fun WorkspaceBody(space: Workspace, actions: DetailsActions) {
+  Facts(space.rows)
+  space.note?.let { Text(it, color = dim()) }
+  space.problem?.let { Text(it, color = shadeColor(J3Palette.red)) }
+  if (space.commands.isNotEmpty()) {
+    Column(Modifier.padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      for (row in space.commands) Command(row, "Run", { actions.runCommand(row) }, { actions.stopCommand(row) })
+    }
+  }
+  else if (space.canSetUp && (space.commandsNote != null || space.problem != null)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+      space.commandsNote?.let { Text(it, color = dim(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
+      LinkText(if (space.problem == null) "Set up…" else "Project commands…", onClick = actions.setUpCommands)
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NowBody(now: Now, actions: DetailsActions) {
+  now.progress?.let { progress ->
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Text(progress.line, color = words(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+      Bar(progress.percent, shadeColor(J3Palette.accent))
+    }
+  }
+  if (now.rows.isNotEmpty()) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      for (row in now.rows) {
+        val live = row.tone == Tone.RUNNING || row.tone == Tone.ASK
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(if (live) shadeColor(J3Palette.rowGround) else Color.Transparent)
+              .clickable { actions.showInThread(row.key) }.padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+          row.mark?.let {
+            Text(it, color = soft(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, lineHeight = 14.sp, maxLines = 1, softWrap = false,
+                 modifier = Modifier.border(1.dp, shadeColor(J3Palette.strongLine), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
+          }
+          val dimmed = dim()
+          Text(buildAnnotatedString {
+            append(row.title)
+            if (row.detail.isNotEmpty()) withStyle(SpanStyle(color = dimmed)) { append(" · " + row.detail) }
+          }, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+          val state = when (row.tone) {
+            Tone.RUNNING -> shadeColor(J3Palette.live)
+            Tone.ASK -> shadeColor(J3Palette.amber)
+            Tone.FAILED -> shadeColor(J3Palette.red)
+            Tone.QUIET -> dimmed
+          }
+          Text(row.state, color = state, fontSize = 12.sp, maxLines = 1, softWrap = false)
+          row.copy?.let { text -> GlyphButton("Copy findings", copyGlyph, box = 20.dp, picture = 14.dp) { actions.copyText(text) } }
+        }
+      }
+      if (now.more > 0) Text("${now.more} more are in the thread", color = dim(), fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+    }
+  }
+  if (now.skills.isNotEmpty()) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      for (skill in now.skills) {
+        Text(skill, color = soft(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+             modifier = Modifier.background(shadeColor(J3Palette.hover), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 1.dp))
+      }
+    }
+  }
+}
+
+@Composable
+private fun DocumentsBody(rows: List<DocumentRow>, actions: DetailsActions) {
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    for (row in rows) {
+      val there = row.state == DocState.THERE
+      val open = if (there) Modifier.clickable { actions.openDocument(row.path) } else Modifier
+      Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).then(open).padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Text(row.title, color = if (there) link() else dim(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val state = when (row.state) {
+          DocState.THERE -> ""
+          DocState.REMOVED -> " · removed"
+          DocState.UNKNOWN -> " · not checked"
+        }
+        // The path gives way in a narrow window; the turn and the state stay whole.
+        Row {
+          Text(row.path, color = dim(), fontSize = 12.sp, fontFamily = MONO, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+          Text(" · turn ${row.turn}$state", color = dim(), fontSize = 12.sp, fontFamily = MONO, maxLines = 1, softWrap = false)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
+  // What the user opened, closed or asked more of, for this thread.
+  var toggled by remember(threadId) { mutableStateOf<Map<SetupGroup, Boolean>>(emptyMap()) }
+  var expanded by remember(threadId) { mutableStateOf<Set<SetupGroup>>(emptySet()) }
+  // The files that were not where their rows said, until the setup is read again.
+  var moved by remember(threadId, setup.groups) { mutableStateOf<Set<Path>>(emptySet()) }
+  if (setup.missing.isNotEmpty()) {
+    val shape = RoundedCornerShape(8.dp)
+    Column(Modifier.fillMaxWidth().background(shadeColor(J3Palette.needGround), shape).border(1.dp, shadeColor(J3Palette.needLine), shape).padding(horizontal = 10.dp, vertical = 8.dp),
+           verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Text(missingLine(setup.missing.size), color = shadeColor(J3Palette.needText))
+      Text(setup.missing.joinToString(" · "), color = shadeColor(J3Palette.needAge), fontSize = 12.sp, fontFamily = MONO)
+    }
+  }
+  for (group in setup.groups) {
+    val closed = toggled[group.group] ?: groupClosedAtFirst(group.group)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable { toggled = toggled + (group.group to !closed) }.padding(vertical = 2.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val mark = quiet()
+        Canvas(Modifier.size(10.dp)) { (if (closed) chevronRight else chevronDown)(mark) }
+        Text(group.title, color = words(), fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+        Text(group.count.toString(), color = quiet(), fontSize = 12.sp, maxLines = 1, softWrap = false)
+        val note = when (group.group) {
+          SetupGroup.SKILLS -> group.rows.count { skillUsed(it, setup.used) }.takeIf { it > 0 }?.let { "$it used in this thread" }
+          SetupGroup.COMMANDS -> "as the agent announced them"
+          else -> null
+        }
+        if (note != null) Text(note, color = quiet(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+      }
+      if (!closed) GroupRows(group, setup, group.group in expanded, moved, { expanded = expanded + group.group }, { moved = moved + it }, actions)
+    }
+  }
+}
+
+@Composable
+private fun GroupRows(group: SetupGroupView, setup: Setup, expanded: Boolean, moved: Set<Path>, onMore: () -> Unit, onMoved: (Path) -> Unit, actions: DetailsActions) {
+  val (rows, more) = shownRows(group.rows, expanded)
+  for (row in rows) {
+    val gone = row.file != null && row.file in moved
+    val file = row.file?.takeIf { !gone }
+    val twoLines = row.detail.isNotEmpty() && (group.group == SetupGroup.SKILLS || group.group == SetupGroup.SUBAGENTS || group.group == SetupGroup.COMMANDS)
+    val open = if (file != null) Modifier.clip(RoundedCornerShape(4.dp)).clickable { actions.openSetupFile(SetupFile(group.group, file, group.roots)) { onMoved(file) } } else Modifier
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 2.dp, bottom = 2.dp)) {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The name and what follows it have the room that the source at the right edge leaves.
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+          Text(row.name, color = if (file != null) link() else words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).then(open))
+          if (group.group == SetupGroup.SKILLS && skillUsed(row, setup.used)) {
+            Tooltip(tooltip = { Text("Used in this thread") }) { Box(Modifier.size(6.dp).background(shadeColor(J3Palette.live), CircleShape)) }
+          }
+          if (!twoLines && row.detail.isNotEmpty()) Text(row.detail, color = dim(), maxLines = 1, softWrap = false)
+        }
+        Text(if (gone) "moved" else row.source, color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+      }
+      if (twoLines) Text(row.detail, color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+  }
+  if (more > 0) LinkText("Show $more more", Modifier.padding(start = 16.dp, top = 2.dp, bottom = 2.dp), onClick = onMore)
+  group.note?.let { Text("Names only. $it", color = dim(), fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 2.dp)) }
+}
+
+@Composable
+private fun UsageBody(usage: UsageFacts) {
+  if (usage.percent != null) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Context", color = dim(), maxLines = 1, softWrap = false)
+        Spacer(Modifier.weight(1f))
+        val dimmed = dim()
+        Text(buildAnnotatedString {
+          append(usage.used.orEmpty())
+          withStyle(SpanStyle(color = dimmed)) { append(" " + usage.size.orEmpty()) }
+        }, color = words(), maxLines = 1, softWrap = false)
+      }
+      val fill = when (j3.usage.meterLevel(usage.percent)) {
+        j3.usage.MeterLevel.NORMAL -> shadeColor(J3Palette.meter)
+        j3.usage.MeterLevel.HIGH -> shadeColor(J3Palette.amber)
+        j3.usage.MeterLevel.FULL -> shadeColor(J3Palette.red)
+      }
+      Bar(usage.percent, fill)
+    }
+  }
+  for (line in usage.lines) Text(line, color = words())
+  if (usage.percent == null && usage.lines.isEmpty()) Text("Reported by the agent once it has answered a message.", color = dim())
+}
+
+@Composable
+private fun SnapshotsBody(snapshots: Snapshots, actions: DetailsActions) {
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    for (row in snapshots.rows) {
+      val compare = if (snapshots.whyNotCompare == null) Modifier.clickable { actions.compareSnapshot(row.index) } else Modifier
+      Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).then(compare).padding(start = 8.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (row.turn.isNotEmpty()) Text(row.turn, color = dim(), maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 44.dp))
+        Tooltip(tooltip = { Text(snapshots.whyNotCompare?.let { "Compare with now. $it" } ?: "Compare with now") }, modifier = Modifier.weight(1f)) {
+          Text(row.what, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(row.age, color = dim(), fontSize = 12.sp, maxLines = 1, softWrap = false)
+        GlyphButton(snapshots.whyNotRestore?.let { "Restore the files to this point. $it" } ?: "Restore the files to this point", restoreGlyph, box = 22.dp, picture = 14.dp, ink = soft(),
+                    off = snapshots.whyNotRestore != null) { actions.restoreSnapshot(row.index) }
+      }
+    }
+    if (snapshots.older > 0) Text("${snapshots.older} older ${if (snapshots.older == 1) "snapshot is" else "snapshots are"} kept and not listed.", color = dim(), fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+  }
+}
+
+@Composable
+private fun ProjectBody(project: ProjectFacts) {
+  Facts(listOf(FactRow("Folder", project.folder, style = FactStyle.PATH), FactRow("Threads", project.threads, project.threadsDim)))
+  if (project.repos.isNotEmpty()) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      for (repo in project.repos) {
+        Row(Modifier.fillMaxWidth().padding(start = if (repo.indent) 24.dp else 8.dp, top = 3.dp, end = 8.dp, bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(repo.name, color = if (repo.dim) quiet() else words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+          if (repo.dim) Text(repo.note, color = quiet(), fontSize = 12.sp, maxLines = 1, softWrap = false)
+          else Text(repo.note, color = dim(), fontSize = 12.sp, fontFamily = MONO, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+        }
+      }
+    }
+  }
+}
+
+/** One block: its head, and under it its body while it is open. [first] is the block at the top of the window. */
+@Composable
+private fun BlockView(block: Block, first: Boolean, last: Boolean, gap: Dp, beside: String?, onToggle: () -> Unit, right: @Composable RowScope.() -> Unit = {}, body: @Composable () -> Unit) {
+  Column(Modifier.fillMaxWidth().padding(start = 14.dp, top = if (first) 14.dp else 12.dp, end = 14.dp, bottom = if (last) 14.dp else 4.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
+    Head(block, beside, onToggle, right)
+    if (!block.folded) body()
+  }
+}
+
+/**
+ * The Details window: the blocks of [facts] that have something to say, top to bottom, each under its head. A click
+ * on a head folds its block. The line at the foot stays at the bottom of the window, under what scrolls.
+ */
+@Composable
+fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsActions = DetailsActions()) {
+  val blocks = detailsBlocks(facts, folded)
+  Column(Modifier.fillMaxSize().background(shadeColor(J3Palette.panel))) {
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+      var drawn = 0
+      for ((at, block) in blocks.withIndex()) {
+        val last = at == blocks.lastIndex
+        if (block.id == BlockId.NEEDS_YOU) {
+          facts.needsYou?.let { NeedsYouCard(it, actions) }
+          continue
+        }
+        // A line between two blocks.
+        if (drawn++ > 0) Box(Modifier.padding(start = 14.dp, top = 10.dp, end = 14.dp).fillMaxWidth().height(1.dp).background(shadeColor(J3Palette.hover)))
+        val first = drawn == 1
+        val toggle = { actions.toggle(block.id) }
+        when (block.id) {
+          BlockId.WORKSPACE -> facts.workspace?.let { space ->
+            BlockView(block, first, last, 8.dp, null, toggle, right = {
+              Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                GlyphButton("Open a terminal here", terminalGlyph, onClick = actions.openTerminal)
+                GlyphButton("Show in Finder", folderGlyph, onClick = actions.showFolder)
+                GlyphButton("Copy path", copyGlyph, onClick = actions.copyPath)
+              }
+            }) { WorkspaceBody(space, actions) }
+          }
+          BlockId.NOW -> facts.now?.let { now ->
+            BlockView(block, first, last, 8.dp, null, toggle, right = { Text(now.head, color = dim(), fontSize = 12.sp, maxLines = 1, softWrap = false) }) { NowBody(now, actions) }
+          }
+          BlockId.DOCUMENTS -> BlockView(block, first, last, 6.dp, facts.documents.size.toString(), toggle) { DocumentsBody(facts.documents, actions) }
+          BlockId.SETUP -> facts.setup?.let { setup ->
+            BlockView(block, first, last, 10.dp, setup.agent, toggle, right = {
+              Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (setup.folder != null) GlyphButton("Open the agent's setup folder", folderGlyph, onClick = actions.openSetupFolder)
+                if (setup.cli != null) GlyphButton("Manage in a terminal (the agent's own commands)", terminalGlyph, onClick = actions.manageSetup)
+                GlyphButton("Read again", againGlyph, onClick = actions.readSetupAgain)
+              }
+            }) { SetupBody(facts.threadId.orEmpty(), setup, actions) }
+          }
+          BlockId.USAGE -> facts.usage?.let { usage ->
+            BlockView(block, first, last, 8.dp, null, toggle, right = {
+              usage.command?.let { command -> Tooltip(tooltip = { Text("Sends the agent's own command $command into the thread") }) { LinkText("Account limits", small = true, onClick = actions.askUsage) } }
+            }) { UsageBody(usage) }
+          }
+          BlockId.SNAPSHOTS -> facts.snapshots?.let { snapshots -> BlockView(block, first, last, 6.dp, snapshots.rows.size.toString(), toggle) { SnapshotsBody(snapshots, actions) } }
+          BlockId.THREAD -> BlockView(block, first, last, 8.dp, null, toggle) { Facts(facts.thread) }
+          BlockId.PROJECT -> facts.project?.let { project ->
+            BlockView(block, first, last, 8.dp, null, toggle, right = {
+              Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                GlyphButton("Open a terminal in the project", terminalGlyph, onClick = actions.projectTerminal)
+                GlyphButton("Rescan repositories", againGlyph, onClick = actions.rescan)
+              }
+            }) { ProjectBody(project) }
+          }
+          BlockId.COMMANDS -> facts.project?.let { project ->
+            BlockView(block, first, last, 6.dp, null, toggle, right = { if (project.canEdit) LinkText("Edit…", small = true, onClick = actions.setUpCommands) }) {
+              project.problem?.let { Text(it, color = shadeColor(J3Palette.red)) }
+              if (project.commands.isEmpty() && project.problem == null) Text(NO_COMMANDS, color = dim())
+              for (row in project.commands) Command(row, "Run in the project folder", { actions.runCommand(row) }, { actions.stopCommand(row) })
+            }
+          }
+          BlockId.PROJECTS -> BlockView(block, first, last, 6.dp, facts.projects.size.toString(), toggle) {
+            for (row in facts.projects) {
+              Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { actions.pickProject(row.path) }.padding(horizontal = 8.dp, vertical = 4.dp),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).background(shadeColor(J3Palette.projects[row.dot]), CircleShape))
+                Text(row.name, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(listOf(row.threads, row.threadsDim).filter { it.isNotEmpty() }.joinToString(" "), color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
+              }
+            }
+          }
+          BlockId.NEEDS_YOU -> {}
+        }
+      }
+      if (blocks.isEmpty() && facts.footer == null) Text("Open a thread to see where it works.", color = dim(), modifier = Modifier.padding(14.dp))
+    }
+    facts.footer?.let { Text(it, color = quiet(), fontSize = 12.sp, modifier = Modifier.padding(14.dp)) }
+  }
+}

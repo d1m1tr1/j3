@@ -1,0 +1,126 @@
+package j3.ui.details
+
+import j3.agents.AgentDefinitions
+import j3.setup.SetupGroupView
+import j3.threads.J3Thread
+import j3.threads.Scratch
+import j3.threads.TranscriptItem
+import j3.threads.documentsOf
+import j3.threads.lookAt
+import j3.threads.threadDocuments
+import j3.threads.visibleItems
+import j3.ui.panel.ThreadPanelState
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+
+/** What the window is asked to show: the thread in front as the panel knows it, or with none the project that is picked. */
+data class DetailsAsk(
+  val state: ThreadPanelState?, val setup: List<SetupGroupView>,
+  /** The project of the filter of the thread list, and the one picked in this window. */
+  val filter: String?, val picked: String?,
+)
+
+/** The agents' own commands for a terminal, by the id of the agent. */
+private val AGENT_CLI = mapOf("claude" to "claude", "codex" to "codex")
+
+/** The folders of the agents' setups in the home, by the id of the agent. */
+private val AGENT_FOLDER = mapOf("claude" to ".claude", "codex" to ".codex")
+
+/** The setup files of [SETUP_FILES] that [folder] has, by name; null for a folder that cannot be asked. Never a file's content. */
+internal fun setupFilesIn(folder: String): Set<String>? = try {
+  val root = Path.of(folder)
+  if (!Files.isDirectory(root)) null else SETUP_FILES.filterTo(HashSet()) { Files.isRegularFile(root.resolve(it), LinkOption.NOFOLLOW_LINKS) }
+}
+catch (_: IOException) {
+  null
+}
+catch (_: SecurityException) {
+  null
+}
+catch (_: java.nio.file.InvalidPathException) {
+  null
+}
+
+/** The branch a repository is on, `detached at 3f2a9c1` for one that is on none, or null when git did not say. Runs git. */
+internal fun branchNote(root: String): String? = try {
+  val branch = j3.git.runGit(root, "symbolic-ref", "--short", "-q", "HEAD").takeIf { it.ok }?.output?.trim()?.takeIf { it.isNotEmpty() }
+  branch ?: j3.git.runGit(root, "rev-parse", "--short=7", "HEAD").takeIf { it.ok }?.output?.trim()?.takeIf { it.matches(Regex("[0-9a-f]{7,40}")) }?.let { "detached at $it" }
+}
+catch (_: Exception) {
+  null
+}
+
+/**
+ * Makes [DetailsFacts] from the threads, the transcript and the disk. Everything here reads files or runs git:
+ * never on the UI thread. [threads], [transcript] and the others are how it asks, so that a test asks them of nothing real.
+ */
+internal class DetailsModel(
+  private val thread: (String) -> J3Thread?,
+  private val threads: () -> List<J3Thread>,
+  private val transcript: (String) -> List<TranscriptItem>,
+  private val projects: () -> List<String>,
+  private val repos: (String) -> List<j3.repos.Repo>,
+  private val home: String = System.getProperty("user.home"),
+) {
+  fun facts(ask: DetailsAsk, nowMs: Long = System.currentTimeMillis()): DetailsFacts {
+    val state = ask.state
+    val shown = state?.let { thread(it.threadId) }
+    if (state == null || shown == null) return withoutThread(ask)
+    val items = visibleItems(transcript(shown.id))
+    val turns = j3.ui.chat.turnOf(items)
+    val started = turns > 0 || !j3.ui.isDraft(shown)
+    val folder = Path.of(shown.workDir)
+    val documents = threadDocuments(documentsOf(items)).map { document ->
+      val look = lookAt(folder, document.path)
+      DocumentRow(document.title, look.relative, document.turn, look.state)
+    }
+    val agentId = j3.setup.devSetup?.takeIf { !System.getProperty("j3.home").isNullOrBlank() }?.first ?: shown.agentId
+    val agent = AgentDefinitions.byId(shown.agentId)
+    val worktree = shown.worktreePath
+    val missing = if (worktree == null || state.scratch || ask.setup.isEmpty()) emptyList() else missingSetupFiles(setupFilesIn(shown.projectPath), setupFilesIn(worktree))
+    val setup = if (ask.setup.isEmpty()) null else Setup(
+      agent = AgentDefinitions.byId(agentId)?.name ?: agent?.name ?: shown.agentId, groups = ask.setup, used = usedSkills(items), missing = missing, summary = setupSummary(ask.setup),
+      cli = AGENT_CLI[agentId], folder = AGENT_FOLDER[agentId]?.let { j3.setup.setupHome(System.getProperty("j3.home"), home).resolve(it) },
+    )
+    val messages = HashMap<Int, String>()
+    var turn = 0
+    for (item in items) if (item is TranscriptItem.UserMessage && !item.steer) messages[++turn] = item.text.take(400)
+    return quietFacts(DetailsFacts(
+      title = state.title, threadId = shown.id,
+      needsYou = needsYou(shown, items, nowMs),
+      workspace = workspace(state, home, commandRows(state.scripts, emptyMap())),
+      now = now(shown, items, nowMs),
+      documents = documents,
+      setup = setup,
+      usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }),
+      snapshots = snapshots(state.snapshots, messages, worktree != null),
+      thread = threadRows(shown, agent?.name ?: shown.agentId, turns, nowMs, java.time.ZoneId.systemDefault(), started),
+      started = started,
+    ))
+  }
+
+  /** With no thread in front: the project of the filter or the one that was picked, the only project there is, or all of them as rows. */
+  private fun withoutThread(ask: DetailsAsk): DetailsFacts {
+    val known = projects().map { it.trimEnd('/').ifEmpty { "/" } }.distinct()
+    val all = threads()
+    fun name(path: String) = path.substringAfterLast('/').ifEmpty { path }
+    fun of(path: String) = all.filter { !Scratch.isScratch(it.projectPath) && it.projectPath.trimEnd('/').ifEmpty { "/" } == path }
+    val path = listOfNotNull(ask.picked, ask.filter).firstOrNull { it in known } ?: known.singleOrNull()
+    if (path == null) {
+      val rows = known.map { project -> threadCounts(of(project)).let { (said, dim) -> ProjectRow(project, name(project), j3.ui.projectColor(name(project)), said, dim) } }
+      return DetailsFacts(title = if (rows.isEmpty()) "" else "${rows.size} projects", projects = rows, footer = NONE_FOOTER.takeIf { rows.isNotEmpty() })
+    }
+    val found = repos(path)
+    val branches = HashMap<String, String>()
+    for (repo in found) if (repo.initialised) branchNote(repo.root)?.let { branches[repo.root] = it }
+    val actions = try { j3.actions.ProjectActions.load(path) } catch (_: Exception) { null }
+    val (said, dim) = threadCounts(of(path))
+    val project = ProjectFacts(
+      name(path), path, j3.ui.panel.shortPath(path, home, max = 200), said, dim, repoRows(found, branches),
+      commandRows(actions?.scripts.orEmpty(), emptyMap()), canEdit = Files.isDirectory(Path.of(path)), problem = actions?.problem,
+    )
+    return DetailsFacts(title = projectTitle(project.name, found.size), project = project, footer = NONE_FOOTER)
+  }
+}

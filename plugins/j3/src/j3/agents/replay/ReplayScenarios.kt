@@ -67,6 +67,8 @@ internal object ReplayScenarios {
     "subagents" -> subagents
     "worklog" -> workLog
     "plugin-check" -> pluginCheck
+    "details-1" -> detailsFirst
+    "details-2" -> detailsSecond
     "markdown" -> message(MARKDOWN, 6)
     "markdown-all" -> listOf(ReplayStep.Send(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("Check the **resolver** first, then `ShareLink.kt`.\n\n- [x] read it\n- [ ] change it")))) + message(MARKDOWN_ALL, 8)
     "markdown-cut" -> message(MARKDOWN.substringBefore("  links.find"), 3)
@@ -267,6 +269,51 @@ internal object ReplayScenarios {
   private fun done(id: String) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.COMPLETED))
 
   private fun failed(id: String) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.FAILED))
+
+  private fun skill(id: String, name: String) = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId(id), "Load skill: $name", ToolKind.OTHER, ToolCallStatus.PENDING, rawInput = buildJsonObject { put("skill", name) }, _meta = claudeMeta("Skill"))),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.COMPLETED, _meta = claudeMeta("Skill"))),
+  )
+
+  private fun subagent(id: String, kind: String, title: String, answer: String?) = listOfNotNull(
+    ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId(id), title, ToolKind.THINK, ToolCallStatus.PENDING, content = listOf(ToolCallContent.Content(ContentBlock.Text("Look at $title."))),
+      rawInput = buildJsonObject { put("description", title); put("prompt", "Look at $title."); put("subagent_type", kind) }, _meta = claudeMeta("Agent"),
+    )),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.IN_PROGRESS, _meta = claudeMeta("Agent"))),
+    answer?.let {
+      ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.COMPLETED, content = listOf(ToolCallContent.Content(ContentBlock.Text(it))), _meta = claudeMeta("Agent")))
+    },
+  )
+
+  private fun wrote(id: String, path: String, text: String) = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId(id), "Write $path", ToolKind.EDIT, ToolCallStatus.PENDING, locations = listOf(ToolCallLocation(path)))),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = ToolCallStatus.COMPLETED, content = listOf(ToolCallContent.Diff(path, newText = text, oldText = null)))),
+  )
+
+  /**
+   * The first turn of the thread of the Details boards: a design is written, and a check by another agent's plugin
+   * answers with findings. Every text is made up.
+   */
+  val detailsFirst: List<ReplayStep> =
+    wrote("spec-1", "docs/specs/2026-11-29-paste.md", "# Paste images: design\n\nImages come from the clipboard.\n") +
+    subagent("check-0", "codex:codex-rescue", "the design", CHECK_ANSWER) + message("The design is written and checked.", 1)
+
+  /**
+   * Its second turn, which stops at a request for a command: a task list, two skills, a plan that is written, a
+   * reviewer that is done and a check that still runs.
+   */
+  val detailsSecond: List<ReplayStep> = listOf<ReplayStep>(
+    ReplayStep.Send(SessionUpdate.PlanUpdate(listOf(
+      planEntry("Read the composer", true), planEntry("Write the plan", true), planEntry("Write the failing test", false), planEntry("Make it pass", false),
+      planEntry("Handle large images", false), planEntry("Run the whole suite", false), planEntry("Write the notes", false),
+    ))),
+  ) + skill("skill-a", "superpowers:brainstorming") + skill("skill-b", "superpowers:test-driven-development") +
+    wrote("plan-1", "docs/plans/2026-11-29-paste.md", "# Paste images from the clipboard: plan\n\n1. The test.\n") +
+    subagent("review-1", "superpowers:code-reviewer", "the plan", "The plan covers the design.") + subagent("check-1", "codex:codex-rescue", "the paste handler", null) + listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("run-t"), "./gradlew test", ToolKind.EXECUTE, ToolCallStatus.PENDING)),
+    ReplayStep.Ask("run-t", "Run `./gradlew test`?", allowed = listOf(done("run-t")) + message("The test fails as it should.", 1), refused = listOf(failed("run-t")) + message("The test was not run.", 1)),
+  )
 
   /** Wants to change a file that is not in the project. */
   val editOutside: List<ReplayStep> = listOf(

@@ -39,14 +39,17 @@ import org.jetbrains.jewel.ui.component.Tooltip
 @Composable
 internal fun IconBox(tip: String, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 26.dp, enabled: Boolean = true, ink: Color = shadeColor(J3Palette.soft), glyph: DrawScope.(Color) -> Unit) {
   val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
+  val under by source.collectIsHoveredAsState()
+  val hovered = j3.ui.LocalShown.current?.hovered ?: under
   Tooltip(tooltip = { Text(tip) }) {
     Box(
       modifier.size(size).clip(RoundedCornerShape(6.dp)).background(if (hovered && enabled) themeColor(ThemeKeys.HOVER, J3Palette.hover) else Color.Transparent)
         .hoverable(source).clickable(enabled = enabled, onClick = onClick).semantics { contentDescription = tip },
       contentAlignment = Alignment.Center,
     ) {
-      Canvas(Modifier.size(if (size < 26.dp) 12.dp else 15.dp)) { glyph(if (enabled) ink else ink.copy(alpha = 0.4f)) }
+      // A button that is off has a colour of its own: a faded one could not be seen on the panel.
+      val off = Color(0xFF000000L or j3.ui.diff.iconInk(enabled = false, dark = org.jetbrains.jewel.foundation.theme.JewelTheme.isDark).toLong())
+      Canvas(Modifier.size(if (size < 26.dp) 12.dp else 15.dp)) { glyph(if (enabled) ink else off) }
     }
   }
 }
@@ -58,22 +61,19 @@ internal fun IconBox(tip: String, onClick: () -> Unit, modifier: Modifier = Modi
 @Composable
 internal fun PillButton(label: String, primary: Boolean, tip: String?, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
   val source = remember { MutableInteractionSource() }
-  val hovered by source.collectIsHoveredAsState()
+  val under by source.collectIsHoveredAsState()
+  val hovered = j3.ui.LocalShown.current?.hovered ?: under
   val shape = RoundedCornerShape(6.dp)
-  val accent = shadeColor(J3Palette.accent)
-  val ground = when {
-    primary -> if (hovered && enabled) accent.copy(alpha = 0.88f) else accent
-    hovered && enabled -> themeColor(ThemeKeys.HOVER, J3Palette.hover)
-    else -> Color.Transparent
-  }
+  // The one look of a button with words: a button of a Swing part is drawn from the same.
+  val look = j3.ui.diff.buttonLook(main = primary, on = false, enabled = enabled, hover = hovered, dark = org.jetbrains.jewel.foundation.theme.JewelTheme.isDark)
+  fun colour(rgb: Int) = Color(0xFF000000L or rgb.toLong())
   val button: @Composable () -> Unit = {
     Box(
-      modifier.clip(shape).background(ground.copy(alpha = if (enabled) ground.alpha else ground.alpha * 0.45f))
-        .border(1.dp, if (primary) Color.Transparent else shadeColor(J3Palette.strongLine), shape)
+      modifier.clip(shape).background(look.ground?.let { colour(it) } ?: Color.Transparent).border(1.dp, colour(look.line), shape)
         .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
-      Text(label, color = if (primary) shadeColor(J3Palette.onAccent) else org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.normal.copy(alpha = if (enabled) 1f else 0.5f),
-           fontWeight = if (primary) androidx.compose.ui.text.font.FontWeight.Medium else null, maxLines = 1, softWrap = false)
+      Text(label, color = colour(look.text), fontWeight = if (primary) androidx.compose.ui.text.font.FontWeight.Medium else null, maxLines = 1, softWrap = false,
+           overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
   }
   if (tip == null) button() else Tooltip(tooltip = { Text(tip) }) { button() }
@@ -207,4 +207,9 @@ internal fun DrawScope.eyeGlyph(ink: Color) {
 internal fun DrawScope.crossGlyph(ink: Color) {
   stroke24(ink, 6f, 6f, 18f, 18f, 2f)
   stroke24(ink, 18f, 6f, 6f, 18f, 2f)
+}
+
+/** The pictures of this file by name, for a caller outside the package. */
+internal object ControlGlyphs {
+  fun DrawScope.plus(ink: Color) = plusGlyph(ink)
 }
