@@ -189,4 +189,52 @@ class CommitAreaStateTest {
     // No repository: as it was.
     assertEquals(base, inRepository(base, target = null, choices = emptyList(), repos = repos, before = null))
   }
+
+  @Test
+  fun `the commit area of another repository is drawn in every scope, and that of the thread's own not in Branch`() {
+    assertEquals(ChangeScope.UNCOMMITTED, commitScope(ChangeScope.BRANCH, ownTarget = false))
+    assertEquals(ChangeScope.BRANCH, commitScope(ChangeScope.BRANCH, ownTarget = true))
+    assertEquals(ChangeScope.SINCE_START, commitScope(ChangeScope.SINCE_START, ownTarget = true))
+  }
+
+  @Test
+  fun `a push sends the thread's branch from its own repository, and from another repository the branch that one is on`() {
+    assertEquals("j3/fix", pushBranchIn(root = null, threadBranch = "j3/fix", repoBranch = "main"))
+    assertNull(pushBranchIn(root = null, threadBranch = null, repoBranch = "main"))
+    // A thread in the project folder has no branch of its own: the repository that is named has one.
+    assertEquals("main", pushBranchIn(root = "/p/s/backend", threadBranch = null, repoBranch = "main"))
+    // On no branch there is nothing to push.
+    assertNull(pushBranchIn(root = "/p/s/backend", threadBranch = "j3/fix", repoBranch = null))
+  }
+
+  @Test
+  fun `Amend holds for the repository it was ticked in, and for no other`() {
+    assertNull(amendRefusalFor(amend = false, AmendView("x", null, root = "/a"), root = "/b"))
+    assertNull(amendRefusalFor(amend = true, null, root = "/b"))
+    assertNull(amendRefusalFor(amend = true, AmendView(null, "m", root = "/b"), root = "/b"))
+    assertEquals("no", amendRefusalFor(amend = true, AmendView("no", null, root = null), root = null))
+    assertEquals(AMEND_ELSEWHERE, amendRefusalFor(amend = true, AmendView(null, "m", root = null), root = "/b"))
+    assertEquals(AMEND_ELSEWHERE, amendRefusalFor(amend = true, AmendView(null, "m", root = "/a"), root = null))
+  }
+
+  @Test
+  fun `the first commit a thread makes in another repository is remembered as its base there`() {
+    val bases = RepoBases()
+    assertNull(bases.of("t", "/p/s/backend"))
+    bases.note("t", "/p/s/backend", "aaa")
+    bases.note("t", "/p/s/backend", "bbb")
+    assertEquals("aaa", bases.of("t", "/p/s/backend"))
+    assertNull(bases.of("t", "/p/s/web"))
+    assertNull(bases.of("u", "/p/s/backend"))
+    // A head that could not be read is no base.
+    bases.note("t", "/p/s/web", null)
+    assertNull(bases.of("t", "/p/s/web"))
+    bases.retain(setOf("u"))
+    assertNull(bases.of("t", "/p/s/backend"))
+  }
+
+  @Test
+  fun `the merge button is never drawn in a scope of what is uncommitted, which is all another repository has`() {
+    assertNull(mergeButton(ChangeScope.UNCOMMITTED, "j3/fix", "main", 2, j3.git.MergeState.Idle))
+  }
 }

@@ -96,8 +96,54 @@ fun commitTooltips(state: CommitAreaState, commitKey: String, pushKey: String): 
 }
 
 
-/** What the area knows of the last commit while Amend is ticked: why it is not amended, and its message for an empty box. */
-data class AmendView(val refusal: String?, val message: String?)
+/**
+ * What the area knows of the last commit while Amend is ticked: why it is not amended, and its message for an empty
+ * box. [root] is the repository that commit is of: null for the folder of the thread.
+ */
+data class AmendView(val refusal: String?, val message: String?, val root: String? = null)
+
+/** What Amend says when it was ticked while the commit area named another repository. */
+const val AMEND_ELSEWHERE = "Amend was ticked for another repository. Untick it, and tick it again here."
+
+/**
+ * Why the last commit of the repository at [root] is not amended, with [amend] ticked; null when it is, and while
+ * it is not read yet. What is known of a last commit ([view]) holds for the repository it was read in alone.
+ */
+fun amendRefusalFor(amend: Boolean, view: AmendView?, root: String?): String? = when {
+  !amend || view == null -> null
+  view.root != root -> AMEND_ELSEWHERE
+  else -> view.refusal
+}
+
+/** The scope the commit area is drawn for: that in front for the thread's own repository, and Uncommitted for another one, which has no other. */
+fun commitScope(inFront: ChangeScope, ownTarget: Boolean): ChangeScope = if (ownTarget) inFront else ChangeScope.UNCOMMITTED
+
+/**
+ * The branch a push sends. From the folder of the thread ([root] is null) it is the branch of the thread's own;
+ * from another repository it is the branch that repository is on. Null where there is nothing to push: no button is drawn.
+ */
+fun pushBranchIn(root: String?, threadBranch: String?, repoBranch: String?): String? = if (root == null) threadBranch else repoBranch
+
+/**
+ * The commit each repository was at before the first commit a thread made there through the commit area, for the
+ * repositories that are not the thread's own. Only a commit after it is amended. Kept in memory.
+ */
+class RepoBases {
+  private val bases = HashMap<Pair<String, String>, String>()
+
+  /** Remembers [head] for [root] of [threadId], unless one is remembered already. */
+  fun note(threadId: String, root: String, head: String?) = synchronized(this) {
+    if (head != null) bases.putIfAbsent(threadId to root, head)
+    Unit
+  }
+
+  fun of(threadId: String, root: String): String? = synchronized(this) { bases[threadId to root] }
+
+  fun retain(threadIds: Set<String>) = synchronized(this) {
+    bases.keys.removeAll { it.first !in threadIds }
+    Unit
+  }
+}
 
 /** Whether a push is asked for after a commit: only after one that was made, when the user pressed `Commit and Push…`, for a thread with a branch of its own. */
 fun afterCommit(result: CommitResult?, andPush: Boolean, branch: String?): Boolean =

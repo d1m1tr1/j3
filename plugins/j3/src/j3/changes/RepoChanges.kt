@@ -113,6 +113,21 @@ fun commitTarget(all: List<RepoChanges>, selected: String?, picked: String?): Re
 }
 
 /**
+ * The repository a commit acts on for a thread that works in its [own] repository, in a place with [others]. The
+ * own one, unless another was [picked], by its root, or the user stands on a row of another one that has something
+ * uncommitted ([selected] is the full path of that row's file). A pick of the own repository holds on any row.
+ */
+fun targetBesideOwn(own: Repo, others: List<RepoChanges>, selected: String?, picked: String?): Repo {
+  if (picked == own.root) return own
+  others.firstOrNull { it.repo.root == picked && !it.notRead }?.let { return it.repo }
+  val ofRow = selected?.let { path -> commitChoices(others).filter { path == it.root || path.startsWith(it.root.trimEnd('/') + "/") }.maxByOrNull { it.root.length } }
+  return ofRow ?: own
+}
+
+/** The repositories that thread can choose to commit in: its [own], also when it is clean, and each of [others] with something uncommitted. */
+fun choicesBesideOwn(own: Repo, others: List<RepoChanges>): List<Repo> = listOf(own) + commitChoices(others)
+
+/**
  * What the commit area says when [target] is the repository of a submodule that has changes of its own: a commit
  * of [target] never commits inside the submodule, and the pointer that it records is only right after the
  * submodule was committed. Null when no submodule of [target] has changes.

@@ -21,9 +21,9 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
       project, controller.state, controller.right, controller.refreshing,
       ChangesTabActions(
         openCommitWindow = controller.actions.commit, refresh = controller::refresh, gitLog = controller.actions.gitLog,
-        commit = { id, selection, andPush, root -> controller.commit(id, selection, andPush, root) }, stopCommit = controller::stopCommit, draftCommit = controller::draftCommit,
+        commit = { id, selection, andPush, root -> controller.commit(id, selection, andPush, root) }, stopCommit = controller::stopCommit, draftCommit = { id, draft, root -> controller.draftCommit(id, draft, root) },
         askMerge = { id, base -> controller.askMerge(id, base) }, stopMerge = controller::stopMerge, settle = controller::settleAfterMerge,
-        askPush = controller::askPush, confirmPush = controller::confirmPush, dismissPush = controller::dismissPush,
+        askPush = { id, root -> controller.askPush(id, root) }, confirmPush = controller::confirmPush, dismissPush = controller::dismissPush,
         browse = { com.intellij.ide.BrowserUtil.browse(it) },
         setViewed = controller::setViewed,
         openDiff = controller::openDiffTab,

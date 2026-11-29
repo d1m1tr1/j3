@@ -239,6 +239,9 @@ internal class ThreadPanelController(private val project: Project, private val s
     { plan -> j3.git.mergeBranch(plan, ::busyFolders, { plan.facts.workDir in busyFolders() }) },
   )
 
+  /** The commit each other repository was at before a thread first committed there. Declared before `init`. */
+  private val repoBases = j3.ui.right.RepoBases()
+
   private val _amends = MutableStateFlow<Map<String, j3.ui.right.AmendView>>(emptyMap())
 
   /** What is known of the last commit of each thread that has Amend ticked. */
@@ -345,6 +348,7 @@ internal class ThreadPanelController(private val project: Project, private val s
               commits.states.value.isNotEmpty() || _amends.value.isNotEmpty() || merges.states.value.isNotEmpty()) {
             val ids = sessions.store.list().mapTo(HashSet()) { it.id }
             right.retain(ids)
+            repoBases.retain(ids)
             pushes.retain { it in ids }
             commits.retain { it in ids }
             merges.retain { it in ids }
@@ -411,10 +415,17 @@ internal class ThreadPanelController(private val project: Project, private val s
    * The user pressed Push for the thread [threadId]: works out what a push of the thread's branch would do, for
    * the user to see. Nothing is pushed. Only a thread with a branch of its own has a push.
    */
-  fun askPush(threadId: String) {
+  fun askPush(threadId: String, root: String? = null) {
     val thread = sessions.store.get(threadId) ?: return
-    val branch = thread.branch ?: return
-    scope.launch(Dispatchers.IO) { pushes.ask(thread.id, thread.workDir, branch, thread.baseBranch) }
+    scope.launch(Dispatchers.IO) {
+      if (root == null) thread.branch?.let { pushes.ask(thread.id, thread.workDir, it, thread.baseBranch) }
+      else {
+        // Another repository of the place: the branch it is on at this moment, read here.
+        val folder = namedRepo(thread, root) ?: return@launch
+        val branch = runCatching { ChangesReader().branchOf(folder) }.getOrNull() ?: return@launch
+        pushes.ask(thread.id, folder, branch, null)
+      }
+    }
   }
 
   /** The user confirmed the push that is shown for [threadId]: runs exactly that push, then reads the folder again. */
@@ -430,26 +441,36 @@ internal class ThreadPanelController(private val project: Project, private val s
   /**
    * The user typed a commit message for [threadId], or ticked or unticked Amend. With Amend ticked the last commit is read: whether it may be amended, and its message.
    */
-  fun draftCommit(threadId: String, draft: j3.ui.right.CommitDraft) {
+  fun draftCommit(threadId: String, draft: j3.ui.right.CommitDraft, root: String? = null) {
     val before = right.commitDraftOf(threadId)
     right.draftCommit(threadId, draft)
     // What a commit that was made said goes with the next key. Why a commit failed stays until the next commit.
     if (commits.stateOf(threadId) is j3.git.CommitState.Done) commits.dismiss(threadId)
-    if (draft.amend && !before.amend) readAmend(threadId) else if (!draft.amend) _amends.update { it - threadId }
+    if (draft.amend && !before.amend) readAmend(threadId, root) else if (!draft.amend) _amends.update { it - threadId }
   }
 
-  /** Reads the last commit of the folder of [threadId], off the UI thread. An empty message box gets its message. Reading only. */
-  private fun readAmend(threadId: String) {
+  /**
+   * Reads the last commit of the folder of [threadId], or of the repository at [root] of its place, off the UI
+   * thread. An empty message box gets its message. Reading only.
+   */
+  private fun readAmend(threadId: String, root: String?) {
     scope.launch(Dispatchers.IO) {
       val thread = sessions.store.get(threadId) ?: return@launch
-      val read = runCatching { j3.git.readAmendFacts(thread.workDir, thread.baseCommit) }.getOrNull()
-      val view = j3.ui.right.AmendView(if (read == null) "j3 could not read the last commit, so it does not amend it." else read.refusal(thread.baseCommit), read?.message)
+      val folder = if (root == null) thread.workDir else namedRepo(thread, root) ?: return@launch
+      // In another repository only what the thread committed there itself is amended.
+      val base = if (root == null) thread.baseCommit else repoBases.of(threadId, folder)
+      val read = runCatching { j3.git.readAmendFacts(folder, base) }.getOrNull()
+      val view = j3.ui.right.AmendView(if (read == null) "j3 could not read the last commit, so it does not amend it." else read.refusal(base), read?.message, root)
       // Unticked while git was asked: nothing is shown for it.
       if (!right.commitDraftOf(threadId).amend) return@launch
       _amends.update { it + (threadId to view) }
       if (view.refusal == null && !view.message.isNullOrBlank()) right.fillCommitMessage(threadId, view.message)
     }
   }
+
+  /** [root] when it is an initialised repository of the place of [thread] other than its own folder, as the scan found it; else null. */
+  private fun namedRepo(thread: j3.threads.J3Thread, root: String): String? =
+    placeRepos(thread).firstOrNull { it.root == root && it.initialised && it.root != thread.workDir }?.root
 
   /**
    * The user pressed Commit for [threadId]: commits exactly the files of [selection], which is the list the user
@@ -462,18 +483,22 @@ internal class ThreadPanelController(private val project: Project, private val s
     scope.launch(Dispatchers.IO) {
       val thread = sessions.store.get(threadId)?.takeIf { !Scratch.isScratch(it.projectPath) } ?: return@launch
       val draft = right.commitDraftOf(threadId)
-      // In a folder of several repositories the commit is made in the one that Changes names, and in no other: it
-      // must be an initialised repository of the thread's own project, as the scan found it. Nothing is amended there.
-      val folder = if (root == null) thread.workDir
-                   else placeRepos(thread).firstOrNull { it.root == root && it.initialised && it.root != thread.workDir }?.root ?: return@launch
-      val result = commits.start(thread.id, folder, selection, draft.message, draft.amend && root == null, if (root == null) thread.baseCommit else null)
+      // The commit is made in the one repository that Changes names, and in no other: the folder of the thread, or
+      // an initialised repository of the thread's own place, as the scan found it.
+      val folder = if (root == null) thread.workDir else namedRepo(thread, root) ?: return@launch
+      // Amend holds for the repository it was ticked in: what was read of a last commit is of that one.
+      if (draft.amend && _amends.value[threadId]?.let { it.root != root } == true) return@launch
+      val headBefore = if (root == null) null else runCatching { ChangesReader().head(folder) }.getOrNull()
+      val result = commits.start(thread.id, folder, selection, draft.message, draft.amend, if (root == null) thread.baseCommit else repoBases.of(threadId, folder))
       if (result is j3.git.CommitResult.Done) {
+        if (root != null) repoBases.note(threadId, folder, headBefore)
         right.draftCommit(threadId, j3.ui.right.CommitDraft())
         _amends.update { it - threadId }
       }
       refresh()
-      val branch = thread.branch
-      if (branch != null && j3.ui.right.afterCommit(result, andPush, branch)) pushes.ask(thread.id, thread.workDir, branch, thread.baseBranch)
+      // The branch the commit went to: the thread's own in its folder, and in another repository the branch that one is on.
+      val branch = if (root == null) thread.branch else (result as? j3.git.CommitResult.Done)?.branch
+      if (branch != null && j3.ui.right.afterCommit(result, andPush, branch)) pushes.ask(thread.id, folder, branch, if (root == null) thread.baseBranch else null)
     }
   }
 

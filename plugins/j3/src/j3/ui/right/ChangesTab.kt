@@ -60,14 +60,15 @@ internal class ChangesTabActions(
   val commit: (threadId: String, selection: j3.git.CommitSelection, andPush: Boolean, root: String?) -> Unit = { _, _, _, _ -> },
   val stopCommit: (threadId: String) -> Unit = {},
   /** The user typed a commit message for the thread, or ticked or unticked Amend. */
-  val draftCommit: (threadId: String, draft: CommitDraft) -> Unit = { _, _ -> },
+  /** [root] is the repository that the commit area names: null for the folder of the thread. */
+  val draftCommit: (threadId: String, draft: CommitDraft, root: String?) -> Unit = { _, _, _ -> },
   /** Reads what a merge of the thread's branch into its base would meet, and asks the user. Merges nothing before the answer. */
   val askMerge: (threadId: String, base: String) -> Unit = { _, _ -> },
   val stopMerge: (threadId: String) -> Unit = {},
   /** Settles the thread, with the question about its folder that settling has. */
   val settle: (threadId: String) -> Unit = {},
   /** Works out what a push of the thread would do and shows it. Pushes nothing. */
-  val askPush: (threadId: String) -> Unit = {},
+  val askPush: (threadId: String, root: String?) -> Unit = { _, _ -> },
   /** Runs the push that is shown for the thread. */
   val confirmPush: (threadId: String) -> Unit = {},
   val dismissPush: (threadId: String) -> Unit = {},
@@ -310,12 +311,15 @@ internal class ChangesTab(
   /** The root of the one repository a press of Commit acts on, in a place of several; null for the folder of the thread. */
   private var commitRoot: String? = null
 
+  /** The branch a push would send from the repository that the commit area names ([pushBranchIn]); null when there is none. */
+  private var pushBranch: String? = null
+
   /** The commit area of board 1. It commits what the list shows. */
   private val commitArea = CommitArea(CommitAreaActions(
     commit = { andPush -> thread?.threadId?.let { id -> actions.commit(id, selection, andPush, commitRoot) } },
     pickRepository = { root -> thread?.threadId?.let { id -> choices.choose(id) { it.copy(commitIn = root) } } },
     stop = { thread?.threadId?.let { id -> actions.stopCommit(id) } },
-    drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft) } },
+    drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft, commitRoot) } },
     more = { under -> showMore(under) },
   ))
   /** `Merge into main…` of the scope Branch, where board 2 has it, with the ⋮ menu at its right and one line under it. */
@@ -482,10 +486,10 @@ internal class ChangesTab(
   }
 
   /** The entries of the ⋮ menu for [now], in their order, each with what it does. */
-  private fun moreMenu(now: ThreadPanelState): List<Pair<String, () -> Unit>> = commitMenu(now.branch).map { label ->
+  private fun moreMenu(now: ThreadPanelState): List<Pair<String, () -> Unit>> = commitMenu(pushBranch).map { label ->
     label to when (label) {
-      // j3 shows what goes where and asks first.
-      "Push…" -> { -> actions.askPush(now.threadId) }
+      // j3 shows what goes where and asks first: the push is of the repository that the commit area names.
+      "Push…" -> { -> actions.askPush(now.threadId, commitRoot) }
       "Show Git Log" -> { -> actions.gitLog() }
       else -> { -> actions.openCommitWindow() }
     }
@@ -753,28 +757,31 @@ internal class ChangesTab(
     val ownRead = own?.let { j3.changes.RepoChanges(it, now.branch ?: now.headBranch, changes, now.ownPointers) }
     val all = listOfNotNull(ownRead) + now.others
     val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).toString() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root
-    val choosing = ownRead != null && (j3.changes.commitChoices(now.others).isNotEmpty() || (choice.commitIn != null && choice.commitIn != now.folder))
-    val target = if (choosing) j3.changes.commitTarget(all, standing, choice.commitIn) else null
-    val ofTarget = all.firstOrNull { it.repo.root == target?.root }
-    if (ofTarget != null && ofTarget.repo.root != now.folder) {
-      // Another repository of the place: its own uncommitted files, and nothing of the thread's.
+    val choosing = own != null && (j3.changes.commitChoices(now.others).isNotEmpty() || (choice.commitIn != null && choice.commitIn != now.folder))
+    val target = if (choosing && own != null) j3.changes.targetBesideOwn(own, now.others, standing, choice.commitIn) else null
+    val ofTarget = now.others.firstOrNull { it.repo.root == target?.root }
+    val amendOf = amends.value[now.threadId]
+    if (ofTarget != null && own != null) {
+      // Another repository of the place: its own uncommitted files, and nothing of the thread's. It has no scope but Uncommitted.
       commitRoot = ofTarget.repo.root
+      pushBranch = pushBranchIn(commitRoot, now.branch, ofTarget.branch)
       selection = j3.changes.repoSelection(ofTarget, pointersOffIn(choice, ofTarget.repo.root))
       val area = commitAreaState(
-        scope, scratch = false, selection, draft.message, draft.amend, "Amend is for a thread in one repository.".takeIf { draft.amend }, turnRuns = now.running, branch = null,
-        state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
+        commitScope(scope, ownTarget = false), scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amendOf, commitRoot), turnRuns = now.running,
+        branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
       )
-      commitArea.show(inRepository(area, ofTarget.repo, j3.changes.commitChoices(all), now.repos, j3.changes.submoduleFirstNote(ofTarget.repo, all)), draft)
+      commitArea.show(inRepository(area, ofTarget.repo, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(ofTarget.repo, all)), draft)
     }
     else {
+      pushBranch = pushBranchIn(null, now.branch, null)
       // What a press of Commit takes is what the list shows now, and each moved pointer that is still ticked.
       val files = j3.git.commitSelection(changes)
       selection = if (files.refusal != null || ownRead == null) files else files.copy(tracked = files.tracked + now.ownPointers.map { it.path }.filter { it !in pointersOffIn(choice, now.folder) })
       val area = commitAreaState(
-        scope, scratch = false, selection, draft.message, draft.amend, amends.value[now.threadId]?.refusal, turnRuns = now.running, branch = now.branch,
+        scope, scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amendOf, null), turnRuns = now.running, branch = now.branch,
         state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
       )
-      commitArea.show(if (choosing && own != null) inRepository(area, own, j3.changes.commitChoices(all), now.repos, j3.changes.submoduleFirstNote(own, all)) else area, draft)
+      commitArea.show(if (choosing && own != null) inRepository(area, own, j3.changes.choicesBesideOwn(own, now.others), now.repos, j3.changes.submoduleFirstNote(own, all)) else area, draft)
     }
     message.text = ""
     cards.show(center, LIST)
@@ -813,9 +820,11 @@ internal class ChangesTab(
     commitRoot = target?.root
     selection = if (ofTarget == null) j3.git.CommitSelection(emptyList(), emptyList(), null) else j3.changes.repoSelection(ofTarget, pointersOffIn(choice, ofTarget.repo.root))
     val draft = choices.commitDraftOf(now.threadId)
+    // Push and amend act on the repository that is named. Merge needs a branch of the thread, which a thread in such a folder has not: no button.
+    pushBranch = pushBranchIn(commitRoot ?: now.folder, now.branch, ofTarget?.branch)
     val area = commitAreaState(
-      ChangeScope.UNCOMMITTED, scratch = false, selection, draft.message, draft.amend, "Amend is for a thread in one repository.".takeIf { draft.amend }, turnRuns = now.running, branch = null,
-      state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
+      ChangeScope.UNCOMMITTED, scratch = false, selection, draft.message, draft.amend, amendRefusalFor(draft.amend, amends.value[now.threadId], commitRoot), turnRuns = now.running,
+      branch = pushBranch, state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
     )
     commitArea.show(inRepository(area, target, j3.changes.commitChoices(several), now.repos, target?.let { j3.changes.submoduleFirstNote(it, several) }), draft)
     message.text = ""

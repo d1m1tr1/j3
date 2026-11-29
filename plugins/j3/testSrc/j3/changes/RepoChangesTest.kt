@@ -138,4 +138,22 @@ class RepoChangesTest {
     val read = RepoChanges(self, "main", ThreadChanges(listOf(file("a.kt"), committed), null, base = "abc"))
     assertEquals(read, withPointers(read, listOf(lib)) { null })
   }
+
+  @Test
+  fun `a thread in its own repository commits there, unless another repository is picked or the user stands on a row of it`() {
+    val dirtyLib = RepoChanges(lib, null, changes("x.txt"), head = "3f2a9c1")
+    // A clean parent with a dirty submodule: the parent stays the target, and can be amended.
+    assertEquals(self, targetBesideOwn(self, listOf(dirtyLib), selected = null, picked = null))
+    assertEquals(self, targetBesideOwn(self, listOf(dirtyLib), selected = "/p/app/src/a.kt", picked = null))
+    assertEquals(lib, targetBesideOwn(self, listOf(dirtyLib), selected = "/p/app/libs/x/x.txt", picked = null))
+    assertEquals(lib, targetBesideOwn(self, listOf(dirtyLib), selected = null, picked = lib.root))
+    // The pick of the parent holds while the user stands on a row of the submodule.
+    assertEquals(self, targetBesideOwn(self, listOf(dirtyLib), selected = "/p/app/libs/x/x.txt", picked = self.root))
+    // A pick that is no repository of the place does not hold; a row of a repository with nothing uncommitted neither.
+    assertEquals(self, targetBesideOwn(self, listOf(dirtyLib), selected = null, picked = "/p/gone"))
+    assertEquals(self, targetBesideOwn(self, listOf(dirtyLib.copy(changes = nothing)), selected = "/p/app/libs/x/x.txt", picked = null))
+    // The parent is always among the choices, also when it is clean.
+    assertEquals(listOf(self, lib), choicesBesideOwn(self, listOf(dirtyLib)))
+    assertEquals(listOf(self), choicesBesideOwn(self, listOf(dirtyLib.copy(changes = nothing))))
+  }
 }
