@@ -6,7 +6,11 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
 /** What one git command answered. [stdout] is kept as bytes because file contents and NUL-separated lists come through it. */
-internal class GitRun(val ok: Boolean, val stdout: ByteArray, val errors: String) {
+internal class GitRun(
+  val ok: Boolean, val stdout: ByteArray, val errors: String,
+  /** The exit code of the command; null when it did not end by itself, or its answer was not read to its end. */
+  val exit: Int? = null,
+) {
   val output: String get() = stdout.decodeToString().trim()
 
   /** A NUL-separated answer (the `-z` forms), which is the only way paths with odd characters come through unchanged. */
@@ -578,7 +582,7 @@ internal fun runProcess(
     errorReader.join(10_000)
     val errors = if (errorReader.isAlive) "" else keptErrors.toString(Charsets.UTF_8).trim()
     if ((grouped || limited) && process.exitValue() == NOT_STARTED_EXIT && errors.endsWith(NOT_STARTED)) throw GitUnavailable()
-    return GitRun(process.exitValue() == 0, stdout, errors)
+    return GitRun(process.exitValue() == 0, stdout, errors, process.exitValue())
   }
 }
 

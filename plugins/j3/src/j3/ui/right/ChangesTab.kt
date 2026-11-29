@@ -308,7 +308,7 @@ internal class ChangesTab(
   private val mergeNote = plainText().apply { font = JBUI.Fonts.smallFont() }
   private val mergeStop = com.intellij.ui.components.ActionLink("Stop") { thread?.threadId?.let { id -> actions.stopMerge(id) } }.apply {
     font = JBUI.Fonts.smallFont()
-    toolTipText = "Stop the merge. A merge that is left open is taken back"
+    toolTipText = "Stop the merge. j3 then says what to look at in the folder of the base"
   }
   private val settleLink = com.intellij.ui.components.ActionLink(SETTLE_AFTER_MERGE) { thread?.threadId?.let { id -> actions.settle(id) } }.apply {
     font = JBUI.Fonts.smallFont()

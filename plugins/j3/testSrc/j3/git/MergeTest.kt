@@ -562,8 +562,59 @@ class MergeTest {
     assertEquals(look, cleanupOf(open.copy(gitStarted = false)))
 
   @Test
-  fun `an unreadable head after an abort stays uncertain`() =
-    assertEquals(look, cleanupOf(open.copy(mergeHeads = null)))
+  fun `an unreadable head after an abort stays uncertain`() {
+    assertEquals(look, afterAbort(open.copy(mergeHeads = null), abortFailed = true))
+    assertEquals(look, afterAbort(open.copy(operationOpen = Known.UNKNOWN), abortFailed = false))
+  }
+
+  @Test
+  fun `a merge that is open after an abort that git made is not known to be the merge of j3`() {
+    // The abort went through, and a merge of the same commit is open: someone opened it after the abort.
+    assertEquals(look, afterAbort(open, abortFailed = false))
+    // The abort of j3 failed, and everything still says that the merge is the merge of j3: the advice is given.
+    assertEquals(Cleanup.Abort, afterAbort(open, abortFailed = true))
+    assertEquals(Cleanup.Nothing, afterAbort(open.copy(operationOpen = Known.NO, mergeHeads = emptyList()), abortFailed = false))
+  }
+
+  @Test
+  fun `output of git that nobody heard does not say that git started the merge`() {
+    assertFalse(gitStartedMerge(null))
+  }
+
+  @Test
+  fun `only the exit code 1 of the ancestry check says that the base lacks the branch`() {
+    assertEquals(Known.YES, ancestryAnswer(ok = true, exit = 0))
+    assertEquals(Known.NO, ancestryAnswer(ok = false, exit = 1))
+    // Killed before it said anything, or not heard to its end.
+    assertEquals(Known.UNKNOWN, ancestryAnswer(ok = false, exit = 137))
+    assertEquals(Known.UNKNOWN, ancestryAnswer(ok = false, exit = 128))
+    assertEquals(Known.UNKNOWN, ancestryAnswer(ok = false, exit = null))
+  }
+
+  @Test
+  fun `a command of git says how it ended`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    assertEquals(1, showGit(t.main.toString(), "merge-base", "--is-ancestor", head(t.tree), head(t.main), extraEnvironment = settings(home)).exit)
+    assertEquals(0, showGit(t.main.toString(), "merge-base", "--is-ancestor", head(t.main), head(t.tree), extraEnvironment = settings(home)).exit)
+  }
+
+  @Test
+  fun `a stop before git answered does not take back a merge of the same commit that someone opened`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    commit(t.main, "m.txt", "main\n", "on main")
+    val plan = mergePlan(facts(t, home)!!) as MergePlan.Ready
+    val result = mergeBranch(plan, environment = settings(home), beforeGit = {
+      git(t.main, "merge", "--no-commit", "--no-ff", head(t.tree))
+      // Stop is pressed before j3 hears what git says.
+      Thread.currentThread().interrupt()
+    }) as MergeResult.Refused
+    Thread.interrupted()
+    assertEquals(head(t.tree), Files.readString(t.main.resolve(".git/MERGE_HEAD")).trim())
+    assertFalse("--abort" in result.reason, result.reason)
+    intact(t)
+  }
 
   @Test
   fun `nothing open and nothing landed needs nothing`() =

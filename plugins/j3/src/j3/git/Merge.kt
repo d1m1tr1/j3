@@ -228,8 +228,29 @@ fun mergeEndText(cleanup: Cleanup, facts: AfterMerge, base: String, reason: Stri
 
 private val OPEN_BEFORE = Regex("You have not concluded your |_HEAD exists\\)|because you have unmerged files")
 
-/** False when [output] of `git merge` says that a merge or another operation was open before the command did anything. */
-internal fun gitStartedMerge(output: String): Boolean = !OPEN_BEFORE.containsMatchIn(output)
+/**
+ * Whether `git merge` itself opened what is open after it. False when its [output] says that a merge or another
+ * operation was open before the command did anything. False for a null [output], which nobody heard: a stop or a
+ * time limit cut it off, and silence is no proof that the open merge is the merge of j3.
+ */
+internal fun gitStartedMerge(output: String?): Boolean = output != null && !OPEN_BEFORE.containsMatchIn(output)
+
+/** What `git merge-base --is-ancestor` said: yes with success, no with the exit code 1 alone, and nothing with any other end. */
+internal fun ancestryAnswer(ok: Boolean, exit: Int?): Known = when {
+  ok -> Known.YES
+  exit == 1 -> Known.NO
+  else -> Known.UNKNOWN
+}
+
+/**
+ * What to do after `git merge --abort` ran, from the [facts] read after it. A merge that is open after an abort
+ * that git made is not known to be the merge of j3: someone may have opened it since. [Cleanup.Abort] means that
+ * the abort of j3 failed ([abortFailed]) and the merge of j3 is still open: the user is told to abort it.
+ */
+fun afterAbort(facts: AfterMerge, abortFailed: Boolean): Cleanup = when (val cleanup = cleanupOf(facts)) {
+  Cleanup.Abort -> if (abortFailed) Cleanup.Abort else Cleanup.Uncertain(facts.folder)
+  else -> cleanup
+}
 
 /**
  * Runs the merge that [plan] describes, and no other: everything is read again first, and a branch that moved
@@ -237,7 +258,7 @@ internal fun gitStartedMerge(output: String): Boolean = !OPEN_BEFORE.containsMat
  *
  * The merge runs in the folder where the base is checked out, with the user's own git: its settings, identity,
  * signing and hooks. The branch goes to git as the id of its commit. A merge that fails is taken back there with
- * `git merge --abort`, only when [cleanupOf] permits it. A base that is checked out nowhere is moved
+ * `git merge --abort`, only when [cleanupOf] permits it: never after a stop or a time limit, when nobody heard git. A base that is checked out nowhere is moved
  * forward with `git update-ref`, which moves it only from the commit that was read.
  *
  * Nothing is pushed. No branch, worktree or file is removed. An interruption of the calling thread stops the merge.
@@ -262,36 +283,34 @@ internal fun mergeBranch(
     val heads = mergeHeadsOf(gitDir)
     val baseNow = showGit(folder, "show-ref", "--verify", "--hash", "refs/heads/${was.base}", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }
     val landed = when {
-      baseNow == null -> Known.UNKNOWN
       // git said no: a base that has the branch all the same was moved by someone else, and is not this merge.
-      gitRefused || baseNow == was.baseId -> Known.NO
-      else -> showGit(folder, "merge-base", "--is-ancestor", was.branchId, baseNow, extraEnvironment = environment).let { run ->
-        // git answers "no" with its exit code alone. Anything it says besides is a failure to answer.
-        when {
-          run.ok -> Known.YES
-          run.errors.isEmpty() && run.stdout.isEmpty() -> Known.NO
-          else -> Known.UNKNOWN
-        }
-      }
+      gitRefused -> Known.NO
+      baseNow == null -> Known.UNKNOWN
+      baseNow == was.baseId -> Known.NO
+      else -> showGit(folder, "merge-base", "--is-ancestor", was.branchId, baseNow, extraEnvironment = environment).let { ancestryAnswer(it.ok, it.exit) }
     }
     return AfterMerge(gitStarted, open, heads, baseNow, was.baseId, was.branchId, landed, folder)
   }
 
   /**
    * How the merge ended, by what the repository says. [reason] is why git did not merge, for when nothing landed.
-   * A merge that this call left open is taken back when [cleanupOf] permits it, and read again. A second Stop does
-   * not cut this short.
+   * A merge that this call left open is taken back when [cleanupOf] permits it, once, and read again
+   * ([afterAbort]). A second Stop does not cut this short.
    */
   fun ended(reason: String, gitStarted: Boolean, gitRefused: Boolean): MergeResult {
     if (folder == null) return MergeResult.Refused(reason)
+    // Whether the abort ran, and whether git said that it failed. An abort that nobody heard the end of did not fail for sure.
+    var aborted = false
+    var abortFailed = false
     repeat(3) {
       try {
         var facts = readAfter(folder, gitStarted, gitRefused)
-        var cleanup = cleanupOf(facts)
-        if (cleanup == Cleanup.Abort) {
-          runGit(folder, "merge", "--abort", extraEnvironment = environment, gentleStopMs = GENTLE_STOP_MS)
+        var cleanup = if (aborted) afterAbort(facts, abortFailed) else cleanupOf(facts)
+        if (cleanup == Cleanup.Abort && !aborted) {
+          aborted = true
+          abortFailed = runGit(folder, "merge", "--abort", extraEnvironment = environment, gentleStopMs = GENTLE_STOP_MS).exit.let { it != null && it != 0 }
           facts = readAfter(folder, gitStarted, gitRefused)
-          cleanup = cleanupOf(facts)
+          cleanup = afterAbort(facts, abortFailed)
         }
         if (cleanup is Cleanup.Landed) return MergeResult.Done(was.branch, was.base, was.baseId, cleanup.to)
         if (cleanup == Cleanup.Nothing && !gitRefused) {
@@ -347,9 +366,10 @@ internal fun mergeBranch(
     afterMerge()
     // git ended and its answer could not be read to its end: a hook held the output open, or printed without end.
     val unread = run != null && !run.ok && (run.errors.endsWith(LEFT_BEHIND) || " printed more than " in run.errors)
-    val said = run?.let { it.output + "\n" + it.errors }.orEmpty()
+    // What git said, when it was heard to its end.
+    val heard = run?.takeIf { !timedOut && !unread }?.let { it.output + "\n" + it.errors }
     // When git itself said no, the merge was not made. The repository is asked when git said yes, and when nobody heard how it ended.
-    return ended(mergeRefusal(said, was.base, timedOut, stopped), gitStarted = gitStartedMerge(said), gitRefused = run != null && !run.ok && !timedOut && !unread)
+    return ended(mergeRefusal(heard.orEmpty(), was.base, timedOut, stopped), gitStarted = gitStartedMerge(heard), gitRefused = run != null && !run.ok && !timedOut && !unread)
   }
   catch (_: GitUnavailable) {
     return if (started && folder != null) MergeResult.Refused(uncertainText(was.base, folder)) else MergeResult.Refused("git was not found.")
@@ -358,7 +378,7 @@ internal fun mergeBranch(
     // Stop was pressed while j3 read the branches or waited for its turn. A merge that was made by then is a merge.
     Thread.interrupted()
     val reason = mergeRefusal("", was.base, timedOut = false, stopped = true)
-    return if (started) ended(reason, gitStarted = true, gitRefused = false) else MergeResult.Refused(reason)
+    return if (started) ended(reason, gitStarted = false, gitRefused = false) else MergeResult.Refused(reason)
   }
 }
 
@@ -454,7 +474,7 @@ class Merges(
     return result
   }
 
-  /** Stops the merge of the thread that runs: git and what it started are killed, and a merge left open is taken back. */
+  /** Stops the merge of the thread that runs: git and what it started are killed. Nobody heard git then, so what is left open is not taken back: the user is told to look. */
   fun stop(threadId: String) = synchronized(this) { runners[threadId]?.interrupt() }
 
   /** Takes back the question, or clears a result. A merge that is read or runs goes on. */
