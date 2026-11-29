@@ -317,21 +317,74 @@ private const val NAME_SCAN = 200
 
 private fun isWord(char: Char): Boolean = char.isLetterOrDigit() || char == '_'
 
+/** The most characters between the two quotes of a character: `'\\u0041'`. */
+private const val CHAR_SCAN = 8
+
+/**
+ * For each character of the Kotlin text [text], whether it stands in a string, in a character or in a comment. A
+ * string in one pair of quotes ends with its line. A string in three quotes and a comment end where they end, or
+ * with the text. A comment may hold comments. What stands in the braces of a string counts as the string. One pass.
+ */
+internal fun kotlinTextAndComments(text: String): BooleanArray {
+  val inside = BooleanArray(text.length)
+  fun mark(from: Int, until: Int): Int {
+    val end = minOf(until, text.length)
+    java.util.Arrays.fill(inside, from, end, true)
+    return end
+  }
+  var i = 0
+  while (i < text.length) {
+    val char = text[i]
+    i = when {
+      char == '/' && text.startsWith("//", i) -> mark(i, text.indexOf('\n', i).let { if (it < 0) text.length else it })
+      char == '/' && text.startsWith("/*", i) -> {
+        var depth = 1
+        var j = i + 2
+        while (j < text.length && depth > 0) {
+          when {
+            text.startsWith("/*", j) -> { depth++; j += 2 }
+            text.startsWith("*/", j) -> { depth--; j += 2 }
+            else -> j++
+          }
+        }
+        mark(i, j)
+      }
+      char == '"' && text.startsWith("\"\"\"", i) -> mark(i, text.indexOf("\"\"\"", i + 3).let { if (it < 0) text.length else it + 3 })
+      char == '"' -> {
+        var j = i + 1
+        while (j < text.length && text[j] != '"' && text[j] != '\n') j += if (text[j] == '\\' && j + 1 < text.length && text[j + 1] != '\n') 2 else 1
+        mark(i, if (j < text.length && text[j] == '"') j + 1 else j)
+      }
+      char == '\'' -> {
+        // A character: one sign, or a backslash and what it stands before, then the closing quote, soon.
+        var j = i + 1
+        val limit = minOf(text.length, i + 1 + CHAR_SCAN)
+        while (j < limit && text[j] != '\'' && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
+        if (j < limit && j > i + 1 && text[j] == '\'') mark(i, j + 1) else i + 1
+      }
+      else -> i + 1
+    }
+  }
+  return inside
+}
+
 /**
  * Where the names of the functions stand that the Kotlin text [code] declares, in order: `fun`, then perhaps types
  * of its own in `<>`, perhaps the type it is on and a dot, then the name, then `(`, all on one line. Lines too long
- * to colour are passed over. The work is bounded for each `fun`, so it grows with the length of the text only.
+ * to colour are passed over, and so is what stands in a string or in a comment, whatever colour a highlighter gives
+ * it. The work is bounded for each `fun`, so it grows with the length of the text only.
  */
 fun declaredFunctions(code: String): List<IntRange> {
   val lexed = withoutLongLines(code)
   val text = lexed.text
   val found = ArrayList<IntRange>()
+  val notCode = kotlinTextAndComments(text)
   var from = 0
   while (true) {
     val at = text.indexOf("fun", from)
     if (at < 0) break
     from = at + 3
-    if (at > 0 && isWord(text[at - 1])) continue
+    if (notCode[at] || (at > 0 && isWord(text[at - 1]))) continue
     var i = at + 3
     while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
     if (i == at + 3) continue
@@ -351,10 +404,10 @@ fun declaredFunctions(code: String): List<IntRange> {
     }
     val limit = minOf(text.length, i + NAME_SCAN)
     var j = i
-    while (j < limit && (isWord(text[j]) || text[j] in ".<>?, ")) j++
+    while (j < limit && (isWord(text[j]) || text[j] in ".<>?, \t")) j++
     if (j >= limit || text[j] != '(') continue
     var end = j
-    while (end > i && text[end - 1] == ' ') end--
+    while (end > i && (text[end - 1] == ' ' || text[end - 1] == '\t')) end--
     var begin = end
     while (begin > i && isWord(text[begin - 1])) begin--
     // The name is all that stands there, or what follows the dot after the type the function is on.

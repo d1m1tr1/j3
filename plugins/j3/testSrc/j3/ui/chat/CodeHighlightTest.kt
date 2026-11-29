@@ -257,6 +257,25 @@ class CodeHighlightTest {
     // A type of functions, a word that only begins so, and a name in ticks are none.
     assertEquals(emptyList<String>(), names("val a: (fun() -> Unit)? = null\nval funny = fun2(1)\nfun `odd name`() {}"))
     assertEquals(emptyList<String>(), names(""))
+    // A tab before the bracket, as a space is.
+    assertEquals(listOf("tabbed", "spaced"), names("fun tabbed\t(a: Int) {}\nfun spaced (a: Int) {}"))
+  }
+
+  @Test
+  fun `a declaration inside a string or a comment is no declaration, whatever colour it has`() {
+    fun names(code: String) = declaredFunctions(code).map { code.substring(it.first, it.last + 1) }
+    assertEquals(listOf("real"), names("// fun hidden() {}\nfun real() {}"))
+    assertEquals(listOf("real"), names("/* fun a() {}\n fun b() {} */ fun real() {}"))
+    // A comment in a comment ends where the outer one does.
+    assertEquals(listOf("real"), names("/* /* fun a() */ fun b() */\nfun real() {}"))
+    assertEquals(listOf("real"), names("val s = \"fun a() \\\" fun b()\"\nfun real() {}"))
+    assertEquals(listOf("real"), names("val s = \"\"\"\nfun a() {}\n\"quoted\" fun b()\n\"\"\"\nfun real() {}"))
+    // A quote as a character is no start of a string, and a slash alone starts no comment.
+    assertEquals(listOf("first", "second"), names("val q = '\"'; fun first() {}\nval d = 4 / 2; fun second() {}"))
+    assertEquals(listOf("first", "second"), names("val q = '\\''; fun first() {}\nval e = '\\\\'; fun second() {}"))
+    // A string that never ends hides the rest of its line only; a comment that never ends hides the rest.
+    assertEquals(listOf("after"), names("val s = \"fun a()\nfun after() {}"))
+    assertEquals(emptyList<String>(), names("/* fun a() {}\nfun b() {}"))
   }
 
   @Test
@@ -278,9 +297,14 @@ class CodeHighlightTest {
   @Test
   fun `the search for names is bounded on a text made to be slow, and passes over lines too long to colour`() {
     // Each `fun` is followed by a long run that could be a type and never ends in a name: the work stays linear.
-    val hostile = "fun ".repeat(49_000)
+    // The lines are below the limit of a line, so every `fun` of them is looked at.
+    val line = "fun ".repeat(1_000)
+    assertTrue(line.length < HIGHLIGHT_MAX_LINE)
+    val hostile = (line + "\n").repeat(49)
     val started = System.nanoTime()
     assertEquals(emptyList<IntRange>(), declaredFunctions(hostile))
+    assertEquals(emptyList<IntRange>(), declaredFunctions(("fun <".repeat(900) + "\n").repeat(40)))
+    assertEquals(emptyList<IntRange>(), declaredFunctions(("/* \" ' ".repeat(700) + "\n").repeat(40)))
     val wide = "fun " + "a, ".repeat(1_500) + "\n"
     declaredFunctions(wide.repeat(40))
     assertTrue((System.nanoTime() - started) / 1_000_000 < 3_000, "took ${(System.nanoTime() - started) / 1_000_000} ms")
