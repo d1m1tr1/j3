@@ -238,6 +238,12 @@ internal class FilesTab(
   /** The projects of j3 as they were last read, for the place that is every project. */
   private val known = MutableStateFlow<List<String>>(emptyList())
 
+  /** Whether the window is on screen. */
+  private val onScreen = MutableStateFlow(false)
+
+  /** The repositories of the thread whose conversation was last in front, with its id. */
+  private var threadRepos: Pair<String, List<j3.repos.Repo>>? = null
+
   /** The one folder that is shown; null when there is none, or several. */
   private val root: FilesRoot? get() = roots.singleOrNull()
 
@@ -325,11 +331,15 @@ internal class FilesTab(
     }
     scope.launch {
       // The projects of j3 are a file: read off the UI thread, when the place is told, and again with it.
-      place.collectLatest { known.value = runInterruptible(Dispatchers.IO) { projects() } }
+      // Only while the window is on screen, and again when it comes back: a hidden window reads nothing.
+      combine(place, onScreen) { _, shown -> shown }.collectLatest { shown -> if (shown) known.value = runInterruptible(Dispatchers.IO) { projects() } }
     }
     // A window that is hidden reads nothing; it reads again when it is back in sight.
     addHierarchyListener { event ->
-      if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) render()
+      if (event.changeFlags and java.awt.event.HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) {
+        onScreen.value = isShowing
+        render()
+      }
     }
     scope.launch {
       listWanted.collectLatest { key ->
@@ -358,8 +368,10 @@ internal class FilesTab(
       branchNote(repo.initialised, branch, head)?.let { notes[at] = it }
     }
     val all = below.map { it.second }
+    // A repository inside the folder has its files listed by itself: git names a submodule in its parent as one entry.
+    val inner = below.filter { it.first.isNotEmpty() }.map { (at, repo) -> at to if (repo.initialised) listFiles(Path.of(repo.root), limit) else emptyList() }
     return Listed(
-      listFiles(folder, limit), ignoredEntries(folder), root.threadId?.let { touchedOf(it, root.folder) }.orEmpty(),
+      withRepoFiles(listFiles(folder, limit), inner).take(limit), ignoredEntries(folder), root.threadId?.let { touchedOf(it, root.folder) }.orEmpty(),
       // Changes are known for the folder of a thread only: a project with no thread in front has no Changed and no legend.
       repository = root.threadId != null && (Files.exists(folder.resolve(".git")) || below.isNotEmpty()),
       notes = notes, repos = below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
@@ -498,7 +510,8 @@ internal class FilesTab(
     tree.isRootVisible = roots.size == 1
     tree.showsRootHandles = true
     pillRow.isVisible = roots.isNotEmpty()
-    val work = if (roots.isEmpty() || !isShowing) null else ListKey(roots, (thread?.folderReads ?: 0) + ownReads, place.value?.repos.orEmpty())
+    (place.value as? j3.repos.Place.Thread)?.let { threadRepos = it.threadId to it.repos }
+    val work = if (roots.isEmpty() || !isShowing) null else ListKey(roots, (thread?.folderReads ?: 0) + ownReads, placeRepos(place.value, about, threadRepos))
     // Set also when there is nothing to read: a read that is on its way for what the window has left is dropped.
     listWanted.value = work
     // The colours follow the changes, also when the list of files is the same; so do the switch and the selection.
@@ -526,7 +539,7 @@ internal class FilesTab(
     val home = System.getProperty("user.home")
     val query = filter.text.trim()
     val keys = roots.mapNotNull { root ->
-      read[root.key]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), it.touched) }
+      read[root.key]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), it.touched, it.notes, it.repos) }
     }
     // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
     if (keys == built) {

@@ -41,6 +41,7 @@ import j3.workspace.J3Workspace
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import org.jetbrains.jewel.bridge.JewelComposePanel
 import java.beans.PropertyChangeListener
@@ -65,6 +66,16 @@ fun pageHeading(level: Int): HeadingLook = when (level) {
   2 -> HeadingLook(15f, bold = true, rule = false, above = 4, below = 0)
   3 -> HeadingLook(14f, bold = true, rule = false, above = 4, below = 0)
   else -> HeadingLook(13f, bold = true, rule = false, above = 2, below = 0)
+}
+
+/** A preview draws this much of a file at most: the whole of a long one would hold the window up with every key. */
+const val PREVIEW_MAX_CHARS = 200_000
+
+/** What of [text] the preview draws: all of it up to [max] characters, else its start up to the end of a line, and whether it was cut. */
+fun previewText(text: String, max: Int = PREVIEW_MAX_CHARS): Pair<String, Boolean> {
+  if (text.length <= max) return text to false
+  val line = text.lastIndexOf('\n', max - 1)
+  return (if (line > 0) text.substring(0, line + 1) else text.substring(0, max)) to true
 }
 
 private const val LAYOUT_KEY = "j3.markdown.layout"
@@ -171,12 +182,12 @@ internal class MarkdownPreview(private val file: VirtualFile, document: Document
 
   @OptIn(FlowPreview::class)
   private val panel: JComponent by lazy {
-    val first = text.value.toString()
-    // What is typed is drawn a moment after the last key, not with each one.
-    val settled = text.debounce(150).map { it.toString() }
+    val first = previewText(text.value.toString())
+    // What is typed is drawn a moment after the last key, not with each one; the text is made ready off the UI thread.
+    val settled = text.debounce(150).map { previewText(it.toString()) }.flowOn(kotlinx.coroutines.Dispatchers.Default)
     JewelComposePanel {
       val shown by settled.collectAsState(first)
-      PreviewPage(shown)
+      PreviewPage(shown.first, cut = shown.second)
     }
   }
 
@@ -194,13 +205,17 @@ internal class MarkdownPreview(private val file: VirtualFile, document: Document
 
 /** The page of a preview: the text of the file as Markdown, 16 above and below and 24 beside it, scrolling. */
 @Composable
-internal fun PreviewPage(markdown: String) {
+internal fun PreviewPage(markdown: String, cut: Boolean = false) {
   ProvideChatMarkdown {
     PageMarkdown(::pageHeading) {
       Box(Modifier.fillMaxSize().background(j3.ui.shadeColor(j3.ui.J3Palette.panel))) {
         SelectionContainer {
           Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp)) {
             MarkdownMessage(markdown)
+            if (cut) org.jetbrains.jewel.ui.component.Text(
+              "The preview ends here: it shows the first $PREVIEW_MAX_CHARS characters of the file. The source has all of it.",
+              color = org.jetbrains.jewel.foundation.theme.JewelTheme.globalColors.text.info, modifier = Modifier.padding(top = 12.dp),
+            )
           }
         }
       }

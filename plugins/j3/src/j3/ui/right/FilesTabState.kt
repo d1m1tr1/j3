@@ -233,6 +233,8 @@ fun withFoldersAbove(paths: Set<String>): Set<String> {
 data class TreeKey(
   val paths: List<String>, val ignored: List<String>, val changes: List<FileChange>, val show: FilesShow, val query: String, val root: RootRow,
   val touched: Set<String>,
+  /** The branches of the repositories in the folder, and what each is called: another branch is another tree. */
+  val notes: Map<String, String> = emptyMap(), val repos: List<Pair<String, String>> = emptyList(),
 )
 
 /** The files among [paths] that [query] finds, best first, as rows named by their whole paths. */

@@ -30,4 +30,15 @@ class MarkdownFileEditorTest {
     // No heading is smaller than the text.
     assertTrue((3..6).all { pageHeading(it).size in 13f..15f })
   }
+
+  @Test
+  fun `a long file is previewed from its start, up to the end of a line, and says so`() {
+    assertEquals("short" to false, previewText("short", 100))
+    val long = "line one\nline two\nline three\n"
+    assertEquals("line one\nline two\n" to true, previewText(long, 20))
+    // A first line longer than the room is cut where the room ends.
+    assertEquals("aaaa" to true, previewText("aaaaaaaa", 4))
+    assertEquals(long to false, previewText(long, long.length))
+    assertTrue(PREVIEW_MAX_CHARS >= 100_000)
+  }
 }

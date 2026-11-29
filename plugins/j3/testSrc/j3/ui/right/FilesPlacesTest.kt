@@ -105,4 +105,34 @@ class FilesPlacesTest {
   fun `the changes of every repository of a thread are told from its folder`() {
     assertEquals(listOf(change("backend/src/A.kt"), change("x.kt")), underRoot("/work/s", listOf("/work/s/backend" to listOf(change("src/A.kt")), "/work/s" to listOf(change("x.kt")), "/other" to listOf(change("y.kt")))))
   }
+
+  @Test
+  fun `the files of a repository inside the root are listed in its place`() {
+    // The root's own list names a submodule as one entry, and nothing in it.
+    val root = listOf("README.md", "libs/proto", "src/a.kt")
+    assertEquals(
+      listOf("README.md", "libs/proto/p.proto", "libs/proto/sub/q.proto", "src/a.kt"),
+      withRepoFiles(root, listOf("libs/proto" to listOf("p.proto", "sub/q.proto"))),
+    )
+    // A repository that was not read, as one that is not initialised, keeps no entry of its own: it is a row by its note.
+    assertEquals(listOf("README.md", "src/a.kt"), withRepoFiles(root, listOf("libs/proto" to emptyList())))
+    assertEquals(root, withRepoFiles(root, emptyList()))
+    // A walked folder has the files already: none is listed twice.
+    assertEquals(listOf("backend/a.kt", "web/b.ts"), withRepoFiles(listOf("backend/a.kt", "web/b.ts"), listOf("backend" to listOf("a.kt"), "web" to listOf("b.ts"))))
+  }
+
+  @Test
+  fun `the repositories of a thread stay its own while a file of it is in front`() {
+    val own = listOf(repo("/trees/t1", "/work/j3"), repo("/trees/t1/libs/proto", "/work/j3", RepoKind.SUBMODULE))
+    val ofProject = listOf(repo("/work/j3", "/work/j3"))
+    val thread = Place.Thread("T1", "/work/j3", "/trees/t1", own)
+    assertEquals(own, placeRepos(thread, null, null))
+    // No conversation is in front: the place is every project, and the tree is still the thread's.
+    val about = FilesRoot("T1", "T1", "/work/j3", "j3", "/trees/t1")
+    assertEquals(own, placeRepos(Place.All(ofProject), about, "T1" to own))
+    // What was remembered is of another thread: it is not used.
+    assertEquals(ofProject, placeRepos(Place.All(ofProject), about, "T9" to own))
+    assertEquals(ofProject, placeRepos(Place.All(ofProject), null, "T1" to own))
+    assertEquals(emptyList<Repo>(), placeRepos(null, null, null))
+  }
 }
