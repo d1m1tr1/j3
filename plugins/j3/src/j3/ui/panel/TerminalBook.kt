@@ -179,3 +179,45 @@ internal class ShellEnd<C : Any>(private val close: (C) -> Unit) {
     try { close(mine) } catch (_: Exception) {}
   }
 }
+
+/** Where a terminal starts, or why none does. */
+sealed interface StartFolder {
+  /** [folder] is the real path, with every link resolved: the shell is started there, and nowhere else. */
+  data class Start(val folder: String) : StartFolder
+  data class Refused(val reason: String) : StartFolder
+}
+
+/**
+ * Whether a terminal starts in the folder [wanted]. [real] is that folder with its links resolved, null when it is
+ * not there; [isDir] says it is a folder; [ownerReal] is the folder of the owner, the thread's or the project's,
+ * resolved the same way. The folder must be there, be a folder, and lie in the folder of its owner after the links
+ * are resolved. Else no shell starts: the platform would start one in a folder above, or in the home folder.
+ */
+fun startFolder(wanted: String, real: String?, isDir: Boolean, ownerReal: String?): StartFolder {
+  val name = j3.repos.folderName(wanted)
+  if (real == null || !isDir || ownerReal == null) return StartFolder.Refused("$name is gone")
+  if (real != ownerReal && !real.startsWith(ownerReal.trimEnd('/') + "/")) return StartFolder.Refused("$name now leads outside ${j3.repos.folderName(ownerReal)}")
+  return StartFolder.Start(real)
+}
+
+/**
+ * Whether the owner of terminals still has a use for them. A project, while it is among the [projects] of j3. A
+ * thread, while it is there ([threadThere]), not [settled], and not being deleted.
+ */
+fun ownerAlive(owner: String, projects: Set<String>, threadThere: Boolean, settled: Boolean, deleting: Boolean): Boolean {
+  val project = j3.ui.windows.ownerProject(owner)
+  return if (project != null) project in projects else threadThere && !settled && !deleting
+}
+
+/**
+ * The terminal of the tab that was in front before the tabs were made to fit the [listed] terminals; null when its
+ * tab is gone. A tab that the window brings to the front by itself, in place of one that was removed, is not the
+ * user's choice.
+ */
+fun selectedBefore(selected: Int?, listed: List<Int>): Int? = selected?.takeIf { it in listed }
+
+/**
+ * Whether a shell did not start where it was meant to: it [reported] another folder than the [proven] one, and the
+ * proven folder is not there any more ([provenThere]). A shell that only went elsewhere by its own start-up files is left alone.
+ */
+fun startedElsewhere(reported: String?, proven: String, provenThere: Boolean): Boolean = reported != null && reported != proven && !provenThere

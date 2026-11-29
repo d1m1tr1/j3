@@ -211,6 +211,8 @@ internal class TerminalWindow(
     // The colour dot of the project, when the terminals that are open are of more than one.
     val dots = terminalDots(terminals.owners().map(::projectOf))
     (toolWindow as? ToolWindowEx)?.emptyText?.text = message
+    // The tab in front before any tab is taken away: the window puts another one in front by itself when that one goes.
+    val chosen = j3.ui.panel.selectedBefore(manager.selectedContent?.getUserData(TERMINAL_ID), entries.map { it.id })
     syncing = true
     try {
       for (tab in tabs()) {
@@ -238,7 +240,7 @@ internal class TerminalWindow(
         for (id in order) byId[id]?.let { manager.addContent(it) }
         byId[standing]?.let { manager.setSelectedContent(it) }
       }
-      val toFront = terminalToFront(allThreads.value, manager.selectedContent?.getUserData(TERMINAL_ID), shown?.id, order)
+      val toFront = terminalToFront(allThreads.value, chosen, shown?.id, order)
       tabs().firstOrNull { toFront != null && it.getUserData(TERMINAL_ID) == toFront }?.let { manager.setSelectedContent(it) }
     }
     finally {

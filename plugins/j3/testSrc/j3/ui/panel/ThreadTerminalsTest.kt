@@ -222,4 +222,61 @@ class ThreadTerminalsTest {
     assertEquals(j3.ui.windows.projectOwner("/p/s"), book.ownerOf(ofProject.id))
     assertNull(book.ownerOf(999))
   }
+
+  @Test
+  fun `a terminal starts in the real folder, when that is a folder inside the folder of its owner`() {
+    assertEquals(StartFolder.Start("/p/app"), startFolder("/p/app", real = "/p/app", isDir = true, ownerReal = "/p/app"))
+    assertEquals(StartFolder.Start("/p/app/backend"), startFolder("/p/app/backend", real = "/p/app/backend", isDir = true, ownerReal = "/p/app"))
+    // A link that stays inside: the shell starts where the link leads.
+    assertEquals(StartFolder.Start("/p/app/real"), startFolder("/p/app/link", real = "/p/app/real", isDir = true, ownerReal = "/p/app"))
+  }
+
+  @Test
+  fun `no terminal starts in a folder that is gone, that is a file, or that leads outside its owner`() {
+    assertEquals(StartFolder.Refused("backend is gone"), startFolder("/p/app/backend", real = null, isDir = false, ownerReal = "/p/app"))
+    assertEquals(StartFolder.Refused("backend is gone"), startFolder("/p/app/backend", real = "/p/app/backend", isDir = false, ownerReal = "/p/app"))
+    assertEquals(StartFolder.Refused("backend now leads outside app"), startFolder("/p/app/backend", real = "/elsewhere", isDir = true, ownerReal = "/p/app"))
+    // A folder beside the owner whose name only begins like it is outside too.
+    assertEquals(StartFolder.Refused("backend now leads outside app"), startFolder("/p/app/backend", real = "/p/app-old/backend", isDir = true, ownerReal = "/p/app"))
+    // The owner itself is gone.
+    assertEquals(StartFolder.Refused("app is gone"), startFolder("/p/app", real = null, isDir = false, ownerReal = null))
+    assertEquals(StartFolder.Refused("backend is gone"), startFolder("/p/app/backend", real = "/p/app/backend", isDir = true, ownerReal = null))
+  }
+
+  @Test
+  fun `a project that is removed ends its terminals, and a start that is still on its way is dropped`() {
+    val ended = ArrayList<String>()
+    val book = TerminalBook<String>({ it }, { ended += it })
+    val owner = j3.ui.windows.projectOwner("/p/app")
+    book.open(owner, "/p/app", "zsh")
+    book.open("thread-1", "/p/other", "zsh")
+    fun alive(projects: Set<String>, id: String) = ownerAlive(id, projects, threadThere = id == "thread-1", settled = false, deleting = false)
+    book.retain { alive(setOf("/p/app"), it) }
+    assertEquals(emptyList<String>(), ended)
+    book.retain { alive(emptySet(), it) }
+    assertEquals(listOf("/p/app"), ended)
+    assertEquals(setOf("thread-1"), book.threads())
+    // A start that was asked for before the project went asks again before it opens anything.
+    org.junit.jupiter.api.Assertions.assertFalse(alive(emptySet(), owner))
+    // A thread ends as before: settled, deleted, or gone.
+    org.junit.jupiter.api.Assertions.assertFalse(ownerAlive("t", emptySet(), threadThere = true, settled = true, deleting = false))
+    org.junit.jupiter.api.Assertions.assertFalse(ownerAlive("t", emptySet(), threadThere = true, settled = false, deleting = true))
+    org.junit.jupiter.api.Assertions.assertFalse(ownerAlive("t", emptySet(), threadThere = false, settled = false, deleting = false))
+  }
+
+  @Test
+  fun `after the thread of the selected terminal settles, the terminal of the thread in front comes to the front`() {
+    // The tab that was in front before the tabs were made to fit is gone: whatever tab the window picked by itself is not the user's choice.
+    assertEquals(2, j3.ui.windows.terminalToFront(all = true, selected = selectedBefore(9, listOf(1, 2, 7)), wanted = 2, listed = listOf(1, 2, 7)))
+    assertEquals(9, selectedBefore(9, listOf(1, 9)))
+    org.junit.jupiter.api.Assertions.assertNull(selectedBefore(null, listOf(1)))
+  }
+
+  @Test
+  fun `a shell that reports another folder is ended only when the folder it was started in is gone`() {
+    org.junit.jupiter.api.Assertions.assertTrue(startedElsewhere("/Users/me", "/p/app", provenThere = false))
+    org.junit.jupiter.api.Assertions.assertFalse(startedElsewhere("/Users/me", "/p/app", provenThere = true))
+    org.junit.jupiter.api.Assertions.assertFalse(startedElsewhere("/p/app", "/p/app", provenThere = false))
+    org.junit.jupiter.api.Assertions.assertFalse(startedElsewhere(null, "/p/app", provenThere = false))
+  }
 }

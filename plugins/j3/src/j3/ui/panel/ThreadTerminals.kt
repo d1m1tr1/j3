@@ -46,6 +46,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   /** Why the last terminal asked for could not be started: the thread, and the reason. */
   val problem: StateFlow<Pair<String, String>?> = _problem
 
+  /** The projects of j3 as the file last said; null before it was read. Declared before `init`, whose coroutines use it. */
+  @Volatile
+  private var projects: Set<String>? = null
+
   init {
     scope.launch {
       // A thread that was settled or deleted has no use for its terminals: they end, with their shells.
@@ -53,13 +57,53 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         withContext(Dispatchers.EDT) { if (book.threads().isNotEmpty()) book.retain(::alive) }
       }
     }
+    scope.launch {
+      // A project that was removed from j3 has no use for its terminals either. The list is a small file: it is read off the UI thread.
+      while (true) {
+        kotlinx.coroutines.delay(PROJECTS_EVERY_MS)
+        val owned = withContext(Dispatchers.EDT) { book.threads().any { j3.ui.windows.ownerProject(it) != null } }
+        if (!owned) continue
+        projects = withContext(Dispatchers.IO) { runCatching { j3.projects.J3Projects().list().toSet() }.getOrNull() } ?: continue
+        withContext(Dispatchers.EDT) { book.retain(::alive) }
+      }
+    }
   }
 
-  private fun alive(threadId: String): Boolean {
-    // A terminal of a project, with no thread, ends when j3 closes.
-    if (j3.ui.windows.ownerProject(threadId) != null) return true
-    val thread = sessions.store.get(threadId)
-    return thread != null && thread.state != ThreadState.SETTLED && !sessions.isDeleting(threadId)
+  private fun alive(owner: String): Boolean {
+    val thread = if (j3.ui.windows.ownerProject(owner) != null) null else sessions.store.get(owner)
+    // Before the list of projects was read once, a project counts as there.
+    return ownerAlive(owner, projects ?: setOfNotNull(j3.ui.windows.ownerProject(owner)), thread != null, thread?.state == ThreadState.SETTLED, sessions.isDeleting(owner))
+  }
+
+  /** The folder of [owner]: that of the project, or the folder the thread works in. */
+  private fun ownerFolder(owner: String): String? = j3.ui.windows.ownerProject(owner) ?: sessions.store.get(owner)?.workDir
+
+  /** Looks at [wanted] on the disk at this moment, for a terminal of [owner]. Not for the UI thread. */
+  private fun proven(owner: String, wanted: String): StartFolder {
+    fun real(path: String?) = path?.let { runCatching { Path.of(it).toRealPath().toString() }.getOrNull() }
+    val there = real(wanted)
+    // The list of projects is read here too: a start that is on its way when its project is removed is dropped.
+    if (j3.ui.windows.ownerProject(owner) != null) runCatching { j3.projects.J3Projects().list().toSet() }.getOrNull()?.let { projects = it }
+    return startFolder(wanted, there, there != null && Files.isDirectory(Path.of(there)), real(ownerFolder(owner)))
+  }
+
+  /**
+   * Looks at what the shell of [entry] reports once it runs. A shell that is not where it was started, because the
+   * folder went in the moment between the look and the start, is ended: the platform puts such a shell elsewhere.
+   */
+  private fun watchStart(owner: String, entry: TerminalEntry<RunningTerminal>, folder: String) {
+    entry.widget.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
+      scope.launch(Dispatchers.IO) {
+        val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process ?: return@launch
+        val reported = runCatching { com.intellij.openapi.components.service<org.jetbrains.plugins.terminal.arrangement.ProcessInfoUtil>().getCurrentWorkingDirectory(process) }.getOrNull()
+          ?.let { runCatching { Path.of(it).toRealPath().toString() }.getOrDefault(it) }
+        if (!startedElsewhere(reported, folder, Files.isDirectory(Path.of(folder)))) return@launch
+        withContext(Dispatchers.EDT) {
+          book.close(owner, entry.id)
+          _problem.value = owner to "${j3.repos.folderName(folder)} is gone"
+        }
+      }
+    }
   }
 
   fun of(threadId: String): List<TerminalEntry<RunningTerminal>> = book.of(threadId)
@@ -80,17 +124,18 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
    */
   fun openIn(owner: String, folder: String, name: String, then: (TerminalEntry<RunningTerminal>?) -> Unit = {}) {
     scope.launch {
-      val there = withContext(Dispatchers.IO) { Files.isDirectory(Path.of(folder)) }
+      val start = withContext(Dispatchers.IO) { proven(owner, folder) }
       withContext(Dispatchers.EDT) {
         val entry = when {
           project.isDisposed || !alive(owner) -> null
-          !there -> {
-            _problem.value = owner to "The folder $folder is not there, so no terminal was started."
+          start is StartFolder.Refused -> {
+            _problem.value = owner to start.reason
             null
           }
           else -> try {
             _problem.value = null
-            book.open(owner, folder, name)
+            val real = (start as StartFolder.Start).folder
+            book.open(owner, real, name).also { watchStart(owner, it, real) }
           }
           catch (e: Exception) {
             _problem.value = owner to "The terminal could not be started: ${e.message ?: e.javaClass.simpleName}"
@@ -113,7 +158,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   fun open(threadId: String, name: String? = null, command: String? = null, then: (TerminalEntry<RunningTerminal>?) -> Unit = {}) {
     scope.launch {
       fun folderNow() = sessions.store.get(threadId)?.workDir
-      val settled = withContext(Dispatchers.IO) { settledFolder(::folderNow) { Files.isDirectory(Path.of(it)) } }
+      val (settled, start) = withContext(Dispatchers.IO) {
+        val settled = settledFolder(::folderNow) { Files.isDirectory(Path.of(it)) }
+        settled to settled?.first?.let { proven(threadId, it) }
+      }
       withContext(Dispatchers.EDT) {
         val folder = settled?.first
         val entry = when {
@@ -123,13 +171,16 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
             _problem.value = threadId to "The thread's folder changed while the terminal was started. Try again."
             null
           }
-          !settled.second -> {
-            _problem.value = threadId to "The folder $folder is not there, so no terminal was started."
+          start !is StartFolder.Start -> {
+            _problem.value = threadId to ((start as? StartFolder.Refused)?.reason ?: "${j3.repos.folderName(folder)} is gone")
             null
           }
           else -> try {
             _problem.value = null
-            book.open(threadId, folder, name ?: j3.ui.windows.terminalTabName(shellName(), sessions.store.get(threadId)?.title, null)).also { if (command != null) it.widget.widget.sendCommandToExecute(command) }
+            book.open(threadId, start.folder, name ?: j3.ui.windows.terminalTabName(shellName(), sessions.store.get(threadId)?.title, null)).also {
+              watchStart(threadId, it, start.folder)
+              if (command != null) it.widget.widget.sendCommandToExecute(command)
+            }
           }
           catch (e: Exception) {
             _problem.value = threadId to "The terminal could not be started: ${e.message ?: e.javaClass.simpleName}"
@@ -189,6 +240,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
 
   private companion object {
     const val CHECK_EVERY_MS = 500L
+    const val PROJECTS_EVERY_MS = 2_000L
     const val SHELL_START_WAIT_MS = 15_000L
   }
 }
