@@ -103,14 +103,15 @@ fun underRoot(root: String, perRepo: List<Pair<String, List<FileChange>>>): List
 /**
  * The files of a root with those of the repositories inside it: [perRepo] are the files of each, by its path from
  * the root and from its own top. The root's own list names such a repository as one entry with nothing in it, as
- * git lists a submodule: that entry goes, and the repository's files stand in its place. No file is listed twice.
+ * git lists a submodule: that entry goes, and the repository's files stand in its place. So does the list of a
+ * repository for one inside it, at any depth. No file is listed twice.
  */
 fun withRepoFiles(rootPaths: List<String>, perRepo: List<Pair<String, List<String>>>): List<String> {
   if (perRepo.isEmpty()) return rootPaths
   val entries = perRepo.mapTo(HashSet()) { it.first }
   val all = java.util.TreeSet<String>()
   for (path in rootPaths) if (path !in entries) all += path
-  for ((at, files) in perRepo) for (file in files) all += "$at/$file"
+  for ((at, files) in perRepo) for (file in files) if ("$at/$file" !in entries) all += "$at/$file"
   return all.toList()
 }
 

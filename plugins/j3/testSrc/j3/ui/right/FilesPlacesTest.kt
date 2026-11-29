@@ -164,4 +164,21 @@ class FilesPlacesTest {
     assertEquals("now leads elsewhere", LEADS_ELSEWHERE)
     assertEquals(listOf(FileNode("libs", "libs", folder = true, note = LEADS_ELSEWHERE), FileNode("a.kt", "a.kt", folder = false)), fileTree(listOf("a.kt"), emptyList(), notes = mapOf("libs" to LEADS_ELSEWHERE)))
   }
+
+  @Test
+  fun `a repository inside a repository inside the root is listed once`() {
+    // Each list names the repository inside it as one entry: the root names a, and a names b.
+    val merged = withRepoFiles(listOf("README.md", "a"), listOf("a" to listOf("b", "y.kt"), "a/b" to listOf("x.kt")))
+    assertEquals(listOf("README.md", "a/b/x.kt", "a/y.kt"), merged)
+    val tree = fileTree(merged, emptyList(), notes = mapOf("a" to "main", "a/b" to "main"))
+    val a = tree.single { it.name == "a" }
+    // One folder row b, and no file row b.
+    assertEquals(listOf("b" to true, "y.kt" to false), a.children.map { it.name to it.folder })
+    assertEquals(listOf("x.kt"), a.children[0].children.map { it.name })
+    // At any depth, and whatever the order of the lists; a repository with nothing read is no file row either.
+    val deep = listOf("a/b/c" to listOf("z.kt"), "a/b" to listOf("c", "x.kt"), "a" to listOf("b"), "d" to listOf("e"), "d/e" to emptyList())
+    assertEquals(listOf("a/b/c/z.kt", "a/b/x.kt"), withRepoFiles(listOf("a", "d"), deep))
+    // A file whose name starts like a repository's stays.
+    assertEquals(listOf("a/b.kt", "a/b/x.kt"), withRepoFiles(listOf("a"), listOf("a" to listOf("b", "b.kt"), "a/b" to listOf("x.kt"))))
+  }
 }
