@@ -53,6 +53,8 @@ class WorkLogTest {
   fun `a tool row draws the characters that are not drawn by their number, as the card does`() {
     assertEquals("Ran" to "rm -rf b⟨U+00AD⟩uild", line(tool("1", "rm -rf b\u00ADuild", "execute")).let { it.verb to it.target })
     assertEquals("Fetch ⟨U+202E⟩the page", line(tool("1", "Fetch \u202Ethe page", "other")).verb)
+    // A path too.
+    assertEquals("src/a⟨U+200B⟩.kt", line(tool("1", "Read", "read", paths = listOf("$dir/src/a\u200B.kt"))).target)
   }
 
   @Test

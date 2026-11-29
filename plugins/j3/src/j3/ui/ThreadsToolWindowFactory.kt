@@ -295,17 +295,11 @@ internal class ThreadsController(private val project: Project, private val scope
     val visible = project.service<ThreadPanelController>().visible
     var last: j3.repos.ThreadRef? = null
     combine(visible, sessions.store.revision.sample(FRONT_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }.collect { id ->
-      // The chooser as this look sees it: a pick of the user after this moment drops what is decided here.
-      val seen = chooser.seen()
       val ref = id?.let { sessions.store.get(it) }?.let(::refOf)
-      val follows = j3.repos.chooserFollows(ref, last, seen.frontAtChoice)
-      // Another thread came to the front: the choice was not made with it in sight.
-      if (id != seen.frontAtChoice) chooser.forgetFront(seen)
+      val before = last
       last = ref
-      if (!follows) return@collect
-      val next = j3.repos.filterAfterFront(ref, seen.filter)
-      // Only while that thread is still in front, and the chooser is as it was looked at.
-      if (next != seen.filter && visible.value == id && chooser.follow(seen, next)) {
+      // Only while that thread is still in front, and the chooser is as this look saw it ([j3.repos.ProjectChooser.look]).
+      if (chooser.look(ref, before, inFrontNow = visible.value)) {
         refresh()
         _choices.value = readChoices()
       }

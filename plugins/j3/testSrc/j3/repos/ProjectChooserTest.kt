@@ -54,4 +54,27 @@ class ProjectChooserTest {
     chooser.forgetFront(chooser.seen())
     assertNull(chooser.seen().frontAtChoice)
   }
+
+  @Test
+  fun `a look at a thread that is no longer in front decides nothing and forgets nothing`() {
+    val chooser = ProjectChooser()
+    val a = ThreadRef("t-a", "/p/a")
+    val b = ThreadRef("t-b", "/p/b")
+    // B is in front; the user picks C. A look at A, from before B came, arrives late.
+    chooser.pick("/p/c", front = "t-b")
+    assertFalse(chooser.look(a, last = null, inFrontNow = "t-b"))
+    assertEquals("t-b", chooser.seen().frontAtChoice)
+    // The look at B that follows keeps the pick: it was made with B in sight.
+    assertFalse(chooser.look(b, last = a, inFrontNow = "t-b"))
+    assertEquals("/p/c", chooser.filter.value)
+  }
+
+  @Test
+  fun `a look at a thread of another project that came to the front moves the chooser`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-a")
+    val b = ThreadRef("t-b", "/p/b")
+    assertTrue(chooser.look(b, last = ThreadRef("t-a", "/p/a"), inFrontNow = "t-b"))
+    assertEquals("/p/b", chooser.filter.value)
+  }
 }

@@ -93,6 +93,19 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `a first read that fails ends the loading and says so`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      val model = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background, allAgents = { throw IllegalStateException("broken") })
+      val shown = model.await { !it.loading }
+      assertEquals(THREAD_NOT_READ, shown.readProblem)
+      assertFalse(shown.canSend)
+    }
+  }
+
+  @Test
   fun `the first state is loading and holds no text`() {
     val state = loadingChatState("Replay", AgentDefinitions.replay.modes)
     assertTrue(state.loading)

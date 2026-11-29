@@ -263,7 +263,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       if (follow && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
     }
     Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { sight.view = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }) {
-      if (state.items.isEmpty()) {
+      if (state.readProblem != null) {
+        Text(state.readProblem!!, color = JewelTheme.globalColors.text.info, modifier = Modifier.align(Alignment.Center))
+      }
+      else if (state.items.isEmpty()) {
         Text("Say what you want done. ${state.agentName} will work in this thread's project folder.",
              color = JewelTheme.globalColors.text.info, modifier = Modifier.align(Alignment.Center))
       }

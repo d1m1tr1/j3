@@ -115,7 +115,12 @@ data class ChatState(
   val placeHasBranch: Boolean = false,
   /** True until the thread was first read off the caller's thread: the tab shows its empty ground and no text. */
   val loading: Boolean = false,
+  /** Why the thread could not be read; null when it was. The tab says it in place of the conversation. */
+  val readProblem: String? = null,
 )
+
+/** What the tab says when its thread could not be read. */
+const val THREAD_NOT_READ = "This thread could not be read. Close the tab and open it again."
 
 /** What the tab shows before the thread was first read: the empty ground, no text, nothing to send. */
 fun loadingChatState(agentName: String, modes: List<PermissionMode>): ChatState = ChatState(
@@ -221,7 +226,19 @@ class ChatViewModel(
   // The first read can load the transcript from its file under the store's lock: not in the constructor, which runs on
   // the UI thread. Until it is done the tab shows its empty ground.
   private val _state = MutableStateFlow(loadingChatState(agentName, modes))
-  private fun refresh() = synchronized(refreshLock) { _state.value = read() }
+  private fun refresh() = synchronized(refreshLock) {
+    _state.value = try {
+      read()
+    }
+    catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      // The kind of failure only: its message can hold anything.
+      com.intellij.openapi.diagnostic.Logger.getInstance(ChatViewModel::class.java).warn("j3 chat: the thread could not be read (${e.javaClass.simpleName})")
+      _state.value.copy(loading = false, readProblem = THREAD_NOT_READ, canSend = false)
+    }
+  }
   val state: StateFlow<ChatState> = _state
 
   init {

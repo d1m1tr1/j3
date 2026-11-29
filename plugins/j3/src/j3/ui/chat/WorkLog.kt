@@ -311,7 +311,7 @@ fun workLog(
           // The other files are counted, and the ones that are not in the folder are said not to be.
           val others = tool.paths.size - 1
           val outside = tool.paths.drop(1).take(OTHER_PATHS).count { isOutside(shownPath(it, workDir, home)) }
-          plain(shownPath(path, workDir, home), TARGET_LIMIT, oneLine = true) + (if (others > 0) " +$others" else "") + (if (outside > 0) ", $outside outside" else "")
+          plain(visible(shownPath(path, workDir, home).take(TITLE_LOOKED_AT)), TARGET_LIMIT, oneLine = true) + (if (others > 0) " +$others" else "") + (if (outside > 0) ", $outside outside" else "")
         }
         else plain(dropWord(start, "Read", "Edit", "Write", "Delete", "Move"), TARGET_LIMIT, oneLine = true)
       // The skill, and after it the plugin it is of: `brainstorming · Superpowers`.
