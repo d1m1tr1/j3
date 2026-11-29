@@ -40,6 +40,19 @@ fun buttonLook(main: Boolean, on: Boolean, enabled: Boolean, hover: Boolean, dar
 }
 
 /**
+ * [text] as it is drawn in [room], measured by [measure]: whole when it fits, else as much of its start as fits
+ * with `…` after it, the dots alone when no letter fits beside them, and nothing when not even they do.
+ */
+fun clipped(text: String, room: Int, measure: (String) -> Int): String {
+  if (text.isEmpty() || measure(text) <= room) return text
+  for (kept in text.length - 1 downTo 1) {
+    val cut = text.substring(0, kept).trimEnd() + "…"
+    if (measure(cut) <= room) return cut
+  }
+  return if (measure("…") <= room) "…" else ""
+}
+
+/**
  * A button as the boards draw one: its words in a thin rounded outline. [main] fills it with the accent, for the
  * one main act of a row. [small] is the size of a control of a toolbar. [bare] has no outline: `Cancel`.
  * While [on] is true the button is filled as a choice that is picked.
@@ -89,7 +102,6 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
   override fun paintComponent(g: Graphics) {
     val g2 = smooth(g)
     try {
-      com.intellij.ide.ui.UISettings.setupAntialiasing(g2)
       val arc = JBUI.scale(6) * 2
       // A disabled button is drawn from its look alone; an enabled one in the colours of the theme, as before.
       val off = if (isEnabled) null else buttonLook(main, on, enabled = false, hover = false, dark = !com.intellij.ui.JBColor.isBright())
@@ -123,12 +135,14 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
         else -> UIUtil.getLabelForeground()
       }
       g2.font = font
-      val metrics = g2.fontMetrics
+      // Measured as the button's size was, and drawn by the painter the platform's own buttons use, with their smoothing.
+      val metrics = getFontMetrics(font)
       val box = insets
-      val words = text.orEmpty()
-      val x = box.left + (width - box.left - box.right - metrics.stringWidth(words)) / 2
+      val room = width - box.left - box.right
+      val words = clipped(text.orEmpty(), room, metrics::stringWidth)
+      val x = box.left + (room - metrics.stringWidth(words)) / 2
       val y = box.top + (height - box.top - box.bottom - metrics.height) / 2 + metrics.ascent
-      g2.drawString(words, x, y)
+      javax.swing.plaf.basic.BasicGraphicsUtils.drawString(this, g2, words, x.toFloat(), y.toFloat())
     }
     finally {
       g2.dispose()

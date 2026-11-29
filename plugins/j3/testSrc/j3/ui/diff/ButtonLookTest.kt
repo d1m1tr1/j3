@@ -26,7 +26,7 @@ class ButtonLookTest {
       assertNull(buttonLook(main, on, enabled = false, hover = hover, dark = dark).ground)
     }
     assertEquals(ButtonLook(null, 0x393B40, 0x868A91), buttonLook(main = true, on = false, enabled = false, hover = false, dark = true))
-    assertEquals(ButtonLook(null, 0xC9CCD6, 0x6C707E), buttonLook(main = true, on = false, enabled = false, hover = false, dark = false))
+    assertEquals(ButtonLook(null, 0xC9CCD6, 0x666A78), buttonLook(main = true, on = false, enabled = false, hover = false, dark = false))
   }
 
   @Test
@@ -42,5 +42,25 @@ class ButtonLookTest {
     assertEquals(ButtonLook(null, 0xB4B8BF, 0x000000), buttonLook(main = false, on = false, enabled = true, hover = false, dark = false))
     assertEquals(ButtonLook(0xEBECF0, 0xB4B8BF, 0x000000), buttonLook(main = false, on = false, enabled = true, hover = true, dark = false))
     assertEquals(ButtonLook(0xD4E2FF, 0xB4B8BF, 0x000000), buttonLook(main = false, on = true, enabled = true, hover = false, dark = false))
+  }
+
+  @Test
+  fun `the words of a disabled button are readable in the box of a comment too`() {
+    for (dark in listOf(true, false)) {
+      val ground = if (dark) J3Palette.commentGround.dark else J3Palette.commentGround.light
+      val off = buttonLook(main = true, on = false, enabled = false, hover = false, dark = dark)
+      assertTrue(contrast(off.text, ground) >= 4.5, "dark=$dark: ${contrast(off.text, ground)}")
+    }
+  }
+
+  @Test
+  fun `words that are wider than their button end in dots, and never spill over it`() {
+    val measure = { text: String -> text.length * 10 }
+    assertEquals("Merge into main", clipped("Merge into main", 150, measure))
+    assertEquals("Merge into ma…", clipped("Merge into main", 149, measure))
+    assertEquals("Mer…", clipped("Merge into main", 40, measure))
+    assertEquals("…", clipped("Merge into main", 10, measure))
+    assertEquals("", clipped("Merge into main", 5, measure))
+    assertEquals("", clipped("", 100, measure))
   }
 }

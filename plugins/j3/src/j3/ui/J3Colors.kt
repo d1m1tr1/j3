@@ -89,8 +89,8 @@ object J3Palette {
   /** The ground of the box of a comment in a diff; its outline is [accent]. */
   val commentGround = Shade(0xEAF1FE, 0x1A2233)
 
-  /** The words of a button that is disabled: dimmer than a label, and readable on the panel. */
-  val disabledText = Shade(0x6C707E, 0x868A91)
+  /** The words of a button that is disabled: dimmer than a label, and readable on the panel and in the box of a comment. */
+  val disabledText = Shade(0x666A78, 0x868A91)
 
   /** The tick of a changed file that was viewed. */
   val tick = Shade(0x3F7D4E, 0x7FB08A)
