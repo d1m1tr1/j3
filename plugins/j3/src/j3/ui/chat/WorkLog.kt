@@ -100,17 +100,34 @@ private fun hasText(text: String): Boolean {
   return false
 }
 
-/** The findings of the results already counted, so a result is looked through once and not with every look at the transcript. */
-private object FindingsCounts {
+/**
+ * The findings of the results already counted, so a result is looked through once and not with every look at the
+ * transcript. The results themselves are the keys, so what is kept is bounded by their text: over [maxChars] of it,
+ * all is let go. A result too long to be counted has no count and is not kept.
+ */
+class FindingsCache(private val maxChars: Int) {
   private val known = java.util.IdentityHashMap<String, Int?>()
+
+  /** The characters of the results that are kept. */
+  var retained = 0
+    private set
 
   @Synchronized
   fun of(result: String): Int? {
     if (known.containsKey(result)) return known[result]
-    if (known.size > 500) known.clear()
-    return j3.threads.findingsCount(result).also { known[result] = it }
+    val count = j3.threads.findingsCount(result)
+    if (result.length > j3.threads.FINDINGS_SCANNED || result.length > maxChars) return count
+    if (retained + result.length > maxChars) {
+      known.clear()
+      retained = 0
+    }
+    known[result] = count
+    retained += result.length
+    return count
   }
 }
+
+private val FindingsCounts = FindingsCache(2_000_000)
 
 /** A group of at most this many subagents is open at first. */
 private const val AGENTS_OPEN = 5
@@ -126,7 +143,7 @@ private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd,
   val ref = j3.threads.pluginOf(kind.trim())
   val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) j3.ui.shortElapsed((tool.endedAt - tool.startedAt) / 1000) else null
   // Only what the call gave back: before that its text is what the subagent was asked.
-  val result = tool.output?.takeIf { end == StepEnd.DONE && tool.answered && hasText(it) }
+  val result = tool.output?.takeIf { end == StepEnd.DONE && tool.answered != false && hasText(it) }
   val state = when (end) {
     StepEnd.RUNNING -> listOfNotNull("running", tool.startedAt?.let { j3.ui.shortElapsed(((now - it) / 1000).coerceAtLeast(0)) }).joinToString(" ")
     StepEnd.DONE -> listOfNotNull(
@@ -137,7 +154,7 @@ private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd,
     StepEnd.INTERRUPTED -> "interrupted"
   }
   val failure = if (end != StepEnd.FAILED) null
-                else tool.output?.takeIf { tool.answered }?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
+                else tool.output?.takeIf { tool.answered != false }?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
   return AgentCard(title, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, state, failure, result)
 }
 
@@ -267,16 +284,15 @@ fun workLog(
       skill != null -> StepKind.SKILL
       else -> stepKind(tool.kind)
     }
-    val end = when {
-      review -> if (permission != null && !open) StepEnd.DONE else if (running) StepEnd.RUNNING else StepEnd.INTERRUPTED
-      // Said first: a call the user refused is not shown as one that simply ran, whatever the agent calls it afterwards.
-      chosen != null && !chosen.allows -> StepEnd.REJECTED
-      // A command the agent calls completed that says itself it went wrong.
-      tool.status == ToolStatus.DONE && tool.exitCode != null && tool.exitCode != 0 -> StepEnd.FAILED
-      tool.status == ToolStatus.DONE -> StepEnd.DONE
-      tool.status == ToolStatus.FAILED -> if (tool.interrupted) StepEnd.INTERRUPTED else StepEnd.FAILED
-      running -> StepEnd.RUNNING
-      else -> StepEnd.INTERRUPTED
+    val end = if (review) {
+      if (permission != null && !open) StepEnd.DONE else if (running) StepEnd.RUNNING else StepEnd.INTERRUPTED
+    }
+    else when (j3.threads.callEnd(tool, permission)) {
+      j3.threads.CallEnd.REJECTED -> StepEnd.REJECTED
+      j3.threads.CallEnd.FAILED -> StepEnd.FAILED
+      j3.threads.CallEnd.DONE -> StepEnd.DONE
+      j3.threads.CallEnd.INTERRUPTED -> StepEnd.INTERRUPTED
+      j3.threads.CallEnd.OPEN -> if (running) StepEnd.RUNNING else StepEnd.INTERRUPTED
     }
     val waiting = open && end == StepEnd.RUNNING
     val start = unwrapped(tool.title)

@@ -53,7 +53,7 @@ private val PART = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
  * [folder], then in the user's [home], and for a skill of a plugin in the newest copy of that plugin. Null when it
  * is not found, and for any name that is not plain names: a name is the agent's text, and is made into a path only
  * when each part of it can be nothing but the name of one folder. Only names of folders are read, never a file.
- * Asks the file system: not for the UI thread.
+ * The file is given as the path it really has, with no link in it. Asks the file system: not for the UI thread.
  */
 fun skillFile(name: String, home: Path, folder: Path?): Path? {
   val parts = name.split(':')
@@ -65,7 +65,8 @@ fun skillFile(name: String, home: Path, folder: Path?): Path? {
     val file = skills.resolve(skill).resolve("SKILL.md")
     if (!Files.isRegularFile(file)) return null
     return try {
-      file.takeIf { it.toRealPath().startsWith(root.toRealPath()) }
+      // The real file is what is given: the path through the place could lead elsewhere a moment later.
+      file.toRealPath().takeIf { it.startsWith(root.toRealPath()) }
     }
     catch (_: IOException) {
       null
@@ -87,4 +88,16 @@ private fun folders(dir: Path): List<Path> = try {
 }
 catch (_: IOException) {
   emptyList()
+}
+
+/**
+ * Whether [file], as [skillFile] gave it, is still that file: a file, at a path with no link in it. Asked again when
+ * the file is opened: between the lookup and the click a folder on the way may have become a link to another place.
+ * Asks the file system: not for the UI thread.
+ */
+fun skillFileStill(file: Path): Boolean = try {
+  Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) && file.toRealPath() == file
+}
+catch (_: IOException) {
+  false
 }

@@ -168,9 +168,10 @@ sealed interface TranscriptItem {
     val subject: String? = null,
     /**
      * For the call that launches a subagent: its text ([output]) is what the subagent gave back. It changed after
-     * it was first said, or came with the call's end. Before that the text is what the subagent was asked.
+     * it was first said, or came with the call's end. Before that the text is what the subagent was asked. Null for
+     * a call saved before j3 kept this: not known, and its text is shown as it was shown then.
      */
-    val answered: Boolean = false,
+    val answered: Boolean? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")

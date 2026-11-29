@@ -161,4 +161,47 @@ class ChecksTest {
   fun `a result too long to count whole has no count`() {
     assertNull(findingsCount("## Findings\n- one\n" + "x".repeat(200_000) + "\n- two"))
   }
+
+  @Test
+  fun `a check the user refused, or that ended with an exit code that is not zero, has not checked the thread`() {
+    val refuse = listOf(j3.agents.PermissionChoice("no", "Reject", allows = false), j3.agents.PermissionChoice("yes", "Allow", allows = true))
+    val done = call("a", "codex:codex-rescue")
+    val refused = TranscriptItem.Permission("perm-1", done.key, "Run the check?", refuse, chosenId = "no", resolved = true)
+    assertEquals(emptyList<String>(), checkedWith(emptyList(), listOf(done, refused), "t2-"))
+    assertEquals(emptyList<String>(), checkedWith(emptyList(), listOf(refused, done), "t2-"))
+    // Allowed, it has.
+    assertEquals(listOf("Codex"), checkedWith(emptyList(), listOf(done, refused.copy(chosenId = "yes")), "t2-"))
+    assertEquals(emptyList<String>(), checkedWith(emptyList(), listOf(done.copy(exitCode = 2)), "t2-"))
+    assertEquals(listOf("Codex"), checkedWith(emptyList(), listOf(done.copy(exitCode = 0)), "t2-"))
+  }
+
+  @Test
+  fun `how a call ended is one rule`() {
+    val refuse = listOf(j3.agents.PermissionChoice("no", "Reject", allows = false), j3.agents.PermissionChoice("yes", "Allow", allows = true))
+    val done = call("a", null)
+    fun asked(chosen: String?) = TranscriptItem.Permission("perm-1", done.key, "Run?", refuse, chosenId = chosen, resolved = chosen != null)
+    assertEquals(CallEnd.DONE, callEnd(done, null))
+    assertEquals(CallEnd.DONE, callEnd(done, asked("yes")))
+    assertEquals(CallEnd.REJECTED, callEnd(done, asked("no")))
+    assertEquals(CallEnd.REJECTED, callEnd(done.copy(status = j3.agents.ToolStatus.FAILED), asked("no")))
+    assertEquals(CallEnd.FAILED, callEnd(done.copy(exitCode = 1), null))
+    assertEquals(CallEnd.FAILED, callEnd(done.copy(status = j3.agents.ToolStatus.FAILED), null))
+    assertEquals(CallEnd.INTERRUPTED, callEnd(done.copy(status = j3.agents.ToolStatus.FAILED, interrupted = true), null))
+    assertEquals(CallEnd.OPEN, callEnd(done.copy(status = j3.agents.ToolStatus.RUNNING), null))
+    assertEquals(CallEnd.OPEN, callEnd(done.copy(status = j3.agents.ToolStatus.PENDING), asked(null)))
+  }
+
+  @Test
+  fun `a fence is indented by three spaces at most, at its start and at its end`() {
+    // Four spaces make code of the line, not a fence: the heading after it is one.
+    assertEquals(1, findingsCount("    ```\n## Findings\n- one"))
+    assertEquals(1, findingsCount("\t```\n## Findings\n- one"))
+    // Three do not.
+    assertNull(findingsCount("   ```\n## Findings\n- one\n   ```"))
+    // Inside a fence a line of marks indented by four is text of the code.
+    assertNull(findingsCount("```\n    ```\n## Findings\n- one\n```"))
+    assertEquals(1, findingsCount("```\ncode\n   ```\n## Findings\n- one"))
+    // A line of backticks with a backtick in what follows opens no fence.
+    assertEquals(1, findingsCount("``` a`b\n## Findings\n- one"))
+  }
 }

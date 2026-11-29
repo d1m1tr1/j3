@@ -92,6 +92,8 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       // Found off the UI thread, opened on it.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+          // Asked again at the click: the path was real when it was found, and is opened only while it still is.
+          if (!j3.threads.skillFileStill(path)) return@executeOnPooledThread
           val file = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)?.takeIf { !it.isDirectory } ?: return@executeOnPooledThread
           com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
             if (!project.isDisposed) com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(file, true)

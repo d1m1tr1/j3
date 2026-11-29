@@ -81,7 +81,8 @@ fun subagentTitle(kind: String?): String? {
   return if (agent != null) "$agent check" else "${ref.name} · ${ref.roleWords}"
 }
 
-private const val FINDINGS_SCANNED = 200_000
+/** A result longer than this is not looked through for findings. */
+const val FINDINGS_SCANNED = 200_000
 private val ATX = Regex("""^ {0,3}(#{1,6})\s+(.*)$""")
 private val ITEM = Regex("""^ ?(?:[-*+]|\d{1,3}[.)]) +\S""")
 private val RULE = Regex("""^[-*_ ]+$""")
@@ -102,14 +103,17 @@ fun findingsCount(result: String): Int? {
   var fence: Pair<Char, Int>? = null
   for (line in result.lineSequence()) {
     val trimmed = line.trim()
-    val mark = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' }
+    // A fence stands at most three spaces in: further in, or after a tab, the line is code or text.
+    val lead = line.length - line.trimStart().length
+    val mark = trimmed.firstOrNull()?.takeIf { (it == '`' || it == '~') && lead <= 3 && line.indexOf('\t') !in 0 until lead }
     val run = if (mark == null) 0 else trimmed.takeWhile { it == mark }.length
     val open = fence
     if (open != null) {
       if (mark == open.first && run >= open.second && run == trimmed.length) fence = null
       continue
     }
-    if (mark != null && run >= 3) {
+    // What follows the backticks that open a fence has no backtick in it: with one, the line is code in a line.
+    if (mark != null && run >= 3 && !(mark == '`' && trimmed.indexOf('`', run) >= 0)) {
       fence = mark to run
       continue
     }
@@ -143,11 +147,13 @@ fun findingsCount(result: String): Int? {
  * well. [before] itself when nothing is new.
  */
 fun checkedWith(before: List<String>, items: List<TranscriptItem>, turnPrefix: String): List<String> {
+  val answered = HashMap<String, TranscriptItem.Permission>()
+  for (item in items) if (item is TranscriptItem.Permission && item.resolved) answered[item.toolCallKey] = item
   val new = LinkedHashSet<String>()
   for (item in items) {
     if (item !is TranscriptItem.ToolCall || !item.key.startsWith(turnPrefix)) continue
-    // Only a check that ended well has checked anything: not one that runs, failed, or was cut off with its turn.
-    if (item.toolName !in SUBAGENT_TOOLS || item.status != j3.agents.ToolStatus.DONE || item.interrupted) continue
+    // Only a check that ended well has checked anything: not one that runs, failed, was refused, or was cut off with its turn.
+    if (item.toolName !in SUBAGENT_TOOLS || item.interrupted || callEnd(item, answered[item.key]) != CallEnd.DONE) continue
     val ref = item.subject?.let { pluginOf(it) } ?: continue
     PLUGINS[ref.id]?.agent?.takeIf { it !in before }?.let { new += it }
   }
@@ -157,3 +163,23 @@ fun checkedWith(before: List<String>, items: List<TranscriptItem>, turnPrefix: S
 /** `Codex checking` while a check among [subagents] runs or waits for the user; null when none does. */
 fun checkingText(subagents: List<SubagentInfo>): String? =
   subagents.firstNotNullOfOrNull { sub -> checkOf(sub)?.takeIf { sub.state == SubagentState.RUNNING || sub.state == SubagentState.WAITING } }?.let { "${it.agent} checking" }
+
+/** How a tool call ended; [OPEN] while it has not. */
+enum class CallEnd { DONE, FAILED, REJECTED, INTERRUPTED, OPEN }
+
+/**
+ * How [tool] ended, when [permission] is the answered request for it, if there was one. The one rule for it: the
+ * work log draws a call by it, and a check counts by it.
+ */
+fun callEnd(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permission?): CallEnd {
+  val chosen = permission?.takeIf { it.resolved }?.let { asked -> asked.choices.firstOrNull { it.id == asked.chosenId } }
+  return when {
+    // Said first: a call the user refused is not one that simply ran, whatever the agent calls it afterwards.
+    chosen != null && !chosen.allows -> CallEnd.REJECTED
+    // A command the agent calls completed that says itself it went wrong.
+    tool.status == j3.agents.ToolStatus.DONE && tool.exitCode != null && tool.exitCode != 0 -> CallEnd.FAILED
+    tool.status == j3.agents.ToolStatus.DONE -> CallEnd.DONE
+    tool.status == j3.agents.ToolStatus.FAILED -> if (tool.interrupted) CallEnd.INTERRUPTED else CallEnd.FAILED
+    else -> CallEnd.OPEN
+  }
+}

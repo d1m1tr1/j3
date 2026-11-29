@@ -39,11 +39,11 @@ class TranscriptReducerTest {
     val r = TranscriptReducer(1) { 5L }
     r.apply(AgentEvent.ToolCallStarted("7", "Read file", "read"))
     assertEquals(
-      TranscriptItem.ToolCall("t1-tool-7", "Read file", "read", ToolStatus.DONE, "3 lines", null, startedAt = 5, endedAt = 5),
+      TranscriptItem.ToolCall("t1-tool-7", "Read file", "read", ToolStatus.DONE, "3 lines", null, startedAt = 5, endedAt = 5, answered = false),
       r.apply(AgentEvent.ToolCallUpdated("7", ToolStatus.DONE, null, "3 lines", null)),
     )
     assertEquals(
-      TranscriptItem.ToolCall("t1-tool-7", "Read file", "read", ToolStatus.DONE, "3 lines", null, startedAt = 5, endedAt = 5),
+      TranscriptItem.ToolCall("t1-tool-7", "Read file", "read", ToolStatus.DONE, "3 lines", null, startedAt = 5, endedAt = 5, answered = false),
       r.apply(AgentEvent.ToolCallUpdated("7", null, null, null, null)),
     )
   }
@@ -51,7 +51,7 @@ class TranscriptReducerTest {
   @Test
   fun `an update for a tool call that was never started still makes an item`() {
     val item = TranscriptReducer(1) { 5L }.apply(AgentEvent.ToolCallUpdated("9", ToolStatus.RUNNING, "Search", null, null))
-    assertEquals(TranscriptItem.ToolCall("t1-tool-9", "Search", "other", ToolStatus.RUNNING, null, null, startedAt = 5), item)
+    assertEquals(TranscriptItem.ToolCall("t1-tool-9", "Search", "other", ToolStatus.RUNNING, null, null, startedAt = 5, answered = false), item)
   }
 
   @Test
@@ -185,8 +185,8 @@ class TranscriptReducerTest {
     val closed = r.close()
     assertEquals(
       listOf(
-        TranscriptItem.ToolCall("t1-tool-pending", "Run", "execute", ToolStatus.FAILED, startedAt = 10, endedAt = 70, interrupted = true),
-        TranscriptItem.ToolCall("t1-tool-running", "Build", "execute", ToolStatus.FAILED, "half", startedAt = 10, endedAt = 70, interrupted = true),
+        TranscriptItem.ToolCall("t1-tool-pending", "Run", "execute", ToolStatus.FAILED, startedAt = 10, endedAt = 70, interrupted = true, answered = false),
+        TranscriptItem.ToolCall("t1-tool-running", "Build", "execute", ToolStatus.FAILED, "half", startedAt = 10, endedAt = 70, interrupted = true, answered = false),
       ),
       closed.sortedBy { it.key },
     )
@@ -223,7 +223,7 @@ class TranscriptReducerTest {
     val again = tool(r.apply(AgentEvent.ToolCallStarted("7", "Run make", "execute", paths = listOf("/a"), toolName = "Bash")))
     assertEquals(
       TranscriptItem.ToolCall("t1-tool-7", "Run make", "execute", ToolStatus.DONE, "out", null, listOf("/a"), startedAt = 10, endedAt = 10,
-                              parent = "t1-tool-agent", toolName = "Bash", exitCode = 0),
+                              parent = "t1-tool-agent", toolName = "Bash", exitCode = 0, answered = false),
       again,
     )
     assertEquals(emptyList<TranscriptItem.ToolCall>(), r.close())

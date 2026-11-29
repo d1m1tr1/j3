@@ -114,4 +114,27 @@ class SkillsTest {
     Files.createSymbolicLink(linked.resolve(".claude/skills"), temp.toRealPath().resolve("dotfiles/skills"))
     assertEquals(kept, skillFile("mine", linked, null)?.toRealPath())
   }
+
+  @Test
+  fun `the file given is the real one, and it is no skill's file once a link stands in its way`() = withTempHome { temp ->
+    val home = temp.toRealPath().resolve("home")
+    val kept = temp.toRealPath().resolve("kept")
+    val real = file(kept.resolve("demo/SKILL.md"))
+    // The place is a link: the file given is where it really is, not the path through the link.
+    Files.createDirectories(home.resolve(".claude"))
+    Files.createSymbolicLink(home.resolve(".claude/skills"), kept)
+    val found = skillFile("demo", home, null)
+    assertEquals(real, found)
+    assertEquals(true, skillFileStill(found!!))
+    // After the lookup the skill's folder is changed for a link to another place: the path is not opened.
+    val secret = file(temp.toRealPath().resolve("elsewhere/SKILL.md"))
+    Files.delete(real)
+    Files.delete(real.parent)
+    Files.createSymbolicLink(kept.resolve("demo"), secret.parent)
+    assertEquals(true, Files.isRegularFile(found))
+    assertEquals(false, skillFileStill(found))
+    // A file that is gone, and a folder in its place, are not it either.
+    assertEquals(false, skillFileStill(kept.resolve("none/SKILL.md")))
+    assertEquals(false, skillFileStill(kept))
+  }
 }

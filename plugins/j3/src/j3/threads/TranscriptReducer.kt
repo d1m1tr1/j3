@@ -46,6 +46,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         TranscriptItem.ToolCall(
           toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
           startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName, subject = named(event.toolName, event.subject),
+          answered = false,
         )
       }
       else {
@@ -61,7 +62,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
     }
     is AgentEvent.ToolCallUpdated -> {
       run = Run.NONE
-      val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: "Tool", "other", ToolStatus.PENDING, startedAt = now())
+      val before = toolCalls[event.id] ?: TranscriptItem.ToolCall(toolKey(event.id), event.title ?: "Tool", "other", ToolStatus.PENDING, startedAt = now(), answered = false)
       val status = event.status ?: before.status
       // A plan review stays one: no later update may turn it into a tool call that a mode answers by itself.
       val kind = if (isPlanReview(before.kind)) before.kind else event.kind ?: before.kind
@@ -81,7 +82,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
         // Of a subagent's call only, whose text is first what it was asked: the text changed, or came with the end,
         // so it is what the call gave back.
-        answered = before.answered || ((before.toolName ?: event.toolName) in SUBAGENT_TOOLS && event.output != null && (
+        answered = before.answered == true || ((before.toolName ?: event.toolName) in SUBAGENT_TOOLS && event.output != null && (
           if (before.output != null) event.output != before.output else event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)),
         exitCode = event.exitCode ?: before.exitCode,
       ).also { toolCalls[event.id] = it }

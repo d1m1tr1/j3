@@ -158,4 +158,39 @@ class WorkLogCardsTest {
     assertEquals("abc" to false, drawnResult("abc", 3))
     assertEquals("abc" to true, drawnResult("abcd", 3))
   }
+
+  @Test
+  fun `a call saved before j3 knew whether it was answered shows its saved text as its result`() {
+    val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    val line = """{"type":"ToolCall","key":"t1-tool-a","title":"Review the last commit","kind":"think","status":"DONE","output":"## Findings\n\n1. First\n","startedAt":1000,"endedAt":241000,"toolName":"Agent","subject":"codex:codex-rescue"}"""
+    val saved = json.decodeFromString(TranscriptItem.serializer(), line) as TranscriptItem.ToolCall
+    assertNull(saved.answered)
+    val done = card(saved)!!
+    assertEquals("1 finding · 4m" to "## Findings\n\n1. First\n", done.state to done.result)
+    val failed = card(saved.copy(status = ToolStatus.FAILED, output = "It broke.\nmore"))!!
+    assertEquals("It broke.", failed.failure)
+    // What the reducer makes is known not to be answered until it is.
+    val reducer = j3.threads.TranscriptReducer(1)
+    val made = reducer.apply(j3.agents.AgentEvent.ToolCallStarted("a", "Review", "think", toolName = "Agent", subject = "codex:codex-rescue")) as TranscriptItem.ToolCall
+    assertEquals(false, made.answered)
+    val late = j3.threads.TranscriptReducer(1).apply(j3.agents.AgentEvent.ToolCallUpdated("b", ToolStatus.RUNNING, null, null, null)) as TranscriptItem.ToolCall
+    assertEquals(false, late.answered)
+  }
+
+  @Test
+  fun `the counts kept are bounded by the text they hold, and a result too long to count is not kept`() {
+    val cache = FindingsCache(maxChars = 1_000)
+    val small = "## Findings\n- one\n" + "x".repeat(300)
+    assertEquals(1, cache.of(small))
+    assertEquals(small.length, cache.retained)
+    assertEquals(1, cache.of(small))
+    assertEquals(small.length, cache.retained)
+    // A result over the limit of what is counted is answered without being kept.
+    val huge = "## Findings\n- one\n" + "y".repeat(250_000)
+    assertNull(cache.of(huge))
+    assertEquals(small.length, cache.retained)
+    // More than the bound: what was kept is let go.
+    repeat(10) { n -> cache.of("## Findings\n- $n\n" + "z".repeat(300)) }
+    assertTrue(cache.retained <= 1_000, cache.retained.toString())
+  }
 }
