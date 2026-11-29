@@ -66,6 +66,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -350,7 +351,14 @@ private class ReplaySession(override val sessionId: SessionId, private val model
       when (step) {
         is ReplayStep.Send -> emit(Event.SessionUpdateEvent(absolute(step.update)))
         is ReplayStep.Ask -> {
-          val response = currentCoroutineContext().client.requestPermissions(
+          // What the agent says of the tool call while its request is open goes out beside the request.
+          val client = currentCoroutineContext().client
+          val late = if (step.meanwhile.isEmpty()) null else CoroutineScope(currentCoroutineContext()).launch {
+            delay(step.meanwhileAfterMs)
+            for (update in step.meanwhile) client.notify(absolute(update))
+          }
+          val response = try {
+            currentCoroutineContext().client.requestPermissions(
             SessionUpdate.ToolCallUpdate(
               ToolCallId(step.toolCallId), title = step.title, kind = step.kind,
               locations = step.locations.takeIf { it.isNotEmpty() }?.map { ToolCallLocation(absolute(it)) },
@@ -362,7 +370,11 @@ private class ReplaySession(override val sessionId: SessionId, private val model
               PermissionOption(PermissionOptionId("allow"), "Allow", PermissionOptionKind.ALLOW_ONCE),
               PermissionOption(PermissionOptionId("reject"), "Reject", PermissionOptionKind.REJECT_ONCE),
             ),
-          )
+            )
+          }
+          finally {
+            late?.cancel()
+          }
           val outcome = response.outcome
           val allowed = outcome is RequestPermissionOutcome.Selected && outcome.optionId.value in setOf("allow", "always")
           if (!play(if (allowed) step.allowed else step.refused)) return false

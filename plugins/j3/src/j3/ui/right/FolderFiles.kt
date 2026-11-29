@@ -14,8 +14,23 @@ data class FolderFile(val file: Path, val relative: String)
  * so is a link that leads nowhere. A file that does not exist is accepted when its place is inside the folder.
  * Reads the disk: not for the UI thread.
  */
-fun insideFolder(folder: Path, path: String): FolderFile? {
-  if (path.isEmpty()) return null
+fun insideFolder(folder: Path, path: String): FolderFile? = (lookInside(folder, path) as? Inside.Found)?.file
+
+/** What a look for a path in a folder gave: the file, that the path is not inside the folder, or that the disk did not say. */
+sealed interface Inside {
+  data class Found(val file: FolderFile) : Inside
+  /** The path leaves the folder, names nothing, or is a link that leads nowhere. */
+  data object Outside : Inside
+  /** The folder or a step of the path could not be asked: nothing is known of the path. */
+  data object Failed : Inside
+}
+
+/**
+ * [insideFolder] with a failure told from an absence: a path that the disk did not answer for is [Inside.Failed],
+ * never [Inside.Outside]. Reads the disk: not for the UI thread.
+ */
+fun lookInside(folder: Path, path: String): Inside {
+  if (path.isEmpty()) return Inside.Outside
   try {
     val root = folder.toRealPath()
     val asked = Path.of(path)
@@ -23,17 +38,24 @@ fun insideFolder(folder: Path, path: String): FolderFile? {
     // The longest start of the path that exists is resolved with its links; the rest is plain names under it.
     var existing: Path? = written
     while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) existing = existing.parent
-    if (existing == null) return null
+    if (existing == null) return Inside.Outside
     val real = existing.toRealPath()
     val file = if (existing == written) real else real.resolve(existing.relativize(written)).normalize()
-    if (file == root || !file.startsWith(root)) return null
-    return FolderFile(file, root.relativize(file).joinToString("/"))
+    if (file == root || !file.startsWith(root)) return Inside.Outside
+    return Inside.Found(FolderFile(file, root.relativize(file).joinToString("/")))
+  }
+  catch (_: java.nio.file.NoSuchFileException) {
+    // A link that leads nowhere, or a step that went away in this moment: the path names no file.
+    return Inside.Outside
   }
   catch (_: IOException) {
-    return null
+    return Inside.Failed
+  }
+  catch (_: SecurityException) {
+    return Inside.Failed
   }
   catch (_: java.nio.file.InvalidPathException) {
-    return null
+    return Inside.Outside
   }
 }
 

@@ -40,18 +40,18 @@ class NeedsYouAnswerTest {
       assertEquals("Edit", first.lead)
       assertNotNull(first.allowId)
       assertNull(row(first.key).outcome)
-      answerRequest(background, session, first.key, first.allowId).join()
+      answerRequest(background, session, first.key, first.allowId, first.revision).join()
       assertEquals("Allowed", row(first.key).outcome)
       // The second request: answered from its row in the thread.
       waitFor { card()?.let { it.key != first.key } == true }
       val second = card()!!
       assertEquals("Run" to "Run make test", second.lead to second.code)
-      model.answer(second.key, second.denyId)
+      model.answer(second.key, second.denyId, second.revision)
       waitFor { store.get(id)?.state == ThreadState.IDLE }
       assertNull(card())
       assertEquals("Rejected", row(second.key).outcome)
       // An answer that comes again for a request that has one changes nothing.
-      answerRequest(background, session, second.key, second.allowId).join()
+      answerRequest(background, session, second.key, second.allowId, second.revision).join()
       assertEquals("Rejected", row(second.key).outcome)
     }
   }

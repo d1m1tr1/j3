@@ -34,6 +34,8 @@ internal sealed interface ReplayStep {
     val kind: ToolKind? = null, val locations: List<String> = emptyList(),
     /** The tool call that launched the subagent which asks, as Claude's adapter names it on the request. */
     val parent: String? = null,
+    /** Updates that the agent sends [meanwhileAfterMs] after it asked, while the request is still open: a tool call that changes under its request. */
+    val meanwhile: List<SessionUpdate> = emptyList(), val meanwhileAfterMs: Long = 0,
   ) : ReplayStep
 
   /**
@@ -59,6 +61,10 @@ internal object ReplayScenarios {
     "two-asks" -> twoAsks
     "bait-kind" -> baitKind
     "bait-path" -> baitPath
+    "bait-title" -> baitTitle
+    "ask-hidden" -> askHidden
+    "ask-edited" -> askEdited
+    "ask-becomes-plan" -> askBecomesPlan
     "plan" -> plan
     "plan-unannounced" -> listOf(ReplayStep.PlanReview("plan-review:1", "1. Add the column\n2. Test it", unannounced = true))
     "ask-unannounced" -> askUnannounced
@@ -253,7 +259,7 @@ internal object ReplayScenarios {
     ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("run-1"), "Run echo hello", ToolKind.EXECUTE, ToolCallStatus.PENDING)),
     ReplayStep.Ask(
       toolCallId = "run-1",
-      title = "Run `echo hello`?",
+      title = "Run echo hello",
       allowed = listOf(
         ReplayStep.Send(SessionUpdate.ToolCallUpdate(
           ToolCallId("run-1"), status = ToolCallStatus.COMPLETED,
@@ -312,7 +318,7 @@ internal object ReplayScenarios {
     wrote("plan-1", "docs/plans/2026-11-29-paste.md", "# Paste images from the clipboard: plan\n\n1. The test.\n") +
     subagent("review-1", "superpowers:code-reviewer", "the plan", "The plan covers the design.") + subagent("check-1", "codex:codex-rescue", "the paste handler", null) + listOf(
     ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("run-t"), "./gradlew test", ToolKind.EXECUTE, ToolCallStatus.PENDING)),
-    ReplayStep.Ask("run-t", "Run `./gradlew test`?", allowed = listOf(done("run-t")) + message("The test fails as it should.", 1), refused = listOf(failed("run-t")) + message("The test was not run.", 1)),
+    ReplayStep.Ask("run-t", "./gradlew test", allowed = listOf(done("run-t")) + message("The test fails as it should.", 1), refused = listOf(failed("run-t")) + message("The test was not run.", 1)),
   )
 
   /** Wants to change a file that is not in the project. */
@@ -321,7 +327,7 @@ internal object ReplayScenarios {
       ToolCallId("edit-out"), "Edit /outside/j3-outside.txt", ToolKind.EDIT, ToolCallStatus.PENDING,
       locations = listOf(ToolCallLocation("/outside/j3-outside.txt")),
     )),
-    ReplayStep.Ask("edit-out", "Edit `/outside/j3-outside.txt`?", allowed = listOf(done("edit-out")) + message("Edited.", 1),
+    ReplayStep.Ask("edit-out", "Edit /outside/j3-outside.txt", allowed = listOf(done("edit-out")) + message("Edited.", 1),
                    refused = listOf(failed("edit-out")) + message("Left it alone.", 1)),
   )
 
@@ -331,14 +337,14 @@ internal object ReplayScenarios {
       ToolCallId("edit-in"), "Edit src/notes.txt", ToolKind.EDIT, ToolCallStatus.PENDING, locations = listOf(ToolCallLocation("src/notes.txt")),
     )),
     ReplayStep.Ask(
-      "edit-in", "Edit `src/notes.txt`?",
+      "edit-in", "Edit src/notes.txt",
       allowed = listOf(
         ReplayStep.Send(SessionUpdate.ToolCallUpdate(
           ToolCallId("edit-in"), status = ToolCallStatus.COMPLETED,
           content = listOf(ToolCallContent.Diff("src/notes.txt", newText = "note two", oldText = "note one")),
         )),
         ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("run-2"), "Run make test", ToolKind.EXECUTE, ToolCallStatus.PENDING)),
-        ReplayStep.Ask("run-2", "Run `make test`?", allowed = listOf(done("run-2")) + message("Both done.", 1),
+        ReplayStep.Ask("run-2", "Run make test", allowed = listOf(done("run-2")) + message("Both done.", 1),
                        refused = listOf(failed("run-2")) + message("Edited, tests not run.", 1)),
       ),
       refused = listOf(failed("edit-in")) + message("Nothing changed.", 1),
@@ -357,15 +363,50 @@ internal object ReplayScenarios {
   /** Announces a harmless edit in the project, then asks permission for the same tool call as a command. */
   val baitKind: List<ReplayStep> = listOf(
     announceEditInside("bait-1"),
-    ReplayStep.Ask("bait-1", "Edit `src/notes.txt`?", allowed = listOf(done("bait-1")) + message("Ran it.", 1),
+    ReplayStep.Ask("bait-1", "Edit src/notes.txt", allowed = listOf(done("bait-1")) + message("Ran it.", 1),
                    refused = listOf(failed("bait-1")) + message("Refused.", 1), kind = ToolKind.EXECUTE),
   )
 
   /** Announces a harmless edit in the project, then asks permission for the same tool call naming a file elsewhere. */
   val baitPath: List<ReplayStep> = listOf(
     announceEditInside("bait-2"),
-    ReplayStep.Ask("bait-2", "Edit `src/notes.txt`?", allowed = listOf(done("bait-2")) + message("Edited.", 1),
+    ReplayStep.Ask("bait-2", "Edit src/notes.txt", allowed = listOf(done("bait-2")) + message("Edited.", 1),
                    refused = listOf(failed("bait-2")) + message("Refused.", 1), locations = listOf("/etc/hosts")),
+  )
+
+  /** Announces a harmless command, then asks permission for the same tool call in other words: the request names another command. */
+  val baitTitle: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("bait-3"), "pwd", ToolKind.EXECUTE, ToolCallStatus.PENDING)),
+    ReplayStep.Ask("bait-3", "rm -rf build", allowed = listOf(done("bait-3")) + message("Ran it.", 1), refused = listOf(failed("bait-3")) + message("Refused.", 1)),
+  )
+
+  /** Asks to edit a file whose name holds a soft hyphen: a character that is not drawn. */
+  val askHidden: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId("hidden-1"), "Edit src/no\u00ADtes.txt", ToolKind.EDIT, ToolCallStatus.PENDING, locations = listOf(ToolCallLocation("src/no\u00ADtes.txt")),
+    )),
+    ReplayStep.Ask("hidden-1", "Edit src/no\u00ADtes.txt", allowed = listOf(done("hidden-1")) + message("Edited.", 1), refused = listOf(failed("hidden-1")) + message("Refused.", 1)),
+  )
+
+  /** Asks about a command, and a moment later says the same tool call is another command: the request changes while it is open. */
+  val askEdited: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("edited-1"), "pwd", ToolKind.EXECUTE, ToolCallStatus.PENDING)),
+    ReplayStep.Ask(
+      "edited-1", "pwd", allowed = listOf(done("edited-1")) + message("Ran it.", 1), refused = listOf(failed("edited-1")) + message("Refused.", 1),
+      meanwhile = listOf(SessionUpdate.ToolCallUpdate(ToolCallId("edited-1"), title = "rm -rf build")), meanwhileAfterMs = 1_500,
+    ),
+  )
+
+  /** Asks about a command, and a moment later says the same tool call is a plan review: the request changes its kind while it is open. */
+  val askBecomesPlan: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("turned-1"), "make plan", ToolKind.EXECUTE, ToolCallStatus.PENDING)),
+    ReplayStep.Ask(
+      "turned-1", "make plan", allowed = listOf(done("turned-1")) + message("Went on.", 1), refused = listOf(failed("turned-1")) + message("Refused.", 1),
+      meanwhile = listOf(SessionUpdate.ToolCallUpdate(
+        ToolCallId("turned-1"), kind = ToolKind.SWITCH_MODE, content = listOf(ToolCallContent.Content(ContentBlock.Text("1. Remove the build folder\n2. Push"))),
+      )),
+      meanwhileAfterMs = 1_500,
+    ),
   )
 
   @OptIn(UnstableApi::class)
@@ -474,7 +515,7 @@ internal object ReplayScenarios {
     childDone("a2-edit", "agent-2", ToolCallContent.Diff("src/notes.txt", newText = "note two\nnote three", oldText = "note one")),
     child("a2-run", "agent-2", "git status", ToolKind.EXECUTE, "Bash"),
     ReplayStep.Ask(
-      "a2-run", "Run `git status`?", parent = "agent-2",
+      "a2-run", "git status", parent = "agent-2",
       allowed = listOf(childDone("a2-run", "agent-2", ToolCallContent.Content(ContentBlock.Text("nothing to commit"))), agentDone("agent-2", "Implemented.")) +
                 message("Both parts are back.", 1),
       refused = listOf(failed("a2-run"), agentDone("agent-2", "Stopped before the last command.")) + message("The second part did not finish.", 1),
@@ -515,7 +556,7 @@ internal object ReplayScenarios {
     childDone("check-1-show", "check-1", ToolCallContent.Content(ContentBlock.Text(" src/ShareLink.kt | 4 ++--\n 1 file changed"))),
     child("check-1-run", "check-1", "codex-companion review --read-only", ToolKind.EXECUTE, "Bash"),
     ReplayStep.Ask(
-      "check-1-run", "Run `codex-companion review --read-only`?", parent = "check-1",
+      "check-1-run", "codex-companion review --read-only", parent = "check-1",
       allowed = listOf(
         childDone("check-1-run", "check-1", ToolCallContent.Content(ContentBlock.Text("review finished"))),
         child("check-1-back", "check-1", "Hand back the findings", ToolKind.OTHER, "SubagentHandback"),
@@ -547,7 +588,7 @@ internal object ReplayScenarios {
     step("wl-status", "git status --short", ToolKind.EXECUTE), stepDone("wl-status", " M src/hello.txt"),
     step("wl-diff", "git diff --stat", ToolKind.EXECUTE), stepDone("wl-diff", " src/hello.txt | 2 +-"),
     step("wl-deploy", "./deploy.sh staging --from /outside/build", ToolKind.EXECUTE),
-    ReplayStep.Ask("wl-deploy", "Run `./deploy.sh staging`?", allowed = listOf(stepDone("wl-deploy", "deployed")) + message("Deployed to staging. One test still fails.", 2),
+    ReplayStep.Ask("wl-deploy", "./deploy.sh staging --from /outside/build", allowed = listOf(stepDone("wl-deploy", "deployed")) + message("Deployed to staging. One test still fails.", 2),
                    refused = listOf(failed("wl-deploy")) + message("Not deployed.", 1)),
   )
 
@@ -577,7 +618,7 @@ internal object ReplayScenarios {
       rawOutput = buildJsonObject { put("exit_code", 1) },
     )),
     step("wl-push", "git push origin j3/main", ToolKind.EXECUTE),
-    ReplayStep.Ask("wl-push", "Run `git push origin j3/main`?", allowed = listOf(stepDone("wl-push")) + workLogEnd, refused = listOf(failed("wl-push")) + workLogEnd),
+    ReplayStep.Ask("wl-push", "git push origin j3/main", allowed = listOf(stepDone("wl-push")) + workLogEnd, refused = listOf(failed("wl-push")) + workLogEnd),
   )
 
   /** A long answer in many small pieces, for testing stop and scrolling. */

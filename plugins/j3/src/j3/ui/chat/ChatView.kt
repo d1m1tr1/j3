@@ -526,7 +526,7 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
   val colors = JewelTheme.globalColors
   val tool = state.items.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
   planCard(item, tool)?.let { plan ->
-    PlanCardView(plan) { model.answer(item.key, it) }
+    PlanCardView(plan) { model.answer(item.key, it, item.revision) }
     return
   }
   val card = approvalCard(item, tool, state.permissionMode, alone = state.openRequests == 1)
@@ -558,12 +558,22 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
       }
       Text(styled(card.heading), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
     }
-    card.detail?.let {
-      Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+    if (card.detail != null) {
+      // A character that is not drawn stands here as its number, in the colour of a warning: it is told from the same letters typed out.
+      val mark = j3.ui.shadeColor(j3.ui.J3Palette.amber)
+      val words = androidx.compose.ui.text.buildAnnotatedString {
+        for (piece in card.pieces) {
+          if (piece.escaped) pushStyle(androidx.compose.ui.text.SpanStyle(color = mark, fontWeight = FontWeight.Medium))
+          append(piece.text)
+          if (piece.escaped) pop()
+        }
+      }
+      Text(words, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
            modifier = Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.window), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
     }
+    if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      for (button in card.buttons) PillButton(button.label, button.primary, button.tip) { model.answer(item.key, button.id) }
+      for (button in card.buttons) PillButton(button.label, button.primary, button.tip) { model.answer(item.key, button.id, item.revision) }
     }
   }
 }

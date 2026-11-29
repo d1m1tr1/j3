@@ -145,6 +145,7 @@ internal class DevCommands : ProjectActivity {
           "comment" -> comment(project)
           "queue" -> queue(project)
           "ask" -> ask(project)
+          "answers" -> answers(project)
           "question" -> question(project)
           "notify" -> notify(project)
           "palette" -> palette(project)
@@ -492,7 +493,7 @@ internal class DevCommands : ProjectActivity {
           val folder = sessions.store.get(thread.id)?.worktreePath
           if (!written && folder != null) withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(folder, "Composer.kt"), "class Composer\n") }
           written = true
-          session.answer(open.key, "allow")
+          session.answer(open.key, "allow", open.revision)
         }
         delay(20)
       }
@@ -1135,7 +1136,7 @@ internal class DevCommands : ProjectActivity {
           val folder = sessions.store.get(thread.id)?.worktreePath
           if (!written && folder != null) withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(folder, name), "written in a turn\n") }
           written = true
-          session.answer(open.key, "allow")
+          session.answer(open.key, "allow", open.revision)
         }
         delay(20)
       }
@@ -2382,6 +2383,79 @@ internal class DevCommands : ProjectActivity {
   }
 
   /**
+   * The requests whose answer must fit what is shown, each in a Replay thread of its own: one that says another
+   * command than was announced, one for a file whose name holds a character that is not drawn, one whose command is
+   * edited while it is open, one that becomes a plan review while it is open, and one that does not change. The
+   * line says what the row of the thread and the card of Details show for each, and what became of an answer given
+   * to the request as it was first drawn. `dev-answer-changed.png` shows the rows of the first two.
+   */
+  private suspend fun answers(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    fun open(id: String) = sessions.store.transcript(id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
+    suspend fun asked(scenario: String): String {
+      val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+      rememberDevThread(thread.id)
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      sessions.get(thread.id).start(scenario)
+      while (open(thread.id) == null) delay(20)
+      return thread.id
+    }
+    fun row(id: String): j3.ui.chat.ApprovalCard? {
+      val items = j3.threads.visibleItems(sessions.store.transcript(id))
+      val request = open(id) ?: return null
+      return j3.ui.chat.approvalCard(request, items.firstOrNull { it.key == request.toolCallKey } as? TranscriptItem.ToolCall, sessions.store.get(id)?.permissionMode ?: PermissionMode.SUPERVISED)
+    }
+    fun card(id: String) = sessions.store.get(id)?.let { j3.ui.details.needsYou(it, j3.threads.visibleItems(sessions.store.transcript(id)), System.currentTimeMillis()) }
+    fun said(id: String) = row(id).let { "row='${it?.detail?.replace("\n", " | ")}' escaped=${it?.escaped} enter=${it?.enterChoice != null} buttons=${it?.buttons?.size}" } +
+                           card(id).let { " details='${listOfNotNull(it?.lead, it?.code).joinToString(" ")}' allow=${it?.allowId != null} deny=${it?.denyId != null}" }
+    fun notices(id: String) = sessions.store.transcript(id).count { it is TranscriptItem.Notice && it.text == j3.threads.REQUEST_CHANGED }
+    suspend fun tab(): BufferedImage? {
+      delay(900)
+      return withContext(Dispatchers.EDT) {
+        val tab = frontTab(project)?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext null
+        BufferedImage(tab.width, tab.height, BufferedImage.TYPE_INT_RGB).also {
+          val graphics = it.createGraphics()
+          tab.paint(graphics)
+          graphics.dispose()
+        }
+      }
+    }
+    val differs = asked("bait-title")
+    val differsSaid = said(differs)
+    val first = tab()
+    val hidden = asked("ask-hidden")
+    val hiddenSaid = said(hidden)
+    val second = tab()
+    val pictures = listOfNotNull(first, second)
+    if (pictures.isNotEmpty()) withContext(Dispatchers.IO) {
+      ImageIO.write(StatesSheet.stack(pictures, listOf("asked in other words than announced", "a character that is not drawn").take(pictures.size)), "png", J3Paths.home().resolve("dev-answer-changed.png").toFile())
+    }
+    // The command is edited while the request is open: the click on the first drawing is refused.
+    val edited = asked("ask-edited")
+    val drawn = open(edited)!!
+    while (open(edited)?.revision == drawn.revision) delay(20)
+    sessions.get(edited).answer(drawn.key, "allow", drawn.revision)
+    val editedSaid = "revision ${drawn.revision}->${open(edited)?.revision} stillOpen=${open(edited) != null} notices=${notices(edited)} ${said(edited)}"
+    open(edited)?.let { sessions.get(edited).answer(it.key, "reject", it.revision) }
+    // The command becomes a plan review while the request is open: `Allow` on the first drawing does not accept the plan.
+    val turned = asked("ask-becomes-plan")
+    val before = open(turned)!!
+    while (open(turned)?.revision == before.revision) delay(20)
+    sessions.get(turned).answer(before.key, "allow", before.revision)
+    val turnedSaid = "kind ${before.kind}->${open(turned)?.kind} revision ${before.revision}->${open(turned)?.revision} stillOpen=${open(turned) != null} notices=${notices(turned)} " +
+                     "mode=${sessions.store.get(turned)?.permissionMode} planCard=${open(turned)?.let { j3.ui.chat.planCard(it, sessions.store.transcript(turned).firstOrNull { item -> item.key == it.toolCallKey } as? TranscriptItem.ToolCall) != null }}"
+    open(turned)?.let { sessions.get(turned).answer(it.key, "reject", it.revision) }
+    // A request that does not change takes its answer.
+    val plain = asked("showcase")
+    val same = open(plain)!!
+    sessions.get(plain).answer(same.key, "allow", same.revision)
+    val answered = sessions.store.transcript(plain).filterIsInstance<TranscriptItem.Permission>().firstOrNull { it.key == same.key }
+    for (id in listOf(differs, hidden)) open(id)?.let { sessions.get(id).answer(it.key, "reject", it.revision) }
+    LOG.info("j3 dev answers: differs=[$differsSaid] hidden=[$hiddenSaid] edited=[$editedSaid] becamePlan=[$turnedSaid] unchanged=[chosen=${answered?.chosenId} notices=${notices(plain)}] " +
+             "picture=${pictures.size} rows in dev-answer-changed.png")
+  }
+
+  /**
    * For each j3 action with a key: the key, the other actions the keymap in use binds to it, which of those can run
    * in the j3 window now, and for each place the focus can be what a press of the key would try, in order, after
    * j3's ordering. One log line per action.
@@ -2741,7 +2815,7 @@ internal class DevCommands : ProjectActivity {
       val answering = launch {
         sessions.store.changes.collect {
           for (p in sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>()) {
-            if (!p.resolved) session.answer(p.key, p.choices.first { it.allows }.id)
+            if (!p.resolved) session.answer(p.key, p.choices.first { it.allows }.id, p.revision)
           }
         }
       }
@@ -2802,7 +2876,7 @@ internal class DevCommands : ProjectActivity {
     fun open() = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
     while (open() == null) delay(20)
     val push = open()!!
-    session.answer(push.key, push.choices.first { !it.allows }.id)
+    session.answer(push.key, push.choices.first { !it.allows }.id, push.revision)
     while (open().let { it == null || it.key == push.key }) delay(20)
     delay(1500)
     LOG.info("j3 dev worklog: ${logShape(thread.id)}")
@@ -2812,7 +2886,7 @@ internal class DevCommands : ProjectActivity {
     val id = workLogThread ?: return LOG.info("j3 dev worklog-done: run worklog first")
     val sessions = ThreadSessions.getInstance()
     val open = sessions.store.transcript(id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
-    if (open != null) sessions.get(id).answer(open.key, open.choices.first { it.allows && it.once }.id)
+    if (open != null) sessions.get(id).answer(open.key, open.choices.first { it.allows && it.once }.id, open.revision)
     while (sessions.store.get(id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
     delay(1500)
     LOG.info("j3 dev worklog-done: subagentsRan=${sessions.store.get(id)?.subagentsRan} ${logShape(id)}")
@@ -2847,7 +2921,7 @@ internal class DevCommands : ProjectActivity {
     val id = workLogThread ?: return LOG.info("j3 dev plugin-check-done: run plugin-check first")
     val sessions = ThreadSessions.getInstance()
     val open = sessions.store.transcript(id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
-    if (open != null) sessions.get(id).answer(open.key, open.choices.first { it.allows && it.once }.id)
+    if (open != null) sessions.get(id).answer(open.key, open.choices.first { it.allows && it.once }.id, open.revision)
     while (sessions.store.get(id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
     // The turn is folded when it has ended: the card of the check is shown again, as a click on its line in the list does.
     sessions.store.transcript(id).filterIsInstance<TranscriptItem.ToolCall>().firstOrNull { it.toolName in j3.threads.SUBAGENT_TOOLS }?.let { j3.ui.chat.FindRequests.show(id, it.key) }
@@ -3214,7 +3288,7 @@ internal class DevCommands : ProjectActivity {
     val main = facts()
     val card = main.needsYou
     // The answer goes the way the card sends it; the row of the thread is looked at afterwards.
-    if (card?.allowId != null) controller.answer(thread.id, card.key, card.allowId)
+    if (card?.allowId != null) controller.answer(thread.id, card.key, card.allowId, card.revision)
     while (sessions.store.get(thread.id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
     val row = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { it.key == card?.key }
     val setupFolded = setOf("WORKSPACE", "NOW", "USAGE", "SNAPSHOTS")
@@ -3277,7 +3351,7 @@ internal class DevCommands : ProjectActivity {
     }
     var under = 0
     for ((theme, dark) in listOf("dark" to true, "light" to false)) {
-      val (low, lines) = StatesSheet.contrastLines(theme, inks(dark))
+      val (low, lines) = StatesSheet.contrastLines(theme, dark, inks(dark))
       under += low
       // Under its limit: said as a warning whose words begin with ERROR, so that whoever counts the errors of a run counts it.
       for (line in lines) if (line.startsWith("ERROR")) LOG.warn("j3 states $family: $line") else LOG.info("j3 states $family: $line")
@@ -3326,7 +3400,7 @@ internal class DevCommands : ProjectActivity {
     val answering = launch {
       sessions.store.changes.collect {
         for (p in sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>()) {
-          if (!p.resolved) session.answer(p.key, p.choices.first { it.allows }.id)
+          if (!p.resolved) session.answer(p.key, p.choices.first { it.allows }.id, p.revision)
         }
       }
     }

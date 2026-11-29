@@ -114,7 +114,7 @@ class ThreadSessionWorktreeTest {
       }
       val first = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Permission>().first()
       assertTrue(first.automatic, "the edit in the worktree should have been approved automatically")
-      assertEquals("Run `make test`?", open.title)
+      assertEquals("Run make test", open.title)
       f.session.answer(open.key, "allow")
       turn.join()
     }

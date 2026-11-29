@@ -798,7 +798,7 @@ class AcpAgentConnection(
     }
     try {
       sink.send(AgentEvent.PermissionAsked(
-        requestId, toolCallId, toolCall.title ?: "Permission needed", choices,
+        requestId, toolCallId, toolCall.title ?: j3.agents.PERMISSION_UNTITLED, choices,
         toolKind = toolCall.kind?.name?.lowercase(),
         paths = paths(toolCall.locations, toolCall.content),
       ))

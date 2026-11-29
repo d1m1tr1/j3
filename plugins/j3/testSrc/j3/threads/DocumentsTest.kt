@@ -107,6 +107,12 @@ class DocumentsTest {
       finally {
         Files.setPosixFilePermissions(closed, rights)
       }
+      // A path whose look fails, here on a link that leads to itself: not known, and not called removed.
+      Files.createSymbolicLink(folder.resolve("docs/loop.md"), folder.resolve("docs/loop.md"))
+      assertEquals(DocState.UNKNOWN, lookAt(folder, "docs/loop.md").state)
+      // A link that leads nowhere names no file: that is an absence.
+      Files.createSymbolicLink(folder.resolve("docs/nowhere.md"), folder.resolve("docs/not-there.md"))
+      assertEquals(DocState.REMOVED, lookAt(folder, "docs/nowhere.md").state)
       // A folder that cannot be asked: not known, and nothing is opened.
       assertEquals(DocState.UNKNOWN, lookAt(root.resolve("no-such-folder"), "docs/plan.md").state)
     }

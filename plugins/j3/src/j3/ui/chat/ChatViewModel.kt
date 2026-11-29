@@ -361,18 +361,23 @@ class ChatViewModel(
   /**
    * Answers the request [seen] with its one-time allow, for a press of Enter. The view may be a moment behind: the
    * thread is looked at again as it is now, and nothing is answered unless [seen] is still the one request Enter is
-   * for. Another request or a question that arrived meanwhile leaves it to the buttons. Returns whether it answered.
+   * for, in the revision that was drawn. Another request or a question that arrived meanwhile leaves it to the
+   * buttons. Returns whether the press was taken for the request. The store is asked off the caller's thread.
    */
   fun approveByEnter(seen: EnterApproval): Boolean {
-    val thread = store.get(threadId) ?: return false
-    val running = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-    val items = visibleItems(store.transcript(threadId))
-    if (openRequests(items, running, openQuestion(items, running) != null, thread.permissionMode).enter != seen) return false
+    // What the view shows now, read from the state it was given: no question to the store on the UI thread.
+    if (_state.value.enter != seen) return false
     // A review comment that waits to go out is a chip of the box, whether the view has drawn it yet or not.
     if (comments.pending(threadId).isNotEmpty()) return false
     // So is a long paste that is still being made into a file: Enter is for the message it belongs to.
     if (pastePending) return false
-    answer(seen.key, seen.choiceId)
+    scope.launch {
+      val thread = store.get(threadId) ?: return@launch
+      val running = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
+      val items = visibleItems(store.transcript(threadId))
+      if (openRequests(items, running, openQuestion(items, running) != null, thread.permissionMode).enter != seen) return@launch
+      session.answer(seen.key, seen.choiceId, seen.revision)
+    }
     return true
   }
 
@@ -806,9 +811,9 @@ class ChatViewModel(
     scope.launch { session.stop() }
   }
 
-  fun answer(permissionKey: String, choiceId: String?) {
-    j3.sessions.answerRequest(scope, session, permissionKey, choiceId)
-  }
+  /** Answers the request [permissionKey] as it was drawn at [seenRevision]: see [j3.sessions.answerRequest]. */
+  fun answer(permissionKey: String, choiceId: String?, seenRevision: Int): Job =
+    j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision)
 
   /** The thread goes on by itself when the limit that stopped it resets: `continue` is sent then, once. */
   fun continueAtReset() {

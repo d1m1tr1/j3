@@ -110,14 +110,19 @@ data class DocLook(val state: DocState, val relative: String)
 /**
  * Looks at the document the agent called [path] in the thread's [folder]. It is [DocState.THERE] only when it is a
  * plain file whose real path lies inside the folder's real path: a path that leaves the folder, also through a
- * link, a folder and a file that is gone are [DocState.REMOVED]. A folder that cannot be asked gives
- * [DocState.UNKNOWN]: nothing is opened then either, and nothing is called removed. Reads the disk: not for the UI thread.
+ * link, a folder and a file that is gone are [DocState.REMOVED]. A folder that cannot be asked, and a path whose
+ * look failed ([j3.ui.right.Inside.Failed]), give [DocState.UNKNOWN]: nothing is opened then either, and nothing is
+ * called removed. Reads the disk: not for the UI thread.
  */
 fun lookAt(folder: Path, path: String): DocLook {
   val shown = j3.ui.chat.plain(path, 200, oneLine = true)
   try {
     if (!Files.isDirectory(folder)) return DocLook(DocState.UNKNOWN, shown)
-    val inside = j3.ui.right.insideFolder(folder, path) ?: return DocLook(DocState.REMOVED, shown)
+    val inside = when (val look = j3.ui.right.lookInside(folder, path)) {
+      is j3.ui.right.Inside.Found -> look.file
+      j3.ui.right.Inside.Outside -> return DocLook(DocState.REMOVED, shown)
+      j3.ui.right.Inside.Failed -> return DocLook(DocState.UNKNOWN, shown)
+    }
     // Asked so that a failure is told from an absence: a file that cannot be looked at is not called removed.
     val there = try {
       Files.readAttributes(inside.file, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isRegularFile

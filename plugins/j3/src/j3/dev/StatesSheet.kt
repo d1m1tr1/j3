@@ -117,11 +117,18 @@ internal object StatesSheet {
   }
 
   /**
-   * The contrast of each of [inks], as lines for the log: one that is under its limit begins with `ERROR`. The
-   * first of the pair is how many are under.
+   * The contrast of each of [inks] in the theme that is [dark] or light, as lines for the log. One that is under
+   * its limit begins with `ERROR`, unless it is the known exception in its own colours and at its own ratio
+   * ([j3.ui.acceptedLow]): that one begins with `known`. The first of the pair is how many begin with `ERROR`.
    */
-  fun contrastLines(theme: String, inks: List<Ink>): Pair<Int, List<String>> =
-    inks.count { !it.readable } to inks.map { (if (it.readable) "ok " else "ERROR contrast under its limit: ") + "$theme · " + it.line() }
+  fun contrastLines(theme: String, dark: Boolean, inks: List<Ink>): Pair<Int, List<String>> {
+    fun start(ink: Ink) = when {
+      ink.readable -> "ok "
+      j3.ui.acceptedLow(ink, dark) -> "known exception, as the boards draw it: "
+      else -> "ERROR contrast under its limit: "
+    }
+    return inks.count { !it.readable && !j3.ui.acceptedLow(it, dark) } to inks.map { start(it) + "$theme · " + it.line() }
+  }
 }
 
 /** A row of the sheet: [content] as it is, and then once more as it is under the pointer. */

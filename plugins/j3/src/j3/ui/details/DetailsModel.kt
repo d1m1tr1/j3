@@ -28,6 +28,9 @@ private val AGENT_CLI = mapOf("claude" to "claude", "codex" to "codex")
 /** The folders of the agents' setups in the home, by the id of the agent. */
 private val AGENT_FOLDER = mapOf("claude" to ".claude", "codex" to ".codex")
 
+/** Whether the folder a thread was fetched with ([fetched]) is the folder the panel shows for it ([panel]). */
+internal fun sameFolder(fetched: String, panel: String): Boolean = fetched == panel
+
 /** The setup files of [SETUP_FILES] that [folder] has, by name; null for a folder that cannot be asked. Never a file's content. */
 internal fun setupFilesIn(folder: String): Set<String>? = try {
   val root = Path.of(folder)
@@ -77,6 +80,9 @@ internal class DetailsModel(
     val state = ask.state
     val shown = state?.let { thread(it.threadId) }
     if (state == null || shown == null) return withoutThread(ask)
+    // The thread works in another folder than the panel says: it got its worktree since. Nothing is made of the
+    // two together; the facts are made when the panel has caught up.
+    if (!sameFolder(shown.workDir, state.folder)) return DetailsFacts(title = state.title, threadId = shown.id)
     val items = visibleItems(transcript(shown.id))
     val turns = j3.ui.chat.turnOf(items)
     val started = turns > 0 || !j3.ui.isDraft(shown)

@@ -129,8 +129,45 @@ class DetailsStateTest {
   private fun ask(kind: String = "execute", title: String = "./gradlew test", mismatch: Boolean = false, resolved: Boolean = false) = listOf(
     TranscriptItem.UserMessage("t1-u", "go"),
     TranscriptItem.ToolCall("t1-c1", title, kind, ToolStatus.PENDING, startedAt = 1_000, paths = if (kind == "edit") listOf("/w/src/A.kt") else emptyList()),
-    TranscriptItem.Permission("t1-p1", "t1-c1", "Run it?", choices, kind = kind, kindMismatch = mismatch, resolved = resolved, chosenId = if (resolved) "allow" else null),
+    TranscriptItem.Permission("t1-p1", "t1-c1", title, choices, kind = kind, kindMismatch = mismatch, resolved = resolved, chosenId = if (resolved) "allow" else null),
   )
+
+  @Test
+  fun `a request that says another thing than was announced has no answer in Details`() {
+    val waiting = thread(ThreadState.WAITING, worktree = "/w")
+    val items = ask(title = "pwd").map { if (it is TranscriptItem.Permission) it.copy(title = "rm -rf build") else it }
+    val card = needsYou(waiting, items, 1_000)!!
+    assertEquals("A request that does not match what the agent announced", card.lead)
+    // Neither text is offered for an answer here: both are read in the thread.
+    assertNull(card.code)
+    assertNull(card.allowId)
+    assertNull(card.denyId)
+    // A request with no words of its own is about its tool call, and is answered here.
+    val untitled = ask(title = "pwd").map { if (it is TranscriptItem.Permission) it.copy(title = j3.agents.PERMISSION_UNTITLED) else it }
+    assertEquals("pwd" to "allow", needsYou(waiting, untitled, 1_000)!!.let { it.code to it.allowId })
+  }
+
+  @Test
+  fun `a request with a character that is not drawn shows it by its number and has no answer in Details`() {
+    val waiting = thread(ThreadState.WAITING, worktree = "/w")
+    for ((title, shown) in listOf("rm -rf bu\u00ADild" to "rm -rf bu⟨U+00AD⟩ild", "echo a\u200Bb" to "echo a⟨U+200B⟩b", "cat x\u202Etxt" to "cat x⟨U+202E⟩txt", "ls\u00A0-la" to "ls⟨U+00A0⟩-la")) {
+      val card = needsYou(waiting, ask(title = title), 1_000)!!
+      assertEquals(shown, card.code, title)
+      assertNull(card.allowId, title)
+      assertNull(card.denyId, title)
+    }
+    val file = ask(kind = "edit", title = "Edit A").map { if (it is TranscriptItem.ToolCall) it.copy(paths = listOf("/w/src/A\u00ADB.kt")) else it }
+    val card = needsYou(waiting, file, 1_000)!!
+    assertEquals("src/A⟨U+00AD⟩B.kt" to null, card.code to card.allowId)
+  }
+
+  @Test
+  fun `the card names the revision of the request it was made from`() {
+    val waiting = thread(ThreadState.WAITING, worktree = "/w")
+    val items = ask().map { if (it is TranscriptItem.Permission) it.copy(revision = 3) else it }
+    assertEquals(3, needsYou(waiting, items, 1_000)!!.revision)
+    assertEquals(0, needsYou(waiting, ask(), 1_000)!!.revision)
+  }
 
   @Test
   fun `the card of a request names the command and offers the one-time allow and the refusal`() {
@@ -387,7 +424,7 @@ class DetailsStateTest {
     for (dark in listOf(true, false)) {
       val low = detailsInks(dark).filter { !it.readable }.map { it.name }
       assertEquals(listOf("Allow once"), low, "dark=$dark " + detailsInks(dark).filter { !it.readable }.joinToString { it.line() })
-      assertTrue(low.all { it in j3.ui.KNOWN_LOW_CONTRAST })
+      assertTrue(detailsInks(dark).filter { !it.readable }.all { j3.ui.acceptedLow(it, dark) })
     }
   }
 

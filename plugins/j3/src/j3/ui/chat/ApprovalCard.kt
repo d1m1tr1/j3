@@ -23,10 +23,18 @@ data class ApprovalCard(
    * request is open. Null for every other request: its buttons are pressed by hand. Never a choice that keeps applying.
    */
   val enterChoice: String? = null,
+  /**
+   * [detail] in runs: a character that is not drawn stands in it as its name ([visiblePieces]). [escaped] says the
+   * request holds such a character: the card says so, and Enter does not answer it.
+   */
+  val pieces: List<Piece> = emptyList(), val escaped: Boolean = false,
 )
 
-/** The one-time allow [choiceId] of the request [key]. */
-data class EnterApproval(val key: String, val choiceId: String)
+/** The line of a card whose request holds a character that is not drawn. */
+const val ESCAPED_NOTE = "This request holds characters that are not drawn. Each is shown by its number, as in ⟨U+00AD⟩."
+
+/** The one-time allow [choiceId] of the request [key], as it stood at [revision]. */
+data class EnterApproval(val key: String, val choiceId: String, val revision: Int = 0)
 
 /** How many requests wait for the user, and the one Enter is for, when there is one: see [ApprovalCard.enterChoice]. */
 data class OpenRequests(val count: Int, val enter: EnterApproval?)
@@ -40,7 +48,7 @@ fun openRequests(items: List<TranscriptItem>, running: Boolean, question: Boolea
   val asked = items.filter { it is TranscriptItem.Permission && !it.resolved }.map { it as TranscriptItem.Permission }
   val enter = asked.singleOrNull()?.takeIf { running && !question }?.let { request ->
     val tool = items.firstOrNull { it.key == request.toolCallKey } as? TranscriptItem.ToolCall
-    if (planCard(request, tool) != null) null else approvalCard(request, tool, mode).enterChoice?.let { EnterApproval(request.key, it) }
+    if (planCard(request, tool) != null) null else approvalCard(request, tool, mode).enterChoice?.let { EnterApproval(request.key, it, request.revision) }
   }
   return OpenRequests(asked.size + (if (question) 1 else 0), enter)
 }
@@ -93,6 +101,9 @@ fun enterApproves(boxEmpty: Boolean, chips: Int, menuOpen: Boolean, openRequests
 fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?, mode: PermissionMode, alone: Boolean = true): ApprovalCard {
   val lines = item.title.lines()
   val question = lines.first()
+  // The words of the request itself, and what was announced when that is something else: both are shown then.
+  val words = j3.threads.requestWords(item, tool)
+  val said = if (words.differs) listOf("announced: ${words.announced}", "asked: ${words.asked}") else listOf(words.asked)
   // What j3 judged the request to be, when the transcript says; older ones only have the announced tool call.
   val kind = item.kind ?: tool?.kind
   val paths = item.paths.ifEmpty { tool?.paths.orEmpty() }
@@ -103,16 +114,19 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
     "delete" -> "Delete a file?"
     "move" -> "Move a file?"
     "read" -> "Read a file?"
-    else -> question
+    else -> visible(question)
   }
-  val detail = when {
+  val whole = when {
     // Said in so many words: the heading the agent announced is not what it is asking for.
-    mismatch -> (listOf("The request does not match what the agent announced (${tool!!.kind}).") + paths.ifEmpty { listOf(tool.title) }).joinToString("\n")
+    mismatch -> (listOf("The request does not match what the agent announced (${tool!!.kind}).") + said + paths).joinToString("\n")
+    // No tool call: the first line of the request is the heading, and the rest is what it is about.
     tool == null -> (lines.drop(1) + paths).joinToString("\n").ifBlank { null }
-    kind in FILE_KINDS && paths.isNotEmpty() -> paths.joinToString("\n")
-    // A command, or anything else: what the agent called it, and under it every file the request names.
-    else -> (listOf(tool.title) + paths).joinToString("\n")
+    // What the request says, and under it every file it names.
+    else -> (said + paths).joinToString("\n")
   }
+  val escaped = !showsWhole(question) || (whole != null && !showsWhole(whole))
+  val pieces = whole?.let { visiblePieces(it) }.orEmpty()
+  val detail = whole?.let { visible(it) }
   // Allow once, then the choice that keeps applying, then the refusals. The one-time allow is `Approve` and the first
   // one-time refusal `Decline`; every other label stays the agent's own, because what "always" covers is the agent's
   // rule and not j3's. With no one-time allow nothing is renamed: j3 does not say what the agent's choices mean then.
@@ -125,7 +139,8 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
     "edit" -> paths.distinct().size == 1
     else -> false
   }
-  val enter = default?.id?.takeIf { !item.resolved && alone && one && !mismatch && tool != null }
+  // Never for a request that says another thing than was announced, or that holds a character that is not drawn: it is read first.
+  val enter = default?.id?.takeIf { !item.resolved && alone && one && !mismatch && tool != null && !words.differs && !escaped }
   val chosen = item.choices.firstOrNull { it.id == item.chosenId }
   val outcome = when {
     !item.resolved -> null
@@ -151,12 +166,13 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
       val label = when (it) {
         default -> if (enter != null) "Approve ⏎" else "Approve"
         decline -> "Decline"
-        else -> it.label
+        else -> visible(it.label)
       }
-      ApprovalButton(it.id, label, primary = it == default, tip = it.label)
+      ApprovalButton(it.id, label, primary = it == default, tip = visible(it.label))
     },
     outcome = outcome,
     enterChoice = enter,
+    pieces = pieces, escaped = escaped,
   )
 }
 
@@ -180,7 +196,7 @@ fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?): P
     heading = "The agent proposes a plan",
     // The plan is the text of the tool call. A request without a tool call has only its own words after the question.
     plan = if (tool != null) tool.output.orEmpty() else item.title.lines().drop(1).joinToString("\n"),
-    buttons = ordered.map { ApprovalButton(it.id, it.label, primary = it == default) },
+    buttons = ordered.map { ApprovalButton(it.id, visible(it.label), primary = it == default) },
     outcome = when {
       !item.resolved -> null
       item.chosenId == null -> "Dismissed"
@@ -189,4 +205,3 @@ fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?): P
   )
 }
 
-private val FILE_KINDS = setOf("edit", "delete", "move", "read")

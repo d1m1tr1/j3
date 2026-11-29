@@ -9,6 +9,28 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 class FolderFilesTest {
+  @org.junit.jupiter.api.Test
+  fun `a look that fails is told from a path that is not inside the folder`() {
+    val root = java.nio.file.Files.createTempDirectory("j3-inside").toRealPath()
+    try {
+      val folder = java.nio.file.Files.createDirectories(root.resolve("work"))
+      java.nio.file.Files.writeString(folder.resolve("a.kt"), "a")
+      org.junit.jupiter.api.Assertions.assertEquals(Inside.Found(FolderFile(folder.resolve("a.kt"), "a.kt")), lookInside(folder, "a.kt"))
+      org.junit.jupiter.api.Assertions.assertEquals(Inside.Outside, lookInside(folder, "../x"))
+      org.junit.jupiter.api.Assertions.assertEquals(Inside.Outside, lookInside(folder, ""))
+      // A link that leads nowhere names nothing.
+      java.nio.file.Files.createSymbolicLink(folder.resolve("nowhere"), folder.resolve("not-there"))
+      org.junit.jupiter.api.Assertions.assertEquals(Inside.Outside, lookInside(folder, "nowhere"))
+      // A link that leads to itself cannot be resolved: the disk did not say where it is.
+      java.nio.file.Files.createSymbolicLink(folder.resolve("loop"), folder.resolve("loop"))
+      org.junit.jupiter.api.Assertions.assertEquals(Inside.Failed, lookInside(folder, "loop"))
+      org.junit.jupiter.api.Assertions.assertNull(insideFolder(folder, "loop"))
+    }
+    finally {
+      root.toFile().deleteRecursively()
+    }
+  }
+
   /** A thread's folder with `src/a.kt` in it, and a file beside the folder that must stay out of reach. */
   private fun <T> withFolder(block: (folder: Path, outside: Path) -> T): T = withTempHome { home ->
     val folder = Files.createDirectories(home.toRealPath().resolve("thread"))

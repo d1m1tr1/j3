@@ -190,8 +190,13 @@ class ThreadSession(
   /** Whether the current connection picked up the thread's earlier agent session. */
   @Volatile private var resumed = false
 
-  /** [turn] is the number of the turn the request came in. */
-  private class OpenPermission(val requestId: String, val request: PermissionRequest, val turn: Long)
+  /**
+   * [turn] is the number of the turn the request came in. [content] is what the user reads of the request, and
+   * [revision] its version: one more each time [content] changes while the request is open.
+   */
+  private class OpenPermission(
+    val requestId: String, val request: PermissionRequest, val turn: Long, val content: j3.threads.RequestContent, val revision: Int = 0,
+  )
 
   /** Open permission requests of the running turn, by transcript key. */
   private val openPermissions = ConcurrentHashMap<String, OpenPermission>()
@@ -811,7 +816,7 @@ class ThreadSession(
           if (item.parent != null || item.toolName in j3.threads.SUBAGENT_TOOLS) subagentsSeen = true
           noteSubagents()
         }
-        if (item is TranscriptItem.ToolCall && event is AgentEvent.ToolCallUpdated && isPlanReview(item.kind)) becamePlanReview(item.key)
+        if (item is TranscriptItem.ToolCall) requestChanged(item.key)
         if (item is TranscriptItem.Question && event is AgentEvent.QuestionAsked) {
           questionAsked(connection, item, event)
           return@collect
@@ -1342,16 +1347,24 @@ class ThreadSession(
           store.flush(threadId)
           return@withLock
         }
-        openPermissions[item.key] = OpenPermission(event.requestId, request, turn)
-        store.append(threadId, item)
+        // One step with a change of the tool call ([requestChanged]): the content is read as the request is written.
+        synchronized(transcriptOrder) {
+          val now = store.transcript(threadId).firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
+          openPermissions[item.key] = OpenPermission(event.requestId, request, turn, j3.threads.requestContent(item, now))
+          store.append(threadId, item)
+        }
         store.flush(threadId)
         if (store.get(threadId) != null) store.update(threadId) { it.copy(state = ThreadState.WAITING, waitingOn = item.key) }
       }
     }
   }
 
-  /** Answers an open permission request. A null [choiceId] dismisses it. */
-  suspend fun answer(permissionKey: String, choiceId: String?) {
+  /**
+   * Answers an open permission request. A null [choiceId] dismisses it. [seenRevision] is the revision of the
+   * request that the answer was given to ([TranscriptItem.Permission.revision]). A request that changed since
+   * takes no answer: it stays open, and the thread says [j3.threads.REQUEST_CHANGED].
+   */
+  suspend fun answer(permissionKey: String, choiceId: String?, seenRevision: Int) {
     // The connection to tell the thread's mode to: a plan was accepted, or its acceptance was taken back.
     var tell: AgentConnection? = null
     var telling: Job? = null
@@ -1359,7 +1372,7 @@ class ThreadSession(
     // picks while the answer waits for its turn is newer than the answer, and stays.
     val modeSeen = modeLock.withLock { modeRevision }
     try {
-      answerGate.withLock { answerUnderGate(permissionKey, choiceId, modeSeen) { tell = it } }
+      answerGate.withLock { answerUnderGate(permissionKey, choiceId, seenRevision, modeSeen) { tell = it } }
     }
     finally {
       // The agent is told the mode j3 decided on, whatever its own idea of the answer is. The session does that
@@ -1370,6 +1383,9 @@ class ThreadSession(
     telling?.join()
   }
 
+  /** The revision that the open request [permissionKey] has now; 0 for a request that is not open. For a test that answers a request as it stands. */
+  internal fun revisionOf(permissionKey: String): Int = openPermissions[permissionKey]?.revision ?: 0
+
   /** Whether an answer for turn [turn] comes too late: Stop was pressed, or that turn is over. */
   private fun tooLate(turn: Long): Boolean = synchronized(gate) { stopRequested || turnNumber != turn } || !running.get()
 
@@ -1378,8 +1394,10 @@ class ThreadSession(
    * the answer is refused. [tellMode] gets the connection to tell the thread's mode to, when a plan was accepted or
    * its acceptance was taken back.
    */
-  private suspend fun answerUnderGate(permissionKey: String, choiceId: String?, modeSeen: Long, tellMode: (AgentConnection) -> Unit) {
+  private suspend fun answerUnderGate(permissionKey: String, choiceId: String?, seenRevision: Int, modeSeen: Long, tellMode: (AgentConnection) -> Unit) {
     pendingSetup?.takeIf { it.first == permissionKey }?.let { (key, answer) ->
+      // j3's own question never changes: an answer that names another revision was given to something else.
+      if (seenRevision != 0) return
       // After a Stop an answer is refused. It is recorded only when the question took it: one that Stop or an
       // earlier answer closed already stays as it was closed.
       val given = choiceId.takeIf { !stopRequested }
@@ -1389,8 +1407,13 @@ class ThreadSession(
     val connection = connection
     // The request is taken and Stop is looked at in one step, under the lock Stop sets its flag under.
     val (open, refused) = synchronized(gate) {
-      val open = openPermissions.remove(permissionKey) ?: return
-      open to (choiceId != null && (stopRequested || connection == null || !running.get() || open.turn != turnNumber))
+      val open = openPermissions[permissionKey] ?: return
+      // The request is taken only as the version the answer saw. One that changed since, also in this moment, stays open.
+      if (open.revision != seenRevision || !openPermissions.remove(permissionKey, open)) null
+      else open to (choiceId != null && (stopRequested || connection == null || !running.get() || open.turn != turnNumber))
+    } ?: run {
+      store.append(threadId, TranscriptItem.Notice("changed-$permissionKey", j3.threads.REQUEST_CHANGED, isError = false))
+      return
     }
     if (refused) {
       // Stop was pressed, or the turn the request came in is over: nothing is sent and nothing is recorded as
@@ -1451,21 +1474,39 @@ class ThreadSession(
   }
 
   /**
-   * The agent now says the tool call [toolKey] is a plan review. A request about it that is still open is one from
-   * here on: its card says so, and no mode answers it.
+   * The tool call [toolKey] was announced or changed. A request about it that is still open has a new content then:
+   * its revision goes up, so an answer given to what was shown before is refused ([answer]). A call that the agent
+   * now says is a plan review makes its request one: the card says so, and no mode answers it.
    */
-  private fun becamePlanReview(toolKey: String) {
-    // One step with the writing of an answer ([markResolved]): the card is relabelled while it is open, or not at
-    // all. A card answered in this moment is never written back as open.
+  private fun requestChanged(toolKey: String) {
+    if (openPermissions.isEmpty()) return
+    // One step with the writing of an answer ([markResolved]): the card is written again while it is open, or not
+    // at all. A card answered in this moment is never written back as open.
     synchronized(transcriptOrder) {
+      val items = store.transcript(threadId)
+      val tool = items.firstOrNull { it.key == toolKey } as? TranscriptItem.ToolCall ?: return
       // Iterated directly: copying a concurrent map first (toList) can fail when an entry goes away between the
       // size check and the read.
       for ((key, open) in openPermissions) {
-        if (isPlanReview(open.request.toolKind)) continue
-        val shown = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Permission ?: continue
+        val shown = items.firstOrNull { it.key == key } as? TranscriptItem.Permission ?: continue
         if (shown.toolCallKey != toolKey || shown.resolved) continue
-        if (openPermissions.computeIfPresent(key) { _, o -> OpenPermission(o.requestId, o.request.copy(toolKind = SWITCH_MODE), o.turn) } != null) {
-          store.append(threadId, shown.copy(kind = SWITCH_MODE))
+        val asked = open.request.toolKind
+        // A plan review stays one. A call that is now of another kind than the request makes the request of a kind
+        // that no mode answers. Every file the call now names has to pass too.
+        val kind = when {
+          isPlanReview(tool.kind) || isPlanReview(asked) -> SWITCH_MODE
+          tool.kind == asked -> asked
+          else -> "other"
+        }
+        val paths = (open.request.paths + tool.paths).distinct()
+        val after = shown.copy(kind = kind, paths = paths, kindMismatch = shown.kindMismatch || (kind == "other" && asked != "other"))
+        val content = j3.threads.requestContent(after, tool)
+        val revision = j3.threads.revisionAfter(open.revision, open.content, content)
+        if (revision == open.revision) continue
+        val request = open.request.copy(toolKind = kind, paths = paths)
+        // Replaced only when it is still this one: a request that was taken for an answer in this moment is not put back.
+        if (openPermissions.replace(key, open, OpenPermission(open.requestId, request, open.turn, content, revision))) {
+          store.append(threadId, after.copy(revision = revision))
         }
       }
     }
@@ -2183,7 +2224,7 @@ class ThreadSession(
   }
 
   private fun markResolved(permissionKey: String, choiceId: String?, automatic: Boolean, mode: PermissionMode? = null) {
-    // Read and written in one step with a relabelling of the card ([becamePlanReview]).
+    // Read and written in one step with a relabelling of the card ([requestChanged]).
     synchronized(transcriptOrder) {
       val item = store.transcript(threadId).firstOrNull { it.key == permissionKey } as? TranscriptItem.Permission ?: return
       store.append(threadId, item.copy(chosenId = choiceId, resolved = true, automatic = automatic, mode = mode))

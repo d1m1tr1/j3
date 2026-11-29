@@ -6,6 +6,9 @@ import kotlinx.serialization.Serializable
 import java.nio.file.Files
 import java.nio.file.Path
 
+/** The title of a permission request that has no words of its own: it is about its tool call as that was announced. */
+const val PERMISSION_UNTITLED = "Permission needed"
+
 /**
  * What an agent tells j3 during a turn, in j3's own terms. The rest of j3 depends on these types and on
  * [AgentConnection] only, so the protocol library behind them can change without touching threads or UI.

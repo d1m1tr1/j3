@@ -63,8 +63,17 @@ class ThreadStore(
    */
   val revision: StateFlow<Long> = _revision
 
-  /** Every thread, by id. Read from disk once, when the store is created. */
-  private val threads = HashMap<String, J3Thread>()
+  /**
+   * Every thread, by id. Read from disk once, when the store is created. Written under [lock] only. Read without
+   * it by [get] and [list]: a window on the UI thread never waits for a write of the store.
+   */
+  private val threads: MutableMap<String, J3Thread> = java.util.concurrent.ConcurrentHashMap()
+
+  /**
+   * The transcript of each thread whose transcript is in memory, as it stood after its last change. Written under
+   * [lock] with every change. [transcript] and [peekTranscript] read it without the lock.
+   */
+  private val shown: MutableMap<String, List<TranscriptItem>> = java.util.concurrent.ConcurrentHashMap()
 
   /** The folders whose record is not the thread of that folder. They are not loaded and stay on disk. */
   val notLoaded: List<String>
@@ -91,10 +100,11 @@ class ThreadStore(
     notLoaded = refused
   }
 
-  /** Newest first by last update. */
-  fun list(): List<J3Thread> = synchronized(lock) { threads.values.sortedByDescending { it.updatedAt } }
+  /** Newest first by last update. Takes no lock. */
+  fun list(): List<J3Thread> = ArrayList(threads.values).sortedByDescending { it.updatedAt }
 
-  fun get(id: String): J3Thread? = synchronized(lock) { threads[id] }
+  /** The thread [id] as it stood after its last change. Takes no lock. */
+  fun get(id: String): J3Thread? = threads[id]
 
   fun create(
     projectPath: String, agentId: String, modelId: String?, title: String, wantsWorktree: Boolean = false,
@@ -138,14 +148,18 @@ class ThreadStore(
     return updated
   }
 
-  /** Items in the order they first appeared, each in its latest version. Lines that cannot be read are skipped. */
-  fun transcript(id: String): List<TranscriptItem> = synchronized(lock) { loaded(id).values.toList() }
+  /**
+   * Items in the order they first appeared, each in its latest version. Lines that cannot be read are skipped.
+   * Takes the lock and reads the file only for a transcript that is not in memory yet.
+   */
+  fun transcript(id: String): List<TranscriptItem> = shown[id] ?: synchronized(lock) { loaded(id).values.toList() }
 
   /**
    * The transcript for one look at it. Unlike [transcript] it does not keep in memory a transcript that was not
    * there already: a reader that goes through every thread must not leave them all in memory.
    */
   fun peekTranscript(id: String): List<TranscriptItem> {
+    shown[id]?.let { return it }
     synchronized(lock) { transcripts[id]?.let { return it.values.toList() } }
     // Read outside the lock: a reader that goes through every thread must not hold up the threads that work.
     val read = try {
@@ -172,7 +186,10 @@ class ThreadStore(
       val waiting = unwritten[id]
       if (id in stale) rewrite(id) else if (waiting != null && waiting.key != item.key) writeLine(id, waiting)
       unwritten[id] = item
-      loaded(id)[item.key] = item
+      loaded(id).let {
+        it[item.key] = item
+        shown[id] = it.values.toList()
+      }
     }
     changed(id)
   }
@@ -181,6 +198,7 @@ class ThreadStore(
   fun remove(id: String, key: String) {
     synchronized(lock) {
       if (loaded(id).remove(key) == null) return
+      shown[id] = loaded(id).values.toList()
       if (unwritten[id]?.key == key) unwritten.remove(id)
       // In memory first, as for a thread's own fields: the running app shows what happened whatever the disk does.
       // The file is append-only and may hold the item already, so it is written again without it. If that fails
@@ -363,7 +381,7 @@ class ThreadStore(
     _changes.tryEmit(id)
   }
 
-  private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) { readTranscript(id) }
+  private fun loaded(id: String): LinkedHashMap<String, TranscriptItem> = transcripts.getOrPut(id) { readTranscript(id).also { shown[id] = it.values.toList() } }
 
   private fun readTranscript(id: String): LinkedHashMap<String, TranscriptItem> {
     val file = folder(id).resolve(TRANSCRIPT)
@@ -460,6 +478,7 @@ class ThreadStore(
       unwritten.remove(id)
       stale.remove(id)
       transcripts.remove(id)
+      shown.remove(id)
       threads.remove(id)
       tailChecked.remove(id)
       moved

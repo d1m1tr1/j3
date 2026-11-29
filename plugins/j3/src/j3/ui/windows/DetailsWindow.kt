@@ -34,9 +34,12 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val threadId = state?.threadId
       val sessions = j3.sessions.ThreadSessions.getInstance()
       // What the agent announced for the session, when the thread has one: the group Commands.
-      val commands by remember(threadId) {
-        threadId?.let { id -> sessions.getOrNull(id)?.commands } ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())
-      }.collectAsState()
+      // The session is found off the UI thread: making one is not work for a composition.
+      val commands by produceState(emptyList<j3.agents.AgentCommand>(), threadId) {
+        value = emptyList()
+        val found = threadId?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.getOrNull(id) } } ?: return@produceState
+        found.commands.collect { value = it }
+      }
       // `Read again` reads the setup again.
       var again by remember { androidx.compose.runtime.mutableStateOf(0) }
       // Read off the UI thread, once for a thread, its folder and its commands: not with every word of the agent.
@@ -88,7 +91,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           properties.setValue(FOLDED_KEY, j3.ui.details.foldedSaved(folded))
         },
         // To the thread whose card was drawn: a key is a thread's own, and names nothing in another thread.
-        answer = { key, choice -> facts.threadId?.let { controller.answer(it, key, choice) } },
+        answer = { card, choice -> facts.threadId?.let { controller.answer(it, card.key, choice, card.revision) } },
         showInThread = { key -> threadId?.let { showInThread(project, it, key) } },
         openTerminal = controller.actions.openTerminal,
         showFolder = { state?.folder?.let { revealFolder(java.nio.file.Path.of(it)) } },

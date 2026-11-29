@@ -70,9 +70,9 @@ class ThreadSessionModesTest {
       val f = fixture(background, PermissionMode.AUTO_ACCEPT_EDITS)
       val turn = launch { f.session.send("two-asks") }
       val open = f.awaitOpenPermission()
-      assertEquals("Run `make test`?", open.title)
+      assertEquals("Run make test", open.title)
       val first = f.permissions().first()
-      assertEquals("Edit `src/notes.txt`?", first.title)
+      assertEquals("Edit src/notes.txt", first.title)
       assertTrue(first.resolved)
       assertTrue(first.automatic)
       assertEquals("allow", first.chosenId)
@@ -89,7 +89,7 @@ class ThreadSessionModesTest {
       val f = fixture(background, PermissionMode.AUTO_ACCEPT_EDITS)
       val turn = launch { f.session.send("edit-outside") }
       val open = f.awaitOpenPermission()
-      assertEquals("Edit `/outside/j3-outside.txt`?", open.title)
+      assertEquals("Edit /outside/j3-outside.txt", open.title)
       f.session.answer(open.key, "reject")
       turn.join()
       assertEquals("Left it alone.", f.lastMessage())

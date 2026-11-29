@@ -55,6 +55,23 @@ class DetailsModelTest {
   }
 
   @Test
+  fun `no facts are made while the folder of the thread and the folder the panel shows are not the same`() = inFolder { root ->
+    val project = Files.createDirectories(root.resolve("project"))
+    val worktree = Files.createDirectories(root.resolve("worktree"))
+    Files.createDirectories(worktree.resolve("docs"))
+    Files.writeString(worktree.resolve("docs/plan.md"), "# Plan\n")
+    val before = thread("a", project)
+    // The thread got its worktree; the panel still shows the project folder.
+    val now = thread("a", project, worktree)
+    val items = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "docs/plan.md"))
+    val stale = model(listOf(now), mapOf("a" to items)).facts(DetailsAsk(threadPanelState(before, null, null), setup, null, null))
+    assertEquals(DetailsFacts(title = "Thread a", threadId = "a"), stale)
+    // With the panel on the same folder the facts are made.
+    val fresh = model(listOf(now), mapOf("a" to items)).facts(DetailsAsk(threadPanelState(now, null, null), setup, null, null))
+    assertEquals(listOf(DocState.THERE), fresh.documents.map { it.state })
+  }
+
+  @Test
   fun `setup files that only the project folder has are named for a thread in a worktree`() = inFolder { root ->
     val project = Files.createDirectories(root.resolve("project"))
     val worktree = Files.createDirectories(root.resolve("worktree"))

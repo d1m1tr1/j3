@@ -336,7 +336,10 @@ internal class ThreadsController(private val project: Project, private val scope
     })
     item("Rename…") {
       val name = Messages.showInputDialog(project, "Name of the thread:", "Rename Thread", null, thread.title, null)?.trim()
-      if (!name.isNullOrEmpty()) sessions.store.update(threadId) { it.copy(title = name) }
+      // The store writes the thread's file: off the UI thread. A thread that was deleted meanwhile has no name to change.
+      if (!name.isNullOrEmpty()) scope.launch(Dispatchers.IO) {
+        try { sessions.store.update(threadId) { it.copy(title = name) } } catch (_: IllegalStateException) {}
+      }
     }
     // What the menu said is what is done, off the UI thread: the store writes a file.
     item(if (thread.pinned) "Unpin" else "Pin") { scope.launch(Dispatchers.IO) { sessions.store.setPinned(threadId, !thread.pinned) } }
@@ -442,6 +445,9 @@ internal class ThreadsController(private val project: Project, private val scope
 
   private val bars = SettleBars(scope, BAR_MS)
 
+  /** Where a thread is settled and brought back: one at a time, off the UI thread. */
+  private val settling = Dispatchers.IO.limitedParallelism(1)
+
   /** Shown for a few seconds after settling. */
   val bar: StateFlow<SettleBar?> = bars.bar
 
@@ -493,14 +499,28 @@ internal class ThreadsController(private val project: Project, private val scope
    * offered for removal: the bar says why it stays.
    */
   private fun settle(threadId: String, settled: Boolean) {
-    val thread = sessions.store.update(threadId) { it.copy(state = if (settled) ThreadState.SETTLED else ThreadState.IDLE) }
-    if (!settled) {
-      // Brought back, by Undo or by Reopen: the bar has nothing left to offer.
-      bars.takeAway(threadId)
-      return
+    // The store writes the thread's file: all of it off the UI thread, the clicks of one thread in their order.
+    scope.launch(settling) {
+      // A thread that was deleted meanwhile is not settled.
+      val thread = try {
+        sessions.store.update(threadId) { it.copy(state = if (settled) ThreadState.SETTLED else ThreadState.IDLE) }
+      }
+      catch (_: IllegalStateException) {
+        return@launch
+      }
+      if (!settled) {
+        // Brought back, by Undo or by Reopen: the bar has nothing left to offer.
+        bars.takeAway(threadId)
+        return@launch
+      }
+      val settlement = bars.show(settleBar(threadId, thread.title, worktreeRemoved = false))
+      if (thread.worktreePath == null) return@launch
+      afterSettle(threadId, thread, settlement)
     }
-    val settlement = bars.show(settleBar(threadId, thread.title, worktreeRemoved = false))
-    if (thread.worktreePath == null) return
+  }
+
+  /** What follows the settling [settlement] of [thread], which has a worktree: its clean-up, or the question whether to remove it. */
+  private fun afterSettle(threadId: String, thread: j3.threads.J3Thread, settlement: Long) {
     scope.launch(Dispatchers.IO) {
       // The settings say that such a worktree is removed without a question: by the same rule as any clean-up.
       if (j3.worktrees.CleanupCause.SETTLED in j3.worktrees.cleanupCauses(j3.settings.J3SettingsService.getInstance().loadedValues().worktrees)) {

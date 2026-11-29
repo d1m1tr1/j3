@@ -45,6 +45,9 @@ internal class ThreadPanelController(private val project: Project, private val s
   private val selected = MutableStateFlow<String?>(null)
   // Declared up here because the listeners started below use it straight away.
   private val _visible = MutableStateFlow<String?>(null)
+
+  /** Where the store is told which thread was looked at: one at a time, off the UI thread. */
+  private val looks = Dispatchers.IO.limitedParallelism(1)
   private val _title = MutableStateFlow(j3.ui.toolbarTitle(null))
   private val _state = MutableStateFlow<ThreadPanelState?>(null)
   val state: StateFlow<ThreadPanelState?> = _state
@@ -275,9 +278,15 @@ internal class ThreadPanelController(private val project: Project, private val s
           // Set before the store hears that the old tab was left: whoever asks the store "is it in front" in one step
           // with a write gets the new answer from here on.
           _visible.value = (event.newFile as? ThreadVirtualFile)?.threadId
-          // A thread that was marked unread while it was in front becomes unread here.
-          (event.oldFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId, leaving = true) }
-          (event.newFile as? ThreadVirtualFile)?.let { sessions.store.markRead(it.threadId) }
+          // A thread that was marked unread while it was in front becomes unread here. The store writes a file: not
+          // in this step, and the changes of the tab in their order. The tab that came is noted only while it is in front.
+          val left = (event.oldFile as? ThreadVirtualFile)?.threadId
+          val came = (event.newFile as? ThreadVirtualFile)?.threadId
+          val at = System.currentTimeMillis()
+          if (left != null || came != null) scope.launch(looks) {
+            if (left != null) sessions.store.markRead(left, at, leaving = true)
+            if (came != null) sessions.store.markRead(came, at) { _visible.value == came }
+          }
           // With no tab left the windows are about no thread: the welcome page never shows the last one.
           // The diff tab of a thread is that thread's: the windows are about it while the tab is in front.
           val thread = (event.newFile as? ThreadVirtualFile)?.threadId ?: (event.newFile as? j3.ui.diff.DiffTabFile)?.threadId
@@ -288,7 +297,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       selected.value = first
       _visible.value = first
       // The store writes a file: not in this step. Only while that tab is still in front: leaving it is told by the listener.
-      if (first != null) scope.launch(Dispatchers.IO) { sessions.store.markRead(first) { _visible.value == first } }
+      if (first != null) scope.launch(looks) { sessions.store.markRead(first) { _visible.value == first } }
     }
     scope.launch {
       // Reading the scripts and asking git what changed costs several process starts. While an agent streams, the
@@ -413,12 +422,11 @@ internal class ThreadPanelController(private val project: Project, private val s
 
   /**
    * The user answered the request [key] of the thread [threadId] from the Details window, with the choice [choiceId]:
-   * the answer goes the way the thread's own row sends it ([j3.sessions.answerRequest]).
+   * the answer goes the way the thread's own row sends it ([j3.sessions.answerRequest]). [seenRevision] is the
+   * revision of the request the card was made from. The session is found off the caller's thread.
    */
-  fun answer(threadId: String, key: String, choiceId: String) {
-    val session = sessions.getOrNull(threadId) ?: return
-    j3.sessions.answerRequest(scope, session, key, choiceId)
-  }
+  fun answer(threadId: String, key: String, choiceId: String, seenRevision: Int): kotlinx.coroutines.Job =
+    j3.sessions.answerRequest(scope, { sessions.getOrNull(threadId) }, key, choiceId, seenRevision)
 
   /** Brings the Changes window up. */
   fun showChangesWindow() = showToolWindow(J3Window.CHANGES.id)

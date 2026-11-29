@@ -199,6 +199,11 @@ sealed interface TranscriptItem {
     val kindMismatch: Boolean = false,
     /** The mode an automatic answer was given in. */
     val mode: PermissionMode? = null,
+    /**
+     * The version of the request: one more each time its content or its kind changes while it is open
+     * ([requestContent]). An answer names the revision it saw.
+     */
+    val revision: Int = 0,
   ) : TranscriptItem
 
   /**

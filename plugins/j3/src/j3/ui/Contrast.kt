@@ -36,7 +36,20 @@ fun ink(name: String, text: Shade, ground: Shade, dark: Boolean, limit: Double =
   Ink(name, if (dark) text.dark else text.light, if (dark) ground.dark else ground.light, limit)
 
 /**
- * The inks that are known to be under their limit, by name: the boards draw them so, and the user decides. A test
- * holds the inks of every family against this list, so a new one that is hard to read fails it.
+ * An ink that is known to be under its limit: its [name], the theme ([dark] or light), both colours as `0xRRGGBB`,
+ * and [least], the lowest contrast that is accepted for it.
  */
-val KNOWN_LOW_CONTRAST: Set<String> = setOf("main button", "Allow once")
+data class LowContrast(val name: String, val dark: Boolean, val text: Int, val ground: Int, val least: Double)
+
+/**
+ * The inks that are known to be under their limit: the boards draw them so, and the user decides. White on the
+ * accent is the one exception. An entry holds for its theme, its two colours and its ratio only: an ink of that
+ * name in another colour, or with less contrast, is not accepted ([acceptedLow]).
+ */
+val KNOWN_LOW_CONTRAST: List<LowContrast> = listOf(true, false).flatMap { dark ->
+  listOf("main button", "Allow once").map { LowContrast(it, dark, text = 0xFFFFFF, ground = 0x3574F0, least = 4.27) }
+}
+
+/** Whether [ink], which is under its limit in the theme that is [dark] or light, is one of [KNOWN_LOW_CONTRAST]: by name, theme, both colours and ratio. */
+fun acceptedLow(ink: Ink, dark: Boolean, known: List<LowContrast> = KNOWN_LOW_CONTRAST): Boolean =
+  known.any { it.name == ink.name && it.dark == dark && it.text == ink.text && it.ground == ink.ground && ink.ratio >= it.least }

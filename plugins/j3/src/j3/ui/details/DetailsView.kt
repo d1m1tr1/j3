@@ -62,8 +62,8 @@ import java.nio.file.Path
 /** What the Details window can do. Each is the user's click. */
 class DetailsActions(
   val toggle: (BlockId) -> Unit = {},
-  /** Answers the request with this key by the choice with this id: the way the thread's own row answers it. */
-  val answer: (String, String) -> Unit = { _, _ -> },
+  /** Answers the request of this card by the choice with this id, as the card showed it: the way the thread's own row answers it. */
+  val answer: (NeedsYou, String) -> Unit = { _, _ -> },
   /** Shows the line of the item with this key in the thread. */
   val showInThread: (String) -> Unit = {},
   val openTerminal: () -> Unit = {},
@@ -218,12 +218,12 @@ private fun NeedsYouCard(card: NeedsYou, actions: DetailsActions) {
       if (card.allowId != null) {
         Tooltip(tooltip = { Text("Allow this once. The thread's own row gives the other answers.") }) {
           Text("Allow once", color = shadeColor(J3Palette.onAccent), fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
-               modifier = Modifier.clip(button).background(shadeColor(J3Palette.accent)).clickable { actions.answer(card.key, card.allowId) }.padding(horizontal = 12.dp, vertical = 4.dp))
+               modifier = Modifier.clip(button).background(shadeColor(J3Palette.accent)).clickable { actions.answer(card, card.allowId) }.padding(horizontal = 12.dp, vertical = 4.dp))
         }
       }
       if (card.denyId != null) {
         Text("Deny", color = words(), maxLines = 1, softWrap = false,
-             modifier = Modifier.clip(button).border(1.dp, shadeColor(J3Palette.needLine), button).clickable { actions.answer(card.key, card.denyId) }.padding(horizontal = 12.dp, vertical = 4.dp))
+             modifier = Modifier.clip(button).border(1.dp, shadeColor(J3Palette.needLine), button).clickable { actions.answer(card, card.denyId) }.padding(horizontal = 12.dp, vertical = 4.dp))
       }
       Spacer(Modifier.weight(1f))
       LinkText("Show in thread", Modifier.align(Alignment.CenterVertically).padding(4.dp)) { actions.showInThread(card.key) }

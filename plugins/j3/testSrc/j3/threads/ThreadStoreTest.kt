@@ -17,6 +17,43 @@ import kotlin.io.path.exists
 
 class ThreadStoreTest {
   @Test
+  fun `a thread, the list and a transcript that is in memory are read while a write of the store is under way`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    store.append(id, TranscriptItem.UserMessage("u1", "hello"))
+    val inWrite = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    // A write that does not end: it holds what every write of the store holds.
+    val writer = Thread {
+      store.update(id) {
+        inWrite.countDown()
+        release.await()
+        it.copy(title = "Second")
+      }
+    }
+    writer.start()
+    try {
+      assertTrue(inWrite.await(10, java.util.concurrent.TimeUnit.SECONDS))
+      val read = java.util.concurrent.CompletableFuture.supplyAsync {
+        Triple(store.get(id)?.title, store.list().map { it.title }, store.transcript(id).map { it.key } + store.peekTranscript(id).map { it.key })
+      }
+      // The reader is the UI thread in the app: it gets what stood before the write, and does not wait for it.
+      assertEquals(Triple("First", listOf("First"), listOf("u1", "u1")), read.get(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+    finally {
+      release.countDown()
+      writer.join(10_000)
+    }
+    assertEquals("Second", store.get(id)?.title)
+    // What is appended and removed is what the next reader gets.
+    store.append(id, TranscriptItem.UserMessage("u2", "more"))
+    assertEquals(listOf("u1", "u2"), store.transcript(id).map { it.key })
+    store.remove(id, "u1")
+    assertEquals(listOf("u2"), store.transcript(id).map { it.key })
+    assertEquals(listOf("u2"), ThreadStore().transcript(id).map { it.key })
+  }
+
+  @Test
   fun `a created thread is listed and survives a new store instance`() = withTempHome {
     ThreadStore().create("/repo", "replay", "replay-fast", "First")
     val thread = ThreadStore().list().single()

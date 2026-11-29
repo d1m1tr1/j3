@@ -71,6 +71,7 @@ class ButtonLookTest {
       val inks = buttonInks(dark)
       // White on the accent is as the boards draw the main button: known, and said in the states sheet.
       assertEquals(listOf("main button"), inks.filter { !it.readable }.map { it.name }, "dark=$dark " + inks.filter { !it.readable }.joinToString { it.line() })
+      assertTrue(inks.filter { !it.readable }.all { j3.ui.acceptedLow(it, dark) })
       assertTrue(inks.any { it.name == "button that is off" } && inks.any { it.name == "icon button that is off" })
     }
   }

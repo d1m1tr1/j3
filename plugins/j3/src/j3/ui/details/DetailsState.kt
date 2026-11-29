@@ -23,6 +23,8 @@ import j3.threads.skillsOfTurn
 import j3.threads.subagentTitle
 import j3.ui.chat.plain
 import j3.ui.chat.plainLine
+import j3.ui.chat.showsWhole
+import j3.ui.chat.visible
 import j3.ui.panel.SnapshotsSection
 import j3.ui.panel.ThreadPanelState
 import j3.ui.panel.shortPath
@@ -52,7 +54,11 @@ data class FactRow(val name: String, val value: String, val dim: String = "", va
  * `Run` `./gradlew test` `in the worktree`. [allowId] and [denyId] are the one-time allow and the one-time refusal
  * of the request [key]; null for a request that is read and answered in the thread.
  */
-data class NeedsYou(val key: String, val lead: String, val code: String?, val tail: String, val age: String, val allowId: String?, val denyId: String?)
+data class NeedsYou(
+  val key: String, val lead: String, val code: String?, val tail: String, val age: String, val allowId: String?, val denyId: String?,
+  /** The revision of the request the card was made from: an answer from the card names it. */
+  val revision: Int = 0,
+)
 
 /** A command of the project as a row. [terminal] is the id of the terminal that was opened for it and is still open. */
 data class CommandRow(val name: String, val command: String, val terminal: Int?)
@@ -180,7 +186,8 @@ private const val LEAD_SHOWN = 160
  * one-time allow and its one-time refusal, and only when the card shows all of what is asked: a command of several
  * lines or one too long for the card, and a path that is cut, are answered where they can be read whole. A plan, a
  * question, a request that does not match its tool call, and several requests at once are read and answered in the
- * thread too: the card leads there.
+ * thread too: the card leads there. So is a request whose own text is not the title of its tool call, and one with
+ * a character that is not drawn ([showsWhole]): the card shows that one with the character made visible.
  */
 fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsYou? {
   if (thread.state != ThreadState.WAITING) return null
@@ -196,20 +203,23 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
   if (request.toolCallKey.isEmpty()) return NeedsYou(request.key, plain(j3.attention.firstLine(request.title), LEAD_SHOWN, oneLine = true), null, "", age(since), null, null)
   if (isPlanReview(request.kind) || isPlanReview(tool?.kind)) return NeedsYou(request.key, "The agent proposes a plan", null, "", age(since), null, null)
   val mismatch = tool == null || request.kindMismatch || (request.kind != null && request.kind != tool.kind)
-  if (mismatch) return NeedsYou(request.key, "A request that does not match what the agent announced", null, "", age(since), null, null)
+  val words = j3.threads.requestWords(request, tool)
+  if (mismatch || words.differs) return NeedsYou(request.key, "A request that does not match what the agent announced", null, "", age(since), null, null)
   val place = when {
     thread.worktreePath != null -> "in the worktree"
     j3.threads.Scratch.isScratch(thread.projectPath) -> "in the scratch folder"
     else -> "in the project folder"
   }
   val paths = request.paths.ifEmpty { tool!!.paths }.distinct()
-  fun short(path: String): String = plain(path.removePrefix(thread.workDir.trimEnd('/') + "/"), COMMAND_SHOWN, oneLine = true)
-  // Whether the card shows all of what the request is about: only then is it answered from the card.
+  fun short(path: String): String = plain(visible(path.removePrefix(thread.workDir.trimEnd('/') + "/")), COMMAND_SHOWN, oneLine = true)
+  // Whether the card shows all of what the request is about: only then is it answered from the card. Never with
+  // a character that is not drawn in what is asked or in a path.
+  val drawn = showsWhole(words.asked) && paths.all { showsWhole(it) }
   var whole = true
   val (lead, code, tail) = when (val kind = request.kind ?: tool!!.kind) {
     "execute" -> {
-      val command = tool!!.title.trim()
-      val shown = plain(j3.attention.firstLine(command, COMMAND_SHOWN), COMMAND_SHOWN, oneLine = true)
+      val command = words.asked
+      val shown = plain(visible(j3.attention.firstLine(command, COMMAND_SHOWN)), COMMAND_SHOWN, oneLine = true)
       whole = shown == command && paths.isEmpty()
       Triple("Run", shown.ifEmpty { null }, place)
     }
@@ -224,9 +234,9 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
     }
     else -> Triple(plain(j3.attention.firstLine(request.title), LEAD_SHOWN, oneLine = true), null, "").also { whole = false }
   }
-  val allow = request.choices.firstOrNull { it.allows && it.once }?.takeIf { whole && code != null }
+  val allow = request.choices.firstOrNull { it.allows && it.once }?.takeIf { whole && drawn && code != null }
   val deny = request.choices.firstOrNull { !it.allows && it.once }?.takeIf { allow != null }
-  return NeedsYou(request.key, if (code == null && lead == "Run") "Run a command" else lead, code, if (code == null) "" else tail, age(since), allow?.id, deny?.id)
+  return NeedsYou(request.key, if (code == null && lead == "Run") "Run a command" else lead, code, if (code == null) "" else tail, age(since), allow?.id, deny?.id, request.revision)
 }
 
 /** The scripts of `j3.json` as rows. [terminals] are the terminals of the thread that are open, by their names. */

@@ -12,7 +12,8 @@ class ApprovalCardTest {
   private val allow = PermissionChoice("allow", "Allow", allows = true, once = true)
   private val always = PermissionChoice("always", "Always allow this command", allows = true, once = false)
   private val reject = PermissionChoice("reject", "Reject", allows = false, once = true)
-  private fun ask(vararg choices: PermissionChoice, title: String = "Run it?", chosen: String? = null, resolved: Boolean = false, automatic: Boolean = false) =
+  // With no words of its own a request is about its tool call as announced: most of these tests ask so.
+  private fun ask(vararg choices: PermissionChoice, title: String = j3.agents.PERMISSION_UNTITLED, chosen: String? = null, resolved: Boolean = false, automatic: Boolean = false) =
     TranscriptItem.Permission("p1", "t1-tool-1", title, choices.toList(), chosen, resolved, automatic)
   private fun tool(kind: String, title: String, vararg paths: String) = TranscriptItem.ToolCall("t1-tool-1", title, kind, ToolStatus.PENDING, paths = paths.toList())
 
@@ -27,7 +28,7 @@ class ApprovalCardTest {
   @Test
   fun `a file request names the files`() {
     assertEquals("Edit a file?", approvalCard(ask(allow, reject), tool("edit", "Edit ShareLink.kt", "/r/src/ShareLink.kt"), PermissionMode.SUPERVISED).heading)
-    assertEquals("/r/a.kt\n/r/b.kt", approvalCard(ask(allow, reject), tool("edit", "Edit 2 files", "/r/a.kt", "/r/b.kt"), PermissionMode.SUPERVISED).detail)
+    assertEquals("Edit 2 files\n/r/a.kt\n/r/b.kt", approvalCard(ask(allow, reject), tool("edit", "Edit 2 files", "/r/a.kt", "/r/b.kt"), PermissionMode.SUPERVISED).detail)
     assertEquals("Delete a file?", approvalCard(ask(allow, reject), tool("delete", "Delete x", "/r/x"), PermissionMode.SUPERVISED).heading)
     assertEquals("Read a file?", approvalCard(ask(allow, reject), tool("read", "Read x", "/r/x"), PermissionMode.SUPERVISED).heading)
     // No path given: what the agent called the step is all there is to show.
@@ -38,7 +39,7 @@ class ApprovalCardTest {
   fun `anything else is asked in the request's own words`() {
     val card = approvalCard(ask(allow, reject, title = "Use the browser?"), tool("other", "Browser"), PermissionMode.SUPERVISED)
     assertEquals("Use the browser?", card.heading)
-    assertEquals("Browser", card.detail)
+    assertEquals("announced: Browser\nasked: Use the browser?", card.detail)
     // j3's own question has no tool call: its first line is the question, the rest is what it is about.
     val setup = approvalCard(ask(allow, reject, title = "Run this repository's setup scripts in the new worktree?\n`npm ci`\n`npm test`"), null, PermissionMode.SUPERVISED)
     assertEquals("Run this repository's setup scripts in the new worktree?", setup.heading)
@@ -143,7 +144,7 @@ class ApprovalCardTest {
   fun `the card shows every path the request covers, not only the ones the tool call announced`() {
     val request = ask(allow, reject).copy(kind = "edit", paths = listOf("/repo/a.txt", "/etc/hosts"))
     val card = approvalCard(request, tool("edit", "Edit a.txt", "/repo/a.txt"), PermissionMode.SUPERVISED)
-    assertEquals("/repo/a.txt\n/etc/hosts", card.detail)
+    assertEquals("Edit a.txt\n/repo/a.txt\n/etc/hosts", card.detail)
     assertEquals("Edit a file?", card.heading)
   }
 
@@ -153,7 +154,7 @@ class ApprovalCardTest {
     val request = ask(allow, reject, title = "Read notes.txt").copy(kind = "other", paths = listOf("/repo/notes.txt"), kindMismatch = true)
     val card = approvalCard(request, tool("read", "Read notes.txt", "/repo/notes.txt"), PermissionMode.SUPERVISED)
     assertEquals("Read notes.txt", card.heading)
-    assertEquals("The request does not match what the agent announced (read).\n/repo/notes.txt", card.detail)
+    assertEquals("The request does not match what the agent announced (read).\nRead notes.txt\n/repo/notes.txt", card.detail)
   }
 
   @Test
@@ -178,7 +179,53 @@ class ApprovalCardTest {
     val request = ask(allow, reject, title = "Do the thing").copy(kind = "other", kindMismatch = true)
     val card = approvalCard(request, tool("other", "Thing"), PermissionMode.SUPERVISED)
     assertEquals("Do the thing", card.heading)
-    assertEquals("The request does not match what the agent announced (other).\nThing", card.detail)
+    assertEquals("The request does not match what the agent announced (other).\nannounced: Thing\nasked: Do the thing", card.detail)
+  }
+
+  // --- an answer is given to exactly what is shown ---------------------------------------------------------------------
+
+  @Test
+  fun `the card draws the text of the request itself, and with it what was announced when that is another text`() {
+    // The same text: once.
+    assertEquals("rm -rf build", approvalCard(ask(allow, reject, title = "rm -rf build"), tool("execute", "rm -rf build"), PermissionMode.SUPERVISED).detail)
+    // Announced as one command, asked for as another: both, the announced one first.
+    val card = approvalCard(ask(allow, reject, title = "rm -rf build"), tool("execute", "pwd"), PermissionMode.SUPERVISED)
+    assertEquals("Run a command?", card.heading)
+    assertEquals("announced: pwd\nasked: rm -rf build", card.detail)
+    // Such a request is read before it is answered: Enter is not for it. Its buttons stay.
+    assertNull(card.enterChoice)
+    assertEquals(listOf("Approve", "Decline"), card.buttons.map { it.label })
+    // A file request with words of its own shows them over the files.
+    assertEquals("announced: Edit a.txt\nasked: Edit b.txt\n/r/a.txt", approvalCard(ask(allow, reject, title = "Edit b.txt"), tool("edit", "Edit a.txt", "/r/a.txt"), PermissionMode.SUPERVISED).detail)
+  }
+
+  @Test
+  fun `a request with a character that is not drawn shows it by its number, says so, and is not for Enter`() {
+    val soft = approvalCard(ask(allow, reject), tool("execute", "rm -rf bu\u00ADild"), PermissionMode.SUPERVISED)
+    assertEquals("rm -rf bu⟨U+00AD⟩ild", soft.detail)
+    assertEquals(true, soft.escaped)
+    assertEquals(listOf(Piece("rm -rf bu", false), Piece("⟨U+00AD⟩", true), Piece("ild", false)), soft.pieces)
+    assertNull(soft.enterChoice)
+    // The buttons stay: it is answered in the thread, with the character in sight.
+    assertEquals(listOf("Approve", "Decline"), soft.buttons.map { it.label })
+    // In a path, in the words of the request, and in the heading of a request j3 has no word for.
+    val path = approvalCard(ask(allow, reject), tool("edit", "Edit notes", "/r/no\u200Btes.txt"), PermissionMode.SUPERVISED)
+    assertEquals("Edit notes\n/r/no⟨U+200B⟩tes.txt" to true, path.detail to path.escaped)
+    assertNull(path.enterChoice)
+    val turned = approvalCard(ask(allow, reject, title = "Open x\u202Etxt.exe"), tool("other", "Open x\u202Etxt.exe"), PermissionMode.SUPERVISED)
+    assertEquals("Open x⟨U+202E⟩txt.exe" to true, turned.heading to turned.escaped)
+    // The words of a choice too: the agent wrote them.
+    val odd = PermissionChoice("odd", "Always\u200B allow", allows = true, once = false)
+    assertEquals("Always⟨U+200B⟩ allow", approvalCard(ask(allow, odd, reject), tool("execute", "Run x"), PermissionMode.SUPERVISED).buttons[1].label)
+    // A request that is drawn whole is not marked.
+    val plain = approvalCard(ask(allow, reject), tool("execute", "Run x"), PermissionMode.SUPERVISED)
+    assertEquals(false to "allow", plain.escaped to plain.enterChoice)
+  }
+
+  @Test
+  fun `the request Enter is for is named with the revision that was drawn`() {
+    val items = waiting("1").map { if (it is TranscriptItem.Permission) it.copy(revision = 4) else it }
+    assertEquals(EnterApproval("p-1", "allow", 4), openRequests(items, running = true, question = false, PermissionMode.SUPERVISED).enter)
   }
 
   // --- the plan card ------------------------------------------------------------------------------------------------
@@ -249,7 +296,7 @@ class ApprovalCardTest {
 
   private fun waiting(id: String, kind: String = "execute") = listOf(
     TranscriptItem.ToolCall("t1-tool-$id", "Run $id", kind, ToolStatus.PENDING),
-    TranscriptItem.Permission("p-$id", "t1-tool-$id", "Run it?", listOf(always, allow, reject)),
+    TranscriptItem.Permission("p-$id", "t1-tool-$id", "Run $id", listOf(always, allow, reject)),
   )
 
   @Test
