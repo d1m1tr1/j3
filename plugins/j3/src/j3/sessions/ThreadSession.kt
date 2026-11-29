@@ -1925,7 +1925,10 @@ class ThreadSession(
       return true
     }
     // The branch that the worktree left is recorded once, here: Changes compares the thread's branch with it.
-    store.update(threadId) { it.copy(worktreePath = worktree.path, branch = worktree.branch, baseCommit = worktree.baseCommit, baseBranch = worktree.baseBranch ?: it.baseBranch) }
+    store.update(threadId) {
+      it.copy(worktreePath = worktree.path, branch = worktree.branch, baseCommit = worktree.baseCommit, baseBranch = worktree.baseBranch ?: it.baseBranch,
+              baseRecorded = it.baseBranch == null && worktree.baseBranch != null)
+    }
     store.append(threadId, reducer.notice("Working in a new worktree on branch ${worktree.branch}.", isError = false))
 
     if (stopRequested) return true

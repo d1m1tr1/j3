@@ -90,6 +90,7 @@ data class NewThreadStart(
  * The project is the one in front in the switcher ([inFront]: a path, [SCRATCH_PROJECT], or null for "All projects"),
  * else the last thread's, else none. The rest is what the settings choose ([chosen]), and where they choose nothing
  * what the last thread had: its agent, and a worktree when the last thread on the same project asked for one. The
+ * base branch is taken over only when the user picked it for that thread. The
  * model and effort of the settings are of the agent of the settings and go with no other. A mode the agent does not
  * have ([modesOf]) gives Supervised.
  */
@@ -110,7 +111,7 @@ fun newThreadDefaults(
   val same = project != null && project == lastProject && last?.wantsWorktree == true
   val worktree = project != null && (chosen.worktree ?: same)
   return NewThreadStart(
-    project, agent, worktree, if (worktree && same) last?.baseBranch else null,
+    project, agent, worktree, if (worktree && same) last?.baseBranch?.takeIf { !last.baseRecorded } else null,
     modelId = chosen.modelId.takeIf { asChosen != null }, effortId = chosen.effortId.takeIf { asChosen != null },
     permissionMode = chosen.permissionMode.takeIf { it in modesOf(agent) } ?: PermissionMode.SUPERVISED,
   )

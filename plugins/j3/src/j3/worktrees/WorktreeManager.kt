@@ -142,12 +142,16 @@ class WorktreeManager(
     return read(folder, "rev-parse", "HEAD").takeIf { it.ok }?.output?.takeIf { it.matches(COMMIT_ID) }
   }
 
-  /** The local branch that the checkout at [folder] is on. Null when it is on none, and for a folder that is not a repository. */
+  /**
+   * The local branch that the checkout at [folder] is on. Null when it is on none, for a folder that is not a
+   * repository, and for a branch whose name is not a plain one ([j3.git.isBranchName]).
+   */
   fun currentBranch(folder: String): String? {
     if (!isRepository(folder)) return null
     // The full name of the ref: a checkout that is on no branch gives none.
     val ref = read(folder, "symbolic-ref", "-q", "HEAD").takeIf { it.ok }?.output ?: return null
-    return ref.removePrefix("refs/heads/").takeIf { ref.startsWith("refs/heads/") && it.isNotEmpty() }
+    // Only a plain name is a name to keep: it is shown, and it is looked up as a ref later.
+    return ref.removePrefix("refs/heads/").takeIf { ref.startsWith("refs/heads/") && j3.git.isBranchName(it) }
   }
 
   /**

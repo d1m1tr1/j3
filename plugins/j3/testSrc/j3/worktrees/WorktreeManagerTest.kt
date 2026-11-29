@@ -29,6 +29,31 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `a worktree names the branch it started from, and a branch whose name reads as an option is neither named nor looked up`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    assertEquals("main", manager.currentBranch(repo.toString()))
+    assertEquals("main", manager.create(repo.toString(), "one").baseBranch)
+    git(repo, "branch", "release")
+    assertEquals("release", manager.create(repo.toString(), "two", "release").baseBranch)
+    // git makes no branch of this name itself. A ref of this name can still be written, and a checkout can be on it.
+    git(repo, "update-ref", "refs/heads/--upload-pack=x", "HEAD")
+    git(repo, "symbolic-ref", "HEAD", "refs/heads/--upload-pack=x")
+    val seen = ArrayList<List<String>>()
+    manager.beforeGit = { _, args -> seen += args; null }
+    assertNull(manager.currentBranch(repo.toString()))
+    val made = manager.create(repo.toString(), "three")
+    assertNull(made.baseBranch)
+    assertEquals(git(repo, "rev-parse", "HEAD"), made.baseCommit)
+    assertTrue(seen.isNotEmpty())
+    assertEquals(emptyList<String>(), seen.flatten().filter { "upload-pack" in it })
+    // A checkout on no branch names none.
+    manager.beforeGit = null
+    git(repo, "checkout", "-q", "--detach")
+    assertNull(manager.currentBranch(repo.toString()))
+    assertNull(manager.create(repo.toString(), "four").baseBranch)
+  }
+
+  @Test
   fun `a second thread with the same title gets a numbered worktree`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     manager.create(repo.toString(), "Add share links")

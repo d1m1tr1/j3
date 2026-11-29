@@ -322,6 +322,8 @@ class ThreadSessionWorktreeTest {
       assertNull(f.thread().baseBranch)
       f.session.send("pwd")
       assertEquals("main", f.thread().baseBranch)
+      // The user picked none: the next new thread does not take this one over.
+      assertTrue(f.thread().baseRecorded)
       assertEquals(git(f.repo, "rev-parse", "main"), f.thread().baseCommit)
     }
   }
@@ -335,6 +337,7 @@ class ThreadSessionWorktreeTest {
       f.store.update(f.id) { it.copy(baseBranch = "release") }
       f.session.send("pwd")
       assertEquals("release", f.thread().baseBranch)
+      assertFalse(f.thread().baseRecorded)
       // A checkout that is on no branch: the worktree starts at its commit, and there is no branch to name.
       git(f.repo, "checkout", "-q", "--detach")
       val other = f.store.create(f.repo.toString(), "replay", null, "New thread", true).id

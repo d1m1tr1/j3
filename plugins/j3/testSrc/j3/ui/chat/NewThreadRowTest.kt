@@ -88,6 +88,16 @@ class NewThreadRowTest {
   }
 
   @Test
+  fun `a base that j3 recorded for the last thread is not the base of the next one`() {
+    val known = setOf("replay")
+    // The user picked "where the checkout is", and j3 noted the branch the checkout was on then.
+    val recorded = thread(project = "/code/site", agent = "replay", worktree = true, base = "main", createdAt = 9).copy(baseRecorded = true)
+    assertEquals(NewThreadStart("/code/site", "replay", true, null), newThreadDefaults(listOf(recorded), null, known, isScratch = { false }))
+    // A base that the user picked is taken over, as before.
+    assertEquals(NewThreadStart("/code/site", "replay", true, "main"), newThreadDefaults(listOf(recorded.copy(baseRecorded = false)), null, known, isScratch = { false }))
+  }
+
+  @Test
   fun `New starts where the switcher is, else where the last thread was, else with no project`() {
     val last = thread(project = "/code/site", agent = "replay", worktree = true, base = "release", createdAt = 9)
     val older = thread(project = "/code/app", agent = "claude", createdAt = 3)

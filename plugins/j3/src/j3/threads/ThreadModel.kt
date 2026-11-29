@@ -69,6 +69,11 @@ data class J3Thread(
   val question: Boolean = false,
   /** The branch the thread's worktree starts from; null for where the checkout is when the worktree is made. */
   val baseBranch: String? = null,
+  /**
+   * [baseBranch] is the branch that the checkout was on when the worktree was made. The user picked none. A new
+   * thread does not take such a base over: its worktree starts where the checkout is then.
+   */
+  val baseRecorded: Boolean = false,
   /** The mode the thread had when it went into [PermissionMode.PLAN], for a plan answer that means "go on as before". */
   val modeBeforePlan: PermissionMode? = null,
   /** After a turn that a limit ended: when that limit resets, in seconds since 1970. Null when the agent did not say. */
