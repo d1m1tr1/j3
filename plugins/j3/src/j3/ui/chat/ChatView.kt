@@ -74,14 +74,13 @@ import j3.agents.ToolStatus
 import j3.permissions.label
 import j3.threads.TranscriptItem
 import javax.swing.JComponent
-import org.jetbrains.jewel.bridge.JewelComposePanel
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 
 /** The chat as a Swing component, for hosting in an editor tab. */
-fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JComponent = JewelComposePanel {
+fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JComponent = j3.ui.j3ComposePanel {
   val tab = remember {
     ThreadTabActions(
       // A script runs in a new terminal of the thread, named after it.
@@ -137,6 +136,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
     val list = rememberLazyListState()
+    // For a dev run: where the list stands, by its thread.
+    LaunchedEffect(list) {
+      androidx.compose.runtime.snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { j3.ui.ChatScrollSeen.at[model.threadId] = it }
+    }
     // Follow the newest output while the user is at the bottom; leave the view alone once they scroll up to read.
     val last = state.items.lastOrNull()
     val growth = state.items.size to ((last as? TranscriptItem.AgentMessage)?.text?.length ?: 0)

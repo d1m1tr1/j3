@@ -43,7 +43,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import org.jetbrains.jewel.bridge.JewelComposePanel
 import java.beans.PropertyChangeListener
 import javax.swing.Icon
 import javax.swing.JComponent
@@ -196,7 +195,7 @@ internal class MarkdownPreview(private val file: VirtualFile, document: Document
     val first = previewText(text.value.toString())
     // What is typed is drawn a moment after the last key, not with each one; the text is made ready off the UI thread.
     val settled = text.debounce(150).map { previewText(it.toString()) }.flowOn(kotlinx.coroutines.Dispatchers.Default)
-    JewelComposePanel {
+    j3.ui.j3ComposePanel {
       val shown by settled.collectAsState(first)
       PreviewPage(shown.first, cut = shown.second)
     }

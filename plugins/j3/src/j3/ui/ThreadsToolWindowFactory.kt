@@ -54,7 +54,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import j3.ui.panel.ThreadPanelController
 import kotlinx.coroutines.delay
-import org.jetbrains.jewel.bridge.addComposeTab
 
 /** The thread list. Only the j3 workspace window has it; a folder opened on its own (dev runs) does not. */
 internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
@@ -92,7 +91,7 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
       override fun setSelected(e: AnActionEvent, state: Boolean) = controller.groupByProject(state)
     }))
     // The tool window is already titled "Threads"; an untitled single tab avoids showing the word twice.
-    toolWindow.addComposeTab("") {
+    toolWindow.addJ3ComposeTab("") {
       val state by controller.state.collectAsState()
       val bar by controller.bar.collectAsState()
       val hits by controller.messageHits.collectAsState()

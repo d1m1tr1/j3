@@ -64,7 +64,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.jetbrains.jewel.bridge.JewelComposePanel
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextField
@@ -181,7 +180,7 @@ internal object PalettePopup {
         }
       }
     }
-    val panel = JewelComposePanel { Palette(model, ::run) { popup?.cancel() } }
+    val panel = j3.ui.j3ComposePanel { Palette(model, ::run) { popup?.cancel() } }
     panel.preferredSize = Dimension(JBUI.scale(620), JBUI.scale(440))
     popup = JBPopupFactory.getInstance().createComponentPopupBuilder(panel, panel)
       .setRequestFocus(true).setFocusable(true).setMovable(false).setResizable(false)

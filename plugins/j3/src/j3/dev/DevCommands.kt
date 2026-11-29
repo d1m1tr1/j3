@@ -84,6 +84,7 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("states ")) return@watched states(command.removePrefix("states ").trim())
         when (command) {
           "details-boards" -> detailsBoards(project)
+          "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
             val welcome = j3.welcome.WelcomeService.getInstance()
@@ -3062,6 +3063,75 @@ internal class DevCommands : ProjectActivity {
     }
     LOG.info("j3 dev branding: actions with a foreign name=${named.size} ${named.sorted()}")
     LOG.info("j3 dev branding: done")
+  }
+
+  /**
+   * Three thread tabs and a file tab, the last thread with a conversation longer than its tab, and turns of the
+   * wheel sent to the conversation as the window system sends them: down at the end of the list, down in its
+   * middle, and sideways. For each the line says whether the row of tabs heard the turn or moved, and where the
+   * conversation stands before and after. Then the same turn at the end with the surface's own hold taken off, to
+   * show what the hold is for, and the hold is put back.
+   */
+  private suspend fun wheel(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val ids = (1..3).map { number ->
+      val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Wheel $number with a title long enough to fill the row of tabs")
+      rememberDevThread(thread.id)
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      thread.id
+    }
+    val file = J3Paths.workspace().resolve("wheel-notes.txt")
+    withContext(Dispatchers.IO) { Files.writeString(file, "notes\n") }
+    withContext(Dispatchers.EDT) {
+      com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file)?.let { FileEditorManager.getInstance(project).openFile(it, false) }
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(ids.last()), true)
+    }
+    repeat(3) { sessions.get(ids.last()).send("markdown-all") }
+    delay(2500)
+    val id = ids.last()
+    fun at() = j3.ui.ChatScrollSeen.at[id]
+    class Seen(val heard: Int, val row: Int?, val before: Pair<Int, Int>?, val after: Pair<Int, Int>?)
+    /** Sends [turns] turns of the wheel to the middle of the conversation and says what the row of tabs heard of them. */
+    suspend fun turn(rotation: Int, sideways: Boolean, turns: Int = 1, held: Boolean = true): Seen? {
+      val before = at()
+      val heard = java.util.concurrent.atomic.AtomicInteger()
+      val listener = java.awt.event.MouseWheelListener { heard.incrementAndGet() }
+      val found = withContext(Dispatchers.EDT) {
+        val tab = frontTab(project) ?: return@withContext null
+        val tabs = generateSequence(tab as java.awt.Component) { it.parent }.firstOrNull { it is com.intellij.ui.tabs.impl.JBTabsImpl } as? javax.swing.JComponent ?: return@withContext null
+        val surface = com.intellij.util.ui.UIUtil.uiTraverser(tab).filter(javax.swing.JComponent::class.java).firstOrNull { it.javaClass.name.contains("JewelComposePanelWrapper") } ?: return@withContext null
+        val own = surface.mouseWheelListeners.toList()
+        if (!held) own.forEach { surface.removeMouseWheelListener(it) }
+        tabs.addMouseWheelListener(listener)
+        val target = javax.swing.SwingUtilities.getDeepestComponentAt(surface, surface.width / 2, surface.height / 3) ?: surface
+        fun row() = com.intellij.util.ui.UIUtil.findComponentsOfType(tabs, com.intellij.ui.tabs.impl.TabLabel::class.java).minOfOrNull { it.x }
+        val rowBefore = row()
+        repeat(turns) {
+          target.dispatchEvent(java.awt.event.MouseWheelEvent(target, java.awt.event.MouseWheelEvent.MOUSE_WHEEL, System.currentTimeMillis(), if (sideways) java.awt.event.InputEvent.SHIFT_DOWN_MASK else 0,
+                                                              target.width / 2, target.height / 2, 0, false, java.awt.event.MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, rotation))
+        }
+        Triple(tabs, Triple(surface, own, held), rowBefore to ::row)
+      } ?: return null
+      delay(900)
+      return withContext(Dispatchers.EDT) {
+        val (tabs, hold, rows) = found
+        tabs.removeMouseWheelListener(listener)
+        if (!hold.third) hold.second.forEach { hold.first.addMouseWheelListener(it) }
+        Seen(heard.get(), rows.second()?.let { now -> rows.first?.let { now - it } }, before, at())
+      }
+    }
+    fun said(name: String, seen: Seen?) = if (seen == null) "$name=not sent" else "$name[tabsHeard=${seen.heard} tabsMoved=${seen.row != null && seen.row != 0} list=${seen.before}->${seen.after}]"
+    val end = turn(rotation = 3, sideways = false)
+    // Up from the end, then a turn down in the middle of the list.
+    turn(rotation = -6, sideways = false, turns = 4)
+    val middle = turn(rotation = 2, sideways = false)
+    val sideways = turn(rotation = 3, sideways = true)
+    // Back to the end; there, without the hold: what the row of tabs heard before the fix.
+    turn(rotation = 30, sideways = false, turns = 6)
+    val without = turn(rotation = 3, sideways = false, held = false)
+    val open = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFiles.size }
+    LOG.info("j3 dev wheel: tabs=$open ${said("atEnd", end)} ${said("inMiddle", middle)} ${said("sideways", sideways)} ${said("atEndWithoutTheHold", without)}")
+    withContext(Dispatchers.IO) { Files.deleteIfExists(file) }
   }
 
   /** Draws the tool window [id] with its header, as it is on screen, to `dev-<name>.png`; null when it is not on screen. On the UI thread only. */

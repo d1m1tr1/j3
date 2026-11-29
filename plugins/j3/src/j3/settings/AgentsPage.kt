@@ -37,7 +37,6 @@ import com.intellij.ui.dsl.builder.panel
 import j3.agents.AgentDefinitions
 import j3.ui.ThreadStatus
 import j3.ui.statusColor
-import org.jetbrains.jewel.bridge.JewelComposePanel
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
@@ -263,7 +262,7 @@ internal class J3AgentsConfigurable(
       },
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
-    return JewelComposePanel {
+    return j3.ui.j3ComposePanel {
       val checks by states.checks.collectAsState()
       // The agents as they are set up now: an agent of the form shows here once the page was applied.
       val revision by AgentDefinitions.revision.collectAsState()

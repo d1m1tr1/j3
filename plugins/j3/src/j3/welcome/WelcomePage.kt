@@ -43,7 +43,6 @@ import j3.settings.showJ3Settings
 import j3.ui.ThreadsController
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.flow.MutableStateFlow
-import org.jetbrains.jewel.bridge.JewelComposePanel
 import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.DefaultButton
 import org.jetbrains.jewel.ui.component.OutlinedButton
@@ -172,7 +171,7 @@ internal class J3EmptyStateProvider : EditorEmptyStateComponentProvider {
     val project = splitters.manager.project
     return buildEditorEmptyStateComponentOnUiThread {
       org.jetbrains.jewel.foundation.enableNewSwingCompositing()
-      JewelComposePanel { EmptyArea(project) }
+      j3.ui.j3ComposePanel { EmptyArea(project) }
     }
   }
 

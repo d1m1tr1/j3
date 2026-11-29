@@ -1,0 +1,41 @@
+package j3.ui
+
+import androidx.compose.runtime.Composable
+import com.intellij.openapi.wm.ToolWindow
+import org.jetbrains.jewel.bridge.JewelComposePanel
+import org.jetbrains.jewel.bridge.ToolWindowScope
+import org.jetbrains.jewel.bridge.addComposeTab
+import javax.swing.JComponent
+
+/**
+ * Whether a turn of the wheel that began over a Compose surface of j3 may go on to what the surface stands in:
+ * never. Whether something inside took it ([consumedInside]) and which way it went ([horizontal]) change nothing.
+ * A turn that nothing inside takes, as at the end of a list, would otherwise reach the first part above that
+ * listens for the wheel: the row of editor tabs, which then scrolls.
+ */
+@Suppress("UNUSED_PARAMETER")
+fun wheelLeavesJ3(consumedInside: Boolean, horizontal: Boolean): Boolean = false
+
+/**
+ * Makes [surface] the end of every turn of the wheel that comes up to it from inside: the turn is taken there and
+ * nothing is done with it. What scrolls inside the surface has had the turn before.
+ */
+fun <C : JComponent> keepWheel(surface: C): C {
+  surface.addMouseWheelListener { turn -> if (!wheelLeavesJ3(turn.isConsumed, turn.isShiftDown)) turn.consume() }
+  return surface
+}
+
+/** A Compose surface of j3 as a Swing component: Jewel's own panel, whose wheel turns stay in it ([keepWheel]). Every Compose surface of j3 is made here. */
+fun j3ComposePanel(content: @Composable () -> Unit): JComponent = keepWheel(JewelComposePanel(content = content))
+
+/** A tab of a tool window that is a Compose surface of j3: Jewel's own, whose wheel turns stay in it ([keepWheel]). */
+fun ToolWindow.addJ3ComposeTab(name: String, content: @Composable ToolWindowScope.() -> Unit) {
+  val before = contentManager.contents.toSet()
+  addComposeTab(name, content = content)
+  for (added in contentManager.contents) if (added !in before) keepWheel(added.component)
+}
+
+/** For dev runs: where the conversation of each thread that is on screen stands, as the first row in sight and how far it is scrolled. */
+internal object ChatScrollSeen {
+  val at = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
+}

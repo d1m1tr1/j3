@@ -14,7 +14,7 @@ import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import j3.ui.panel.ThreadPanelController
 import j3.workspace.J3Workspace
-import org.jetbrains.jewel.bridge.addComposeTab
+import j3.ui.addJ3ComposeTab
 
 /** What is saved of the folded blocks of the Details window, for the j3 window. */
 private const val FOLDED_KEY = "j3.details.folded"
@@ -29,7 +29,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
     // What stands beside the title of the window: the thread, or the project.
     val beside = java.util.concurrent.atomic.AtomicReference<String?>(null)
     // The window is already titled "Details": an untitled single tab avoids a second title.
-    toolWindow.addComposeTab("") {
+    toolWindow.addJ3ComposeTab("") {
       val state by controller.state.collectAsState()
       val threadId = state?.threadId
       val sessions = j3.sessions.ThreadSessions.getInstance()
