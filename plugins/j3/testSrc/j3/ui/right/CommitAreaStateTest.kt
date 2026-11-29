@@ -167,4 +167,22 @@ class CommitAreaStateTest {
   fun `the message box is three rows high until the text has more, and grows to eight`() {
     assertEquals(listOf(3, 3, 3, 4, 8, 8), listOf(0, 1, 3, 4, 8, 20).map { messageRows(it) })
   }
+
+  @Test
+  fun `the area names the repository it commits in when more than one has something uncommitted`() {
+    val backend = j3.repos.Repo("/p/s/backend", "/p/s", "backend", j3.repos.RepoKind.SIBLING)
+    val proto = j3.repos.Repo("/p/s/backend/libs/proto", "/p/s", "backend/libs/proto", j3.repos.RepoKind.SUBMODULE, parent = backend.root)
+    val repos = listOf(backend, proto)
+    val base = area(ChangeScope.UNCOMMITTED, branch = null)
+    val named = inRepository(base, target = backend, choices = repos, repos = repos, before = "libs/proto has its own changes: commit it first, then backend.")
+    assertEquals("Commit in: backend", named.commitIn)
+    assertEquals(listOf("/p/s/backend" to "backend", "/p/s/backend/libs/proto" to "backend › libs/proto"), named.repositories)
+    assertEquals("libs/proto has its own changes: commit it first, then backend.", named.before)
+    // One repository with something uncommitted: nothing to choose, and the area says which it is all the same.
+    val one = inRepository(base, target = proto, choices = listOf(proto), repos = repos, before = null)
+    assertEquals("Commit in: backend › libs/proto", one.commitIn)
+    assertEquals(emptyList<Pair<String, String>>(), one.repositories)
+    // No repository: as it was.
+    assertEquals(base, inRepository(base, target = null, choices = emptyList(), repos = repos, before = null))
+  }
 }

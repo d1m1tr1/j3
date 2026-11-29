@@ -15,7 +15,62 @@ sealed interface ChangeRow {
    * A file. [name] is what the row says: the path below the label of its group, or the name of the file in a list
    * without groups. [folder] is said dim beside the name in a list without groups, and is empty in a group.
    */
-  data class File(val change: FileChange, val name: String, val viewed: Boolean, val folder: String = "") : ChangeRow
+  data class File(
+    val change: FileChange, val name: String, val viewed: Boolean, val folder: String = "",
+    /** In a place of several repositories: the root of the repository of the file. The path of [change] is then the path in the folder of the thread. */
+    val repo: String? = null,
+  ) : ChangeRow
+
+  /**
+   * The head of one repository, in a place of several: [label] is `backend · main · 3 files`. [note] stands in
+   * place of its files: a problem, or that it is not read. Its files are left out while it is not [open].
+   */
+  data class Repo(val root: String, val label: String, val note: String?, val open: Boolean) : ChangeRow
+
+  /**
+   * The recorded commit of the submodule at [path] of the repository [root] is another now: [text] says so. A
+   * commit of the repository takes the pointer only while the row is [ticked].
+   */
+  data class Pointer(val root: String, val path: String, val text: String, val ticked: Boolean) : ChangeRow
+}
+
+/** The key of the head of the repository at [root] among the closed groups of a thread. */
+fun repoKey(root: String): String = "repo:$root"
+
+/** The key of the pointer of the submodule at [path] of the repository at [root] among the pointers that are not ticked. */
+fun pointerKey(root: String, path: String): String = "$root/$path"
+
+/**
+ * The rows of Changes for a place of several repositories: for each repository of [all] with something to show its
+ * head ([j3.changes.repoHeads]), then its moved pointers, then its files as [changeTree] lists them. A file is
+ * named by its path in its repository, and known by its path in [folder], the folder of the thread: it is opened
+ * and marked as viewed by that path. A group is closed by its path in [folder] too, so the same folder name in two
+ * repositories is two groups.
+ */
+fun repoRows(
+  all: List<j3.changes.RepoChanges>, repos: List<j3.repos.Repo>, folder: String, grouped: Boolean, collapsed: Set<String>, viewed: Set<String>, pointersOff: Set<String>,
+): List<ChangeRow> {
+  val heads = j3.changes.repoHeads(all, repos).associateBy { it.root }
+  val rows = ArrayList<ChangeRow>()
+  for (read in all) {
+    val head = heads[read.repo.root] ?: continue
+    val open = repoKey(head.root) !in collapsed
+    rows += ChangeRow.Repo(head.root, head.label, head.note, open)
+    if (!open || head.note != null) continue
+    // The path of the repository in the folder of the thread, with a slash at its end; empty for the folder itself.
+    val prefix = read.repo.root.removePrefix(folder).trim('/').let { if (it.isEmpty()) "" else "$it/" }
+    rows += read.pointers.map { ChangeRow.Pointer(head.root, it.path, j3.changes.pointerText(it), pointerKey(head.root, it.path) !in pointersOff) }
+    val files = read.changes?.files.orEmpty()
+    val inside = changeTree(files, grouped, collapsed.filter { it.startsWith(prefix) }.mapTo(HashSet()) { it.removePrefix(prefix) }, viewed.filter { it.startsWith(prefix) }.mapTo(HashSet()) { it.removePrefix(prefix) })
+    rows += inside.map { row ->
+      when (row) {
+        is ChangeRow.Folder -> row.copy(key = prefix + row.key)
+        is ChangeRow.File -> row.copy(change = row.change.copy(path = prefix + row.change.path), repo = head.root)
+        else -> row
+      }
+    }
+  }
+  return rows
 }
 
 /** The group of the file at [path]: its first folder. Null for a file at the top of the thread's folder. */
@@ -162,6 +217,8 @@ fun pickedRow(rows: List<ChangeRow>, standing: ChangeRow?, selected: String?, na
     val still = when (standing) {
       is ChangeRow.Folder -> rows.indexOfFirst { it is ChangeRow.Folder && it.key == standing.key }
       is ChangeRow.File -> rows.indexOfFirst { it is ChangeRow.File && it.change.path == standing.change.path }
+      is ChangeRow.Repo -> rows.indexOfFirst { it is ChangeRow.Repo && it.root == standing.root }
+      is ChangeRow.Pointer -> rows.indexOfFirst { it is ChangeRow.Pointer && it.root == standing.root && it.path == standing.path }
     }
     if (still >= 0) return still
   }

@@ -89,7 +89,14 @@ data class ChangesChoice(
   val collapsed: Set<String> = emptySet(),
   /** The junk files are listed with the other files ([j3.changes.junkLine]). Off at first. */
   val showJunk: Boolean = false,
+  /** In a place of several repositories: the root of the repository that was picked to commit in. */
+  val commitIn: String? = null,
+  /** The moved pointers of submodules that a commit leaves out, each by its key ([pointerKey]). Every pointer is ticked at first. */
+  val pointersOff: Set<String> = emptySet(),
 )
+
+/** What the scope menu says under the pointer in a place of several repositories: the other scopes are of one tree. */
+const val ONE_REPOSITORY_SCOPES = "Since start needs one repository"
 
 /**
  * What the Changes tab shows. [selected] is one of [files], or null. [note] is a line above the list: a problem

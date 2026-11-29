@@ -21,7 +21,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
       project, controller.state, controller.right, controller.refreshing,
       ChangesTabActions(
         openCommitWindow = controller.actions.commit, refresh = controller::refresh, gitLog = controller.actions.gitLog,
-        commit = controller::commit, stopCommit = controller::stopCommit, draftCommit = controller::draftCommit,
+        commit = { id, selection, andPush, root -> controller.commit(id, selection, andPush, root) }, stopCommit = controller::stopCommit, draftCommit = controller::draftCommit,
         askMerge = { id, base -> controller.askMerge(id, base) }, stopMerge = controller::stopMerge, settle = controller::settleAfterMerge,
         askPush = controller::askPush, confirmPush = controller::confirmPush, dismissPush = controller::dismissPush,
         browse = { com.intellij.ide.BrowserUtil.browse(it) },
@@ -36,7 +36,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     content.isCloseable = false
     toolWindow.contentManager.addContent(content)
     // Beside the title: which changes are listed. At the right: read the folder again, and how the files are listed.
-    val scope = ScopeAction(changes::scopeMenu, changes::scopeShownNow, changes::pickScope)
+    val scope = ScopeAction(changes::scopeMenu, changes::scopeShownNow, changes::pickScope, changes::scopeTip)
     changes.onFilled = scope::refresh
     (toolWindow as? ToolWindowEx)?.setTabActions(scope)
     val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()

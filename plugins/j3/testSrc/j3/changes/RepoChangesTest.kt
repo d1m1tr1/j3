@@ -1,0 +1,109 @@
+package j3.changes
+
+import j3.repos.Repo
+import j3.repos.RepoKind
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class RepoChangesTest {
+  private val backend = Repo("/p/s/backend", "/p/s", "backend", RepoKind.SIBLING)
+  private val proto = Repo("/p/s/backend/libs/proto", "/p/s", "backend/libs/proto", RepoKind.SUBMODULE, parent = backend.root)
+  private val web = Repo("/p/s/web", "/p/s", "web", RepoKind.SIBLING)
+  private val repos = listOf(backend, proto, web)
+
+  private fun file(path: String, kind: ChangeKind = ChangeKind.MODIFIED, untracked: Boolean = false) = FileChange(path, kind, 1, 0, binary = false, committed = false, untracked = untracked)
+  private fun changes(vararg paths: String) = ThreadChanges(paths.map { file(it) }, null, base = "abc")
+  private val nothing = ThreadChanges(emptyList(), null, base = "abc")
+
+  private val inBackend = RepoChanges(backend, "main", changes("server.kt", "api/a.kt", "api/b.kt"))
+  private val inProto = RepoChanges(proto, null, changes("proto.txt"), head = "3f2a9c1")
+  private val inWeb = RepoChanges(web, "j3/paste-fix", nothing)
+
+  @Test
+  fun `a repository with something to show has a head with its branch and its count, and one with nothing has none`() {
+    assertEquals(
+      listOf(RepoHead(backend.root, "backend · main · 3 files"), RepoHead(proto.root, "backend › libs/proto · detached at 3f2a9c1 · 1 file")),
+      repoHeads(listOf(inBackend, inProto, inWeb), repos),
+    )
+  }
+
+  @Test
+  fun `a head says a problem, a list that is not read yet, and a repository beyond the twelve that are read`() {
+    val broken = RepoChanges(web, "main", ThreadChanges(emptyList(), "git could not list this thread's changes: x"))
+    assertEquals(listOf(RepoHead(web.root, "web · main", note = "git could not list this thread's changes: x")), repoHeads(listOf(broken), repos))
+    assertEquals(listOf(RepoHead(web.root, "web · reading…")), repoHeads(listOf(RepoChanges(web, null, null)), repos))
+    assertEquals(listOf(RepoHead(web.root, "web", note = "not read: open this repository's thread")), repoHeads(listOf(RepoChanges(web, null, null, notRead = true)), repos))
+  }
+
+  @Test
+  fun `a moved pointer counts as one file of its repository`() {
+    val moved = inBackend.copy(changes = changes("server.kt"), pointers = listOf(PointerMove("libs/proto", "a1b2c3d4", "d4e5f6a7")))
+    assertEquals(listOf(RepoHead(backend.root, "backend · main · 2 files")), repoHeads(listOf(moved), repos))
+    assertEquals("submodule pointer moved a1b2c3d → d4e5f6a", pointerText(PointerMove("libs/proto", "a1b2c3d4e5", "d4e5f6a7b8")))
+  }
+
+  @Test
+  fun `the change of a submodule's path in its repository becomes the pointer row, and is no file of the repository`() {
+    val read = RepoChanges(backend, "main", changes("server.kt", "libs/proto", "libs/protocol.kt"))
+    val split = withPointers(read, listOf(proto)) { path -> if (path == "libs/proto") "a".repeat(40) to "b".repeat(40) else null }
+    assertEquals(listOf("server.kt", "libs/protocol.kt"), split.changes?.files?.map { it.path })
+    assertEquals(listOf(PointerMove("libs/proto", "a".repeat(40), "b".repeat(40))), split.pointers)
+    // A pointer whose two commits could not be read is still no file: it is said without them.
+    assertEquals(listOf(PointerMove("libs/proto", "", "")), withPointers(read, listOf(proto)) { null }.pointers)
+    assertEquals("submodule pointer moved", pointerText(PointerMove("libs/proto", "", "")))
+    // The submodule of another repository changes nothing here.
+    assertEquals(read, withPointers(read, listOf(web)) { null })
+  }
+
+  @Test
+  fun `the commit acts on the repository that was picked, else on that of the selected row, else on the first with changes`() {
+    val all = listOf(inBackend, inProto, inWeb)
+    assertEquals(backend, commitTarget(all, selected = null, picked = null))
+    assertEquals(proto, commitTarget(all, selected = "/p/s/backend/libs/proto/proto.txt", picked = null))
+    assertEquals(backend, commitTarget(all, selected = "/p/s/backend/api/a.kt", picked = null))
+    assertEquals(proto, commitTarget(all, selected = "/p/s/backend/api/a.kt", picked = proto.root))
+    // A pick with nothing uncommitted does not hold, and neither does a row of such a repository.
+    assertEquals(backend, commitTarget(all, selected = "/p/s/web/index.html", picked = web.root))
+    assertNull(commitTarget(listOf(inWeb), selected = null, picked = null))
+    assertEquals(listOf(backend, proto), commitChoices(all))
+  }
+
+  @Test
+  fun `committing the repository of a submodule that has changes says to commit the submodule first`() {
+    val all = listOf(inBackend, inProto, inWeb)
+    assertEquals("libs/proto has its own changes: commit it first, then backend.", submoduleFirstNote(backend, all))
+    assertNull(submoduleFirstNote(proto, all))
+    assertNull(submoduleFirstNote(web, all))
+    assertNull(submoduleFirstNote(backend, listOf(inBackend, inProto.copy(changes = nothing))))
+  }
+
+  @Test
+  fun `the files of a submodule are never in the selection of its repository, and its pointer is only while it is ticked`() {
+    val parent = withPointers(RepoChanges(backend, "main", changes("server.kt", "libs/proto")), listOf(proto)) { "a".repeat(40) to "b".repeat(40) }
+    val all = listOf(parent, inProto)
+    assertEquals(listOf("server.kt", "libs/proto"), repoSelection(parent, pointersOff = emptySet()).paths)
+    assertEquals(listOf("server.kt"), repoSelection(parent, pointersOff = setOf("libs/proto")).paths)
+    // What is inside the submodule goes with the submodule alone.
+    assertEquals(listOf("proto.txt"), repoSelection(all[1], pointersOff = emptySet()).paths)
+    assertEquals(emptyList<String>(), repoSelection(RepoChanges(web, null, null), emptySet()).paths)
+  }
+
+  @Test
+  fun `the counts of the window are the sums of the repositories`() {
+    assertEquals(4, repoFileCount(listOf(inBackend, inProto, inWeb)))
+    assertEquals(2, repoFileCount(listOf(inBackend.copy(changes = changes("server.kt"), pointers = listOf(PointerMove("libs/proto", "a", "b"))))))
+  }
+
+  @Test
+  fun `a thread has several repositories to list when its project has more than one, or its folder is none of them`() {
+    val self = Repo("/p/app", "/p/app", "app", RepoKind.SELF)
+    org.junit.jupiter.api.Assertions.assertFalse(severalRepositories(listOf(self), "/p/app"))
+    org.junit.jupiter.api.Assertions.assertFalse(severalRepositories(emptyList(), "/p/plain"))
+    org.junit.jupiter.api.Assertions.assertTrue(severalRepositories(listOf(backend, web), "/p/s"))
+    org.junit.jupiter.api.Assertions.assertTrue(severalRepositories(listOf(backend), "/p/s"))
+    org.junit.jupiter.api.Assertions.assertTrue(severalRepositories(listOf(self, Repo("/p/app/libs/x", "/p/app", "libs/x", RepoKind.SUBMODULE, parent = "/p/app")), "/p/app"))
+    // A submodule that is not initialised is nothing to list.
+    org.junit.jupiter.api.Assertions.assertFalse(severalRepositories(listOf(self, Repo("/p/app/libs/x", "/p/app", "libs/x", RepoKind.SUBMODULE, parent = "/p/app", initialised = false)), "/p/app"))
+  }
+}

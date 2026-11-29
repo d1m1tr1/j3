@@ -72,7 +72,11 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
 }
 
 /** The scope of Changes as a drop-down beside the window's title: `This turn ▾`. */
-internal class ScopeAction(private val menu: () -> ScopeMenu?, private val shown: () -> ChangeScope?, private val pick: (ChangeScope) -> Unit) : DumbAwareAction(), CustomComponentAction {
+internal class ScopeAction(
+  private val menu: () -> ScopeMenu?, private val shown: () -> ChangeScope?, private val pick: (ChangeScope) -> Unit,
+  /** What the chip says under the pointer. */
+  private val tip: () -> String = { "Which changes are listed" },
+) : DumbAwareAction(), CustomComponentAction {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   override fun update(e: AnActionEvent) {
@@ -80,7 +84,7 @@ internal class ScopeAction(private val menu: () -> ScopeMenu?, private val shown
     // A thread with no repository has no scopes, and neither has no thread.
     e.presentation.isEnabledAndVisible = now != null
     e.presentation.text = now?.label.orEmpty()
-    e.presentation.description = "Which changes are listed"
+    e.presentation.description = tip()
   }
 
   override fun actionPerformed(e: AnActionEvent) {}
@@ -101,6 +105,7 @@ internal class ScopeAction(private val menu: () -> ScopeMenu?, private val shown
         chip.repaint()
       }
       chip.isVisible = now != null
+      chip.toolTipText = tip()
     }
   }
 

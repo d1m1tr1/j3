@@ -1481,6 +1481,50 @@ internal class DevCommands : ProjectActivity {
         val ofThread = seen()
         LOG.info("j3 dev dev-many gitlog: all=[$all] project=[$ofProject] picked=[$picked] allProjects=[$everything] thread=[$ofThread]")
       }
+      "changes commit" -> {
+        // A file is changed in backend, in web and in the submodule. Then web alone is committed, from the window.
+        val thread = sessions.store.create(folder, AgentDefinitions.replay.id, null, "Changes in three repositories")
+        rememberDevThread(thread.id)
+        val many = java.nio.file.Path.of(folder)
+        if (!liesIn(folder, J3Paths.home().toString())) return
+        withContext(Dispatchers.IO) {
+          Files.writeString(many.resolve("backend/server.kt"), "fun main() {\n  println(\"backend\")\n}\n")
+          Files.createDirectories(many.resolve("backend/api"))
+          Files.writeString(many.resolve("backend/api/routes.kt"), "val routes = listOf(\"/\")\n")
+          Files.writeString(many.resolve("web/index.html"), "<p>web, changed</p>\n")
+          Files.writeString(many.resolve("backend/libs/proto/proto.txt"), "the proto library, changed\n")
+        }
+        withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+        showWindow(project, j3.ui.windows.J3Window.CHANGES)
+        val controller = project.service<j3.ui.panel.ThreadPanelController>()
+        controller.refresh()
+        delay(5000)
+        val changes = changesTab(project)
+        if (changes == null) {
+          LOG.info("j3 dev dev-many changes commit: no Changes window")
+          return
+        }
+        val before = withContext(Dispatchers.EDT) { "rows=${changes.describeRows()} scopes=${changes.scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries}" }} tip='${changes.scopeTip()}' area=[${changes.commitArea().describe()}]" }
+        // web is picked in the commit area, a message is typed, and Commit is pressed.
+        controller.right.choose(thread.id) { it.copy(commitIn = "$folder/web") }
+        delay(800)
+        withContext(Dispatchers.EDT) { changes.commitArea().type("change the page") }
+        delay(800)
+        val picked = withContext(Dispatchers.EDT) { changes.commitArea().describe() }
+        val pressed = withContext(Dispatchers.EDT) { changes.commitArea().press(andPush = false) }
+        delay(5000)
+        val after = withContext(Dispatchers.EDT) { "rows=${changes.describeRows()} area=[${changes.commitArea().describe()}]" }
+        val status = withContext(Dispatchers.IO) {
+          listOf("backend", "backend/libs/proto", "web").joinToString("; ") { name ->
+            val at = many.resolve(name).toString()
+            "$name: status='${devGit(at, "status", "--porcelain").replace("\n", ",")}' last='${devGit(at, "log", "-1", "--format=%an: %s")}'"
+          }
+        }
+        // For the picture: the commit area on backend, whose submodule has changes of its own.
+        withContext(Dispatchers.EDT) { changes.commitArea().type("serve the routes") }
+        delay(1200)
+        LOG.info("j3 dev dev-many changes commit: before=[$before] picked=[$picked] pressed=$pressed after=[$after] status=[$status] picture=[${withContext(Dispatchers.EDT) { changes.commitArea().describe() }}]")
+      }
       "init" -> {
         // A thread of the repository backend in a worktree of its own: git makes a worktree without its submodules.
         val backend = "$folder/backend"

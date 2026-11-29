@@ -56,7 +56,8 @@ internal class ChangesTabActions(
   val gitLog: () -> Unit = {},
   /** Commits the files of the selection for the thread, with what is typed and ticked for it. */
   /** With [andPush] a push of the thread's branch is asked for after a commit that was made: j3 shows what goes where and asks first. */
-  val commit: (threadId: String, selection: j3.git.CommitSelection, andPush: Boolean) -> Unit = { _, _, _ -> },
+  /** [root] names the one repository the commit is made in, for a thread whose folder holds several; null for the folder of the thread. */
+  val commit: (threadId: String, selection: j3.git.CommitSelection, andPush: Boolean, root: String?) -> Unit = { _, _, _, _ -> },
   val stopCommit: (threadId: String) -> Unit = {},
   /** The user typed a commit message for the thread, or ticked or unticked Amend. */
   val draftCommit: (threadId: String, draft: CommitDraft) -> Unit = { _, _ -> },
@@ -137,9 +138,25 @@ private class ChangeRowView : JPanel(BorderLayout(JBUI.scale(6), 0)), ListCellRe
         name.append(value.label, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, UIUtil.getListForeground()))
         name.append("  ${value.count}", dim)
       }
+      is ChangeRow.Repo -> {
+        // The head of a repository: its name, its branch and its count, and a line in place of files.
+        border = JBUI.Borders.empty(6, 6, 3, 6)
+        chevron.icon = if (value.open) AllIcons.General.ArrowDown else AllIcons.General.ArrowRight
+        chevron.isVisible = true
+        name.icon = null
+        name.append(value.label, SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, UIUtil.getListForeground()))
+        value.note?.let { name.append("  $it", dim) }
+      }
+      is ChangeRow.Pointer -> {
+        border = JBUI.Borders.empty(3, TOP_INDENT, 3, 6)
+        chevron.isVisible = false
+        name.icon = if (value.ticked) AllIcons.Diff.GutterCheckBoxSelected else AllIcons.Diff.GutterCheckBox
+        name.append(value.text, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, UIUtil.getListForeground()))
+        name.append("  ${value.path}", dim)
+      }
       is ChangeRow.File -> {
         // Under the name of its group, as drawn. A file in no group stands under the icons of the groups.
-        val grouped = value.folder.isEmpty() && '/' in value.change.path
+        val grouped = value.folder.isEmpty() && '/' in value.name
         border = JBUI.Borders.empty(3, if (grouped) FILE_INDENT else TOP_INDENT, 3, 6)
         chevron.isVisible = false
         name.icon = j3.ui.windows.J3Icons.ofFile(value.change.path.substringAfterLast('/'))
@@ -290,9 +307,13 @@ internal class ChangesTab(
   /** The files a press of Commit takes: the listed files of the scope in front that have something uncommitted. */
   private var selection = j3.git.CommitSelection(emptyList(), emptyList(), null)
 
+  /** The root of the one repository a press of Commit acts on, in a place of several; null for the folder of the thread. */
+  private var commitRoot: String? = null
+
   /** The commit area of board 1. It commits what the list shows. */
   private val commitArea = CommitArea(CommitAreaActions(
-    commit = { andPush -> thread?.threadId?.let { id -> actions.commit(id, selection, andPush) } },
+    commit = { andPush -> thread?.threadId?.let { id -> actions.commit(id, selection, andPush, commitRoot) } },
+    pickRepository = { root -> thread?.threadId?.let { id -> choices.choose(id) { it.copy(commitIn = root) } } },
     stop = { thread?.threadId?.let { id -> actions.stopCommit(id) } },
     drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft) } },
     more = { under -> showMore(under) },
@@ -409,7 +430,7 @@ internal class ChangesTab(
       { list.selectedValue?.let(act) }, javax.swing.KeyStroke.getKeyStroke(key, 0), javax.swing.JComponent.WHEN_FOCUSED,
     )
     onKey(java.awt.event.KeyEvent.VK_ENTER) { activate(it) }
-    onKey(java.awt.event.KeyEvent.VK_SPACE) { (it as? ChangeRow.Folder)?.let { group -> toggle(group.key) } }
+    onKey(java.awt.event.KeyEvent.VK_SPACE) { if (it is ChangeRow.File) Unit else activate(it) }
     onKey(java.awt.event.KeyEvent.VK_LEFT) { (it as? ChangeRow.Folder)?.takeIf { group -> group.open }?.let { group -> toggle(group.key) } }
     onKey(java.awt.event.KeyEvent.VK_RIGHT) { (it as? ChangeRow.Folder)?.takeIf { group -> !group.open }?.let { group -> toggle(group.key) } }
     list.addMouseListener(object : com.intellij.ui.PopupHandler() {
@@ -492,6 +513,8 @@ internal class ChangesTab(
     when (row) {
       is ChangeRow.Folder -> "[${row.label} ${row.count}${if (row.open) "" else " +"} ${folderTone(row.label).name.lowercase()}]"
       is ChangeRow.File -> listOfNotNull(row.name, if (row.viewed) "✓" else null, changeCounts(row.change).first, changeCounts(row.change).second, changeWord(row.change)).joinToString(" ")
+      is ChangeRow.Repo -> "<${row.label}${row.note?.let { ": $it" }.orEmpty()}${if (row.open) "" else " +"}>"
+      is ChangeRow.Pointer -> "${if (row.ticked) "☑" else "☐"} ${row.text} (${row.path})"
     }
   }
 
@@ -576,7 +599,10 @@ internal class ChangesTab(
   private fun activate(row: ChangeRow) {
     when (row) {
       is ChangeRow.Folder -> toggle(row.key)
-      is ChangeRow.File -> openDiff(row.change.path)
+      // In a place of several repositories a file is opened as it is: the diff of the thread's tab is of one repository.
+      is ChangeRow.File -> if (row.repo != null) openInEditor(row.change.path) else openDiff(row.change.path)
+      is ChangeRow.Repo -> toggle(repoKey(row.root))
+      is ChangeRow.Pointer -> thread?.threadId?.let { id -> choices.choose(id) { it.copy(pointersOff = toggled(it.pointersOff, pointerKey(row.root, row.path))) } }
     }
   }
 
@@ -596,7 +622,7 @@ internal class ChangesTab(
   private fun rowMenu(row: ChangeRow.File): List<Pair<String, () -> Unit>> {
     val path = row.change.path
     return listOfNotNull(
-      "Open Diff" to { openDiff(path) },
+      ("Open Diff" to { openDiff(path) }).takeIf { row.repo == null },
       // A file that is gone has nothing to open.
       ("Open in Editor" to { openInEditor(path) }).takeIf { row.change.kind != ChangeKind.DELETED },
       (if (row.viewed) "Mark as Not Viewed" else "Mark as Viewed") to { setViewed(path, !row.viewed) },
@@ -608,7 +634,12 @@ internal class ChangesTab(
   fun describeRowMenu(path: String): List<String> = rows.items.filterIsInstance<ChangeRow.File>().firstOrNull { it.change.path == path }?.let { row -> rowMenu(row).map { it.first } }.orEmpty()
 
   /** The scope drop-down of the header, for the thread that is shown. Null when there is none: no thread, or one with no repository. */
-  fun scopeMenu(): ScopeMenu? = thread?.let { now -> state?.let { listed -> scopeMenu(listed, now.turnSnapshot) } }
+  fun scopeMenu(): ScopeMenu? = thread?.let { now ->
+    state?.let { listed -> if (now.repoChanges != null) ScopeMenu(listed.scopeLabel, listOf(ChangeScope.UNCOMMITTED)) else scopeMenu(listed, now.turnSnapshot) }
+  }
+
+  /** What the scope chip says under the pointer. */
+  fun scopeTip(): String = if (thread?.repoChanges != null) ONE_REPOSITORY_SCOPES else "Which changes are listed"
 
   /** The scope that is shown now: the scope of the list. */
   fun scopeShownNow(): ChangeScope? = state?.scope
@@ -682,6 +713,12 @@ internal class ChangesTab(
       return
     }
     val choice = choices.choiceOf(now.threadId)
+    val several = now.repoChanges
+    if (several != null) {
+      renderSeveral(now, several, choice, busy)
+      return
+    }
+    commitRoot = null
     val scope = scopeShown(choice.scope, now.turnSnapshot, now.branchBase)
     val changes = when (scope) {
       ChangeScope.SINCE_START -> now.sinceStart
@@ -709,6 +746,47 @@ internal class ChangesTab(
       ),
       draft,
     )
+    message.text = ""
+    cards.show(center, LIST)
+    revalidate()
+    repaint()
+    onFilled()
+  }
+
+  /**
+   * Fills the window for a thread whose folder holds several repositories: a head for each with something to show,
+   * its files under it, the sums in the line under the header, and a commit area that names the one repository it
+   * acts on. Only what is uncommitted is listed: the other scopes are of one tree.
+   */
+  private fun renderSeveral(now: ThreadPanelState, several: List<j3.changes.RepoChanges>, choice: ChangesChoice, busy: Boolean) {
+    val files = several.flatMap { it.changes?.files.orEmpty() }
+    val read = several.all { it.changes != null || it.notRead }
+    val count = j3.changes.repoFileCount(several)
+    val state = ChangesTabState(ChangeScope.UNCOMMITTED, files, "", choice.selected, if (read && count == 0) "Nothing is uncommitted." else choice.notice)
+    this.state = state
+    val whole = several.all { it.changes?.let { changes -> j3.changes.lineTotals(changes) != null } ?: !it.notRead } && files.isNotEmpty()
+    showSummary(ChangesSummary(if (count == 1) "1 file" else "$count files", if (whole) "+${files.sumOf { it.added }}" else null, if (whole) "−${files.sumOf { it.removed }}" else null, null), busy || !read)
+    note.text = state.note.orEmpty()
+    note.isVisible = state.note != null
+    note.foreground = UIUtil.getContextHelpForeground()
+    val rows = repoRows(several, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
+    fill(rows, choice.selected)
+    showViewed(0, 0)
+    showJunk(null, false)
+    showMerge(null)
+    // The one repository a press of Commit acts on: the one that was picked, else that of the row the user stands on.
+    val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).toString() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root
+    val target = j3.changes.commitTarget(several, standing, choice.commitIn)
+    val ofTarget = several.firstOrNull { it.repo.root == target?.root }
+    commitRoot = target?.root
+    selection = if (ofTarget == null) j3.git.CommitSelection(emptyList(), emptyList(), null)
+                else j3.changes.repoSelection(ofTarget, choice.pointersOff.filter { it.startsWith(ofTarget.repo.root + "/") }.mapTo(HashSet()) { it.removePrefix(ofTarget.repo.root + "/") })
+    val draft = choices.commitDraftOf(now.threadId)
+    val area = commitAreaState(
+      ChangeScope.UNCOMMITTED, scratch = false, selection, draft.message, draft.amend, "Amend is for a thread in one repository.".takeIf { draft.amend }, turnRuns = now.running, branch = null,
+      state = commits.value[now.threadId] ?: j3.git.CommitState.Idle,
+    )
+    commitArea.show(inRepository(area, target, j3.changes.commitChoices(several), now.repos, target?.let { j3.changes.submoduleFirstNote(it, several) }), draft)
     message.text = ""
     cards.show(center, LIST)
     revalidate()

@@ -123,6 +123,8 @@ internal class ThreadPanelController(private val project: Project, private val s
     val branchBase: String? = null, val branchScope: j3.changes.ThreadChanges? = null, val head: String? = null,
     /** The marked files that are still what they were. */
     val viewed: Set<String> = emptySet(),
+    /** For a folder of several repositories: what is uncommitted in each, and the repositories. */
+    val repoChanges: List<j3.changes.RepoChanges>? = null, val repos: List<j3.repos.Repo> = emptyList(),
   )
 
   /**
@@ -444,11 +446,15 @@ internal class ThreadPanelController(private val project: Project, private val s
    * With [andPush], and only after a commit that was made, a push of the thread's branch is worked out and shown,
    * as a press of Push does: nothing is pushed before the user confirms what is shown.
    */
-  fun commit(threadId: String, selection: j3.git.CommitSelection, andPush: Boolean) {
+  fun commit(threadId: String, selection: j3.git.CommitSelection, andPush: Boolean, root: String? = null) {
     scope.launch(Dispatchers.IO) {
       val thread = sessions.store.get(threadId)?.takeIf { !Scratch.isScratch(it.projectPath) } ?: return@launch
       val draft = right.commitDraftOf(threadId)
-      val result = commits.start(thread.id, thread.workDir, selection, draft.message, draft.amend, thread.baseCommit)
+      // In a folder of several repositories the commit is made in the one that Changes names, and in no other: it
+      // must be an initialised repository of the thread's own project, as the scan found it. Nothing is amended there.
+      val folder = if (root == null) thread.workDir
+                   else j3.repos.RepoService.getInstance().lists()[thread.projectPath]?.firstOrNull { it.root == root && it.initialised && thread.worktreePath == null }?.root ?: return@launch
+      val result = commits.start(thread.id, folder, selection, draft.message, draft.amend && root == null, if (root == null) thread.baseCommit else null)
       if (result is j3.git.CommitResult.Done) {
         right.draftCommit(threadId, j3.ui.right.CommitDraft())
         _amends.update { it - threadId }
@@ -605,6 +611,12 @@ internal class ThreadPanelController(private val project: Project, private val s
       val status = if (!wanted.scripts) null else thread.worktreePath?.let { path -> runCatching { WorktreeManager().status(path) }.getOrNull() }
       // A thread that has not had its first message yet has no starting point, and nothing to list.
       val reader = ChangesReader()
+      // A thread in a project folder that holds several repositories, or none at its top: each repository is read by itself.
+      val ofProject = if (thread.worktreePath != null) emptyList() else j3.repos.RepoService.getInstance().lists()[thread.projectPath].orEmpty()
+      if (j3.changes.severalRepositories(ofProject, thread.workDir)) {
+        val read = if (!wanted.uncommitted && !wanted.sinceStart) null else runCatching { j3.changes.readRepoChanges(ofProject, reader, junk) }.getOrNull()
+        return@withContext FolderFacts(thread.id, actions, status, null, null, turns, reads, folder = thread.workDir, repoChanges = read ?: ofProject.filter { it.initialised }.map { j3.changes.RepoChanges(it, null, null) }, repos = ofProject)
+      }
       // First: with a branch to compare with, Changes on the scope Branch does not show the list since the start.
       val branchBase = if (!wanted.branchBase) null else runCatching { branchBaseOf(reader, thread) }.getOrNull()
       val sinceStart = wanted.sinceStart && j3.ui.windows.readsSinceStart(scope, shown, branchBase)
@@ -660,6 +672,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch,
                        snapshots = read?.snapshots, repository = read?.repository ?: true, turnSnapshot = turn, thisTurn = read?.thisTurn?.takeIf { current },
                        headBranch = read?.headBranch, branchBase = read?.branchBase, branchScope = read?.branchScope, head = read?.head, viewed = read?.viewed.orEmpty())
+        ?.copy(repoChanges = read?.repoChanges, repos = read?.repos.orEmpty())
     }
   }
 

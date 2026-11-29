@@ -73,6 +73,13 @@ data class ThreadPanelState(
   val project: String = "",
   /** How many messages started a turn. */
   val turns: Int = 0,
+  /**
+   * For a thread whose folder holds several repositories: what is uncommitted in each, in the order of [repos].
+   * Null for a thread whose folder is its one repository, and while nothing was read.
+   */
+  val repoChanges: List<j3.changes.RepoChanges>? = null,
+  /** The repositories of the place of that thread. */
+  val repos: List<j3.repos.Repo> = emptyList(),
   /** The thread is in plan mode. */
   val planning: Boolean = false,
   /** A turn of the thread runs. */

@@ -15,6 +15,8 @@ class ChangeTreeTest {
     when (it) {
       is ChangeRow.Folder -> "[${it.label} ${it.count} ${if (it.open) "open" else "closed"}]"
       is ChangeRow.File -> it.name + (if (it.folder.isEmpty()) "" else " (${it.folder})") + if (it.viewed) " ✓" else ""
+      is ChangeRow.Repo -> "<${it.label}${it.note?.let { note -> ": $note" }.orEmpty()}${if (it.open) "" else " closed"}>"
+      is ChangeRow.Pointer -> (if (it.ticked) "☑ " else "☐ ") + it.text
     }
   }
 
@@ -176,5 +178,51 @@ class ChangeTreeTest {
     assertEquals(FolderTone.OTHER, folderTone("testimonials"))
     assertEquals(FolderTone.OTHER, folderTone("library"))
     assertEquals(FolderTone.OTHER, folderTone(""))
+  }
+
+  private val backend = j3.repos.Repo("/p/s/backend", "/p/s", "backend", j3.repos.RepoKind.SIBLING)
+  private val proto = j3.repos.Repo("/p/s/backend/libs/proto", "/p/s", "backend/libs/proto", j3.repos.RepoKind.SUBMODULE, parent = backend.root)
+  private val web = j3.repos.Repo("/p/s/web", "/p/s", "web", j3.repos.RepoKind.SIBLING)
+  private fun open(path: String) = FileChange(path, ChangeKind.MODIFIED, 1, 0, binary = false, committed = false)
+  private fun read(repo: j3.repos.Repo, branch: String?, vararg paths: String) = j3.changes.RepoChanges(repo, branch, j3.changes.ThreadChanges(paths.map { open(it) }, null, base = "abc"))
+
+  @Test
+  fun `a place of several repositories lists a head for each with something to show, and its files under it`() {
+    val all = listOf(
+      read(backend, "main", "server.kt", "api/a.kt", "api/b.kt").copy(pointers = listOf(j3.changes.PointerMove("libs/proto", "a1b2c3d4", "d4e5f6a7"))),
+      read(proto, null, "proto.txt").copy(head = "3f2a9c1"), read(web, "main"),
+    )
+    val rows = repoRows(all, listOf(backend, proto, web), folder = "/p/s", grouped = true, collapsed = emptySet(), viewed = setOf("backend/server.kt"), pointersOff = emptySet())
+    assertEquals(
+      listOf(
+        "<backend · main · 4 files>", "☑ submodule pointer moved a1b2c3d → d4e5f6a", "[api 2 open]", "a.kt", "b.kt", "server.kt ✓",
+        "<backend › libs/proto · detached at 3f2a9c1 · 1 file>", "proto.txt",
+      ),
+      shape(rows),
+    )
+    // A file is known by its path in the folder of the thread: it is opened, marked and copied by that path.
+    assertEquals(listOf("backend/api/a.kt", "backend/api/b.kt", "backend/server.kt", "backend/libs/proto/proto.txt"), rows.filterIsInstance<ChangeRow.File>().map { it.change.path })
+    assertEquals(listOf("/p/s/backend", "/p/s/backend", "/p/s/backend", "/p/s/backend/libs/proto"), rows.filterIsInstance<ChangeRow.File>().map { it.repo })
+  }
+
+  @Test
+  fun `a head closes with its files, a group closes inside its repository alone, and a pointer can be unticked`() {
+    val all = listOf(read(backend, "main", "api/a.kt").copy(pointers = listOf(j3.changes.PointerMove("libs/proto", "", ""))), read(web, "main", "api/x.js"))
+    val repos = listOf(backend, proto, web)
+    assertEquals(
+      listOf("<backend · main · 2 files closed>", "<web · main · 1 file>", "[api 1 open]", "x.js"),
+      shape(repoRows(all, repos, "/p/s", grouped = true, collapsed = setOf(repoKey(backend.root)), viewed = emptySet(), pointersOff = emptySet())),
+    )
+    val oneGroup = repoRows(all, repos, "/p/s", grouped = true, collapsed = setOf("backend/api"), viewed = emptySet(), pointersOff = setOf(pointerKey(backend.root, "libs/proto")))
+    assertEquals(listOf("<backend · main · 2 files>", "☐ submodule pointer moved", "[api 1 closed]", "<web · main · 1 file>", "[api 1 open]", "x.js"), shape(oneGroup))
+  }
+
+  @Test
+  fun `a repository that is not read, or cannot be read, has its head and a line in place of files`() {
+    val all = listOf(j3.changes.RepoChanges(web, null, null, notRead = true), j3.changes.RepoChanges(backend, "main", j3.changes.ThreadChanges(emptyList(), "git was not found, so changes cannot be listed.")))
+    assertEquals(
+      listOf("<web: not read: open this repository's thread>", "<backend · main: git was not found, so changes cannot be listed.>"),
+      shape(repoRows(all, listOf(backend, web), "/p/s", grouped = false, collapsed = emptySet(), viewed = emptySet(), pointersOff = emptySet())),
+    )
   }
 }

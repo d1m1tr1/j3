@@ -39,6 +39,8 @@ internal class CommitAreaActions(
   val drafted: (CommitDraft) -> Unit,
   /** The user pressed ⋮: the menu opens under [under]. */
   val more: (under: JComponent) -> Unit,
+  /** The user chose the repository to commit in, by its root. */
+  val pickRepository: (root: String) -> Unit = {},
 )
 
 /**
@@ -55,6 +57,31 @@ internal abstract class WindowKeyAction : DumbAwareAction()
  */
 internal class CommitArea(private val actions: CommitAreaActions) : JPanel(VerticalLayout(JBUI.scale(8))) {
   private val label = JBLabel("Commit message").apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
+
+  /** `Commit in: backend`, in a place of several repositories: a choice when there is more than one to commit in. */
+  private val repository = j3.ui.windows.HeaderChoice { under -> chooseRepository(under) }.apply { toolTipText = "The one repository that Commit acts on" }
+  private val repositoryWords = JBLabel().apply { foreground = J3Colors.soft; font = JBUI.Fonts.smallFont() }
+
+  /** What to commit first: a submodule of the repository has changes of its own. */
+  private val before = plainText().apply { font = JBUI.Fonts.smallFont(); foreground = J3Colors.dim }
+  private val repositoryRow = JPanel(VerticalLayout(JBUI.scale(4))).apply {
+    isOpaque = false
+    add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(repository); add(repositoryWords) })
+    add(before)
+    isVisible = false
+  }
+
+  private fun chooseRepository(under: JComponent) {
+    val offered = state?.repositories.orEmpty()
+    if (offered.isEmpty()) return
+    val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
+    for ((root, name) in offered) group.add(object : DumbAwareAction(name) {
+      override fun actionPerformed(e: AnActionEvent) = actions.pickRepository(root)
+    })
+    val context = com.intellij.ide.DataManager.getInstance().getDataContext(under)
+    com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
+      .createActionGroupPopup(null, group, context, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(under)
+  }
   private val message = JBTextArea().apply {
     lineWrap = true
     wrapStyleWord = true
@@ -110,6 +137,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
   init {
     isOpaque = false
     border = JBUI.Borders.empty(0)
+    add(repositoryRow)
     add(JPanel(VerticalLayout(JBUI.scale(4))).apply {
       isOpaque = false
       add(label)
@@ -213,6 +241,14 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
         // A message that was not typed here is shown from its first line.
         message.caretPosition = 0
       }
+      repositoryRow.isVisible = state.commitIn != null
+      // A choice when there is one to make, and plain words when there is none.
+      repository.isVisible = state.repositories.isNotEmpty()
+      repository.text = state.commitIn.orEmpty()
+      repositoryWords.isVisible = state.repositories.isEmpty()
+      repositoryWords.text = state.commitIn.orEmpty()
+      before.text = state.before.orEmpty()
+      before.isVisible = state.before != null
       amend.isSelected = draft.amend
       amend.isEnabled = state.amend
       message.isEditable = !state.running
@@ -255,6 +291,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
 
   /** A line for whoever checks the area without looking at it. */
   fun describe(): String = if (!isVisible) "hidden" else
+    (state?.commitIn?.let { "in='$it' choices=${state?.repositories?.map { choice -> choice.second }} before='${state?.before.orEmpty()}' " }.orEmpty()) +
     "message='${message.text.lines().firstOrNull().orEmpty()}' rows=${messageScroll.height / rowHeight().coerceAtLeast(1)} amend=${amend.isSelected}${if (amend.isEnabled) "" else " (off)"} " +
     "commit=${if (commitButton.isEnabled) "on" else "off"} '${commitButton.toolTipText}' " +
     "push=${if (!pushButton.isVisible) "none" else if (pushButton.isEnabled) "on" else "off"} '${pushButton.toolTipText}' more='${moreAction.templatePresentation.text}' " +

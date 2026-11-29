@@ -16,7 +16,25 @@ data class CommitDraft(val message: String = "", val amend: Boolean = false)
 data class CommitAreaState(
   val shown: Boolean, val commit: Boolean, val pushShown: Boolean, val amend: Boolean, val note: String?, val problem: Boolean, val running: Boolean,
   val whyNot: String? = null,
+  /** `Commit in: backend`: the one repository a commit acts on, in a place of several. Null where the thread's folder is its one repository. */
+  val commitIn: String? = null,
+  /** The repositories to choose from, each as its root and its name; empty when there is nothing to choose. */
+  val repositories: List<Pair<String, String>> = emptyList(),
+  /** What to commit before this repository: a submodule of it has changes of its own. */
+  val before: String? = null,
 )
+
+/**
+ * [state] for a place of several repositories: it names [target], the one repository that a commit acts on, as
+ * [repos] name it. [choices] are the repositories with something uncommitted: they are offered when there is more
+ * than one. [before] is what to commit first. With no [target] the state is as it was.
+ */
+fun inRepository(state: CommitAreaState, target: j3.repos.Repo?, choices: List<j3.repos.Repo>, repos: List<j3.repos.Repo>, before: String?): CommitAreaState {
+  if (target == null) return state
+  return state.copy(
+    commitIn = "Commit in: ${j3.repos.repoLabel(target, repos)}", repositories = if (choices.size > 1) choices.map { it.root to j3.repos.repoLabel(it, repos) } else emptyList(), before = before,
+  )
+}
 
 /** The rows of the commit message box for a text of [lines] lines as they are drawn: three, more with the text, and eight at most. */
 fun messageRows(lines: Int): Int = lines.coerceIn(3, 8)
