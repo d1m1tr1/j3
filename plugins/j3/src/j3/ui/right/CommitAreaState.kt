@@ -77,7 +77,49 @@ fun commitTooltips(state: CommitAreaState, commitKey: String, pushKey: String): 
 data class AmendView(val refusal: String?, val message: String?)
 
 /** Whether a push is asked for after a commit: only after one that was made, when the user pressed `Commit and Push…`, for a thread with a branch of its own. */
-fun afterCommit(result: CommitResult?, andPush: Boolean, branch: String?): Boolean = result is CommitResult.Done && andPush && branch != null
+fun afterCommit(result: CommitResult?, andPush: Boolean, branch: String?): Boolean =
+  // The commit went to the branch the folder is on. When that is not the thread's branch, a push of the thread's branch would not send it.
+  result is CommitResult.Done && andPush && branch != null && result.branch == branch
 
 /** The entries of the ⋮ menu of the commit area, in their order. `Push…` only for a thread with a branch of its own. */
 fun commitMenu(branch: String?): List<String> = listOfNotNull("Push…".takeIf { branch != null }, "Show Git Log", "Open Commit Window")
+
+/**
+ * The button `Merge into main…` of the scope Branch as it is drawn. [tooltip] says what it does, or why it cannot be
+ * pressed. [note] is the line under it, a problem when [problem] is true. [running] says the merge runs: the note
+ * then has a Stop link. [settle] says the merge was made: the note then offers to settle the thread.
+ */
+data class MergeButton(val label: String, val enabled: Boolean, val tooltip: String, val note: String?, val problem: Boolean = false, val running: Boolean = false, val settle: Boolean = false)
+
+/** What the line under the merge button offers after a merge: the thread is done, and the user is not left to find Settle. */
+const val SETTLE_AFTER_MERGE = "Settle this thread"
+
+/**
+ * The merge button for the scope [scope] of a thread; null where it is not drawn: in every scope but Branch, and
+ * with no [base] to merge into. [branch] is the branch of the thread's own, [ahead] the commits it has that [base]
+ * lacks (null while they are not counted), and [state] where its merge is. The button can be pressed for a thread
+ * with a branch of its own that is ahead of the base, while no merge of it is read or runs.
+ */
+fun mergeButton(scope: ChangeScope, branch: String?, base: String?, ahead: Int?, state: j3.git.MergeState): MergeButton? {
+  if (scope != ChangeScope.BRANCH || base == null) return null
+  val label = "Merge into $base…"
+  val busy = state is j3.git.MergeState.Reading || state is j3.git.MergeState.Running || state is j3.git.MergeState.Asking
+  val why = when {
+    branch == null -> "this thread has no branch of its own"
+    busy -> "a merge of this thread is under way"
+    ahead == null -> "the commits of this branch are not counted yet"
+    ahead == 0 -> "$base already has every commit of this branch"
+    else -> null
+  }
+  val (note, problem) = when (state) {
+    j3.git.MergeState.Idle, is j3.git.MergeState.Asking -> null to false
+    j3.git.MergeState.Reading -> "Reading the branches…" to false
+    is j3.git.MergeState.Running -> "Merging…" to false
+    is j3.git.MergeState.Done -> state.text to false
+    is j3.git.MergeState.Failed -> state.reason to true
+  }
+  return MergeButton(
+    label, enabled = why == null, tooltip = if (why == null) "Merge this branch into $base locally" else "Merge into $base: $why", note = note, problem = problem,
+    running = state is j3.git.MergeState.Running, settle = state is j3.git.MergeState.Done,
+  )
+}

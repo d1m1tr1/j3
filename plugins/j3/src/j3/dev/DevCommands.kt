@@ -129,6 +129,8 @@ internal class DevCommands : ProjectActivity {
           "changes-turn" -> changesTurn(project)
           "diff-tab" -> diffTab(project)
           "commit" -> commit(project)
+          "merge" -> merge(project)
+          "merge-conflict" -> mergeConflict(project)
           "junk" -> junk(project)
           "viewed" -> viewed(project)
           "dev-clean" -> devClean(project)
@@ -1177,6 +1179,97 @@ internal class DevCommands : ProjectActivity {
     delay(800)
     LOG.info("j3 dev commit: empty=[$empty] typed=[$typed] pressed=$pressed done=[$done] last='$last' status='${status.replace("\n", "; ")}' rows=$rows " +
              "amending=[$amending] amended=[$amended] log=$log picture=[${area()}] more=${withContext(Dispatchers.EDT) { changes.describeMore() }}")
+  }
+
+  /** The thread and the worktree of the dev command `merge`, for `merge-conflict`. */
+  private var mergeThread: Pair<String, String>? = null
+
+  /** Presses `Merge into main…` for [threadId], answers the question with yes, and waits for the end. Gives the question. */
+  private suspend fun mergeNow(project: Project, threadId: String): String? {
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    var question: String? = null
+    controller.askMerge(threadId) { asked ->
+      question = asked.question
+      true
+    }
+    delay(1000)
+    withTimeout(40_000) { while (controller.merges.stateOf(threadId).let { it is j3.git.MergeState.Reading || it is j3.git.MergeState.Asking || it is j3.git.MergeState.Running }) delay(200) }
+    return question
+  }
+
+  /**
+   * A Replay thread in its own worktree of the dev repository, with one commit on its branch. `Merge into main…` is
+   * pressed and the question is answered with yes. The line says the button, the question, the result, and the last
+   * commits of the folder of the base. The merge is made in the dev repository under the dev home, and nothing is pushed.
+   */
+  private suspend fun merge(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    if (!Files.exists(devRepositoryMarker()) || !java.nio.file.Path.of(repository).startsWith(J3Paths.home())) {
+      LOG.info("j3 dev merge: not run: the dev repository was not made by a dev command")
+      return
+    }
+    withContext(Dispatchers.IO) { devIdentity(repository) }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "Fix paste into composer", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val folder = sessions.store.get(thread.id)?.worktreePath
+    if (folder == null || !java.nio.file.Path.of(folder).startsWith(J3Paths.home())) {
+      LOG.info("j3 dev merge: no worktree under the dev home")
+      return
+    }
+    mergeThread = thread.id to folder
+    withContext(Dispatchers.IO) {
+      val file = java.nio.file.Path.of(folder, "src/j3/ui/chat/Composer.kt")
+      Files.createDirectories(file.parent)
+      Files.writeString(file, "class Composer {\n  fun paste() {\n    val image = read()\n  }\n}\n")
+      devGit(folder, "add", "--", "src/j3/ui/chat/Composer.kt")
+      devGit(folder, "commit", "-q", "-m", "paste images")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.right.choose(thread.id) { it.copy(scope = j3.ui.right.ChangeScope.BRANCH) }
+    controller.refresh()
+    delay(4000)
+    val changes = changesTab(project)
+    val before = withContext(Dispatchers.EDT) { changes?.describeMerge() }
+    val area = withContext(Dispatchers.EDT) { changes?.commitArea()?.describe() }
+    val question = mergeNow(project, thread.id)
+    delay(2500)
+    val after = withContext(Dispatchers.EDT) { changes?.describeMerge() }
+    val log = withContext(Dispatchers.IO) { devGit(repository, "log", "--oneline", "-3", "--format=%s") }.lines()
+    val kept = withContext(Dispatchers.IO) { Files.isDirectory(java.nio.file.Path.of(folder)) to devGit(repository, "branch", "--list", sessions.store.get(thread.id)?.branch.orEmpty()).isNotBlank() }
+    LOG.info("j3 dev merge: button=[$before] commitArea=$area question=[${question?.replace("\n", " | ")}] state=${controller.merges.stateOf(thread.id)} after=[$after] " +
+             "baseLog=$log worktreeStays=${kept.first} branchStays=${kept.second} threadState=${sessions.store.get(thread.id)?.state} more=${withContext(Dispatchers.EDT) { changes?.describeMore() }}")
+  }
+
+  /**
+   * After `merge`: the base and the branch of that thread each change the same line, and `Merge into main…` is
+   * pressed again. The line says the refusal, and that the folder of the base is as it was.
+   */
+  private suspend fun mergeConflict(project: Project) {
+    val (threadId, folder) = mergeThread ?: run {
+      LOG.info("j3 dev merge-conflict: run merge first")
+      return
+    }
+    val repository = devRepository()
+    if (!Files.exists(devRepositoryMarker()) || !java.nio.file.Path.of(repository).startsWith(J3Paths.home())) return
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    withContext(Dispatchers.IO) {
+      for ((where, words) in listOf(repository to "main", folder to "branch")) {
+        Files.writeString(java.nio.file.Path.of(where, "src/j3/ui/chat/Composer.kt"), "class Composer {\n  fun paste() {\n    val image = $words()\n  }\n}\n")
+        devGit(where, "commit", "-q", "-am", "changed on $words")
+      }
+    }
+    val head = withContext(Dispatchers.IO) { devGit(repository, "rev-parse", "HEAD") }
+    controller.refresh()
+    delay(4000)
+    val question = mergeNow(project, threadId)
+    delay(1500)
+    val changes = changesTab(project)
+    val same = withContext(Dispatchers.IO) { devGit(repository, "rev-parse", "HEAD") == head && devGit(repository, "status", "--porcelain", "--untracked-files=no").isEmpty() }
+    LOG.info("j3 dev merge-conflict: question=$question state=${controller.merges.stateOf(threadId)} shown=[${withContext(Dispatchers.EDT) { changes?.describeMerge() }}] baseAsItWas=$same")
   }
 
   /** The Changes window of the project, when it has its content. */

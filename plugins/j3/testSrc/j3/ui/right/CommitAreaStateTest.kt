@@ -101,6 +101,8 @@ class CommitAreaStateTest {
     assertTrue(afterCommit(done, andPush = true, branch = "j3/paste-fix"))
     assertFalse(afterCommit(done, andPush = false, branch = "j3/paste-fix"))
     assertFalse(afterCommit(done, andPush = true, branch = null))
+    // A commit that went to another branch than the thread's asks for no push of the thread's branch.
+    assertFalse(afterCommit(done, andPush = true, branch = "j3/other"))
     assertFalse(afterCommit(CommitResult.Refused("no"), andPush = true, branch = "j3/paste-fix"))
     assertFalse(afterCommit(null, andPush = true, branch = "j3/paste-fix"))
   }
@@ -125,5 +127,39 @@ class CommitAreaStateTest {
     drafts.draftCommit("t", CommitDraft("", amend = false))
     assertFalse(drafts.fillCommitMessage("t", "the last message"))
     assertEquals(CommitDraft(), drafts.commitDraftOf("t"))
+  }
+
+  @Test
+  fun `the merge button is drawn in the scope Branch alone, and names the base`() {
+    val idle = j3.git.MergeState.Idle
+    assertEquals(MergeButton("Merge into main…", enabled = true, tooltip = "Merge this branch into main locally", note = null), mergeButton(ChangeScope.BRANCH, "j3/paste-fix", "main", 30, idle))
+    assertEquals("Merge into develop…", mergeButton(ChangeScope.BRANCH, "j3/x", "develop", 1, idle)?.label)
+    for (scope in listOf(ChangeScope.THIS_TURN, ChangeScope.SINCE_START, ChangeScope.UNCOMMITTED)) assertNull(mergeButton(scope, "j3/x", "main", 3, idle), scope.name)
+    assertNull(mergeButton(ChangeScope.BRANCH, "j3/x", null, 3, idle))
+  }
+
+  @Test
+  fun `a merge button that cannot be pressed says why`() {
+    val idle = j3.git.MergeState.Idle
+    fun off(branch: String? = "j3/x", ahead: Int? = 2, state: j3.git.MergeState = idle) = mergeButton(ChangeScope.BRANCH, branch, "main", ahead, state)!!.let { it.enabled to it.tooltip }
+    assertEquals(false to "Merge into main: this thread has no branch of its own", off(branch = null))
+    assertEquals(false to "Merge into main: main already has every commit of this branch", off(ahead = 0))
+    assertEquals(false to "Merge into main: the commits of this branch are not counted yet", off(ahead = null))
+    assertEquals(false to "Merge into main: a merge of this thread is under way", off(state = j3.git.MergeState.Running("main")))
+    assertEquals(false to "Merge into main: a merge of this thread is under way", off(state = j3.git.MergeState.Reading))
+    assertEquals(false to "Merge into main: a merge of this thread is under way", off(state = j3.git.MergeState.Asking("Merge?", "main", false)))
+  }
+
+  @Test
+  fun `the line under the merge button says where the merge is, and offers to settle after it`() {
+    fun line(state: j3.git.MergeState) = mergeButton(ChangeScope.BRANCH, "j3/x", "main", 2, state)!!.let { listOf(it.note, it.problem, it.running, it.settle) }
+    assertEquals(listOf(null, false, false, false), line(j3.git.MergeState.Idle))
+    assertEquals(listOf("Reading the branches…", false, false, false), line(j3.git.MergeState.Reading))
+    assertEquals(listOf("Merging…", false, true, false), line(j3.git.MergeState.Running("main")))
+    assertEquals(listOf("Merged j3/x into main (608e29d → 9a1b2c3). Nothing was pushed.", false, false, true), line(j3.git.MergeState.Done("Merged j3/x into main (608e29d → 9a1b2c3). Nothing was pushed.")))
+    assertEquals(listOf("main has uncommitted changes.", true, false, false), line(j3.git.MergeState.Failed("main has uncommitted changes.")))
+    assertEquals("Settle this thread", SETTLE_AFTER_MERGE)
+    // After a merge the button can be pressed again when the branch went on.
+    assertTrue(mergeButton(ChangeScope.BRANCH, "j3/x", "main", 1, j3.git.MergeState.Done("x"))!!.enabled)
   }
 }

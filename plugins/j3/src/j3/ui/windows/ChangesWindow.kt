@@ -22,12 +22,13 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
       ChangesTabActions(
         openCommitWindow = controller.actions.commit, refresh = controller::refresh, gitLog = controller.actions.gitLog,
         commit = controller::commit, stopCommit = controller::stopCommit, draftCommit = controller::draftCommit,
+        askMerge = { controller.askMerge(it) }, stopMerge = controller::stopMerge, settle = controller::settleAfterMerge,
         askPush = controller::askPush, confirmPush = controller::confirmPush, dismissPush = controller::dismissPush,
         browse = { com.intellij.ide.BrowserUtil.browse(it) },
         setViewed = controller::setViewed,
         openDiff = controller::openDiffTab,
       ),
-      pushes = controller.pushes.states, commits = controller.commits.states, amends = controller.amends,
+      pushes = controller.pushes.states, commits = controller.commits.states, amends = controller.amends, merges = controller.merges.states,
     )
     val content = toolWindow.contentManager.factory.createContent(changes, "", false)
     // The panel ends with its content, also when the content goes before the tool window does.

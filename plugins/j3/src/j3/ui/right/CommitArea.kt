@@ -24,7 +24,6 @@ import java.awt.FlowLayout
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import javax.swing.Box
-import javax.swing.BoxLayout
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.KeyStroke
@@ -118,14 +117,16 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
       })
     })
     add(amend)
-    add(JPanel().apply {
-      layout = BoxLayout(this, BoxLayout.X_AXIS)
+    // The two buttons at the left, 6 px apart, and ⋮ at the right edge, as the board has them.
+    add(JPanel(BorderLayout()).apply {
       isOpaque = false
-      add(commitButton)
-      add(Box.createHorizontalStrut(JBUI.scale(6)))
-      add(pushButton)
-      add(Box.createHorizontalGlue())
-      add(moreButton)
+      add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+        isOpaque = false
+        add(commitButton)
+        add(Box.createHorizontalStrut(JBUI.scale(6)))
+        add(pushButton)
+      }, BorderLayout.WEST)
+      add(moreButton, BorderLayout.EAST)
     })
     add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
       isOpaque = false

@@ -211,6 +211,20 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** The commits of the threads, made with the user's own git. Declared before `init`, whose coroutines use it. */
   val commits = j3.git.Commits { workDir, selection, message, amend, base -> j3.git.commitFiles(workDir, selection, message, amend, base) }
 
+  /** The folders where a turn of a thread runs now. Asks the store: not for the UI thread. */
+  private fun busyFolders(): Set<String> =
+    sessions.store.list().filter { it.state == j3.threads.ThreadState.WORKING || it.state == j3.threads.ThreadState.WAITING }.mapTo(HashSet()) { it.workDir }
+
+  /** The merges of the threads into their base branches, made with the user's own git. Declared before `init`, whose coroutines use it. */
+  val merges = j3.git.Merges(
+    { workDir, branch, base ->
+      val busy = busyFolders()
+      j3.git.readMergeFacts(workDir, branch, base, busy, turnRunsHere = workDir in busy)?.let { j3.git.mergePlan(it) }
+      ?: j3.git.MergePlan.Refused("j3 could not read the branches, so it did not merge.")
+    },
+    { plan -> j3.git.mergeBranch(plan, ::busyFolders, { plan.facts.workDir in busyFolders() }) },
+  )
+
   private val _amends = MutableStateFlow<Map<String, j3.ui.right.AmendView>>(emptyMap())
 
   /** What is known of the last commit of each thread that has Amend ticked. */
@@ -314,11 +328,12 @@ internal class ThreadPanelController(private val project: Project, private val s
           _title.value = j3.ui.toolbarTitle(id?.let { sessions.store.get(it) })
           // Nothing is remembered for a thread that was deleted.
           if (right.changes.value.isNotEmpty() || right.files.value.isNotEmpty() || pushes.states.value.isNotEmpty() || right.commitDrafts.value.isNotEmpty() ||
-              commits.states.value.isNotEmpty() || _amends.value.isNotEmpty()) {
+              commits.states.value.isNotEmpty() || _amends.value.isNotEmpty() || merges.states.value.isNotEmpty()) {
             val ids = sessions.store.list().mapTo(HashSet()) { it.id }
             right.retain(ids)
             pushes.retain { it in ids }
             commits.retain { it in ids }
+            merges.retain { it in ids }
             _amends.update { all -> if (all.keys.all { it in ids }) all else all.filterKeys { it in ids } }
           }
         }
@@ -442,6 +457,46 @@ internal class ThreadPanelController(private val project: Project, private val s
       val branch = thread.branch
       if (branch != null && j3.ui.right.afterCommit(result, andPush, branch)) pushes.ask(thread.id, thread.workDir, branch, thread.baseBranch)
     }
+  }
+
+  /**
+   * The user pressed `Merge into main…` for [threadId]: reads what a merge of the thread's branch into the base that
+   * the window names would meet. A merge that cannot run is refused with its reason. Else [confirm] asks the user
+   * with the question, and only on a yes the merge runs, exactly the one that was shown. Then the folder is read
+   * again. Nothing is pushed, the thread is not settled, and nothing is removed.
+   */
+  fun askMerge(threadId: String, confirm: suspend (j3.git.MergeState.Asking) -> Boolean = ::confirmMerge) {
+    scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId) ?: return@launch
+      val branch = thread.branch ?: return@launch
+      // The base that the button names.
+      val base = _state.value?.takeIf { it.threadId == threadId }?.branchBase ?: return@launch
+      merges.ask(thread.id, thread.workDir, branch, base)
+      val asking = merges.stateOf(threadId) as? j3.git.MergeState.Asking ?: return@launch
+      if (!confirm(asking)) {
+        merges.dismiss(threadId)
+        return@launch
+      }
+      merges.confirm(threadId)
+      refresh()
+    }
+  }
+
+  /** Asks the question of a merge in a dialog: `Merge` and `Cancel`. */
+  private suspend fun confirmMerge(asking: j3.git.MergeState.Asking): Boolean = withContext(Dispatchers.EDT) {
+    com.intellij.openapi.ui.Messages.showOkCancelDialog(
+      project, asking.question, "Merge into ${asking.base}", if (asking.withoutCheckout) "Merge Without a Checkout" else "Merge", "Cancel",
+      com.intellij.openapi.ui.Messages.getQuestionIcon(),
+    ) == com.intellij.openapi.ui.Messages.OK
+  }
+
+  /** The user pressed Stop on the merge of [threadId] that runs. */
+  fun stopMerge(threadId: String) = merges.stop(threadId)
+
+  /** The user pressed `Settle this thread` after a merge: the thread is settled as its menu settles it, with the question about its folder. */
+  fun settleAfterMerge(threadId: String) {
+    merges.dismiss(threadId)
+    project.service<j3.ui.ThreadsController>().settleIfIdle(threadId)
   }
 
   /** The user pressed Stop on the commit of [threadId] that runs. */

@@ -60,6 +60,11 @@ internal class ChangesTabActions(
   val stopCommit: (threadId: String) -> Unit = {},
   /** The user typed a commit message for the thread, or ticked or unticked Amend. */
   val draftCommit: (threadId: String, draft: CommitDraft) -> Unit = { _, _ -> },
+  /** Reads what a merge of the thread's branch into its base would meet, and asks the user. Merges nothing before the answer. */
+  val askMerge: (threadId: String) -> Unit = {},
+  val stopMerge: (threadId: String) -> Unit = {},
+  /** Settles the thread, with the question about its folder that settling has. */
+  val settle: (threadId: String) -> Unit = {},
   /** Works out what a push of the thread would do and shows it. Pushes nothing. */
   val askPush: (threadId: String) -> Unit = {},
   /** Runs the push that is shown for the thread. */
@@ -218,6 +223,7 @@ internal class ChangesTab(
   private val pushes: StateFlow<Map<String, j3.git.PushState>> = MutableStateFlow(emptyMap()),
   private val commits: StateFlow<Map<String, j3.git.CommitState>> = MutableStateFlow(emptyMap()),
   private val amends: StateFlow<Map<String, AmendView>> = MutableStateFlow(emptyMap()),
+  private val merges: StateFlow<Map<String, j3.git.MergeState>> = MutableStateFlow(emptyMap()),
 ) : JPanel(BorderLayout()), Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val counts = SimpleColoredComponent().apply { isOpaque = false; font = JBUI.Fonts.smallFont() }
@@ -291,6 +297,57 @@ internal class ChangesTab(
     drafted = { draft -> thread?.threadId?.let { id -> actions.draftCommit(id, draft) } },
     more = { under -> showMore(under) },
   ))
+  /** `Merge into main…` of the scope Branch, where board 2 has it, with the ⋮ menu at its right and one line under it. */
+  private val mergeButton = j3.ui.diff.OutlineButton("").apply { border = JBUI.Borders.empty(4, 12); addActionListener { thread?.threadId?.let { id -> actions.askMerge(id) } } }
+  private val mergeMoreAction = object : com.intellij.openapi.project.DumbAwareAction("More options", null, AllIcons.Actions.More) {
+    override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = showMore(mergeMore)
+  }
+  private val mergeMore: com.intellij.openapi.actionSystem.impl.ActionButton = com.intellij.openapi.actionSystem.impl.ActionButton(
+    mergeMoreAction, mergeMoreAction.templatePresentation.clone(), "j3.Changes.Merge", com.intellij.openapi.actionSystem.ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE,
+  )
+  private val mergeNote = plainText().apply { font = JBUI.Fonts.smallFont() }
+  private val mergeStop = com.intellij.ui.components.ActionLink("Stop") { thread?.threadId?.let { id -> actions.stopMerge(id) } }.apply {
+    font = JBUI.Fonts.smallFont()
+    toolTipText = "Stop the merge. A merge that is left open is taken back"
+  }
+  private val settleLink = com.intellij.ui.components.ActionLink(SETTLE_AFTER_MERGE) { thread?.threadId?.let { id -> actions.settle(id) } }.apply {
+    font = JBUI.Fonts.smallFont()
+    toolTipText = "The thread is done: it moves to Settled"
+  }
+  private val mergeArea = JPanel(VerticalLayout(JBUI.scale(8))).apply {
+    isOpaque = false
+    add(JPanel(BorderLayout()).apply {
+      isOpaque = false
+      add(JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { isOpaque = false; add(mergeButton) }, BorderLayout.WEST)
+      add(mergeMore, BorderLayout.EAST)
+    })
+    add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
+      isOpaque = false
+      add(mergeNote, BorderLayout.CENTER)
+      add(JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply { isOpaque = false; add(mergeStop); add(settleLink) }, BorderLayout.EAST)
+    })
+    isVisible = false
+  }
+
+  /** Draws the merge button as [view] says; null takes it off. */
+  private fun showMerge(view: MergeButton?) {
+    mergeArea.isVisible = view != null
+    if (view == null) return
+    mergeButton.text = view.label
+    mergeButton.isEnabled = view.enabled
+    mergeButton.toolTipText = view.tooltip
+    mergeNote.text = view.note.orEmpty()
+    mergeNote.isVisible = view.note != null
+    mergeNote.foreground = if (view.problem) J3Colors.red else J3Colors.dim
+    mergeStop.isVisible = view.running
+    settleLink.isVisible = view.settle
+  }
+
+  /** The merge button and its line, for whoever checks the window without looking at it. */
+  fun describeMerge(): String = if (!mergeArea.isVisible) "hidden" else
+    "${mergeButton.text} ${if (mergeButton.isEnabled) "on" else "off"} '${mergeButton.toolTipText}' note='${mergeNote.text}'" +
+    "${if (mergeStop.isVisible) " [Stop]" else ""}${if (settleLink.isVisible) " [${settleLink.text}]" else ""} more='${mergeMoreAction.templatePresentation.text}'"
+
   private val pushText = plainText()
   private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> actions.confirmPush(id) } } }
   private val pushDismiss = JButton("Cancel").apply { addActionListener { thread?.threadId?.let { id -> actions.dismissPush(id) } } }
@@ -322,6 +379,7 @@ internal class ChangesTab(
     val bottom = JPanel(VerticalLayout(JBUI.scale(8))).apply {
       border = JBUI.Borders.compound(JBUI.Borders.customLineTop(J3Colors.hover), JBUI.Borders.empty(10, 12))
       add(commitArea)
+      add(mergeArea)
       add(status)
       add(pushText)
       add(pushButtons.apply {
@@ -378,7 +436,7 @@ internal class ChangesTab(
     }
     // The commit area follows what is typed for the thread, where its commit is, and what is known of its last commit.
     scope.launch {
-      kotlinx.coroutines.flow.merge(choices.commitDrafts, commits, amends).collect { render(threadState.value, lastBusy) }
+      kotlinx.coroutines.flow.merge(choices.commitDrafts, commits, amends, merges).collect { render(threadState.value, lastBusy) }
     }
     commitArea.registerKeys(this)
     status.isVisible = false
@@ -427,7 +485,7 @@ internal class ChangesTab(
   fun describe(): String =
     "files=${state?.files?.map { it.path }.orEmpty()} rows=${describeRows()} grouped=$grouped header=[${describeHeader()}] selected=${state?.selected} scope=${state?.scope} scopes=${scopeMenu()?.let { menu -> "${menu.label} of ${menu.entries.map { scopeLabel(it, menu.base) }}" }} summary='$summaryText' " +
     "note=${state?.note} viewed='${viewedWords.text}' bar=${if (viewedPanel.isVisible) "%.2f".format(java.util.Locale.ROOT, viewedBar.share) else "none"} junk='${describeJunk()}' " +
-    "push='${pushText.text}' branch='${branchLine.text}' commitArea=[${commitArea.describe()}] more=${describeMore()} message='${message.text}' status='${status.text}'"
+    "push='${pushText.text}' branch='${branchLine.text}' commitArea=[${commitArea.describe()}] merge=[${describeMerge()}] more=${describeMore()} message='${message.text}' status='${status.text}'"
 
   /** The rows of the list, each as a word: a group as `[label count]` with `+` when it is closed, a file as its name and counts. */
   fun describeRows(): List<String> = rows.items.map { row ->
@@ -613,6 +671,7 @@ internal class ChangesTab(
       note.text = ""
       note.isVisible = false
       selection = j3.git.CommitSelection(emptyList(), emptyList(), null)
+      showMerge(null)
       commitArea.show(CommitAreaState(shown = false, commit = false, pushShown = false, amend = false, note = null, problem = false, running = false), CommitDraft())
       message.text = j3.ui.windows.changesEmptyText(thread != null, thread?.scratch == true).orEmpty()
       cards.show(center, MESSAGE)
@@ -635,6 +694,7 @@ internal class ChangesTab(
     fill(changeTree(state.files, grouped, choice.collapsed, now.viewed), state.selected)
     showViewed(state.files.count { it.path in now.viewed }, state.files.size)
     showJunk(changes, choice.showJunk)
+    showMerge(mergeButton(scope, now.branch, now.branchBase, changes?.takeIf { scope == ChangeScope.BRANCH && it.problem == null }?.ahead, merges.value[now.threadId] ?: j3.git.MergeState.Idle))
     // What a press of Commit takes is what the list shows now.
     selection = j3.git.commitSelection(changes)
     val draft = choices.commitDraftOf(now.threadId)
