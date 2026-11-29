@@ -35,4 +35,13 @@ class UserMessageRowTest {
   fun `a message of attachments only has no text to copy`() {
     assertEquals(UserRowOffer(steer = false, copy = false, edit = true), userRowOffer(message.copy(text = ""), running = false, hovered = false, focused = true))
   }
+
+  @Test
+  fun `the keyboard has a place in the row, the bubble or the attachments of a message without text`() {
+    val picture = j3.agents.Attachment("/tmp/a.png", "a.png", j3.agents.AttachmentKind.IMAGE)
+    assertEquals(UserRowFocus.BUBBLE, userRowFocus(message))
+    assertEquals(UserRowFocus.BUBBLE, userRowFocus(message.copy(attachments = listOf(picture))))
+    assertEquals(UserRowFocus.ATTACHMENTS, userRowFocus(message.copy(text = "", attachments = listOf(picture))))
+    assertEquals(UserRowFocus.NONE, userRowFocus(message.copy(text = "")))
+  }
 }

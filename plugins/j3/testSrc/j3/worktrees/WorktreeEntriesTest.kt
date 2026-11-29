@@ -26,4 +26,10 @@ class WorktreeEntriesTest {
     assertEquals(emptyList<WorktreeEntry>(), worktreeEntries(""))
     assertEquals(listOf(WorktreeEntry("/w", null, false)), worktreeEntries("HEAD abc\u0000\u0000worktree /w\u0000"))
   }
+
+  @Test
+  fun `a path that is not text is no path j3 can name, and is never taken for another one`() {
+    val listed = "worktree /w/".toByteArray() + byteArrayOf(0xFF.toByte()) + "\u0000HEAD abc\u0000branch refs/heads/j3/a\u0000\u0000worktree /w/b\u0000detached\u0000\u0000".toByteArray()
+    assertEquals(listOf(WorktreeEntry(null, "j3/a", false), WorktreeEntry("/w/b", null, true)), worktreeEntries(listed))
+  }
 }

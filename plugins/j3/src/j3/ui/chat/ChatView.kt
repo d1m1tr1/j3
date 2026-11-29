@@ -56,6 +56,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -401,18 +403,22 @@ private fun CutView(item: TranscriptItem.Cut, model: ChatViewModel) {
 @Composable
 private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewModel) {
   val colors = JewelTheme.globalColors
-  val state by model.state.collectAsState()
+  // Only whether a turn runs: a row is not drawn again for each piece of an answer that arrives.
+  val running by remember(model) { model.state.map { it.running }.distinctUntilChanged() }.collectAsState(model.state.value.running)
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
   var focused by remember { mutableStateOf(false) }
-  val offer = userRowOffer(item, state.running, hovered, focused)
+  val offer = userRowOffer(item, running, hovered, focused)
+  val focus = userRowFocus(item)
+  val ring = if (focused) colors.outlines.focused else androidx.compose.ui.graphics.Color.Transparent
+  // The row's own: going back is worked out and asked about even when the link has gone from under the pointer.
+  val scope = rememberCoroutineScope()
   val shape = RoundedCornerShape(10.dp)
   Column(
     Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus },
     horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     if (item.text.isNotEmpty()) {
-      val ring = if (focused) colors.outlines.focused else androidx.compose.ui.graphics.Color.Transparent
       Text(
         item.text,
         modifier = Modifier.widthIn(max = 520.dp).border(1.dp, ring, shape).background(j3.ui.shadeColor(j3.ui.J3Palette.hover), shape)
@@ -421,7 +427,9 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
     }
     if (item.attachments.isNotEmpty()) {
       // What went with the message, by name. The files themselves stay where they are on disk.
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      // A message without text has the keyboard here, so its actions can be reached without a pointer.
+      val held = if (focus == UserRowFocus.ATTACHMENTS) Modifier.border(1.dp, ring, RoundedCornerShape(10.dp)).focusable().padding(2.dp) else Modifier
+      Row(held, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (attachment in item.attachments) {
           Text(attachment.name, color = colors.text.info, maxLines = 1,
                modifier = Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
@@ -432,24 +440,23 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
       // Given to the agent in the middle of its turn, not at the start of one.
       if (offer.steer) Text("Steer", color = colors.text.info, fontSize = 12.sp)
       if (offer.copy) CopyLink(item.text)
-      if (offer.edit) EditFromHereLink(item, model)
+      if (offer.edit) EditFromHereLink {
+        scope.launch {
+          // Worked out off the UI thread; the dialog is the platform's own, on it.
+          val rewind = model.rewindOffer(item.key) ?: return@launch
+          val restore = withContext(Dispatchers.EDT) { askRewind(rewindDialog(rewind)) } ?: return@launch
+          model.rewind(item.key, restore)
+        }
+      }
     }
   }
 }
 
 /** Under the user's own message, while no turn runs: goes back to before it, after asking. */
 @Composable
-private fun EditFromHereLink(item: TranscriptItem.UserMessage, model: ChatViewModel) {
-  val scope = rememberCoroutineScope()
+private fun EditFromHereLink(onClick: () -> Unit) {
   DisableSelection {
-    Text("Edit from here", color = JewelTheme.globalColors.text.info, fontSize = 12.sp, modifier = Modifier.clickable {
-      scope.launch {
-        // Worked out off the UI thread; the dialog is the platform's own, on it.
-        val offer = model.rewindOffer(item.key) ?: return@launch
-        val restore = withContext(Dispatchers.EDT) { askRewind(rewindDialog(offer)) } ?: return@launch
-        model.rewind(item.key, restore)
-      }
-    })
+    Text("Edit from here", color = JewelTheme.globalColors.text.info, fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onClick))
   }
 }
 

@@ -20,37 +20,54 @@ data class WorktreeStatus(val exists: Boolean, val uncommittedFiles: Int, val un
   val safeToRemove: Boolean get() = !exists || (uncommittedFiles == 0 && unsavedCommits == 0)
 }
 
-/** One worktree as git lists it: its folder, the branch checked out in it when there is one, and whether it is on no branch. */
-data class WorktreeEntry(val path: String, val branch: String?, val detached: Boolean)
+/** One worktree as git lists it: its folder (null when its name is not text), the branch checked out in it when there is one, and whether it is on no branch. */
+data class WorktreeEntry(val path: String?, val branch: String?, val detached: Boolean)
 
-/** The worktrees in the answer [listed] of `git worktree list --porcelain -z`. */
-fun worktreeEntries(listed: String): List<WorktreeEntry> {
+/** As [worktreeEntries] of a text, from the bytes git wrote. A path that is not UTF-8 is null: it is no path j3 can name. */
+fun worktreeEntries(listed: ByteArray): List<WorktreeEntry> {
   // A record is the fields of one worktree, each ended by NUL; an empty field ends the record. A path is taken whole:
-  // it may hold a line break, and then a line of it can read like a field.
+  // it may hold a line break, and then a line of it can read like a field. It is read strictly: bytes that are not
+  // text would become another name, and that name can be the name of another folder.
   val entries = ArrayList<WorktreeEntry>()
+  var open = false
   var path: String? = null
   var branch: String? = null
   var detached = false
   fun close() {
-    path?.let { entries += WorktreeEntry(it, branch, detached) }
+    if (open) entries += WorktreeEntry(path, branch, detached)
+    open = false
     path = null
     branch = null
     detached = false
   }
-  for (field in listed.split('\u0000')) {
+  val head = "worktree ".toByteArray()
+  var from = 0
+  for (at in 0..listed.size) {
+    if (at < listed.size && listed[at] != 0.toByte()) continue
+    val field = listed.copyOfRange(from, at)
+    from = at + 1
+    if (field.isEmpty()) {
+      close()
+      continue
+    }
+    if (field.size >= head.size && head.indices.all { field[it] == head[it] }) {
+      close()
+      open = true
+      path = j3.git.textOrNull(field, head.size)
+      continue
+    }
+    val text = j3.git.textOrNull(field) ?: continue
     when {
-      field.isEmpty() -> close()
-      field.startsWith("worktree ") -> {
-        close()
-        path = field.removePrefix("worktree ")
-      }
-      field.startsWith("branch refs/heads/") -> branch = field.removePrefix("branch refs/heads/")
-      field == "detached" -> detached = true
+      text.startsWith("branch refs/heads/") -> branch = text.removePrefix("branch refs/heads/")
+      text == "detached" -> detached = true
     }
   }
   close()
   return entries
 }
+
+/** The worktrees in the answer [listed] of `git worktree list --porcelain -z`, as text. */
+fun worktreeEntries(listed: String): List<WorktreeEntry> = worktreeEntries(listed.toByteArray())
 
 /** Something about a worktree went wrong. The message is written for the user. */
 class WorktreeException(message: String) : Exception(message)
@@ -161,13 +178,15 @@ class WorktreeManager(
     val parent = folder.toAbsolutePath().parent
     if (parent != null) Files.createDirectories(parent)
     // The folder as git writes it: its parent as it really is, and its name.
-    val mine = setOf(folder.toAbsolutePath().normalize().toString(), runCatching { parent?.toRealPath()?.resolve(folder.fileName)?.toString() }.getOrNull())
+    val mine = setOfNotNull(folder.toAbsolutePath().normalize().toString(), runCatching { parent?.toRealPath()?.resolve(folder.fileName)?.toString() }.getOrNull())
     val listed = read(repository, "worktree", "list", "--porcelain", "-z")
     if (!listed.ok) throw WorktreeException("git could not list the worktrees of $repository, so nothing was made.")
     var stale = false
-    for (entry in worktreeEntries(listed.output)) {
-      if (entry.path !in mine) {
-        if (entry.branch == branch) throw WorktreeException("The branch $branch is checked out in ${entry.path}, so it is not checked out a second time.")
+    for (entry in worktreeEntries(listed.raw)) {
+      // A folder whose name is not text is never this one: this one was named in text.
+      if (entry.path == null || entry.path !in mine) {
+        val where = entry.path ?: "a folder whose name cannot be read"
+        if (entry.branch == branch) throw WorktreeException("The branch $branch is checked out in $where, so it is not checked out a second time.")
         continue
       }
       // The entry git has for this very place is overridden below: only when it is the entry of this branch. An entry
@@ -332,8 +351,8 @@ class WorktreeManager(
     git(repository, *args).orThrow()
   }
 
-  /** [output] is what git printed as its answer; warnings and errors are kept apart in [errors] so they are never parsed as data. */
-  private class GitResult(val ok: Boolean, val output: String, val errors: String) {
+  /** [output] is what git printed as its answer, and [raw] the bytes of it, for a NUL-separated answer; warnings and errors are kept apart in [errors] so they are never parsed as data. */
+  private class GitResult(val ok: Boolean, val output: String, val errors: String, val raw: ByteArray = ByteArray(0)) {
     fun orThrow(): String {
       if (!ok) {
         val line = (errors.lines() + output.lines()).lastOrNull { it.isNotBlank() }
@@ -354,8 +373,7 @@ class WorktreeManager(
     catch (_: GitUnavailable) {
       throw WorktreeException("git was not found. Install git to use worktrees.")
     }
-    // A NUL-separated answer is kept as it is: what stands at its ends belongs to its fields.
-    return GitResult(run.ok, if ("-z" in args) run.stdout.decodeToString() else run.output, run.errors)
+    return GitResult(run.ok, run.output, run.errors, run.stdout)
   }
 
   private companion object {

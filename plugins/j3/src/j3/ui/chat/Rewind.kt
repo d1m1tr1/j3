@@ -138,3 +138,13 @@ fun userRowOffer(message: TranscriptItem.UserMessage, running: Boolean, hovered:
   // A steered message is in the middle of a turn, and a running turn is not cut: see [rewindOffer].
   return UserRowOffer(steer = message.steer, copy = shown && message.text.isNotEmpty(), edit = shown && !message.steer && !running)
 }
+
+/** Where the keyboard stands in the row of the user's message, so that its actions can be reached without a pointer. */
+enum class UserRowFocus { BUBBLE, ATTACHMENTS, NONE }
+
+/** The part of the row of [message] that takes the keyboard: the bubble, or the attachments of a message without text. */
+fun userRowFocus(message: TranscriptItem.UserMessage): UserRowFocus = when {
+  message.text.isNotEmpty() -> UserRowFocus.BUBBLE
+  message.attachments.isNotEmpty() -> UserRowFocus.ATTACHMENTS
+  else -> UserRowFocus.NONE
+}

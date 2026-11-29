@@ -489,4 +489,27 @@ class ThreadSessionWorktreeTest {
     worktrees.recreate(repo.toString(), mine.path, mine.branch)
     assertEquals(listOf("worktree", "add", "-f", mine.path, mine.branch), asked.last())
   }
+
+  @Test
+  fun `a worktree whose path is not text is not taken for the folder that is gone, and nothing is overridden`() = withTempHome { home ->
+    val real = home.toRealPath()
+    val repo = real.resolve("repo")
+    gitRepo(repo)
+    val worktrees = WorktreeManager(real.resolve("worktrees"))
+    val mine = worktrees.create(repo.toString(), "mine")
+    Path.of(mine.path).toFile().deleteRecursively()
+    // Git lists the branch in a folder whose last byte is not UTF-8. Read loosely, its name would be this one.
+    val asked = ArrayList<List<String>>()
+    val gone = mine.path + "\uFFFD"
+    worktrees.beforeGit = { _, args ->
+      asked += args
+      if (args.take(2) == listOf("worktree", "list")) {
+        j3.git.GitRun(true, "worktree ${mine.path}".toByteArray() + byteArrayOf(0xFF.toByte()) + "\u0000HEAD abc\u0000branch refs/heads/${mine.branch}\u0000\u0000".toByteArray(), "")
+      }
+      else null
+    }
+    assertEquals("The branch ${mine.branch} is checked out in a folder whose name cannot be read, so it is not checked out a second time.",
+                 runCatching { worktrees.recreate(repo.toString(), gone, mine.branch) }.exceptionOrNull()?.message)
+    assertTrue(asked.none { it.take(2) == listOf("worktree", "add") })
+  }
 }
