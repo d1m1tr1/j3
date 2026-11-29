@@ -504,3 +504,10 @@ fun withSpans(spans: List<Span>, extra: List<Span>): List<Span> {
  */
 const val DIFF_REMOVED_KEY = "DIFF_DELETED"
 const val DIFF_ADDED_KEY = "DIFF_INSERTED"
+
+/**
+ * The grounds of a removed and an added line in j3's dark scheme, as the boards draw them. The scheme file
+ * `colorSchemes/j3IslandsDark.xml` gives them, and the dev command `diff-tab` checks that the running app resolves them.
+ */
+const val DIFF_REMOVED_GROUND = "402A2C"
+const val DIFF_ADDED_GROUND = "253A2B"

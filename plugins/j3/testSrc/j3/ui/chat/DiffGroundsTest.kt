@@ -18,6 +18,8 @@ class DiffGroundsTest {
     assertNotNull(file, "the scheme file is missing")
     assertEquals("402A2C", ground(file!!, DIFF_REMOVED_KEY))
     assertEquals("253A2B", ground(file, DIFF_ADDED_KEY))
+    // The running app is checked against these two: the dev command `diff-tab` fails the run when the scheme resolves others.
+    assertEquals(ground(file, DIFF_REMOVED_KEY) to ground(file, DIFF_ADDED_KEY), DIFF_REMOVED_GROUND to DIFF_ADDED_GROUND)
   }
 
   @Test

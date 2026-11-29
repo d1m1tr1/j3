@@ -1062,8 +1062,24 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     withContext(Dispatchers.EDT) { tabs.tab(thread.id)?.commentOn(2, 3, "Handle files copied in Finder too, not just images.") }
     delay(1500)
-    LOG.info("j3 dev diff-tab: colours=[diff=$diffColours file=$fileColours] opened=[$opened] bar=[$where] unified=[$unified] next=[$next] uncommitted=[$uncommitted] changes=[$both] back=[$back] " +
+    LOG.info("j3 dev diff-tab: colours=[diff=$diffColours file=$fileColours] grounds=[${diffGrounds()}] opened=[$opened] bar=[$where] unified=[$unified] next=[$next] uncommitted=[$uncommitted] changes=[$both] back=[$back] " +
              "comment: added=[$added] sentNow=[$sentNow] messages=$messages ready=$ready ask=[front=$front draft='$draft' messages=$asked] box=[${tail()}]")
+  }
+
+  /**
+   * The grounds of a removed and an added line as the scheme in use resolves them. They must be the grounds of the
+   * boards, which `colorSchemes/j3IslandsDark.xml` registers: a run with another ground writes an error.
+   */
+  private fun diffGrounds(): String {
+    val scheme = com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().globalScheme
+    fun ground(key: com.intellij.openapi.editor.colors.TextAttributesKey) = scheme.getAttributes(key)?.backgroundColor?.let { "%06X".format(it.rgb and 0xFFFFFF) }
+    val deleted = ground(com.intellij.openapi.diff.DiffColors.DIFF_DELETED)
+    val inserted = ground(com.intellij.openapi.diff.DiffColors.DIFF_INSERTED)
+    val wanted = j3.ui.chat.DIFF_REMOVED_GROUND to j3.ui.chat.DIFF_ADDED_GROUND
+    if (scheme.name.contains("Islands Dark") && (deleted != wanted.first || inserted != wanted.second)) {
+      LOG.error("j3 dev diff-tab: the scheme ${scheme.name} does not resolve the grounds of the boards: deleted=$deleted inserted=$inserted wanted=$wanted")
+    }
+    return "scheme='${scheme.name}' deleted=$deleted inserted=$inserted"
   }
 
   /** The Changes window of the project, when it has its content. */
