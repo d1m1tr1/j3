@@ -335,3 +335,10 @@ fun withSpans(spans: List<Span>, extra: List<Span>): List<Span> {
   return out
 }
 
+
+/**
+ * The keys of the editor's colour scheme whose grounds a removed and an added line of a diff have: the ones the
+ * platform's diff viewer draws a deleted and an inserted line with.
+ */
+const val DIFF_REMOVED_KEY = "DIFF_DELETED"
+const val DIFF_ADDED_KEY = "DIFF_INSERTED"

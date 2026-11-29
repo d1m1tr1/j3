@@ -51,6 +51,8 @@
     <editorTabTitleProvider implementation="j3.ui.chat.ThreadTabTitleProvider"/>
     <!-- At the right of the bottom bar, as the boards draw it: needs you, working, context, then the agents' limits. -->
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
+    <!-- A removed line of a diff on the red ground of the boards, an added one on the green: in the viewer and in the chat. -->
+    <additionalTextAttributes scheme="Islands Dark" file="colorSchemes/j3IslandsDark.xml"/>
     <!-- The list of themes: j3 Dark, Light, Dark, High Contrast. The platform's other themes carry the names of other products. -->
     <applicationService serviceInterface="com.intellij.ide.ui.ThemeListProvider" serviceImplementation="j3.ui.J3ThemeListProvider" overrides="true"/>
     <applicationService serviceInterface="com.intellij.openapi.editor.colors.EditorColorSchemesSorter" serviceImplementation="j3.ui.J3EditorSchemesSorter"

@@ -1590,6 +1590,10 @@ internal class DevCommands : ProjectActivity {
       }
     }
     LOG.info("j3 dev markdown-all: colours ${counts.joinToString(" ")}")
+    // The grounds of a diff block's lines, as the scheme has them now: the same the diff viewer draws with.
+    val (added, removed) = j3.ui.chat.diffGrounds()
+    fun hex(color: Int?) = color?.let { "%06X".format(it and 0xFFFFFF) }
+    LOG.info("j3 dev markdown-all: grounds ${j3.ui.chat.DIFF_ADDED_KEY}=${hex(added)} ${j3.ui.chat.DIFF_REMOVED_KEY}=${hex(removed)}")
   }
 
   private suspend fun say(project: Project, prompt: String): String {

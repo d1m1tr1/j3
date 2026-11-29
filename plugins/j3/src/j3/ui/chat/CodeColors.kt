@@ -47,7 +47,7 @@ internal fun platformSpans(code: String, fileName: String): List<Span> {
 internal fun diffGrounds(): Pair<Int?, Int?> {
   val scheme = EditorColorsManager.getInstance().globalScheme
   fun ground(key: String) = scheme.getAttributes(TextAttributesKey.find(key))?.backgroundColor?.rgb
-  return ground("DIFF_INSERTED") to ground("DIFF_DELETED")
+  return ground(DIFF_ADDED_KEY) to ground(DIFF_REMOVED_KEY)
 }
 
 /**
