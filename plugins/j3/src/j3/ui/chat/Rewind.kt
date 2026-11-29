@@ -125,3 +125,16 @@ fun askRewind(texts: RewindDialog): Boolean? {
   }
   return if (dialog.showAndGet()) restore.isSelected && texts.restoreEnabled else null
 }
+
+/** What the row of the user's own message offers: the mark of a steered one, and the two actions under it. */
+data class UserRowOffer(val steer: Boolean, val copy: Boolean, val edit: Boolean)
+
+/**
+ * What the row of [message] offers. The actions are there only while the pointer is over the row ([hovered]) or the
+ * keyboard is in it ([focused]); the mark of a steered message is not an action and always stands.
+ */
+fun userRowOffer(message: TranscriptItem.UserMessage, running: Boolean, hovered: Boolean, focused: Boolean): UserRowOffer {
+  val shown = hovered || focused
+  // A steered message is in the middle of a turn, and a running turn is not cut: see [rewindOffer].
+  return UserRowOffer(steer = message.steer, copy = shown && message.text.isNotEmpty(), edit = shown && !message.steer && !running)
+}

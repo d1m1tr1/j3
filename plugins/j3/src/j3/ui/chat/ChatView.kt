@@ -2,6 +2,12 @@ package j3.ui.chat
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -342,24 +348,7 @@ private fun addQuickAction(project: Project, model: ChatViewModel) {
 private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit) {
   val colors = JewelTheme.globalColors
   when (item) {
-    is TranscriptItem.UserMessage -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      if (item.text.isNotEmpty()) Text(item.text, modifier = Modifier.widthIn(max = 640.dp).border(1.dp, colors.borders.normal, RoundedCornerShape(8.dp)).padding(10.dp))
-      if (item.attachments.isNotEmpty()) {
-        // What went with the message, by name. The files themselves stay where they are on disk.
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          for (attachment in item.attachments) {
-            Text(attachment.name, color = colors.text.info, maxLines = 1,
-                 modifier = Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
-          }
-        }
-      }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Given to the agent in the middle of its turn, not at the start of one.
-        if (item.steer) Text("Steer", color = colors.text.info, fontSize = 12.sp)
-        if (item.text.isNotEmpty()) CopyLink(item.text)
-        if (!item.steer) EditFromHereLink(item, model)
-      }
-    }
+    is TranscriptItem.UserMessage -> UserMessageRow(item, model)
     is TranscriptItem.AgentMessage -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
       MarkdownMessage(item.text)
       // The markdown as the agent wrote it, which is what pastes well elsewhere.
@@ -404,11 +393,53 @@ private fun CutView(item: TranscriptItem.Cut, model: ChatViewModel) {
   }
 }
 
+/**
+ * The user's own message as the board draws it: a filled bubble at the right, at most 520 wide. `Copy` and `Edit from
+ * here` come under it while the pointer is over the row or the keyboard is in it ([userRowOffer]); their line keeps
+ * its height, so nothing moves when they come and go.
+ */
+@Composable
+private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewModel) {
+  val colors = JewelTheme.globalColors
+  val state by model.state.collectAsState()
+  val source = remember { MutableInteractionSource() }
+  val hovered by source.collectIsHoveredAsState()
+  var focused by remember { mutableStateOf(false) }
+  val offer = userRowOffer(item, state.running, hovered, focused)
+  val shape = RoundedCornerShape(10.dp)
+  Column(
+    Modifier.fillMaxWidth().hoverable(source).onFocusChanged { focused = it.hasFocus },
+    horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    if (item.text.isNotEmpty()) {
+      val ring = if (focused) colors.outlines.focused else androidx.compose.ui.graphics.Color.Transparent
+      Text(
+        item.text,
+        modifier = Modifier.widthIn(max = 520.dp).border(1.dp, ring, shape).background(j3.ui.shadeColor(j3.ui.J3Palette.hover), shape)
+          .focusable().padding(horizontal = 12.dp, vertical = 10.dp),
+      )
+    }
+    if (item.attachments.isNotEmpty()) {
+      // What went with the message, by name. The files themselves stay where they are on disk.
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (attachment in item.attachments) {
+          Text(attachment.name, color = colors.text.info, maxLines = 1,
+               modifier = Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
+        }
+      }
+    }
+    Row(Modifier.heightIn(min = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      // Given to the agent in the middle of its turn, not at the start of one.
+      if (offer.steer) Text("Steer", color = colors.text.info, fontSize = 12.sp)
+      if (offer.copy) CopyLink(item.text)
+      if (offer.edit) EditFromHereLink(item, model)
+    }
+  }
+}
+
 /** Under the user's own message, while no turn runs: goes back to before it, after asking. */
 @Composable
 private fun EditFromHereLink(item: TranscriptItem.UserMessage, model: ChatViewModel) {
-  val state by model.state.collectAsState()
-  if (state.running) return
   val scope = rememberCoroutineScope()
   DisableSelection {
     Text("Edit from here", color = JewelTheme.globalColors.text.info, fontSize = 12.sp, modifier = Modifier.clickable {
