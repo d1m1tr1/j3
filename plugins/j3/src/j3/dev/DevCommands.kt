@@ -1111,6 +1111,10 @@ internal class DevCommands : ProjectActivity {
    * for the picture. Every commit is made in the worktree of the dev thread under the dev home, and nothing is pushed.
    */
   private suspend fun commit(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
+      LOG.info("j3 dev commit: not run: $it")
+      return
+    }
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
     if (!Files.exists(devRepositoryMarker())) {
@@ -1188,7 +1192,8 @@ internal class DevCommands : ProjectActivity {
   private suspend fun mergeNow(project: Project, threadId: String): String? {
     val controller = project.service<j3.ui.panel.ThreadPanelController>()
     var question: String? = null
-    controller.askMerge(threadId) { asked ->
+    val base = controller.state.value?.takeIf { it.threadId == threadId }?.branchBase ?: return null
+    controller.askMerge(threadId, base) { asked ->
       question = asked.question
       true
     }
@@ -1203,6 +1208,10 @@ internal class DevCommands : ProjectActivity {
    * commits of the folder of the base. The merge is made in the dev repository under the dev home, and nothing is pushed.
    */
   private suspend fun merge(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
+      LOG.info("j3 dev merge: not run: $it")
+      return
+    }
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
     if (!Files.exists(devRepositoryMarker()) || !java.nio.file.Path.of(repository).startsWith(J3Paths.home())) {
@@ -1249,6 +1258,10 @@ internal class DevCommands : ProjectActivity {
    * pressed again. The line says the refusal, and that the folder of the base is as it was.
    */
   private suspend fun mergeConflict(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
+      LOG.info("j3 dev merge-conflict: not run: $it")
+      return
+    }
     val (threadId, folder) = mergeThread ?: run {
       LOG.info("j3 dev merge-conflict: run merge first")
       return

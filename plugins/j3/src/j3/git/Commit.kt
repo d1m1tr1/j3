@@ -76,7 +76,10 @@ fun commitResult(exitCode: Int, output: String, timedOut: Boolean, stopped: Bool
   }
 }
 
-private val AUTHORIZATION = Regex("(?i)\\b(authorization\\s*:)\\s*\\S.*")
+private val AUTHORIZATION = Regex("(?i)\\b(authorization\\b\\s*[:=]?)\\s*\\S.*")
+
+/** A bearer token wherever it stands: `Bearer abc.def`. */
+private val BEARER = Regex("(?i)\\b(bearer)\\s+[A-Za-z0-9._~+/=-]+")
 
 /** A name with `=`: `API_TOKEN=…`, anywhere in a line. */
 private val ASSIGNED_SECRET = Regex("(?i)\\b([A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s*=\\s*\\S.*")
@@ -111,7 +114,7 @@ internal fun shownLine(line: String): String {
     val whole = looked.take(LOOKED_AT)
     looked = whole.take(maxOf(whole.indexOfLast { it.isWhitespace() }, 0))
   }
-  val plain = AUTHORIZATION.replace(withoutSecrets(looked)) { "${it.groupValues[1]} …" }
+  val plain = BEARER.replace(AUTHORIZATION.replace(withoutSecrets(looked)) { "${it.groupValues[1].trimEnd()} …" }) { "${it.groupValues[1]} …" }
   var shown = LABELLED_SECRET.replace(ASSIGNED_SECRET.replace(plain) { "${it.groupValues[1]}=…" }) { "${it.groupValues[1].trimEnd()}: …" }
   if (shown.length > SHOWN_LINE) {
     cut = true

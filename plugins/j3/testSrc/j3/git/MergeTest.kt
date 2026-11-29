@@ -473,4 +473,29 @@ class MergeTest {
     assertEquals(MergeState.Asking("Merge 1?", "main", withoutCheckout = false), merges.stateOf("t"))
     assertEquals(MergeResult.Done(branch, "main", "a".repeat(40), "1".repeat(40)), merges.confirm("t"))
   }
+
+  @Test
+  fun `an open merge of several commits is not j3's, also when the branch is the first of them`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    commit(t.main, "m.txt", "main\n", "on main")
+    val other = git(t.main, "rev-parse", "HEAD~1")
+    hook(t.main, "pre-merge-commit", "exit 1")
+    val heads = head(t.tree) + "\n" + other + "\n"
+    val result = mergeBranch(mergePlan(facts(t, home)!!) as MergePlan.Ready, environment = settings(home), afterMerge = { Files.writeString(t.main.resolve(".git/MERGE_HEAD"), heads) })
+    assertTrue(result is MergeResult.Refused, result.toString())
+    assertEquals(heads, Files.readString(t.main.resolve(".git/MERGE_HEAD")))
+    intact(t)
+  }
+
+  @Test
+  fun `a merge that landed on the base is a merge, also when the folder is switched right after it`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    val was = head(t.main)
+    val result = mergeBranch(mergePlan(facts(t, home)!!) as MergePlan.Ready, environment = settings(home), afterMerge = { git(t.main, "checkout", "-q", "-b", "elsewhere") })
+    assertEquals(MergeResult.Done(branch, "main", was, head(t.tree)), result)
+    assertEquals(head(t.tree), git(t.main, "rev-parse", "refs/heads/main"))
+    intact(t)
+  }
 }

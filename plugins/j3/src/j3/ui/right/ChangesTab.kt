@@ -61,7 +61,7 @@ internal class ChangesTabActions(
   /** The user typed a commit message for the thread, or ticked or unticked Amend. */
   val draftCommit: (threadId: String, draft: CommitDraft) -> Unit = { _, _ -> },
   /** Reads what a merge of the thread's branch into its base would meet, and asks the user. Merges nothing before the answer. */
-  val askMerge: (threadId: String) -> Unit = {},
+  val askMerge: (threadId: String, base: String) -> Unit = { _, _ -> },
   val stopMerge: (threadId: String) -> Unit = {},
   /** Settles the thread, with the question about its folder that settling has. */
   val settle: (threadId: String) -> Unit = {},
@@ -298,7 +298,7 @@ internal class ChangesTab(
     more = { under -> showMore(under) },
   ))
   /** `Merge into main…` of the scope Branch, where board 2 has it, with the ⋮ menu at its right and one line under it. */
-  private val mergeButton = j3.ui.diff.OutlineButton("").apply { border = JBUI.Borders.empty(4, 12); addActionListener { thread?.threadId?.let { id -> actions.askMerge(id) } } }
+  private val mergeButton = j3.ui.diff.OutlineButton("").apply { border = JBUI.Borders.empty(4, 12); addActionListener { thread?.let { now -> now.branchBase?.let { base -> actions.askMerge(now.threadId, base) } } } }
   private val mergeMoreAction = object : com.intellij.openapi.project.DumbAwareAction("More options", null, AllIcons.Actions.More) {
     override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = showMore(mergeMore)
   }

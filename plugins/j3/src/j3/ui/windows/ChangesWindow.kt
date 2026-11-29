@@ -22,7 +22,7 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
       ChangesTabActions(
         openCommitWindow = controller.actions.commit, refresh = controller::refresh, gitLog = controller.actions.gitLog,
         commit = controller::commit, stopCommit = controller::stopCommit, draftCommit = controller::draftCommit,
-        askMerge = { controller.askMerge(it) }, stopMerge = controller::stopMerge, settle = controller::settleAfterMerge,
+        askMerge = { id, base -> controller.askMerge(id, base) }, stopMerge = controller::stopMerge, settle = controller::settleAfterMerge,
         askPush = controller::askPush, confirmPush = controller::confirmPush, dismissPush = controller::dismissPush,
         browse = { com.intellij.ide.BrowserUtil.browse(it) },
         setViewed = controller::setViewed,

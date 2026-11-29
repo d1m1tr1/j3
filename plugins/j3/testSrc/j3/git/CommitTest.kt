@@ -516,6 +516,11 @@ class CommitTest {
       "The commit was refused. git or a hook said:\nAPI_TOKEN=…\nAPI_TOKEN=…\npassword: …",
       commitResult(1, "API_TOKEN = abc123\nAPI_TOKEN= abc123\npassword : abc123", false, false),
     )
+    // The header with no colon, and a bearer token wherever it stands.
+    assertEquals(
+      "The commit was refused. git or a hook said:\nAuthorization …\ncurl -H Bearer … sent",
+      commitResult(1, "Authorization Bearer abc123\ncurl -H Bearer abc.def-123 sent", false, false),
+    )
     // A line of spaces and then words is a line with words.
     assertEquals("The commit was refused. git or a hook said:\n${" ".repeat(299)}w…", commitResult(1, " ".repeat(299) + "words", false, false))
   }

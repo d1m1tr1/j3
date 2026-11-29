@@ -460,17 +460,15 @@ internal class ThreadPanelController(private val project: Project, private val s
   }
 
   /**
-   * The user pressed `Merge into main…` for [threadId]: reads what a merge of the thread's branch into the base that
-   * the window names would meet. A merge that cannot run is refused with its reason. Else [confirm] asks the user
+   * The user pressed `Merge into main…` for [threadId]: reads what a merge of the thread's branch into [base], the
+   * base that the button named at the press, would meet. A merge that cannot run is refused with its reason. Else [confirm] asks the user
    * with the question, and only on a yes the merge runs, exactly the one that was shown. Then the folder is read
    * again. Nothing is pushed, the thread is not settled, and nothing is removed.
    */
-  fun askMerge(threadId: String, confirm: suspend (j3.git.MergeState.Asking) -> Boolean = ::confirmMerge) {
+  fun askMerge(threadId: String, base: String, confirm: suspend (j3.git.MergeState.Asking) -> Boolean = ::confirmMerge) {
     scope.launch(Dispatchers.IO) {
       val thread = sessions.store.get(threadId) ?: return@launch
       val branch = thread.branch ?: return@launch
-      // The base that the button names.
-      val base = _state.value?.takeIf { it.threadId == threadId }?.branchBase ?: return@launch
       merges.ask(thread.id, thread.workDir, branch, base)
       val asking = merges.stateOf(threadId) as? j3.git.MergeState.Asking ?: return@launch
       if (!confirm(asking)) {
