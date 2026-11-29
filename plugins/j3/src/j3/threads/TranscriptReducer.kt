@@ -45,7 +45,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
       val call = if (before == null) {
         TranscriptItem.ToolCall(
           toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
-          startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName, subject = event.subject,
+          startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName, subject = named(event.toolName, event.subject),
         )
       }
       else {
@@ -54,7 +54,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
           title = event.title, kind = if (isPlanReview(before.kind)) before.kind else event.kind, paths = (before.paths + event.paths).distinct(),
           interrupted = before.interrupted && !isPlanReview(event.kind),
           parent = before.parent ?: parentKey(event.id, event.parent), toolName = before.toolName ?: event.toolName,
-          subject = before.subject ?: event.subject,
+          subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
         )
       }
       call.also { toolCalls[event.id] = it }
@@ -78,7 +78,11 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         endedAt = before.endedAt ?: if (status == ToolStatus.DONE || status == ToolStatus.FAILED) now() else null,
         parent = before.parent ?: parentKey(event.id, event.parent),
         toolName = before.toolName ?: event.toolName,
-        subject = before.subject ?: event.subject,
+        subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
+        // Of a subagent's call only, whose text is first what it was asked: the text changed, or came with the end,
+        // so it is what the call gave back.
+        answered = before.answered || ((before.toolName ?: event.toolName) in SUBAGENT_TOOLS && event.output != null && (
+          if (before.output != null) event.output != before.output else event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)),
         exitCode = event.exitCode ?: before.exitCode,
       ).also { toolCalls[event.id] = it }
     }
@@ -115,6 +119,9 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
    * The key of the call with the id [parent] in this turn. The call may come later or never: no other call can get
    * that key, and none of another turn has it. A call is not its own parent.
    */
+  /** What a call names is kept only for the agent's own tools that name something: the one for subagents, the one for skills. */
+  private fun named(toolName: String?, subject: String?): String? = subject?.takeIf { toolName in SUBAGENT_TOOLS || toolName == SKILL_TOOL }
+
   private fun parentKey(id: String, parent: String?): String? = parent?.takeIf { it != id }?.let { toolKey(it) }
 
   /** Whatever the agent says next starts a new row, under whatever was put in the transcript meanwhile. */

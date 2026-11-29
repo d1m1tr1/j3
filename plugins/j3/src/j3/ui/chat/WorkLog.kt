@@ -88,6 +88,30 @@ fun foldedResult(text: String): Folded {
 /** Whether a group of subagents is open: what the user did with it, else as it is at first; always while it must be. */
 fun agentsOpen(toggled: Map<String, Boolean>, row: WorkRow.Agents): Boolean = row.forcedOpen || (toggled[row.key] ?: row.openAtFirst)
 
+/** The subagents of a group that are drawn: all of them when it is [open]; closed, still those a fold never hides. */
+fun agentsShown(row: WorkRow.Agents, open: Boolean): List<WorkRow.Agent> = if (open) row.agents else row.agents.filter { staysOut(it) }
+
+/** The piece of a result that is drawn, [limit] characters at most, and whether the result is longer. */
+fun drawnResult(result: String, limit: Int): Pair<String, Boolean> = if (result.length <= limit) result to false else result.substring(0, limit) to true
+
+/** Whether the start of [text] has anything in it: only a bounded piece is looked at. */
+private fun hasText(text: String): Boolean {
+  for (at in 0 until minOf(text.length, FAILURE_SCANNED)) if (!text[at].isWhitespace()) return true
+  return false
+}
+
+/** The findings of the results already counted, so a result is looked through once and not with every look at the transcript. */
+private object FindingsCounts {
+  private val known = java.util.IdentityHashMap<String, Int?>()
+
+  @Synchronized
+  fun of(result: String): Int? {
+    if (known.containsKey(result)) return known[result]
+    if (known.size > 500) known.clear()
+    return j3.threads.findingsCount(result).also { known[result] = it }
+  }
+}
+
 /** A group of at most this many subagents is open at first. */
 private const val AGENTS_OPEN = 5
 private const val FAILURE_SHOWN = 200
@@ -101,18 +125,19 @@ private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd,
   val title = j3.threads.subagentTitle(kind) ?: return null
   val ref = j3.threads.pluginOf(kind.trim())
   val took = if (tool.startedAt != null && tool.endedAt != null && tool.endedAt >= tool.startedAt) j3.ui.shortElapsed((tool.endedAt - tool.startedAt) / 1000) else null
-  val result = tool.output?.takeIf { end == StepEnd.DONE && it.isNotBlank() }
+  // Only what the call gave back: before that its text is what the subagent was asked.
+  val result = tool.output?.takeIf { end == StepEnd.DONE && tool.answered && hasText(it) }
   val state = when (end) {
     StepEnd.RUNNING -> listOfNotNull("running", tool.startedAt?.let { j3.ui.shortElapsed(((now - it) / 1000).coerceAtLeast(0)) }).joinToString(" ")
     StepEnd.DONE -> listOfNotNull(
-      result?.let { j3.threads.findingsCount(it) }?.let { if (it == 1) "1 finding" else "$it findings" }, took,
+      result?.let { FindingsCounts.of(it) }?.let { if (it == 1) "1 finding" else "$it findings" }, took,
     ).joinToString(" · ").ifEmpty { "done" }
     StepEnd.FAILED -> listOfNotNull("failed", took).joinToString(" · ")
     StepEnd.REJECTED -> "rejected"
     StepEnd.INTERRUPTED -> "interrupted"
   }
   val failure = if (end != StepEnd.FAILED) null
-                else tool.output?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
+                else tool.output?.takeIf { tool.answered }?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
   return AgentCard(title, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, state, failure, result)
 }
 

@@ -59,7 +59,18 @@ fun skillFile(name: String, home: Path, folder: Path?): Path? {
   val parts = name.split(':')
   if (parts.size > 2 || parts.any { !PART.matches(it) || ".." in it }) return null
   val skill = parts.last()
-  fun fileIn(skills: Path): Path? = skills.resolve(skill).resolve("SKILL.md").takeIf { Files.isRegularFile(it) }
+  // The file must lie in the place it was looked for in, as that place really is: a link in it that leads somewhere
+  // else is not followed. The place itself may be a link: the user keeps skills where the user likes.
+  fun fileIn(skills: Path, root: Path = skills): Path? {
+    val file = skills.resolve(skill).resolve("SKILL.md")
+    if (!Files.isRegularFile(file)) return null
+    return try {
+      file.takeIf { it.toRealPath().startsWith(root.toRealPath()) }
+    }
+    catch (_: IOException) {
+      null
+    }
+  }
   if (parts.size == 1) {
     return folder?.let { fileIn(it.resolve(".claude").resolve("skills")) } ?: fileIn(home.resolve(".claude").resolve("skills"))
   }
@@ -67,12 +78,12 @@ fun skillFile(name: String, home: Path, folder: Path?): Path? {
   val cache = home.resolve(".claude").resolve("plugins").resolve("cache")
   return folders(cache).flatMap { folders(it.resolve(parts[0])) }
     .sortedByDescending { runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) }
-    .firstNotNullOfOrNull { fileIn(it.resolve("skills")) }
+    .firstNotNullOfOrNull { fileIn(it.resolve("skills"), cache) }
 }
 
-/** The folders in [dir], at most [LISTED] of them; none when it cannot be listed. */
+/** The folders in [dir], at most [LISTED] of them, among its first entries; none when it cannot be listed. */
 private fun folders(dir: Path): List<Path> = try {
-  if (!Files.isDirectory(dir)) emptyList() else Files.newDirectoryStream(dir).use { stream -> stream.asSequence().filter { Files.isDirectory(it) }.take(LISTED).toList() }
+  if (!Files.isDirectory(dir)) emptyList() else Files.newDirectoryStream(dir).use { stream -> stream.asSequence().take(LISTED * 8).filter { Files.isDirectory(it) }.take(LISTED).toList() }
 }
 catch (_: IOException) {
   emptyList()

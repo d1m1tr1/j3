@@ -166,6 +166,11 @@ sealed interface TranscriptItem {
      * skill it loads (`superpowers:brainstorming`). Text of the agent's: shown clipped, never used as a path.
      */
     val subject: String? = null,
+    /**
+     * For the call that launches a subagent: its text ([output]) is what the subagent gave back. It changed after
+     * it was first said, or came with the call's end. Before that the text is what the subagent was asked.
+     */
+    val answered: Boolean = false,
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")

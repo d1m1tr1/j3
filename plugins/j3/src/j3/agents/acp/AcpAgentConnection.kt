@@ -172,16 +172,17 @@ catch (e: Exception) {
 
 /**
  * What a tool call names in its raw input: the sort of subagent it launches (`subagent_type`), or the skill it loads
- * (`skill`), as Claude's tools take them. One line of at most [SUBJECT_LIMIT] characters. Nothing else of the raw
- * input is read.
+ * (`skill`), as Claude's tools take them, when it is a name: letters, digits, `.`, `_`, `-` and `:`, 200 at most.
+ * Nothing else of the raw input is read. Whether the call is one of those tools is asked where it is kept.
  */
 internal fun toolSubject(rawInput: JsonElement?): String? {
   val input = rawInput as? JsonObject ?: return null
   val named = sequenceOf("subagent_type", "skill").firstNotNullOfOrNull { key -> (input[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } } ?: return null
-  return named.take(SUBJECT_LIMIT).map { if (it < ' ') ' ' else it }.joinToString("").trim()
+  // Only what is shaped like a name: it is kept with the thread, and a field of that name on some other tool may hold anything.
+  return named.trim().takeIf { SUBJECT_NAME.matches(it) }
 }
 
-private const val SUBJECT_LIMIT = 200
+private val SUBJECT_NAME = Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
 
 /** The plan in the raw input of a plan review's tool call: both adapters put it under `plan`. */
 internal fun planText(rawInput: JsonElement?): String? =

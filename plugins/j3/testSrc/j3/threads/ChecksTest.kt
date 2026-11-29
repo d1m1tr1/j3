@@ -110,14 +110,27 @@ class ChecksTest {
     assertEquals(listOf("codex:codex-rescue", null, null), subagentsOf(items, "t1-").map { it.kind })
   }
 
+  private fun call(id: String, kind: String?, status: j3.agents.ToolStatus = j3.agents.ToolStatus.DONE, interrupted: Boolean = false, tool: String? = "Agent") =
+    TranscriptItem.ToolCall("t2-tool-$id", "Check", "think", status, toolName = tool, subject = kind, interrupted = interrupted)
+
   @Test
-  fun `a thread remembers which agents have checked it, each once`() {
-    val codex = sub("codex:codex-rescue")
-    assertEquals(listOf("Codex"), checkedWith(emptyList(), listOf(sub(null), codex, codex.copy(key = "t1-tool-b"))))
-    assertEquals(listOf("Codex"), checkedWith(listOf("Codex"), listOf(codex)))
-    assertEquals(emptyList<String>(), checkedWith(emptyList(), listOf(sub("superpowers:code-reviewer"), sub("Explore"))))
+  fun `a thread remembers the agents whose check of it ended well, each once`() {
+    val items = listOf<TranscriptItem>(call("a", "codex:codex-rescue"), call("b", "codex:codex-rescue"), call("c", null), call("d", "superpowers:code-reviewer"))
+    assertEquals(listOf("Codex"), checkedWith(emptyList(), items, "t2-"))
     val same = listOf("Codex")
-    assertTrue(checkedWith(same, emptyList()) === same)
+    assertTrue(checkedWith(same, items, "t2-") === same)
+    assertTrue(checkedWith(same, emptyList(), "t2-") === same)
+    // Another turn's check is not this turn's.
+    assertEquals(emptyList<String>(), checkedWith(emptyList(), items, "t3-"))
+  }
+
+  @Test
+  fun `a check that still runs, failed, was cut off or was not launched by the agent's tool has not checked the thread`() {
+    for (item in listOf(
+      call("a", "codex:codex-rescue", j3.agents.ToolStatus.RUNNING), call("a", "codex:codex-rescue", j3.agents.ToolStatus.PENDING),
+      call("a", "codex:codex-rescue", j3.agents.ToolStatus.FAILED), call("a", "codex:codex-rescue", j3.agents.ToolStatus.FAILED, interrupted = true),
+      call("a", "codex:codex-rescue", tool = "Bash"), call("a", "codex:codex-rescue", tool = null),
+    )) assertEquals(emptyList<String>(), checkedWith(emptyList(), listOf(item), "t2-"), item.toString())
   }
 
   @Test
@@ -127,5 +140,25 @@ class ChecksTest {
     assertNull(checkingText(listOf(sub("codex:codex-rescue").copy(state = SubagentState.DONE), sub("superpowers:code-reviewer"))))
     assertNull(checkingText(listOf(sub("codex:codex-rescue").copy(state = SubagentState.FAILED))))
     assertNull(checkingText(emptyList()))
+  }
+
+  @Test
+  fun `a heading that names something else ends the findings, whatever kind of heading it is`() {
+    assertEquals(1, findingsCount("Findings:\n- bug\nNotes:\n- tested"))
+    assertEquals(1, findingsCount("**Findings**\n- a\n\n**Notes**\n- b"))
+    assertEquals(1, findingsCount("**Findings**\n- a\n\n## Notes\n- b"))
+  }
+
+  @Test
+  fun `a fence ends only with a fence of its own kind that is as long`() {
+    assertNull(findingsCount("````\n```\n## Findings\n- example\n````"))
+    assertNull(findingsCount("```\n~~~\n## Findings\n- example\n```"))
+    assertEquals(1, findingsCount("```kotlin\nval a = 1\n```\n## Findings\n- one"))
+    assertEquals(1, findingsCount("## Findings\n- one\n~~~\n- code\n~~~~\n"))
+  }
+
+  @Test
+  fun `a result too long to count whole has no count`() {
+    assertNull(findingsCount("## Findings\n- one\n" + "x".repeat(200_000) + "\n- two"))
   }
 }

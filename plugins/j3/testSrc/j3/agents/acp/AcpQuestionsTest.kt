@@ -172,9 +172,12 @@ class AcpQuestionsTest {
     assertEquals(null, toolSubject(meta("""{"command":"ls"}""")))
     assertEquals(null, toolSubject(meta("""["skill"]""")))
     assertEquals(null, toolSubject(null))
-    // A name is one line of bounded length, whatever the agent sends.
-    assertEquals("a b", toolSubject(meta("""{"skill":"a\nb"}""")))
-    assertEquals(200, toolSubject(meta("""{"skill":"${"x".repeat(500)}"}"""))!!.length)
+    // Only what is shaped like a name is taken: anything else may be anything, and would be kept with the thread.
+    assertEquals(null, toolSubject(meta("""{"skill":"a\nb"}""")))
+    assertEquals(null, toolSubject(meta("""{"skill":"Bearer secret-token"}""")))
+    assertEquals(null, toolSubject(meta("""{"subagent_type":"key=abc"}""")))
+    assertEquals(null, toolSubject(meta("""{"skill":"${"x".repeat(500)}"}""")))
+    assertEquals("general-purpose", toolSubject(meta("""{"subagent_type":" general-purpose "}""")))
   }
 
   @Test

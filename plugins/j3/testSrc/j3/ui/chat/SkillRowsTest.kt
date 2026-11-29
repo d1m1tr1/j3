@@ -44,7 +44,8 @@ class SkillRowsTest {
 
   @Test
   fun `a long or odd skill name is shown clipped on one line`() {
-    val target = line(skill("a", "superpowers:" + "s".repeat(500) + "\nmore")).target
+    val target = line(skill("a", "superpowers:brain\nstorm\u202Eing" + "s".repeat(500))).target
+    assertEquals(true, target.startsWith("brainstormingsss"), target)
     assertEquals(true, target.length <= 160 && !target.contains('\n'), target)
   }
 

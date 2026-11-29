@@ -93,17 +93,26 @@ private val RULE = Regex("""^[-*_ ]+$""")
  * heading or no item under it: then no number is said. Nothing is guessed from the words of the text.
  */
 fun findingsCount(result: String): Int? {
+  // A result too long to look through whole has no count: a count of its start would be a wrong number.
+  if (result.length > FINDINGS_SCANNED) return null
   var count = 0
   // The level of the heading whose findings are being counted; 0 outside one. A heading that is not of `#`s is level 7.
   var level = 0
-  var fenced = false
-  for (line in result.take(FINDINGS_SCANNED).lineSequence()) {
+  // The fence that is open, as its character and its length; a fence ends only with one of its kind that is as long.
+  var fence: Pair<Char, Int>? = null
+  for (line in result.lineSequence()) {
     val trimmed = line.trim()
-    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-      fenced = !fenced
+    val mark = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' }
+    val run = if (mark == null) 0 else trimmed.takeWhile { it == mark }.length
+    val open = fence
+    if (open != null) {
+      if (mark == open.first && run >= open.second && run == trimmed.length) fence = null
       continue
     }
-    if (fenced) continue
+    if (mark != null && run >= 3) {
+      fence = mark to run
+      continue
+    }
     val atx = ATX.find(line)
     val heading = when {
       atx != null -> atx.groupValues[1].length to atx.groupValues[2]
@@ -119,7 +128,7 @@ fun findingsCount(result: String): Int? {
         names -> level = heading.first
         heading.first <= 6 -> level = 0
         // A bold line or a line with a colon that names no findings ends only a section begun by such a line.
-        level == 7 && atx == null -> {}
+        level == 7 -> level = 0
       }
       continue
     }
@@ -129,11 +138,19 @@ fun findingsCount(result: String): Int? {
 }
 
 /**
- * The agents that have checked a thread, when [subagents] are those of its turn and [before] is what the thread
- * has: each agent once, in the order of its first check. [before] itself when nothing is new.
+ * The agents that have checked a thread, when [items] is its transcript, the keys of the turn's calls begin with
+ * [turnPrefix] and [before] is what the thread has: each agent once, in the order of its first check that ended
+ * well. [before] itself when nothing is new.
  */
-fun checkedWith(before: List<String>, subagents: List<SubagentInfo>): List<String> {
-  val new = subagents.mapNotNull { checkOf(it)?.agent }.distinct().filter { it !in before }
+fun checkedWith(before: List<String>, items: List<TranscriptItem>, turnPrefix: String): List<String> {
+  val new = LinkedHashSet<String>()
+  for (item in items) {
+    if (item !is TranscriptItem.ToolCall || !item.key.startsWith(turnPrefix)) continue
+    // Only a check that ended well has checked anything: not one that runs, failed, or was cut off with its turn.
+    if (item.toolName !in SUBAGENT_TOOLS || item.status != j3.agents.ToolStatus.DONE || item.interrupted) continue
+    val ref = item.subject?.let { pluginOf(it) } ?: continue
+    PLUGINS[ref.id]?.agent?.takeIf { it !in before }?.let { new += it }
+  }
   return if (new.isEmpty()) before else before + new
 }
 

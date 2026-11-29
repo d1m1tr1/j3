@@ -12,10 +12,10 @@ import org.junit.jupiter.api.Test
 class WorkLogCardsTest {
   private fun agent(
     id: String, kind: String?, status: ToolStatus = ToolStatus.DONE, output: String? = null, ms: Long = 240_000, title: String = "Review the last commit",
-    interrupted: Boolean = false,
+    interrupted: Boolean = false, answered: Boolean = status == ToolStatus.DONE || status == ToolStatus.FAILED,
   ) = TranscriptItem.ToolCall(
     "t1-tool-$id", title, "think", status, output, startedAt = 1_000,
-    endedAt = (1_000 + ms).takeIf { status == ToolStatus.DONE || status == ToolStatus.FAILED }, toolName = "Agent", subject = kind, interrupted = interrupted,
+    endedAt = (1_000 + ms).takeIf { status == ToolStatus.DONE || status == ToolStatus.FAILED }, toolName = "Agent", subject = kind, interrupted = interrupted, answered = answered,
   )
 
   private fun step(id: String, parent: String, status: ToolStatus = ToolStatus.DONE) =
@@ -134,5 +134,28 @@ class WorkLogCardsTest {
     val wide = "w".repeat(2_000)
     assertEquals(Folded("w".repeat(600) + "…", more = true), foldedResult(wide))
     assertEquals(Folded("", more = false), foldedResult(""))
+  }
+
+  @Test
+  fun `a check that ended without an answer has no result, and what it was asked is not taken for one`() {
+    val done = card(agent("a", "codex:codex-rescue", output = findings, answered = false))!!
+    assertEquals("4m" to null, done.state to done.result)
+    val failed = card(agent("a", "codex:codex-rescue", ToolStatus.FAILED, output = "Review this:\n- one", answered = false))!!
+    assertEquals("It did not say why.", failed.failure)
+  }
+
+  @Test
+  fun `a closed group still shows its subagents that failed or have a failed step`() {
+    val many = (1..30).map { agent("a$it", "Explore") }.toTypedArray()
+    val group = rows(*many, agent("bad", "Explore", ToolStatus.FAILED, output = "broke"), step("s", "a7", ToolStatus.FAILED)).single() as WorkRow.Agents
+    assertFalse(agentsOpen(emptyMap(), group))
+    assertEquals(listOf("t1-tool-a7", "t1-tool-bad"), agentsShown(group, open = false).map { it.line.key })
+    assertEquals(group.agents, agentsShown(group, open = true))
+  }
+
+  @Test
+  fun `the result is drawn up to a length, and says so when it is longer`() {
+    assertEquals("abc" to false, drawnResult("abc", 3))
+    assertEquals("abc" to true, drawnResult("abcd", 3))
   }
 }

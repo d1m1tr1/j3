@@ -189,8 +189,10 @@ private fun WorkRowView(row: WorkRow, context: LogContext) {
         Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Text(if (open) "▾" else "▸", color = dim, fontSize = 11.sp)
       }
-      if (open) Column(Modifier.padding(start = LOG_INDENT), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        for (agent in row.agents) WorkRowView(agent, context)
+      // Closed, the ones that failed or hold a failed step still stand under the line.
+      val shown = agentsShown(row, open)
+      if (shown.isNotEmpty()) Column(Modifier.padding(start = LOG_INDENT), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        for (agent in shown) WorkRowView(agent, context)
       }
     }
     is WorkRow.Agent -> {
@@ -260,10 +262,12 @@ private fun AgentCardView(row: WorkRow.Agent, card: AgentCard, open: Boolean, st
     card.result?.let { result ->
       val all = toggled["result:${row.line.key}"] == true
       val folded = remember(result) { foldedResult(result) }
-      MarkdownMessage(if (all || !folded.more) result.take(RESULT_DRAWN) else folded.text)
-      if (folded.more) DisableSelection {
+      val whole = remember(result) { drawnResult(result, RESULT_DRAWN) }
+      MarkdownMessage(if (all || !folded.more) whole.first else folded.text)
+      if ((all || !folded.more) && whole.second) Text("The rest is not drawn here. Copy has all of it.", color = dim, fontSize = 12.sp)
+      DisableSelection {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-          Text(if (all) "Show less" else "Show all", color = shadeColor(J3Palette.link), fontSize = 12.sp, modifier = Modifier.clickable { toggled["result:${row.line.key}"] = !all })
+          if (folded.more) Text(if (all) "Show less" else "Show all", color = shadeColor(J3Palette.link), fontSize = 12.sp, modifier = Modifier.clickable { toggled["result:${row.line.key}"] = !all })
           Text("Copy", color = dim, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(result) })
         }
       }
@@ -278,12 +282,16 @@ private fun StepView(line: StepLine, context: LogContext) {
   val diff = if (line.canOpenDiff) (context.block.steps.firstOrNull { it.key == line.key } as? TranscriptItem.ToolCall)?.diff else null
   // The file of a skill is looked for off the UI thread; the row is a link only when it was found.
   val skill = if (line.kind == StepKind.SKILL && context.onOpenFile != null) remember(context.block.steps, line.key) { skillOfStep(context.block.steps, line.key) } else null
-  val skillFile by produceState<java.nio.file.Path?>(null, skill, context.workDir) {
-    value = if (skill == null) null else withContext(Dispatchers.IO) {
+  // The file is kept with the skill and the folder it was looked up for: after a change of either, the row is no
+  // link until the new lookup is in, and never a link to the file of the name before.
+  val asked = skill to context.workDir
+  val looked by produceState<Pair<Pair<String?, String?>, java.nio.file.Path?>?>(null, skill, context.workDir) {
+    value = null
+    value = asked to if (skill == null) null else withContext(Dispatchers.IO) {
       runCatching { j3.threads.skillFile(skill, java.nio.file.Path.of(System.getProperty("user.home")), context.workDir?.let { java.nio.file.Path.of(it) }) }.getOrNull()
     }
   }
-  val found = skillFile
+  val found = looked?.takeIf { it.first == asked }?.second
   StepRow(line, fold = null, extra = null, onOpenDiff = diff?.let { { context.onOpenDiff(it) } }, link = found != null) {
     if (found != null) context.onOpenFile?.invoke(found) else context.toggled[line.key] = !open
   }

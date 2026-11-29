@@ -87,4 +87,31 @@ class SkillsTest {
     Files.createDirectories(home.resolve(".claude/skills/odd/SKILL.md"))
     assertNull(skillFile("odd", home, null))
   }
+
+  @Test
+  fun `a link that leads out of the place skills are kept in is not a skill's file`() = withTempHome { temp ->
+    val home = temp.toRealPath().resolve("home")
+    val folder = temp.toRealPath().resolve("work")
+    val secret = file(temp.toRealPath().resolve("elsewhere/credentials"))
+    // The file itself is a link to something else.
+    Files.createDirectories(folder.resolve(".claude/skills/demo"))
+    Files.createSymbolicLink(folder.resolve(".claude/skills/demo/SKILL.md"), secret)
+    assertNull(skillFile("demo", home, folder))
+    // The skill's folder is a link to a folder somewhere else.
+    file(temp.toRealPath().resolve("elsewhere/other/SKILL.md"))
+    Files.createDirectories(home.resolve(".claude/skills"))
+    Files.createSymbolicLink(home.resolve(".claude/skills/other"), temp.toRealPath().resolve("elsewhere/other"))
+    assertNull(skillFile("other", home, null))
+    // A copy of a plugin that is a link out of the plugins is not looked into.
+    file(temp.toRealPath().resolve("elsewhere/plugin/skills/brainstorming/SKILL.md"))
+    Files.createDirectories(home.resolve(".claude/plugins/cache/market/superpowers"))
+    Files.createSymbolicLink(home.resolve(".claude/plugins/cache/market/superpowers/9.9.9"), temp.toRealPath().resolve("elsewhere/plugin"))
+    assertNull(skillFile("superpowers:brainstorming", home, folder))
+    // The place itself may be a link: the user keeps the skills where the user likes.
+    val kept = file(temp.toRealPath().resolve("dotfiles/skills/mine/SKILL.md"))
+    val linked = temp.toRealPath().resolve("home2")
+    Files.createDirectories(linked.resolve(".claude"))
+    Files.createSymbolicLink(linked.resolve(".claude/skills"), temp.toRealPath().resolve("dotfiles/skills"))
+    assertEquals(kept, skillFile("mine", linked, null)?.toRealPath())
+  }
 }

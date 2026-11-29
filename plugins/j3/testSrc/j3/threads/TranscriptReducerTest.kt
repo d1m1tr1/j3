@@ -239,5 +239,38 @@ class TranscriptReducerTest {
     val failed = storeEach(calls) { if (it.key == "t1-tool-a") throw java.io.IOException("disk full") else if (it.key == "t1-tool-b") error("gone") else stored += it.key }
     assertEquals(listOf("t1-tool-c") to 2, stored to failed)
   }
-}
 
+  @Test
+  fun `what a call names is kept only for the agent's own tools for subagents and skills`() {
+    val r = TranscriptReducer(1) { 5L }
+    assertEquals("codex:codex-rescue", (r.apply(AgentEvent.ToolCallStarted("1", "Check", "think", toolName = "Agent", subject = "codex:codex-rescue")) as TranscriptItem.ToolCall).subject)
+    assertNull((r.apply(AgentEvent.ToolCallStarted("2", "ls", "execute", toolName = "Bash", subject = "something")) as TranscriptItem.ToolCall).subject)
+    // Named before the tool is known: taken when the tool is said, and only then.
+    assertNull((r.apply(AgentEvent.ToolCallStarted("3", "Load", "other", subject = "my-skill")) as TranscriptItem.ToolCall).subject)
+    assertEquals("my-skill", (r.apply(AgentEvent.ToolCallUpdated("3", null, null, null, null, toolName = "Skill", subject = "my-skill")) as TranscriptItem.ToolCall).subject)
+    assertNull((r.apply(AgentEvent.ToolCallUpdated("4", null, null, null, null, subject = "my-skill")) as TranscriptItem.ToolCall).subject)
+  }
+
+  @Test
+  fun `the text of a subagent's call is its answer only once it has changed, or came with its end`() {
+    val r = TranscriptReducer(1) { 5L }
+    r.apply(AgentEvent.ToolCallStarted("1", "Check", "think", toolName = "Agent"))
+    fun update(id: String, status: ToolStatus?, output: String?) = r.apply(AgentEvent.ToolCallUpdated(id, status, null, output, null)) as TranscriptItem.ToolCall
+    // What it was asked, said twice as agents do.
+    assertEquals(false, update("1", null, "the prompt").answered)
+    assertEquals(false, update("1", ToolStatus.RUNNING, "the prompt").answered)
+    assertEquals("the answer" to true, update("1", ToolStatus.DONE, "the answer").let { it.output to it.answered })
+    // Ended without a word: the text is still what it was asked.
+    r.apply(AgentEvent.ToolCallStarted("2", "Check", "think", toolName = "Agent"))
+    update("2", null, "the prompt")
+    assertEquals("the prompt" to false, update("2", ToolStatus.FAILED, null).let { it.output to it.answered })
+    // An agent that never sends what it asked: the text that comes with the end is the answer.
+    r.apply(AgentEvent.ToolCallStarted("3", "Check", "think", toolName = "Agent"))
+    assertEquals(true, update("3", ToolStatus.DONE, "the answer").answered)
+    // The answer first and the end after it.
+    r.apply(AgentEvent.ToolCallStarted("4", "Check", "think", toolName = "Agent"))
+    update("4", null, "the prompt")
+    update("4", null, "the answer")
+    assertEquals(true, update("4", ToolStatus.DONE, null).answered)
+  }
+}
