@@ -112,11 +112,13 @@ internal abstract class ChangesHeaderAction(private val id: String) : DumbAwareA
  * An action of the header of Changes as an entry of the menu of the window. It is there only while the header has
  * no room for the icons ([headerFits]), and it does what the icon does.
  */
-internal class ChangesMenuAction(private val id: String, private val tab: ChangesTab) : DumbAwareAction(), com.intellij.openapi.actionSystem.Toggleable {
+internal class ChangesMenuAction(private val id: String) : DumbAwareAction(), com.intellij.openapi.actionSystem.Toggleable {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
   override fun update(e: AnActionEvent) {
-    val view = tab.headerView(id)
+    // The tab that is there now: the menu of the window outlives the content it was made with.
+    val tab = changesTabOf(e)
+    val view = tab?.headerView(id)
     e.presentation.isVisible = view != null && tab.headerShown() == HeaderShown.MENU
     e.presentation.isEnabled = view?.enabled == true
     if (view != null) {
@@ -127,6 +129,7 @@ internal class ChangesMenuAction(private val id: String, private val tab: Change
   }
 
   override fun actionPerformed(e: AnActionEvent) {
+    val tab = changesTabOf(e) ?: return
     if (tab.headerView(id)?.enabled == true) tab.performHeader(id)
   }
 }

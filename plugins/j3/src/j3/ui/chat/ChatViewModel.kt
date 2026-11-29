@@ -399,13 +399,13 @@ class ChatViewModel(
    * Sends [text] together with the review comments collected so far; comments alone are enough to send. While a turn
    * is running the message waits behind it.
    */
-  fun send(text: String, attachments: List<Attachment> = emptyList()) = deliver(text, attachments, steer = false)
+  fun send(text: String, attachments: List<Attachment> = emptyList()): Boolean = deliver(text, attachments, steer = false)
 
   /**
    * Hands [text] to the agent now, into the turn it is in, with the review comments collected so far. If the agent
    * does not take it (no turn running any more, an agent that cannot be steered), it is sent as [send] would.
    */
-  fun steer(text: String, attachments: List<Attachment> = emptyList()) = deliver(text, attachments, steer = true)
+  fun steer(text: String, attachments: List<Attachment> = emptyList()): Boolean = deliver(text, attachments, steer = true)
 
   /** What the user does with the note about a limit happens in the order it was pressed, off the caller's thread. */
   private val limitActions = Dispatchers.IO.limitedParallelism(1)
@@ -414,17 +414,20 @@ class ChatViewModel(
   private val deliveries = Dispatchers.IO.limitedParallelism(1)
 
   @OptIn(DelicateCoroutinesApi::class)
-  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean) {
+  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean): Boolean {
     // A thread whose agent is gone takes no message: nobody would answer.
-    if (missingAgentNow()) return
+    if (missingAgentNow()) return false
+    // A settled or deleted thread takes none either: the caller keeps what was typed, and nothing is cleared.
+    if (store.get(threadId).let { it == null || it.state == ThreadState.SETTLED }) return false
     if (steer) {
       // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
       flushDraft("")
       // Steering asks the agent and waits for its answer, and reads the comments from disk first: none of that on
       // the caller's thread. Not in this view's scope either: the tab may close before the agent has answered.
       GlobalScope.launch(deliveries) { deliverNow(text, attachments, steer = true) }
+      return true
     }
-    else deliverNow(text, attachments, steer = false)
+    return deliverNow(text, attachments, steer = false)
   }
 
   private fun missingAgentNow(): Boolean {
@@ -432,17 +435,13 @@ class ChatViewModel(
     return agents.isNotEmpty() && store.get(threadId)?.let { thread -> agents.none { it.id == thread.agentId } } == true
   }
 
-  private fun deliverNow(text: String, attachments: List<Attachment>, steer: Boolean) {
+  /** False when the session took nothing: the thread was settled or deleted in this moment, and what was typed is the caller's to keep. */
+  private fun deliverNow(text: String, attachments: List<Attachment>, steer: Boolean): Boolean {
     // The comments that wait go with the message: promised to it, formatted into it, and cleared when the agent has it.
     val sent = j3.review.sendPending(session, comments, threadId, text, attachments, steer)
     // The session has the message from here on; what was typed is no longer a draft.
     if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) flushDraft("")
-    // The session took nothing: the thread was settled or deleted by then. What was typed is not lost. It stays
-    // the draft of the thread, and the box gets the words back.
-    if (sent == j3.review.Sent.NOTHING && (text.isNotBlank() || attachments.isNotEmpty())) {
-      flushDraft(text, attachments)
-      if (text.isNotBlank()) ComposerRequests.type(threadId, text)
-    }
+    return sent != j3.review.Sent.NOTHING
   }
 
   /** The text left in this thread's box the last time; empty when there is none. Reads a file: not for the UI thread. */

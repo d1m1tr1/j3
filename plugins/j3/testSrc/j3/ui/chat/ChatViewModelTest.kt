@@ -32,13 +32,18 @@ class ChatViewModelTest {
   }
 
   @Test
-  fun `a message that the session refuses stays the draft of the thread`() = withTempHome {
+  fun `a settled thread takes no message from its box, by Send or by Steer, and says so to the box`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
       f.store.update(f.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
-      f.model.send("keep these words")
-      kotlinx.coroutines.withTimeout(10_000) { while (f.model.draft() != "keep these words") kotlinx.coroutines.delay(20) }
+      assertEquals(false, f.model.send("keep these words"))
+      assertEquals(false, f.model.steer("keep these words"))
+      kotlinx.coroutines.delay(200)
       assertEquals(0, f.store.transcript(f.id).size)
+      // Opened again, the thread takes the message.
+      f.store.update(f.id) { it.copy(state = j3.threads.ThreadState.IDLE) }
+      assertEquals(true, f.model.send("count"))
+      kotlinx.coroutines.withTimeout(10_000) { while (f.store.get(f.id)?.state != j3.threads.ThreadState.IDLE || f.store.transcript(f.id).isEmpty()) kotlinx.coroutines.delay(20) }
     }
   }
 

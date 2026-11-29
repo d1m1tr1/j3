@@ -38,6 +38,6 @@ internal class ChangesWindowFactory : ToolWindowFactory, DumbAware {
     val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
     toolWindow.setTitleActions(j3.ui.right.CHANGES_HEADER_IDS.mapNotNull { manager.getAction(it) })
     // In a narrow window the four icons are entries of the menu of the window instead: the scope is never cut.
-    toolWindow.setAdditionalGearActions(com.intellij.openapi.actionSystem.DefaultActionGroup(j3.ui.right.CHANGES_HEADER_IDS.map { j3.ui.right.ChangesMenuAction(it, changes) }))
+    toolWindow.setAdditionalGearActions(com.intellij.openapi.actionSystem.DefaultActionGroup(j3.ui.right.CHANGES_HEADER_IDS.map { j3.ui.right.ChangesMenuAction(it) }))
   }
 }

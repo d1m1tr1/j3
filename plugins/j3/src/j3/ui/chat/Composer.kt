@@ -320,7 +320,11 @@ fun Composer(
     val text = input.text.toString()
     if (text.isBlank() && state.comments.isEmpty() && attachments.isEmpty()) return
     if (attachments.isEmpty()) {
-      if (steer) model.steer(text) else model.send(text)
+      // The session took nothing: the thread was settled in this moment. What was typed stays in the box.
+      if (!(if (steer) model.steer(text) else model.send(text))) {
+        refusal = SETTLED_REFUSAL
+        return
+      }
       input.clearText()
       recall = Recall()
       return
@@ -337,7 +341,10 @@ fun Composer(
           refusal = "Not sent: $problem Remove it from the message, or put the file back."
           return@launch
         }
-        if (steer) model.steer(input.text.toString(), going) else model.send(input.text.toString(), going)
+        if (!(if (steer) model.steer(input.text.toString(), going) else model.send(input.text.toString(), going))) {
+          refusal = SETTLED_REFUSAL
+          return@launch
+        }
         input.clearText()
         attachments = attachments - going.toSet()
         recall = Recall()

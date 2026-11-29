@@ -854,7 +854,8 @@ class ThreadSession(
       }
       finally {
         running.set(false)
-        if (!noTurn) finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED }, snapshots)
+        // No turn started: nothing of a turn is finished, and what the thread says of its last turn stays.
+        if (!noTurn && !settled) finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED }, snapshots)
       }
     }
     return endedNormally && !stopRequested
