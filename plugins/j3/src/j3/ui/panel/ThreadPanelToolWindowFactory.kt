@@ -239,8 +239,8 @@ internal class ThreadPanelController(private val project: Project, private val s
     { plan -> j3.git.mergeBranch(plan, ::busyFolders, { plan.facts.workDir in busyFolders() }) },
   )
 
-  /** The commit each other repository was at before a thread first committed there. Declared before `init`. */
-  private val repoBases = j3.ui.right.RepoBases()
+  /** The commits each thread made in the repositories that are not its own. Declared before `init`. */
+  private val ownCommits = j3.ui.right.OwnCommits()
 
   private val _amends = MutableStateFlow<Map<String, j3.ui.right.AmendView>>(emptyMap())
 
@@ -348,7 +348,7 @@ internal class ThreadPanelController(private val project: Project, private val s
               commits.states.value.isNotEmpty() || _amends.value.isNotEmpty() || merges.states.value.isNotEmpty()) {
             val ids = sessions.store.list().mapTo(HashSet()) { it.id }
             right.retain(ids)
-            repoBases.retain(ids)
+            ownCommits.retain(ids)
             pushes.retain { it in ids }
             commits.retain { it in ids }
             merges.retain { it in ids }
@@ -429,9 +429,9 @@ internal class ThreadPanelController(private val project: Project, private val s
   }
 
   /** The user confirmed the push that is shown for [threadId]: runs exactly that push, then reads the folder again. */
-  fun confirmPush(threadId: String) {
+  fun confirmPush(threadId: String, shown: j3.git.PushState.Asking? = pushes.stateOf(threadId) as? j3.git.PushState.Asking) {
     scope.launch(Dispatchers.IO) {
-      pushes.confirm(threadId)
+      pushes.confirm(threadId, shown)
       refresh()
     }
   }
@@ -446,7 +446,12 @@ internal class ThreadPanelController(private val project: Project, private val s
     right.draftCommit(threadId, draft)
     // What a commit that was made said goes with the next key. Why a commit failed stays until the next commit.
     if (commits.stateOf(threadId) is j3.git.CommitState.Done) commits.dismiss(threadId)
-    if (draft.amend && !before.amend) readAmend(threadId, root) else if (!draft.amend) _amends.update { it - threadId }
+    if (draft.amend && !before.amend) {
+      // Bound to its repository at the tick, before anything is read: a press of Commit meanwhile amends nothing, here or elsewhere.
+      _amends.update { it + (threadId to j3.ui.right.AmendView(j3.ui.right.AMEND_READING, null, root)) }
+      readAmend(threadId, root)
+    }
+    else if (!draft.amend) _amends.update { it - threadId }
   }
 
   /**
@@ -457,14 +462,24 @@ internal class ThreadPanelController(private val project: Project, private val s
     scope.launch(Dispatchers.IO) {
       val thread = sessions.store.get(threadId) ?: return@launch
       val folder = if (root == null) thread.workDir else namedRepo(thread, root) ?: return@launch
-      // In another repository only what the thread committed there itself is amended.
-      val base = if (root == null) thread.baseCommit else repoBases.of(threadId, folder)
-      val read = runCatching { j3.git.readAmendFacts(folder, base) }.getOrNull()
-      val view = j3.ui.right.AmendView(if (read == null) "j3 could not read the last commit, so it does not amend it." else read.refusal(base), read?.message, root)
-      // Unticked while git was asked: nothing is shown for it.
-      if (!right.commitDraftOf(threadId).amend) return@launch
-      _amends.update { it + (threadId to view) }
-      if (view.refusal == null && !view.message.isNullOrBlank()) right.fillCommitMessage(threadId, view.message)
+      val view = if (root == null) {
+        val read = runCatching { j3.git.readAmendFacts(folder, thread.baseCommit) }.getOrNull()
+        j3.ui.right.AmendView(if (read == null) "j3 could not read the last commit, so it does not amend it." else read.refusal(thread.baseCommit), read?.message, root)
+      }
+      else {
+        // In another repository only a commit that the thread made there itself is amended.
+        val read = runCatching { j3.git.readAmendFacts(folder, null) }.getOrNull()
+        j3.ui.right.AmendView(
+          if (read == null) "j3 could not read the last commit, so it does not amend it." else j3.ui.right.amendRefusalElsewhere(read.head, ownCommits.owns(threadId, folder, read.head), read.onRemote),
+          read?.message, root,
+        )
+      }
+      // Unticked while git was asked, or ticked again for another repository: this reading is of neither.
+      val applied = synchronized(_amends) {
+        val now = _amends.value[threadId]
+        if (!right.commitDraftOf(threadId).amend || now == null || now.root != root) false else { _amends.update { it + (threadId to view) }; true }
+      }
+      if (applied && view.refusal == null && !view.message.isNullOrBlank()) right.fillCommitMessage(threadId, view.message)
     }
   }
 
@@ -486,12 +501,23 @@ internal class ThreadPanelController(private val project: Project, private val s
       // The commit is made in the one repository that Changes names, and in no other: the folder of the thread, or
       // an initialised repository of the thread's own place, as the scan found it.
       val folder = if (root == null) thread.workDir else namedRepo(thread, root) ?: return@launch
-      // Amend holds for the repository it was ticked in: what was read of a last commit is of that one.
-      if (draft.amend && _amends.value[threadId]?.let { it.root != root } == true) return@launch
-      val headBefore = if (root == null) null else runCatching { ChangesReader().head(folder) }.getOrNull()
-      val result = commits.start(thread.id, folder, selection, draft.message, draft.amend, if (root == null) thread.baseCommit else repoBases.of(threadId, folder))
+      // Amend holds for the repository it was ticked in, and only when its last commit was read and may be amended.
+      if (draft.amend && j3.ui.right.amendRefusalFor(true, _amends.value[threadId], root) != null) return@launch
+      val reader = ChangesReader()
+      val headBefore = if (root == null) null else runCatching { reader.head(folder) }.getOrNull()
+      // In another repository the commit to amend is the thread's own, looked at again at this moment: a commit that came on top since is left alone.
+      if (root != null && draft.amend && !ownCommits.owns(threadId, folder, headBefore)) {
+        _amends.update { it + (threadId to j3.ui.right.AmendView(j3.ui.right.amendRefusalElsewhere(headBefore, owned = false, onRemote = false), null, root)) }
+        return@launch
+      }
+      val base = if (root == null) thread.baseCommit else headBefore?.takeIf { draft.amend }?.let { ownCommits.parentOf(threadId, folder, it) }
+      val result = commits.start(thread.id, folder, selection, draft.message, draft.amend, base)
       if (result is j3.git.CommitResult.Done) {
-        if (root != null) repoBases.note(threadId, folder, headBefore)
+        if (root != null) {
+          // The commit that was made, by its whole id, and what it stands on: the parent of the commit it replaced when it was amended.
+          val made = runCatching { reader.head(folder) }.getOrNull()?.takeIf { it.startsWith(result.id) }
+          if (made != null) ownCommits.note(threadId, folder, made, if (draft.amend) base else headBefore)
+        }
         right.draftCommit(threadId, j3.ui.right.CommitDraft())
         _amends.update { it - threadId }
       }

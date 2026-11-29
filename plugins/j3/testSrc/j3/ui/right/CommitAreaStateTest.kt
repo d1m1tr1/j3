@@ -210,7 +210,9 @@ class CommitAreaStateTest {
   @Test
   fun `Amend holds for the repository it was ticked in, and for no other`() {
     assertNull(amendRefusalFor(amend = false, AmendView("x", null, root = "/a"), root = "/b"))
-    assertNull(amendRefusalFor(amend = true, null, root = "/b"))
+    // Ticked, and the last commit is not read yet: nothing is amended meanwhile, in any repository.
+    assertEquals(AMEND_READING, amendRefusalFor(amend = true, null, root = "/b"))
+    assertEquals(AMEND_READING, amendRefusalFor(amend = true, AmendView(AMEND_READING, null, root = "/b"), root = "/b"))
     assertNull(amendRefusalFor(amend = true, AmendView(null, "m", root = "/b"), root = "/b"))
     assertEquals("no", amendRefusalFor(amend = true, AmendView("no", null, root = null), root = null))
     assertEquals(AMEND_ELSEWHERE, amendRefusalFor(amend = true, AmendView(null, "m", root = null), root = "/b"))
@@ -218,19 +220,29 @@ class CommitAreaStateTest {
   }
 
   @Test
-  fun `the first commit a thread makes in another repository is remembered as its base there`() {
-    val bases = RepoBases()
-    assertNull(bases.of("t", "/p/s/backend"))
-    bases.note("t", "/p/s/backend", "aaa")
-    bases.note("t", "/p/s/backend", "bbb")
-    assertEquals("aaa", bases.of("t", "/p/s/backend"))
-    assertNull(bases.of("t", "/p/s/web"))
-    assertNull(bases.of("u", "/p/s/backend"))
-    // A head that could not be read is no base.
-    bases.note("t", "/p/s/web", null)
-    assertNull(bases.of("t", "/p/s/web"))
-    bases.retain(setOf("u"))
-    assertNull(bases.of("t", "/p/s/backend"))
+  fun `in another repository only a commit that the thread made itself is amended`() {
+    val made = OwnCommits()
+    made.note("t", "/p/s/backend", "c1", parent = "b0")
+    assertTrue(made.owns("t", "/p/s/backend", "c1"))
+    assertEquals("b0", made.parentOf("t", "/p/s/backend", "c1"))
+    // A commit that someone else put on top is not the thread's, although it came after the thread's base.
+    assertFalse(made.owns("t", "/p/s/backend", "d2"))
+    assertFalse(made.owns("t", "/p/s/web", "c1"))
+    assertFalse(made.owns("u", "/p/s/backend", "c1"))
+    assertFalse(made.owns("t", "/p/s/backend", null))
+    assertNull(amendRefusalElsewhere("c1", owned = true, onRemote = false))
+    assertEquals("The last commit was not made in this thread, so j3 does not amend it.", amendRefusalElsewhere("d2", owned = false, onRemote = false))
+    assertEquals("The last commit is already on a remote, so j3 does not amend it.", amendRefusalElsewhere("c1", owned = true, onRemote = true))
+    assertEquals("There is no commit to amend.", amendRefusalElsewhere(null, owned = false, onRemote = false))
+    made.retain(setOf("u"))
+    assertFalse(made.owns("t", "/p/s/backend", "c1"))
+  }
+
+  @Test
+  fun `the merge button is of the thread's own repository, and is not drawn while another one is named`() {
+    val button = mergeButton(ChangeScope.BRANCH, "j3/fix", "main", 2, j3.git.MergeState.Idle)
+    assertEquals(button, mergeFor(button, ownTarget = true))
+    assertNull(mergeFor(button, ownTarget = false))
   }
 
   @Test

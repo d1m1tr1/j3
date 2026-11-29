@@ -102,15 +102,19 @@ fun commitTooltips(state: CommitAreaState, commitKey: String, pushKey: String): 
  */
 data class AmendView(val refusal: String?, val message: String?, val root: String? = null)
 
+/** What Amend says while the last commit is read: nothing is amended before it is known. */
+const val AMEND_READING = "Reading the last commit…"
+
 /** What Amend says when it was ticked while the commit area named another repository. */
 const val AMEND_ELSEWHERE = "Amend was ticked for another repository. Untick it, and tick it again here."
 
 /**
- * Why the last commit of the repository at [root] is not amended, with [amend] ticked; null when it is, and while
- * it is not read yet. What is known of a last commit ([view]) holds for the repository it was read in alone.
+ * Why the last commit of the repository at [root] is not amended, with [amend] ticked; null when it is. While
+ * it is not read yet nothing is amended. What is known of a last commit ([view]) holds for the repository it was read in alone.
  */
 fun amendRefusalFor(amend: Boolean, view: AmendView?, root: String?): String? = when {
-  !amend || view == null -> null
+  !amend -> null
+  view == null -> AMEND_READING
   view.root != root -> AMEND_ELSEWHERE
   else -> view.refusal
 }
@@ -125,25 +129,43 @@ fun commitScope(inFront: ChangeScope, ownTarget: Boolean): ChangeScope = if (own
 fun pushBranchIn(root: String?, threadBranch: String?, repoBranch: String?): String? = if (root == null) threadBranch else repoBranch
 
 /**
- * The commit each repository was at before the first commit a thread made there through the commit area, for the
- * repositories that are not the thread's own. Only a commit after it is amended. Kept in memory.
+ * The commits each thread made through the commit area in the repositories that are not its own, each with the
+ * commit it was made on. Only such a commit is amended there: a commit that someone else put on top is not the
+ * thread's. Kept in memory.
  */
-class RepoBases {
-  private val bases = HashMap<Pair<String, String>, String>()
+class OwnCommits {
+  private val made = HashMap<Triple<String, String, String>, String?>()
 
-  /** Remembers [head] for [root] of [threadId], unless one is remembered already. */
-  fun note(threadId: String, root: String, head: String?) = synchronized(this) {
-    if (head != null) bases.putIfAbsent(threadId to root, head)
-    Unit
+  /** Remembers that [threadId] made the commit [id] in [root], on top of [parent]. */
+  fun note(threadId: String, root: String, id: String, parent: String?) = synchronized(this) {
+    made[Triple(threadId, root, id)] = parent
   }
 
-  fun of(threadId: String, root: String): String? = synchronized(this) { bases[threadId to root] }
+  /** Whether [head], the commit [root] is at, is one that [threadId] made there. */
+  fun owns(threadId: String, root: String, head: String?): Boolean = synchronized(this) { head != null && Triple(threadId, root, head) in made }
+
+  /** The commit that [id] was made on. */
+  fun parentOf(threadId: String, root: String, id: String): String? = synchronized(this) { made[Triple(threadId, root, id)] }
 
   fun retain(threadIds: Set<String>) = synchronized(this) {
-    bases.keys.removeAll { it.first !in threadIds }
+    made.keys.removeAll { it.first !in threadIds }
     Unit
   }
 }
+
+/**
+ * Why the last commit of a repository that is not the thread's own is not amended; null when it is. [head] is the
+ * commit it is at, [owned] says the thread made that very commit, and [onRemote] that a branch of a remote has it.
+ */
+fun amendRefusalElsewhere(head: String?, owned: Boolean, onRemote: Boolean): String? = when {
+  head == null -> "There is no commit to amend."
+  !owned -> "The last commit was not made in this thread, so j3 does not amend it."
+  onRemote -> "The last commit is already on a remote, so j3 does not amend it."
+  else -> null
+}
+
+/** The merge button merges the branch of the thread, in its own repository: it is not drawn while the commit area names another one. */
+fun mergeFor(button: MergeButton?, ownTarget: Boolean): MergeButton? = button.takeIf { ownTarget }
 
 /** Whether a push is asked for after a commit: only after one that was made, when the user pressed `Commit and Push…`, for a thread with a branch of its own. */
 fun afterCommit(result: CommitResult?, andPush: Boolean, branch: String?): Boolean =

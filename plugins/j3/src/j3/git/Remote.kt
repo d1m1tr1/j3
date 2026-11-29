@@ -262,7 +262,8 @@ sealed interface PushState {
   data object Idle : PushState
 
   /** The user asked for a push and sees what it would do. Nothing ran yet. */
-  data class Asking(val target: PushTarget) : PushState
+  /** [workDir] is the repository the push would run in. */
+  data class Asking(val target: PushTarget, val workDir: String = "") : PushState
   data class Running(val target: PushTarget) : PushState
 
   /** [link] is the page where a pull request can be opened, when the remote is one j3 knows. */
@@ -303,7 +304,7 @@ class Pushes(
       when (planned) {
         is PushPlan.Ready -> {
           asked[threadId] = Asked(workDir, planned, base)
-          set(threadId, PushState.Asking(planned.target))
+          set(threadId, PushState.Asking(planned.target, workDir))
         }
         is PushPlan.Refused -> {
           asked.remove(threadId)
@@ -314,9 +315,11 @@ class Pushes(
   }
 
   /** Runs the push that [ask] showed, and no other. Does nothing when none is shown, or when one runs. */
-  fun confirm(threadId: String) {
+  fun confirm(threadId: String, shown: PushState.Asking? = null) {
     val mine = synchronized(this) {
       if (stateOf(threadId) !is PushState.Asking) return
+      // The user confirmed [shown]: a push that was asked for since, from another repository or to another place, is not that one.
+      if (shown != null && (stateOf(threadId) != shown || asked[threadId]?.workDir != shown.workDir)) return
       val taken = asked.remove(threadId) ?: return
       set(threadId, PushState.Running(taken.ready.target))
       taken

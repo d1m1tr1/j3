@@ -297,6 +297,21 @@ class RemoteTest {
   private val ready = PushPlan.Ready(target, "https://github.com/o/r.git")
 
   @Test
+  fun `a confirmation of what was shown for one repository never runs the push that was asked for another since`() {
+    val pushed = ArrayList<String>()
+    val pushes = Pushes({ _, _ -> ready }, { workDir, _, _ -> pushed += workDir; PushResult.Done })
+    pushes.ask("A", "/work/a", "j3/work", null)
+    val shown = pushes.stateOf("A") as PushState.Asking
+    // Another repository of the same thread was asked for before the press arrived.
+    pushes.ask("A", "/work/b", "j3/work", null)
+    pushes.confirm("A", shown)
+    assertEquals(emptyList<String>(), pushed)
+    assertEquals(PushState.Asking(target, "/work/b"), pushes.stateOf("A"))
+    pushes.confirm("A", pushes.stateOf("A") as PushState.Asking)
+    assertEquals(listOf("/work/b"), pushed)
+  }
+
+  @Test
   fun `a push runs only after it was shown and confirmed, and exactly as shown`() {
     val pushed = ArrayList<Pair<String, String>>()
     val pushes = Pushes({ _, _ -> ready }, { workDir, branch, address -> pushed += workDir to "$branch -> $address"; PushResult.Done })
@@ -305,7 +320,7 @@ class RemoteTest {
     pushes.confirm("A")
     assertEquals(emptyList<Pair<String, String>>(), pushed)
     pushes.ask("A", "/work/a", "j3/work", "main")
-    assertEquals(PushState.Asking(target), pushes.stateOf("A"))
+    assertEquals(PushState.Asking(target, "/work/a"), pushes.stateOf("A"))
     assertEquals(emptyList<Pair<String, String>>(), pushed)
     // Taken back: nothing runs, also on a late confirm.
     pushes.dismiss("A")

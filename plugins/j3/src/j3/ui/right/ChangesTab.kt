@@ -70,7 +70,8 @@ internal class ChangesTabActions(
   /** Works out what a push of the thread would do and shows it. Pushes nothing. */
   val askPush: (threadId: String, root: String?) -> Unit = { _, _ -> },
   /** Runs the push that is shown for the thread. */
-  val confirmPush: (threadId: String) -> Unit = {},
+  /** [shown] is the push that the window showed at the press. */
+  val confirmPush: (threadId: String, shown: j3.git.PushState.Asking?) -> Unit = { _, _ -> },
   val dismissPush: (threadId: String) -> Unit = {},
   /** Opens a web address in the browser. */
   val browse: (String) -> Unit = {},
@@ -374,11 +375,14 @@ internal class ChangesTab(
     "${if (mergeStop.isVisible) " [Stop]" else ""}${if (settleLink.isVisible) " [${settleLink.text}]" else ""} more='${mergeMoreAction.templatePresentation.text}'"
 
   private val pushText = plainText()
-  private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> actions.confirmPush(id) } } }
+  private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> actions.confirmPush(id, shownAsking) } } }
   private val pushDismiss = JButton("Cancel").apply { addActionListener { thread?.threadId?.let { id -> actions.dismissPush(id) } } }
   private val pullRequest = JButton("Create pull request").apply { addActionListener { shownLink?.let { actions.browse(it) } } }
   private val pushButtons = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0))
   private val branchLine = JBLabel().apply { foreground = UIUtil.getContextHelpForeground() }
+
+  /** The push that the window shows and asks about, as it was drawn. */
+  private var shownAsking: j3.git.PushState.Asking? = null
 
   /** The pull request page of the push that is shown as done. */
   private var shownLink: String? = null
@@ -682,6 +686,7 @@ internal class ChangesTab(
 
   /** Shows where the push of the thread is, with the buttons that fit: every line names the branch, the remote and its address. */
   private fun showPush(now: ThreadPanelState?) {
+    shownAsking = now?.let { pushes.value[it.threadId] as? j3.git.PushState.Asking }
     val line = now?.let { pushLine(pushes.value[it.threadId] ?: j3.git.PushState.Idle) }
     pushText.text = line?.text.orEmpty()
     pushText.isVisible = line != null
@@ -751,7 +756,6 @@ internal class ChangesTab(
     fill(pointers + changeTree(ownFiles, grouped, choice.collapsed, now.viewed) + beside, state.selected)
     showViewed(state.files.count { it.path in now.viewed }, state.files.size)
     showJunk(changes, choice.showJunk)
-    showMerge(mergeButton(scope, now.branch, now.branchBase, changes?.takeIf { scope == ChangeScope.BRANCH && it.problem == null }?.ahead, merges.value[now.threadId] ?: j3.git.MergeState.Idle))
     val draft = choices.commitDraftOf(now.threadId)
     // The repository a press of Commit acts on. The thread's own, as for a thread in one repository, unless another
     // one of the place has something uncommitted and is picked, or is the repository of the row the user stands on.
@@ -763,6 +767,7 @@ internal class ChangesTab(
     val target = if (choosing && own != null) j3.changes.targetBesideOwn(own, now.others, standing, choice.commitIn) else null
     val ofTarget = now.others.firstOrNull { it.repo.root == target?.root }
     val amendOf = amends.value[now.threadId]
+    showMerge(mergeFor(mergeButton(scope, now.branch, now.branchBase, changes?.takeIf { scope == ChangeScope.BRANCH && it.problem == null }?.ahead, merges.value[now.threadId] ?: j3.git.MergeState.Idle), ownTarget = ofTarget == null))
     if (ofTarget != null && own != null) {
       // Another repository of the place: its own uncommitted files, and nothing of the thread's. It has no scope but Uncommitted.
       commitRoot = ofTarget.repo.root
