@@ -165,4 +165,63 @@ class WindowLayoutTest {
     assertNull(diffWanted(showing = false, key = "key"))
     assertNull(diffWanted<String>(showing = true, key = null))
   }
+
+  @Test
+  fun `the tab of a terminal says the shell and the thread in two words, or the project of a terminal that has no thread`() {
+    assertEquals("zsh · Fix paste", terminalTabName("zsh", "Fix paste into the composer", null))
+    assertEquals("zsh · paste-fix", terminalTabName("zsh", "  paste-fix ", "j3"))
+    assertEquals("zsh · sintick", terminalTabName("zsh", null, "/p/sintick"))
+    assertEquals("zsh", terminalTabName("zsh", null, null))
+    assertEquals("zsh", terminalTabName("zsh", "   ", null))
+  }
+
+  @Test
+  fun `the window lists the terminals of the thread in front, and with All threads those of every owner by project and thread`() {
+    val owners = listOf("t2", "t1", projectOwner("/p/s"), "t3")
+    val projects = mapOf("t1" to "/p/j3", "t2" to "/p/s", "t3" to "/p/j3")
+    fun project(owner: String) = ownerProject(owner) ?: projects[owner]
+    assertEquals(listOf("t1"), shownOwners(owners, front = "t1", all = false, ::project))
+    assertEquals(emptyList<String>(), shownOwners(owners, front = "t9", all = false, ::project))
+    assertEquals(listOf(projectOwner("/p/s")), shownOwners(owners, front = projectOwner("/p/s"), all = false, ::project))
+    assertEquals(emptyList<String>(), shownOwners(owners, front = null, all = false, ::project))
+    // Every terminal that is open: those of a project together, the projects in the order of their first terminal, the project's own after its threads.
+    assertEquals(listOf("t2", projectOwner("/p/s"), "t1", "t3"), shownOwners(owners, front = "t1", all = true, ::project))
+    assertEquals("/p/s", ownerProject(projectOwner("/p/s")))
+    assertNull(ownerProject("t1"))
+  }
+
+  @Test
+  fun `the colour dot of the project is drawn only when the terminals are of more than one project`() {
+    assertFalse(terminalDots(listOf("/p/j3", "/p/j3", null)))
+    assertTrue(terminalDots(listOf("/p/j3", "/p/s")))
+    assertFalse(terminalDots(emptyList()))
+  }
+
+  private val backend = j3.repos.Repo("/p/s/backend", "/p/s", "backend", j3.repos.RepoKind.SIBLING)
+  private val later = j3.repos.Repo("/p/s/backend/libs/later", "/p/s", "backend/libs/later", j3.repos.RepoKind.SUBMODULE, parent = backend.root, initialised = false)
+  private val web = j3.repos.Repo("/p/s/web", "/p/s", "web", j3.repos.RepoKind.SIBLING)
+  private val repos = mapOf("/p/s" to listOf(backend, later, web), "/p/j3" to listOf(j3.repos.Repo("/p/j3", "/p/j3", "j3", j3.repos.RepoKind.SELF)))
+
+  @Test
+  fun `a new terminal starts in the folder of the thread in front, with the repositories of a folder of several to choose from`() {
+    assertEquals(listOf(NewTerminal("/w/fix", "t1", "/w/fix")), newTerminals(TerminalFront("t1", "/w/fix", "/p/j3", worktree = true), null, listOf("/p/j3", "/p/s"), repos))
+    assertEquals(listOf(NewTerminal("/p/j3", "t1", "/p/j3")), newTerminals(TerminalFront("t1", "/p/j3", "/p/j3", worktree = false), "/p/s", listOf("/p/j3", "/p/s"), repos))
+    assertEquals(
+      listOf(NewTerminal("/p/s", "t2", "s"), NewTerminal("/p/s/backend", "t2", "backend"), NewTerminal("/p/s/web", "t2", "web")),
+      newTerminals(TerminalFront("t2", "/p/s", "/p/s", worktree = false), null, listOf("/p/j3", "/p/s"), repos),
+    )
+  }
+
+  @Test
+  fun `with no thread in front a new terminal is of the project of the filter, and with no filter of a project to choose`() {
+    assertEquals(
+      listOf(NewTerminal("/p/s", projectOwner("/p/s"), "s"), NewTerminal("/p/s/backend", projectOwner("/p/s"), "backend"), NewTerminal("/p/s/web", projectOwner("/p/s"), "web")),
+      newTerminals(null, "/p/s", listOf("/p/j3", "/p/s"), repos),
+    )
+    assertEquals(listOf(NewTerminal("/p/j3", projectOwner("/p/j3"), "/p/j3")), newTerminals(null, "/p/j3", listOf("/p/j3", "/p/s"), repos))
+    assertEquals(listOf(NewTerminal("/p/j3", projectOwner("/p/j3"), "j3"), NewTerminal("/p/s", projectOwner("/p/s"), "s")), newTerminals(null, null, listOf("/p/j3", "/p/s"), repos))
+    // A filter that is no project, and no project at all: there is no folder to start in.
+    assertEquals(emptyList<NewTerminal>(), newTerminals(null, "no project", listOf("/p/j3"), repos))
+    assertEquals(emptyList<NewTerminal>(), newTerminals(null, null, emptyList(), repos))
+  }
 }

@@ -177,3 +177,65 @@ fun <K> diffWanted(showing: Boolean, key: K?): K? = key.takeIf { showing }
  * what Changes needs: the list of the scope, the branch to compare with, and the marks of the viewed files.
  */
 fun windowsRead(shown: Set<J3Window>, diffTab: Boolean): Set<J3Window> = if (diffTab) shown + J3Window.CHANGES else shown
+
+/**
+ * The name of the tab of a terminal: the shell, and the title of its [thread] in two words, `zsh · Fix paste`. A
+ * terminal that belongs to a [project] and to no thread says the name of the project folder. Fixed when the
+ * terminal starts.
+ */
+fun terminalTabName(shell: String, thread: String?, project: String?): String {
+  val words = thread?.trim()?.split(Regex("\\s+"))?.filter { it.isNotEmpty() }?.take(2)?.joinToString(" ")?.takeIf { it.isNotEmpty() }
+  val of = words ?: project?.takeIf { thread == null }?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotEmpty() }
+  return if (of == null) shell else "$shell · $of"
+}
+
+private const val PROJECT_OWNER = "project:"
+
+/** The owner of the terminals that belong to the project folder [project] and to no thread: they end when j3 closes. */
+fun projectOwner(project: String): String = PROJECT_OWNER + project
+
+/** The project folder of an owner that is a project; null for the id of a thread. */
+fun ownerProject(owner: String): String? = owner.takeIf { it.startsWith(PROJECT_OWNER) }?.removePrefix(PROJECT_OWNER)
+
+/**
+ * The owners whose terminals the window lists, among the [owners] that have one, in the order they first opened
+ * one. Without [all]: the owner in [front] alone, which is the thread in front, or the project of the filter with
+ * no thread in front. With [all], the switch All threads: every owner, those of one project together, the threads
+ * before the project's own. [projectOf] gives the project of an owner. A terminal that is not listed is hidden: it
+ * runs on, in the folder it started in.
+ */
+fun shownOwners(owners: List<String>, front: String?, all: Boolean, projectOf: (String) -> String?): List<String> {
+  if (!all) return owners.filter { it == front }
+  val projects = owners.map(projectOf).distinct()
+  return owners.sortedWith(compareBy({ projects.indexOf(projectOf(it)) }, { if (ownerProject(it) != null) 1 else 0 }))
+}
+
+/** Whether the tabs carry the colour dot of their project: only when the terminals that are open are of more than one. */
+fun terminalDots(projects: Collection<String?>): Boolean = projects.filterNotNull().distinct().size > 1
+
+/** The thread in front, for a new terminal: its folder, its project, and whether it works in a worktree of its own. */
+data class TerminalFront(val threadId: String, val folder: String, val project: String, val worktree: Boolean)
+
+/** A folder that a new terminal can start in. [owner] is whose terminal it is then, and [label] what the menu of `+` says. */
+data class NewTerminal(val folder: String, val owner: String, val label: String)
+
+/**
+ * Where `+` can start a terminal. With a thread in [front]: its folder, and the terminal is the thread's. With none:
+ * the project of the [filter], or with no filter each of the [projects], and the terminal is the project's. In a
+ * project folder of several repositories ([repos]) the folder comes first and each initialised repository after
+ * it. One answer starts at once, several are a menu, and none means there is no folder to start in.
+ */
+fun newTerminals(front: TerminalFront?, filter: String?, projects: List<String>, repos: Map<String, List<j3.repos.Repo>>): List<NewTerminal> {
+  fun name(folder: String) = folder.trimEnd('/').substringAfterLast('/').ifEmpty { folder }
+  fun inProject(project: String, owner: String): List<NewTerminal> {
+    val inside = repos[project].orEmpty().filter { it.initialised && it.kind != j3.repos.RepoKind.SUBMODULE && it.root != project }
+    return listOf(NewTerminal(project, owner, name(project))) + inside.map { NewTerminal(it.root, owner, it.name) }
+  }
+  val found = when {
+    front != null -> if (front.worktree || front.folder != front.project) listOf(NewTerminal(front.folder, front.threadId, name(front.folder))) else inProject(front.project, front.threadId)
+    filter != null -> if (filter in projects) inProject(filter, projectOwner(filter)) else emptyList()
+    else -> projects.map { NewTerminal(it, projectOwner(it), name(it)) }
+  }
+  // One folder is no choice: it is said by its path.
+  return if (found.size == 1) found.map { it.copy(label = it.folder) } else found
+}

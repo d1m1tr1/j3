@@ -1525,6 +1525,54 @@ internal class DevCommands : ProjectActivity {
         delay(1200)
         LOG.info("j3 dev dev-many changes commit: before=[$before] picked=[$picked] pressed=$pressed after=[$after] status=[$status] picture=[${withContext(Dispatchers.EDT) { changes.commitArea().describe() }}]")
       }
+      "terminal" -> {
+        val terminals = project.service<j3.ui.panel.ThreadTerminals>()
+        val threads = project.service<j3.ui.ThreadsController>()
+        showWindow(project, j3.ui.windows.J3Window.TERMINAL)
+        delay(1500)
+        val window = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.let { j3.ui.windows.TerminalWindow.of(it) } }
+        if (window == null) {
+          LOG.info("j3 dev dev-many terminal: no Terminal window")
+          return
+        }
+        suspend fun seen() = withContext(Dispatchers.EDT) { window.describe() }
+        withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFiles.forEach { FileEditorManager.getInstance(project).closeFile(it) } }
+        // No thread in front and no filter: a project to choose. With the filter: the folder, then each repository.
+        threads.showProject(null)
+        delay(2000)
+        val noFilter = withContext(Dispatchers.EDT) { window.newChoices().map { it.label } }
+        threads.showProject(folder)
+        delay(2000)
+        val ofProject = withContext(Dispatchers.EDT) { window.newChoices() }
+        // A terminal of the project, in its repository web.
+        withContext(Dispatchers.EDT) { ofProject.firstOrNull { it.label == "web" }?.let { window.start(it) } }
+        delay(4000)
+        val projectTerminal = seen()
+        // A thread of the project and a thread of another project, each with a terminal of its own.
+        val first = sessions.store.create(folder, AgentDefinitions.replay.id, null, "Fix paste into the composer")
+        rememberDevThread(first.id)
+        withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(first.id), true) }
+        delay(2500)
+        val inThread = withContext(Dispatchers.EDT) { window.newChoices().map { it.label } }
+        project.service<j3.ui.panel.ThreadPanelController>().openTerminal(first.id)
+        delay(4000)
+        val ofFirst = seen()
+        val other = sessions.store.create("$folder/backend", AgentDefinitions.replay.id, null, "Serve the routes now")
+        rememberDevThread(other.id)
+        J3Projects().add("$folder/backend")
+        withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(other.id), true) }
+        delay(2500)
+        project.service<j3.ui.panel.ThreadPanelController>().openTerminal(other.id)
+        delay(4000)
+        val ofOther = seen()
+        fun folders() = terminals.owners().flatMap { owner -> terminals.of(owner).map { owner.take(12) to it.name } }
+        val before = withContext(Dispatchers.EDT) { folders() }
+        withContext(Dispatchers.EDT) { window.listAll(true) }
+        delay(2000)
+        val all = seen()
+        val same = withContext(Dispatchers.EDT) { folders() } == before
+        LOG.info("j3 dev dev-many terminal: noFilter=$noFilter filter=${ofProject.map { it.label }} projectTerminal=[$projectTerminal] inThread=$inThread thread=[$ofFirst] otherThread=[$ofOther] allThreads=[$all] noneMoved=$same")
+      }
       "init" -> {
         // A thread of the repository backend in a worktree of its own: git makes a worktree without its submodules.
         val backend = "$folder/backend"

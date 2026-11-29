@@ -56,6 +56,8 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   }
 
   private fun alive(threadId: String): Boolean {
+    // A terminal of a project, with no thread, ends when j3 closes.
+    if (j3.ui.windows.ownerProject(threadId) != null) return true
     val thread = sessions.store.get(threadId)
     return thread != null && thread.state != ThreadState.SETTLED && !sessions.isDeleting(threadId)
   }
@@ -64,6 +66,44 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   fun shown(threadId: String): TerminalEntry<RunningTerminal>? = book.shown(threadId)
   fun select(threadId: String, id: Int) = book.select(threadId, id)
   fun close(threadId: String, id: Int) = book.close(threadId, id)
+
+  /** Every owner with a terminal, in the order each first opened one. */
+  fun owners(): List<String> = book.threads().toList()
+
+  /** Whose terminal [id] is. */
+  fun ownerOf(id: Int): String? = book.ownerOf(id)
+
+  /**
+   * Starts a terminal named [name] in [folder] for [owner]: a project with no thread, or a thread that asks for a
+   * repository of its project folder. The folder is looked at off the UI thread, and no terminal starts in a
+   * folder that is not there. [then] runs on the UI thread with the terminal, or with null.
+   */
+  fun openIn(owner: String, folder: String, name: String, then: (TerminalEntry<RunningTerminal>?) -> Unit = {}) {
+    scope.launch {
+      val there = withContext(Dispatchers.IO) { Files.isDirectory(Path.of(folder)) }
+      withContext(Dispatchers.EDT) {
+        val entry = when {
+          project.isDisposed || !alive(owner) -> null
+          !there -> {
+            _problem.value = owner to "The folder $folder is not there, so no terminal was started."
+            null
+          }
+          else -> try {
+            _problem.value = null
+            book.open(owner, folder, name)
+          }
+          catch (e: Exception) {
+            _problem.value = owner to "The terminal could not be started: ${e.message ?: e.javaClass.simpleName}"
+            null
+          }
+        }
+        then(entry)
+      }
+    }
+  }
+
+  /** The user's shell as a tab is named after it. */
+  fun shell(): String = shellName()
 
   /**
    * Starts a terminal for the thread [threadId] in its folder, named [name] or after the shell. With a [command],
@@ -89,7 +129,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
           }
           else -> try {
             _problem.value = null
-            book.open(threadId, folder, name ?: j3.ui.windows.shellTabName(shellName(), folder)).also { if (command != null) it.widget.widget.sendCommandToExecute(command) }
+            book.open(threadId, folder, name ?: j3.ui.windows.terminalTabName(shellName(), sessions.store.get(threadId)?.title, null)).also { if (command != null) it.widget.widget.sendCommandToExecute(command) }
           }
           catch (e: Exception) {
             _problem.value = threadId to "The terminal could not be started: ${e.message ?: e.javaClass.simpleName}"

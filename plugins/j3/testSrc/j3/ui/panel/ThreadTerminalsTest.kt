@@ -200,4 +200,26 @@ class ThreadTerminalsTest {
     stubborn.terminalGone()
     stubborn.arrived("x")
   }
+
+  @Test
+  fun `to list the terminals of every thread, or of one thread again, starts and ends nothing and moves no terminal`() {
+    val book = book()
+    val a = book.open("A", "/work/a", "zsh · a")
+    val b = book.open("B", "/work/b", "zsh · b")
+    val ofProject = book.open(j3.ui.windows.projectOwner("/p/s"), "/p/s", "zsh · s")
+    val projects = mapOf("A" to "/p/j3", "B" to "/p/s")
+    fun listed(front: String?, all: Boolean) =
+      j3.ui.windows.shownOwners(book.threads().toList(), front, all) { j3.ui.windows.ownerProject(it) ?: projects[it] }.flatMap { owner -> book.of(owner) }
+    assertEquals(listOf(a), listed("A", all = false))
+    assertEquals(listOf(a, b, ofProject), listed("A", all = true))
+    assertEquals(listOf(b), listed("B", all = false))
+    assertEquals(listOf(ofProject), listed(j3.ui.windows.projectOwner("/p/s"), all = false))
+    assertEquals(emptyList<TerminalEntry<Fake>>(), listed(null, all = false))
+    // Three terminals were started, each in its folder, and none was ended or started again.
+    assertEquals(listOf("/work/a", "/work/b", "/p/s"), started.map { it.workDir })
+    assertEquals(listOf(0, 0, 0), started.map { it.ended })
+    assertEquals("A", book.ownerOf(a.id))
+    assertEquals(j3.ui.windows.projectOwner("/p/s"), book.ownerOf(ofProject.id))
+    assertNull(book.ownerOf(999))
+  }
 }

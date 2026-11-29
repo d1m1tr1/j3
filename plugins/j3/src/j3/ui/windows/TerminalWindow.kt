@@ -35,13 +35,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import javax.swing.JComponent
 
-/** The Terminal window, in the bottom group of the left stripe: the terminals of the thread in front. */
+/** The Terminal window, in the bottom group of the left stripe: the terminals of the thread in front, or of every thread. */
 internal class TerminalWindowFactory : ToolWindowFactory, DumbAware {
   override suspend fun isApplicableAsync(project: Project): Boolean = J3Workspace.isWorkspace(project)
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
     val controller = project.service<ThreadPanelController>()
-    val window = TerminalWindow(project, toolWindow, controller.state, project.service<ThreadTerminals>(), { controller.visible.value }, controller::selectedThreadId)
+    val threads = project.service<j3.ui.ThreadsController>()
+    val window = TerminalWindow(project, toolWindow, controller.state, project.service<ThreadTerminals>(), { controller.visible.value }, controller::selectedThreadId,
+                                filter = threads.projectFilter, projects = { threads.projectChoices().mapNotNull { it.path } })
     toolWindow.component.putClientProperty(WINDOW, window)
     Disposer.register(toolWindow.disposable, window)
   }
@@ -83,6 +85,10 @@ internal class TerminalWindow(
   private val visibleThread: () -> String?,
   /** The thread the window is about at this moment. What it shows follows that thread by a moment. */
   private val currentThread: () -> String?,
+  /** The project of the filter of the thread list; null for all projects. */
+  private val filter: StateFlow<String?> = kotlinx.coroutines.flow.MutableStateFlow(null),
+  /** The project folders, as they are kept in memory. */
+  private val projects: () -> List<String> = { emptyList() },
 ) : Disposable {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private val manager = toolWindow.contentManager
@@ -95,40 +101,75 @@ internal class TerminalWindow(
   /** True while the tabs are made to follow the terminals: a tab that goes then is not closed by the user. */
   private var syncing = false
 
+  /** The switch All threads: every open terminal is listed, by project and thread. Off: those of the thread in front. */
+  private val allThreads = kotlinx.coroutines.flow.MutableStateFlow(false)
+  private val sessions get() = j3.sessions.ThreadSessions.getInstance()
+
+  /** Whose terminals the window lists with the switch off: the thread in front, else the project of the filter. */
+  private fun frontOwner(): String? = thread?.threadId ?: filter.value?.takeIf { it in projects() }?.let { projectOwner(it) }
+
+  /** The project folder of an owner: its own for a project, and that of its thread. From memory. */
+  private fun projectOf(owner: String): String? = ownerProject(owner) ?: sessions.store.get(owner)?.projectPath
+
+  /** Where `+` can start a terminal now ([newTerminals]). */
+  private fun choices(): List<NewTerminal> {
+    val now = shownThread()?.let { sessions.store.get(it) }
+    // A thread is in front and the window has not caught up with it: a press then starts nothing.
+    if (thread != null && now == null) return emptyList()
+    val front = now?.let { TerminalFront(it.id, it.workDir, it.projectPath, it.worktreePath != null) }
+    return newTerminals(front, filter.value, projects(), j3.repos.RepoService.getInstance().lists())
+  }
+
   init {
-    toolWindow.setTitleActions(listOf(object : DumbAwareAction("Add Selection to Message", "Put the text selected in the terminal into the message of the thread", J3Icons.AddToMessage) {
+    val addSelectionAction = object : DumbAwareAction("Add Selection to Message", "Put the text selected in the terminal into the message of the thread", J3Icons.AddToMessage) {
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
       override fun update(e: AnActionEvent) {
         e.presentation.isEnabled = shownThread()?.let { terminals.shown(it) } != null
       }
 
       override fun actionPerformed(e: AnActionEvent) = addSelection()
-    }))
+    }
     (toolWindow as? ToolWindowEx)?.setTabActions(object : DumbAwareAction("New Terminal", "New terminal in the thread's folder", AllIcons.General.Add) {
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
       override fun update(e: AnActionEvent) {
-        e.presentation.isEnabled = shownThread() != null
+        val offered = choices()
+        e.presentation.isEnabled = offered.isNotEmpty()
+        e.presentation.description = when {
+          offered.isEmpty() -> "New terminal: open a thread or add a project first"
+          offered.size == 1 -> "New terminal in ${offered.single().folder}"
+          else -> "New terminal: choose the folder"
+        }
       }
 
-      override fun actionPerformed(e: AnActionEvent) = newTerminal()
+      override fun actionPerformed(e: AnActionEvent) = newTerminal(e.inputEvent?.component as? JComponent)
     })
+    toolWindow.setTitleActions(listOf(
+      object : com.intellij.openapi.project.DumbAwareToggleAction("All Threads", "List the terminals of every thread and project, not only those of the thread in front", AllIcons.Actions.ShowAsTree) {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        override fun isSelected(e: AnActionEvent) = allThreads.value
+        override fun setSelected(e: AnActionEvent, state: Boolean) {
+          allThreads.value = state
+        }
+      },
+      addSelectionAction,
+    ))
     manager.addContentManagerListener(object : ContentManagerListener {
       override fun contentRemoved(event: ContentManagerEvent) {
         if (syncing) return
         val id = event.content.getUserData(TERMINAL_ID) ?: return
         // The user closed the tab: its terminal ends, with its shell.
-        thread?.threadId?.let { terminals.close(it, id) }
+        terminals.ownerOf(id)?.let { terminals.close(it, id) }
       }
 
       override fun selectionChanged(event: ContentManagerEvent) {
         if (syncing || event.operation != ContentManagerEvent.ContentOperation.add) return
         val id = event.content.getUserData(TERMINAL_ID) ?: return
-        shownThread()?.let { terminals.select(it, id) }
+        terminals.ownerOf(id)?.let { terminals.select(it, id) }
       }
     })
     (toolWindow as? ToolWindowEx)?.emptyText?.text = "Open a thread to use a terminal in its folder."
     scope.launch {
-      combine(threadState, terminals.revision, terminals.problem) { thread, _, _ -> thread }.collect { render(it) }
+      combine(threadState, terminals.revision, terminals.problem, filter, allThreads) { thread, _, _, _, _ -> thread }.collect { render(it) }
     }
   }
 
@@ -144,7 +185,8 @@ internal class TerminalWindow(
 
   /** A line for whoever checks the window without looking at it. */
   fun describe(): String =
-    "tabs=${tabs().map { it.displayName }} shown=${thread?.threadId?.let { terminals.shown(it)?.name }} selected=${manager.selectedContent?.displayName} " +
+    "tabs=${tabs().map { (if (it.icon != null) "● " else "") + it.displayName }} shown=${frontOwner()?.let { terminals.shown(it)?.name }} selected=${manager.selectedContent?.displayName} " +
+    "all=${allThreads.value} new=${choices().map { it.label }} " +
     "message='${if (tabs().isEmpty()) message else ""}' status='$status'"
 
   private fun tabs(): List<Content> = manager.contents.filter { it.getUserData(TERMINAL_ID) != null }
@@ -152,14 +194,19 @@ internal class TerminalWindow(
   private fun render(state: ThreadPanelState?) {
     if (thread?.threadId != state?.threadId) status = ""
     thread = state
-    val entries = state?.let { terminals.of(it.threadId) }.orEmpty()
-    val shown = state?.let { terminals.shown(it.threadId) }
-    val problem = terminals.problem.value?.takeIf { it.first == state?.threadId }?.second
+    val front = frontOwner()
+    val owners = shownOwners(terminals.owners(), front, allThreads.value, ::projectOf)
+    val entries = owners.flatMap { terminals.of(it) }
+    val shown = front?.let { terminals.shown(it) }
+    val problem = terminals.problem.value?.takeIf { it.first == front }?.second
     message = when {
-      state == null -> "Open a thread to use a terminal in its folder."
       problem != null -> problem
-      else -> "No terminal yet. Press + to start a shell in ${state.folder}."
+      state != null -> "No terminal yet. Press + to start a shell in ${state.folder}."
+      front != null -> "No terminal yet. Press + to start a shell in ${ownerProject(front)}."
+      else -> "Open a thread to use a terminal in its folder, or press + to start one in a project."
     }
+    // The colour dot of the project, when the terminals that are open are of more than one.
+    val dots = terminalDots(terminals.owners().map(::projectOf))
     (toolWindow as? ToolWindowEx)?.emptyText?.text = message
     syncing = true
     try {
@@ -172,6 +219,13 @@ internal class TerminalWindow(
         if (tabs().any { it.getUserData(TERMINAL_ID) == entry.id }) continue
         manager.addContent(terminalTab({ component, name -> manager.factory.createContent(component, name, false) }, entry.widget.widget.component, entry.name, entry.id))
       }
+      for (tab in tabs()) {
+        val project = tab.getUserData(TERMINAL_ID)?.let { terminals.ownerOf(it) }?.let(::projectOf)
+        val dot = if (dots && project != null) projectDotIcon(project) else null
+        // First that the icon is drawn, then the icon: the tab is drawn again when its icon changes.
+        tab.putUserData(ToolWindow.SHOW_CONTENT_ICON, dot != null)
+        if (tab.icon !== dot && !(tab.icon is ProjectDot && dot is ProjectDot && (tab.icon as ProjectDot).project == dot.project)) tab.icon = dot
+      }
       val wanted = tabs().firstOrNull { it.getUserData(TERMINAL_ID) == shown?.id }
       if (wanted != null && manager.selectedContent !== wanted) manager.setSelectedContent(wanted)
     }
@@ -183,9 +237,35 @@ internal class TerminalWindow(
   /** The thread the window shows, when the j3 window is still about it: a click in the moment after a change of thread acts on nothing. */
   private fun shownThread(): String? = thread?.threadId?.takeIf { it == currentThread() }
 
-  private fun newTerminal() {
-    val id = shownThread() ?: return
-    terminals.open(id) { it?.widget?.widget?.requestFocus() }
+  /** Starts a terminal where `+` says: at once in the one folder there is, and after a pick when there are several. */
+  private fun newTerminal(under: JComponent?) {
+    val offered = choices()
+    if (offered.size <= 1) {
+      offered.singleOrNull()?.let { start(it) }
+      return
+    }
+    val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
+    for (choice in offered) group.add(object : DumbAwareAction(choice.label, choice.folder, null) {
+      override fun actionPerformed(e: AnActionEvent) = start(choice)
+    })
+    val context = com.intellij.ide.DataManager.getInstance().getDataContext(under ?: toolWindow.component)
+    val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
+      .createActionGroupPopup("New Terminal In", group, context, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+    if (under != null) popup.showUnderneathOf(under) else popup.showInCenterOf(toolWindow.component)
+  }
+
+  /** Starts the terminal of [choice]. For the dev commands too. */
+  fun start(choice: NewTerminal) {
+    val thread = sessions.store.get(choice.owner)
+    // The folder of the thread itself: started as every terminal of a thread is, in the folder the thread has then.
+    if (thread != null && choice.folder == thread.workDir) terminals.open(choice.owner) { it?.widget?.widget?.requestFocus() }
+    else terminals.openIn(choice.owner, choice.folder, terminalTabName(terminals.shell(), null, choice.folder)) { it?.widget?.widget?.requestFocus() }
+  }
+
+  /** Where `+` can start a terminal now, and the switch All threads, for the dev commands. */
+  fun newChoices(): List<NewTerminal> = choices()
+  fun listAll(on: Boolean) {
+    allThreads.value = on
   }
 
   private fun say(text: String) {
@@ -208,3 +288,23 @@ internal class TerminalWindow(
     }
   }
 }
+
+/** A dot in the colour of the project at [project], as the thread list draws it: round, 8 px. */
+private class ProjectDot(val project: String) : javax.swing.Icon {
+  private val color = project.trimEnd('/').substringAfterLast('/').ifEmpty { project }.let { name -> j3.ui.J3Palette.projects[j3.ui.projectColor(name)].let { com.intellij.ui.JBColor(it.light, it.dark) } }
+  override fun getIconWidth() = com.intellij.util.ui.JBUI.scale(8)
+  override fun getIconHeight() = com.intellij.util.ui.JBUI.scale(8)
+  override fun paintIcon(c: java.awt.Component?, g: java.awt.Graphics, x: Int, y: Int) {
+    val g2 = g.create() as java.awt.Graphics2D
+    try {
+      g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+      g2.color = color
+      g2.fillOval(x, y, iconWidth, iconHeight)
+    }
+    finally {
+      g2.dispose()
+    }
+  }
+}
+
+private fun projectDotIcon(project: String): ProjectDot = ProjectDot(project)

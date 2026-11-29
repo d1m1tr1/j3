@@ -16,7 +16,9 @@ fun terminalName(wanted: String, taken: List<String>): String {
 }
 
 /**
- * Which terminals each thread has, and which one it shows. [start] makes a terminal in a folder; [end] ends one, with
+ * Which terminals each owner has, and which one it shows. An owner is a thread, by its id, or a project folder with
+ * no thread ([j3.ui.windows.projectOwner]). A terminal stays its owner's and in its folder for as long as it runs:
+ * the window lists and hides terminals, and moves none. [start] makes a terminal in a folder; [end] ends one, with
  * its shell. A terminal is ended exactly once: when it is closed, when its thread loses its terminals, or when the
  * book is closed. Not safe for use from several threads: the owner uses it on the UI thread.
  */
@@ -32,6 +34,9 @@ class TerminalBook<W>(private val start: (workDir: String) -> W, private val end
   fun threads(): Set<String> = terminals.keys.toSet()
 
   fun of(threadId: String): List<TerminalEntry<W>> = terminals[threadId]?.toList().orEmpty()
+
+  /** Whose terminal [id] is: the id of a thread, or the owner that is a project ([j3.ui.windows.projectOwner]). Null for no terminal of the book. */
+  fun ownerOf(id: Int): String? = terminals.entries.firstOrNull { (_, mine) -> mine.any { it.id == id } }?.key
 
   /** The terminal [threadId] shows: the one picked, or its newest. Null when it has none. */
   fun shown(threadId: String): TerminalEntry<W>? {
