@@ -312,11 +312,59 @@ fun diffSides(code: String): List<DiffSide?> {
  */
 fun namesFunctions(fileName: String): Boolean = fileName.endsWith(".kt") || fileName.endsWith(".kts")
 
-/** `fun`, then perhaps types of its own and the type it is on, then the name, then `(`. All on one line. */
-private val KOTLIN_FUNCTION = Regex("""\bfun[ \t]+(?:<[^>\n]*>[ \t]*)?(?:[A-Za-z_][\w.<>?, ]*\.)?([A-Za-z_]\w*)[ \t]*\(""")
+/** How far the search for one name looks past its `fun`: a declaration longer than this before its `(` has no coloured name. */
+private const val NAME_SCAN = 200
 
-/** Where the names of the functions stand that the Kotlin text [code] declares, in order. */
-fun declaredFunctions(code: String): List<IntRange> = KOTLIN_FUNCTION.findAll(code).mapNotNull { it.groups[1]?.range }.toList()
+private fun isWord(char: Char): Boolean = char.isLetterOrDigit() || char == '_'
+
+/**
+ * Where the names of the functions stand that the Kotlin text [code] declares, in order: `fun`, then perhaps types
+ * of its own in `<>`, perhaps the type it is on and a dot, then the name, then `(`, all on one line. Lines too long
+ * to colour are passed over. The work is bounded for each `fun`, so it grows with the length of the text only.
+ */
+fun declaredFunctions(code: String): List<IntRange> {
+  val lexed = withoutLongLines(code)
+  val text = lexed.text
+  val found = ArrayList<IntRange>()
+  var from = 0
+  while (true) {
+    val at = text.indexOf("fun", from)
+    if (at < 0) break
+    from = at + 3
+    if (at > 0 && isWord(text[at - 1])) continue
+    var i = at + 3
+    while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
+    if (i == at + 3) continue
+    if (i < text.length && text[i] == '<') {
+      // Its own types, which may have types in them.
+      val limit = minOf(text.length, i + NAME_SCAN)
+      var depth = 0
+      var j = i
+      while (j < limit && text[j] != '\n') {
+        if (text[j] == '<') depth++
+        if (text[j] == '>' && --depth == 0) break
+        j++
+      }
+      if (j >= limit || text[j] != '>') continue
+      i = j + 1
+      while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
+    }
+    val limit = minOf(text.length, i + NAME_SCAN)
+    var j = i
+    while (j < limit && (isWord(text[j]) || text[j] in ".<>?, ")) j++
+    if (j >= limit || text[j] != '(') continue
+    var end = j
+    while (end > i && text[end - 1] == ' ') end--
+    var begin = end
+    while (begin > i && isWord(text[begin - 1])) begin--
+    // The name is all that stands there, or what follows the dot after the type the function is on.
+    if (begin == end || text[begin].isDigit() || (begin > i && text[begin - 1] != '.')) continue
+    val (first, last) = lexed.original(begin, end)
+    found += first until last
+    from = j
+  }
+  return found
+}
 
 /**
  * [spans] with those of [extra] that touch none of them: what a highlighter coloured stays as it is, so a word in a

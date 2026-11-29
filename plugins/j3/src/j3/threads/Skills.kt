@@ -98,14 +98,14 @@ private const val SKILL_TEXT_MAX = 1_000_000
  * and when the path is no longer what it was. Every folder on the way is opened from the folder above it and no
  * link is followed, the file's own name included: between the lookup and the click a folder may have become a link
  * to another place, and what lies there is never read. What is shown is the text read here, not the path opened
- * again. Reads the file: not for the UI thread.
+ * again. On a system that cannot open folders that way nothing is read. Reads the file: not for the UI thread.
  */
 fun skillText(file: Path, max: Int = SKILL_TEXT_MAX): String? {
   val root = file.root ?: return null
   val names = (0 until file.nameCount).map { file.getName(it).toString() }
   if (names.isEmpty() || names.any { '/' in it }) return null
   return try {
-    val bytes = j3.changes.readInside(root, names.joinToString("/")) { j3.changes.firstBytes(it, max + 1) }
+    val bytes = j3.changes.readInside(root, names.joinToString("/"), strict = true) { j3.changes.firstBytes(it, max + 1) }
     if (bytes.size > max) null else String(bytes, Charsets.UTF_8)
   }
   catch (_: IOException) {

@@ -274,4 +274,22 @@ class CodeHighlightTest {
     assertEquals(true, namesFunctions("a.kts"))
     for (file in listOf("a.ts", "a.java", "a.swift", DIFF_FILE, "Makefile", "kt")) assertEquals(false, namesFunctions(file), file)
   }
+
+  @Test
+  fun `the search for names is bounded on a text made to be slow, and passes over lines too long to colour`() {
+    // Each `fun` is followed by a long run that could be a type and never ends in a name: the work stays linear.
+    val hostile = "fun ".repeat(49_000)
+    val started = System.nanoTime()
+    assertEquals(emptyList<IntRange>(), declaredFunctions(hostile))
+    val wide = "fun " + "a, ".repeat(1_500) + "\n"
+    declaredFunctions(wide.repeat(40))
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 3_000, "took ${(System.nanoTime() - started) / 1_000_000} ms")
+    // A name on a line over the limit is not looked for; one after that line is found where it stands in the code.
+    val long = "val x = \"" + "y".repeat(HIGHLIGHT_MAX_LINE) + "\"; fun hidden() {}\nfun shown() {}"
+    val found = declaredFunctions(long)
+    assertEquals(listOf("shown"), found.map { long.substring(it.first, it.last + 1) })
+    // A type of its own that has a type in it.
+    val nested = "fun <T : Comparable<T>> choose(value: T) = value"
+    assertEquals(listOf("choose"), declaredFunctions(nested).map { nested.substring(it.first, it.last + 1) })
+  }
 }

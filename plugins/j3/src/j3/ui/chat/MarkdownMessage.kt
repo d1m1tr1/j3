@@ -69,26 +69,23 @@ internal class CardMarkdown(val styling: MarkdownStyling, val renderer: Markdown
 
 internal val LocalCardMarkdown = androidx.compose.runtime.compositionLocalOf<CardMarkdown?> { null }
 
-/** The headings of a message, or of a card when [inCard], as [headingLook] says them. */
+/** The headings of a card, as [headingLook] says them. */
 @OptIn(ExperimentalJewelApi::class)
-private fun headings(base: androidx.compose.ui.text.TextStyle, inCard: Boolean, ruleColor: Color): MarkdownStyling.Heading {
+private fun cardHeadings(base: androidx.compose.ui.text.TextStyle): MarkdownStyling.Heading {
   val body = base.fontSize.value
-  fun look(level: Int) = headingLook(level, inCard, body)
+  fun look(level: Int) = headingLook(level, inCard = true, body)!!
   fun inlines(look: HeadingLook) = org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(
     base.copy(fontSize = look.size.sp, lineHeight = (look.size * 1.25f).sp, fontWeight = if (look.bold) FontWeight.SemiBold else null),
   )
-  fun width(look: HeadingLook) = if (look.rule) 1.dp else 0.dp
-  fun color(look: HeadingLook) = if (look.rule) ruleColor else Color.Unspecified
-  fun gap(look: HeadingLook, gap: Int) = if (look.rule) gap.dp else 0.dp
   fun padding(look: HeadingLook) = androidx.compose.foundation.layout.PaddingValues(top = look.above.dp, bottom = look.below.dp)
-  val h1 = look(1); val h2 = look(2); val h3 = look(3); val h4 = look(4); val h5 = look(5); val h6 = look(6)
+  val none = Color.Unspecified
   return MarkdownStyling.Heading(
-    MarkdownStyling.Heading.H1(inlines(h1), width(h1), color(h1), gap(h1, 10), padding(h1)),
-    MarkdownStyling.Heading.H2(inlines(h2), width(h2), color(h2), gap(h2, 6), padding(h2)),
-    MarkdownStyling.Heading.H3(inlines(h3), width(h3), color(h3), gap(h3, 0), padding(h3)),
-    MarkdownStyling.Heading.H4(inlines(h4), width(h4), color(h4), gap(h4, 0), padding(h4)),
-    MarkdownStyling.Heading.H5(inlines(h5), width(h5), color(h5), gap(h5, 0), padding(h5)),
-    MarkdownStyling.Heading.H6(inlines(h6), width(h6), color(h6), gap(h6, 0), padding(h6)),
+    look(1).let { MarkdownStyling.Heading.H1(inlines(it), 0.dp, none, 0.dp, padding(it)) },
+    look(2).let { MarkdownStyling.Heading.H2(inlines(it), 0.dp, none, 0.dp, padding(it)) },
+    look(3).let { MarkdownStyling.Heading.H3(inlines(it), 0.dp, none, 0.dp, padding(it)) },
+    look(4).let { MarkdownStyling.Heading.H4(inlines(it), 0.dp, none, 0.dp, padding(it)) },
+    look(5).let { MarkdownStyling.Heading.H5(inlines(it), 0.dp, none, 0.dp, padding(it)) },
+    look(6).let { MarkdownStyling.Heading.H6(inlines(it), 0.dp, none, 0.dp, padding(it)) },
   )
 }
 
@@ -107,7 +104,8 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
     // A quote and a rule in j3's own colours: the renderer's are those of a light page. The bar is 3 wide, the text
     // stands 10 from it, and nothing is drawn behind a quote. A quote in a quote has one more bar and the same text.
     return MarkdownStyling.create(
-      heading = headings(base, inCard, bar),
+      // A message keeps the headings of the renderer as they are.
+      heading = if (inCard) cardHeadings(base) else MarkdownStyling.Heading.create(),
       blockQuote = MarkdownStyling.BlockQuote(
         padding = androidx.compose.foundation.layout.PaddingValues(start = 13.dp), lineWidth = 3.dp,
         lineColor = bar, pathEffect = null,

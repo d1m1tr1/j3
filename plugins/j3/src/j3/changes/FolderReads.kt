@@ -51,11 +51,13 @@ fun linkPlace(root: Path, path: String): String? {
  * A system that cannot open a folder that way gets the file by its path, the last name not followed. What [block]
  * gave is then dropped when a folder on the way is a link after the read.
  *
+ * A [strict] read is not made that way: on such a system it fails with an [IOException].
+ *
  * The file is opened and read on a thread of its own, and [block] runs there. After [timeoutMs] the caller goes on
  * with an [IOException]: a pipe that took the place of the file after it was looked at would hold the open for good.
  */
-internal fun <T> readInside(root: Path, path: String, timeoutMs: Long = READ_LIMIT_MS, block: (SeekableByteChannel) -> T): T {
-  val reading = readers.submit(java.util.concurrent.Callable { readInsideNow(root, path, block) })
+internal fun <T> readInside(root: Path, path: String, timeoutMs: Long = READ_LIMIT_MS, strict: Boolean = false, block: (SeekableByteChannel) -> T): T {
+  val reading = readers.submit(java.util.concurrent.Callable { readInsideNow(root, path, strict, block = block) })
   try {
     return reading.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
   }
@@ -79,15 +81,18 @@ private const val READ_LIMIT_MS = 60_000L
 
 private val readers = java.util.concurrent.Executors.newCachedThreadPool { work -> Thread(work, "j3-folder-read").also { it.isDaemon = true } }
 
-private fun <T> readInsideNow(root: Path, path: String, block: (SeekableByteChannel) -> T): T {
+/** As [readInside], on this thread. Without [secure] it reads as a system does that cannot open a folder from the one above it. */
+internal fun <T> readInsideNow(root: Path, path: String, strict: Boolean = false, secure: Boolean = true, block: (SeekableByteChannel) -> T): T {
   val names = namesOf(path) ?: throw NoSuchFileException(path)
   val files = jdkFileSystem()
   val read = setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
   fun gone(): Nothing = throw NoSuchFileException(path)
   val top = try { Files.newDirectoryStream(files.getPath(root.toString())) } catch (_: java.nio.file.InvalidPathException) { gone() }
-  var opened = top as? SecureDirectoryStream<Path>
+  var opened = (top as? SecureDirectoryStream<Path>).takeIf { secure }
   if (opened == null) {
     top.close()
+    // By its path a file can be read through a link that stands on the way only for a moment: not for a strict read.
+    if (strict) throw IOException("this system cannot open a folder without following links")
     val file = root.resolve(path)
     if (!leadsThroughFolders(root, file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) gone()
     val answer = Files.newByteChannel(file, read).use(block)

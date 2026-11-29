@@ -7,20 +7,9 @@ package j3.ui.chat
 data class HeadingLook(val size: Float, val bold: Boolean, val rule: Boolean, val above: Int, val below: Int)
 
 /**
- * How a heading of [level] is drawn where the text is [body] large. In a card (the result of a check, a plan, a
- * question, a thought) every heading is one step above the text, bold, with no rule: a card is no page. Only a
- * message of the agent's has headings the size of a page, the first two with a rule under them.
+ * How a heading of [level] is drawn in a card (the result of a check, a plan, a question, a thought) where the text
+ * is [body] large: every heading is one step above the text, bold, with no rule, whatever its level. A card is no
+ * page. Null when not [inCard]: a message of the agent's own keeps the headings of the renderer, the size of a page.
  */
-fun headingLook(level: Int, inCard: Boolean, body: Float): HeadingLook {
-  if (inCard) return HeadingLook(body + 1f, bold = true, rule = false, above = 8, below = 2)
-  val at = level.coerceIn(1, 6)
-  val scale = when (at) {
-    1 -> 2f
-    2 -> 1.5f
-    3 -> 1.25f
-    4 -> 1f
-    5 -> 0.875f
-    else -> 0.85f
-  }
-  return HeadingLook(body * scale, bold = true, rule = at <= 2, above = 24, below = 16)
-}
+fun headingLook(level: Int, inCard: Boolean, body: Float): HeadingLook? =
+  if (inCard) HeadingLook(body + 1f, bold = true, rule = false, above = 8, below = 2) else null
