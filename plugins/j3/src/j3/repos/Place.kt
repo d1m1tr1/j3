@@ -91,7 +91,10 @@ fun placeOf(
   return Place.Thread(front.id, front.projectPath, worktree, if (away) ofProject else own)
 }
 
-private fun counted(repos: List<Repo>): String = when (val count = repos.count { it.initialised }) {
+/** How many repositories [repos] are, a submodule that is not initialised too: one count for Files, Git log and Details. */
+fun repoCount(repos: List<Repo>): Int = repos.size
+
+private fun counted(repos: List<Repo>): String = when (val count = repoCount(repos)) {
   0 -> "no repository"
   1 -> "1 repository"
   else -> "$count repositories"

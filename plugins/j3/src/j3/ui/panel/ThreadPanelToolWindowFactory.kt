@@ -27,6 +27,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
@@ -50,10 +52,13 @@ internal class ThreadPanelController(private val project: Project, private val s
    * The thread the windows are about: [tabThread] while it is the place under the project chooser
    * ([j3.repos.frontIsPlace]), else none. With the chooser on another project the windows show that project.
    */
-  private val selected = MutableStateFlow<String?>(null)
+  private val placeSelection = j3.repos.PlaceSelection()
 
-  /** The tab thread and the chooser that [selected] was worked out for. */
-  @Volatile private var selectedFor: Pair<String?, String?>? = null
+  /** The thread of [placeSelection], for the windows that follow it. */
+  private val selected: kotlinx.coroutines.flow.Flow<String?> = placeSelection.current.map { it.thread }.distinctUntilChanged()
+
+  /** The thread of [placeSelection] at this moment. */
+  private fun selectedNow(): String? = placeSelection.current.value.thread
 
   /** Whether the thread with this folder as its project has no project, as the file system said once. */
   private val scratchOf = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -61,7 +66,7 @@ internal class ThreadPanelController(private val project: Project, private val s
   private val _visible = MutableStateFlow<String?>(null)
 
   /** Where the store is told which thread was looked at: one at a time, off the UI thread. */
-  private val looks = Dispatchers.IO.limitedParallelism(1)
+  private val looks = ThreadLooks(sessions.store, scope) { _visible.value }
   private val _title = MutableStateFlow(j3.ui.toolbarTitle(null))
   private val _state = MutableStateFlow<ThreadPanelState?>(null)
   val state: StateFlow<ThreadPanelState?> = _state
@@ -84,7 +89,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       val thread = threadId?.let { sessions.store.get(it) }?.takeIf { !sessions.isDeleting(it.id) }
       val made = thread?.let { j3.ui.runWidget(it) }?.let { j3.ui.RunBar(thread.id, it) }
       // Only for the thread that is still selected: another one may have been selected while this was made.
-      if (selected.value == threadId) _runBar.value = made
+      if (selectedNow() == threadId) _runBar.value = made
     }
     com.intellij.ide.ActivityTracker.getInstance().inc()
   }
@@ -296,11 +301,7 @@ internal class ThreadPanelController(private val project: Project, private val s
           // in this step, and the changes of the tab in their order. The tab that came is noted only while it is in front.
           val left = (event.oldFile as? ThreadVirtualFile)?.threadId
           val came = (event.newFile as? ThreadVirtualFile)?.threadId
-          val at = System.currentTimeMillis()
-          if (left != null || came != null) scope.launch(looks) {
-            if (left != null) sessions.store.markRead(left, at, leaving = true)
-            if (came != null) sessions.store.markRead(came, at) { _visible.value == came }
-          }
+          looks.tabChanged(left, came, System.currentTimeMillis())
           // With no tab left the windows are about no thread: the welcome page never shows the last one.
           // The diff tab of a thread is that thread's: the windows are about it while the tab is in front.
           val thread = (event.newFile as? ThreadVirtualFile)?.threadId ?: (event.newFile as? j3.ui.diff.DiffTabFile)?.threadId
@@ -311,7 +312,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       tabThread.value = first
       _visible.value = first
       // The store writes a file: not in this step. Only while that tab is still in front: leaving it is told by the listener.
-      if (first != null) scope.launch(looks) { sessions.store.markRead(first) { _visible.value == first } }
+      if (first != null) looks.opened(first)
     }
     scope.launch(Dispatchers.IO) {
       // The thread of the tabs is the thread of the windows only under the project chooser: a thread of another
@@ -324,8 +325,8 @@ internal class ThreadPanelController(private val project: Project, private val s
         val next = if (thread == null) tab else tab.takeIf { j3.repos.frontIsPlace(ref, chosen) }
         // Only when both are still as they were looked at: the next look is on its way otherwise.
         if (tabThread.value == tab && filter.value == chosen) {
-          selected.value = next
-          selectedFor = tab to chosen
+          // The thread and what it was worked out for, as one value.
+          placeSelection.publish(next, tab, chosen)
         }
       }
     }
@@ -361,7 +362,7 @@ internal class ThreadPanelController(private val project: Project, private val s
         make = { (id, read) -> state(id, read?.takeIf { it.threadId == id }) },
         still = { (id, _), made -> stillShown(id, made) },
         // On the UI thread, where a thread is selected: no other thread is selected between the last look and the publishing.
-        publish = { (id, _), made -> withContext(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { if (selected.value == id) _state.value = made } },
+        publish = { (id, _), made -> withContext(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { if (selectedNow() == id) _state.value = made } },
       )
     }
     project.messageBus.connect(scope).subscribe(com.intellij.openapi.wm.ex.ToolWindowManagerListener.TOPIC, object : com.intellij.openapi.wm.ex.ToolWindowManagerListener {
@@ -378,7 +379,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       // A running time moves with the clock.
       while (true) {
         delay(RUN_BAR_EVERY_MS)
-        if (_runBar.value?.widget?.stoppable == true) publishRunBar(selected.value)
+        if (_runBar.value?.widget?.stoppable == true) publishRunBar(selectedNow())
       }
     }
     // A window that comes on screen shows the folder as it is now.
@@ -444,7 +445,7 @@ internal class ThreadPanelController(private val project: Project, private val s
    * the moment after the tab or the chooser changed ([j3.repos.actionThread]): never the thread before.
    */
   fun selectedThreadId(): String? =
-    j3.repos.actionThread(selected.value, selectedFor, tabThread.value, project.service<j3.ui.ThreadsController>().projectFilter.value)
+    placeSelection.actionThread(tabThread.value, project.service<j3.ui.ThreadsController>().projectFilter.value)
 
   private fun showToolWindow(id: String) {
     val manager = ToolWindowManager.getInstance(project)
@@ -460,8 +461,7 @@ internal class ThreadPanelController(private val project: Project, private val s
    */
   fun markUnread(threadId: String) {
     // Whether it is in front is what it is at the click. A tab that is left after the click comes after it in the queue.
-    val visible = _visible.value == threadId
-    scope.launch(looks) { sessions.store.markUnread(threadId) { visible } }
+    looks.markUnread(threadId)
   }
 
   /**
@@ -749,7 +749,7 @@ internal class ThreadPanelController(private val project: Project, private val s
    */
   fun showChange(threadId: String?, path: String, otherwise: () -> Unit) {
     scope.launch(Dispatchers.IO) {
-      val thread = (threadId ?: selected.value)?.let { sessions.store.get(it) } ?: return@launch
+      val thread = (threadId ?: selectedNow())?.let { sessions.store.get(it) } ?: return@launch
       if (Scratch.isScratch(thread.projectPath)) {
         otherwise()
         return@launch
@@ -831,7 +831,7 @@ internal class ThreadPanelController(private val project: Project, private val s
    * one, it is in the folder the state names, and the snapshot from before its last turn is the one the state has.
    */
   private fun stillShown(id: String?, made: ThreadPanelState?): Boolean {
-    if (selected.value != id) return false
+    if (selectedNow() != id) return false
     val thread = id?.let { sessions.store.get(it) }
     if (made == null || thread == null) return made == null && thread == null
     return made.threadId == thread.id && made.folder == thread.workDir && (made.scratch || made.turnSnapshot == turnSnapshotOf(thread.id))

@@ -1,0 +1,57 @@
+package j3.repos
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class ProjectChooserTest {
+  @Test
+  fun `a decision made before a pick of the user is dropped`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = null)
+    // The follower looks: thread of B is in front, the chooser is on A.
+    val seen = chooser.seen()
+    // Meanwhile the user picks C.
+    chooser.pick("/p/c", front = "t-b")
+    // The follower resumes with the decision it made against A.
+    assertFalse(chooser.follow(seen, "/p/b"))
+    assertEquals("/p/c", chooser.filter.value)
+  }
+
+  @Test
+  fun `a decision made against the chooser as it still is applies`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = null)
+    val seen = chooser.seen()
+    assertTrue(chooser.follow(seen, "/p/b"))
+    assertEquals("/p/b", chooser.filter.value)
+  }
+
+  @Test
+  fun `the thread in sight at a pick is kept with that pick`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-a")
+    assertEquals("t-a", chooser.seen().frontAtChoice)
+  }
+
+  @Test
+  fun `forgetting the thread in sight does not undo a newer pick`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-a")
+    val seen = chooser.seen()
+    chooser.pick("/p/b", front = "t-b")
+    // A look made before the second pick ends; it must not clear the second pick's thread.
+    chooser.forgetFront(seen)
+    assertEquals("t-b", chooser.seen().frontAtChoice)
+  }
+
+  @Test
+  fun `forgetting the thread in sight after the same look clears it`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-a")
+    chooser.forgetFront(chooser.seen())
+    assertNull(chooser.seen().frontAtChoice)
+  }
+}

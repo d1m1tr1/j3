@@ -148,7 +148,8 @@ fun shellTabName(shell: String, folder: String): String {
 }
 
 /** What Changes says in place of a list: with no [thread] in front, and for a thread with no project. Null when it has a list. */
-fun changesEmptyText(thread: Boolean, scratch: Boolean): String? = when {
+fun changesEmptyText(thread: Boolean, scratch: Boolean, project: String? = null): String? = when {
+  !thread && project != null -> "Open a thread of $project to see its changes."
   !thread -> "Open a thread of a project to see its changes."
   scratch -> "This thread has no repository."
   else -> null

@@ -28,7 +28,7 @@ class ChatViewModelTest {
     val store = ThreadStore()
     val id = store.create("/tmp", "replay", null, "New thread").id
     val session = ThreadSession(id, store, AgentDefinitions.replay, background)
-    return Fixture(store, id, ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background))
+    return Fixture(store, id, ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background).loaded())
   }
 
   @Test
@@ -64,6 +64,42 @@ class ChatViewModelTest {
   }
 
   private suspend fun ChatViewModel.await(what: (ChatState) -> Boolean): ChatState = withTimeout(10_000) { state.first(what) }
+
+  @Test
+  fun `the view is made without waiting for the store, and shows the conversation once it is read off the caller's thread`() = withTempHome {
+    agentTest { background ->
+      val first = ThreadStore()
+      val id = first.create("/tmp", "replay", null, "New thread").id
+      first.append(id, TranscriptItem.UserMessage("u1", "hello"))
+      first.flush(id)
+      // A store of a new run: the transcript is not read yet, and reading it takes the store's lock.
+      val store = ThreadStore()
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      val lock = ThreadStore::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(store)
+      val held = java.util.concurrent.CountDownLatch(1)
+      val release = java.util.concurrent.CountDownLatch(1)
+      val holder = Thread { synchronized(lock) { held.countDown(); release.await() } }
+      holder.start()
+      held.await()
+      val made = java.util.concurrent.CompletableFuture.supplyAsync {
+        ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background)
+      }
+      val model = try { made.get(2, java.util.concurrent.TimeUnit.SECONDS) } finally { release.countDown() }
+      holder.join()
+      // Before the read the view is the empty ground: loading, no text.
+      val loaded = model.await { !it.loading }
+      assertEquals(listOf("hello"), loaded.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+    }
+  }
+
+  @Test
+  fun `the first state is loading and holds no text`() {
+    val state = loadingChatState("Replay", AgentDefinitions.replay.modes)
+    assertTrue(state.loading)
+    assertTrue(state.items.isEmpty())
+    assertEquals("", state.title)
+    assertFalse(state.canSend)
+  }
 
   @Test
   fun `what a cut hides is not in the state, the cut has its line, and undo brings it back`() = withTempHome {

@@ -10,6 +10,22 @@ import org.junit.jupiter.api.Test
 
 class ThreadsPanelStateTest {
   @Test
+  fun `settle through the store settles an idle thread and leaves one that works since the click`() = j3.withTempHome {
+    val store = j3.threads.ThreadStore()
+    val idle = store.create("/tmp", "replay", null, "Idle").id
+    val working = store.create("/tmp", "replay", null, "Working").id
+    store.update(working) { it.copy(state = ThreadState.WORKING) }
+    assertEquals(ThreadState.SETTLED, settleInStore(store, idle, settle = true)?.state)
+    assertEquals(null, settleInStore(store, working, settle = true))
+    assertEquals(ThreadState.WORKING, store.get(working)?.state)
+    // Brought back: only the settled one.
+    assertEquals(ThreadState.IDLE, settleInStore(store, idle, settle = false)?.state)
+    assertEquals(null, settleInStore(store, working, settle = false))
+    // A thread deleted meanwhile is not settled, and nothing is thrown.
+    assertEquals(null, settleInStore(store, "gone", settle = true))
+  }
+
+  @Test
   fun `only an idle thread is settled, and only a settled one is brought back`() {
     assertEquals(ThreadState.SETTLED, stateAfterSettle(ThreadState.IDLE, settle = true))
     // The thread got a message between the click and the write: it works on.
@@ -314,6 +330,9 @@ class ThreadsPanelStateTest {
     assertEquals(Waiting("Approval", "Edit Composer.kt"), waitingOf(waits, two))
     // Nothing open in the transcript yet: the mark alone.
     assertEquals(Waiting("Approval", null), waitingOf(waits, emptyList()))
+    // A character that is not drawn is shown by its number, as the card shows it.
+    assertEquals(Waiting("Approval", "r⟨U+00AD⟩m -rf"), waitingOf(waits, listOf(tool("t1", "r\u00ADm -rf /", "execute"), ask("p1", "t1", "Run?", "execute"))))
+    assertEquals(Waiting("Approval", "Edit a⟨U+200B⟩.kt"), waitingOf(waits, listOf(tool("t1", "Edit a\u200B.kt", "edit"), ask("p1", "t1", "Edit?", "edit"))))
     assertEquals(null, waitingOf(thread("A", "/x/alpha", ThreadState.WORKING), items))
   }
 

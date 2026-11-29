@@ -113,6 +113,15 @@ data class ChatState(
   val place: List<String> = emptyList(),
   /** The thread has a branch of its own, which the title bar shows with the folder. */
   val placeHasBranch: Boolean = false,
+  /** True until the thread was first read off the caller's thread: the tab shows its empty ground and no text. */
+  val loading: Boolean = false,
+)
+
+/** What the tab shows before the thread was first read: the empty ground, no text, nothing to send. */
+fun loadingChatState(agentName: String, modes: List<PermissionMode>): ChatState = ChatState(
+  title = "", items = emptyList(), blocks = emptyList(), running = false, canSend = false, models = emptyList(), modelId = null,
+  agentName = agentName, permissionMode = modes.firstOrNull() ?: PermissionMode.SUPERVISED, permissionModes = modes, efforts = emptyList(), effortId = null,
+  loading = true,
 )
 
 /** A short mark of what [file] holds: another text has another mark. Read through a small buffer, whatever the size of the file. */
@@ -209,11 +218,14 @@ class ChatViewModel(
   private var draftSeen: Draft? = null
   private val pasteNumber = java.util.concurrent.atomic.AtomicInteger()
 
-  private val _state = MutableStateFlow(read())
+  // The first read can load the transcript from its file under the store's lock: not in the constructor, which runs on
+  // the UI thread. Until it is done the tab shows its empty ground.
+  private val _state = MutableStateFlow(loadingChatState(agentName, modes))
   private fun refresh() = synchronized(refreshLock) { _state.value = read() }
   val state: StateFlow<ChatState> = _state
 
   init {
+    scope.launch(Dispatchers.IO) { refresh() }
     // The revision cannot skip the last change, so the view never ends up showing a finished turn as running.
     scope.launch { store.revision.collect { refresh() } }
     scope.launch { session.models.collect { refresh() } }

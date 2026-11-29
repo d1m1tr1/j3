@@ -135,6 +135,8 @@ class WindowLayoutTest {
   @Test
   fun `Changes says why it is empty`() {
     assertEquals("Open a thread of a project to see its changes.", changesEmptyText(thread = false, scratch = false))
+    // With a project chosen, the text names it.
+    assertEquals("Open a thread of sintick to see its changes.", changesEmptyText(thread = false, scratch = false, project = "sintick"))
     assertEquals("This thread has no repository.", changesEmptyText(thread = true, scratch = true))
     assertNull(changesEmptyText(thread = true, scratch = false))
   }

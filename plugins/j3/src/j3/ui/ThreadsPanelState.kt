@@ -101,14 +101,15 @@ fun waitingOf(thread: J3Thread, items: List<TranscriptItem>): Waiting? {
   val tool = items.firstOrNull { it.key == open.toolCallKey } as? TranscriptItem.ToolCall
   if (isPlanReview(open.kind) || isPlanReview(tool?.kind)) return Waiting("Plan", "plan ready for review")
   // The tool call says what is asked only when the request is about that call.
-  val title = tool?.takeIf { !open.kindMismatch }?.title.orEmpty()
+  // A character that is not drawn is shown by its number, as the card shows it.
+  val title = j3.ui.chat.visible(lineLookedAt(tool?.takeIf { !open.kindMismatch }?.title.orEmpty()))
   val what = when (open.kind ?: tool?.kind) {
     "execute" -> commandWords(title).ifEmpty { "run a command" }
     "edit" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "edit a file" }
     "delete" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "delete a file" }
     "move" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "move a file" }
     "read" -> firstWords(title, QUESTION_SHOWN).ifEmpty { "read a file" }
-    else -> firstWords(title.ifEmpty { open.title }, QUESTION_SHOWN).ifEmpty { null }
+    else -> firstWords(title.ifEmpty { j3.ui.chat.visible(lineLookedAt(open.title)) }, QUESTION_SHOWN).ifEmpty { null }
   }
   return Waiting(ThreadStatus.APPROVAL.label, what)
 }
@@ -701,4 +702,18 @@ fun threadsPanelState(
     needing.size.takeIf { it > 0 }?.let { if (it == 1) "1 needs you" else "$it need you" },
   ).joinToString(" · ")
   return ThreadsPanelState(groups, summary, needing.firstOrNull()?.id, needing.size, working.size)
+}
+
+/**
+ * Settles the thread [threadId] ([settle]) or brings it back, decided on the thread as it is at the write
+ * ([stateAfterSettle]). Returns the thread when it is now in the asked state; null when it is gone or was left as it was.
+ */
+fun settleInStore(store: j3.threads.ThreadStore, threadId: String, settle: Boolean): J3Thread? {
+  val thread = try {
+    store.update(threadId) { now -> stateAfterSettle(now.state, settle)?.let { now.copy(state = it) } ?: now }
+  }
+  catch (_: IllegalStateException) {
+    return null
+  }
+  return thread.takeIf { it.state == (if (settle) ThreadState.SETTLED else ThreadState.IDLE) }
 }

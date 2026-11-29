@@ -17,6 +17,29 @@ import kotlin.io.path.exists
 
 class ThreadStoreTest {
   @Test
+  fun `a refused write notifies nobody, and a reader told of a write sees it`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    store.update(id) { it.copy(finishedAt = 5L) }
+    val before = store.revision.value
+    val seenThen = store.get(id)
+    // Refused in the step of the write: nothing is written, nobody is told.
+    store.markRead(id, at = 10L) { false }
+    assertEquals(before, store.revision.value)
+    assertEquals(seenThen, store.get(id))
+    // A write that is taken: whoever hears of it reads the thread as written.
+    val heard = java.util.concurrent.CompletableFuture<Long?>()
+    val listener = Thread {
+      while (store.revision.value == before) Thread.onSpinWait()
+      heard.complete(store.get(id)?.readAt)
+    }
+    listener.start()
+    store.markRead(id, at = 10L)
+    listener.join(5_000)
+    assertEquals(10L, heard.get())
+  }
+
+  @Test
   fun `a thread, the list and a transcript that is in memory are read while a write of the store is under way`() = withTempHome {
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "First").id

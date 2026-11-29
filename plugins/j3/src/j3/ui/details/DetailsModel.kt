@@ -141,6 +141,6 @@ internal class DetailsModel(
       name(path), path, j3.ui.panel.shortPath(path, home, max = 200), said, dim, repoRows(found, branches),
       commandRows(actions?.scripts.orEmpty(), emptyMap()), canEdit = Files.isDirectory(Path.of(path)), problem = actions?.problem,
     )
-    return DetailsFacts(title = projectTitle(project.name, found.size), project = project, footer = NONE_FOOTER)
+    return DetailsFacts(title = projectTitle(project.name, j3.repos.repoCount(found)), project = project, footer = NONE_FOOTER)
   }
 }

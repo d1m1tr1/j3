@@ -2406,22 +2406,30 @@ internal class DevCommands : ProjectActivity {
     suspend fun front(id: String) = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(id), true) }
     suspend fun close(id: String) = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(project.service<ThreadFiles>().file(id)) }
     fun name(id: String?) = when (id) { ofA.id -> "a"; ofB.id -> "b"; null -> "none"; else -> "other" }
+    // By identity only: the two fixtures by their folder, a folder below b by its path in b, anything else `other`.
+    fun folder(path: String?) = when {
+      path == null -> "all"
+      path == a -> "a"
+      path == b -> "b"
+      path.startsWith("$b/") -> "b/" + path.removePrefix("$b/")
+      else -> "other"
+    }
+    fun about(id: String?) = if (id == ofA.id || id == ofB.id) name(id) else folder(id)
+    fun placeName(place: j3.repos.Place?) = when (place) {
+      null -> "none"
+      is j3.repos.Place.All -> "all"
+      is j3.repos.Place.Project -> folder(place.project)
+      is j3.repos.Place.Thread -> name(place.threadId)
+    }
     val steps = ArrayList<String>()
     suspend fun step(what: String) {
       // The windows follow by a moment: the follower looks twice a second, and Details is made off the UI thread.
       delay(2200)
-      val terminal = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.let { j3.ui.windows.TerminalWindow.of(it) }?.newChoices()?.map { it.folder.substringAfterLast('/') } }
-      val changes = withContext(Dispatchers.EDT) { changesTab(project)?.let { tab -> tab.shownThreadName() } }
-      // Only what the two fixtures are called is written: a name of anything else that is open then is `other`.
-      val names = listOf(a, b).map { it.substringAfterLast('/') }
-      fun own(text: String?) = when {
-        text == null -> "none"
-        text == "All projects" || text == ofA.title || text == ofB.title || names.any { text == it || text.startsWith("$it · ") } -> text
-        else -> "other"
-      }
-      val folders = terminal?.map { if (it in names || it == "backend" || it == "web") it else "other" }
-      steps += "$what: chooser='${own(threads.currentProjectName())}' front=${name(panel.visible.value)} threads=${threads.state.value.threadIds.size} files='${own(follow.view.value?.title)}' gitlog='${own(follow.view.value?.title)}' " +
-               "place=${follow.view.value?.place?.let { it.javaClass.simpleName }} details='${own(j3.ui.windows.DetailsDev.title.value)}' terminal+=$folders changes='${own(changes)}' windowsThread=${name(panel.selectedThreadId())}"
+      val terminal = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)?.let { j3.ui.windows.TerminalWindow.of(it) }?.newChoices()?.map { folder(it.folder) } }
+      val changes = withContext(Dispatchers.EDT) { changesTab(project)?.let { tab -> name(tab.shownThreadId()) } }
+      val place = follow.view.value?.place
+      steps += "$what: chooser=${folder(threads.projectFilter.value)} front=${name(panel.visible.value)} threads=${threads.state.value.threadIds.size} files=${placeName(place)} gitlog=${placeName(place)} " +
+               "place=${place?.javaClass?.simpleName} details=${about(j3.ui.windows.DetailsDev.about.value)} terminal+=$terminal changes=${changes ?: "none"} windowsThread=${name(panel.selectedThreadId())}"
     }
     front(ofA.id)
     front(ofB.id)

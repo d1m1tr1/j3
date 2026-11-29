@@ -118,6 +118,11 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
 @Composable
 fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)? = null, tab: ThreadTabActions = ThreadTabActions(), onOpenDiff: (FileDiff) -> Unit = {}) {
   val state by model.state.collectAsState()
+  // Until the thread was first read: the empty ground of the tab, no text.
+  if (state.loading) {
+    Box(Modifier.fillMaxSize())
+    return
+  }
   // The scripts of the folder may have changed while the user was in another window.
   val inFront = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
   LaunchedEffect(inFront) { if (inFront) model.reloadQuick() }

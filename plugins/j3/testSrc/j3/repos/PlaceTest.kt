@@ -156,8 +156,10 @@ class PlaceTest {
 
   @Test
   fun `the title counts the repositories of a project of several, and of a thread in its folder`() {
-    assertEquals("sintick · 3 repositories", placeTitle(Place.Project("/p/sintick", listOf(backend, proto, later, web)), null))
-    assertEquals("sintick · 3 repositories", placeTitle(Place.Thread("a", "/p/sintick", "/p/sintick", listOf(backend, proto, later, web)), "main"))
+    // The submodule that is not initialised is counted, as Details counts it.
+    assertEquals("sintick · 4 repositories", placeTitle(Place.Project("/p/sintick", listOf(backend, proto, later, web)), null))
+    assertEquals("sintick · 4 repositories", placeTitle(Place.Thread("a", "/p/sintick", "/p/sintick", listOf(backend, proto, later, web)), "main"))
+    assertEquals(4, repoCount(listOf(backend, proto, later, web)))
     assertEquals("j3 · main", placeTitle(Place.Project("/p/j3", listOf(j3)), "main"))
     assertEquals("j3", placeTitle(Place.Project("/p/j3", listOf(j3)), null))
     assertEquals("plain · no repository", placeTitle(Place.Project("/p/plain", emptyList()), null))

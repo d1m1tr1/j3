@@ -1,6 +1,7 @@
 package j3.ui.right
 
 import com.intellij.diff.FrameDiffTool
+import com.intellij.openapi.components.service
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.Disposable
@@ -465,7 +466,7 @@ internal class ChangesTab(
     }
     // The commit area follows what is typed for the thread, where its commit is, and what is known of its last commit.
     scope.launch {
-      kotlinx.coroutines.flow.merge(choices.commitDrafts, commits, amends, merges).collect { render(threadState.value, lastBusy) }
+      kotlinx.coroutines.flow.merge(choices.commitDrafts, commits, amends, merges, project.service<j3.ui.ThreadsController>().projectFilter).collect { render(threadState.value, lastBusy) }
     }
     commitArea.registerKeys(this)
     status.isVisible = false
@@ -510,8 +511,18 @@ internal class ChangesTab(
     removeAll()
   }
 
+  /** The name of the project the chooser is on; null on all projects and on threads without a project. */
+  private fun chosenProject(): String? {
+    val threads = project.service<j3.ui.ThreadsController>()
+    val filter = threads.projectFilter.value ?: return null
+    return if (filter == j3.ui.SCRATCH_PROJECT) null else threads.currentProjectName()
+  }
+
   /** The title of the thread the tab is about; null while it shows its empty state. For the dev commands. */
   fun shownThreadName(): String? = thread?.title
+
+  /** The id of the thread the tab is about; null while it shows its empty state. For the dev commands. */
+  fun shownThreadId(): String? = thread?.threadId
 
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
@@ -725,7 +736,7 @@ internal class ChangesTab(
       selection = j3.git.CommitSelection(emptyList(), emptyList(), null)
       showMerge(null)
       commitArea.show(CommitAreaState(shown = false, commit = false, pushShown = false, amend = false, note = null, problem = false, running = false), CommitDraft())
-      message.text = j3.ui.windows.changesEmptyText(thread != null, thread?.scratch == true).orEmpty()
+      message.text = j3.ui.windows.changesEmptyText(thread != null, thread?.scratch == true, chosenProject()).orEmpty()
       cards.show(center, MESSAGE)
       onFilled()
       return

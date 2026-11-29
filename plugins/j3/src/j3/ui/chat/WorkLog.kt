@@ -215,6 +215,9 @@ data class WorkHead(
 data class StepDetail(val command: String, val output: String?, val moreLines: Int, val footer: String)
 
 private const val TARGET_LIMIT = 160
+
+/** How much of a tool title a row looks at: more than it shows, so the cut is made by [plain]. */
+private const val TITLE_LOOKED_AT = 4 * TARGET_LIMIT
 private const val DETAIL_LIMIT = 8_000
 private const val TAIL_LINES = 12
 private const val TAIL_SCAN = 262_144
@@ -296,7 +299,9 @@ fun workLog(
       j3.threads.CallEnd.OPEN -> if (running) StepEnd.RUNNING else StepEnd.INTERRUPTED
     }
     val waiting = open && end == StepEnd.RUNNING
-    val start = unwrapped(tool.title)
+    // A character that is not drawn is shown by its number, as the card shows it. Cut before: the cost stays small.
+    // A line break of any kind is a line break here: the row shows it as one mark.
+    val start = visible(unwrapped(tool.title).take(TITLE_LOOKED_AT).replace("\r\n", "\n").replace('\r', '\n'), tabs = true)
     val title = plain(start, TARGET_LIMIT, oneLine = true)
     val path = tool.paths.firstOrNull() ?: tool.diff?.path
     val named = when (kind) {

@@ -83,6 +83,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val open = remember(owner, terminalsRevision) { owner?.let { terminals.of(it).associate { entry -> entry.name to entry.id } }.orEmpty() }
       beside.set(facts.title)
       DetailsDev.title.value = facts.title
+      DetailsDev.about.value = facts.threadId ?: facts.project?.path
       val properties = remember { com.intellij.ide.util.PropertiesComponent.getInstance(project) }
       var folded by remember { androidx.compose.runtime.mutableStateOf(j3.ui.details.foldedOf(properties.getValue(FOLDED_KEY))) }
       val setupFiles = remember(controller) { withSetupFiles(project, controller.actions) }
@@ -147,6 +148,9 @@ internal object DetailsDev {
 
   /** What stands beside the title of the window, as it was last drawn: for the line of a dev command. */
   val title = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+  /** Whom the window was last drawn about: the thread's id, else the project's folder; null for all projects. */
+  val about = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 }
 
 private const val DETAILS_EVERY_MS = 1_000L

@@ -50,6 +50,12 @@ class WorkLogTest {
   }
 
   @Test
+  fun `a tool row draws the characters that are not drawn by their number, as the card does`() {
+    assertEquals("Ran" to "rm -rf b⟨U+00AD⟩uild", line(tool("1", "rm -rf b\u00ADuild", "execute")).let { it.verb to it.target })
+    assertEquals("Fetch ⟨U+202E⟩the page", line(tool("1", "Fetch \u202Ethe page", "other")).verb)
+  }
+
+  @Test
   fun `the verb says the kind and how the step ended`() {
     assertEquals("Ran" to "make test", line(tool("1", "make test", "execute")).let { it.verb to it.target })
     assertEquals("Running", line(tool("1", "make test", "execute", ToolStatus.RUNNING), running = true).verb)
@@ -169,9 +175,11 @@ class WorkLogTest {
     assertEquals(161, long.target.length)
     assertTrue(long.target.endsWith("…"))
     assertEquals("npm test⏎&& rm -rf build", line(tool("1", "npm test\r\n&& rm -rf build", "execute")).target)
-    assertEquals("echo ␛[31m a b", line(tool("1", "echo \u001B[31m a\tb", "execute")).target)
+    // A control character by its number, as the card shows it; a tab is a space.
+    assertEquals("echo ⟨U+001B⟩[31m a b", line(tool("1", "echo \u001B[31m a\tb", "execute")).target)
     // Characters that turn the writing round, and ones of no width, are gone.
-    assertEquals("cat exe.txt", line(tool("1", "cat ‮exe⁦.​txt⁩", "execute")).target)
+    // Characters that turn the writing or are not seen are named by their number, not dropped: the row hides nothing.
+    assertEquals("cat ⟨U+202E⟩exe⟨U+2066⟩.⟨U+200B⟩txt⟨U+2069⟩", line(tool("1", "cat \u202Eexe\u2066.\u200Btxt\u2069", "execute")).target)
     assertEquals("ls ~/x ~ /Users/meme", line(tool("1", "ls /Users/me/x /Users/me /Users/meme", "execute")).target)
     assertEquals("echo hello", line(tool("1", "`echo hello`", "execute")).target)
     assertEquals("echo hello", line(tool("1", "Run echo hello", "execute")).target)
