@@ -131,6 +131,7 @@ internal class DevCommands : ProjectActivity {
           "commit" -> commit(project)
           "merge" -> merge(project)
           "merge-conflict" -> mergeConflict(project)
+          "merge-foreign" -> mergeForeign(project)
           "junk" -> junk(project)
           "viewed" -> viewed(project)
           "dev-clean" -> devClean(project)
@@ -1283,6 +1284,79 @@ internal class DevCommands : ProjectActivity {
     val changes = changesTab(project)
     val same = withContext(Dispatchers.IO) { devGit(repository, "rev-parse", "HEAD") == head && devGit(repository, "status", "--porcelain", "--untracked-files=no").isEmpty() }
     LOG.info("j3 dev merge-conflict: question=$question state=${controller.merges.stateOf(threadId)} shown=[${withContext(Dispatchers.EDT) { changes?.describeMerge() }}] baseAsItWas=$same")
+  }
+
+  /**
+   * A merge of another person that is open in the folder of the base is still open after a merge of j3, with the
+   * same `MERGE_HEAD`. A Replay thread in its own worktree of the dev repository gets one commit. First the merge of
+   * the other is opened (`git merge --no-commit --no-ff`) after j3 read everything and before its git runs. Then it
+   * is opened after the question of the window was answered with yes. The dev command takes its own merge back
+   * after each look. Everything is in the dev repository under the dev home, and nothing is pushed.
+   */
+  private suspend fun mergeForeign(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
+      LOG.info("j3 dev merge-foreign: not run: $it")
+      return
+    }
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    if (!Files.exists(devRepositoryMarker()) || !java.nio.file.Path.of(repository).startsWith(J3Paths.home())) {
+      LOG.info("j3 dev merge-foreign: not run: the dev repository was not made by a dev command")
+      return
+    }
+    withContext(Dispatchers.IO) { devIdentity(repository) }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "Merge beside another merge", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("pwd")
+    val made = sessions.store.get(thread.id)
+    val folder = made?.worktreePath
+    val branch = made?.branch
+    if (folder == null || branch == null || !java.nio.file.Path.of(folder).startsWith(J3Paths.home())) {
+      LOG.info("j3 dev merge-foreign: no worktree under the dev home")
+      return
+    }
+    val head = withContext(Dispatchers.IO) {
+      Files.writeString(java.nio.file.Path.of(folder, "foreign-${thread.id.take(6)}.txt"), "one line\n")
+      devGit(folder, "add", "-A")
+      devGit(folder, "commit", "-q", "-m", "a commit to merge")
+      devGit(folder, "rev-parse", "HEAD")
+    }
+    val mark = java.nio.file.Path.of(repository, ".git", "MERGE_HEAD")
+    fun openHead() = if (Files.exists(mark)) Files.readString(mark).trim() else "none"
+    fun openForeign() = devGit(repository, "merge", "--no-commit", "--no-ff", head)
+    // The other merge is opened after j3 read everything again, and before its git runs.
+    val race = withContext(Dispatchers.IO) {
+      val plan = j3.git.readMergeFacts(folder, branch, "main", emptySet())?.let { j3.git.mergePlan(it) } as? j3.git.MergePlan.Ready
+      val result = plan?.let { j3.git.mergeBranch(it, beforeGit = { openForeign() }) }
+      val line = "result=[${(result as? j3.git.MergeResult.Refused)?.reason?.replace("\n", " | ") ?: result}] stillOpen=${openHead() == head}"
+      devGit(repository, "merge", "--abort")
+      line
+    }
+    // Through the window: the other merge is opened after the question was answered with yes.
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    showWindow(project, j3.ui.windows.J3Window.CHANGES)
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    controller.right.choose(thread.id) { it.copy(scope = j3.ui.right.ChangeScope.BRANCH) }
+    controller.refresh()
+    delay(4000)
+    var question: String? = null
+    controller.state.value?.takeIf { it.threadId == thread.id }?.branchBase?.let { base ->
+      controller.askMerge(thread.id, base) { asked ->
+        question = asked.question
+        withContext(Dispatchers.IO) { openForeign() }
+        true
+      }
+    }
+    delay(1000)
+    withTimeout(40_000) { while (controller.merges.stateOf(thread.id).let { it is j3.git.MergeState.Reading || it is j3.git.MergeState.Asking || it is j3.git.MergeState.Running }) delay(200) }
+    delay(1500)
+    val shown = withContext(Dispatchers.EDT) { changesTab(project)?.describeMerge() }
+    val window = "asked=${question != null} state=${controller.merges.stateOf(thread.id)} shown=[$shown] stillOpen=${withContext(Dispatchers.IO) { openHead() } == head}"
+    val clean = withContext(Dispatchers.IO) {
+      devGit(repository, "merge", "--abort")
+      "${openHead()} status='${devGit(repository, "status", "--porcelain", "--untracked-files=no")}'"
+    }
+    LOG.info("j3 dev merge-foreign: race: $race; window: $window; afterTheDevCommandTookItsOwnBack: open=$clean")
   }
 
   /** The Changes window of the project, when it has its content. */
