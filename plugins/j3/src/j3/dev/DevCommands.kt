@@ -181,6 +181,29 @@ internal class DevCommands : ProjectActivity {
           "files" -> files(project)
           "terminal-tab" -> terminalTab(project)
           "services" -> services(project)
+          "files-place" -> {
+            // What the Files window shows for where the user is now, with every project closed and then opened.
+            showWindow(project, j3.ui.windows.J3Window.FILES)
+            delay(4000)
+            val tab = withContext(Dispatchers.EDT) {
+              ToolWindowManager.getInstance(project).getToolWindow("Files")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }
+            }
+            val before = withContext(Dispatchers.EDT) { tab?.describe() }
+            withContext(Dispatchers.EDT) { tab?.expandAll() }
+            delay(500)
+            val place = project.service<j3.ui.windows.GitLogFollow>().view.value
+            LOG.info("j3 dev files-place: title='${place?.title}' place=${place?.place?.javaClass?.simpleName} repos=${place?.place?.repos?.size} closed=[$before] open=[${withContext(Dispatchers.EDT) { tab?.describe() }}]")
+          }
+          "hide-balloons" -> {
+            // A balloon stays while nobody points at the window: it is put away, so that the next `frame` shows what is under it.
+            val hidden = withContext(Dispatchers.EDT) {
+              val shown = com.intellij.notification.NotificationsManager.getNotificationsManager().getNotificationsOfType(com.intellij.notification.Notification::class.java, project)
+              shown.forEach { it.hideBalloon() }
+              shown.size
+            }
+            delay(800)
+            LOG.info("j3 dev hide-balloons: $hidden")
+          }
           "file-tab" -> fileTab(project)
           "push" -> push(project)
           "settings-page" -> {
@@ -835,7 +858,26 @@ internal class DevCommands : ProjectActivity {
     val typedAfter = type()
     val statusAfter = j3.ui.J3StatusWidgetFactory.describe(project)
     withContext(Dispatchers.EDT) { com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments() }
-    LOG.info("j3 dev file-tab: $seen typed=$typed converter=[$converted] status=[$status] afterEditFile: typed=$typedAfter status=[$statusAfter]")
+    // A Markdown file with every construct: its tab is source and preview side by side.
+    val notes = java.nio.file.Path.of(repository, "docs", "notes-acp.md")
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(notes.parent)
+      Files.writeString(notes, "# What the agent protocol offers\n\nRead from the Kotlin SDK jars (`acp-jvm`, `acp-model-jvm`). See [the site](https://example.invalid), **bold**, *italic*, ~~struck~~.\n\n" +
+        "## Prompt content\n\n| Block | Sent when |\n|---|---|\n| `Text` | always |\n| `Image` | `image` capability |\n| `Resource` | `embeddedContext` |\n\nImages are base64 with a mime type.\n\n" +
+        "- one\n  - nested\n- [x] done\n- [ ] open\n\n> A quote.\n\n```kotlin\nfun main() = println(\"hi\")\n```\n")
+    }
+    withContext(Dispatchers.EDT) { j3.ui.right.openInEditor(project, repository, "docs/notes-acp.md", owner = owner) }
+    delay(3000)
+    val markdown = withContext(Dispatchers.EDT) {
+      val manager = FileEditorManager.getInstance(project)
+      val editor = manager.selectedEditor
+      val text = (editor as? j3.ui.files.MarkdownFileEditor)?.describe()
+      "front=${manager.selectedFiles.firstOrNull()?.name} editor=${editor?.javaClass?.simpleName} $text"
+    }
+    val blocks = withContext(Dispatchers.Default) {
+      runCatching { j3.ui.chat.parseMessage(j3.ui.chat.taskMarks(Files.readString(notes)), j3.ui.chat.chatMarkdownProcessor()).size }.getOrElse { -1 }
+    }
+    LOG.info("j3 dev file-tab: $seen typed=$typed converter=[$converted] status=[$status] afterEditFile: typed=$typedAfter status=[$statusAfter] markdown=[$markdown parts=$blocks status=${j3.ui.J3StatusWidgetFactory.describe(project)}]")
   }
 
   /**

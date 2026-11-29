@@ -78,6 +78,8 @@ internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?, owner: j3.ui.
  * platform reads the file to find it out, and this runs on the UI thread.
  */
 private fun typeOf(file: VirtualFile): String? {
+  // The platform knows Markdown only as text here; the tab of such a file is j3's own, and the bar names it.
+  if (j3.ui.files.isMarkdown(file.name)) return "Markdown"
   val type = com.intellij.openapi.fileTypes.FileTypeManager.getInstance().getFileTypeByFileName(file.name)
   return typeWord(type.displayName, known = type !is com.intellij.openapi.fileTypes.UnknownFileType)
 }
@@ -211,7 +213,7 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     val where = breadcrumbText(breadcrumb(front))
     crumbs.text = where
     set(fileType, fileTypeText(front))
-    set(readOnly, j3.ui.files.readOnlyText(local, file?.path, j3.ui.files.UnlockedFiles.of(project).unlocked.paths()))
+    set(readOnly, j3.ui.files.readOnlyText(local, file, j3.ui.files.UnlockedFiles.of(project).unlocked.files()))
     set(needsYou, needsYouText(threads.needsYouCount))
     set(working, workingText(threads.workingCount))
     set(context, contextText(contextShown((file as? ThreadVirtualFile)?.threadId, thread)))

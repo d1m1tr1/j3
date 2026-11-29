@@ -18,26 +18,48 @@ class ReadOnlyFilesTest {
   }
 
   @Test
-  fun `a path that was unlocked is locked again when its last tab closes`() {
-    val unlocked = Unlocked()
-    assertTrue(readOnlyHere("/work/a/A.kt", unlocked.paths()))
+  fun `a file that was unlocked is locked again when its last tab closes`() {
+    val unlocked = Unlocked<String>()
+    assertTrue(readOnlyHere("/work/a/A.kt", unlocked.files()))
     unlocked.unlock("/work/a/A.kt")
     unlocked.unlock("/work/a/B.kt")
-    assertFalse(readOnlyHere("/work/a/A.kt", unlocked.paths()))
-    unlocked.closed("/work/a/A.kt")
-    assertTrue(readOnlyHere("/work/a/A.kt", unlocked.paths()))
-    assertFalse(readOnlyHere("/work/a/B.kt", unlocked.paths()))
+    assertFalse(readOnlyHere("/work/a/A.kt", unlocked.files()))
+    // What was typed while it was unlocked is forgotten with it: the close says that it had been unlocked.
+    assertTrue(unlocked.closed("/work/a/A.kt"))
+    assertTrue(readOnlyHere("/work/a/A.kt", unlocked.files()))
+    assertFalse(readOnlyHere("/work/a/B.kt", unlocked.files()))
     // A file that was never unlocked closes with nothing to forget.
-    unlocked.closed("/work/a/C.kt")
-    assertEquals(setOf("/work/a/B.kt"), unlocked.paths())
+    assertFalse(unlocked.closed("/work/a/C.kt"))
+    assertEquals(setOf("/work/a/B.kt"), unlocked.files())
+  }
+
+  /** What stands for a file: it stays the same when the file gets another name. */
+  private class Named(var path: String)
+
+  @Test
+  fun `a file that is renamed stays the one that was unlocked, and its old name is locked`() {
+    val unlocked = Unlocked<Named>()
+    val file = Named("/work/a/a.txt")
+    unlocked.unlock(file)
+    file.path = "/work/a/b.txt"
+    assertFalse(readOnlyHere(file, unlocked.files()))
+    // Another file that now has the old name was never unlocked.
+    assertTrue(readOnlyHere(Named("/work/a/a.txt"), unlocked.files()))
+    assertTrue(unlocked.closed(file))
+    assertEquals(emptySet<Named>(), unlocked.files())
+  }
+
+  @Test
+  fun `the actions that rewrite a file without asking j3 are all held back`() {
+    assertEquals(setOf("ConvertToWindowsLineSeparators", "ConvertToUnixLineSeparators", "ConvertToMacLineSeparators", "AddBom", "RemoveBom"), CONVERTERS.toSet())
   }
 
   @Test
   fun `the bar says read-only for a locked file on disk only`() {
-    assertEquals("read-only", readOnlyText(localFile = true, path = "/work/a/A.kt", unlocked = emptySet()))
-    assertEquals("", readOnlyText(localFile = true, path = "/work/a/A.kt", unlocked = setOf("/work/a/A.kt")))
-    assertEquals("", readOnlyText(localFile = false, path = "/work/a/A.kt", unlocked = emptySet()))
-    assertEquals("", readOnlyText(localFile = true, path = null, unlocked = emptySet()))
+    assertEquals("read-only", readOnlyText(localFile = true, file = "/work/a/A.kt", unlocked = emptySet()))
+    assertEquals("", readOnlyText(localFile = true, file = "/work/a/A.kt", unlocked = setOf("/work/a/A.kt")))
+    assertEquals("", readOnlyText(localFile = false, file = "/work/a/A.kt", unlocked = emptySet()))
+    assertEquals("", readOnlyText<String>(localFile = true, file = null, unlocked = emptySet()))
   }
 
   private fun thread(id: String, project: String, worktree: String? = null) = J3Thread(id, id, project, "replay", null, j3.threads.ThreadState.IDLE, null, 0, 0, worktreePath = worktree)

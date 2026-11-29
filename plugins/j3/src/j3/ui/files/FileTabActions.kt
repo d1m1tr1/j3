@@ -118,7 +118,8 @@ internal class TypeMarkIconProvider : FileIconProvider {
   }
 }
 
-private val CONVERTERS = listOf("ConvertToWindowsLineSeparators", "ConvertToUnixLineSeparators", "ConvertToMacLineSeparators")
+/** The actions that rewrite a file and ask only the disk whether they may: other line ends, and the mark at the start of a file. */
+internal val CONVERTERS = listOf("ConvertToWindowsLineSeparators", "ConvertToUnixLineSeparators", "ConvertToMacLineSeparators", "AddBom", "RemoveBom")
 
 /**
  * The platform's actions that rewrite a file with other line ends ask only whether the disk lets them. In the j3
@@ -166,7 +167,7 @@ internal class J3TextEditorProvider : com.intellij.openapi.fileEditor.FileEditor
   private val text get() = com.intellij.openapi.fileEditor.impl.text.TextEditorProvider.getInstance()
 
   override fun accept(project: Project, file: VirtualFile): Boolean =
-    file.isInLocalFileSystem && !file.isDirectory && J3Workspace.isWorkspace(project) && text.accept(project, file)
+    file.isInLocalFileSystem && !file.isDirectory && !isMarkdown(file.name) && J3Workspace.isWorkspace(project) && text.accept(project, file)
 
   override fun createEditor(project: Project, file: VirtualFile): com.intellij.openapi.fileEditor.FileEditor =
     J3TextEditor(text.createEditor(project, file) as com.intellij.openapi.fileEditor.TextEditor)

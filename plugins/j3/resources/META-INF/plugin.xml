@@ -52,6 +52,8 @@
     <fileEditorProvider implementation="j3.ui.diff.DiffTabEditorProvider"/>
     <!-- A file on disk: the platform's text editor, with j3's actions at the right of the tab row. -->
     <fileEditorProvider implementation="j3.ui.files.J3TextEditorProvider"/>
+    <!-- A Markdown file: its source beside a preview that j3 draws as it draws a message. -->
+    <fileEditorProvider implementation="j3.ui.files.MarkdownFileEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.diff.DiffTabTitleProvider"/>
     <!-- At the right of the bottom bar, as the boards draw it: needs you, working, context, then the agents' limits. -->
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>

@@ -73,7 +73,12 @@ internal val LocalCardMarkdown = androidx.compose.runtime.compositionLocalOf<Car
 @OptIn(ExperimentalJewelApi::class)
 private fun cardHeadings(base: androidx.compose.ui.text.TextStyle): MarkdownStyling.Heading {
   val body = base.fontSize.value
-  fun look(level: Int) = headingLook(level, inCard = true, body)!!
+  return headings(base) { level -> headingLook(level, inCard = true, body)!! }
+}
+
+/** Headings drawn as [look] says for each level, with no rule under any. */
+@OptIn(ExperimentalJewelApi::class)
+private fun headings(base: androidx.compose.ui.text.TextStyle, look: (Int) -> HeadingLook): MarkdownStyling.Heading {
   fun inlines(look: HeadingLook) = org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(
     base.copy(fontSize = look.size.sp, lineHeight = (look.size * 1.25f).sp, fontWeight = if (look.bold) FontWeight.SemiBold else null),
   )
@@ -126,6 +131,28 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
   androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides card) {
     ProvideMarkdownStyling(markdownStyling = styling, markdownProcessor = processor, markdownBlockRenderer = renderer, content = content)
   }
+}
+
+/**
+ * Inside [ProvideChatMarkdown]: what is drawn in [content] is a page, the preview of a file. Its headings are as
+ * [look] says for each level; everything else is drawn as in a card.
+ */
+@OptIn(ExperimentalJewelApi::class)
+@Composable
+fun PageMarkdown(look: (Int) -> HeadingLook, content: @Composable () -> Unit) {
+  val card = LocalCardMarkdown.current
+  val base = JewelTheme.defaultTextStyle
+  if (card == null) {
+    content()
+    return
+  }
+  val page = remember(card, base) {
+    val styling = MarkdownStyling.create(
+      heading = headings(base, look), blockQuote = card.styling.blockQuote, thematicBreak = card.styling.thematicBreak,
+    )
+    CardMarkdown(styling, MarkdownBlockRenderer.create(styling, rendererExtensions = listOf(GitHubTableRendererExtension(GfmTableStyling.create(), styling), GitHubStrikethroughRendererExtension)))
+  }
+  androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides page, content = content)
 }
 
 /**

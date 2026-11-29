@@ -16,26 +16,37 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * Whether the file at [path], its real path, is only read in the j3 window: every file on disk is, unless it is
- * among [unlocked], the files the user asked to edit.
+ * Whether [file] is only read in the j3 window: every file on disk is, unless it is among [unlocked], the files
+ * the user asked to edit. A file is whatever stands for it and stays the same when the file is renamed.
  */
-fun readOnlyHere(path: String, unlocked: Set<String>): Boolean = path !in unlocked
+fun <F> readOnlyHere(file: F, unlocked: Set<F>): Boolean = file !in unlocked
 
-/** What the bottom bar says of the file in front: `read-only` for a file on disk that is not unlocked, else nothing. */
-fun readOnlyText(localFile: Boolean, path: String?, unlocked: Set<String>): String =
-  if (localFile && path != null && readOnlyHere(path, unlocked)) "read-only" else ""
+/** What the bottom bar says of the [file] in front: `read-only` for a file on disk that is not unlocked, else nothing. */
+fun <F> readOnlyText(localFile: Boolean, file: F?, unlocked: Set<F>): String =
+  if (localFile && file != null && readOnlyHere(file, unlocked)) "read-only" else ""
 
-/** The files that the user asked to edit, by their real paths. In memory only. Safe to use from several threads at once. */
-class Unlocked {
-  private val _paths = MutableStateFlow<Set<String>>(emptySet())
-  val flow: StateFlow<Set<String>> = _paths
+/**
+ * The files that the user asked to edit. In memory only. Safe to use from several threads at once. A file is kept
+ * as what stands for it, not as its name: a file that is renamed stays the one that was unlocked, and another file
+ * that gets its old name is not.
+ */
+class Unlocked<F> {
+  private val _files = MutableStateFlow<Set<F>>(emptySet())
+  val flow: StateFlow<Set<F>> = _files
 
-  fun paths(): Set<String> = _paths.value
+  fun files(): Set<F> = _files.value
 
-  fun unlock(path: String) = _paths.update { it + path }
+  fun unlock(file: F) = _files.update { it + file }
 
-  /** The last tab of [path] closed: the file is only read again when it is opened next. */
-  fun closed(path: String) = _paths.update { if (path in it) it - path else it }
+  /** The last tab of [file] closed: the file is only read again when it is opened next. Says whether it had been unlocked. */
+  fun closed(file: F): Boolean {
+    var was = false
+    _files.update { all ->
+      was = file in all
+      if (was) all - file else all
+    }
+    return was
+  }
 }
 
 /**
@@ -79,20 +90,20 @@ internal val OWNER: Key<Owner> = Key.create("j3.file.owner")
 /** The files of the j3 window that the user asked to edit. A file leaves the set when its last tab closes. */
 @Service(Service.Level.PROJECT)
 internal class UnlockedFiles(private val project: Project) {
-  val unlocked = Unlocked()
+  val unlocked = Unlocked<VirtualFile>()
 
   init {
     project.messageBus.connect().subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
       override fun fileClosed(source: FileEditorManager, file: VirtualFile) {
         // The same file may still be open in another split of the window.
-        if (file.isInLocalFileSystem && !source.isFileOpen(file)) unlocked.closed(file.path)
+        if (file.isInLocalFileSystem && !source.isFileOpen(file) && unlocked.closed(file)) forgetUndo(file)
       }
     })
   }
 
   /** Lets [file] be changed, and has its editors and the bars look at it again. On the UI thread. */
   fun unlock(file: VirtualFile) {
-    unlocked.unlock(file.path)
+    unlocked.unlock(file)
     com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getCachedDocument(file)?.let { document ->
       // An editor that was told once that it may not write asks again.
       com.intellij.openapi.editor.EditorFactory.getInstance().getEditors(document, project).forEach { (it as? com.intellij.openapi.editor.ex.EditorEx)?.isViewer = false }
@@ -100,8 +111,17 @@ internal class UnlockedFiles(private val project: Project) {
     com.intellij.ui.EditorNotifications.getInstance(project).updateNotifications(file)
   }
 
+  /**
+   * What was typed into [file] while it was unlocked cannot be undone or done again once it is only read: undo asks
+   * the disk alone whether a file may change, and would change this one.
+   */
+  private fun forgetUndo(file: VirtualFile) {
+    val undo = com.intellij.openapi.command.undo.UndoManager.getInstance(project) as? com.intellij.openapi.command.impl.UndoManagerImpl ?: return
+    undo.invalidateActionsFor(com.intellij.openapi.command.undo.DocumentReferenceManager.getInstance().create(file))
+  }
+
   /** Whether [file] is a file on disk that is only read here. */
-  fun locked(file: VirtualFile): Boolean = file.isInLocalFileSystem && !file.isDirectory && readOnlyHere(file.path, unlocked.paths())
+  fun locked(file: VirtualFile): Boolean = file.isInLocalFileSystem && !file.isDirectory && readOnlyHere(file, unlocked.files())
 
   companion object {
     fun of(project: Project): UnlockedFiles = project.service()
