@@ -1,17 +1,17 @@
 <?xml version='1.0'?>
 <!-- The grounds of a removed and an added line as j3's boards draw them. The scheme itself has a grey ground for a
-     removed line. The diff viewer and the diff blocks of the chat both read these two keys. -->
+     removed line. Who cannot tell red from green keeps the grounds the scheme had for them. The diff viewer and the diff blocks of the chat both read these two keys. -->
 <list>
   <option name="DIFF_DELETED">
     <value>
-      <option name="BACKGROUND" value="402A2C"/>
-      <option name="ERROR_STRIPE_COLOR" value="B07878"/>
+      <option name="BACKGROUND" value="402A2C" deuteranopia="484A4A" protanopia="484A4A"/>
+      <option name="ERROR_STRIPE_COLOR" value="B07878" deuteranopia="656E76" protanopia="656E76"/>
     </value>
   </option>
   <option name="DIFF_INSERTED">
     <value>
-      <option name="BACKGROUND" value="253A2B"/>
-      <option name="ERROR_STRIPE_COLOR" value="7FB08A"/>
+      <option name="BACKGROUND" value="253A2B" deuteranopia="29452E" protanopia="29452E"/>
+      <option name="ERROR_STRIPE_COLOR" value="7FB08A" deuteranopia="468058" protanopia="468058"/>
     </value>
   </option>
 </list>

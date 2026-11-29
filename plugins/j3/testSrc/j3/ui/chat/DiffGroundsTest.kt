@@ -33,4 +33,16 @@ class DiffGroundsTest {
     assertTrue("""<additionalTextAttributes scheme="Islands Dark" file="colorSchemes/j3IslandsDark.xml"/>""" in plugin)
     assertTrue(""""editorScheme": "Islands Dark"""" in resource("/themes/j3Dark.theme.json")!!)
   }
+
+  @Test
+  fun `who cannot tell red from green keeps the grounds the scheme had for them`() {
+    val file = resource("/colorSchemes/j3IslandsDark.xml")!!
+    fun option(key: String, name: String) = Regex("""<option name="$key">.*?<option name="$name"([^/]*)/>""", RegexOption.DOT_MATCHES_ALL).find(file)?.groupValues?.get(1).orEmpty()
+    for (sight in listOf("deuteranopia", "protanopia")) {
+      assertTrue("""$sight="484A4A"""" in option(DIFF_REMOVED_KEY, "BACKGROUND"), sight)
+      assertTrue("""$sight="656E76"""" in option(DIFF_REMOVED_KEY, "ERROR_STRIPE_COLOR"), sight)
+      assertTrue("""$sight="29452E"""" in option(DIFF_ADDED_KEY, "BACKGROUND"), sight)
+      assertTrue("""$sight="468058"""" in option(DIFF_ADDED_KEY, "ERROR_STRIPE_COLOR"), sight)
+    }
+  }
 }
