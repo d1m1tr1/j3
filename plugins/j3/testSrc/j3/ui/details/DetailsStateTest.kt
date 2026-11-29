@@ -390,4 +390,31 @@ class DetailsStateTest {
       assertTrue(low.all { it in j3.ui.KNOWN_LOW_CONTRAST })
     }
   }
+
+  @Test
+  fun `a command that can be answered from the card is drawn whole, however narrow the window`() {
+    val answerable = NeedsYou("p", "Run", "make test", "in the worktree", "1m", "allow", "reject")
+    assertEquals(Int.MAX_VALUE, codeLines(answerable))
+    // One that is only led to may be cut: it is read in the thread.
+    assertEquals(3, codeLines(answerable.copy(allowId = null, denyId = null)))
+  }
+
+  @Test
+  fun `a document is opened only in the folder it was looked at in`() {
+    assertTrue(mayOpenDocument("/w/a", "/w/a"))
+    // The thread works in another folder now: the path named a file of the old one.
+    assertFalse(mayOpenDocument("/w/a", "/w/b"))
+    assertFalse(mayOpenDocument(null, "/w/a"))
+  }
+
+  @Test
+  fun `the setup that was read for one thread is not the setup of another`() {
+    val groups = listOf(SetupGroupView(SetupGroup.SKILLS, "Skills", 1, listOf(SetupRow("tdd")), collapsed = false))
+    val read = SetupRead("a", "/w/a", groups)
+    assertEquals(groups, setupFor(read, "a", "/w/a"))
+    assertEquals(emptyList<SetupGroupView>(), setupFor(read, "b", "/w/b"))
+    // The same thread in another folder: it got its worktree since.
+    assertEquals(emptyList<SetupGroupView>(), setupFor(read, "a", "/w/wt"))
+    assertEquals(emptyList<SetupGroupView>(), setupFor(null, "a", "/w/a"))
+  }
 }

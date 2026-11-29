@@ -40,13 +40,15 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       // `Read again` reads the setup again.
       var again by remember { androidx.compose.runtime.mutableStateOf(0) }
       // Read off the UI thread, once for a thread, its folder and its commands: not with every word of the agent.
-      val setup by produceState(emptyList<j3.setup.SetupGroupView>(), threadId, state?.folder, commands, again) {
+      val setupRead by produceState<j3.ui.details.SetupRead?>(null, threadId, state?.folder, commands, again) {
         val now = state
-        value = if (now == null) emptyList() else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        value = if (now == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           val agent = sessions.store.get(now.threadId)?.agentId.orEmpty()
-          j3.setup.readSetupView(agent, now.folder, commands.map { it.name })
+          j3.ui.details.SetupRead(now.threadId, now.folder, j3.setup.readSetupView(agent, now.folder, commands.map { it.name }))
         }
       }
+      // What was read for the thread before this one stays until this one's is read: it is not this one's.
+      val setup = j3.ui.details.setupFor(setupRead, threadId, state?.folder)
       val threads = remember { project.service<j3.ui.ThreadsController>() }
       val filter by threads.projectFilter.collectAsState()
       var picked by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
@@ -106,7 +108,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           else if (path != null) j3.actions.openProjectCommands(project, folder = { j3.actions.editFolders(path, null) }) { again++ }
         },
         copyText = ::copyText,
-        openDocument = { path -> threadId?.let { controller.openDocument(it, path) { again++ } } },
+        openDocument = { path -> facts.threadId?.let { controller.openDocument(it, path, facts.workspace?.folder) { again++ } } },
         openSetupFile = setupFiles.openSetupFile,
         openSetupFolder = { facts.setup?.folder?.let { revealFolder(it) } },
         manageSetup = { facts.setup?.cli?.let { cli -> threadId?.let { controller.openTerminal(it, cli, cli) } } },

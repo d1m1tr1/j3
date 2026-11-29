@@ -125,8 +125,8 @@ class ThreadTabActions(
   val settle: (() -> Unit)? = null,
   /** Opens a file of the disk as a tab: the file of a skill. Null where there are no tabs. */
   val openFile: ((java.nio.file.Path) -> Unit)? = null,
-  /** Opens the document at this path of the thread's folder: as its preview, or with `true` as its text. The last runs when the file is gone. */
-  val openDocument: (String, Boolean, () -> Unit) -> Unit = { _, _, _ -> },
+  /** Opens the document at this path of the folder it was looked at in: as its preview, or with `true` as its text. The last runs when the file is gone. */
+  val openDocument: (String, String?, Boolean, () -> Unit) -> Unit = { _, _, _, _ -> },
   /** Brings the Changes window up: it lists what the thread in front changed. */
   val showChanges: () -> Unit = {},
   /** The line about the submodules of the thread's worktree; null while there is nothing to say. */

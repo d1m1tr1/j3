@@ -91,7 +91,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       submodules = j3.repos.RepoService.getInstance().submoduleLine(threadId),
       initSubmodules = { j3.repos.RepoService.getInstance().initialise(threadId) },
       stopSubmodules = { j3.repos.RepoService.getInstance().inits.stop(threadId) },
-      openDocument = { path, source, gone -> project.service<j3.ui.panel.ThreadPanelController>().openDocument(threadId, path, source, gone) },
+      openDocument = { path, lookedIn, source, gone -> project.service<j3.ui.panel.ThreadPanelController>().openDocument(threadId, path, lookedIn, source, gone) },
       showChanges = { project.service<j3.ui.panel.ThreadPanelController>().showChangesWindow() },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
@@ -615,13 +615,19 @@ internal fun styled(text: String): AnnotatedString = buildAnnotatedString {
  * file is a plain file inside the thread's folder. That is looked at off the UI thread when the card is drawn, and
  * again when a click found the file gone. A file that is gone or outside the folder says `removed` and opens nothing.
  */
+private const val DOCUMENT_LOOK_MS = 5_000L
+
 @Composable
 private fun DocumentsCardView(block: ChatBlock.Documents, workDir: String?, tab: ThreadTabActions) {
   val colors = JewelTheme.globalColors
   val shape = RoundedCornerShape(8.dp)
   var again by remember(block.key) { mutableStateOf(0) }
   val looks by androidx.compose.runtime.produceState(emptyMap<String, j3.threads.DocLook>(), block.card, workDir, again) {
-    value = if (workDir == null) emptyMap() else withContext(Dispatchers.IO) { block.card.rows.associate { it.path to j3.threads.lookAt(java.nio.file.Path.of(workDir), it.path) } }
+    // Looked at again while the card is drawn: a file that is deleted loses its `Open` without a click.
+    while (true) {
+      value = if (workDir == null) emptyMap() else withContext(Dispatchers.IO) { block.card.rows.associate { it.path to j3.threads.lookAt(java.nio.file.Path.of(workDir), it.path) } }
+      kotlinx.coroutines.delay(DOCUMENT_LOOK_MS)
+    }
   }
   DisableSelection {
     Column(Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -645,8 +651,8 @@ private fun DocumentsCardView(block: ChatBlock.Documents, workDir: String?, tab:
           }
           if (look?.state == j3.threads.DocState.THERE) {
             val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
-            Text("Open", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, false) { again++ } })
-            Text("Open source", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, true) { again++ } })
+            Text("Open", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, false) { again++ } })
+            Text("Open source", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, true) { again++ } })
           }
         }
       }

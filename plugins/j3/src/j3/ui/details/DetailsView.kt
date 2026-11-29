@@ -207,7 +207,7 @@ private fun NeedsYouCard(card: NeedsYou, actions: DetailsActions) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       Text(card.lead, color = words(), modifier = Modifier.align(Alignment.CenterVertically))
       card.code?.let {
-        Text(it, color = words(), fontFamily = MONO, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        Text(it, color = words(), fontFamily = MONO, fontSize = 12.sp, maxLines = codeLines(card), overflow = TextOverflow.Ellipsis,
              modifier = Modifier.background(shadeColor(J3Palette.panel), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
       }
       if (card.tail.isNotEmpty()) Text(card.tail, color = words(), modifier = Modifier.align(Alignment.CenterVertically))

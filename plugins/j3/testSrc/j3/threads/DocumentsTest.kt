@@ -96,6 +96,17 @@ class DocumentsTest {
       // A link that leads out of the folder is not followed.
       assertEquals(DocState.REMOVED, lookAt(folder, "docs/link.md").state)
       assertEquals(DocState.REMOVED, lookAt(folder, "docs").state)
+      // A document in a folder that cannot be looked into: not known, and not called removed.
+      val closed = Files.createDirectories(folder.resolve("closed"))
+      Files.writeString(closed.resolve("a.md"), "# A\n")
+      val rights = Files.getPosixFilePermissions(closed)
+      Files.setPosixFilePermissions(closed, emptySet())
+      try {
+        assertEquals(DocState.UNKNOWN, lookAt(folder, "closed/a.md").state)
+      }
+      finally {
+        Files.setPosixFilePermissions(closed, rights)
+      }
       // A folder that cannot be asked: not known, and nothing is opened.
       assertEquals(DocState.UNKNOWN, lookAt(root.resolve("no-such-folder"), "docs/plan.md").state)
     }

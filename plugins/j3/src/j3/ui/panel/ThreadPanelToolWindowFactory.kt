@@ -429,16 +429,23 @@ internal class ThreadPanelController(private val project: Project, private val s
   /**
    * Opens the document at [path] of the folder of the thread [threadId] as a tab that is read. The path is looked
    * at again at this moment, inside the folder the thread has now: a file that is gone, or that leads out of the
-   * folder, opens nothing, and [gone] runs so that its row is looked at again. A Markdown file opens as its preview,
+   * folder, opens nothing, and [gone] runs so that its row is looked at again. [lookedIn] is the folder the row was
+   * made in: in any other folder nothing opens. A Markdown file opens as its preview,
    * or with [source] as its text.
    */
-  fun openDocument(threadId: String, path: String, source: Boolean = false, gone: () -> Unit = {}) {
-    scope.launch {
+  fun openDocument(threadId: String, path: String, lookedIn: String?, source: Boolean = false, gone: () -> Unit = {}) {
+    // On the UI thread, where a tab is opened; the disk is asked off it.
+    scope.launch(Dispatchers.EDT) {
       val thread = withContext(Dispatchers.IO) { sessions.store.get(threadId) } ?: return@launch
+      // The row was made by a look in another folder: the thread has moved, and the path names another file now.
+      if (!j3.ui.details.mayOpenDocument(lookedIn, thread.workDir)) {
+        gone()
+        return@launch
+      }
       val owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir)
       val opened = j3.ui.right.openInEditor(project, thread.workDir, path, owner = owner) { sessions.store.get(threadId)?.workDir == thread.workDir }
       if (!opened) gone()
-      else withContext(Dispatchers.EDT) {
+      else {
         // As the row asked, for this tab and for now: what the user chose for the window stays chosen.
         val editor = FileEditorManager.getInstance(project).selectedEditor as? j3.ui.files.MarkdownFileEditor
         if (editor?.file?.name == path.substringAfterLast('/')) editor.showAs(if (source) j3.ui.files.PreviewLayout.SOURCE else j3.ui.files.PreviewLayout.PREVIEW)

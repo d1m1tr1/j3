@@ -31,7 +31,16 @@ private val AGENT_FOLDER = mapOf("claude" to ".claude", "codex" to ".codex")
 /** The setup files of [SETUP_FILES] that [folder] has, by name; null for a folder that cannot be asked. Never a file's content. */
 internal fun setupFilesIn(folder: String): Set<String>? = try {
   val root = Path.of(folder)
-  if (!Files.isDirectory(root)) null else SETUP_FILES.filterTo(HashSet()) { Files.isRegularFile(root.resolve(it), LinkOption.NOFOLLOW_LINKS) }
+  if (!Files.isDirectory(root)) null
+  else SETUP_FILES.filterTo(HashSet()) { name ->
+    try {
+      // Asked so that a failure is told from an absence: a file that cannot be looked at is not called missing.
+      Files.readAttributes(root.resolve(name), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isRegularFile
+    }
+    catch (_: java.nio.file.NoSuchFileException) {
+      false
+    }
+  }
 }
 catch (_: IOException) {
   null

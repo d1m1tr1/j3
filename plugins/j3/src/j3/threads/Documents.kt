@@ -118,7 +118,13 @@ fun lookAt(folder: Path, path: String): DocLook {
   try {
     if (!Files.isDirectory(folder)) return DocLook(DocState.UNKNOWN, shown)
     val inside = j3.ui.right.insideFolder(folder, path) ?: return DocLook(DocState.REMOVED, shown)
-    val there = Files.isRegularFile(inside.file, LinkOption.NOFOLLOW_LINKS)
+    // Asked so that a failure is told from an absence: a file that cannot be looked at is not called removed.
+    val there = try {
+      Files.readAttributes(inside.file, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isRegularFile
+    }
+    catch (_: java.nio.file.NoSuchFileException) {
+      false
+    }
     return DocLook(if (there) DocState.THERE else DocState.REMOVED, inside.relative)
   }
   catch (_: IOException) {

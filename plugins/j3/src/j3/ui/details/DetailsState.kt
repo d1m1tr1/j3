@@ -549,3 +549,22 @@ fun withTerminals(facts: DetailsFacts, terminals: Map<String, Int>): DetailsFact
  */
 fun shownFacts(made: DetailsFacts?, threadId: String?, title: String): DetailsFacts =
   made?.takeIf { it.threadId == threadId } ?: DetailsFacts(title = title, threadId = threadId)
+
+/**
+ * How many lines of the command of [card] are drawn. A request that is answered from the card is drawn whole: what
+ * the user allows is all in sight, however narrow the window. One the card only leads to may be cut at three lines.
+ */
+fun codeLines(card: NeedsYou): Int = if (card.allowId != null || card.denyId != null) Int.MAX_VALUE else 3
+
+/**
+ * Whether a document may be opened in the folder the thread has now ([folderNow]), when its row was made by a look
+ * in [lookedIn]. Only in that very folder: the same path in another folder names another file.
+ */
+fun mayOpenDocument(lookedIn: String?, folderNow: String): Boolean = lookedIn != null && lookedIn == folderNow
+
+/** The setup as it was read for the thread [threadId] working in [folder]. */
+data class SetupRead(val threadId: String, val folder: String, val groups: List<SetupGroupView>)
+
+/** The groups of [read] when it was read for this thread in this folder; none otherwise: one thread's setup is never shown under another. */
+fun setupFor(read: SetupRead?, threadId: String?, folder: String?): List<SetupGroupView> =
+  read?.takeIf { it.threadId == threadId && it.folder == folder }?.groups.orEmpty()

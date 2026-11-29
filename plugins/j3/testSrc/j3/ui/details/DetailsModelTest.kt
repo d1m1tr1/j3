@@ -116,4 +116,20 @@ class DetailsModelTest {
     assertEquals(DetailsFacts(title = ""), shownFacts(made, null, ""))
     assertEquals(DetailsFacts(title = "A", threadId = "a"), shownFacts(DetailsFacts(title = "p", project = null, footer = NONE_FOOTER), "a", "A"))
   }
+
+  @Test
+  fun `a folder of setup files that cannot be looked into says nothing is known, not that a file is missing`() = inFolder { root ->
+    val project = Files.createDirectories(root.resolve("project"))
+    val closed = Files.createDirectories(project.resolve(".claude"))
+    Files.writeString(closed.resolve("settings.local.json"), "{}")
+    val rights = Files.getPosixFilePermissions(closed)
+    Files.setPosixFilePermissions(closed, emptySet())
+    try {
+      assertNull(setupFilesIn(project.toString()))
+    }
+    finally {
+      Files.setPosixFilePermissions(closed, rights)
+    }
+    assertEquals(setOf(".claude/settings.local.json"), setupFilesIn(project.toString()))
+  }
 }
