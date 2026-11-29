@@ -37,6 +37,15 @@ class RightPanelController(
 
   fun pickFile(threadId: String, path: String) = _files.update { it + (threadId to path) }
 
+  private val _shows = MutableStateFlow<Map<String, FilesShow>>(emptyMap())
+
+  /** What the Files window lists for each thread that had something else than everything picked. */
+  val shows: StateFlow<Map<String, FilesShow>> = _shows
+
+  fun showOf(threadId: String): FilesShow = _shows.value[threadId] ?: FilesShow.ALL
+
+  fun show(threadId: String, show: FilesShow) = _shows.update { if (show == FilesShow.ALL) it - threadId else it + (threadId to show) }
+
   private val _commitDrafts = MutableStateFlow<Map<String, CommitDraft>>(emptyMap())
 
   /** What is typed for the next commit of each thread that has something typed. In memory only: a restart loses it. */
@@ -63,6 +72,7 @@ class RightPanelController(
   /** Forgets every thread that is not among [threadIds]. */
   fun retain(threadIds: Set<String>) {
     _commitDrafts.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
+    _shows.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
     _files.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
     _changes.update { all -> if (all.keys.all { it in threadIds }) all else all.filterKeys { it in threadIds } }
   }

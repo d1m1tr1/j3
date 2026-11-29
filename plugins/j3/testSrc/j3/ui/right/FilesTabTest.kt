@@ -23,17 +23,19 @@ class FilesTabTest {
   }
 
   @Test
-  fun `a changed file carries the mark of its change`() {
+  fun `a changed file carries the status of its change, and a deleted one none`() {
     val changes = listOf(change("src/share/ShareLink.kt", ChangeKind.MODIFIED), change("db/0042.sql", ChangeKind.ADDED), change("old.txt", ChangeKind.DELETED))
-    assertEquals("M", changeMark("src/share/ShareLink.kt", changes))
-    assertEquals("A", changeMark("db/0042.sql", changes))
-    assertEquals("D", changeMark("old.txt", changes))
-    assertNull(changeMark("src/share/ShareToken.kt", changes))
-    assertNull(changeMark("src/share", changes))
+    val tree = fileTree(listOf("src/share/ShareLink.kt", "db/0042.sql", "old.txt", "plain.txt"), changes)
+    fun status(path: String): FileStatus? = generateSequence(tree) { rows -> rows.flatMap { it.children }.takeIf { it.isNotEmpty() } }.flatten().first { it.path == path }.status
+    assertEquals(FileStatus.MODIFIED, status("src/share/ShareLink.kt"))
+    assertEquals(FileStatus.ADDED, status("db/0042.sql"))
+    assertNull(status("old.txt"))
+    assertNull(status("plain.txt"))
+    assertNull(status("src/share"))
   }
 
   private fun names(nodes: List<FileNode>, depth: Int = 0): List<String> =
-    nodes.flatMap { node -> listOf("  ".repeat(depth) + node.name + (if (node.folder) "/" else "") + (node.mark?.let { " $it" } ?: "")) + names(node.children, depth + 1) }
+    nodes.flatMap { node -> listOf("  ".repeat(depth) + node.name + (if (node.folder) "/" else "") + (node.status?.let { " ${it.name.first()}" } ?: "")) + names(node.children, depth + 1) }
 
   @Test
   fun `paths become a tree with folders first, and a chain of single folders is one row`() {
@@ -103,5 +105,104 @@ class FilesTabTest {
     assertEquals(false, samePreviewFile(FilesPreview("A", "/work/tree", "src/a.kt", 7), wanted))
     assertEquals(false, samePreviewFile(null, wanted))
     assertEquals(false, samePreviewFile(wanted, null))
+  }
+
+  @Test
+  fun `the switch names All, Changed with its count, and This thread`() {
+    assertEquals(listOf(FilesShow.ALL to "All", FilesShow.CHANGED to "Changed 18", FilesShow.THREAD to "This thread"), showLabels(18, true))
+    assertEquals(listOf(FilesShow.ALL to "All", FilesShow.CHANGED to "Changed 0", FilesShow.THREAD to "This thread"), showLabels(0, true))
+    // A folder that is no repository has no Changed, and a thread that touched no file has no This thread.
+    assertEquals(listOf(FilesShow.ALL to "All", FilesShow.THREAD to "This thread"), showLabels(null, true))
+    assertEquals(listOf(FilesShow.ALL to "All", FilesShow.CHANGED to "Changed 2"), showLabels(2, false))
+    assertEquals(listOf(FilesShow.ALL to "All"), showLabels(null, false))
+    assertEquals(listOf("All", "Changed", "This thread"), FilesShow.entries.map { it.label })
+  }
+
+  @Test
+  fun `each Show value picks its paths from the same list`() {
+    val paths = listOf("a.kt", "b.kt", "c.kt", "docs/d.md")
+    val changes = listOf(change("b.kt", ChangeKind.MODIFIED), change("docs/d.md", ChangeKind.ADDED), change("gone.kt", ChangeKind.DELETED), change("new-but-gone.kt", ChangeKind.ADDED))
+    val touched = setOf("c.kt", "a.kt", "was-here.kt")
+    assertEquals(paths, shownPaths(FilesShow.ALL, paths, changes, touched))
+    // A deleted change has no row, and neither has a change whose file is not listed.
+    assertEquals(listOf("b.kt", "docs/d.md"), shownPaths(FilesShow.CHANGED, paths, changes, touched))
+    // A touched file that is gone has no row.
+    assertEquals(listOf("a.kt", "c.kt"), shownPaths(FilesShow.THREAD, paths, changes, touched))
+    assertEquals(2, changedCount(paths, changes))
+  }
+
+  private fun tool(key: String, kind: String, paths: List<String> = emptyList(), status: j3.agents.ToolStatus = j3.agents.ToolStatus.DONE, diff: String? = null, parent: String? = null) =
+    j3.threads.TranscriptItem.ToolCall(key, "t", kind, status, paths = paths, diff = diff?.let { j3.agents.FileDiff(it, null, "x") }, parent = parent)
+
+  @Test
+  fun `the files of a thread are what its calls read, edited and moved`() {
+    val items = listOf(
+      tool("1", "read", listOf("/work/a/src/A.kt")),
+      tool("2", "edit", diff = "/work/a/src/B.kt"),
+      tool("3", "edit", listOf("/work/a/failed.kt"), status = j3.agents.ToolStatus.FAILED),
+      tool("4", "read", listOf("docs/sub.md"), parent = "9"),
+      tool("5", "read", listOf("/elsewhere/x.kt", "/work/ab/y.kt")),
+      tool("6", "move", listOf("a/../../b", "src/../top.txt", "/work/a/src/../up.kt")),
+      tool("7", "execute", listOf("/work/a/ran.sh")),
+      tool("8", "delete", listOf("/work/a/removed.kt")),
+      tool("10", "read", listOf("/work/a", "", "..")),
+    )
+    assertEquals(setOf("src/A.kt", "src/B.kt", "docs/sub.md", "top.txt", "up.kt", "removed.kt"), threadFiles(items, "/work/a"))
+    assertEquals(setOf("src/A.kt"), threadFiles(listOf(tool("1", "read", listOf("/work/a/src/A.kt"))), "/work/a/"))
+  }
+
+  @Test
+  fun `every file has a type mark`() {
+    assertEquals(TypeMark("M↓", MarkTone.BLUE), typeMark("notes.md"))
+    assertEquals(TypeMark("M↓", MarkTone.BLUE), typeMark("README.MARKDOWN"))
+    assertEquals(TypeMark("K", MarkTone.VIOLET), typeMark("Composer.kt"))
+    assertEquals(TypeMark("kts", MarkTone.GREEN), typeMark("settings.gradle.kts"))
+    assertEquals(TypeMark("{}", MarkTone.AMBER), typeMark("j3.json"))
+    assertEquals(TypeMark(".gi", MarkTone.GREY), typeMark(".gitignore"))
+    assertEquals(TypeMark("mak", MarkTone.GREY), typeMark("Makefile"))
+    assertEquals(TypeMark("yam", MarkTone.GREY), typeMark("a.YAML"))
+    assertEquals(TypeMark("c", MarkTone.GREY), typeMark("main.c"))
+    assertEquals(TypeMark("loc", MarkTone.GREY), typeMark(".env.local"))
+    assertEquals(TypeMark("a", MarkTone.GREY), typeMark("a."))
+  }
+
+  @Test
+  fun `a folder is toned by its last name`() {
+    assertEquals(FolderTone.SOURCE, treeFolderTone("src"))
+    assertEquals(FolderTone.SOURCE, treeFolderTone("app/main"))
+    for (name in listOf("test", "tests", "testSrc", "__tests__", "plugins/j3/testSrc")) assertEquals(FolderTone.TEST, treeFolderTone(name), name)
+    assertEquals(FolderTone.OTHER, treeFolderTone("docs/superpowers"))
+    assertEquals(FolderTone.OTHER, treeFolderTone("srcs"))
+  }
+
+  @Test
+  fun `the root row names the project and its folder from home`() {
+    assertEquals(RootRow("j3", "~/XcodeProjects/j3"), rootRow("j3", "/Users/me/XcodeProjects/j3", "/Users/me"))
+    assertEquals(RootRow("j3", "~"), rootRow("j3", "/Users/me", "/Users/me"))
+    assertEquals(RootRow("tool", "/opt/tool"), rootRow("tool", "/opt/tool", "/Users/me"))
+    assertEquals(RootRow("x", "/Users/meme/x"), rootRow("x", "/Users/meme/x", "/Users/me"))
+  }
+
+  @Test
+  fun `ignored files are rows, and an ignored folder is one row with nothing in it`() {
+    val tree = fileTree(listOf("src/a.kt", "README.md"), emptyList(), listOf("build/", "debug.log", "src/gen/", "src/x.tmp", "deep/only/cache/"))
+    assertEquals(
+      listOf("build/ I", "deep/only/", "  cache/ I", "src/", "  gen/ I", "  a.kt", "  x.tmp I", "README.md", "debug.log I"),
+      names(tree),
+    )
+    assertEquals("build", tree[0].path)
+    assertEquals(emptyList<FileNode>(), tree[0].children)
+  }
+
+  @Test
+  fun `the Show choice is each thread's own`() {
+    val controller = RightPanelController()
+    assertEquals(FilesShow.ALL, controller.showOf("A"))
+    controller.show("A", FilesShow.CHANGED)
+    controller.show("B", FilesShow.THREAD)
+    assertEquals(FilesShow.CHANGED, controller.showOf("A"))
+    controller.retain(setOf("B"))
+    assertEquals(FilesShow.ALL, controller.showOf("A"))
+    assertEquals(FilesShow.THREAD, controller.showOf("B"))
   }
 }

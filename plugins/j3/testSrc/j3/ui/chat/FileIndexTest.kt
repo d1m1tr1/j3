@@ -126,4 +126,27 @@ class FileIndexTest {
     assertEquals(0..2, menuWindow(1, 3))
     assertTrue(menuWindow(0, 0).isEmpty())
   }
+
+  @Test
+  fun `ignored entries are git's, a folder once`(@TempDir dir: Path) {
+    val repo = gitRepo(dir.resolve("repo"))
+    Files.writeString(repo.resolve(".gitignore"), "build/\n*.log\n")
+    write(repo, "src/kept.kt")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "more")
+    write(repo, "build/out.bin")
+    write(repo, "build/deep/more.bin")
+    write(repo, "debug.log")
+    write(repo, "src/trace.log")
+    write(repo, "notes.txt")
+    // A folder with nothing but ignored files in it is named once, as git names it, without what it holds.
+    write(repo, "logs/a.log")
+    assertEquals(listOf("build/", "debug.log", "logs/", "src/trace.log"), ignoredEntries(repo))
+    assertEquals(1, ignoredEntries(repo, limit = 1).size)
+    // Outside a checkout nothing is ignored.
+    val plain = Files.createDirectories(dir.resolve("plain"))
+    write(plain, "a.log")
+    assertEquals(emptyList<String>(), ignoredEntries(plain))
+    assertEquals(emptyList<String>(), ignoredEntries(dir.resolve("nowhere")))
+  }
 }

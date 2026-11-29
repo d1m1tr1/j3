@@ -69,6 +69,8 @@ private fun windowLook() {
     differentiateProjects = false
     // The grounds of the window and of its panels are the theme's own, as the boards have them, not its other pair.
     differentToolwindowBackground = false
+    // A click in Files opens the file in the one tab that the next click uses again, its name in italics, as the boards draw it.
+    openInPreviewTabIfPossible = true
     fireUISettingsChanged()
   }
   // A fresh j3 is in its own dark theme, which has the colours of the boards.

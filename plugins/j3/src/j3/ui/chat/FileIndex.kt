@@ -47,6 +47,28 @@ fun listFiles(folder: Path, limit: Int = 20_000): List<String> {
   return found.take(limit).sorted()
 }
 
+/**
+ * What git ignores in [folder], at most [limit] entries, in the order of the paths: a file by its path, a folder
+ * once, ending in `/`, whatever it holds. Empty when the folder is not the top of a checkout. Starts git: not for
+ * the UI thread.
+ */
+fun ignoredEntries(folder: Path, limit: Int = 2_000): List<String> {
+  if (!Files.isDirectory(folder) || !Files.exists(folder.resolve(".git"))) return emptyList()
+  val listed = try {
+    gitFields(folder.toString(), limit, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+  }
+  catch (_: GitUnavailable) {
+    null
+  }
+  val kept = ArrayList<String>()
+  // Sorted, a folder comes right before what it holds: git can name both, and the folder says it all.
+  for (entry in listed.orEmpty().distinct().sorted()) {
+    val folder = kept.lastOrNull()?.takeIf { it.endsWith("/") }
+    if (folder == null || !entry.startsWith(folder)) kept += entry
+  }
+  return kept
+}
+
 /** Whether every character of [query] occurs in [text] in order. Both in lower case. */
 private fun inOrder(query: String, text: String): Boolean {
   var at = 0

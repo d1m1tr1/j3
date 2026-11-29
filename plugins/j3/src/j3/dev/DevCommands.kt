@@ -1885,20 +1885,41 @@ internal class DevCommands : ProjectActivity {
     val tab = withContext(Dispatchers.EDT) {
       ToolWindowManager.getInstance(project).getToolWindow("Files")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }
     }
-    suspend fun pick(path: String): String? {
-      controller.right.pickFile(thread.id, path)
-      delay(2000)
+    suspend fun seen(wait: Long = 1500): String? {
+      delay(wait)
       return withContext(Dispatchers.EDT) { tab?.describe() }
     }
-    val link = pick("leak")
-    val binary = pick("picture.bin")
-    val text = pick("src/share/ShareLink.kt")
-    withContext(Dispatchers.EDT) {
-      com.intellij.util.ui.UIUtil.findComponentsOfType(tab, javax.swing.JButton::class.java).firstOrNull { it.text == "Add to message" }?.doClick()
+    val all = seen(0)
+    // What a click does: a link out of the folder and a binary file are not opened, a text file is, in the tab of a click.
+    withContext(Dispatchers.EDT) { tab?.open("leak", preview = true) }
+    val link = seen()
+    withContext(Dispatchers.EDT) { tab?.open("picture.bin", preview = true) }
+    val binary = seen()
+    controller.right.pickFile(thread.id, "src/share/ShareLink.kt")
+    withContext(Dispatchers.EDT) { tab?.open("src/share/ShareLink.kt", preview = true) }
+    val text = seen()
+    val tabs = withContext(Dispatchers.EDT) {
+      val manager = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project)
+      manager.openFiles.map { it.name + if (manager.getComposite(it)?.isPreview == true) " (preview)" else "" }
     }
-    delay(1500)
-    val after = withContext(Dispatchers.EDT) { tab?.describe() }
-    LOG.info("j3 dev files: link=[$link] binary=[$binary] text=[$text] afterAdd=[$after]")
+    withContext(Dispatchers.EDT) { tab?.addToMessage("src/share/ShareLink.kt") }
+    val added = seen(500)
+    controller.right.show(thread.id, j3.ui.right.FilesShow.CHANGED)
+    val changed = seen()
+    controller.right.show(thread.id, j3.ui.right.FilesShow.ALL)
+    // New file: a name that leaves the folder is refused, a nested one is made, and the same name again is refused.
+    withContext(Dispatchers.EDT) { tab?.newFile("", "../outside.txt") }
+    val refused = seen(500)
+    withContext(Dispatchers.EDT) { tab?.newFile("src", "made/by-dev.txt") }
+    val made = seen(2500)
+    val there = withContext(Dispatchers.IO) { Files.isRegularFile(java.nio.file.Path.of(repository, "src", "made", "by-dev.txt")) }
+    withContext(Dispatchers.EDT) { tab?.newFile("src", "made/by-dev.txt") }
+    val again = seen(500)
+    val started = System.nanoTime()
+    withContext(Dispatchers.EDT) { tab?.expandAll() }
+    val expandMs = (System.nanoTime() - started) / 1_000_000
+    val expanded = seen(300)
+    LOG.info("j3 dev files: all=[$all] link=[$link] binary=[$binary] text=[$text] tabs=$tabs added=[$added] changed=[$changed] refused=[$refused] made=[$made] onDisk=$there again=[$again] expandAllMs=$expandMs expanded=[$expanded]")
   }
 
   /**

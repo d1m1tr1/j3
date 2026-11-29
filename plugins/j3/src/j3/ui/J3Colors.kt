@@ -91,6 +91,23 @@ object J3Palette {
 
   /** The tick of a changed file that was viewed. */
   val tick = Shade(0x3F7D4E, 0x7FB08A)
+
+  /** The name of a file in the tree of Files, by what git says of it: added, modified, ignored. */
+  val fileAdded = Shade(0x2E7D32, 0x7EC482)
+  val fileModified = Shade(0x2F5BD3, 0x6E9EF2)
+  val fileIgnored = Shade(0x8C8F99, 0x8B8E95)
+
+  /** The type mark of a file, by its tone: the ground, and the letters on it. */
+  val markBlueGround = Shade(0xDCE9FB, 0x24456B)
+  val markBlueText = Shade(0x1F4E8C, 0x9CC3F5)
+  val markVioletGround = Shade(0xE9E1FB, 0x3A2E5C)
+  val markVioletText = Shade(0x5B3FA8, 0xC3A8FA)
+  val markGreenGround = Shade(0xDDF0E0, 0x2B3D2F)
+  val markGreenText = Shade(0x2B6B3A, 0x9ED4A9)
+  val markAmberGround = Shade(0xFBEFC9, 0x4A3D1C)
+  val markAmberText = Shade(0x7A5600, 0xF2C55C)
+  val markGreyGround = Shade(0xE4E6EA, 0x393B40)
+  val markGreyText = Shade(0x4E5157, 0xB4B8BF)
 }
 
 /**
@@ -119,6 +136,9 @@ object J3Colors {
   val accent: JBColor = of(J3Palette.accent)
   val onAccent: JBColor = of(J3Palette.onAccent)
   val commentGround: JBColor = of(J3Palette.commentGround)
+  val fileAdded: JBColor = of(J3Palette.fileAdded)
+  val fileModified: JBColor = of(J3Palette.fileModified)
+  val fileIgnored: JBColor = of(J3Palette.fileIgnored)
 
   /** The filled part of the bar of the viewed files: the colour of a link. */
   val viewedBar: JBColor = of(J3Palette.link)
