@@ -25,6 +25,28 @@ internal object J3Icons {
   val NewThread: Icon = icon("newThread")
   val Comment: Icon = icon("comment")
 
+  /** A file of a type the platform does not know. Never the platform's question mark. */
+  val Document: Icon = icon("document")
+
+  /** The tab of a diff: `±`. */
+  val Diff: Icon = icon("diff")
+  val FolderSource: Icon = icon("folderSource")
+  val FolderTest: Icon = icon("folderTest")
+  val FolderOther: Icon = icon("folderOther")
+
+  /** The filled folder of a row, in the colour of what the folder holds. */
+  fun of(tone: j3.ui.right.FolderTone): Icon = when (tone) {
+    j3.ui.right.FolderTone.SOURCE -> FolderSource
+    j3.ui.right.FolderTone.TEST -> FolderTest
+    j3.ui.right.FolderTone.OTHER -> FolderOther
+  }
+
+  /** The icon of the file called [name]: the icon of its type, and j3's plain document for a type the platform does not know. */
+  fun ofFile(name: String): Icon {
+    val type = com.intellij.openapi.fileTypes.FileTypeManager.getInstance().getFileTypeByFileName(name)
+    return if (type is com.intellij.openapi.fileTypes.UnknownFileType) Document else type.icon ?: Document
+  }
+
   /** The icon of the stripe button of [window]. */
   fun of(window: J3Window): Icon = when (window) {
     J3Window.THREADS -> Threads

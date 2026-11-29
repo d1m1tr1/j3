@@ -1,6 +1,5 @@
 package j3.ui.diff
 
-import com.intellij.icons.AllIcons
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
@@ -18,7 +17,7 @@ internal class DiffTabFileType private constructor() : FileType {
   override fun getName(): String = "J3Diff"
   override fun getDescription(): String = "j3 diff"
   override fun getDefaultExtension(): String = ""
-  override fun getIcon(): Icon = AllIcons.Actions.Diff
+  override fun getIcon(): Icon = j3.ui.windows.J3Icons.Diff
   override fun isBinary(): Boolean = true
   override fun isReadOnly(): Boolean = true
 

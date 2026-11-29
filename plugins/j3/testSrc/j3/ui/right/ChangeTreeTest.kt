@@ -149,4 +149,27 @@ class ChangeTreeTest {
     // A window that is not laid out yet says nothing about room.
     assertEquals(HeaderShown.ICONS, headerFits(0, 118))
   }
+
+  @Test
+  fun `a folder of sources is blue, a folder of tests is green, and any other is grey`() {
+    // The folders of the boards.
+    assertEquals(FolderTone.SOURCE, folderTone("src/j3/ui/chat"))
+    assertEquals(FolderTone.TEST, folderTone("testSrc/j3/ui/chat"))
+    assertEquals(FolderTone.OTHER, folderTone("docs/superpowers"))
+    assertEquals(FolderTone.OTHER, folderTone("tools"))
+    // A folder of tests inside the sources is a folder of tests.
+    assertEquals(FolderTone.TEST, folderTone("src/test/kotlin"))
+    assertEquals(FolderTone.TEST, folderTone("app/__tests__"))
+    assertEquals(FolderTone.TEST, folderTone("tests"))
+    assertEquals(FolderTone.TEST, folderTone("spec/models"))
+    assertEquals(FolderTone.TEST, folderTone("testData"))
+    assertEquals(FolderTone.SOURCE, folderTone("plugins/j3/src"))
+    assertEquals(FolderTone.SOURCE, folderTone("lib"))
+    assertEquals(FolderTone.SOURCE, folderTone("Sources/App"))
+    // A name that only begins or ends like one of these is neither.
+    assertEquals(FolderTone.OTHER, folderTone("latest/contest"))
+    assertEquals(FolderTone.OTHER, folderTone("testimonials"))
+    assertEquals(FolderTone.OTHER, folderTone("library"))
+    assertEquals(FolderTone.OTHER, folderTone(""))
+  }
 }

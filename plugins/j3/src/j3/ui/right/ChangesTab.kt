@@ -7,7 +7,6 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.ui.ClientProperty
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.ui.CollectionListModel
@@ -122,7 +121,7 @@ private class ChangeRowView : JPanel(BorderLayout(JBUI.scale(6), 0)), ListCellRe
         border = JBUI.Borders.empty(3, 6)
         chevron.icon = if (value.open) AllIcons.General.ArrowDown else AllIcons.General.ArrowRight
         chevron.isVisible = true
-        name.icon = AllIcons.Nodes.Folder
+        name.icon = j3.ui.windows.J3Icons.of(folderTone(value.label))
         name.append(value.label, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, UIUtil.getListForeground()))
         name.append("  ${value.count}", dim)
       }
@@ -131,7 +130,7 @@ private class ChangeRowView : JPanel(BorderLayout(JBUI.scale(6), 0)), ListCellRe
         val grouped = value.folder.isEmpty() && '/' in value.change.path
         border = JBUI.Borders.empty(3, if (grouped) FILE_INDENT else TOP_INDENT, 3, 6)
         chevron.isVisible = false
-        name.icon = FileTypeManager.getInstance().getFileTypeByFileName(value.change.path.substringAfterLast('/')).icon
+        name.icon = j3.ui.windows.J3Icons.ofFile(value.change.path.substringAfterLast('/'))
         name.append(value.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, statusColor(value.change.kind) ?: UIUtil.getListForeground()))
         if (value.folder.isNotEmpty()) name.append("  ${value.folder}", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, J3Colors.dim))
         if (value.viewed) tag.append("✓  ", SimpleTextAttributes(small, J3Colors.tick))
@@ -383,7 +382,7 @@ internal class ChangesTab(
   /** The rows of the list, each as a word: a group as `[label count]` with `+` when it is closed, a file as its name and counts. */
   fun describeRows(): List<String> = rows.items.map { row ->
     when (row) {
-      is ChangeRow.Folder -> "[${row.label} ${row.count}${if (row.open) "" else " +"}]"
+      is ChangeRow.Folder -> "[${row.label} ${row.count}${if (row.open) "" else " +"} ${folderTone(row.label).name.lowercase()}]"
       is ChangeRow.File -> listOfNotNull(row.name, if (row.viewed) "✓" else null, changeCounts(row.change).first, changeCounts(row.change).second, changeWord(row.change)).joinToString(" ")
     }
   }

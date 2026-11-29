@@ -79,6 +79,28 @@ fun changeCounts(change: FileChange): Pair<String?, String?> = when {
 /** The dim word a row says in place of counts: a binary file has no lines to count. */
 fun changeWord(change: FileChange): String? = if (change.binary) "binary" else null
 
+/** What kind of folder a row of Changes stands for: its icon is blue for sources, green for tests and grey for anything else. */
+enum class FolderTone { SOURCE, TEST, OTHER }
+
+private val TEST_FOLDERS = setOf("test", "tests", "__tests__", "spec", "specs")
+private val SOURCE_FOLDERS = setOf("src", "source", "sources", "lib", "app", "main", "pkg", "cmd", "internal")
+
+/** `testSrc`, `test-utils`, `test_data`: the word test and then a new word. */
+private val TEST_PREFIX = Regex("^test[A-Z_-].*")
+
+/**
+ * The kind of the folder at [path], by the names of its folders. A folder of tests anywhere in the path makes it a
+ * folder of tests: `src/test/kotlin` holds tests. A name that only begins like one of these words is neither.
+ */
+fun folderTone(path: String): FolderTone {
+  val names = path.split('/').filter { it.isNotEmpty() }
+  return when {
+    names.any { it.lowercase() in TEST_FOLDERS || TEST_PREFIX.matches(it) } -> FolderTone.TEST
+    names.any { it.lowercase() in SOURCE_FOLDERS } -> FolderTone.SOURCE
+    else -> FolderTone.OTHER
+  }
+}
+
 const val CHANGES_REFRESH = "j3.Changes.Refresh"
 const val CHANGES_GROUP = "j3.Changes.GroupByFolder"
 const val CHANGES_EXPAND_ALL = "j3.Changes.ExpandAll"
