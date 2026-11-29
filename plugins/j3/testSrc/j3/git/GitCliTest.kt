@@ -592,4 +592,14 @@ class GitCliTest {
     val dir = Files.createTempDirectory("j3-git").toString()
     org.junit.jupiter.api.Assertions.assertThrows(GitUnavailable::class.java) { runProcess(dir, listOf("j3-no-such-program", "x"), timeoutSeconds = 10, alone = true) }
   }
+
+  @Test
+  fun `a command whose errors could not be read to their end does not say how it ended`() = j3.withTempHome { home ->
+    val dir = Files.createDirectories(home.resolve("errors"))
+    // The command ends at once. What it started holds the errors open, and not the output.
+    val run = runProcess(dir.toString(), listOf("/bin/sh", "-c", "sleep 3 >/dev/null & exit 1"), timeoutSeconds = 30, readerWaitMs = 300)
+    assertFalse(run.ok)
+    assertEquals(null, run.exit)
+    assertEquals(1, runProcess(dir.toString(), listOf("/bin/sh", "-c", "echo no >&2; exit 1"), timeoutSeconds = 30).exit)
+  }
 }

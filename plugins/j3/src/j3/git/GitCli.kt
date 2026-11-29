@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 /** What one git command answered. [stdout] is kept as bytes because file contents and NUL-separated lists come through it. */
 internal class GitRun(
   val ok: Boolean, val stdout: ByteArray, val errors: String,
-  /** The exit code of the command; null when it did not end by itself, or its answer was not read to its end. */
+  /** The exit code of the command; null when it did not end by itself, or its output or its errors were not read to their end. */
   val exit: Int? = null,
 ) {
   val output: String get() = stdout.decodeToString().trim()
@@ -579,10 +579,12 @@ internal fun runProcess(
       return GitRun(false, ByteArray(0), "The output of ${command.take(2).joinToString(" ")} could not be read to its end. $LEFT_BEHIND")
     }
     val stdout = kept.toByteArray()
-    errorReader.join(10_000)
-    val errors = if (errorReader.isAlive) "" else keptErrors.toString(Charsets.UTF_8).trim()
+    errorReader.join(readerWaitMs)
+    // Something that the command started holds its errors open: they are not known, and neither is how it ended.
+    val unheard = errorReader.isAlive
+    val errors = if (unheard) "" else keptErrors.toString(Charsets.UTF_8).trim()
     if ((grouped || limited) && process.exitValue() == NOT_STARTED_EXIT && errors.endsWith(NOT_STARTED)) throw GitUnavailable()
-    return GitRun(process.exitValue() == 0, stdout, errors, process.exitValue())
+    return GitRun(process.exitValue() == 0, stdout, errors, if (unheard) null else process.exitValue())
   }
 }
 

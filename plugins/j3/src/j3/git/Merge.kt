@@ -228,12 +228,21 @@ fun mergeEndText(cleanup: Cleanup, facts: AfterMerge, base: String, reason: Stri
 
 private val OPEN_BEFORE = Regex("You have not concluded your |_HEAD exists\\)|because you have unmerged files")
 
+private val LEFT_OPEN = Regex("(?m)^(Not committing merge; |Automatic merge failed; )")
+
 /**
- * Whether `git merge` itself opened what is open after it. False when its [output] says that a merge or another
- * operation was open before the command did anything. False for a null [output], which nobody heard: a stop or a
- * time limit cut it off, and silence is no proof that the open merge is the merge of j3.
+ * Whether `git merge` itself opened what is open after it. True only when its [output] has the words git says
+ * about a merge that it leaves open, and does not say that a merge or another operation was open before the
+ * command did anything. A refusal that opened nothing proves nothing about a merge that is open afterwards. Neither
+ * does a null [output], which nobody heard: a stop or a time limit cut it off.
  */
-internal fun gitStartedMerge(output: String?): Boolean = output != null && !OPEN_BEFORE.containsMatchIn(output)
+internal fun gitStartedMerge(output: String?): Boolean = output != null && LEFT_OPEN.containsMatchIn(output) && !OPEN_BEFORE.containsMatchIn(output)
+
+/**
+ * Whether git itself said that it did not merge, by its exit code [exit]. An exit code above 128 says that a signal
+ * ended git: it may have merged before, and the repository is asked. Null: nobody heard how it ended.
+ */
+internal fun gitSaidNo(exit: Int?): Boolean = exit != null && exit in 1..128
 
 /** What `git merge-base --is-ancestor` said: yes with success, no with the exit code 1 alone, and nothing with any other end. */
 internal fun ancestryAnswer(ok: Boolean, exit: Int?): Known = when {
@@ -367,9 +376,9 @@ internal fun mergeBranch(
     // git ended and its answer could not be read to its end: a hook held the output open, or printed without end.
     val unread = run != null && !run.ok && (run.errors.endsWith(LEFT_BEHIND) || " printed more than " in run.errors)
     // What git said, when it was heard to its end.
-    val heard = run?.takeIf { !timedOut && !unread }?.let { it.output + "\n" + it.errors }
+    val heard = run?.takeIf { !timedOut && !unread && it.exit != null }?.let { it.output + "\n" + it.errors }
     // When git itself said no, the merge was not made. The repository is asked when git said yes, and when nobody heard how it ended.
-    return ended(mergeRefusal(heard.orEmpty(), was.base, timedOut, stopped), gitStarted = gitStartedMerge(heard), gitRefused = run != null && !run.ok && !timedOut && !unread)
+    return ended(mergeRefusal(heard.orEmpty(), was.base, timedOut, stopped), gitStarted = gitStartedMerge(heard), gitRefused = heard != null && gitSaidNo(run?.exit))
   }
   catch (_: GitUnavailable) {
     return if (started && folder != null) MergeResult.Refused(uncertainText(was.base, folder)) else MergeResult.Refused("git was not found.")

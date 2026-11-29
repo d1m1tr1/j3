@@ -657,12 +657,41 @@ class MergeTest {
   }
 
   @Test
-  fun `git says when a merge or another operation was open before its command did anything`() {
+  fun `only the words of git about a merge that it left open say that git started it`() {
     assertFalse(gitStartedMerge("fatal: You have not concluded your merge (MERGE_HEAD exists).\nPlease, commit your changes before you merge."))
     assertFalse(gitStartedMerge("error: Merging is not possible because you have unmerged files."))
     assertFalse(gitStartedMerge("fatal: You have not concluded your cherry-pick (CHERRY_PICK_HEAD exists)."))
-    assertTrue(gitStartedMerge("Automatic merge went well; stopped before committing as requested"))
-    assertTrue(gitStartedMerge(""))
+    // A refusal that opened nothing: a merge that is open afterwards was opened by someone else.
+    assertFalse(gitStartedMerge("fatal: Not possible to fast-forward, aborting."))
+    assertFalse(gitStartedMerge(""))
+    assertTrue(gitStartedMerge("no\nNot committing merge; use 'git commit' to complete the merge."))
+    assertTrue(gitStartedMerge("CONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed; fix conflicts and then commit the result."))
+    // The words of a hook are not the words of git about its merge when they say that one was open before.
+    assertFalse(gitStartedMerge("fatal: You have not concluded your merge (MERGE_HEAD exists).\nNot committing merge; use 'git commit' to complete the merge."))
+  }
+
+  @Test
+  fun `git said no only when it ended by itself with a failure, and not when a signal ended it`() {
+    assertTrue(gitSaidNo(1))
+    assertTrue(gitSaidNo(128))
+    assertFalse(gitSaidNo(0))
+    // 128 and the number of the signal: git was killed, and may have merged before.
+    assertFalse(gitSaidNo(143))
+    assertFalse(gitSaidNo(137))
+    // Nobody heard how it ended.
+    assertFalse(gitSaidNo(null))
+  }
+
+  @Test
+  fun `a merge that git refused without opening one is not taken back when someone opens the same merge right after`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    commit(t.main, "m.txt", "main\n", "on main")
+    val only = "[merge]\n\tff = only\n"
+    val result = mergeBranch(mergePlan(facts(t, home, more = only)!!) as MergePlan.Ready, environment = settings(home, only), afterMerge = { git(t.main, "merge", "--no-commit", "--no-ff", head(t.tree)) }) as MergeResult.Refused
+    assertEquals(head(t.tree), Files.readString(t.main.resolve(".git/MERGE_HEAD")).trim())
+    assertFalse("--abort" in result.reason, result.reason)
+    intact(t)
   }
 
   @Test
