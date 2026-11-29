@@ -603,8 +603,8 @@ internal class ChangesTab(
   private fun activate(row: ChangeRow) {
     when (row) {
       is ChangeRow.Folder -> toggle(row.key)
-      // In a place of several repositories a file is opened as it is: the diff of the thread's tab is of one repository.
-      is ChangeRow.File -> if (row.repo != null) openInEditor(row.change.path) else openDiff(row.change.path)
+      // A file of any repository of the place opens in the diff tab of the thread: it is compared in its own repository.
+      is ChangeRow.File -> openDiff(row.change.path)
       is ChangeRow.Repo -> toggle(repoKey(row.root))
       is ChangeRow.Pointer -> thread?.threadId?.let { id -> choices.choose(id) { it.copy(pointersOff = toggled(it.pointersOff, pointerKey(row.root, row.path))) } }
     }
@@ -626,7 +626,7 @@ internal class ChangesTab(
   private fun rowMenu(row: ChangeRow.File): List<Pair<String, () -> Unit>> {
     val path = row.change.path
     return listOfNotNull(
-      ("Open Diff" to { openDiff(path) }).takeIf { row.repo == null },
+      "Open Diff" to { openDiff(path) },
       // A file that is gone has nothing to open.
       ("Open in Editor" to { openInEditor(path) }).takeIf { row.change.kind != ChangeKind.DELETED },
       (if (row.viewed) "Mark as Not Viewed" else "Mark as Viewed") to { setViewed(path, !row.viewed) },

@@ -321,6 +321,13 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private var path: String? = null
   private var change: FileChange? = null
   private var files: List<FileChange> = emptyList()
+
+  /** The files of the thread's own list, and what is uncommitted in each other repository of its place. */
+  private var ownFiles: List<FileChange> = emptyList()
+  private var otherReads: List<j3.changes.RepoChanges> = emptyList()
+
+  /** The name of the repository of the file that is shown, when it is not the one the thread works in. */
+  private var otherRepo: String? = null
   private var shown: ShownDiff? = null
   private var loaded: LoadedDiff? = null
   private var viewer: DiffViewerBase? = null
@@ -433,7 +440,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   fun describe(): String =
     "title='${file.title}' position='${position.text}' whitespaceInBar=${fit.whitespace} scope='${scopeChoice.text}' layout=${layoutNow.label} whitespace=${whitespace.on} " +
     "labels=${if (layoutNow == DiffLayout.UNIFIED) "'${oneLabel.text}'" else "'${leftLabel.text}' | '${rightLabel.text}'"} viewed=${viewedBox.isSelected} " +
-    "diff=${shown?.path} viewer=${viewer?.javaClass?.simpleName} platformToolbar=${platformToolbarShown()} message='${message.text}' " +
+    "diff=${shown?.path} repo=${otherRepo ?: "own"} viewer=${viewer?.javaClass?.simpleName} platformToolbar=${platformToolbarShown()} message='${message.text}' " +
     "toolbar=[${describeToolbar()}] footer=[${describeFooter()}] status='${status.text}' " +
     "comment=${if (commentBox.isVisible) "'${commentTitle.text}' ${if (commentInlay != null) "in the editor" else "under the diff"} outline=${commentOutline != null} buttons=${describeCommentButtons()}" else "closed"}"
 
@@ -488,22 +495,35 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     // The windows are about another thread just now: what this tab shows of its own thread stays as it is.
     if (state == null) return
     thread = state
-    val scopeNow = scopeShown(choice.scope, state.turnSnapshot, state.branchBase)
-    val changes = when (scopeNow) {
+    // A thread in a folder that only holds repositories has no list of its own: each file is of one of the repositories.
+    val several = state.repoChanges
+    val threadScope = if (several != null) ChangeScope.UNCOMMITTED else scopeShown(choice.scope, state.turnSnapshot, state.branchBase)
+    val own = if (several != null) null else when (threadScope) {
       ChangeScope.SINCE_START -> state.sinceStart
       ChangeScope.THIS_TURN -> state.thisTurn
       ChangeScope.UNCOMMITTED -> state.uncommitted
       ChangeScope.BRANCH -> state.branchScope
     }
-    shownScope = scopeNow
+    val others = several ?: state.others
     path = choice.selected
-    files = changes?.takeIf { it.problem == null }?.files.orEmpty()
-    change = files.firstOrNull { it.path == path }
+    // The repository of the file: the thread's own, in the scope in front, or another one of the place, in Uncommitted.
+    val source = diffSource(path, state.folder, threadScope, own, others)
+    val elsewhere = source?.own == false
+    val scopeNow = source?.scope ?: threadScope
+    shownScope = scopeNow
+    otherRepo = if (elsewhere) source?.root?.let { root -> state.repos.firstOrNull { it.root == root } }?.let { j3.repos.repoLabel(it, state.repos) } else null
+    ownFiles = own?.takeIf { it.problem == null }?.files.orEmpty()
+    otherReads = others
+    files = rows().filterIsInstance<j3.ui.right.ChangeRow.File>().map { it.change }
+    // Known by its path in the folder of the thread, whichever repository it is in.
+    change = source?.change?.copy(path = path ?: source.change.path)
     file.shownPath = path
-    val sentence = diffTabSentence(true, false, path, read = changes != null, problem = changes?.problem, listed = change != null)
+    // The lists that were looked at are read: the thread's own, or those of the other repositories when it has none.
+    val read = if (several != null) several.all { it.changes != null || it.notRead } else own != null || elsewhere
+    val sentence = diffTabSentence(true, false, path, read = read, problem = own?.problem.takeIf { !elsewhere }, listed = change != null)
     val found = change
-    val base = changes?.base
-    if (sentence != null || found == null || base == null) {
+    val base = source?.base
+    if (sentence != null || found == null || base == null || source == null) {
       wanted.value = null
       // While the list is read again, the diff of the same file in the same scope stays; anything else takes it off the screen.
       val on = shown
@@ -514,9 +534,9 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       val on = shown
       if (on != null && !diffStays(on.path, on.scope, on.base, path, scopeNow, base)) clearDiff("")
       // A hidden tab reads no file: the diff is read when the tab is back on screen.
-      wanted.value = if (isShowing) DiffKey(threadId, state.folder, base, found, state.folderReads, scopeNow) else null
+      wanted.value = if (isShowing) DiffKey(threadId, state.folder, base, found, state.folderReads, scopeNow, root = source.root, rel = source.change.path) else null
     }
-    fillControls(state, changes?.base)
+    fillControls(state, source?.base)
   }
 
   /** Fills the toolbar, the labels and the footer for what the tab shows now. */
@@ -526,11 +546,19 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       val found = change
       project.service<DiffTabs>().retitle(file, diffTabTitle(shownScope, path))
       scopeChoice.text = scopeLabel(shownScope, state?.branchBase)
-      scopeChoice.isEnabled = state != null
+      // A file of another repository is compared with the last commit there, and in no other scope.
+      scopeChoice.isEnabled = state != null && otherRepo == null && state.repoChanges == null
+      scopeChoice.toolTipText = when {
+        otherRepo != null -> "This file is in $otherRepo: what is uncommitted there is shown"
+        state?.repoChanges != null -> j3.ui.right.ONE_REPOSITORY_SCOPES
+        else -> "Which changes are compared"
+      }
       scopeChoice.isVisible = state != null
       viewedBox.isVisible = found != null
       viewedBox.isSelected = found != null && state != null && found.path in state.viewed
       val both = if (found == null || state == null) "" to ""
+      // The branch and the commit of the thread are those of its own repository: a file of another one has neither here.
+      else if (otherRepo != null || state.repoChanges != null) revisionLabels(shownScope, found.kind, null, baseId, null, null, uncommitted = true)
       else revisionLabels(shownScope, found.kind, state.branchBase, baseId, state.branch ?: state.headBranch, state.head, uncommitted = !found.committed)
       leftLabel.text = both.first
       rightLabel.text = both.second
@@ -559,7 +587,11 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   }
 
   /** The rows of Changes with every group open: the order of the files. */
-  private fun rows() = changeTree(files, changesGrouped(), emptySet(), emptySet())
+  private fun rows(): List<j3.ui.right.ChangeRow> {
+    val state = thread ?: return emptyList()
+    val beside = if (otherReads.isEmpty()) emptyList() else j3.ui.right.repoRows(otherReads, state.repos, state.folder, changesGrouped(), emptySet(), emptySet(), emptySet())
+    return changeTree(ownFiles, changesGrouped(), emptySet(), emptySet()) + beside
+  }
 
   private fun show(read: LoadedDiff) {
     val key = read.key
@@ -784,7 +816,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private fun showScopes(under: JComponent) {
     val state = thread ?: return
     val group = DefaultActionGroup()
-    for (offered in scopesFor(state.turnSnapshot, state.branchBase)) group.add(object : DumbAwareToggleAction(scopeLabel(offered, state.branchBase)) {
+    for (offered in j3.ui.right.scopesIn(state.folder, state.repos, state.turnSnapshot, state.branchBase)) group.add(object : DumbAwareToggleAction(scopeLabel(offered, state.branchBase)) {
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
       override fun isSelected(e: AnActionEvent) = shownScope == offered
       override fun setSelected(e: AnActionEvent, state: Boolean) {

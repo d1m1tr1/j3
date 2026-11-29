@@ -12,6 +12,12 @@ internal data class DiffKey(
   val threadId: String, val workDir: String, val base: String, val change: FileChange, val reads: Long,
   /** The scope the file is compared in. */
   val scope: j3.ui.right.ChangeScope = j3.ui.right.ChangeScope.SINCE_START,
+  /**
+   * The repository of the file, and the path of the file in it. [base] is a commit of that repository. For a file
+   * of the thread's own repository they are [workDir] and the path of [change]; a file of another repository of
+   * the place is read in that repository, and [change] names it by its path in [workDir] all the same.
+   */
+  val root: String = workDir, val rel: String = change.path,
 )
 
 /** The two sides of a diff as read, or why there is none to show. */
@@ -30,11 +36,12 @@ internal fun loadDiff(key: DiffKey, beforeKnown: Boolean, beforeText: String?): 
   val before = when {
     change.kind == ChangeKind.ADDED -> ""
     beforeKnown -> beforeText
-    else -> ChangesReader().before(key.workDir, key.base, change.path)
+    else -> ChangesReader().before(key.root, key.base, key.rel)
   } ?: return problem("$name is too large to show as a text diff, or was binary before.")
   if (change.kind == ChangeKind.DELETED) return LoadedDiff(key, before, "", null)
   // The path is git's: a link is shown as the place it names, and a file only when it is inside the thread's folder.
-  val now = changedText(Path.of(key.workDir), change.path) ?: return problem("${change.path} is not inside the thread's folder, so it is not shown.")
+  // Read from the top of its repository down, with no link followed.
+  val now = changedText(Path.of(key.root), key.rel) ?: return problem("${change.path} is not inside the thread's folder, so it is not shown.")
   return when (now) {
     is FileText.Text -> LoadedDiff(key, before, now.text, null)
     FileText.TooLarge -> problem("$name is too large to show as a text diff.")
