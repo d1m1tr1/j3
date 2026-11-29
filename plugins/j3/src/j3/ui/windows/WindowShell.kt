@@ -66,6 +66,8 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
           window.stripeTitle = known.title
           window.setIcon(J3Icons.of(known))
           keepHeaderIcons(window)
+          // The Git log follows where the user is, and its header says where that is.
+          if (known == J3Window.GIT_LOG) project.getService(GitLogFollow::class.java).dress(window)
           TOGGLE_ACTIONS[known]?.let { ActionManagerEx.getInstanceEx().bindShortcuts(it, com.intellij.ide.actions.ActivateToolWindowAction.Manager.getActionIdForToolWindow(id)) }
         }
       }

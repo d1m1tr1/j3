@@ -1,0 +1,290 @@
+package j3.ui.windows
+
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.Separator
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.DumbAwareToggleAction
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ex.ToolWindowEx
+import com.intellij.vcs.log.VcsLogFilterCollection
+import com.intellij.vcs.log.data.roots
+import com.intellij.vcs.log.impl.VcsProjectLog
+import com.intellij.vcs.log.visible.filters.VcsLogFilterObject
+import com.intellij.vcs.log.visible.filters.with
+import com.intellij.vcs.log.visible.filters.without
+import j3.projects.J3Projects
+import j3.projects.RootAttacher
+import j3.repos.Place
+import j3.repos.RepoService
+import j3.repos.placeOf
+import j3.repos.placeTitle
+import j3.repos.scanNote
+import j3.sessions.ThreadSessions
+import j3.threads.Scratch
+import j3.threads.ThreadState
+import j3.ui.J3Palette
+import j3.ui.ThreadsController
+import j3.ui.panel.ThreadPanelController
+import j3.ui.projectColor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val LOG = logger<GitLogFollow>()
+
+/** What the Git log is to show: worked out off the UI thread, and set on it. */
+internal data class LogView(val place: Place, val title: String, val roots: Set<String>, val branches: List<String>)
+
+/**
+ * Makes the platform's Git log follow where the user is: the thread in front, else the project of the filter, else
+ * all projects. It sets the root filter and the branch filter of the main log, and only when what it wants differs
+ * from what it last set. Every other filter of the log is the user's, and stays.
+ */
+@Service(Service.Level.PROJECT)
+internal class GitLogFollow(private val project: Project, private val scope: CoroutineScope) {
+  /** The switch All projects: every project is shown, and the place stays. */
+  val allProjects = MutableStateFlow(false)
+
+  /** The switch Show thread branches: the worktrees of the other threads are shown too. */
+  val threadBranches = MutableStateFlow(false)
+
+  /** What the chooser has ticked; null when nothing was chosen. A pick is of its place: another place has none. */
+  private val picked = MutableStateFlow<Set<String>?>(null)
+  private var pickedFor: Place? = null
+
+  private val _view = MutableStateFlow<LogView?>(null)
+
+  /** What the log is to show now; null before it was first worked out. */
+  val view: StateFlow<LogView?> = _view
+
+  /** The roots and the branches that were last set on the log, as they were asked for. */
+  private var setRoots: Set<String>? = null
+  private var setBranches: List<String>? = null
+  private val started = java.util.concurrent.atomic.AtomicBoolean()
+
+  /** Follows from now on. What changes is looked at twice a second, in memory; the log is touched only when the answer is another. */
+  fun start() {
+    if (!started.compareAndSet(false, true)) return
+    scope.launch(Dispatchers.Default) {
+      while (true) {
+        try {
+          val next = work()
+          if (next != _view.value) {
+            _view.value = next
+            com.intellij.ide.ActivityTracker.getInstance().inc()
+          }
+          if (next.roots != setRoots || next.branches != setBranches) withContext(Dispatchers.EDT) { apply(next) }
+        }
+        catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        }
+        catch (e: Exception) {
+          LOG.warn("j3 git log: could not follow: ${e.javaClass.simpleName}")
+        }
+        delay(LOOK_EVERY_MS)
+      }
+    }
+  }
+
+  /** Works out the view from what is kept in memory. One question to the file system: whether the thread in front has a project. */
+  private fun work(): LogView {
+    val sessions = ThreadSessions.getInstance()
+    val repos = RepoService.getInstance()
+    val frontId = project.service<ThreadPanelController>().visible.value
+    val front = frontId?.let { sessions.store.get(it) }
+    val filter = project.service<ThreadsController>().projectFilter.value
+    val attached = project.service<RootAttacher>().attached()
+    val all = repos.lists()
+    val place = placeOf(front, filter, all, repos.worktreeRepos.value, attached, scratch = front != null && Scratch.isScratch(front.projectPath))
+    if (place != pickedFor) {
+      pickedFor = place
+      picked.value = null
+    }
+    // The worktrees of the threads that are attached, each with its project.
+    val worktrees = sessions.store.list().filter { it.state != ThreadState.SETTLED }.mapNotNull { thread -> thread.worktreePath?.let { J3Projects.normalise(it) to thread.projectPath } }.toMap()
+    val roots = logRoots(place, allProjects.value, picked.value, threadBranches.value, attached, all, worktrees)
+    val base = project.service<ThreadPanelController>().state.value?.takeIf { it.threadId == frontId }?.branchBase
+    val branches = if (allProjects.value || threadBranches.value) emptyList() else logBranches(place, front?.branch, base)
+    return LogView(place, placeTitle(place, front?.branch), roots, branches)
+  }
+
+  /**
+   * Sets the roots and the branches of [next] on the main log. Nothing is set while the log is not there, or does
+   * not know one of the roots yet: the next look tries again.
+   */
+  private fun apply(next: LogView) {
+    val ui = mainLog() ?: return
+    val known = ui.logData.roots.associateBy { J3Projects.normalise(it.path) }
+    if (next.roots.isEmpty() || !known.keys.containsAll(next.roots)) return
+    var filters = ui.filterUi.filters.without(VcsLogFilterCollection.ROOT_FILTER)
+    // Every root of the log: no filter says the same, and the log draws no chip for it.
+    if (next.roots != known.keys) filters = filters.with(VcsLogFilterObject.fromRoots(next.roots.mapNotNull { known[it] }))
+    // The branch filter is j3's only while it is the one that j3 set: a filter of the user stays.
+    val branchNow = filters.get(VcsLogFilterCollection.BRANCH_FILTER)?.textPresentation?.toList().orEmpty()
+    if (branchNow.isEmpty() || branchNow == setBranches) {
+      filters = filters.without(VcsLogFilterCollection.BRANCH_FILTER)
+      if (next.branches.isNotEmpty()) filters = filters.with(VcsLogFilterObject.fromBranches(next.branches))
+    }
+    ui.filterUi.setFilters(filters)
+    setRoots = next.roots
+    setBranches = next.branches
+    LOG.info("j3 git log: ${next.roots.size} of ${known.size} roots shown, ${next.branches.size} branches in the filter")
+  }
+
+  /**
+   * The main log of the window; null until the Git log window was opened once. It is found in the window: the
+   * `mainUi` of [VcsProjectLog] is read once, when the log service is made, and stays null, and to ask the service
+   * to run something in the main log brings the window up.
+   */
+  private fun mainLog(): com.intellij.vcs.log.ui.MainVcsLogUi? =
+    com.intellij.vcs.log.impl.VcsLogContentUtil.findLogUi(project, com.intellij.vcs.log.ui.MainVcsLogUi::class.java, false) { it.id == com.intellij.vcs.log.impl.VcsLogManager.MAIN_LOG_ID }
+
+  /** Ticks or unticks [root] in the chooser. */
+  fun pick(root: String, on: Boolean) {
+    val shown = _view.value?.roots ?: return
+    picked.value = pickedAfter(shown, root, on)
+  }
+
+  /** Scans the folders of the place again for repositories, off the UI thread. */
+  fun rescan() {
+    val projects = when (val place = _view.value?.place) {
+      is Place.Thread -> listOfNotNull(place.project)
+      is Place.Project -> listOf(place.project)
+      else -> RepoService.getInstance().repos.value.keys.toList()
+    }
+    for (folder in projects) RepoService.getInstance().rescan(folder)
+  }
+
+  /** What Rescan says under the pointer: that it scans, and that a scan stopped at its cap. */
+  fun rescanTip(): String {
+    val capped = RepoService.getInstance().repos.value.values.firstNotNullOfOrNull { scanNote(it) }
+    return listOfNotNull("Look for repositories in the project folders again", capped).joinToString(". ")
+  }
+
+  /** The rows of the chooser as they are now. */
+  fun chooser(): List<ChooserRow> = chooserRows(RepoService.getInstance().lists(), _view.value?.roots.orEmpty(), project.service<RootAttacher>().attached())
+
+  /** A line for whoever checks the log without looking at it. */
+  fun describe(): String {
+    val ui = mainLog()
+    val filters = ui?.filterUi?.filters
+    return "title='${_view.value?.title}' wanted=${_view.value?.roots?.map { j3.repos.folderName(it) }} branches=${_view.value?.branches} " +
+           "logRoots=${ui?.logData?.roots?.size} rootFilter=${filters?.get(VcsLogFilterCollection.ROOT_FILTER)?.roots?.map { it.name }} " +
+           "branchFilter=${filters?.get(VcsLogFilterCollection.BRANCH_FILTER)?.textPresentation} set=${setRoots?.size} " +
+           "allProjects=${allProjects.value} threadBranches=${threadBranches.value} chooser=${chooser().map { row -> when (row) { is ChooserRow.Head -> "[${row.name}]"; is ChooserRow.Item -> "${"  ".repeat(row.indent)}${if (row.ticked) "✓" else if (row.enabled) "☐" else "–"} ${row.label}${row.note?.let { " ($it)" }.orEmpty()}" } }}"
+  }
+
+  /** Gives the Git log window its header: the place beside the title, the three icons, and Rescan under ⋮. */
+  fun dress(window: ToolWindow) {
+    (window as? ToolWindowEx)?.setTabActions(DimTitleAction { _view.value?.title })
+    val manager = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+    window.setTitleActions(GIT_LOG_HEADER_IDS.mapNotNull { manager.getAction(it) })
+    manager.getAction(GIT_LOG_RESCAN)?.let { window.setAdditionalGearActions(DefaultActionGroup(it)) }
+    start()
+  }
+
+  private companion object {
+    const val LOOK_EVERY_MS = 500L
+  }
+}
+
+const val GIT_LOG_ALL_PROJECTS = "j3.GitLog.AllProjects"
+const val GIT_LOG_REPOSITORIES = "j3.GitLog.Repositories"
+const val GIT_LOG_THREAD_BRANCHES = "j3.GitLog.ThreadBranches"
+const val GIT_LOG_RESCAN = "j3.GitLog.Rescan"
+
+/** The icons of the header of the Git log, in the order they are drawn. */
+val GIT_LOG_HEADER_IDS: List<String> = listOf(GIT_LOG_ALL_PROJECTS, GIT_LOG_REPOSITORIES, GIT_LOG_THREAD_BRANCHES)
+
+private fun follow(e: AnActionEvent): GitLogFollow? = e.project?.takeIf { j3.workspace.J3Workspace.isWorkspace(it) }?.service<GitLogFollow>()
+
+/** The switch All projects of the header of the Git log. */
+internal class GitLogAllProjectsAction : DumbAwareToggleAction("All Projects", "Show the commits of every project. The place stays as it is", AllIcons.Actions.GroupByModule) {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+  override fun isSelected(e: AnActionEvent) = follow(e)?.allProjects?.value == true
+  override fun setSelected(e: AnActionEvent, state: Boolean) {
+    follow(e)?.allProjects?.value = state
+  }
+}
+
+/** The switch Show thread branches of the header of the Git log. */
+internal class GitLogThreadBranchesAction : DumbAwareToggleAction("Show Thread Branches", "Show the branches of the threads that are open, each in its worktree", AllIcons.Vcs.Branch) {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+  override fun isSelected(e: AnActionEvent) = follow(e)?.threadBranches?.value == true
+  override fun setSelected(e: AnActionEvent, state: Boolean) {
+    follow(e)?.threadBranches?.value = state
+  }
+}
+
+/** A dot in the colour of a project, as the thread list draws it. */
+private fun projectDot(name: String): javax.swing.Icon = com.intellij.util.ui.ColorIcon(12, 8, J3Palette.projects[projectColor(name)].let { com.intellij.ui.JBColor(it.light, it.dark) }, true)
+
+/** The chooser of repositories of the header of the Git log: boxes, in groups by project. */
+internal class GitLogRepositoriesAction : DumbAwareAction("Repositories", "Choose the repositories whose commits are shown", AllIcons.Actions.ListFiles) {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+  override fun update(e: AnActionEvent) {
+    val rows = follow(e)?.chooser().orEmpty()
+    e.presentation.isEnabled = rows.isNotEmpty()
+    e.presentation.description = if (rows.isEmpty()) "Repositories: no project has a repository yet" else "Choose the repositories whose commits are shown"
+  }
+
+  override fun actionPerformed(e: AnActionEvent) {
+    val follow = follow(e) ?: return
+    val group = DefaultActionGroup()
+    for (row in follow.chooser()) when (row) {
+      is ChooserRow.Head -> {
+        group.add(Separator.create())
+        group.add(object : DumbAwareAction(row.name, null, projectDot(row.name)) {
+          override fun getActionUpdateThread() = ActionUpdateThread.EDT
+          override fun update(e: AnActionEvent) {
+            e.presentation.isEnabled = false
+          }
+          override fun actionPerformed(e: AnActionEvent) {}
+        })
+      }
+      is ChooserRow.Item -> {
+        val text = "    ".repeat(row.indent + 1) + row.label + (row.note?.let { "  ·  $it" }.orEmpty())
+        if (row.enabled) group.add(object : DumbAwareToggleAction(text) {
+          override fun getActionUpdateThread() = ActionUpdateThread.EDT
+          override fun isSelected(e: AnActionEvent) = row.ticked
+          override fun setSelected(e: AnActionEvent, state: Boolean) = follow.pick(row.root, state)
+        })
+        else group.add(object : DumbAwareAction(text) {
+          override fun getActionUpdateThread() = ActionUpdateThread.EDT
+          override fun update(e: AnActionEvent) {
+            e.presentation.isEnabled = false
+          }
+          override fun actionPerformed(e: AnActionEvent) {}
+        })
+      }
+    }
+    val popup = JBPopupFactory.getInstance().createActionGroupPopup("Repositories", group, e.dataContext, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+    val under = e.inputEvent?.component
+    if (under != null) popup.showUnderneathOf(under) else popup.showInBestPositionFor(e.dataContext)
+  }
+}
+
+/** Rescan repositories, under ⋮ of the Git log. Its tooltip says when a scan stopped at its cap. */
+internal class GitLogRescanAction : DumbAwareAction("Rescan Repositories") {
+  override fun getActionUpdateThread() = ActionUpdateThread.EDT
+  override fun update(e: AnActionEvent) {
+    e.presentation.description = follow(e)?.rescanTip()
+  }
+  override fun actionPerformed(e: AnActionEvent) {
+    follow(e)?.rescan()
+  }
+}

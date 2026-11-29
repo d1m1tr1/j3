@@ -201,6 +201,10 @@
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="control BACK_QUOTE" replace-all="true"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta J"/>
     </action>
+    <action id="j3.GitLog.AllProjects" class="j3.ui.windows.GitLogAllProjectsAction" text="All Projects" description="Show the commits of every project. The place stays as it is"/>
+    <action id="j3.GitLog.Repositories" class="j3.ui.windows.GitLogRepositoriesAction" text="Repositories" description="Choose the repositories whose commits are shown"/>
+    <action id="j3.GitLog.ThreadBranches" class="j3.ui.windows.GitLogThreadBranchesAction" text="Show Thread Branches" description="Show the branches of the threads that are open, each in its worktree"/>
+    <action id="j3.GitLog.Rescan" class="j3.ui.windows.GitLogRescanAction" text="Rescan Repositories" description="Look for repositories in the project folders again"/>
     <action id="j3.ToggleGitLog" class="j3.ui.ToggleGitLogAction" text="Git Log" description="Show or hide the git log">
       <keyboard-shortcut keymap="$default" first-keystroke="control 9"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta 9" replace-all="true"/>

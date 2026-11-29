@@ -1453,6 +1453,32 @@ internal class DevCommands : ProjectActivity {
         LOG.info("j3 dev dev-many: repos=$labels looked=${found?.looked} capped=${found?.capped} attached=${attacher.attached().map(::short).sorted()} " +
                  "bareFolderAttached=${folder in attacher.attached()} stored=${Files.exists(J3Paths.home().resolve("repos.json"))}")
       }
+      "gitlog" -> {
+        val follow = project.service<j3.ui.windows.GitLogFollow>()
+        val threads = project.service<j3.ui.ThreadsController>()
+        showWindow(project, j3.ui.windows.J3Window.GIT_LOG)
+        suspend fun seen(): String {
+          // The log takes a moment to know new roots, and the follower looks twice a second.
+          delay(6000)
+          return withContext(Dispatchers.EDT) { follow.describe() }
+        }
+        withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFiles.forEach { FileEditorManager.getInstance(project).closeFile(it) } }
+        threads.showProject(null)
+        val all = seen()
+        threads.showProject(folder)
+        val ofProject = seen()
+        follow.pick("$folder/web", on = false)
+        val picked = seen()
+        follow.allProjects.value = true
+        val everything = seen()
+        follow.allProjects.value = false
+        // A thread in the project folder: the place is the thread, and its repositories are those of the project.
+        val thread = sessions.store.create(folder, AgentDefinitions.replay.id, null, "Many repositories")
+        rememberDevThread(thread.id)
+        withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+        val ofThread = seen()
+        LOG.info("j3 dev dev-many gitlog: all=[$all] project=[$ofProject] picked=[$picked] allProjects=[$everything] thread=[$ofThread]")
+      }
       "init" -> {
         // A thread of the repository backend in a worktree of its own: git makes a worktree without its submodules.
         val backend = "$folder/backend"
