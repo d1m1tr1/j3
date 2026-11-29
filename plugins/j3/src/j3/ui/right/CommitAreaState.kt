@@ -100,7 +100,21 @@ fun commitTooltips(state: CommitAreaState, commitKey: String, pushKey: String): 
  * What the area knows of the last commit while Amend is ticked: why it is not amended, and its message for an empty
  * box. [root] is the repository that commit is of: null for the folder of the thread.
  */
-data class AmendView(val refusal: String?, val message: String?, val root: String? = null)
+data class AmendView(
+  val refusal: String?, val message: String?, val root: String? = null,
+  /** The tick of Amend that this was read for: each tick has its own. */
+  val token: Long = 0,
+)
+
+/**
+ * [all] after the last commit was read for one tick of Amend of [threadId]. What was read ([read]) is taken only
+ * while that very tick still waits for it: its token and its repository are those of [read]. A reading for a tick
+ * that was taken back, or made again since, changes nothing.
+ */
+fun amendRead(all: Map<String, AmendView>, threadId: String, read: AmendView): Map<String, AmendView> {
+  val waiting = all[threadId] ?: return all
+  return if (waiting.token == read.token && waiting.root == read.root) all + (threadId to read) else all
+}
 
 /** What Amend says while the last commit is read: nothing is amended before it is known. */
 const val AMEND_READING = "Reading the last commit…"

@@ -49,6 +49,9 @@ sealed interface CommitResult {
   data class Refused(val reason: String) : CommitResult
 }
 
+/** What an amend says when the folder is at another commit than the one that was to be amended. */
+const val HEAD_MOVED = "The last commit is another one now, so j3 did not amend it."
+
 private const val NOTHING_TO_COMMIT = "Nothing to commit: the listed files have no uncommitted change any more."
 
 /**
@@ -267,6 +270,8 @@ internal fun commitFiles(
   environment: Map<String, String> = emptyMap(), timeoutSeconds: Long = COMMIT_TIMEOUT_SECONDS,
   /** How long the end of what git and its hooks print is waited for after git ended. */
   outputWaitMs: Long = 10_000,
+  /** With [amend]: the one commit that may be amended. A folder that is at another commit by now is left alone. */
+  expectedHead: String? = null,
 ): CommitResult {
   selection.refusal?.let { return CommitResult.Refused(it) }
   if (message.isBlank()) return CommitResult.Refused("Write a commit message first.")
@@ -357,6 +362,7 @@ internal fun commitFiles(
     val facts = readAmendFacts(workDir, base, environment) ?: return CommitResult.Refused("j3 could not read the last commit, so it did not commit.")
     if (amend) facts.refusal(base)?.let { return CommitResult.Refused(it) }
     before = facts.head
+    if (amend && expectedHead != null && before != expectedHead) return CommitResult.Refused(HEAD_MOVED)
     beforeParents = facts.head?.let { parentsOf(it) ?: return CommitResult.Refused("j3 could not read the last commit, so it did not commit.") } ?: emptyList()
     // A new file is added only when the index does not have it yet: what someone else staged is not j3's to take back.
     if (selection.untracked.isNotEmpty()) {

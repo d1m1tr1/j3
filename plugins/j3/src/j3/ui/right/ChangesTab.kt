@@ -71,7 +71,7 @@ internal class ChangesTabActions(
   val askPush: (threadId: String, root: String?) -> Unit = { _, _ -> },
   /** Runs the push that is shown for the thread. */
   /** [shown] is the push that the window showed at the press. */
-  val confirmPush: (threadId: String, shown: j3.git.PushState.Asking?) -> Unit = { _, _ -> },
+  val confirmPush: (threadId: String, shown: j3.git.PushState.Asking) -> Unit = { _, _ -> },
   val dismissPush: (threadId: String) -> Unit = {},
   /** Opens a web address in the browser. */
   val browse: (String) -> Unit = {},
@@ -375,7 +375,7 @@ internal class ChangesTab(
     "${if (mergeStop.isVisible) " [Stop]" else ""}${if (settleLink.isVisible) " [${settleLink.text}]" else ""} more='${mergeMoreAction.templatePresentation.text}'"
 
   private val pushText = plainText()
-  private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> actions.confirmPush(id, shownAsking) } } }
+  private val pushConfirm = JButton("Push now").apply { addActionListener { thread?.threadId?.let { id -> shownAsking?.let { shown -> actions.confirmPush(id, shown) } } } }
   private val pushDismiss = JButton("Cancel").apply { addActionListener { thread?.threadId?.let { id -> actions.dismissPush(id) } } }
   private val pullRequest = JButton("Create pull request").apply { addActionListener { shownLink?.let { actions.browse(it) } } }
   private val pushButtons = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0))
@@ -686,8 +686,10 @@ internal class ChangesTab(
 
   /** Shows where the push of the thread is, with the buttons that fit: every line names the branch, the remote and its address. */
   private fun showPush(now: ThreadPanelState?) {
-    shownAsking = now?.let { pushes.value[it.threadId] as? j3.git.PushState.Asking }
-    val line = now?.let { pushLine(pushes.value[it.threadId] ?: j3.git.PushState.Idle) }
+    // One look at the state: the button confirms the push that the line names, and no other.
+    val pushState = now?.let { pushes.value[it.threadId] ?: j3.git.PushState.Idle }
+    shownAsking = pushState as? j3.git.PushState.Asking
+    val line = pushState?.let { pushLine(it) }
     pushText.text = line?.text.orEmpty()
     pushText.isVisible = line != null
     pushText.foreground = if (line?.problem == true) J3Colors.red else UIUtil.getLabelForeground()

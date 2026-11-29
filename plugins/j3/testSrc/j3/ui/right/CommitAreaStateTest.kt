@@ -249,4 +249,15 @@ class CommitAreaStateTest {
   fun `the merge button is never drawn in a scope of what is uncommitted, which is all another repository has`() {
     assertNull(mergeButton(ChangeScope.UNCOMMITTED, "j3/fix", "main", 2, j3.git.MergeState.Idle))
   }
+
+  @Test
+  fun `what was read of a last commit is taken only by the tick that asked for it`() {
+    val reading = mapOf("t" to AmendView(AMEND_READING, null, root = "/b", token = 2))
+    val read = AmendView(null, "words", root = "/b", token = 2)
+    assertEquals(mapOf("t" to read), amendRead(reading, "t", read))
+    // An older reading, a reading for another repository, and a reading after Amend was unticked change nothing.
+    assertEquals(reading, amendRead(reading, "t", read.copy(token = 1)))
+    assertEquals(reading, amendRead(reading, "t", read.copy(root = "/a")))
+    assertEquals(emptyMap<String, AmendView>(), amendRead(emptyMap(), "t", read))
+  }
 }

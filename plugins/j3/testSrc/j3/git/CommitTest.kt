@@ -537,4 +537,21 @@ class CommitTest {
     // Taken out of the index, the file would be staged as deleted.
     assertFalse(status(repo).lines().any { it.endsWith("new.txt") }, status(repo))
   }
+
+  @Test
+  fun `an amend that expects one commit leaves a commit that came on top since alone`() = withTempHome { home ->
+    val repo = threeDirty(home)
+    val base = head(repo)
+    val environment = settings(home)
+    commitFiles(repo.toString(), tracked("a.txt"), "the thread's own", amend = false, base = base, environment = environment)
+    val own = head(repo)
+    // Someone else commits on top, after the thread's commit was looked at.
+    git(repo, "add", "b.txt")
+    git(repo, "commit", "-q", "-m", "another's")
+    val theirs = head(repo)
+    val result = commitFiles(repo.toString(), tracked(), "rewritten", amend = true, base = base, environment = environment, expectedHead = own)
+    assertEquals(CommitResult.Refused(HEAD_MOVED), result)
+    assertEquals(theirs, head(repo))
+    assertEquals("another's", git(repo, "log", "-1", "--format=%B").trim())
+  }
 }

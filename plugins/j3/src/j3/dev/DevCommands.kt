@@ -1998,7 +1998,7 @@ internal class DevCommands : ProjectActivity {
       frame(project)
       // Confirmed only for the temporary repository of this command.
       val safe = (asked as? j3.git.PushState.Asking)?.target?.url == "file://$bare"
-      if (safe) controller.confirmPush(after.id)
+      if (safe) (controller.pushes.stateOf(after.id) as? j3.git.PushState.Asking)?.let { controller.confirmPush(after.id, it) }
       // The push is over before anything is looked at or removed.
       withTimeout(150_000) { while (safe && controller.pushes.stateOf(after.id).let { it is j3.git.PushState.Asking || it is j3.git.PushState.Running }) delay(200) }
       val done = controller.pushes.stateOf(after.id)
