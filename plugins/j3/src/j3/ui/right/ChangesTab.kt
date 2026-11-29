@@ -544,7 +544,11 @@ internal class ChangesTab(
         com.intellij.ide.util.PropertiesComponent.getInstance().setValue(CHANGES_GROUPED_KEY, grouped, true)
       }
       CHANGES_EXPAND_ALL -> now?.let { choices.choose(it.threadId) { choice -> choice.copy(collapsed = emptySet()) } }
-      CHANGES_COLLAPSE_ALL -> now?.let { choices.choose(it.threadId) { choice -> choice.copy(collapsed = groupKeys(state?.files.orEmpty())) } }
+      // In a place of several repositories the groups are known by their keys in the list: each head, and each group under it.
+      CHANGES_COLLAPSE_ALL -> now?.let {
+        val keys = if (it.repoChanges == null) groupKeys(state?.files.orEmpty()) else rows.items.mapNotNullTo(LinkedHashSet()) { row -> (row as? ChangeRow.Folder)?.key ?: (row as? ChangeRow.Repo)?.let { head -> repoKey(head.root) } }
+        choices.choose(it.threadId) { choice -> choice.copy(collapsed = keys) }
+      }
     }
     render(threadState.value, lastBusy)
   }
@@ -719,6 +723,7 @@ internal class ChangesTab(
       return
     }
     commitRoot = null
+    junkIgnoreLink.isVisible = true
     val scope = scopeShown(choice.scope, now.turnSnapshot, now.branchBase)
     val changes = when (scope) {
       ChangeScope.SINCE_START -> now.sinceStart
@@ -771,8 +776,10 @@ internal class ChangesTab(
     note.foreground = UIUtil.getContextHelpForeground()
     val rows = repoRows(several, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
     fill(rows, choice.selected)
-    showViewed(0, 0)
-    showJunk(null, false)
+    showViewed(rows.count { it is ChangeRow.File && it.viewed }, files.size)
+    // The junk of every repository together, with the link that lists it. The lines for `.gitignore` are of one repository: that link is not drawn here.
+    showJunk(j3.changes.ThreadChanges(emptyList(), null, junk = several.sumOf { it.changes?.junk ?: 0 }), choice.showJunk)
+    junkIgnoreLink.isVisible = false
     showMerge(null)
     // The one repository a press of Commit acts on: the one that was picked, else that of the row the user stands on.
     val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).toString() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root

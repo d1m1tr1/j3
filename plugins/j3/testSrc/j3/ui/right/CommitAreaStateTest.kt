@@ -182,6 +182,10 @@ class CommitAreaStateTest {
     val one = inRepository(base, target = proto, choices = listOf(proto), repos = repos, before = null)
     assertEquals("Commit in: backend › libs/proto", one.commitIn)
     assertEquals(emptyList<Pair<String, String>>(), one.repositories)
+    // The repository that was picked has nothing uncommitted any more: it is still named, and still among the choices.
+    val clean = inRepository(base, target = backend, choices = listOf(proto), repos = repos, before = null)
+    assertEquals("Commit in: backend", clean.commitIn)
+    assertEquals(listOf("/p/s/backend" to "backend", "/p/s/backend/libs/proto" to "backend › libs/proto"), clean.repositories)
     // No repository: as it was.
     assertEquals(base, inRepository(base, target = null, choices = emptyList(), repos = repos, before = null))
   }

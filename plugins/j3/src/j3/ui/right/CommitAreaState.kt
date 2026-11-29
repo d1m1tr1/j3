@@ -32,7 +32,9 @@ data class CommitAreaState(
 fun inRepository(state: CommitAreaState, target: j3.repos.Repo?, choices: List<j3.repos.Repo>, repos: List<j3.repos.Repo>, before: String?): CommitAreaState {
   if (target == null) return state
   return state.copy(
-    commitIn = "Commit in: ${j3.repos.repoLabel(target, repos)}", repositories = if (choices.size > 1) choices.map { it.root to j3.repos.repoLabel(it, repos) } else emptyList(), before = before,
+    // The target is among the choices also when it has nothing uncommitted: the user picked it, and can pick another.
+    commitIn = "Commit in: ${j3.repos.repoLabel(target, repos)}",
+    repositories = repos.filter { repo -> repo.root == target.root || choices.any { it.root == repo.root } }.takeIf { it.size > 1 }?.map { it.root to j3.repos.repoLabel(it, repos) }.orEmpty(), before = before,
   )
 }
 

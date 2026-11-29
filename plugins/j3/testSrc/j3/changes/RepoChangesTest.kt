@@ -63,8 +63,11 @@ class RepoChangesTest {
     assertEquals(proto, commitTarget(all, selected = "/p/s/backend/libs/proto/proto.txt", picked = null))
     assertEquals(backend, commitTarget(all, selected = "/p/s/backend/api/a.kt", picked = null))
     assertEquals(proto, commitTarget(all, selected = "/p/s/backend/api/a.kt", picked = proto.root))
-    // A pick with nothing uncommitted does not hold, and neither does a row of such a repository.
-    assertEquals(backend, commitTarget(all, selected = "/p/s/web/index.html", picked = web.root))
+    // A pick stays the target when its repository has nothing uncommitted any more: a press of Commit is never sent to another repository.
+    assertEquals(web, commitTarget(all, selected = "/p/s/backend/api/a.kt", picked = web.root))
+    assertEquals(emptyList<String>(), repoSelection(all.first { it.repo == web }, emptySet()).paths)
+    // A pick that is no repository of the place does not hold, and neither does a row of a repository with nothing uncommitted.
+    assertEquals(backend, commitTarget(all, selected = "/p/s/web/index.html", picked = "/p/gone"))
     assertNull(commitTarget(listOf(inWeb), selected = null, picked = null))
     assertEquals(listOf(backend, proto), commitChoices(all))
   }

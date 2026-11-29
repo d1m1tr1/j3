@@ -88,13 +88,14 @@ private fun hasUncommitted(read: RepoChanges): Boolean = read.pointers.isNotEmpt
 fun commitChoices(all: List<RepoChanges>): List<Repo> = all.filter(::hasUncommitted).map { it.repo }
 
 /**
- * The one repository a commit acts on. The repository that was [picked] in the commit area, by its root, when it
- * has something uncommitted. Else the repository of the [selected] row, which is the full path of a file: the
+ * The one repository a commit acts on. The repository that was [picked] in the commit area, by its root, for as
+ * long as it is a repository of the place: also when it has nothing uncommitted any more, so that a press of
+ * Commit is never sent to another repository than the one the user chose. Else the repository of the [selected] row, which is the full path of a file: the
  * deepest repository that holds it. Else the first with something uncommitted. Null when none has.
  */
 fun commitTarget(all: List<RepoChanges>, selected: String?, picked: String?): Repo? {
   val choices = commitChoices(all)
-  choices.firstOrNull { it.root == picked }?.let { return it }
+  all.firstOrNull { it.repo.root == picked && !it.notRead }?.let { return it.repo }
   val ofRow = selected?.let { path -> choices.filter { path == it.root || path.startsWith(it.root.trimEnd('/') + "/") }.maxByOrNull { it.root.length } }
   return ofRow ?: choices.firstOrNull()
 }

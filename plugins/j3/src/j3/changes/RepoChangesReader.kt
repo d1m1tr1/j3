@@ -30,7 +30,8 @@ internal fun readRepoChanges(
     }
     val branch = reader.branchOf(repo.root)
     val head = if (branch != null) null else reader.head(repo.root)?.take(7)
-    withPointers(RepoChanges(repo, branch, changes, head = head), wanted) { path ->
+    // Every submodule that is known, also one that is not initialised: its path is a pointer of its repository, and no file.
+    withPointers(RepoChanges(repo, branch, changes, head = head), repos) { path ->
       try {
         // The commit that the repository records for the path, and the commit the submodule is at. The path is part of one word that begins with HEAD.
         val from = showGit(repo.root, "rev-parse", "--verify", "--quiet", "HEAD:$path", extraEnvironment = environment, folder = repo.project).takeIf { it.ok }?.output?.takeIf { COMMIT_ID.matches(it) }

@@ -66,6 +66,10 @@ class RepoChangesReaderTest {
     // The submodule itself has nothing uncommitted.
     assertEquals(emptyList<String>(), read.first { it.repo.name == "backend/libs/proto" }.changes?.files?.map { it.path })
     assertEquals(listOf("libs/proto"), repoSelection(backend, emptySet()).paths)
+    // Also for a submodule that the scan has as not initialised: its path is a pointer, and never a file that cannot be unticked.
+    val unknown = readRepoChanges(repos.map { if (it.name == "backend/libs/proto") it.copy(initialised = false) else it }, ChangesReader(), environment = environment)
+    assertEquals(listOf("libs/proto"), unknown.first { it.repo.name == "backend" }.pointers.map { it.path })
+    assertEquals(emptyList<String>(), unknown.first { it.repo.name == "backend" }.changes?.files?.map { it.path })
   }
 
   @Test
