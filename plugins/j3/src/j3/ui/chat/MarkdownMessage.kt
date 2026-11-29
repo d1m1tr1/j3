@@ -21,6 +21,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.markdown.extensions.markdownProcessor
 import androidx.compose.ui.Alignment
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
@@ -120,21 +136,84 @@ fun MarkdownMessage(markdown: String, modifier: Modifier = Modifier) {
   }
 }
 
+/**
+ * A fenced block: its language at the left of its head, `Copy` at the right, and the code in the colours a file tab
+ * gives that language. The text is drawn at once and plain; the colours are worked out off the UI thread and follow,
+ * while the block arrives at most every [HIGHLIGHT_EVERY_MS]. A `diff` block has the theme's grounds behind the
+ * lines it adds and removes.
+ */
 @Composable
 private fun CodeBlock(block: MarkdownPart.Code) {
   val colors = JewelTheme.globalColors
   val shape = RoundedCornerShape(8.dp)
+  val code = block.code
+  val fileName = remember(block.language) { languageFor(block.language) }
+  val generation by CodeColors.generation.collectAsState()
+  var colored by remember(fileName, generation) {
+    mutableStateOf(fileName?.let { name -> CodeColors.cache.get(code, name, generation)?.let { Highlighted(code, it) } })
+  }
+  val latest = rememberUpdatedState(code)
+  if (fileName != null) LaunchedEffect(fileName, generation) {
+    var last: Long? = null
+    // One text at a time, and always the newest: what arrived while colours were worked out is skipped.
+    snapshotFlow { latest.value }.conflate().collect { text ->
+      val known = CodeColors.cache.get(text, fileName, generation)
+      if (known == null) delay(highlightWait(System.currentTimeMillis(), last))
+      colored = withContext(Dispatchers.Default) {
+        val spans = known ?: platformSpans(text, fileName).also { CodeColors.cache.put(text, fileName, generation, it) }
+        Highlighted(text, spans, if (fileName == DIFF_FILE && highlightable(text)) diffSides(text) else emptyList())
+      }
+      if (known == null) last = System.currentTimeMillis()
+    }
+  }
+  val spans = spansFor(code, colored)
+  val text = remember(code, spans) { codeText(code, spans) }
+  val sides = diffSidesFor(code, colored)
+  val grounds = remember(generation, sides.isEmpty()) { if (sides.isEmpty()) null else diffGrounds() }
+  val added = grounds?.first?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.green).copy(alpha = 0.16f)
+  val removed = grounds?.second?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.red).copy(alpha = 0.16f)
+  var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
   Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, colors.borders.normal, shape)) {
     Row(
       Modifier.fillMaxWidth().background(colors.borders.normal.copy(alpha = 0.35f)).padding(horizontal = 10.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text(block.language.ifEmpty { "text" }, color = colors.text.info, fontSize = 12.sp, modifier = Modifier.weight(1f))
+      Text(languageLabel(block.language), color = colors.text.info, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
       Text("Copy", color = colors.text.info, fontSize = 12.sp, modifier = Modifier.clickable { copyToClipboard(block.code) })
     }
     Text(
-      block.code, fontFamily = FontFamily.Monospace, fontSize = 12.sp, softWrap = false,
-      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+      text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, softWrap = false,
+      onTextLayout = { if (sides.isNotEmpty()) layout = it },
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 10.dp)
+        .drawBehind {
+          // Each line of the code is one line of the layout: nothing wraps. The ground runs to the edge of the block.
+          val lines = layout ?: return@drawBehind
+          for (line in 0 until minOf(lines.lineCount, sides.size)) {
+            val ground = when (sides[line]) {
+              DiffSide.ADDED -> added
+              DiffSide.REMOVED -> removed
+              null -> continue
+            }
+            val top = lines.getLineTop(line)
+            drawRect(ground, Offset(-size.width, top), Size(size.width * 3 + 4000.dp.toPx(), lines.getLineBottom(line) - top))
+          }
+        }
+        .padding(horizontal = 12.dp),
     )
+  }
+}
+
+/** The code with its spans as the text to draw. */
+private fun codeText(code: String, spans: List<Span>): AnnotatedString {
+  if (spans.isEmpty()) return AnnotatedString(code)
+  return buildAnnotatedString {
+    append(code)
+    for (span in spans) {
+      if (span.end > code.length) break
+      addStyle(
+        SpanStyle(color = Color(span.color), fontWeight = if (span.bold) FontWeight.Bold else null, fontStyle = if (span.italic) FontStyle.Italic else null),
+        span.start, span.end,
+      )
+    }
   }
 }

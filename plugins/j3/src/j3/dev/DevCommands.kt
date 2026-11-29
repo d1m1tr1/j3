@@ -251,7 +251,7 @@ internal class DevCommands : ProjectActivity {
           }
           "agent-start" -> agentStartCommand()
           "markdown" -> say(project, "markdown")
-          "markdown-all" -> say(project, "markdown-all")
+          "markdown-all" -> codeColours(say(project, "markdown-all"))
           "find" -> {
             say(project, "markdown")
             ThreadSessions.getInstance().store.list().firstOrNull()?.let { j3.ui.chat.FindRequests.open(it.id, "link") }
@@ -1574,6 +1574,21 @@ internal class DevCommands : ProjectActivity {
   }
 
   /** A Replay thread that is sent [prompt] and left open in front, for looking at how its answer is drawn. */
+  /**
+   * Says, for each code block of the last answer of the thread [id], how many colours the platform's highlighter
+   * gives it under the scheme of the editor: the same way the chat colours it. `0` is a block drawn plain.
+   */
+  private suspend fun codeColours(id: String) {
+    val text = (ThreadSessions.getInstance().store.transcript(id).lastOrNull { it is TranscriptItem.AgentMessage } as? TranscriptItem.AgentMessage)?.text.orEmpty()
+    val counts = withContext(Dispatchers.Default) {
+      j3.ui.chat.parseMessage(text, j3.ui.chat.chatMarkdownProcessor()).filterIsInstance<j3.ui.chat.MarkdownPart.Code>().map { block ->
+        val file = j3.ui.chat.languageFor(block.language)
+        "${block.language}=" + (file?.let { name -> j3.ui.chat.platformSpans(block.code, name).map { it.color }.distinct().size } ?: 0)
+      }
+    }
+    LOG.info("j3 dev markdown-all: colours ${counts.joinToString(" ")}")
+  }
+
   private suspend fun say(project: Project, prompt: String): String {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")

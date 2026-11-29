@@ -105,6 +105,63 @@ internal object ReplayScenarios {
     |---|---|
     | Link younger than 7 days | opens the draft |
     | Older | 404 |
+
+    The same check in the other places it is needed, and the change itself:
+
+    ```typescript
+    export const expired = (link: ShareLink, now: Date): boolean => link.expiresAt <= now // seven days
+    ```
+
+    ```python
+    def expired(link: ShareLink, now: datetime) -> bool:
+        return link.expires_at <= now  # seven days
+    ```
+
+    ```go
+    func Expired(link ShareLink, now time.Time) bool { return !link.ExpiresAt.After(now) } // seven days
+    ```
+
+    ```rust
+    fn expired(link: &ShareLink, now: Instant) -> bool { link.expires_at <= now } // seven days
+    ```
+
+    ```java
+    static boolean expired(ShareLink link, Instant now) { return !link.expiresAt().isAfter(now); } // seven days
+    ```
+
+    ```sql
+    DELETE FROM share_links WHERE expires_at <= now(); -- seven days
+    ```
+
+    ```json
+    { "expiresAfterDays": 7, "refuse": true, "notice": "This link has expired" }
+    ```
+
+    ```yaml
+    links:
+      expiresAfterDays: 7 # seven days
+    ```
+
+    ```html
+    <p class="notice">This link has <strong>expired</strong>.</p>
+    ```
+
+    ```bash
+    ./gradlew migrate --to 0042 && echo "done" # seven days
+    ```
+
+    ```nosuchlang
+    links expire after 7 days :: refuse "expired"
+    ```
+
+    ```diff
+    --- a/src/ShareLink.kt
+    +++ b/src/ShareLink.kt
+    @@ -12,3 +12,3 @@
+     fun resolve(token: String, now: Instant): Draft? =
+    -  links.find(token)?.draft()
+    +  links.find(token)?.takeIf { it.expiresAt > now }?.draft()
+    ```
   """.trimIndent()
 
   /** An answer with every kind of markdown the chat draws. */
