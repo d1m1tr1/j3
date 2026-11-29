@@ -261,3 +261,21 @@ fun footerFit(width: Int, widths: FooterWidths, gap: Int): FooterFit {
   val (next, askShort) = below.firstOrNull { (next, short) -> row(gap, if (short) widths.askShort else widths.ask, nextWidth(next, widths)) <= width } ?: below.last()
   return FooterFit(0, next, askShort, chipShort, twoRows = true)
 }
+
+/**
+ * The widths of the parts of one row of the footer, so that the row with its gaps is not wider than [width]: the
+ * last resort, for a footer narrower than its shortest forms. The widest parts are cut first, down to one width for
+ * all that are cut; a part that is cut draws its words with dots. Zero stays zero: a part that is not there.
+ */
+fun fitRow(parts: List<Int>, gap: Int, width: Int): List<Int> {
+  val room = width - gap * (parts.count { it > 0 } - 1).coerceAtLeast(0)
+  if (room <= 0) return parts.map { 0 }
+  if (parts.sum() <= room) return parts
+  var low = 0
+  var high = parts.max()
+  while (low < high) {
+    val cap = (low + high + 1) / 2
+    if (parts.sumOf { minOf(it, cap) } <= room) low = cap else high = cap - 1
+  }
+  return parts.map { minOf(it, low) }
+}

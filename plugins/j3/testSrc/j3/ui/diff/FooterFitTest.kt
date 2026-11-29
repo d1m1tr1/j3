@@ -68,4 +68,20 @@ class FooterFitTest {
     assertEquals(listOf(130 + 110 + gap), footerRows(footerFit(400, only, gap), only, gap))
     assertFalse(footerFit(320, only, gap).twoRows)
   }
+
+  @Test
+  fun `a row that is wider than the footer all the same has its widest parts cut to fit`() {
+    assertEquals(listOf(150, 24), fitRow(listOf(150, 24), gap, 200))
+    assertEquals(listOf(68, 24), fitRow(listOf(150, 24), gap, 100))
+    assertEquals(listOf(46, 46), fitRow(listOf(150, 120), gap, 100))
+    // A part that is not there takes no room and no gap.
+    assertEquals(listOf(0, 100), fitRow(listOf(0, 130), gap, 100))
+    assertEquals(listOf(0, 0), fitRow(listOf(40, 28), gap, 0))
+    for (width in 0..400 step 7) for (parts in listOf(listOf(210, 150), listOf(130, 110), listOf(24, 150, 40, 28), listOf(300))) {
+      val cut = fitRow(parts, gap, width)
+      val drawn = cut.filter { it > 0 }
+      assertTrue(drawn.sum() + gap * (drawn.size - 1).coerceAtLeast(0) <= maxOf(width, 0), "width=$width $parts -> $cut")
+      assertTrue(cut.zip(parts).all { (now, was) -> now in 0..was })
+    }
+  }
 }

@@ -371,22 +371,40 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
         val own = part.preferredSize.height
         part.setBounds(x, box.top + row * (height + gap) + (height - own) / 2, width, own)
       }
-      var x = box.left
-      for (part in listOf(chip, commentButton)) {
-        if (!part.isVisible) continue
-        val width = part.preferredSize.width
-        place(part, x, 0, width)
-        x += width + gap
+      // Each part is as wide as the fit counted it, whatever it said a moment ago; and a row that is wider than
+      // the footer all the same, with large letters, has its widest parts cut, never laid over each other.
+      val all = widths()
+      val inner = parent.width - box.left - box.right
+      val left = listOf(chip to (if (fit.chipShort) all.chipShort else all.chip), commentButton to all.comment)
+      val middle = status to (if (status.text.isNullOrEmpty()) 0 else fit.status)
+      val right = listOf(askButton to (if (fit.askShort) all.askShort else all.ask), nextFileButton to when (fit.next) {
+        NextShown.FULL -> all.next
+        NextShown.NO_KEY -> all.nextNoKey
+        NextShown.ICON -> all.nextIcon
+      })
+      fun lay(parts: List<Pair<javax.swing.JComponent, Int>>, row: Int, fromRight: Int) {
+        val cut = fitRow(parts.map { it.second }, gap, inner)
+        var x = box.left
+        val drawn = parts.zip(cut).filter { it.second > 0 }
+        // The last [fromRight] parts stand at the right end of the row.
+        val atRight = drawn.takeLast(minOf(fromRight, drawn.size))
+        for ((part, width) in drawn - atRight.toSet()) {
+          place(part.first, x, row, width)
+          x += width + gap
+        }
+        var end = box.left + inner
+        for ((part, width) in atRight.asReversed()) {
+          place(part.first, end - width, row, width)
+          end -= width + gap
+        }
+        for ((part, width) in parts.zip(cut)) if (width == 0) part.first.setBounds(0, 0, 0, 0)
       }
-      if (fit.status > 0 && !status.text.isNullOrEmpty()) place(status, x, 0, fit.status) else status.setBounds(0, 0, 0, 0)
-      var right = parent.width - box.right
-      for (part in listOf(nextFileButton, askButton)) {
-        if (!part.isVisible) continue
-        val width = part.preferredSize.width
-        right -= width
-        place(part, right, if (fit.twoRows) 1 else 0, width)
-        right -= gap
+      if (fit.twoRows) {
+        status.setBounds(0, 0, 0, 0)
+        lay(left, 0, fromRight = 0)
+        lay(right, 1, fromRight = 2)
       }
+      else lay(left + middle + right, 0, fromRight = right.count { it.second > 0 })
       // The footer is another height with two rows: whoever lays it out is asked again.
       if (rowsBefore != null && rowsBefore != fit.twoRows) javax.swing.SwingUtilities.invokeLater { parent.revalidate() }
     }
