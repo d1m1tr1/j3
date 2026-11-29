@@ -130,23 +130,59 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     foreground = J3Colors.soft
     addActionListener { if (!filling) path?.let { controller.setViewed(threadId, it, isSelected) } }
   }
+  private fun icons(ids: List<String>, into: JPanel) = buttons.filter { it.id in ids }.forEach { into.add(it) }
+
+  // One line at every width the tab can have: what does not fit gives way ([toolbarFit]), and nothing goes to a second line.
+  private val barLeft = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(4))).apply {
+    isOpaque = false
+    icons(listOf(CHANGES_PREVIOUS, CHANGES_NEXT), this)
+    add(position)
+    add(scopeChoice)
+    add(layoutPick)
+    add(whitespace)
+  }
+  private val barRight = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), JBUI.scale(4))).apply {
+    isOpaque = false
+    icons(listOf(CHANGES_COMMENT, CHANGES_OPEN, CHANGES_COLLAPSE, CHANGES_OPTIONS), this)
+    add(viewedBox)
+  }
   private val toolbar = JPanel(BorderLayout()).apply {
     border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(J3Colors.hover), JBUI.Borders.empty(1, 6))
-    fun icons(ids: List<String>, into: JPanel) = buttons.filter { it.id in ids }.forEach { into.add(it) }
-    // The left part takes the room that is there and goes on in a second line in a narrow tab, as the board's row does.
-    add(JPanel(com.intellij.util.ui.WrapLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(4))).apply {
-      isOpaque = false
-      icons(listOf(CHANGES_PREVIOUS, CHANGES_NEXT), this)
-      add(position)
-      add(scopeChoice)
-      add(layoutPick)
-      add(whitespace)
-    }, BorderLayout.CENTER)
-    add(JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), JBUI.scale(4))).apply {
-      isOpaque = false
-      icons(listOf(CHANGES_COMMENT, CHANGES_OPEN, CHANGES_COLLAPSE, CHANGES_OPTIONS), this)
-      add(viewedBox)
-    }, BorderLayout.EAST)
+    add(barLeft, BorderLayout.CENTER)
+    add(barRight, BorderLayout.EAST)
+    addComponentListener(object : java.awt.event.ComponentAdapter() {
+      override fun componentResized(e: java.awt.event.ComponentEvent) = fitToolbar()
+    })
+  }
+
+  /** Where the user is, in words and in numbers alone: the toolbar says the one it has room for. */
+  private var positionWords = ""
+  private var positionNumbers = ""
+
+  /** What the toolbar draws at the width it has now. */
+  private var fit = ToolbarFit(true, PositionShown.FULL)
+
+  /** Draws in the toolbar what it has room for, so that it stays one line. */
+  private fun fitToolbar() {
+    val metrics = position.getFontMetrics(position.font)
+    val gap = JBUI.scale(4)
+    val pad = JBUI.scale(8)
+    val words = if (positionWords.isEmpty()) 0 else metrics.stringWidth(positionWords) + pad
+    val numbers = if (positionNumbers.isEmpty()) 0 else metrics.stringWidth(positionNumbers) + pad
+    // Everything at its full size: the parts of the left, each with the gap after it, and the right as it is.
+    val parts = barLeft.components.filter { it !== position && it !== whitespace && it.isVisible }.map { it.preferredSize.width } + listOfNotNull(words.takeIf { it > 0 }, whitespace.preferredSize.width)
+    val insets = toolbar.insets
+    val full = parts.sum() + gap * (parts.size + 1) + barRight.preferredSize.width + insets.left + insets.right
+    fit = toolbarFit(toolbar.width, full, whitespace.preferredSize.width + gap, words - numbers)
+    position.text = when (fit.position) {
+      PositionShown.FULL -> positionWords
+      PositionShown.SHORT -> positionNumbers
+      PositionShown.NONE -> ""
+    }
+    position.isVisible = position.text.isNotEmpty()
+    position.toolTipText = positionWords.ifEmpty { null }
+    whitespace.isVisible = fit.whitespace
+    barLeft.revalidate()
   }
 
   private fun sideLabel() = JBLabel().apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
@@ -175,13 +211,36 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   }
   private val addButton = OutlineButton("Add to message", main = true).apply { toolTipText = "Attach to the next message"; addActionListener { addComment(sendNow = false) } }
   private val sendNowButton = OutlineButton("Send now").apply { toolTipText = "Send this comment to the agent now"; addActionListener { addComment(sendNow = true) } }
+  private val cancelButton = OutlineButton("Cancel", bare = true).apply { toolTipText = "Cancel"; addActionListener { closeComment() } }
+
+  /** `Cancel` as an ✕ in the corner of the box, for a box with no room for the word ([commentRow]). */
+  private val cancelCorner = OutlineButton("✕", bare = true).apply {
+    compact = true
+    toolTipText = "Cancel"
+    isVisible = false
+    addActionListener { closeComment() }
+  }
+
+  /** Sizes the buttons of the box for the width it has, so that they stay one line. */
+  private fun fitCommentRow(boxWidth: Int) {
+    val row = commentRow((boxWidth / com.intellij.ui.scale.JBUIScale.scale(1f)).toInt())
+    addButton.compact = row.compact
+    sendNowButton.compact = row.compact
+    cancelButton.compact = row.compact
+    cancelButton.isVisible = !row.cancelInCorner
+    cancelCorner.isVisible = row.cancelInCorner
+  }
 
   /** The box of a comment as board 2 draws it: an accent outline on a dark blue ground, the lines it is about, two rows of text and its buttons. */
   private val commentCard = object : JPanel(BorderLayout(0, JBUI.scale(6))) {
     init {
       isOpaque = false
       border = JBUI.Borders.empty(8, 10)
-      add(commentTitle, BorderLayout.NORTH)
+      add(JPanel(BorderLayout()).apply {
+        isOpaque = false
+        add(commentTitle, BorderLayout.CENTER)
+        add(cancelCorner, BorderLayout.EAST)
+      }, BorderLayout.NORTH)
       add(object : JPanel(BorderLayout()) {
         init {
           isOpaque = false
@@ -191,13 +250,19 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
 
         override fun paintComponent(g: java.awt.Graphics) = rounded(g, this, J3Colors.window, J3Colors.line, 6)
       }, BorderLayout.CENTER)
-      // In a narrow side the buttons go on in a second line: none is cut off.
+      // One line down to a box of [COMMENT_ROW_CANCEL]: in a narrow side the buttons are smaller, and then `Cancel`
+      // goes to the corner. In a box too narrow even for the two that are left they go on in a second line: none is cut off.
       add(JPanel(com.intellij.util.ui.WrapLayout(FlowLayout.LEFT, JBUI.scale(6), JBUI.scale(4))).apply {
         isOpaque = false
+        // The layout puts its gap before the first button too: the first button stands at the edge of the box.
+        border = javax.swing.BorderFactory.createEmptyBorder(0, -JBUI.scale(6), 0, 0)
         add(addButton)
         add(sendNowButton)
-        add(OutlineButton("Cancel", bare = true).apply { toolTipText = "Cancel"; addActionListener { closeComment() } })
+        add(cancelButton)
       }, BorderLayout.SOUTH)
+      addComponentListener(object : java.awt.event.ComponentAdapter() {
+        override fun componentResized(e: java.awt.event.ComponentEvent) = fitCommentRow(width)
+      })
     }
 
     override fun paintComponent(g: java.awt.Graphics) = rounded(g, this, J3Colors.commentGround, J3Colors.accent, 8)
@@ -366,11 +431,19 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
 
   /** A line for whoever checks the tab without looking at it. */
   fun describe(): String =
-    "title='${file.title}' position='${position.text}' scope='${scopeChoice.text}' layout=${layoutNow.label} whitespace=${whitespace.on} " +
+    "title='${file.title}' position='${position.text}' whitespaceInBar=${fit.whitespace} scope='${scopeChoice.text}' layout=${layoutNow.label} whitespace=${whitespace.on} " +
     "labels=${if (layoutNow == DiffLayout.UNIFIED) "'${oneLabel.text}'" else "'${leftLabel.text}' | '${rightLabel.text}'"} viewed=${viewedBox.isSelected} " +
     "diff=${shown?.path} viewer=${viewer?.javaClass?.simpleName} platformToolbar=${platformToolbarShown()} message='${message.text}' " +
     "toolbar=[${describeToolbar()}] footer=[${describeFooter()}] status='${status.text}' " +
     "comment=${if (commentBox.isVisible) "'${commentTitle.text}' ${if (commentInlay != null) "in the editor" else "under the diff"} outline=${commentOutline != null} buttons=${describeCommentButtons()}" else "closed"}"
+
+  /** The toolbar and the comment box in numbers: the width and height of the bar, what each of its parts wants, and the box. */
+  fun describeSizes(): String {
+    fun wants(panel: java.awt.Container) = panel.components.filter { it.isVisible }.map { it.preferredSize.width }
+    val parts = toolbar.components.filterIsInstance<JPanel>()
+    return "tab=$width bar=${toolbar.width}x${toolbar.height} fit=$fit position='${position.text}' parts=${parts.map { wants(it) }} box=${commentCard.width}x${commentCard.height} " +
+           "boxButtons=${UIUtil.findComponentsOfType(commentCard, OutlineButton::class.java).filter { it.isVisible }.map { "${it.text}@${it.x},${it.y}+${it.width}" }}"
+  }
 
   /** The buttons of the comment box that are drawn, each with its tooltip. */
   private fun describeCommentButtons(): List<String> = UIUtil.findComponentsOfType(commentCard, OutlineButton::class.java).filter { it.isVisible }.map { "${it.text} '${it.toolTipText}'" }
@@ -633,7 +706,18 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     val live = liveViewer() ?: return
     val editor = editors().firstOrNull() ?: return
     // The menu of the viewer itself where it gives one; else the menus that the hidden toolbar of the panel holds.
-    val group = (live as? UnifiedDiffViewer)?.createRightToolbarActions()?.filterIsInstance<ActionGroup>()?.firstOrNull() ?: hiddenMenus() ?: return
+    val platform = (live as? UnifiedDiffViewer)?.createRightToolbarActions()?.filterIsInstance<ActionGroup>()?.firstOrNull() ?: hiddenMenus()
+    // A toolbar with no room for `Ignore whitespace` has it here, first.
+    val own = if (fit.whitespace) null else object : DumbAwareToggleAction("Ignore Whitespace", "Hide whitespace-only changes", null) {
+      override fun getActionUpdateThread() = ActionUpdateThread.EDT
+      override fun isSelected(e: AnActionEvent) = settings.ignorePolicy == IgnorePolicy.IGNORE_WHITESPACES
+      override fun setSelected(e: AnActionEvent, state: Boolean) = ignoreWhitespace(state)
+    }
+    val group = when {
+      own == null -> platform ?: return
+      platform == null -> DefaultActionGroup(own)
+      else -> DefaultActionGroup(own, com.intellij.openapi.actionSystem.Separator.getInstance(), platform)
+    }
     val context = DataManager.getInstance().getDataContext(editor.contentComponent)
     val popup = JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, true)
     buttons.firstOrNull { it.id == CHANGES_OPTIONS && it.isShowing }?.let { popup.showUnderneathOf(it) } ?: popup.showInCenterOf(this)
@@ -656,7 +740,9 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       view?.let { button.show(it) }
     }
     val (at, count) = changePlace()
-    position.text = positionText(at, count, fileNumber(rows(), path), files.size)
+    val number = fileNumber(rows(), path)
+    positionWords = positionText(at, count, number, files.size)
+    positionNumbers = positionShort(at, count, number, files.size)
     val picked = if (commenting == null) selectedLines() else null
     commentButton.isVisible = picked != null
     if (picked != null) {
@@ -667,6 +753,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     layoutPick.isEnabled = thread != null
     whitespace.isEnabled = live
     whitespace.on = settings.ignorePolicy == IgnorePolicy.IGNORE_WHITESPACES
+    fitToolbar()
   }
 
   /** Lays the two sides out as [picked] says, for this tab and for the tabs opened after it. */
@@ -827,6 +914,8 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     }
     refreshToolbar()
     revalidate()
+    // Sized once the box has its width: the event of its resize comes after the first drawing.
+    SwingUtilities.invokeLater { if (commentBox.isVisible) fitCommentRow(commentCard.width) }
     commentText.requestFocusInWindow()
   }
 

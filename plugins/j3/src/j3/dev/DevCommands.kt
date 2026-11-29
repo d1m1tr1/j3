@@ -736,7 +736,9 @@ internal class DevCommands : ProjectActivity {
       window.stretchWidth(tab.width - width)
     }
     delay(1500)
-    LOG.info("j3 dev tab-width: asked=$width now=${withContext(Dispatchers.EDT) { frontTab(project)?.width }}")
+    // A diff tab in front also says its toolbar and its comment box in numbers.
+    val sizes = withContext(Dispatchers.EDT) { (frontTab(project) as? j3.ui.diff.DiffTab ?: frontTab(project)?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.diff.DiffTab::class.java) })?.describeSizes() }
+    LOG.info("j3 dev tab-width: asked=$width now=${withContext(Dispatchers.EDT) { frontTab(project)?.width }}${sizes?.let { " diff=[$it]" }.orEmpty()}")
   }
 
   /**

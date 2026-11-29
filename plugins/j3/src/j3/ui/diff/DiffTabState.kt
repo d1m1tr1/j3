@@ -107,3 +107,49 @@ fun keyGoesToFile(focusInDiffTab: Boolean): Boolean = focusInDiffTab
  */
 fun diffStays(shownPath: String?, shownScope: ChangeScope?, shownBase: String?, path: String?, scope: ChangeScope, base: String?): Boolean =
   shownPath != null && shownPath == path && shownScope == scope && (base == null || base == shownBase)
+
+/** How the toolbar of a diff tab says where the user is: in words, in numbers alone, or not at all. */
+enum class PositionShown { FULL, SHORT, NONE }
+
+/** What a toolbar of a diff tab draws at its width: [whitespace] says `Ignore whitespace` is a button of it, not an entry of Diff options. */
+data class ToolbarFit(val whitespace: Boolean, val position: PositionShown)
+
+/**
+ * What the toolbar draws when it is [width] wide, so that it stays one line. [full] is the room everything takes,
+ * [whitespace] the room of the button `Ignore whitespace`, and [shortSaves] what the short words of the position
+ * save. The button goes first, into Diff options. Then the position is said in numbers, and then not at all.
+ * A [width] of zero is a tab that is not laid out yet, and says nothing.
+ */
+fun toolbarFit(width: Int, full: Int, whitespace: Int, shortSaves: Int): ToolbarFit = when {
+  width <= 0 || width >= full -> ToolbarFit(true, PositionShown.FULL)
+  width >= full - whitespace -> ToolbarFit(false, PositionShown.FULL)
+  width >= full - whitespace - shortSaves -> ToolbarFit(false, PositionShown.SHORT)
+  else -> ToolbarFit(false, PositionShown.NONE)
+}
+
+/** [positionText] in numbers alone: `1/2 · 1/18`, the change and then the file. */
+fun positionShort(change: Int?, changes: Int, file: Int?, files: Int): String {
+  if (file == null || files <= 0) return ""
+  val where = "$file/$files"
+  return if (change == null || changes <= 0) where else "${change.coerceIn(1, changes)}/$changes · $where"
+}
+
+/** The narrowest box of a comment whose three buttons fit in one line at their full size, at a scale of one. */
+const val COMMENT_ROW_FULL = 310
+
+/** The narrowest box of a comment that has `Cancel` as a word, at a scale of one. */
+const val COMMENT_ROW_CANCEL = 260
+
+/** How the buttons of a comment are drawn: [compact] is smaller, and with [cancelInCorner] `Cancel` is an ✕ in the corner of the box. */
+data class CommentRow(val compact: Boolean, val cancelInCorner: Boolean)
+
+/**
+ * The buttons of a comment in a box that is [boxWidth] wide, at a scale of one. They are always one line. A box
+ * narrower than [COMMENT_ROW_FULL] has them smaller, and one narrower than [COMMENT_ROW_CANCEL] has `Cancel` in
+ * its corner. A width of zero is a box that is not laid out yet.
+ */
+fun commentRow(boxWidth: Int): CommentRow = when {
+  boxWidth <= 0 || boxWidth >= COMMENT_ROW_FULL -> CommentRow(compact = false, cancelInCorner = false)
+  boxWidth >= COMMENT_ROW_CANCEL -> CommentRow(compact = true, cancelInCorner = false)
+  else -> CommentRow(compact = true, cancelInCorner = true)
+}

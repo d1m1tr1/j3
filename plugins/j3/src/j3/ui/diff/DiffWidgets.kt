@@ -32,6 +32,22 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       repaint()
     }
 
+  /** Drawn at the size of a control of a toolbar, for a row with little room. */
+  var compact: Boolean = false
+    set(value) {
+      if (field == value) return
+      field = value
+      applySize()
+      revalidate()
+      repaint()
+    }
+
+  private fun applySize() {
+    val tight = small || compact
+    border = if (tight) JBUI.Borders.empty(if (small) 1 else 2, if (bare && compact) 4 else 8) else JBUI.Borders.empty(3, 10)
+    font = if (tight) JBUI.Fonts.smallFont() else UIUtil.getLabelFont()
+  }
+
   init {
     setUI(BasicButtonUI())
     isOpaque = false
@@ -39,8 +55,7 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
     isBorderPainted = false
     isFocusPainted = false
     isRolloverEnabled = true
-    border = if (small) JBUI.Borders.empty(1, 8) else JBUI.Borders.empty(3, 10)
-    font = if (small) JBUI.Fonts.smallFont() else UIUtil.getLabelFont()
+    applySize()
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
   }
 

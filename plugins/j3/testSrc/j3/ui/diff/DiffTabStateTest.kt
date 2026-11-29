@@ -136,4 +136,38 @@ class DiffTabStateTest {
     assertEquals(DiffLayout.UNIFIED, diffLayout("UNIFIED"))
     assertEquals(listOf("Side by side", "Unified"), DiffLayout.entries.map { it.label })
   }
+
+  @Test
+  fun `a toolbar with too little room gives up Ignore whitespace first, then the long words of the position, then the position`() {
+    // What the dev build measured: 760 for everything, 116 for the button, 76 saved by the short words.
+    fun fit(width: Int) = toolbarFit(width, full = 760, whitespace = 116, shortSaves = 76)
+    assertEquals(ToolbarFit(whitespace = true, position = PositionShown.FULL), fit(760))
+    assertEquals(ToolbarFit(whitespace = true, position = PositionShown.FULL), fit(1200))
+    // One pixel less and the button would go to a second line: it is an entry of Diff options instead.
+    assertEquals(ToolbarFit(whitespace = false, position = PositionShown.FULL), fit(759))
+    assertEquals(ToolbarFit(whitespace = false, position = PositionShown.FULL), fit(644))
+    assertEquals(ToolbarFit(whitespace = false, position = PositionShown.SHORT), fit(643))
+    assertEquals(ToolbarFit(whitespace = false, position = PositionShown.SHORT), fit(568))
+    // At 560 the toolbar is still one line: the position gives way.
+    assertEquals(ToolbarFit(whitespace = false, position = PositionShown.NONE), fit(560))
+    // A tab that is not laid out yet says nothing about room.
+    assertEquals(ToolbarFit(whitespace = true, position = PositionShown.FULL), fit(0))
+  }
+
+  @Test
+  fun `the short words of the position are numbers alone`() {
+    assertEquals("1/2 · 1/18", positionShort(1, 2, 1, 18))
+    assertEquals("3/18", positionShort(null, 0, 3, 18))
+    assertEquals("", positionShort(1, 2, null, 18))
+  }
+
+  @Test
+  fun `the buttons of a comment stay in one line, smaller in a narrow box, and Cancel goes to the corner below 260`() {
+    assertEquals(CommentRow(compact = false, cancelInCorner = false), commentRow(400))
+    assertEquals(CommentRow(compact = false, cancelInCorner = false), commentRow(COMMENT_ROW_FULL))
+    assertEquals(CommentRow(compact = true, cancelInCorner = false), commentRow(COMMENT_ROW_FULL - 1))
+    assertEquals(CommentRow(compact = true, cancelInCorner = false), commentRow(260))
+    assertEquals(CommentRow(compact = true, cancelInCorner = true), commentRow(259))
+    assertEquals(CommentRow(compact = false, cancelInCorner = false), commentRow(0))
+  }
 }
