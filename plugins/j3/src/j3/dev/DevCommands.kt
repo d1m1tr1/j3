@@ -931,7 +931,15 @@ internal class DevCommands : ProjectActivity {
     delay(2500)
     showWindow(project, j3.ui.windows.J3Window.DETAILS)
     delay(3000)
-    LOG.info("j3 dev details: home=${j3.setup.setupHome(System.getProperty("j3.home"), System.getProperty("user.home"))} claude=[$claude] opens=[$opens] codex=[$codex] codexOpens=[$codexOpens] valueShown=$leaked custom=[${j3.setup.setupView(null, listOf("help")).joinToString { it.title + " " + it.count }}]")
+    // A click on a row of an instruction file, and one asked for a settings file: the first is a tab that is read, the second opens nothing.
+    val roots = withContext(Dispatchers.IO) { j3.setup.setupReaderFor(AgentDefinitions.claude.id)?.read(home, work)?.roots.orEmpty() }
+    var refused = 0
+    j3.ui.windows.openSetupText(project, j3.setup.SetupFile(j3.setup.SetupGroup.INSTRUCTIONS, work.resolve("CLAUDE.md"), roots)) { refused++ }
+    j3.ui.windows.openSetupText(project, j3.setup.SetupFile(j3.setup.SetupGroup.MCP, work.resolve(".mcp.json"), roots)) { refused++ }
+    delay(2000)
+    val tab = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+      ?.let { "${it.name} ${if (it.isWritable) "writable" else "read-only"} ${if (it.isInLocalFileSystem) "file" else "text"}" }
+    LOG.info("j3 dev details: home=${j3.setup.setupHome(System.getProperty("j3.home"), System.getProperty("user.home"))} claude=[$claude] opens=[$opens] codex=[$codex] codexOpens=[$codexOpens] valueShown=$leaked openedTab=[$tab] refused=$refused custom=[${j3.setup.setupView(null, listOf("help")).joinToString { it.title + " " + it.count }}]")
   }
 
   /**

@@ -45,23 +45,38 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
   }
 }
 
-/** [actions] with the opening of a file of the agent's setup: as a tab that is read, like any file of the j3 window. */
+/** [actions] with the opening of a file of the agent's setup: as a tab that is read. */
 private fun withSetupFiles(project: Project, actions: j3.ui.panel.ThreadPanelActions) = j3.ui.panel.ThreadPanelActions(
   openTerminal = actions.openTerminal, projectCommands = actions.projectCommands, commit = actions.commit, gitLog = actions.gitLog, askUsage = actions.askUsage,
   compareSnapshot = actions.compareSnapshot, restoreSnapshot = actions.restoreSnapshot,
-  openSetupFile = { asked, moved ->
-    com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-      // Asked at the click, whatever made the row: the real path of the file now, still a prose file in a scanned folder.
-      // That real path is opened, never the path of the row: a link is not followed a second time.
-      val real = j3.setup.fileToOpen(asked)
-      val found = real?.let { com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(it) }?.takeIf { !it.isDirectory }
-      if (found == null) {
-        moved()
-        return@executeOnPooledThread
-      }
-      com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
-        if (!project.isDisposed) com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(found, true)
-      }
-    }
-  },
+  openSetupFile = { asked, moved -> openSetupText(project, asked, moved) },
 )
+
+/** The tab of each file of a setup that was opened, by its real path: a second click shows the file again in one tab. */
+private val SETUP_TABS = com.intellij.openapi.util.Key.create<MutableMap<java.nio.file.Path, com.intellij.testFramework.LightVirtualFile>>("j3.setup.tabs")
+
+/**
+ * Opens the file of the row [asked] as a tab that is read, or calls [moved] on the UI thread when it may not be
+ * opened any more. Asked at the click, whatever made the row. The tab shows the text that was read through the
+ * check ([j3.setup.textToOpen]), and no file of the disk: nothing can be put in the place of the file between the
+ * check and the tab.
+ */
+internal fun openSetupText(project: Project, asked: j3.setup.SetupFile, moved: () -> Unit) {
+  val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+  application.executeOnPooledThread {
+    val read = j3.setup.textToOpen(asked)
+    application.invokeLater {
+      if (project.isDisposed) return@invokeLater
+      if (read == null) {
+        moved()
+        return@invokeLater
+      }
+      val manager = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
+      val tabs = project.getUserData(SETUP_TABS) ?: HashMap<java.nio.file.Path, com.intellij.testFramework.LightVirtualFile>().also { project.putUserData(SETUP_TABS, it) }
+      tabs.remove(asked.file)?.let { manager.closeFile(it) }
+      val shown = com.intellij.testFramework.LightVirtualFile(read.name, read.text).apply { isWritable = false }
+      tabs[asked.file] = shown
+      manager.openFile(shown, true)
+    }
+  }
+}

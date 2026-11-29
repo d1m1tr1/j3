@@ -90,7 +90,8 @@ class AgentSetupTest {
     assertEquals("Tidies **things** up", setup.groups[SetupGroup.SKILLS]!![0].detail)
     assertEquals(home.resolve(".claude/skills/tidy/SKILL.md"), setup.groups[SetupGroup.SKILLS]!![0].file)
     assertEquals(listOf("/ship"), names(setup, SetupGroup.COMMANDS))
-    assertEquals(listOf(SetupRow("superpowers", "1.2.0")), setup.groups[SetupGroup.PLUGINS])
+    // The version of a plugin is a value of its list: it is not shown.
+    assertEquals(listOf(SetupRow("superpowers")), setup.groups[SetupGroup.PLUGINS])
     assertEquals(listOf("github", "db", "plugin-server"), names(setup, SetupGroup.MCP))
     assertEquals(listOf("PreToolUse", "Stop", "SessionStart", "SessionStart"), names(setup, SetupGroup.HOOKS))
     assertEquals(listOf("User settings", "User settings", "Local settings", "Plugin superpowers"), setup.groups[SetupGroup.HOOKS]!!.map { it.source })
@@ -101,7 +102,7 @@ class AgentSetupTest {
     // A row read from a settings file keeps no file: only a prose file is kept, to be opened.
     for (group in listOf(SetupGroup.PLUGINS, SetupGroup.MCP, SetupGroup.HOOKS)) assertEquals(emptyList<Path>(), setup.groups[group]!!.mapNotNull { it.file }, group.title)
     for ((group, rows) in setup.groups) for (row in rows) row.file?.let { assertTrue(opens(group, it), "$group $it") }
-    assertEquals(listOf(home.resolve(".claude"), folder, plugin.toRealPath()), setup.roots)
+    assertEquals(listOf(home.resolve(".claude").toRealPath(), folder.toRealPath(), plugin.toRealPath()), setup.roots)
     val view = setupView(setup, emptyList())
     assertEquals(listOf("Instructions", "Skills", "Commands", "Subagents"), view.filter { shown -> shown.rows.any { it.file != null } }.map { it.title })
     assertEquals(setup.roots, view.first().roots)
@@ -195,7 +196,7 @@ class AgentSetupTest {
     assertFalse(secret in everything(setup))
     assertTrue(setupReaderFor("codex") is CodexSetupReader)
     for (group in listOf(SetupGroup.PLUGINS, SetupGroup.MCP, SetupGroup.HOOKS, SetupGroup.SUBAGENTS)) assertEquals(emptyList<Path>(), setup.groups[group]!!.mapNotNull { it.file }, group.title)
-    assertEquals(listOf(home.resolve(".codex"), home.resolve(".agents"), repo), setup.roots)
+    assertEquals(listOf(home.resolve(".codex").toRealPath(), home.resolve(".agents").toRealPath(), repo.toRealPath()), setup.roots)
   }
 
   @Test
@@ -216,9 +217,9 @@ class AgentSetupTest {
     assertEquals(listOf("CLAUDE.local.md"), names(ClaudeSetupReader().read(home, folder), SetupGroup.INSTRUCTIONS))
     assertNull(CodexSetupReader().read(home, folder).groups[SetupGroup.INSTRUCTIONS])
     // Asked again where a file is opened: whatever named it.
-    val roots = listOf(folder, home.resolve(".claude"))
+    val roots = listOf(folder.toRealPath(), home.toRealPath().resolve(".claude"))
     assertNull(fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, folder.resolve("CLAUDE.md"), roots)))
-    assertNull(fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, account, roots + home)))
+    assertNull(fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, account, roots + home.toRealPath())))
     assertNull(fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, folder.resolve("not-there.md"), roots)))
     assertEquals(folder.resolve("CLAUDE.local.md").toRealPath(), fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, folder.resolve("CLAUDE.local.md"), roots)))
   }
@@ -380,7 +381,73 @@ class AgentSetupTest {
     // The same rule for a name taken from a config and from a JSON file.
     assertEquals(listOf("(unnamed)", "(unnamed)", "ok"), tomlTables("[mcp_servers.\"my server\"]\n[mcp_servers.$token]\n[mcp_servers.ok]\n", "mcp_servers"))
     assertEquals(listOf("(unnamed)", "db", "(unnamed)"), jsonNames("""{"mcpServers": {"$token": {}, "db": {}, "my server": {}}}""", "mcpServers"))
-    val plugins = installedPlugins("""{"plugins": {"$token@m": {"version": "$token"}, "p@m": {"version": "1.2.0"}}}""")
-    assertEquals(listOf(InstalledPlugin("(unnamed)", "", null), InstalledPlugin("p", "1.2.0", null)), plugins)
+    val plugins = installedPlugins("""{"plugins": {"$token@m": {"version": "$token"}, "p@m": {"version": "private-password-123"}}}""")
+    assertEquals(listOf(InstalledPlugin("(unnamed)", null), InstalledPlugin("p", null)), plugins)
+  }
+
+  @Test
+  fun `the version of a plugin is not shown`(@TempDir dir: Path) {
+    val home = Files.createDirectories(dir.resolve("home"))
+    write(home, ".claude/plugins/installed_plugins.json", """{"plugins": {"p@m": [{"version": "private-password-123"}]}}""")
+    val setup = ClaudeSetupReader().read(home, Files.createDirectories(dir.resolve("work")))
+    assertEquals(listOf(SetupRow("p")), setup.groups[SetupGroup.PLUGINS])
+    assertFalse("private-password-123" in everything(setup))
+  }
+
+  @Test
+  fun `a scanned folder that leads elsewhere at the click opens nothing`(@TempDir dir: Path) {
+    val home = Files.createDirectories(dir.resolve("home"))
+    val safe = Files.createDirectories(dir.resolve("safe"))
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    Files.createDirectories(safe.resolve(".git"))
+    write(safe, "AGENTS.md", "safe rules")
+    write(outside, "AGENTS.md", "never scanned")
+    val work = Files.createSymbolicLink(dir.resolve("work"), safe)
+    val setup = ClaudeSetupReader().read(home, work)
+    val row = setup.groups[SetupGroup.INSTRUCTIONS]!!.single()
+    // The folders are kept as they were when they were scanned, links resolved.
+    assertEquals(listOf(safe.toRealPath()), setup.roots)
+    val asked = SetupFile(SetupGroup.INSTRUCTIONS, row.file!!, setup.roots)
+    assertEquals(safe.toRealPath().resolve("AGENTS.md"), fileToOpen(asked))
+    assertEquals(SetupText("AGENTS.md", "safe rules"), textToOpen(asked))
+    // The link is turned to a folder that was never scanned.
+    Files.delete(work)
+    Files.createSymbolicLink(work, outside)
+    assertNull(fileToOpen(asked))
+    assertNull(textToOpen(asked))
+  }
+
+  @Test
+  fun `the text of a row's file is read from the scanned folder down, and no link is followed`(@TempDir dir: Path) {
+    val repo = Files.createDirectories(dir.resolve("repo")).toRealPath()
+    val roots = listOf(repo)
+    val skill = write(repo, ".claude/skills/tidy/SKILL.md", "---\nname: tidy\n---\nbody")
+    assertEquals(SetupText("SKILL.md", "---\nname: tidy\n---\nbody"), textToOpen(SetupFile(SetupGroup.SKILLS, skill, roots)))
+    // A link that stays inside: the text of the file it leads to, under that file's name.
+    val shared = write(repo, "docs/rules.md", "shared")
+    val link = Files.createSymbolicLink(repo.resolve("CLAUDE.md"), shared)
+    assertEquals(SetupText("rules.md", "shared"), textToOpen(SetupFile(SetupGroup.INSTRUCTIONS, link, roots)))
+    // A file that is no text, one that is too large, one that is gone, and a kind that opens nothing.
+    Files.write(repo.resolve("AGENTS.md"), byteArrayOf(1, 0, 2))
+    assertNull(textToOpen(SetupFile(SetupGroup.INSTRUCTIONS, repo.resolve("AGENTS.md"), roots)))
+    val big = write(repo, ".claude/agents/big.md", "x".repeat(1_100_000))
+    assertNull(textToOpen(SetupFile(SetupGroup.SUBAGENTS, big, roots)))
+    assertNull(textToOpen(SetupFile(SetupGroup.SUBAGENTS, repo.resolve(".claude/agents/gone.md"), roots)))
+    assertNull(textToOpen(SetupFile(SetupGroup.MCP, skill, roots)))
+    assertNull(textToOpen(SetupFile(SetupGroup.SKILLS, skill, emptyList())))
+  }
+
+  @Test
+  fun `a config with an escape that TOML does not have gives nothing`() {
+    for (text in listOf(
+      "x = \"\\u\"\n[mcp_servers.fake]\n", "x = \"\\u12G4\"\n[mcp_servers.fake]\n", "x = \"\\U0001F60\"\n[mcp_servers.fake]\n", "x = \"\\q\"\n[mcp_servers.fake]\n",
+      "x = \"\"\"a \\q b\"\"\"\n[mcp_servers.fake]\n", "x = \"\"\"a \\ b\"\"\"\n[mcp_servers.fake]\n", "[mcp_servers.\"a\\qb\"]\n",
+    )) {
+      assertNull(tomlHeaders(text), text)
+      assertEquals(emptyList<String>(), tomlTables(text, "mcp_servers"), text)
+    }
+    // The escapes that TOML has, and a line that ends in a backslash inside a multi-line string.
+    val fine = "a = \"\\b\\t\\n\\f\\r\\\"\\\\ \\u00e9 \\U0001F600\"\nb = \"\"\"one \\\n   two \\  \n three \\\" \\\\\"\"\"\n[mcp_servers.real]\n"
+    assertEquals(listOf("real"), tomlTables(fine, "mcp_servers"))
   }
 }

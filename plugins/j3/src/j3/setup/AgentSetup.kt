@@ -24,7 +24,8 @@ data class SetupRow(val name: String, val detail: String = "", val source: Strin
 
 /**
  * What was found for an agent in a home folder and a work folder. A group with nothing in it is not in the map.
- * [roots] are the folders that were scanned: a file of a row is opened only inside one of them.
+ * [roots] are the folders that were scanned, as their real paths were when the scan began. A file of a row is
+ * opened only inside one of them, and they are not resolved again: a folder that leads elsewhere later opens nothing.
  */
 data class AgentSetup(val groups: Map<SetupGroup, List<SetupRow>> = emptyMap(), val roots: List<Path> = emptyList())
 
@@ -165,13 +166,28 @@ fun safeToOpen(real: Path?, roots: List<Path>, group: SetupGroup): Boolean =
 data class SetupFile(val group: SetupGroup, val file: Path, val roots: List<Path>)
 
 /**
- * The real path to open for [asked], resolved at this moment, or null when nothing may be opened: see [opens] and
- * [safeToOpen]. Reads the disk: not for the UI thread.
+ * The real path of the file of [asked], resolved at this moment, or null when nothing may be opened: see [opens]
+ * and [safeToOpen]. The roots are taken as the scan kept them. Reads the disk: not for the UI thread.
  */
 fun fileToOpen(asked: SetupFile): Path? {
   if (!opens(asked.group, asked.file)) return null
   val real = realOrNull(asked.file)
-  return real?.takeIf { safeToOpen(it, asked.roots.mapNotNull(::realOrNull), asked.group) }
+  return real?.takeIf { safeToOpen(it, asked.roots, asked.group) }
+}
+
+/** What a row opens: the [name] of the file and its [text] as it was read at the click. */
+data class SetupText(val name: String, val text: String)
+
+/**
+ * The text that the row of [asked] opens, or null when nothing may be opened. The file that [fileToOpen] names is
+ * opened from its scanned folder down with no link followed, so a link put on the path after the check is not read.
+ * What is shown is this text, not the path. Reads the disk: not for the UI thread.
+ */
+fun textToOpen(asked: SetupFile): SetupText? {
+  val real = fileToOpen(asked) ?: return null
+  val root = asked.roots.firstOrNull { real != it && real.startsWith(it) } ?: return null
+  val read = j3.ui.right.readText(root, j3.ui.right.FolderFile(real, root.relativize(real).joinToString("/")))
+  return (read as? j3.ui.right.FileText.Text)?.let { SetupText(real.fileName.toString(), it.text) }
 }
 
 private fun realOrNull(path: Path): Path? = try {
@@ -185,7 +201,7 @@ catch (_: IOException) {
 private fun instruction(dir: Path, name: String, detail: String, source: String, budget: SetupBudget): SetupRow? {
   val file = dir.resolve(name)
   if (!Files.exists(file) || !budget.take()) return null
-  return if (fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, file, listOf(dir))) != null) SetupRow(name, detail, source, file) else null
+  return if (fileToOpen(SetupFile(SetupGroup.INSTRUCTIONS, file, listOfNotNull(realOrNull(dir)))) != null) SetupRow(name, detail, source, file) else null
 }
 
 /**
@@ -226,12 +242,12 @@ internal fun jsonNames(text: String?, key: String): List<String> {
   return ((root as? JsonObject)?.get(key) as? JsonObject)?.keys?.map(::shownName).orEmpty()
 }
 
-/** An installed plugin as its list names it: [name] and [version] as they are shown, [path] never shown. */
-internal data class InstalledPlugin(val name: String, val version: String, val path: String?)
+/** An installed plugin as its list names it: [name] as it is shown, and [path], which is never shown. Its version is a value, and is not read. */
+internal data class InstalledPlugin(val name: String, val path: String?)
 
 /**
  * The plugins of Claude's `installed_plugins.json`: an object `plugins` whose entries are named `name@source` and
- * hold an object, or a list of them, with `version` and `installPath`. Any other shape gives nothing.
+ * hold an object, or a list of them, with `installPath`. Any other shape gives nothing.
  */
 internal fun installedPlugins(text: String?): List<InstalledPlugin> {
   val root = try { text?.let { lenient.parseToJsonElement(it) } } catch (_: Exception) { null }
@@ -243,8 +259,7 @@ internal fun installedPlugins(text: String?): List<InstalledPlugin> {
       else -> null
     } ?: return@mapNotNull null
     fun text(key: String) = (entry[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-    // A version that is no plain name is not shown at all.
-    InstalledPlugin(shownName(id.substringBefore('@')), text("version")?.let(::shownName)?.takeIf { it != UNNAMED }.orEmpty(), text("installPath"))
+    InstalledPlugin(shownName(id.substringBefore('@')), text("installPath"))
   }
 }
 
@@ -292,13 +307,15 @@ class ClaudeSetupReader : AgentSetupReader {
     val budget = SetupBudget()
     val user = home.resolve(".claude")
     val project = folder.resolve(".claude")
+    val way = upToRepository(folder)
+    // Kept before anything is read: the folders as they are now.
+    val scanned = listOf(user, way.last()).mapNotNull(::realOrNull)
     val plugins = installedPlugins(readInScan(user.resolve("plugins/installed_plugins.json"), user, budget))
     // A plugin's folder is read only where the list says it is and only inside the folder of plugins.
     val pluginHome = user.resolve("plugins")
     val pluginFolders = plugins.mapNotNull { plugin -> plugin.path?.let { pluginFolder(it, pluginHome) }?.let { plugin to it } }
 
     val instructions = ArrayList<SetupRow>()
-    val way = upToRepository(folder)
     for (dir in way) for (name in listOf("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")) {
       instruction(dir, name, if (dir == folder) "" else dir.fileName?.toString().orEmpty(), "Project", budget)?.let { instructions += it }
     }
@@ -316,8 +333,8 @@ class ClaudeSetupReader : AgentSetupReader {
               pluginFolders.flatMap { (plugin, at) -> at.resolve(".mcp.json").let { file -> jsonNames(readInScan(file, pluginHome, budget), "mcpServers").map { SetupRow(it, "", "Plugin ${plugin.name}") } } }
     return grouped(
       SetupGroup.INSTRUCTIONS to instructions, SetupGroup.SKILLS to skills, SetupGroup.COMMANDS to commands,
-      SetupGroup.PLUGINS to plugins.map { SetupRow(it.name, it.version) }, SetupGroup.MCP to mcp, SetupGroup.HOOKS to hooks, SetupGroup.SUBAGENTS to subagents,
-    ).copy(roots = listOf(user, way.last()) + pluginFolders.map { it.second })
+      SetupGroup.PLUGINS to plugins.map { SetupRow(it.name) }, SetupGroup.MCP to mcp, SetupGroup.HOOKS to hooks, SetupGroup.SUBAGENTS to subagents,
+    ).copy(roots = scanned + pluginFolders.map { it.second })
   }
 }
 
@@ -430,6 +447,31 @@ private class TomlScan(private val text: String) {
     }
   }
 
+  /**
+   * One escape of a basic string, from its backslash: one of those TOML has, with the hexadecimal digits of `\u` and
+   * `\U`. With [lines], in a string over lines, also a backslash that ends its line. Any other is not followed.
+   */
+  private fun escape(lines: Boolean) {
+    at++
+    val digits = when (peek()) {
+      'b', 't', 'n', 'f', 'r', '"', '\\' -> 0
+      'u' -> 4
+      'U' -> 8
+      else -> {
+        // A backslash, blanks, and the end of the line: the string goes on with the next line.
+        if (!lines) throw Lost()
+        blanks()
+        if (!newline()) throw Lost()
+        return
+      }
+    }
+    at++
+    repeat(digits) {
+      if (peek()?.let { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } != true) throw Lost()
+      at++
+    }
+  }
+
   /** A string on one line, from its quote to its quote: what is between them, as it is written. */
   private fun quoted(quote: Char, escapes: Boolean): String {
     at++
@@ -438,7 +480,7 @@ private class TomlScan(private val text: String) {
       val c = peek()
       when {
         c == null || c == '\n' || c == '\r' -> throw Lost()
-        escapes && c == '\\' -> at += if (text.getOrNull(at + 1).let { it == null || it == '\n' || it == '\r' }) throw Lost() else 2
+        escapes && c == '\\' -> escape(lines = false)
         c == quote -> return text.substring(start, at++)
         else -> at++
       }
@@ -452,7 +494,7 @@ private class TomlScan(private val text: String) {
     while (true) {
       when {
         at >= text.length -> throw Lost()
-        escapes && text[at] == '\\' -> at += 2
+        escapes && text[at] == '\\' -> escape(lines = true)
         text.startsWith(fence, at) -> {
           at += 3
           repeat(2) { if (peek() == quote) at++ }
@@ -531,6 +573,8 @@ class CodexSetupReader : AgentSetupReader {
     val way = upToRepository(folder)
     val instructions = ArrayList<SetupRow>()
     val own = home.resolve(".codex")
+    // Kept before anything is read: the folders as they are now.
+    val scanned = listOf(own, home.resolve(".agents"), way.last()).mapNotNull(::realOrNull)
     listOf("AGENTS.override.md", "AGENTS.md").firstOrNull { Files.exists(own.resolve(it)) }?.let { name -> instruction(own, name, "", "User", budget) }?.let { instructions += it }
     // From the top of the repository down to the folder, as Codex reads them.
     for (dir in way.asReversed()) {
@@ -546,6 +590,6 @@ class CodexSetupReader : AgentSetupReader {
     return grouped(
       SetupGroup.INSTRUCTIONS to instructions, SetupGroup.SKILLS to skills, SetupGroup.PLUGINS to tables("plugins"),
       SetupGroup.MCP to tables("mcp_servers"), SetupGroup.HOOKS to hooks, SetupGroup.SUBAGENTS to tables("agents"),
-    ).copy(roots = listOf(own, home.resolve(".agents"), top))
+    ).copy(roots = scanned)
   }
 }
