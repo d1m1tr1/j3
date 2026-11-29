@@ -283,6 +283,14 @@ class CodeHighlightTest {
     // Braces that never close hide the rest of the line only, and many of them in each other are still one pass.
     assertEquals(listOf("after"), names("val s = \"\${ fun a()\nfun after() {}"))
     assertEquals(emptyList<String>(), names("\"\${".repeat(2_000) + " fun a() {}"))
+    // The same on a line short enough to be looked at: deeper than strings are followed, and still nothing is laid bare.
+    val deep = "\"\${".repeat(40) + " fun a() {}"
+    assertTrue(deep.length < HIGHLIGHT_MAX_LINE)
+    assertEquals(emptyList<String>(), names(deep))
+    // A brace in a comment in the braces of a string is no brace.
+    assertEquals(listOf("real"), names("val s = \"\"\"\${ /* { */ 1 } fun hidden()\"\"\"\nfun real() {}"))
+    assertEquals(listOf("real"), names("val s = \"\"\"\${ 1 // {\n } fun hidden()\"\"\"\nfun real() {}"))
+    assertEquals(listOf("real"), names("val s = \"\${ /* \" { */ 1 } fun hidden()\"\nfun real() {}"))
   }
 
   @Test
@@ -293,6 +301,12 @@ class CodeHighlightTest {
     assertEquals(listOf("real"), names("/* a\nfun hidden() {}\n$long */\nfun real() {}"))
     assertEquals(listOf("real"), names("val s = \"\"\" $long\nfun hidden() {}\n\"\"\"\nfun real() {}"))
     // Many long lines and many names: each name is found where it stands.
+    // A line of exactly the limit is looked at, whatever ends it.
+    val full = "fun onTheLine() {} //" + "x".repeat(HIGHLIGHT_MAX_LINE - 21)
+    assertEquals(HIGHLIGHT_MAX_LINE, full.length)
+    assertEquals(listOf("onTheLine", "next"), names("$full\r\nfun next() {}"))
+    assertEquals(listOf("onTheLine", "next"), names("$full\nfun next() {}"))
+    assertEquals(listOf("next"), names("${full}x\r\nfun next() {}"))
     val many = (1..30).joinToString("\n") { "val v$it = \"$long\"\nfun f$it() {}" }
     assertTrue(many.length < HIGHLIGHT_MAX_CHARS)
     val started = System.nanoTime()

@@ -345,6 +345,23 @@ internal fun kotlinTextAndComments(text: String): BooleanArray {
     return if (j < limit && j > at + 1 && text[j] == '\'') j + 1 else at + 1
   }
 
+  /** The end of the comment of several lines that opens at [at]: comments in it end first. */
+  fun commentEnd(at: Int): Int {
+    var depth = 1
+    var j = at + 2
+    while (j < text.length && depth > 0) {
+      when {
+        text.startsWith("/*", j) -> { depth++; j += 2 }
+        text.startsWith("*/", j) -> { depth--; j += 2 }
+        else -> j++
+      }
+    }
+    return j
+  }
+
+  /** The end of the line of [at]: where its line break stands, or the end of the text. */
+  fun lineEnd(at: Int): Int = text.indexOf('\n', at).let { if (it < 0) text.length else it }
+
   /** The end of the string that opens at [at]. Each character is passed once, whatever stands in whatever. */
   fun stringEnd(at: Int, depth: Int): Int {
     val raw = text.startsWith("\"\"\"", at)
@@ -367,6 +384,9 @@ internal fun kotlinTextAndComments(text: String): BooleanArray {
               within == '{' -> { braces++; j++ }
               within == '}' -> { braces--; j++ }
               within == '"' -> j = stringEnd(j, depth + 1)
+              // A brace in a comment is no brace. A comment of one line ends the braces of a string of one line.
+              within == '/' && text.startsWith("//", j) -> j = lineEnd(j)
+              within == '/' && text.startsWith("/*", j) -> j = commentEnd(j).let { end -> if (raw) end else minOf(end, lineEnd(j)) }
               within == '\'' -> j = charEnd(j)
               else -> j++
             }
@@ -382,19 +402,8 @@ internal fun kotlinTextAndComments(text: String): BooleanArray {
   while (i < text.length) {
     val char = text[i]
     i = when {
-      char == '/' && text.startsWith("//", i) -> mark(i, text.indexOf('\n', i).let { if (it < 0) text.length else it })
-      char == '/' && text.startsWith("/*", i) -> {
-        var depth = 1
-        var j = i + 2
-        while (j < text.length && depth > 0) {
-          when {
-            text.startsWith("/*", j) -> { depth++; j += 2 }
-            text.startsWith("*/", j) -> { depth--; j += 2 }
-            else -> j++
-          }
-        }
-        mark(i, j)
-      }
+      char == '/' && text.startsWith("//", i) -> mark(i, lineEnd(i))
+      char == '/' && text.startsWith("/*", i) -> mark(i, commentEnd(i))
       char == '"' -> mark(i, stringEnd(i, 0))
       // A character: one sign, or a backslash and what it stands before, then the closing quote, soon.
       char == '\'' -> charEnd(i).let { end -> if (end > i + 1) mark(i, end) else end }
@@ -428,7 +437,9 @@ fun declaredFunctions(code: String): List<IntRange> {
       lineStart = text.lastIndexOf('\n', at) + 1
       lineEnd = text.indexOf('\n', at).let { if (it < 0) text.length else it }
     }
-    if (lineEnd - lineStart > HIGHLIGHT_MAX_LINE) {
+    // The line without what ends it, as [withoutLongLines] measures it.
+    val contentEnd = if (lineEnd > lineStart && lineEnd < text.length && text[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+    if (contentEnd - lineStart > HIGHLIGHT_MAX_LINE) {
       // Nothing of a line too long to colour is looked at.
       from = lineEnd
       continue
