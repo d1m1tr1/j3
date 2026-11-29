@@ -345,12 +345,14 @@ internal fun kotlinTextAndComments(text: String): BooleanArray {
     return if (j < limit && j > at + 1 && text[j] == '\'') j + 1 else at + 1
   }
 
-  /** The end of the comment of several lines that opens at [at]: comments in it end first. */
-  fun commentEnd(at: Int): Int {
+  /** The end of the comment of several lines that opens at [at]: comments in it end first. With [inLine] it ends with its line at the latest. */
+  fun commentEnd(at: Int, inLine: Boolean = false): Int {
     var depth = 1
     var j = at + 2
     while (j < text.length && depth > 0) {
       when {
+        // Not past the line: what asks goes on from the line break itself.
+        inLine && text[j] == '\n' -> return j
         text.startsWith("/*", j) -> { depth++; j += 2 }
         text.startsWith("*/", j) -> { depth--; j += 2 }
         else -> j++
@@ -386,7 +388,7 @@ internal fun kotlinTextAndComments(text: String): BooleanArray {
               within == '"' -> j = stringEnd(j, depth + 1)
               // A brace in a comment is no brace. A comment of one line ends the braces of a string of one line.
               within == '/' && text.startsWith("//", j) -> j = lineEnd(j)
-              within == '/' && text.startsWith("/*", j) -> j = commentEnd(j).let { end -> if (raw) end else minOf(end, lineEnd(j)) }
+              within == '/' && text.startsWith("/*", j) -> j = commentEnd(j, inLine = !raw)
               within == '\'' -> j = charEnd(j)
               else -> j++
             }

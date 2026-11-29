@@ -301,6 +301,13 @@ class CodeHighlightTest {
     assertEquals(listOf("real"), names("/* a\nfun hidden() {}\n$long */\nfun real() {}"))
     assertEquals(listOf("real"), names("val s = \"\"\" $long\nfun hidden() {}\n\"\"\"\nfun real() {}"))
     // Many long lines and many names: each name is found where it stands.
+    // Many comments in the braces of a string of one line: each is passed once, and the rest of the line is not read for each.
+    // The text is longer than a block that is coloured, so that work that grows with its square shows.
+    val comments = "val s = \"\${ " + "/**/ ".repeat(300_000) + "\n"
+    val began = System.nanoTime()
+    assertEquals(emptyList<String>(), names(comments))
+    assertEquals(emptyList<String>(), names("val s = \"\${ " + "/*\n".repeat(60_000)))
+    assertTrue((System.nanoTime() - began) / 1_000_000 < 1_500, "took ${(System.nanoTime() - began) / 1_000_000} ms")
     // A line of exactly the limit is looked at, whatever ends it.
     val full = "fun onTheLine() {} //" + "x".repeat(HIGHLIGHT_MAX_LINE - 21)
     assertEquals(HIGHLIGHT_MAX_LINE, full.length)
