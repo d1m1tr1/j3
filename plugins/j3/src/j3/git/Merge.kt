@@ -206,9 +206,14 @@ internal fun mergeBranch(
     if (!started || folder == null) return false
     repeat(3) {
       try {
-        if (operationInProgress(folder, environment) != true || openMerge() != was.branchId) return false
+        // What cannot be read is not known to be closed: the user is told to look.
+        val open = operationInProgress(folder, environment) ?: return true
+        if (!open || openMerge() != was.branchId) return false
+        // Taken back only while the base is where it was: a base that moved may have the merge, and that is never undone.
+        val baseNow = showGit(folder, "show-ref", "--verify", "--hash", "refs/heads/${was.base}", extraEnvironment = environment).takeIf { it.ok }?.output
+        if (baseNow != was.baseId) return true
         runGit(folder, "merge", "--abort", extraEnvironment = environment, gentleStopMs = GENTLE_STOP_MS)
-        return operationInProgress(folder, environment) == true && openMerge() == was.branchId
+        return operationInProgress(folder, environment) != false && openMerge() == was.branchId
       }
       catch (_: InterruptedException) {
         Thread.interrupted()
