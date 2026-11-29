@@ -109,12 +109,14 @@ fun withoutLongLines(code: String): LexedText {
   var lineStart = 0
   while (lineStart <= code.length) {
     val lineEnd = code.indexOf('\n', lineStart).let { if (it < 0) code.length else it }
-    if (lineEnd - lineStart > HIGHLIGHT_MAX_LINE) {
+    // The line without what ends it: `\r\n` is a line break as a whole, and stays.
+    val contentEnd = if (lineEnd > lineStart && lineEnd < code.length && code[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+    if (contentEnd - lineStart > HIGHLIGHT_MAX_LINE) {
       val builder = text ?: StringBuilder(code.length).also { text = it }
       // What stands before this line and was not copied yet.
       builder.append(code, copiedTo(lengths, builder.length), lineStart)
       at += builder.length
-      lengths += lineEnd - lineStart
+      lengths += contentEnd - lineStart
     }
     lineStart = lineEnd + 1
   }
@@ -181,19 +183,32 @@ data class Highlighted(val code: String, val spans: List<Span>, val sides: List<
  * keeps the colours of what was there: its new end is plain until the next colours are in, and so is the last
  * token of the old text, which may still grow. Any other change of the text makes it plain.
  */
-fun spansFor(code: String, last: Highlighted?): List<Span> = when {
-  last == null -> emptyList()
-  code == last.code -> last.spans
-  code.length > last.code.length && code.startsWith(last.code) -> last.spans.filter { it.end < last.code.length }
-  else -> emptyList()
+fun spansFor(code: String, last: Highlighted?): List<Span> = when (drawnAs(code, last)) {
+  Drawn.SAME -> last!!.spans
+  Drawn.GROWN -> settledSpans(last!!)
+  Drawn.PLAIN -> emptyList()
 }
 
+/** How a block is drawn against what was coloured last: with those colours, with them and a plain new end, or plain. */
+enum class Drawn { SAME, GROWN, PLAIN }
+
+/** How [code] is drawn when [last] is what was coloured most recently. */
+fun drawnAs(code: String, last: Highlighted?): Drawn = when {
+  // Said from the length alone: a block that has grown past the limit does not keep the colours of its start.
+  last == null || code.length > HIGHLIGHT_MAX_CHARS -> Drawn.PLAIN
+  code.length == last.code.length -> if (code == last.code) Drawn.SAME else Drawn.PLAIN
+  code.length > last.code.length && code.startsWith(last.code) -> Drawn.GROWN
+  else -> Drawn.PLAIN
+}
+
+/** The spans of [last] that stay while its text grows: all but one that reaches its end, which may still grow. */
+fun settledSpans(last: Highlighted): List<Span> = last.spans.filter { it.end < last.code.length }
+
 /** As [spansFor], for the sides of the lines of a diff: the last line of a block that is arriving may still change. */
-fun diffSidesFor(code: String, last: Highlighted?): List<DiffSide?> = when {
-  last == null || last.sides.isEmpty() -> emptyList()
-  code == last.code -> last.sides
-  code.length > last.code.length && code.startsWith(last.code) -> last.sides.dropLast(1)
-  else -> emptyList()
+fun diffSidesFor(code: String, last: Highlighted?): List<DiffSide?> = when (drawnAs(code, last)) {
+  Drawn.SAME -> last!!.sides
+  Drawn.GROWN -> last!!.sides.dropLast(1)
+  Drawn.PLAIN -> emptyList()
 }
 
 /** How long to wait at [now] before colours are worked out again, when they were last worked out at [last]. */
@@ -243,17 +258,39 @@ class HighlightCache(private val maxChars: Int = 2_000_000) {
 /** Which side of a diff a line is on. */
 enum class DiffSide { ADDED, REMOVED }
 
+private val HUNK_HEAD = Regex("""^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@""")
+
 /**
  * For each line of a `diff` block, whether it adds or removes; null for context, hunk heads and the two lines that
- * name the files (`--- a` followed by `+++ b`).
+ * name the files (`--- a` followed by `+++ b`). Inside a hunk, for as many lines as its head counts, a line is what
+ * its first character says: a removed line that begins with `-- ` is a removed line.
  */
 fun diffSides(code: String): List<DiffSide?> {
   val lines = code.split('\n')
   val sides = ArrayList<DiffSide?>(lines.size)
   var fileHead = false
+  var oldLeft = 0
+  var newLeft = 0
   for ((index, line) in lines.withIndex()) {
     val wasHead = fileHead
     fileHead = false
+    if (oldLeft > 0 || newLeft > 0) {
+      sides += when {
+        line.startsWith("+") -> { newLeft--; DiffSide.ADDED }
+        line.startsWith("-") -> { oldLeft--; DiffSide.REMOVED }
+        // `\ No newline at end of file` is of neither side.
+        line.startsWith("\\") -> null
+        else -> { oldLeft--; newLeft--; null }
+      }
+      continue
+    }
+    val hunk = if (line.startsWith("@@")) HUNK_HEAD.find(line.take(80)) else null
+    if (hunk != null) {
+      oldLeft = hunk.groupValues[1].toIntOrNull() ?: 1
+      newLeft = hunk.groupValues[2].toIntOrNull() ?: 1
+      sides += null
+      continue
+    }
     sides += when {
       line.startsWith("--- ") && lines.getOrNull(index + 1)?.startsWith("+++ ") == true -> {
         fileHead = true

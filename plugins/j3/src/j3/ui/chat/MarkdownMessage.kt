@@ -150,7 +150,7 @@ private fun CodeBlock(block: MarkdownPart.Code) {
   val fileName = remember(block.language) { languageFor(block.language) }
   val generation by CodeColors.generation.collectAsState()
   var colored by remember(fileName, generation) {
-    mutableStateOf(fileName?.let { name -> CodeColors.cache.get(code, name, generation)?.let { Highlighted(code, it) } })
+    mutableStateOf(fileName?.let { name -> CodeColors.cache.get(code, name, generation)?.let { ColoredCode(Highlighted(code, it), null, null) } })
   }
   val latest = rememberUpdatedState(code)
   if (fileName != null) LaunchedEffect(fileName, generation) {
@@ -161,14 +161,22 @@ private fun CodeBlock(block: MarkdownPart.Code) {
       if (known == null) delay(highlightWait(System.currentTimeMillis(), last))
       colored = withContext(Dispatchers.Default) {
         val spans = known ?: platformSpans(text, fileName).also { CodeColors.cache.put(text, fileName, generation, it) }
-        Highlighted(text, spans, if (fileName == DIFF_FILE && highlightable(text)) diffSides(text) else emptyList())
+        val colors = Highlighted(text, spans, if (fileName == DIFF_FILE && highlightable(text)) diffSides(text) else emptyList())
+        // The texts to draw are made here too: the UI thread only picks one, and adds the plain new end of a block that arrives.
+        ColoredCode(colors, codeText(text, spans), codeText(text, settledSpans(colors)))
       }
       if (known == null) last = System.currentTimeMillis()
     }
   }
-  val spans = spansFor(code, colored)
-  val text = remember(code, spans) { codeText(code, spans) }
-  val sides = diffSidesFor(code, colored)
+  val shown = colored
+  val text = remember(code, shown) {
+    when (drawnAs(code, shown?.colors)) {
+      Drawn.SAME -> shown?.whole ?: codeText(code, shown?.colors?.spans.orEmpty())
+      Drawn.GROWN -> shown?.settled?.plus(AnnotatedString(code.substring(shown.colors.code.length))) ?: AnnotatedString(code)
+      Drawn.PLAIN -> AnnotatedString(code)
+    }
+  }
+  val sides = remember(code, shown) { diffSidesFor(code, shown?.colors) }
   val grounds = remember(generation, sides.isEmpty()) { if (sides.isEmpty()) null else diffGrounds() }
   val added = grounds?.first?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.green).copy(alpha = 0.16f)
   val removed = grounds?.second?.let { Color(it) } ?: j3.ui.shadeColor(j3.ui.J3Palette.red).copy(alpha = 0.16f)
@@ -202,6 +210,12 @@ private fun CodeBlock(block: MarkdownPart.Code) {
     )
   }
 }
+
+/**
+ * What was coloured last, with the texts to draw made off the UI thread: [whole] for the very text, [settled] for
+ * when it has grown since. Both are null for colours taken from the cache when the block is first drawn.
+ */
+private class ColoredCode(val colors: Highlighted, val whole: AnnotatedString?, val settled: AnnotatedString?)
 
 /** The code with its spans as the text to draw. */
 private fun codeText(code: String, spans: List<Span>): AnnotatedString {

@@ -213,4 +213,37 @@ class CodeHighlightTest {
     assertEquals(emptyList<DiffSide?>(), diffSidesFor("+a\n+b\n+", before))
     assertEquals(emptyList<DiffSide?>(), diffSidesFor("+a", null))
   }
+
+  @Test
+  fun `how a block is drawn is told from its length and its start alone`() {
+    val before = Highlighted("val a = 1", emptyList())
+    assertEquals(Drawn.SAME, drawnAs("val a = 1", before))
+    assertEquals(Drawn.GROWN, drawnAs("val a = 1\nval b", before))
+    assertEquals(Drawn.PLAIN, drawnAs("var a = 1\nval b", before))
+    assertEquals(Drawn.PLAIN, drawnAs("val a", before))
+    assertEquals(Drawn.PLAIN, drawnAs("val a = 1", null))
+    // A block that has grown past the limit is plain at once: the colours of its start do not stay until the next ones.
+    val large = Highlighted("a".repeat(HIGHLIGHT_MAX_CHARS), emptyList())
+    assertEquals(Drawn.SAME, drawnAs(large.code, large))
+    assertEquals(Drawn.PLAIN, drawnAs(large.code + "a", large))
+  }
+
+  @Test
+  fun `a line of 5000 characters stays whatever ends it, and the line break of a long line stays whole`() {
+    val edge = "y".repeat(5000)
+    assertEquals("$edge\r\nz", withoutLongLines("$edge\r\nz").text)
+    val long = "y".repeat(5001)
+    val lexed = withoutLongLines("a\r\n$long\r\nval b")
+    assertEquals("a\r\n\r\nval b", lexed.text)
+    assertEquals(5001 + 5 to 5001 + 8, lexed.original(5, 8))
+  }
+
+  @Test
+  fun `inside a hunk a removed line that begins with two dashes is a removed line`() {
+    val diff = "--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n keep\n--- old\n+++ new\n--- a/r.sql\n+++ b/r.sql\n@@ -1 +1 @@\n-x\n+y"
+    assertEquals(
+      listOf(null, null, null, null, DiffSide.REMOVED, DiffSide.ADDED, null, null, null, DiffSide.REMOVED, DiffSide.ADDED),
+      diffSides(diff),
+    )
+  }
 }
