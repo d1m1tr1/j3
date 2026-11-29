@@ -163,6 +163,11 @@ class ChangeTreeTest {
     assertEquals(FolderTone.TEST, folderTone("tests"))
     assertEquals(FolderTone.TEST, folderTone("spec/models"))
     assertEquals(FolderTone.TEST, folderTone("testData"))
+    // The source sets of tests that a build names after their kind.
+    assertEquals(FolderTone.TEST, folderTone("src/androidTest/java"))
+    assertEquals(FolderTone.TEST, folderTone("src/commonTest/kotlin"))
+    assertEquals(FolderTone.TEST, folderTone("src/integrationTests"))
+    assertEquals(FolderTone.SOURCE, folderTone("src/latest"))
     assertEquals(FolderTone.SOURCE, folderTone("plugins/j3/src"))
     assertEquals(FolderTone.SOURCE, folderTone("lib"))
     assertEquals(FolderTone.SOURCE, folderTone("Sources/App"))

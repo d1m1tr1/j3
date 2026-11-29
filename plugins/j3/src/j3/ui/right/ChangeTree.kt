@@ -85,8 +85,8 @@ enum class FolderTone { SOURCE, TEST, OTHER }
 private val TEST_FOLDERS = setOf("test", "tests", "__tests__", "spec", "specs")
 private val SOURCE_FOLDERS = setOf("src", "source", "sources", "lib", "app", "main", "pkg", "cmd", "internal")
 
-/** `testSrc`, `test-utils`, `test_data`: the word test and then a new word. */
-private val TEST_PREFIX = Regex("^test[A-Z_-].*")
+/** `testSrc`, `test-utils`, `test_data`: the word test and then a new word. `androidTest`, `integrationTests`: a word and then Test. */
+private val TEST_PREFIX = Regex("^test[A-Z_-].*|^.*[a-z]Tests?$")
 
 /**
  * The kind of the folder at [path], by the names of its folders. A folder of tests anywhere in the path makes it a

@@ -131,8 +131,9 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   }
   private fun icons(ids: List<String>, into: JPanel) = buttons.filter { it.id in ids }.forEach { into.add(it) }
 
-  // One line at every width the tab can have: what does not fit gives way ([toolbarFit]), and nothing goes to a second line.
-  private val barLeft = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(4))).apply {
+  // One line: what does not fit gives way ([toolbarFit]). When even that is not enough, as with a very long name of
+  // a branch in the scope, the rest goes on in a second line and nothing is cut off.
+  private val barLeft = JPanel(com.intellij.util.ui.WrapLayout(FlowLayout.LEFT, JBUI.scale(4), JBUI.scale(4))).apply {
     isOpaque = false
     icons(listOf(CHANGES_PREVIOUS, CHANGES_NEXT), this)
     add(position)

@@ -186,6 +186,9 @@ private fun buffered(image: Image): BufferedImage? {
 /** What the box says when a message is typed for a settled thread: the session takes none ([j3.sessions.ThreadSession.submit]). */
 internal const val SETTLED_REFUSAL = "Not sent: this thread is settled. Reopen it in Threads, then send again."
 
+/** What the box says when the session took nothing and the thread is not known to be settled: its agent or the thread itself went in this moment. */
+internal const val NOT_TAKEN_REFUSAL = "Not sent: this thread does not take a message now."
+
 /**
  * Where the user types: one box holding what is waiting to go out (queued follow-ups, review comments), the text, and
  * under it who answers and how much they may do. Enter sends, Shift+Enter starts a new line. While a turn runs the
@@ -322,7 +325,7 @@ fun Composer(
     if (attachments.isEmpty()) {
       // The session took nothing: the thread was settled in this moment. What was typed stays in the box.
       if (!(if (steer) model.steer(text) else model.send(text))) {
-        refusal = SETTLED_REFUSAL
+        refusal = if (state.settled) SETTLED_REFUSAL else NOT_TAKEN_REFUSAL
         return
       }
       input.clearText()
@@ -342,7 +345,7 @@ fun Composer(
           return@launch
         }
         if (!(if (steer) model.steer(input.text.toString(), going) else model.send(input.text.toString(), going))) {
-          refusal = SETTLED_REFUSAL
+          refusal = if (state.settled) SETTLED_REFUSAL else NOT_TAKEN_REFUSAL
           return@launch
         }
         input.clearText()
