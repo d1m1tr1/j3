@@ -136,6 +136,13 @@ internal class ThreadsController(private val project: Project, private val scope
   private fun readWaiting(): Map<String, Waiting> = sessions.store.list().filter { it.state == ThreadState.WAITING }
     .mapNotNull { thread -> waitingOf(thread, sessions.store.peekTranscript(thread.id))?.let { thread.id to it } }.toMap()
 
+  /**
+   * Why the clean-up keeps the worktree of a settled thread, by the id of the thread: the row says it under the
+   * pointer. Filled when a thread is settled, and once after the start, off the UI thread. Declared before `_state`:
+   * reading the list uses it.
+   */
+  private val keptWhy = MutableStateFlow<Map<String, String>>(emptyMap())
+
   /** Whether the done threads are shown under their projects. Kept between starts. Declared before `_state`: reading the list uses it. */
   val byProject = MutableStateFlow(com.intellij.ide.util.PropertiesComponent.getInstance().getBoolean(GROUP_BY_PROJECT_KEY))
 
@@ -199,7 +206,7 @@ internal class ThreadsController(private val project: Project, private val scope
     val all = sessions.store.list().filter { !sessions.isDeleting(it.id) }
     val selected = project.service<ThreadPanelController>().visible.value
     _front.value = frontThread(all.firstOrNull { it.id == selected })
-    val shown = threadsPanelState(shownInProject(all, projectFilter.value), selectedId = selected, waiting = waiting.value, byProject = byProject.value)
+    val shown = threadsPanelState(shownInProject(all, projectFilter.value), selectedId = selected, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value)
     if (projectFilter.value == null) return shown
     // What needs the user is about every thread, whichever project is being looked at.
     val everything = threadsPanelState(all, selectedId = selected)
@@ -341,6 +348,22 @@ internal class ThreadsController(private val project: Project, private val scope
   val state: StateFlow<ThreadsPanelState> = _state
 
   init {
+    // Once after the start: the settled threads of earlier runs say why their worktrees are still there. It runs git.
+    scope.launch(Dispatchers.IO) {
+      delay(KEPT_READ_AFTER_MS)
+      try {
+        val read = j3.worktrees.keptReasons(j3.worktrees.WorktreeCleanupService.getInstance().plan())
+        // What was said at a settling since the start is newer than this reading.
+        keptWhy.value = read + keptWhy.value
+        refresh()
+      }
+      catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      }
+      catch (_: Exception) {
+        // The rows then say nothing under the pointer.
+      }
+    }
     scope.launch {
       sessions.store.revision.collect {
         // Before the list is read: a thread that began to wait is shown with what it waits for.
@@ -499,9 +522,17 @@ internal class ThreadsController(private val project: Project, private val scope
   private suspend fun offerWorktreeRemoval(thread: j3.threads.J3Thread, settlement: Long) {
     val threadId = thread.id
     val cleanup = j3.worktrees.WorktreeCleanupService.getInstance()
-    val item = when (val offer = j3.worktrees.settleOffer(cleanup.plan(), threadId)) {
+    val offered = j3.worktrees.settleOffer(cleanup.plan(), threadId)
+    // A reason from an earlier settling of the thread does not hold any more.
+    if (offered !is j3.worktrees.SettleOffer.Kept && threadId in keptWhy.value) {
+      keptWhy.value -= threadId
+      refresh()
+    }
+    val item = when (val offer = offered) {
       j3.worktrees.SettleOffer.None -> return
       is j3.worktrees.SettleOffer.Kept -> {
+        keptWhy.value += threadId to offer.reason
+        refresh()
         if (mayRemoveWorktree(thread, sessions.store.get(threadId))) bars.showLater(settleBar(threadId, thread.title, worktreeRemoved = false, kept = offer.reason), settlement)
         return
       }
@@ -549,6 +580,9 @@ internal class ThreadsController(private val project: Project, private val scope
 
 private const val GROUP_BY_PROJECT_KEY = "j3.threads.groupByProject"
 private const val BAR_MS = 8_000L
+
+/** How long after the start the worktrees of the settled threads are looked at: the start itself is not slowed by it. */
+private const val KEPT_READ_AFTER_MS = 10_000L
 private const val SEARCH_PAUSE_MS = 150L
 
 /** However many messages hold the query, the list takes this many threads at most, of the ones it shows. */

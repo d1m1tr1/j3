@@ -929,4 +929,30 @@ class ThreadsPanelStateTest {
     val left = working.copy(state = ThreadState.IDLE)
     assertTrue(!threadsPanelState(listOf(left)).groups.single().rows.single().subtitle.contains("checking"))
   }
+
+  @Test
+  fun `a settled thread that kept its worktree says why in the tooltip of its row, in the words of the settle bar`() {
+    val kept = thread("D", "/x/beta", ThreadState.SETTLED).copy(worktreePath = "/w/d", branch = "j3/d")
+    val why = mapOf("D" to "2 uncommitted or untracked files.", "E" to "It is a link to another place.", "F" to "1 commit that exists nowhere else")
+    fun tip(thread: J3Thread) = threadsPanelState(listOf(thread), now, kept = why).groups.single().rows.single().tip
+    assertEquals("Worktree kept: 2 uncommitted or untracked files", tip(kept))
+    assertEquals("worktree kept: 2 uncommitted or untracked files", worktreeKept("2 uncommitted or untracked files."))
+    assertTrue(settleBar("D", "T", worktreeRemoved = false, kept = "2 uncommitted or untracked files.").text.endsWith(worktreeKept("2 uncommitted or untracked files.")))
+    // A thread with no worktree kept none, and a thread that is open again is not a settled one.
+    assertEquals("", tip(thread("E", "/x/beta", ThreadState.SETTLED)))
+    assertEquals("", tip(thread("F", "/x/beta", ThreadState.IDLE).copy(worktreePath = "/w/f", branch = "j3/f")))
+    // Nothing is known of a thread that was settled before this start and not looked at yet.
+    assertEquals("", tip(thread("G", "/x/beta", ThreadState.SETTLED).copy(worktreePath = "/w/g")))
+  }
+
+  @Test
+  fun `the reasons of a clean-up plan are those of the settled threads whose worktrees are kept`() {
+    fun item(id: String, cause: j3.worktrees.CleanupCause, keep: String?, gone: Boolean = false) =
+      j3.worktrees.CleanupItem(j3.worktrees.MadeWorktree(id, "T", "/x/repo", "/w/$id", "j3/$id", cause), keep, gone)
+    val plan = listOf(
+      item("A", j3.worktrees.CleanupCause.SETTLED, "1 commit that exists nowhere else"), item("B", j3.worktrees.CleanupCause.SETTLED, null),
+      item("C", j3.worktrees.CleanupCause.SETTLED, null, gone = true),
+    ) + j3.worktrees.CleanupCause.entries.filter { it != j3.worktrees.CleanupCause.SETTLED }.map { item("X$it", it, "kept for another cause") }
+    assertEquals(mapOf("A" to "1 commit that exists nowhere else"), j3.worktrees.keptReasons(plan))
+  }
 }

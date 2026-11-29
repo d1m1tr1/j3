@@ -209,6 +209,8 @@ data class ThreadRow(
   val agentTip: String = "",
   /** The marks of the other agents that have checked the thread, after the agent's own: each a mark and its tooltip. */
   val checkMarks: List<Pair<String, String>> = emptyList(),
+  /** What the row says under the pointer; empty for nothing. A settled thread that kept its worktree says why. */
+  val tip: String = "",
 ) {
   val statusLabel: String get() = status.label
   val live: Boolean get() = status == ThreadStatus.WORKING || status == ThreadStatus.APPROVAL || status == ThreadStatus.QUESTION
@@ -416,6 +418,9 @@ fun toolbarTitle(thread: J3Thread?): ToolbarTitle {
 /** The bar shown for a few seconds after a thread is settled. [text] is one line; [full] is the same with nothing cut short, for a tooltip. */
 data class SettleBar(val threadId: String, val text: String, val canUndo: Boolean, val full: String = text)
 
+/** Why a settled thread still has its worktree, as the settle bar and the tooltip of its row say it. [reason] is the reason of the clean-up. */
+fun worktreeKept(reason: String): String = "worktree kept: ${reason.trimEnd('.')}"
+
 /**
  * Undo is offered only while it really undoes: once the thread's worktree folder has been removed, bringing the
  * thread back would not bring that back, so the bar says what happened instead.
@@ -425,7 +430,7 @@ fun settleBar(threadId: String, title: String, worktreeRemoved: Boolean, kept: S
   val worktree = when {
     worktreeRemoved -> " · worktree removed"
     // Why the worktree stays: the rule of the clean-up keeps it, so removing it was not offered.
-    kept != null -> " · worktree kept: ${kept.trimEnd('.')}"
+    kept != null -> " · ${worktreeKept(kept)}"
     else -> ""
   }
   return SettleBar(threadId, "Settled \u201c$shown\u201d$worktree", canUndo = !worktreeRemoved, full = "Settled \u201c$title\u201d$worktree")
@@ -592,6 +597,8 @@ fun needsUser(thread: J3Thread, status: ThreadStatus): Boolean =
 fun threadsPanelState(
   threads: List<J3Thread>, nowMs: Long = System.currentTimeMillis(), selectedId: String? = null,
   waiting: Map<String, Waiting> = emptyMap(), byProject: Boolean = false,
+  /** Why the clean-up keeps the worktree of a settled thread, by the id of the thread. */
+  kept: Map<String, String> = emptyMap(),
 ): ThreadsPanelState {
   // Asked once per thread and not once per use: the answer comes from the file system.
   val scratchIds = threads.filter { Scratch.isScratch(it.projectPath) }.map { it.id }.toSet()
@@ -629,6 +636,7 @@ fun threadsPanelState(
       agentMark = agentMark(agent(thread)),
       agentTip = listOfNotNull(agent(thread), thread.modelId).joinToString(" · "),
       children = subagentRows(thread, nowMs),
+      tip = if (kind == RowKind.SETTLED && thread.worktreePath != null) kept[thread.id]?.let { why -> worktreeKept(why).replaceFirstChar { it.uppercase() } }.orEmpty() else "",
       status = status,
       selected = thread.id == selectedId,
       project = project(thread),

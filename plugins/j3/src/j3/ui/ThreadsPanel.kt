@@ -341,6 +341,13 @@ private fun ThreadRowView(row: ThreadRow, actions: ThreadsPanelActions, closed: 
 
 @Composable
 private fun ThreadRowOwn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
+  // A row with something to say under the pointer says it over the whole row.
+  if (row.tip.isEmpty()) ThreadRowDrawn(row, actions, closed, onToggleChildren)
+  else org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(row.tip) }) { ThreadRowDrawn(row, actions, closed, onToggleChildren) }
+}
+
+@Composable
+private fun ThreadRowDrawn(row: ThreadRow, actions: ThreadsPanelActions, closed: Boolean, onToggleChildren: () -> Unit) {
   val dim = JewelTheme.globalColors.text.info
   // The second line, and the title of a settled thread: quieter than a title.
   val soft = shadeColor(if (row.selected) J3Palette.onSelection else J3Palette.soft)

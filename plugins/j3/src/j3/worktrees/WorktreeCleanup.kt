@@ -208,6 +208,10 @@ fun settleOffer(plan: List<CleanupItem>, threadId: String): SettleOffer {
   }
 }
 
+/** Why each settled thread of [plan] still has its worktree, by the id of the thread. A worktree that is gone, or that the rule lets go, has no reason. */
+fun keptReasons(plan: List<CleanupItem>): Map<String, String> =
+  plan.filter { it.worktree.cause == CleanupCause.SETTLED && !it.gone && it.keep != null }.associate { it.worktree.threadId to it.keep.orEmpty() }
+
 /** The question about the worktree of a thread that was settled. Asked only of a worktree the rule lets go. */
 fun settleQuestion(item: CleanupItem): String =
   "The worktree of \u201c${item.worktree.title}\u201d has nothing uncommitted and no commits that exist only there. Remove its folder? The branch ${item.worktree.branch} is kept." +
