@@ -81,6 +81,7 @@ import j3.ui.windows.HeaderChoice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -534,6 +535,8 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   }
 
   private fun viewerCreated(created: FrameDiffTool.DiffViewer) {
+    // A box that stood in the editor of the viewer before went with that editor: it is closed, not left behind unseen.
+    if (commenting != null) closeComment()
     val made = created as? DiffViewerBase
     viewer = made?.takeIf { it is UnifiedDiffViewer || it is SimpleDiffViewer }
     // What the buttons can do follows the selection, the caret and the changes the viewer has found.
@@ -897,18 +900,17 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       status.text = "These lines cannot be commented."
       return
     }
-    scope.launch {
-      status.text = withContext(Dispatchers.IO) {
-        val added = runCatching { sessions.comments.add(on.threadId, target.path, target.startLine, target.endLine, target.quote, text) }.getOrNull()
-        when {
-          added == null -> "The comment could not be saved."
-          !sendNow -> "Added. It goes to the agent with your next message."
-          // Asked of the store here, off the UI thread: the thread may have been settled or deleted while the box was open.
-          sessions.store.get(on.threadId).let { it == null || it.state == ThreadState.SETTLED || j3.agents.AgentDefinitions.byId(it.agentId) == null } -> j3.review.sentNote(j3.review.Sent.NOTHING)
-          else -> j3.review.sentNote(runCatching { j3.review.sendPending(sessions.get(on.threadId), sessions.comments, on.threadId, text = "", only = setOf(added.id)) }.getOrDefault(j3.review.Sent.NOTHING))
-        }
-      }
+    // Not in the scope of this tab: the tab may be closed before the comment is on disk, and the click must not be lost.
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    val saving = kotlinx.coroutines.GlobalScope.async(Dispatchers.IO) {
+      j3.review.saveComment(
+        sessions.comments, on.threadId, target, text, sendNow,
+        // Asked of the store here, off the UI thread: the thread may have been settled or deleted while the box was open.
+        takes = { sessions.store.get(on.threadId).let { it != null && it.state != ThreadState.SETTLED && j3.agents.AgentDefinitions.byId(it.agentId) != null } },
+        session = { sessions.get(on.threadId) },
+      )
     }
+    scope.launch { status.text = saving.await() }
   }
 
   /**

@@ -79,3 +79,27 @@ fun sentNote(sent: Sent): String = when (sent) {
   Sent.WAITING -> "It waits behind the turn that runs, and goes to the agent after it."
   Sent.NOTHING -> "The comment was not sent. It waits for your next message."
 }
+
+/**
+ * Saves a comment on [target] for the thread [threadId] and says what became of it. With [sendNow] the comment
+ * then goes to the agent at once, alone ([sendPending] with this one id): the other comments that wait stay.
+ * [takes] is asked after the comment is saved, and says whether the thread takes a message now. A thread that
+ * takes none keeps the comment for its next message. A comment that could not be saved is never sent.
+ * Writes a file and may start a turn: not for the UI thread.
+ */
+fun saveComment(comments: ReviewComments, threadId: String, target: CommentTarget, text: String, sendNow: Boolean, takes: () -> Boolean, session: () -> ThreadSession): String {
+  val added = try {
+    comments.add(threadId, target.path, target.startLine, target.endLine, target.quote, text)
+  }
+  catch (_: Exception) {
+    return "The comment could not be saved."
+  }
+  if (!sendNow) return "Added. It goes to the agent with your next message."
+  val sent = try {
+    if (!takes()) Sent.NOTHING else sendPending(session(), comments, threadId, text = "", only = setOf(added.id))
+  }
+  catch (_: Exception) {
+    Sent.NOTHING
+  }
+  return sentNote(sent)
+}

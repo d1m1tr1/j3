@@ -59,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
@@ -379,9 +380,9 @@ fun Composer(
       if (request.openPicker) pickerOpen = true
       if (request.focus) runCatching { boxFocus.requestFocus() }
     }
-    // What was left for this box while its tab was not on screen is taken first, and once.
-    ComposerRequests.takeLeft(model.threadId)?.let { take(it) }
-    ComposerRequests.requests.collect { request ->
+    // What was left for this box while its tab was not on screen is taken first, and once. It is looked for after
+    // the box listens: what is left a moment later comes with its own request, and none falls in between.
+    ComposerRequests.requests.onSubscription { ComposerRequests.takeLeft(model.threadId)?.let { take(it) } }.collect { request ->
       if (request.threadId != model.threadId) return@collect
       ComposerRequests.takeLeft(model.threadId)?.let { take(it) }
       take(request)
@@ -745,21 +746,25 @@ object ComposerRequests {
     _requests.tryEmit(ComposerRequest(threadId, insert = text))
   }
 
-  /** What was asked of a box whose tab was not on screen, by thread: the box takes it when it is drawn. */
-  private val left = java.util.concurrent.ConcurrentHashMap<String, ComposerRequest>()
+  /** What was asked of a box whose tab was not on screen, by thread, and when: the box takes it when it is drawn. */
+  private val left = java.util.concurrent.ConcurrentHashMap<String, Pair<ComposerRequest, Long>>()
+
+  /** How long words wait for a box to be drawn. A tab that did not come to the front in that time does not get them later. */
+  const val LEFT_FOR_MS = 10_000L
 
   /**
    * Puts [text] into the box at the caret and the caret into the box, also when the tab of the thread is only on
    * its way to the front: a box that is not drawn yet takes it when it is. Nothing is sent.
    */
-  fun insertWhenShown(threadId: String, text: String) {
-    left[threadId] = ComposerRequest(threadId, insert = text, focus = true)
+  fun insertWhenShown(threadId: String, text: String, nowMs: Long = System.currentTimeMillis()) {
+    left[threadId] = ComposerRequest(threadId, insert = text, focus = true) to nowMs
     // A box that is on screen takes it now.
     _requests.tryEmit(ComposerRequest(threadId))
   }
 
-  /** What was left for the box of [threadId], once: null after it was taken. */
-  fun takeLeft(threadId: String): ComposerRequest? = left.remove(threadId)
+  /** What was left for the box of [threadId], once: null after it was taken, and for what was left more than [LEFT_FOR_MS] ago. */
+  fun takeLeft(threadId: String, nowMs: Long = System.currentTimeMillis()): ComposerRequest? =
+    left.remove(threadId)?.takeIf { (_, at) -> nowMs - at in 0..LEFT_FOR_MS }?.first
 
   /** Attaches [files] as if the user had picked them. */
   fun attach(threadId: String, files: List<Path>) {

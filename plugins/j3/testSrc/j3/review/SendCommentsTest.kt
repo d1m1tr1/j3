@@ -104,6 +104,34 @@ class SendCommentsTest {
   }
 
   @Test
+  fun `a comment of the diff is saved first, and sent only when asked and only to a thread that takes a message`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val tab = f.tab()
+      val target = CommentTarget("a.txt", 3, 4, "x\ny")
+      // Add to message: saved, and nothing is sent.
+      assertEquals("Added. It goes to the agent with your next message.", saveComment(f.comments, f.id, target, "keep", sendNow = false, takes = { true }) { f.session })
+      // Send now for a thread that takes no message: saved for the next message, and said so.
+      assertEquals("The comment was not sent. It waits for your next message.", saveComment(f.comments, f.id, target, "not now", sendNow = true, takes = { false }) { f.session })
+      assertEquals(listOf("keep", "not now"), f.comments.list(f.id).map { it.text })
+      assertEquals(0, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+      // Send now: this one comment goes, alone.
+      assertEquals("Sent to the agent.", saveComment(f.comments, f.id, target, "now", sendNow = true, takes = { true }) { f.session })
+      val sent = tab.await { s -> s.items.any { it is TranscriptItem.UserMessage } }
+      val text = (sent.items.first { it is TranscriptItem.UserMessage } as TranscriptItem.UserMessage).text
+      assertEquals(true, text.endsWith("now") && "keep" !in text)
+      withTimeout(10_000) { while (f.comments.list(f.id).size != 2) delay(10) }
+      assertEquals(listOf("keep", "not now"), f.comments.list(f.id).map { it.text })
+      tab.stop()
+      tab.await { !it.running }
+      // A comment that cannot be saved is said, and nothing is sent for it.
+      val broken = ReviewComments(java.nio.file.Files.writeString(java.nio.file.Files.createTempFile("j3-not-a-folder", ""), "x"))
+      assertEquals("The comment could not be saved.", saveComment(broken, f.id, target, "lost", sendNow = true, takes = { true }) { f.session })
+      assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+    }
+  }
+
+  @Test
   fun `the chip says how many comments are ready`() {
     assertNull(readyText(0))
     assertNull(readyText(-1))
