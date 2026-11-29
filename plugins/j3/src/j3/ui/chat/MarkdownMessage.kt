@@ -53,6 +53,7 @@ import org.jetbrains.jewel.intui.markdown.bridge.styling.create
 import org.jetbrains.jewel.intui.markdown.bridge.styling.extensions.github.tables.create
 import org.jetbrains.jewel.markdown.Markdown
 import org.jetbrains.jewel.markdown.extensions.github.strikethrough.GitHubStrikethroughRendererExtension
+import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableMetrics
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableStyling
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableRendererExtension
 import org.jetbrains.jewel.markdown.rendering.MarkdownBlockRenderer
@@ -121,7 +122,7 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
   }
   fun renderer(styling: MarkdownStyling) = MarkdownBlockRenderer.create(
     styling,
-    rendererExtensions = listOf(GitHubTableRendererExtension(GfmTableStyling.create(), styling), GitHubStrikethroughRendererExtension),
+    rendererExtensions = listOf(GitHubTableRendererExtension(j3TableStyling(), styling), GitHubStrikethroughRendererExtension),
   )
   val styling = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = false) }
   val processor = remember { chatMarkdownProcessor() }
@@ -150,7 +151,7 @@ fun PageMarkdown(look: (Int) -> HeadingLook, content: @Composable () -> Unit) {
     val styling = MarkdownStyling.create(
       heading = headings(base, look), blockQuote = card.styling.blockQuote, thematicBreak = card.styling.thematicBreak,
     )
-    CardMarkdown(styling, MarkdownBlockRenderer.create(styling, rendererExtensions = listOf(GitHubTableRendererExtension(GfmTableStyling.create(), styling), GitHubStrikethroughRendererExtension)))
+    CardMarkdown(styling, MarkdownBlockRenderer.create(styling, rendererExtensions = listOf(GitHubTableRendererExtension(j3TableStyling(), styling), GitHubStrikethroughRendererExtension)))
   }
   androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides page, content = content)
 }
@@ -305,3 +306,7 @@ private fun codeText(code: String, spans: List<Span>): AnnotatedString {
     }
   }
 }
+
+/** A table as the boards draw it: the words of its head stand at the left, as the words of its rows do. */
+@OptIn(ExperimentalJewelApi::class)
+private fun j3TableStyling(): GfmTableStyling = GfmTableStyling.create(metrics = GfmTableMetrics.create(headerDefaultCellContentAlignment = Alignment.Start))

@@ -25,6 +25,9 @@ internal object J3Icons {
   val NewThread: Icon = icon("newThread")
   val Comment: Icon = icon("comment")
 
+  /** An arrow to the right: the next changed file, where a button has no room for its words. */
+  val NextFile: Icon = icon("nextFile")
+
   /** A file of a type the platform does not know. Never the platform's question mark. */
   val Document: Icon = icon("document")
 

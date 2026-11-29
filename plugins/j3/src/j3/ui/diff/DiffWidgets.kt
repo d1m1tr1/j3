@@ -90,6 +90,14 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       repaint()
     }
 
+  /** A picture that is drawn in place of the words, where there is no room for them; null for the words. Its tooltip says the words. */
+  var picture: javax.swing.Icon? = null
+    set(value) {
+      if (field === value) return
+      field = value
+      repaint()
+    }
+
   /** For the states sheet: the pointer and the keyboard as the button is drawn with, whatever they do. Null in every window. */
   var shown: j3.ui.Shown? = null
 
@@ -170,6 +178,12 @@ internal class OutlineButton(text: String, private val main: Boolean = false, pr
       val metrics = getFontMetrics(font)
       val box = insets
       val room = width - box.left - box.right
+      // A button that is a picture for now draws the picture, in the middle, and no words.
+      picture?.let { drawn ->
+        val shown = if (isEnabled) drawn else com.intellij.openapi.util.IconLoader.getDisabledIcon(drawn)
+        shown.paintIcon(this, g2, box.left + (room - shown.iconWidth) / 2, (height - shown.iconHeight) / 2)
+        return
+      }
       val words = clipped(text.orEmpty(), room, metrics::stringWidth)
       val x = box.left + (room - metrics.stringWidth(words)) / 2
       val y = box.top + (height - box.top - box.bottom - metrics.height) / 2 + metrics.ascent

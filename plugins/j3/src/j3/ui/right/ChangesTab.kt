@@ -863,12 +863,12 @@ internal class ChangesTab(
     }
   }
 
-  /** Opens the file at [path] itself in the editor area, where it can be edited: the selected file when none is given. */
+  /** Opens the file at [path] itself in the editor area, to be read as every file is: the selected file when none is given. */
   private fun openInEditor(path: String? = state?.selected) {
     val now = thread ?: return
     if (path == null) return
     scope.launch {
-      val opened = openInEditor(project, now.folder, path, editable = true, owner = j3.ui.files.Owner(now.threadId, now.projectPath, now.folder)) { thread?.threadId == now.threadId && thread?.folder == now.folder }
+      val opened = openInEditor(project, now.folder, path, owner = j3.ui.files.Owner(now.threadId, now.projectPath, now.folder)) { thread?.threadId == now.threadId && thread?.folder == now.folder }
       if (!opened && thread?.threadId == now.threadId) say("$path cannot be opened: it is gone, or it is not inside the thread's folder.")
     }
   }

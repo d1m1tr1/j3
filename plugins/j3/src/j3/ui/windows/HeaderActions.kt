@@ -147,15 +147,11 @@ internal class DimTitleAction(private val words: () -> String?) : DumbAwareActio
   override fun actionPerformed(e: AnActionEvent) {}
 
   override fun createCustomComponent(presentation: Presentation, place: String): JComponent =
-    JBLabel(headerWords(presentation.text.orEmpty())).apply {
-      foreground = J3Colors.dim
-      border = JBUI.Borders.emptyLeft(4)
-    }
+    DimTitle().apply { say(presentation.text.orEmpty()) }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
-    (component as? JBLabel)?.let {
-      it.text = headerWords(presentation.text.orEmpty())
-      it.toolTipText = presentation.text
+    (component as? DimTitle)?.let {
+      it.say(presentation.text.orEmpty())
       it.isVisible = presentation.isVisible
     }
   }

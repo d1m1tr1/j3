@@ -325,7 +325,8 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       chip = wide(chip, chipFull), chipShort = wide(chip, chipCount), comment = wide(commentButton, commentButton.text.orEmpty()),
       status = wide(status, status.text.orEmpty()),
       ask = wide(askButton, ASK_FULL), askShort = wide(askButton, ASK_SHORT),
-      next = wide(nextFileButton, nextFull), nextNoKey = wide(nextFileButton, NEXT_NO_KEY), nextIcon = wide(nextFileButton, NEXT_ICON),
+      next = wide(nextFileButton, nextFull), nextNoKey = wide(nextFileButton, NEXT_NO_KEY),
+      nextIcon = if (!nextFileButton.isVisible) 0 else j3.ui.windows.J3Icons.NextFile.iconWidth + nextFileButton.insets.left + nextFileButton.insets.right,
     )
 
     private fun rowHeight() = listOf(chip, commentButton, askButton, nextFileButton, status).maxOf { it.preferredSize.height }
@@ -361,8 +362,10 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       say(nextFileButton, when (fit.next) {
         NextShown.FULL -> nextFull
         NextShown.NO_KEY -> NEXT_NO_KEY
-        NextShown.ICON -> NEXT_ICON
+        NextShown.ICON -> NEXT_NO_KEY
       }, if (fit.next == NextShown.ICON && nextFileButton.isEnabled) "Next file" + (nextKey?.let { " ($it)" } ?: "") else nextTip)
+      // With no room for its words the button is a picture; its tooltip says the words and the key.
+      nextFileButton.picture = j3.ui.windows.J3Icons.NextFile.takeIf { fit.next == NextShown.ICON }
       // The whole sentence under the pointer when it is cut.
       status.toolTipText = status.text?.takeIf { it.isNotEmpty() && fit.status < wide(status, it) }
       val box = parent.insets
@@ -1166,12 +1169,12 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     project.service<j3.ui.ThreadsController>().actions.open(threadId)
   }
 
-  /** Opens the file that is shown itself in the editor area, where it can be edited. */
+  /** Opens the file that is shown itself in the editor area, to be read as every file is: `Edit File` there makes it writable. */
   private fun openFile() {
     val now = thread ?: return
     val asked = path ?: return
     scope.launch {
-      val opened = openInEditor(project, now.folder, asked, editable = true, owner = j3.ui.files.Owner(now.threadId, now.projectPath, now.folder))
+      val opened = openInEditor(project, now.folder, asked, owner = j3.ui.files.Owner(now.threadId, now.projectPath, now.folder))
       if (!opened) status.text = "$asked cannot be opened: it is gone, or it is not inside the thread's folder."
     }
   }
@@ -1189,8 +1192,6 @@ private const val ASK_FULL = "Ask about this file"
 private const val ASK_SHORT = "Ask"
 private const val NEXT_NO_KEY = "Next file"
 
-/** `Next file` as an arrow, where there is no room for the words. */
-private const val NEXT_ICON = "→"
 internal const val NEXT_FILE = "j3.Diff.NextFile"
 internal const val PREVIOUS_FILE = "j3.Diff.PreviousFile"
 
