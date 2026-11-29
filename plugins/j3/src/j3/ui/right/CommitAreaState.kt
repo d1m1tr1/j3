@@ -18,6 +18,9 @@ data class CommitAreaState(
   val whyNot: String? = null,
 )
 
+/** The rows of the commit message box for a text of [lines] lines as they are drawn: three, more with the text, and eight at most. */
+fun messageRows(lines: Int): Int = lines.coerceIn(3, 8)
+
 /** What the note says while a commit runs. */
 const val COMMITTING = "Committing…"
 

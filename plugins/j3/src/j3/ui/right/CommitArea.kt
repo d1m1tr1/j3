@@ -55,13 +55,33 @@ internal abstract class WindowKeyAction : DumbAwareAction()
  */
 internal class CommitArea(private val actions: CommitAreaActions) : JPanel(VerticalLayout(JBUI.scale(8))) {
   private val label = JBLabel("Commit message").apply { foreground = J3Colors.dim; font = JBUI.Fonts.smallFont() }
-  private val message = JBTextArea(3, 20).apply {
+  private val message = JBTextArea().apply {
     lineWrap = true
     wrapStyleWord = true
     font = UIUtil.getLabelFont()
     background = J3Colors.window
-    border = JBUI.Borders.empty(6, 8)
+    // The room around the text is of the box, not of the text: a line never shows in it.
+    border = JBUI.Borders.empty()
     accessibleContext.accessibleName = "Commit message"
+  }
+
+  /** The height of one row of the message. */
+  private fun rowHeight(): Int = message.getFontMetrics(message.font).height
+
+  /** Shows whole rows only: three, more with the text, eight at most ([messageRows]). A longer text scrolls. */
+  private val messageScroll = object : JBScrollPane(message) {
+    init {
+      border = JBUI.Borders.empty()
+      isOpaque = false
+      viewport.isOpaque = false
+      horizontalScrollBarPolicy = HORIZONTAL_SCROLLBAR_NEVER
+    }
+
+    override fun getPreferredSize(): java.awt.Dimension {
+      val row = rowHeight()
+      val lines = (message.preferredSize.height + row - 1) / row
+      return java.awt.Dimension(super.getPreferredSize().width, messageRows(lines) * row)
+    }
   }
   private val amend = JBCheckBox("Amend").apply {
     isOpaque = false
@@ -96,19 +116,23 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
       add(object : JPanel(BorderLayout()) {
         init {
           isOpaque = false
-          border = JBUI.Borders.empty(1)
-          add(JBScrollPane(message).apply { border = JBUI.Borders.empty(); isOpaque = false; viewport.isOpaque = false }, BorderLayout.CENTER)
+          // One pixel for the line, then 6 by 8 px around the text.
+          border = JBUI.Borders.empty(7, 9)
+          add(messageScroll, BorderLayout.CENTER)
         }
 
         override fun paintComponent(g: java.awt.Graphics) {
           val g2 = g.create() as java.awt.Graphics2D
           try {
             g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
-            val arc = JBUI.scale(6) * 2
+            g2.setRenderingHint(java.awt.RenderingHints.KEY_STROKE_CONTROL, java.awt.RenderingHints.VALUE_STROKE_PURE)
+            val arc = JBUI.scale(6) * 2f
+            // Half a pixel inside the bounds: each of the four edges is one whole pixel of the line colour.
+            val box = java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, arc, arc)
             g2.color = J3Colors.window
-            g2.fillRoundRect(0, 0, width - 1, height - 1, arc, arc)
+            g2.fill(box)
             g2.color = if (message.isFocusOwner) JBUI.CurrentTheme.Focus.focusColor() else J3Colors.line
-            g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+            g2.draw(box)
           }
           finally {
             g2.dispose()
@@ -136,6 +160,8 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
     message.document.addDocumentListener(object : DocumentAdapter() {
       override fun textChanged(e: DocumentEvent) {
         if (!filling) actions.drafted(CommitDraft(message.text, amend.isSelected))
+        // The box grows and shrinks with the text.
+        messageScroll.revalidate()
       }
     })
     message.addFocusListener(object : java.awt.event.FocusAdapter() {
@@ -218,7 +244,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
 
   /** A line for whoever checks the area without looking at it. */
   fun describe(): String = if (!isVisible) "hidden" else
-    "message='${message.text.lines().firstOrNull().orEmpty()}' amend=${amend.isSelected}${if (amend.isEnabled) "" else " (off)"} " +
+    "message='${message.text.lines().firstOrNull().orEmpty()}' rows=${messageScroll.height / rowHeight().coerceAtLeast(1)} amend=${amend.isSelected}${if (amend.isEnabled) "" else " (off)"} " +
     "commit=${if (commitButton.isEnabled) "on" else "off"} '${commitButton.toolTipText}' " +
     "push=${if (!pushButton.isVisible) "none" else if (pushButton.isEnabled) "on" else "off"} '${pushButton.toolTipText}' more='${moreAction.templatePresentation.text}' " +
     "note='${note.text}'${if (stop.isVisible) " [Stop]" else ""}"

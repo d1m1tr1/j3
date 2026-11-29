@@ -162,4 +162,9 @@ class CommitAreaStateTest {
     // After a merge the button can be pressed again when the branch went on.
     assertTrue(mergeButton(ChangeScope.BRANCH, "j3/x", "main", 1, j3.git.MergeState.Done("x"))!!.enabled)
   }
+
+  @Test
+  fun `the message box is three rows high until the text has more, and grows to eight`() {
+    assertEquals(listOf(3, 3, 3, 4, 8, 8), listOf(0, 1, 3, 4, 8, 20).map { messageRows(it) })
+  }
 }
