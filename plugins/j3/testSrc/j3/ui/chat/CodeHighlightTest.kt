@@ -276,6 +276,28 @@ class CodeHighlightTest {
     // A string that never ends hides the rest of its line only; a comment that never ends hides the rest.
     assertEquals(listOf("after"), names("val s = \"fun a()\nfun after() {}"))
     assertEquals(emptyList<String>(), names("/* fun a() {}\nfun b() {}"))
+    // A string in the braces of a string does not end the outer one.
+    assertEquals(listOf("real"), names("val s = \"\${\"fun hidden()\"}\"\nfun real() {}"))
+    assertEquals(listOf("real"), names("val s = \"\${ if (a) \"x\" else \"y\" } fun hidden()\"\nfun real() {}"))
+    assertEquals(listOf("real"), names("val s = \"\"\"\${ \"\\\"\" + { \"}\" } } fun hidden()\n\"\"\"\nfun real() {}"))
+    // Braces that never close hide the rest of the line only, and many of them in each other are still one pass.
+    assertEquals(listOf("after"), names("val s = \"\${ fun a()\nfun after() {}"))
+    assertEquals(emptyList<String>(), names("\"\${".repeat(2_000) + " fun a() {}"))
+  }
+
+  @Test
+  fun `what opens or closes a comment or a string on a line too long to colour still counts`() {
+    fun names(code: String) = declaredFunctions(code).map { code.substring(it.first, it.last + 1) }
+    val long = "x".repeat(HIGHLIGHT_MAX_LINE + 1)
+    assertEquals(listOf("real"), names("/* $long\nfun hidden() {}\n*/\nfun real() {}"))
+    assertEquals(listOf("real"), names("/* a\nfun hidden() {}\n$long */\nfun real() {}"))
+    assertEquals(listOf("real"), names("val s = \"\"\" $long\nfun hidden() {}\n\"\"\"\nfun real() {}"))
+    // Many long lines and many names: each name is found where it stands.
+    val many = (1..30).joinToString("\n") { "val v$it = \"$long\"\nfun f$it() {}" }
+    assertTrue(many.length < HIGHLIGHT_MAX_CHARS)
+    val started = System.nanoTime()
+    assertEquals((1..30).map { "f$it" }, names(many))
+    assertTrue((System.nanoTime() - started) / 1_000_000 < 3_000)
   }
 
   @Test

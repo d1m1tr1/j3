@@ -320,10 +320,14 @@ private fun isWord(char: Char): Boolean = char.isLetterOrDigit() || char == '_'
 /** The most characters between the two quotes of a character: `'\\u0041'`. */
 private const val CHAR_SCAN = 8
 
+/** How deep strings in the braces of strings are followed. Deeper, a string ends at the next quote. */
+private const val TEMPLATE_DEPTH = 32
+
 /**
  * For each character of the Kotlin text [text], whether it stands in a string, in a character or in a comment. A
  * string in one pair of quotes ends with its line. A string in three quotes and a comment end where they end, or
- * with the text. A comment may hold comments. What stands in the braces of a string counts as the string. One pass.
+ * with the text. A comment may hold comments. What stands in the braces of a string counts as the string, and a
+ * string in those braces does not end the string around it. One pass.
  */
 internal fun kotlinTextAndComments(text: String): BooleanArray {
   val inside = BooleanArray(text.length)
@@ -332,6 +336,48 @@ internal fun kotlinTextAndComments(text: String): BooleanArray {
     java.util.Arrays.fill(inside, from, end, true)
     return end
   }
+
+  /** The end of the character that opens at [at]; [at] + 1 when what opens there is no character. */
+  fun charEnd(at: Int): Int {
+    var j = at + 1
+    val limit = minOf(text.length, at + 1 + CHAR_SCAN)
+    while (j < limit && text[j] != '\'' && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
+    return if (j < limit && j > at + 1 && text[j] == '\'') j + 1 else at + 1
+  }
+
+  /** The end of the string that opens at [at]. Each character is passed once, whatever stands in whatever. */
+  fun stringEnd(at: Int, depth: Int): Int {
+    val raw = text.startsWith("\"\"\"", at)
+    var j = at + if (raw) 3 else 1
+    while (j < text.length) {
+      val char = text[j]
+      when {
+        raw && char == '"' && text.startsWith("\"\"\"", j) -> return j + 3
+        !raw && char == '"' -> return j + 1
+        !raw && char == '\n' -> return j
+        !raw && char == '\\' -> j += if (j + 1 < text.length && text[j + 1] != '\n') 2 else 1
+        char == '$' && depth < TEMPLATE_DEPTH && j + 1 < text.length && text[j + 1] == '{' -> {
+          // The braces of the string: they end with their last brace, and in a string of one line with the line.
+          var braces = 1
+          j += 2
+          while (j < text.length && braces > 0) {
+            val within = text[j]
+            when {
+              within == '\n' && !raw -> return j
+              within == '{' -> { braces++; j++ }
+              within == '}' -> { braces--; j++ }
+              within == '"' -> j = stringEnd(j, depth + 1)
+              within == '\'' -> j = charEnd(j)
+              else -> j++
+            }
+          }
+        }
+        else -> j++
+      }
+    }
+    return text.length
+  }
+
   var i = 0
   while (i < text.length) {
     val char = text[i]
@@ -349,19 +395,9 @@ internal fun kotlinTextAndComments(text: String): BooleanArray {
         }
         mark(i, j)
       }
-      char == '"' && text.startsWith("\"\"\"", i) -> mark(i, text.indexOf("\"\"\"", i + 3).let { if (it < 0) text.length else it + 3 })
-      char == '"' -> {
-        var j = i + 1
-        while (j < text.length && text[j] != '"' && text[j] != '\n') j += if (text[j] == '\\' && j + 1 < text.length && text[j + 1] != '\n') 2 else 1
-        mark(i, if (j < text.length && text[j] == '"') j + 1 else j)
-      }
-      char == '\'' -> {
-        // A character: one sign, or a backslash and what it stands before, then the closing quote, soon.
-        var j = i + 1
-        val limit = minOf(text.length, i + 1 + CHAR_SCAN)
-        while (j < limit && text[j] != '\'' && text[j] != '\n') j += if (text[j] == '\\') 2 else 1
-        if (j < limit && j > i + 1 && text[j] == '\'') mark(i, j + 1) else i + 1
-      }
+      char == '"' -> mark(i, stringEnd(i, 0))
+      // A character: one sign, or a backslash and what it stands before, then the closing quote, soon.
+      char == '\'' -> charEnd(i).let { end -> if (end > i + 1) mark(i, end) else end }
       else -> i + 1
     }
   }
@@ -370,20 +406,33 @@ internal fun kotlinTextAndComments(text: String): BooleanArray {
 
 /**
  * Where the names of the functions stand that the Kotlin text [code] declares, in order: `fun`, then perhaps types
- * of its own in `<>`, perhaps the type it is on and a dot, then the name, then `(`, all on one line. Lines too long
- * to colour are passed over, and so is what stands in a string or in a comment, whatever colour a highlighter gives
- * it. The work is bounded for each `fun`, so it grows with the length of the text only.
+ * of its own in `<>`, perhaps the type it is on and a dot, then the name, then `(`, all on one line. A name on a line
+ * too long to colour is passed over, and so is what stands in a string or in a comment, whatever colour a
+ * highlighter gives it. Strings and comments are told in the whole text, long lines included. The work is bounded
+ * for each `fun`, so it grows with the length of the text only.
  */
 fun declaredFunctions(code: String): List<IntRange> {
-  val lexed = withoutLongLines(code)
-  val text = lexed.text
+  val text = code
   val found = ArrayList<IntRange>()
   val notCode = kotlinTextAndComments(text)
   var from = 0
+  // The line of the last `fun` looked at: where it begins, and where it ends.
+  var lineStart = 0
+  var lineEnd = -1
   while (true) {
     val at = text.indexOf("fun", from)
     if (at < 0) break
     from = at + 3
+    // Once for each line that has a `fun`: the line is walked once.
+    if (at >= lineEnd) {
+      lineStart = text.lastIndexOf('\n', at) + 1
+      lineEnd = text.indexOf('\n', at).let { if (it < 0) text.length else it }
+    }
+    if (lineEnd - lineStart > HIGHLIGHT_MAX_LINE) {
+      // Nothing of a line too long to colour is looked at.
+      from = lineEnd
+      continue
+    }
     if (notCode[at] || (at > 0 && isWord(text[at - 1]))) continue
     var i = at + 3
     while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
@@ -412,8 +461,7 @@ fun declaredFunctions(code: String): List<IntRange> {
     while (begin > i && isWord(text[begin - 1])) begin--
     // The name is all that stands there, or what follows the dot after the type the function is on.
     if (begin == end || text[begin].isDigit() || (begin > i && text[begin - 1] != '.')) continue
-    val (first, last) = lexed.original(begin, end)
-    found += first until last
+    found += begin until end
     from = j
   }
   return found
