@@ -296,6 +296,9 @@ internal class ChangesTab(
   /** True while the list is filled from the state: a selection made then is not the user's. */
   private var filling = false
 
+  /** The thread and the selected file that the list was last filled for. */
+  private var filledFor: Pair<String?, String?>? = null
+
   /** The file as it was, of the last diff read: it does not change while the thread, the commit and the path stay. */
   private var beforeKept: Pair<Triple<String, String, String>, String?>? = null
 
@@ -589,9 +592,12 @@ internal class ChangesTab(
     filling = true
     try {
       val group = (list.selectedValue as? ChangeRow.Folder)?.key
+      // Another thread, or another file asked for: the group the user stood on gives way.
+      val place = thread?.threadId to selected
+      val navigated = place != filledFor
+      filledFor = place
       if (rows.items != wanted) rows.replaceAll(wanted)
-      val at = wanted.indexOfFirst { it is ChangeRow.Folder && it.key == group }.takeIf { group != null && it >= 0 }
-        ?: wanted.indexOfFirst { it is ChangeRow.File && it.change.path == selected }
+      val at = pickedRow(wanted, group, selected, navigated)
       if (at < 0) list.clearSelection() else if (list.selectedIndex != at) list.selectedIndex = at
       list.visibleRowCount = wanted.size.coerceIn(1, MAX_ROWS)
       listScroll.isVisible = wanted.isNotEmpty()

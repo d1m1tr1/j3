@@ -93,6 +93,24 @@ class ChangeTreeTest {
   }
 
   @Test
+  fun `a picked group stays picked while the list is read again, and gives way when a file is asked for`() {
+    val rows = changeTree(board, grouped = true, collapsed = emptySet(), viewed = emptySet())
+    val composer = "src/j3/ui/chat/Composer.kt"
+    val file = rows.indexOfFirst { it is ChangeRow.File && it.change.path == composer }
+    val group = rows.indexOfFirst { it is ChangeRow.Folder && it.key == "docs" }
+    // No group is picked: the row of the file that is shown.
+    assertEquals(file, pickedRow(rows, group = null, selected = composer, navigated = false))
+    // The list was read again: the group the user stands on stays.
+    assertEquals(group, pickedRow(rows, group = "docs", selected = composer, navigated = false))
+    // Another file was asked for, or another thread is shown: its row is picked, not the group of before.
+    assertEquals(file, pickedRow(rows, group = "docs", selected = composer, navigated = true))
+    // The group is gone: the file. The file is in a closed group, or is gone: nothing.
+    assertEquals(file, pickedRow(rows, group = "gone", selected = composer, navigated = false))
+    assertEquals(-1, pickedRow(changeTree(board, true, setOf("src"), emptySet()), null, composer, false))
+    assertEquals(-1, pickedRow(rows, null, null, true))
+  }
+
+  @Test
   fun `the buttons of the header say what they do, and why they cannot`() {
     fun hover(grouped: Boolean, groups: Int = 2) = changesHeaderActions(thread = true, grouped = grouped, groups = groups).map { "${it.id.removePrefix("j3.Changes.")}: ${it.hover}${if (it.enabled) "" else " (off)"}" }
     assertEquals(listOf("Refresh: Refresh", "GroupByFolder: Group by Folder", "ExpandAll: Expand All", "CollapseAll: Collapse All"), hover(grouped = true))

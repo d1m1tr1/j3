@@ -108,3 +108,13 @@ fun changesHeaderActions(thread: Boolean, grouped: Boolean, groups: Int, shortcu
     folds(CHANGES_COLLAPSE_ALL, "collapseAll", "Collapse All", "Collapse all"),
   )
 }
+
+/**
+ * The row of [rows] that is picked, or -1. The [group] the user stands on stays picked while the list is only read
+ * again. When the user [navigated] (another file was asked for, or another thread is shown) the row of the
+ * [selected] file is picked, as it is with no group.
+ */
+fun pickedRow(rows: List<ChangeRow>, group: String?, selected: String?, navigated: Boolean): Int {
+  if (group != null && !navigated) rows.indexOfFirst { it is ChangeRow.Folder && it.key == group }.takeIf { it >= 0 }?.let { return it }
+  return if (selected == null) -1 else rows.indexOfFirst { it is ChangeRow.File && it.change.path == selected }
+}
