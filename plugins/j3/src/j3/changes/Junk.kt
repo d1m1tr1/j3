@@ -96,16 +96,18 @@ private val writers = java.util.concurrent.Executors.newCachedThreadPool { work 
  * Adds [lines] to the file `.gitignore` of [folder], after what is there ([gitignoreWith]). The file is made when
  * there is none. Nothing is staged or committed.
  *
- * The folder must be a folder and no link. The file is opened from the folder itself, once, for the read and the
- * write, and no link is followed: a link of that name is not written, and neither is what it leads to. Nothing is
- * written when the file is no plain file, when it is not the file that was looked at, or when it changed after it
- * was read: the new lines are worked out from what was read. On a system that cannot open a file that way nothing
- * is written. [beforeWrite] is a seam for tests: it runs after the read and before the write.
+ * The folder must be a folder and no link. The file is opened from the folder itself and no link is followed: a
+ * link of that name is not written, and neither is what it leads to. Nothing is written when the file is no plain
+ * file, when it is not the file that was looked at, or when it changed after it was read: the new lines are worked
+ * out from what was read. The lines are written at the end of the file, so what another writer adds at the last
+ * moment stays. After the write the file of that name is read again: when it does not have the lines, j3 does not
+ * say that it wrote them. On a system that cannot open a file that way nothing is written. [seam] is for tests:
+ * it runs at the steps `opened`, `read` and `compared`.
  * Reads and writes the disk, on a thread of its own with a time limit: not for the UI thread.
  */
-fun addToGitignore(folder: Path, lines: List<String>, beforeWrite: (() -> Unit)? = null): GitignoreWrite {
+fun addToGitignore(folder: Path, lines: List<String>, seam: ((step: String) -> Unit)? = null): GitignoreWrite {
   if (lines.isEmpty()) return GitignoreWrite.Nothing
-  val writing = writers.submit(java.util.concurrent.Callable { addToGitignoreNow(folder, lines, beforeWrite) })
+  val writing = writers.submit(java.util.concurrent.Callable { addToGitignoreNow(folder, lines, seam) })
   return try {
     writing.get(GITIGNORE_LIMIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
   }
@@ -123,7 +125,7 @@ fun addToGitignore(folder: Path, lines: List<String>, beforeWrite: (() -> Unit)?
   }
 }
 
-private fun addToGitignoreNow(folder: Path, lines: List<String>, beforeWrite: (() -> Unit)?): GitignoreWrite {
+private fun addToGitignoreNow(folder: Path, lines: List<String>, seam: ((step: String) -> Unit)?): GitignoreWrite {
   val files = jdkFileSystem()
   return try {
     val place = files.getPath(folder.toString())
@@ -145,26 +147,38 @@ private fun addToGitignoreNow(folder: Path, lines: List<String>, beforeWrite: ((
       val before = kind()
       if (before != null && before.isSymbolicLink) return GitignoreWrite.Link
       if (before != null && !before.isRegularFile) return GitignoreWrite.Failed
-      val open = setOf(StandardOpenOption.READ, StandardOpenOption.WRITE, if (before == null) StandardOpenOption.CREATE_NEW else StandardOpenOption.CREATE, LinkOption.NOFOLLOW_LINKS)
-      secure.newByteChannel(name, open).use { channel ->
-        // What was opened is the plain file that was looked at: nothing took its place in between.
-        val held = kind()
-        if (held == null || !held.isRegularFile || (before != null && held.fileKey() != before.fileKey())) return GitignoreWrite.Failed
-        val existing = firstBytes(channel, GITIGNORE_MAX + 1)
-        if (existing.size > GITIGNORE_MAX) return GitignoreWrite.Failed
-        // Each byte is one character, whatever the file is written in: what is there is only looked at for its lines.
-        val text = String(existing, Charsets.ISO_8859_1)
-        val after = gitignoreWith(text, lines) ?: return GitignoreWrite.Nothing
-        beforeWrite?.invoke()
-        // Still that file, with the bytes that were read: the new lines belong after exactly those.
-        val now = kind()
-        if (now == null || !now.isRegularFile || now.fileKey() != held.fileKey()) return GitignoreWrite.Failed
-        channel.position(0)
-        if (!firstBytes(channel, GITIGNORE_MAX + 1).contentEquals(existing)) return GitignoreWrite.Failed
-        channel.position(existing.size.toLong())
-        val bytes = ByteBuffer.wrap(after.substring(text.length).toByteArray(Charsets.UTF_8))
-        while (bytes.hasRemaining()) channel.write(bytes)
-        GitignoreWrite.Added(lines.distinct().count { line -> text.lineSequence().none { it.trimEnd() == line } })
+      val read = setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+      // Written at its end only, wherever that is by then: what another writer adds meanwhile is never written over.
+      val append = setOf(StandardOpenOption.WRITE, StandardOpenOption.APPEND, if (before == null) StandardOpenOption.CREATE_NEW else StandardOpenOption.CREATE, LinkOption.NOFOLLOW_LINKS)
+      secure.newByteChannel(name, append).use { writer ->
+        seam?.invoke("opened")
+        secure.newByteChannel(name, read).use { reader ->
+          // What was opened is the plain file that was looked at: nothing took its place in between.
+          val held = kind()
+          if (held == null || !held.isRegularFile || (before != null && held.fileKey() != before.fileKey())) return GitignoreWrite.Failed
+          val existing = firstBytes(reader, GITIGNORE_MAX + 1)
+          if (existing.size > GITIGNORE_MAX) return GitignoreWrite.Failed
+          // Each byte is one character, whatever the file is written in: what is there is only looked at for its lines.
+          val text = String(existing, Charsets.ISO_8859_1)
+          val after = gitignoreWith(text, lines) ?: return GitignoreWrite.Nothing
+          seam?.invoke("read")
+          // Still that file, with the bytes that were read: the new lines belong after exactly those.
+          val now = kind()
+          if (now == null || !now.isRegularFile || now.fileKey() != held.fileKey()) return GitignoreWrite.Failed
+          reader.position(0)
+          if (!firstBytes(reader, GITIGNORE_MAX + 1).contentEquals(existing)) return GitignoreWrite.Failed
+          seam?.invoke("compared")
+          val added = after.substring(text.length).toByteArray(Charsets.UTF_8)
+          val bytes = ByteBuffer.wrap(added)
+          while (bytes.hasRemaining()) writer.write(bytes)
+          // The file of that name has the lines now: a file put in its place while it was opened has not, and
+          // j3 does not say that it wrote it.
+          val written = secure.newByteChannel(name, read).use { firstBytes(it, GITIGNORE_MAX + added.size + 1) }
+          val there = written.size >= existing.size + added.size &&
+                      written.copyOfRange(0, existing.size).contentEquals(existing) && written.copyOfRange(written.size - added.size, written.size).contentEquals(added)
+          if (!there) return GitignoreWrite.Failed
+          GitignoreWrite.Added(lines.distinct().count { line -> text.lineSequence().none { it.trimEnd() == line } })
+        }
       }
     }
   }

@@ -78,12 +78,13 @@ class JunkTest {
     // Written over, by an agent, after j3 read it: the new lines would be joined to a line j3 never saw.
     val folder = Files.createDirectories(top.resolve("work"))
     val file = Files.writeString(folder.resolve(".gitignore"), "out/\n")
-    assertEquals(GitignoreWrite.Failed, addToGitignore(folder, listOf(".DS_Store")) { Files.writeString(file, "build/") })
+    assertEquals(GitignoreWrite.Failed, addToGitignore(folder, listOf(".DS_Store")) { step -> if (step == "read") Files.writeString(file, "build/") })
     assertEquals("build/", Files.readString(file))
     // Changed for another file of that name: the other file is not written, and j3 does not say that it was.
     val other = Files.createDirectories(top.resolve("other"))
     val swapped = Files.writeString(other.resolve(".gitignore"), "out/\n")
-    assertEquals(GitignoreWrite.Failed, addToGitignore(other, listOf(".DS_Store")) {
+    assertEquals(GitignoreWrite.Failed, addToGitignore(other, listOf(".DS_Store")) { step ->
+      if (step != "read") return@addToGitignore
       Files.delete(swapped)
       Files.writeString(swapped, "mine\n")
     })
@@ -92,11 +93,27 @@ class JunkTest {
     val linked = Files.createDirectories(top.resolve("linked"))
     val target = Files.writeString(top.resolve("target.txt"), "kept\n")
     val name = Files.writeString(linked.resolve(".gitignore"), "out/\n")
-    assertEquals(GitignoreWrite.Failed, addToGitignore(linked, listOf(".DS_Store")) {
+    assertEquals(GitignoreWrite.Failed, addToGitignore(linked, listOf(".DS_Store")) { step ->
+      if (step != "read") return@addToGitignore
       Files.delete(name)
       Files.createSymbolicLink(name, target)
     })
     assertEquals("kept\n", Files.readString(target))
+    // A new file that is changed for another one as soon as it is made: the other one is not j3's, and j3 does not say it wrote.
+    val fresh = Files.createDirectories(top.resolve("fresh"))
+    assertEquals(GitignoreWrite.Failed, addToGitignore(fresh, listOf(".DS_Store")) { step ->
+      if (step != "opened") return@addToGitignore
+      Files.delete(fresh.resolve(".gitignore"))
+      Files.writeString(fresh.resolve(".gitignore"), "mine\n")
+    })
+    assertEquals("mine\n", Files.readString(fresh.resolve(".gitignore")))
+    // Lines that another writer adds at the last moment are not written over: j3's lines come after them.
+    val busy = Files.createDirectories(top.resolve("busy"))
+    val shared = Files.writeString(busy.resolve(".gitignore"), "out/\n")
+    assertEquals(GitignoreWrite.Added(1), addToGitignore(busy, listOf(".DS_Store")) { step ->
+      if (step == "compared") Files.writeString(shared, "theirs\n", java.nio.file.StandardOpenOption.APPEND)
+    })
+    assertEquals("out/\ntheirs\n.DS_Store\n", Files.readString(shared))
     // Left alone, the write goes through.
     val calm = Files.createDirectories(top.resolve("calm"))
     assertEquals(GitignoreWrite.Added(1), addToGitignore(calm, listOf(".DS_Store")) {})
