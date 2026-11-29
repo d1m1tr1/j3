@@ -171,6 +171,42 @@ internal fun operationInProgress(workDir: String, environment: Map<String, Strin
   return BUSY_MARKS.any { Files.exists(Path.of(gitDir, it)) }
 }
 
+/** The git folder of [workDir] as an absolute path; null when git does not say. Reading only. */
+internal fun gitDirOf(workDir: String, environment: Map<String, String> = emptyMap()): Path? =
+  showGit(workDir, "rev-parse", "--absolute-git-dir", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { it.startsWith("/") }?.let { Path.of(it) }
+
+/**
+ * Whether a merge, a rebase, a cherry-pick or a revert is in progress in the git folder [gitDir]. A mark that the
+ * file system can neither find nor rule out is [Known.UNKNOWN], and so is a null [gitDir].
+ */
+internal fun operationState(gitDir: Path?): Known {
+  if (gitDir == null) return Known.UNKNOWN
+  var unknown = false
+  for (mark in BUSY_MARKS) {
+    val file = gitDir.resolve(mark)
+    if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return Known.YES
+    if (!Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) unknown = true
+  }
+  return if (unknown) Known.UNKNOWN else Known.NO
+}
+
+/**
+ * The commits that the merge open in [gitDir] merges, from its `MERGE_HEAD`: none when no merge is open, null when
+ * the file is there and cannot be read.
+ */
+internal fun mergeHeadsOf(gitDir: Path?): List<String>? {
+  val file = gitDir?.resolve("MERGE_HEAD") ?: return null
+  return try {
+    Files.readAllLines(file).map { it.trim().substringBefore(' ').substringBefore('\t') }.filter { it.isNotEmpty() }
+  }
+  catch (_: java.nio.file.NoSuchFileException) {
+    emptyList()
+  }
+  catch (_: Exception) {
+    null
+  }
+}
+
 /** The paths as git reads a list of them from its input: each ended by a NUL. */
 private fun pathList(paths: List<String>): ByteArray = paths.joinToString("") { "$it\u0000" }.toByteArray()
 

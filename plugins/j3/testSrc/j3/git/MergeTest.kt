@@ -525,4 +525,139 @@ class MergeTest {
     assertEquals("Merge branch 'j3/paste-fix'", git(t.main, "log", "-1", "--format=%s"))
     intact(t)
   }
+
+  private val wanted = "b".repeat(40)
+  private val before = "a".repeat(40)
+
+  /** A merge of j3 that git left open in the folder of the base, with everything read. */
+  private val open = AfterMerge(gitStarted = true, operationOpen = Known.YES, mergeHeads = listOf(wanted), baseNow = before, baseBefore = before, wanted = wanted, landed = Known.NO, folder = "/p/app")
+  private val look = Cleanup.Uncertain("/p/app")
+
+  @Test
+  fun `an unknown operation state skips the abort and asks to look`() =
+    assertEquals(look, cleanupOf(open.copy(operationOpen = Known.UNKNOWN)))
+
+  @Test
+  fun `a changed base skips the abort`() =
+    assertEquals(look, cleanupOf(open.copy(baseNow = "c".repeat(40))))
+
+  @Test
+  fun `an unreadable base skips the abort`() =
+    assertEquals(look, cleanupOf(open.copy(baseNow = null, landed = Known.UNKNOWN)))
+
+  @Test
+  fun `one matching head with the base unchanged permits the abort`() =
+    assertEquals(Cleanup.Abort, cleanupOf(open))
+
+  @Test
+  fun `a different head never permits the abort`() =
+    assertEquals(look, cleanupOf(open.copy(mergeHeads = listOf("c".repeat(40)))))
+
+  @Test
+  fun `several heads never permit the abort`() =
+    assertEquals(look, cleanupOf(open.copy(mergeHeads = listOf(wanted, "c".repeat(40)))))
+
+  @Test
+  fun `a merge that was open before the command of j3 is never aborted, also when its head matches`() =
+    assertEquals(look, cleanupOf(open.copy(gitStarted = false)))
+
+  @Test
+  fun `an unreadable head after an abort stays uncertain`() =
+    assertEquals(look, cleanupOf(open.copy(mergeHeads = null)))
+
+  @Test
+  fun `nothing open and nothing landed needs nothing`() =
+    assertEquals(Cleanup.Nothing, cleanupOf(open.copy(operationOpen = Known.NO, mergeHeads = emptyList())))
+
+  @Test
+  fun `uncertain never carries an abort instruction`() {
+    assertEquals("j3 could not tell how the merge into main ended. Look at /p/app before doing anything else: git status there shows it.", uncertainText("main", "/p/app"))
+    assertEquals(
+      "The merge was refused. git or a hook said nothing. j3 could not tell what is open in /p/app. Look at it before doing anything else: git status there shows it.",
+      uncertainText("main", "/p/app", "The merge was refused. git or a hook said nothing."),
+    )
+    for (text in listOf(uncertainText("main", "/p/app"), uncertainText("main", "/p/app", "Stopped. Nothing was merged."))) assertFalse("--abort" in text, text)
+  }
+
+  @Test
+  fun `a failed ancestry read never says that nothing was merged`() {
+    val unknown = open.copy(operationOpen = Known.NO, mergeHeads = emptyList(), baseNow = "c".repeat(40), landed = Known.UNKNOWN)
+    assertEquals(look, cleanupOf(unknown))
+    val said = mergeEndText(cleanupOf(unknown), unknown, "main", "Stopped. Nothing was merged.")
+    assertEquals("j3 could not tell how the merge into main ended. Look at /p/app before doing anything else: git status there shows it.", said)
+  }
+
+  @Test
+  fun `a merge that landed is landed after a stop, whatever else could not be read`() {
+    val to = "c".repeat(40)
+    assertEquals(Cleanup.Landed(to), cleanupOf(open.copy(operationOpen = Known.UNKNOWN, mergeHeads = null, baseNow = to, landed = Known.YES)))
+    assertEquals(Cleanup.Landed(to), cleanupOf(open.copy(gitStarted = false, baseNow = to, landed = Known.YES)))
+  }
+
+  @Test
+  fun `the advice to abort is given only for a merge of j3 that its own abort left open`() {
+    assertEquals(
+      "The merge was refused. The folder /p/app is left in the middle of this merge: run git merge --abort there in a terminal.",
+      mergeEndText(Cleanup.Abort, open, "main", "The merge was refused."),
+    )
+    assertEquals("The merge was refused.", mergeEndText(Cleanup.Nothing, open.copy(operationOpen = Known.NO, mergeHeads = emptyList()), "main", "The merge was refused."))
+    val foreign = open.copy(gitStarted = false)
+    assertFalse("--abort" in mergeEndText(cleanupOf(foreign), foreign, "main", "The merge was refused."))
+  }
+
+  @Test
+  fun `git says when a merge or another operation was open before its command did anything`() {
+    assertFalse(gitStartedMerge("fatal: You have not concluded your merge (MERGE_HEAD exists).\nPlease, commit your changes before you merge."))
+    assertFalse(gitStartedMerge("error: Merging is not possible because you have unmerged files."))
+    assertFalse(gitStartedMerge("fatal: You have not concluded your cherry-pick (CHERRY_PICK_HEAD exists)."))
+    assertTrue(gitStartedMerge("Automatic merge went well; stopped before committing as requested"))
+    assertTrue(gitStartedMerge(""))
+  }
+
+  @Test
+  fun `a merge of the same commit that someone opened before the merge of j3 is still open afterwards`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    commit(t.main, "m.txt", "main\n", "on main")
+    val plan = mergePlan(facts(t, home)!!) as MergePlan.Ready
+    // A person in a terminal opens a merge of the same commit after j3 looked and before git runs for j3.
+    val result = mergeBranch(plan, environment = settings(home), beforeGit = { git(t.main, "merge", "--no-commit", "--no-ff", head(t.tree)) }) as MergeResult.Refused
+    assertEquals(head(t.tree), Files.readString(t.main.resolve(".git/MERGE_HEAD")).trim())
+    assertEquals("branch\n", Files.readString(t.main.resolve("b.txt")))
+    assertFalse("--abort" in result.reason, result.reason)
+    assertTrue(result.reason.endsWith("j3 could not tell what is open in ${t.main}. Look at it before doing anything else: git status there shows it."), result.reason)
+    intact(t)
+  }
+
+  @Test
+  fun `an open merge whose head cannot be read is mentioned, and not taken back`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    commit(t.main, "m.txt", "main\n", "on main")
+    hook(t.main, "pre-merge-commit", "echo changed >> b.txt\nexit 1")
+    val mark = t.main.resolve(".git/MERGE_HEAD")
+    val result = mergeBranch(mergePlan(facts(t, home)!!) as MergePlan.Ready, environment = settings(home), afterMerge = {
+      Files.deleteIfExists(mark)
+      Files.createDirectory(mark)
+    }) as MergeResult.Refused
+    assertTrue(Files.isDirectory(mark))
+    assertFalse("--abort" in result.reason, result.reason)
+    assertTrue(result.reason.endsWith("Look at it before doing anything else: git status there shows it."), result.reason)
+    Files.delete(mark)
+    intact(t)
+  }
+
+  @Test
+  fun `a merge that landed is not called refused when the base cannot be read afterwards`() = withTempHome { home ->
+    val t = two(home)
+    commit(t.tree, "b.txt", "branch\n", "on the branch")
+    val ref = t.main.resolve(".git/refs/heads/main")
+    val result = mergeBranch(mergePlan(facts(t, home)!!) as MergePlan.Ready, environment = settings(home), afterMerge = {
+      check(Files.readString(ref).trim() == head(t.tree))
+      Files.writeString(ref, "not a commit\n")
+    }) as MergeResult.Refused
+    assertEquals("j3 could not tell how the merge into main ended. Look at ${t.main} before doing anything else: git status there shows it.", result.reason)
+    Files.writeString(ref, head(t.tree) + "\n")
+    intact(t)
+  }
 }
