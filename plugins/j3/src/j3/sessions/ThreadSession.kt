@@ -481,8 +481,8 @@ class ThreadSession(
    */
   fun steer(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Job = scope.launch {
     if (message.text.isBlank() && message.attachments.isEmpty()) return@launch
-    // A thread that is being deleted takes nothing, into a running turn either.
-    if (synchronized(gate) { retired }) {
+    // A thread that is being deleted takes nothing, into a running turn either. Neither does a settled or deleted one.
+    if (synchronized(gate) { retired } || !takesMessage(store.get(threadId))) {
       onDropped()
       return@launch
     }
@@ -693,6 +693,8 @@ class ThreadSession(
     var turnConnection: AgentConnection? = null
     // Set when [onlyIf] said no: there was no turn, and nothing about one is written.
     var noTurn = false
+    // Set when the thread was settled by then: there was no turn, and the message is kept.
+    var settled = false
     // Set when the turn got as far as its folder: only then is there something to take a snapshot of afterwards.
     var snapshots = false
     try {
@@ -705,6 +707,11 @@ class ThreadSession(
           noTurn = true
           return@update it
         }
+        // A thread that was settled since the message was taken starts no turn: a turn would open it again.
+        if (!takesMessage(it)) {
+          settled = true
+          return@update it
+        }
         it.copy(
           state = ThreadState.WORKING, title = if (first) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
@@ -714,6 +721,13 @@ class ThreadSession(
         )
       }
       if (noTurn) return false
+      if (settled) {
+        // Not sent and not dropped: it waits in the queue, where the user can edit or remove it.
+        onHeld()
+        store.append(threadId, TranscriptItem.Notice("settled-${System.nanoTime()}", notSent("this thread is settled."), isError = true))
+        store.flush(threadId)
+        return false
+      }
       subagentTurn = "t$turn-"
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
       if (!prepareWorkspace(text, turn, first, reducer)) return false

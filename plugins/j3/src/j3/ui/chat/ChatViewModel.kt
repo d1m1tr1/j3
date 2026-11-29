@@ -437,6 +437,12 @@ class ChatViewModel(
     val sent = j3.review.sendPending(session, comments, threadId, text, attachments, steer)
     // The session has the message from here on; what was typed is no longer a draft.
     if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) flushDraft("")
+    // The session took nothing: the thread was settled or deleted by then. What was typed is not lost. It stays
+    // the draft of the thread, and the box gets the words back.
+    if (sent == j3.review.Sent.NOTHING && (text.isNotBlank() || attachments.isNotEmpty())) {
+      flushDraft(text, attachments)
+      if (text.isNotBlank()) ComposerRequests.type(threadId, text)
+    }
   }
 
   /** The text left in this thread's box the last time; empty when there is none. Reads a file: not for the UI thread. */

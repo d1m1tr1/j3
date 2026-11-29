@@ -64,6 +64,50 @@ class ThreadSessionQueueTest {
   }
 
   @Test
+  fun `a message that waits when its thread is settled stays in the queue, and goes when the thread is open again`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val turn = launch { f.session.send("long") }
+      f.awaitRunning()
+      val queued = f.session.queue("count")
+      // Settled while the turn runs: the message that waits starts no turn.
+      f.store.update(f.id) { it.copy(state = ThreadState.SETTLED) }
+      turn.join()
+      delay(300)
+      assertEquals(listOf("long"), f.userMessages())
+      assertEquals(listOf(queued), f.session.queued.value)
+      assertEquals(ThreadState.SETTLED, f.state())
+      assertEquals(listOf("Not sent: this thread is settled. The message is in the queue: edit it or remove it."), f.notices().filter { it.startsWith("Not sent") })
+      // Send now does not start it either.
+      f.session.sendNow(queued.id).join()
+      assertEquals(listOf("long"), f.userMessages())
+      assertEquals(ThreadState.SETTLED, f.state())
+      assertEquals(listOf(queued), f.session.queued.value)
+      // Opened again, it goes.
+      f.store.update(f.id) { it.copy(state = ThreadState.IDLE) }
+      f.session.sendNow(queued.id).join()
+      assertEquals(listOf("long", "count"), f.userMessages())
+      assertTrue(f.session.queued.value.isEmpty())
+    }
+  }
+
+  @Test
+  fun `a settled thread starts no turn for a message handed in directly, and takes none into a turn`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, slow = false)
+      f.store.update(f.id) { it.copy(state = ThreadState.SETTLED) }
+      f.session.send("count")
+      assertEquals(emptyList<String>(), f.userMessages())
+      assertEquals(ThreadState.SETTLED, f.state())
+      assertEquals(listOf("count"), f.session.queued.value.map { it.text })
+      val events = ArrayList<String>()
+      withTimeout(10_000) { f.session.steer(j3.agents.Message("look"), onAccepted = { events += "accepted" }, onDropped = { events += "dropped" }, onWaiting = { events += "waiting" }).join() }
+      assertEquals(listOf("dropped"), events)
+      assertEquals(emptyList<String>(), f.userMessages())
+    }
+  }
+
+  @Test
   fun `a queued message is sent when the turn ends`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

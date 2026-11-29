@@ -32,6 +32,17 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `a message that the session refuses stays the draft of the thread`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.store.update(f.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
+      f.model.send("keep these words")
+      kotlinx.coroutines.withTimeout(10_000) { while (f.model.draft() != "keep these words") kotlinx.coroutines.delay(20) }
+      assertEquals(0, f.store.transcript(f.id).size)
+    }
+  }
+
+  @Test
   fun `a turn keeps running when the tab that started it is closed`() = withTempHome {
     agentTest { background ->
       val store = ThreadStore()
