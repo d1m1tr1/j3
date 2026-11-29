@@ -505,4 +505,31 @@ class CommitTest {
     assertEquals("1a2b3c4d", commitIdSaid("[detached HEAD 1a2b3c4d] x"))
     assertNull(commitIdSaid("nothing here [not an id]"))
   }
+
+  @Test
+  fun `a secret is taken out before a long line is cut, and with spaces round its sign`() {
+    // The address is cut inside its password when the line is cut first: nothing of the password may show.
+    val line = "x".repeat(280) + " https://user:" + "p".repeat(60) + "@example.invalid/r.git refused"
+    val said = commitResult(1, line, false, false)!!
+    assertFalse("ppp" in said, said.takeLast(80))
+    assertEquals(
+      "The commit was refused. git or a hook said:\nAPI_TOKEN=…\nAPI_TOKEN=…\npassword: …",
+      commitResult(1, "API_TOKEN = abc123\nAPI_TOKEN= abc123\npassword : abc123", false, false),
+    )
+    // A line of spaces and then words is a line with words.
+    assertEquals("The commit was refused. git or a hook said:\n${" ".repeat(299)}w…", commitResult(1, " ".repeat(299) + "words", false, false))
+  }
+
+  @Test
+  fun `a new file that a commit of someone else took is not taken out of the index after a refusal`() = withTempHome { home ->
+    val repo = threeDirty(home)
+    write(repo, "new.txt", "new\n")
+    // The hook commits what is about to be committed itself, and then refuses: the new file is in the last commit now.
+    hook(repo, "pre-commit", "c=\$(git commit-tree -m other -p HEAD \$(git write-tree)) && git update-ref HEAD \"\$c\"\necho 'no' >&2\nexit 1")
+    val result = commitFiles(repo.toString(), CommitSelection(emptyList(), listOf("new.txt"), null), "mine", amend = false, environment = settings(home))
+    assertTrue(result is CommitResult.Refused, result.toString())
+    assertEquals("other", git(repo, "log", "-1", "--format=%s"))
+    // Taken out of the index, the file would be staged as deleted.
+    assertFalse(status(repo).lines().any { it.endsWith("new.txt") }, status(repo))
+  }
 }

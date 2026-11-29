@@ -79,27 +79,46 @@ fun commitResult(exitCode: Int, output: String, timedOut: Boolean, stopped: Bool
 private val AUTHORIZATION = Regex("(?i)\\b(authorization\\s*:)\\s*\\S.*")
 
 /** A name with `=`: `API_TOKEN=…`, anywhere in a line. */
-private val ASSIGNED_SECRET = Regex("(?i)\\b([A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})=\\S.*")
+private val ASSIGNED_SECRET = Regex("(?i)\\b([A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s*=\\s*\\S.*")
 
 /** A name with `:` at the start of a line: `password: …`. A tool that says `Unexpected token: …` in the middle of a line names no secret. */
-private val LABELLED_SECRET = Regex("(?i)^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40}):\\s*\\S.*")
+private val LABELLED_SECRET = Regex("(?i)^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]{0,40}(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]{0,40})\\s*:\\s*\\S.*")
 
 /** The most characters of one line of git or a hook that j3 shows. */
 private const val SHOWN_LINE = 300
+
+/** The most characters of one line that are looked at for secrets. What comes after them is never shown. */
+private const val LOOKED_AT = 4_000
 
 /** The most lines of git or a hook that j3 shows. */
 private const val SHOWN_LINES = 5
 
 /**
- * One line of what git or a hook printed, as j3 shows it. A long line is cut first. An address is shown without
- * credentials ([withoutSecrets]). What follows `Authorization:`, and the value of anything named like a token, a
- * secret, a password or a key, is left out to the end of the line. A hook can print anything: this takes out what
- * looks like a secret, and no more.
+ * One line of what git or a hook printed, as j3 shows it. An address is shown without credentials
+ * ([withoutSecrets]). What follows `Authorization:`, and the value of anything named like a token, a secret, a
+ * password or a key, is left out to the end of the line. A hook can print anything: this takes out what looks like
+ * a secret, and no more.
+ *
+ * Secrets are taken out first, and the line is cut to its length after that: a cut never leaves a part of a secret
+ * that the patterns no longer know. Of a very long line only whole words of its start are looked at.
  */
 internal fun shownLine(line: String): String {
-  val cut = if (line.length > SHOWN_LINE) line.take(SHOWN_LINE) + "…" else line
-  val plain = AUTHORIZATION.replace(withoutSecrets(cut)) { "${it.groupValues[1]} …" }
-  return LABELLED_SECRET.replace(ASSIGNED_SECRET.replace(plain) { "${it.groupValues[1]}=…" }) { "${it.groupValues[1]}: …" }
+  var cut = false
+  var looked = line
+  if (looked.length > LOOKED_AT) {
+    cut = true
+    // Back to the last whole word: a word that is cut can be the start of a secret.
+    val whole = looked.take(LOOKED_AT)
+    looked = whole.take(maxOf(whole.indexOfLast { it.isWhitespace() }, 0))
+  }
+  val plain = AUTHORIZATION.replace(withoutSecrets(looked)) { "${it.groupValues[1]} …" }
+  var shown = LABELLED_SECRET.replace(ASSIGNED_SECRET.replace(plain) { "${it.groupValues[1]}=…" }) { "${it.groupValues[1].trimEnd()}: …" }
+  if (shown.length > SHOWN_LINE) {
+    cut = true
+    // Not in the middle of a character that takes two places.
+    shown = shown.take(if (shown[SHOWN_LINE - 1].isHighSurrogate()) SHOWN_LINE - 1 else SHOWN_LINE)
+  }
+  return if (cut && !shown.endsWith("…")) "$shown…" else shown
 }
 
 /** The last lines of [output] that say something, each as j3 shows it ([shownLine]). Only these lines are looked at: the rest costs nothing. */
@@ -108,7 +127,7 @@ internal fun lastLines(output: String, skip: (String) -> Boolean = { false }): L
   var end = output.length
   while (end > 0 && last.size < SHOWN_LINES) {
     val start = output.lastIndexOf('\n', end - 1) + 1
-    val line = output.substring(start, minOf(end, start + SHOWN_LINE + 1)).trimEnd()
+    val line = output.substring(start, minOf(end, start + LOOKED_AT + 1)).trimEnd()
     if (line.isNotBlank() && !skip(line)) last += shownLine(line)
     end = start - 1
   }
@@ -215,6 +234,8 @@ internal fun commitFiles(
   val paths = selection.paths
   if (paths.isEmpty() && !amend) return CommitResult.Refused(NOTHING_TO_COMMIT)
   var added: List<String> = emptyList()
+  // The added paths that the last commit already had before the commit: a deletion of them was staged.
+  var hadBefore: Set<String> = emptySet()
   var branch: String? = null
   var before: String? = null
   var beforeParents: List<String> = emptyList()
@@ -243,14 +264,24 @@ internal fun commitFiles(
   fun parentsOf(id: String): List<String>? =
     showGit(workDir, "rev-list", "--parents", "-n", "1", id, "--", extraEnvironment = environment).takeIf { it.ok }?.output?.split(' ')?.filter { it.isNotEmpty() }?.drop(1)
 
+  /** The paths among [paths] that the last commit has. */
+  fun inLastCommit(paths: List<String>): Set<String> =
+    showGit(workDir, "--literal-pathspecs", "ls-tree", "-z", "--name-only", "HEAD", "--", *paths.toTypedArray(), extraEnvironment = environment).takeIf { it.ok }?.fields().orEmpty().toSet()
+
   /**
    * Takes the files that were added for the commit out of the index again, and gives the ones that are still in
    * it. The entry is removed, not reset: the index had none for these paths, whatever the last commit has. The
    * files themselves stay.
    */
   fun takeBack(): List<String> {
-    val mine = added
-    if (mine.isEmpty()) return emptyList()
+    if (added.isEmpty()) return emptyList()
+    // A path that came into the last commit meanwhile is left in the index, whoever made that commit: taken out,
+    // it would be staged as deleted. A path that the commit had before is taken out: its deletion was staged.
+    val mine = added - (steady { inLastCommit(added) }.orEmpty() - hadBefore)
+    if (mine.isEmpty()) {
+      added = emptyList()
+      return emptyList()
+    }
     val removed = steady {
       runGit(
         workDir, "--literal-pathspecs", "rm", "--cached", "-f", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = environment,
@@ -295,6 +326,7 @@ internal fun commitFiles(
       if (!staged.ok) return CommitResult.Refused("j3 could not read the index, so it did not commit.")
       val toAdd = selection.untracked - staged.fields().toSet()
       if (toAdd.isNotEmpty()) {
+        hadBefore = inLastCommit(toAdd)
         added = toAdd
         val add = runGit(
           workDir, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul", extraEnvironment = environment + ENGLISH, stdin = pathList(toAdd),
