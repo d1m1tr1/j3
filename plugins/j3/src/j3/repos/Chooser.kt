@@ -22,11 +22,12 @@ class ProjectChooser {
 
   fun seen(): Seen = synchronized(lock) { Seen(_filter.value, revision, frontAtChoice) }
 
-  /** A pick of the user: [path] (null for all projects), made with the thread [front] in sight. */
-  fun pick(path: String?, front: String?) = synchronized(lock) {
+  /** A pick of the user: [path] (null for all projects), made with the thread [front] in sight. Returns the chooser as this pick left it. */
+  fun pick(path: String?, front: String?): Seen = synchronized(lock) {
     frontAtChoice = front
     _filter.value = path
     revision++
+    seen()
   }
 
   /** Moves the chooser to [next] when nothing changed it since [seen]. Returns whether it moved. */
@@ -53,6 +54,17 @@ class ProjectChooser {
     if (!follows) return false
     val next = filterAfterFront(front, seen.filter)
     next != seen.filter && follow(seen, next)
+  }
+
+  /**
+   * Carries out a choice seen as [seen], made with the tab [frontBefore] in front: [bring] runs only when the chooser
+   * was not picked or moved since and the same tab is still in front ([frontNow], asked in the same step). A pick that
+   * comes meanwhile waits for this step and then stands. Returns whether [bring] ran.
+   */
+  fun bring(seen: Seen, frontBefore: String?, frontNow: () -> String?, bring: () -> Unit): Boolean = synchronized(lock) {
+    if (revision != seen.revision || frontNow() != frontBefore) return false
+    bring()
+    true
   }
 
   /** Forgets the thread that was in front at the last pick, unless the chooser was picked again since [seen]. */

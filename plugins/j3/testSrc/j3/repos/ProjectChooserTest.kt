@@ -86,17 +86,95 @@ class ProjectChooserTest {
     val checking = java.util.concurrent.CountDownLatch(1)
     // The user brings B forward and picks C while the look at A asks what is in front.
     val user = Thread {
-      checking.await()
-      chooser.pick("/p/c", front = "t-b")
+      if (checking.await(10, java.util.concurrent.TimeUnit.SECONDS)) chooser.pick("/p/c", front = "t-b")
     }
     user.start()
     chooser.look(a, last = null) {
       checking.countDown()
-      Thread.sleep(300)
+      // The pick is proved to have begun inside this look: it waits on the chooser until the look is done.
+      awaitBlocked(user)
       "t-a"
     }
-    user.join()
+    user.join(10_000)
+    assertFalse(user.isAlive)
     assertEquals("/p/c", chooser.filter.value)
     assertEquals("t-b", chooser.seen().frontAtChoice)
+  }
+
+  @Test
+  fun `a pick made since the choice was seen brings nothing forward`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-x")
+    val seen = chooser.seen()
+    chooser.pick("/p/b", front = "t-x")
+    var brought = false
+    assertFalse(chooser.bring(seen, frontBefore = "t-x", frontNow = { "t-x" }) { brought = true })
+    assertFalse(brought)
+  }
+
+  @Test
+  fun `a pick of the same project again since the choice was seen brings nothing forward either`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-x")
+    val seen = chooser.seen()
+    chooser.pick("/p/a", front = "t-x")
+    var brought = false
+    assertFalse(chooser.bring(seen, frontBefore = "t-x", frontNow = { "t-x" }) { brought = true })
+    assertFalse(brought)
+  }
+
+  @Test
+  fun `another tab come to the front since the choice brings nothing forward`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-x")
+    val seen = chooser.seen()
+    var brought = false
+    assertFalse(chooser.bring(seen, frontBefore = "t-x", frontNow = { "t-y" }) { brought = true })
+    assertFalse(brought)
+  }
+
+  @Test
+  fun `a choice that is still the newest, with the same tab in front, brings its thread forward`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-x")
+    val seen = chooser.seen()
+    var brought = false
+    assertTrue(chooser.bring(seen, frontBefore = "t-x", frontNow = { "t-x" }) { brought = true })
+    assertTrue(brought)
+    assertEquals("/p/a", chooser.filter.value)
+  }
+
+  @Test
+  fun `a pick made while the bring checks the front waits for it and then stands`() {
+    val chooser = ProjectChooser()
+    chooser.pick("/p/a", front = "t-x")
+    val seen = chooser.seen()
+    val checking = java.util.concurrent.CountDownLatch(1)
+    val user = Thread {
+      if (checking.await(10, java.util.concurrent.TimeUnit.SECONDS)) chooser.pick("/p/b", front = "t-x")
+    }
+    user.start()
+    var brought = false
+    val done = chooser.bring(seen, frontBefore = "t-x", frontNow = {
+      checking.countDown()
+      awaitBlocked(user)
+      "t-x"
+    }) { brought = true }
+    user.join(10_000)
+    assertFalse(user.isAlive)
+    assertTrue(done)
+    assertTrue(brought)
+    // The pick came after the bring: it is the chooser now, and a bring of the first choice that came later would be refused.
+    assertEquals("/p/b", chooser.filter.value)
+    assertFalse(chooser.bring(seen, frontBefore = "t-x", frontNow = { "t-x" }) {})
+  }
+
+  /** Waits until [thread] waits on a monitor: it has begun what it does and cannot go on. A spin, not a sleep. */
+  private fun awaitBlocked(thread: Thread) {
+    val until = System.nanoTime() + 10_000_000_000L
+    while (thread.state != Thread.State.BLOCKED) {
+      check(System.nanoTime() < until) { "The other thread never waited on the chooser." }
+      Thread.onSpinWait()
+    }
   }
 }

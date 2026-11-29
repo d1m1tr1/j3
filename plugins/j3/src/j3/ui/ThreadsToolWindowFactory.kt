@@ -257,10 +257,12 @@ internal class ThreadsController(private val project: Project, private val scope
   fun showProject(path: String?, bring: Boolean = true) {
     val chosen = path?.trimEnd('/')?.ifEmpty { "/" }
     // The thread in sight at the choice: news of it that comes late does not take the choice back ([j3.repos.chooserFollows]).
-    chooser.pick(chosen, front = visibleId())
+    val front = visibleId()
+    // The pick as it left the chooser, and the tab in front at it: a later pick or another tab makes this bring nothing.
+    val seen = chooser.pick(chosen, front = front)
     refresh()
     scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
-    if (bring && chosen != null) scope.launch(Dispatchers.IO) { bringForward(chosen) }
+    if (bring && chosen != null) scope.launch(Dispatchers.IO) { bringForward(chosen, seen, front) }
   }
 
   /** Whether the thread with this folder as its project has no project, as the file system said once. */
@@ -270,19 +272,26 @@ internal class ThreadsController(private val project: Project, private val scope
   private fun refOf(thread: j3.threads.J3Thread) =
     j3.repos.ThreadRef(thread.id, j3.repos.projectKeyOf(thread.projectPath, scratchOf.computeIfAbsent(thread.projectPath) { Scratch.isScratch(it) }))
 
-  /** Brings the thread of [chosen] that [j3.repos.afterFilterChange] names to the front, when the chooser is still on [chosen] then. */
-  private suspend fun bringForward(chosen: String) {
-    val (open, front) = withContext(Dispatchers.EDT) {
-      if (project.isDisposed) emptyList<String>() to null
-      else com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles.mapNotNull { (it as? ThreadVirtualFile)?.threadId } to visibleId()
+  /**
+   * Brings the thread of [chosen] that [j3.repos.afterFilterChange] names to the front, while the pick [seen] is still
+   * the newest and the tab [frontBefore] that was in front at it still is ([j3.repos.ProjectChooser.bring]).
+   */
+  private suspend fun bringForward(chosen: String, seen: j3.repos.ProjectChooser.Seen, frontBefore: String?) {
+    val open = withContext(Dispatchers.EDT) {
+      if (project.isDisposed) emptyList()
+      else com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles.mapNotNull { (it as? ThreadVirtualFile)?.threadId }
     }
     // The most recently used first: by when each was last looked at.
     val refs = open.mapNotNull { sessions.store.get(it) }.filter { !sessions.isDeleting(it.id) }.sortedByDescending { it.readAt }.map(::refOf)
-    val next = j3.repos.afterFilterChange(chosen, refs, front) ?: return
+    val next = j3.repos.afterFilterChange(chosen, refs, frontBefore) ?: return
     withContext(Dispatchers.EDT) {
-      // The chooser was set again meanwhile, or the thread went: that choice is not this one's to carry out.
-      if (project.isDisposed || projectFilter.value != chosen || sessions.store.get(next) == null || sessions.isDeleting(next)) return@withContext
-      com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(next), true)
+      if (project.isDisposed) return@withContext
+      // A newer pick, another tab in front, or the thread gone: that choice is not this one's to carry out.
+      chooser.bring(seen, frontBefore, ::visibleId) {
+        if (sessions.store.get(next) != null && !sessions.isDeleting(next)) {
+          com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(next), true)
+        }
+      }
     }
   }
 
