@@ -117,10 +117,19 @@ data class ChatState(
   val loading: Boolean = false,
   /** Why the thread could not be read; null when it was. The tab says it in place of the conversation. */
   val readProblem: String? = null,
-)
+) {
+  /**
+   * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
+   * the thread could not be read, since what is shown may not be what the thread holds.
+   */
+  val takesAnswers: Boolean get() = readProblem == null
+}
 
 /** What the tab says when its thread could not be read. */
 const val THREAD_NOT_READ = "This thread could not be read. Close the tab and open it again."
+
+/** What the tab says when its thread was read once and could not be read again: what is shown may be out of date. */
+const val THREAD_NOT_READ_AGAIN = "This thread could not be read again. What is shown may be out of date, and it takes no answer until it is read."
 
 /** What the tab shows before the thread was first read: the empty ground, no text, nothing to send. */
 fun loadingChatState(agentName: String, modes: List<PermissionMode>): ChatState = ChatState(
@@ -236,7 +245,9 @@ class ChatViewModel(
     catch (e: Exception) {
       // The kind of failure only: its message can hold anything.
       com.intellij.openapi.diagnostic.Logger.getInstance(ChatViewModel::class.java).warn("j3 chat: the thread could not be read (${e.javaClass.simpleName})")
-      _state.value.copy(loading = false, readProblem = THREAD_NOT_READ, canSend = false)
+      // Read before: what was shown stays, said to be out of date, and nothing on it can be answered. Never read: nothing is shown.
+      val before = _state.value
+      before.copy(loading = false, readProblem = if (before.loading || before.readProblem == THREAD_NOT_READ) THREAD_NOT_READ else THREAD_NOT_READ_AGAIN, canSend = false, enter = null)
     }
   }
   val state: StateFlow<ChatState> = _state
@@ -394,6 +405,7 @@ class ChatViewModel(
    * buttons. Returns whether the press was taken for the request. The store is asked off the caller's thread.
    */
   fun approveByEnter(seen: EnterApproval): Boolean {
+    if (!_state.value.takesAnswers) return false
     // What the view shows now, read from the state it was given: no question to the store on the UI thread.
     if (_state.value.enter != seen) return false
     // A review comment that waits to go out is a chip of the box, whether the view has drawn it yet or not.
@@ -823,8 +835,11 @@ class ChatViewModel(
   /** The thread's earlier messages for ↑, newest first. */
   fun recall(): List<String> = recallable(_state.value.items)
 
-  fun sendNow(id: String) {
+  /** Sends the waiting message [id] now. False, and nothing is sent, while the thread could not be read. */
+  fun sendNow(id: String): Boolean {
+    if (!_state.value.takesAnswers) return false
     session.sendNow(id)
+    return true
   }
 
   /** Takes a waiting message back for editing; null when it is no longer waiting. */
@@ -843,8 +858,9 @@ class ChatViewModel(
   }
 
   /** Answers the request [permissionKey] as it was drawn at [seenRevision]: see [j3.sessions.answerRequest]. */
-  fun answer(permissionKey: String, choiceId: String?, seenRevision: Int): Job =
-    j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision)
+  fun answer(permissionKey: String, choiceId: String?, seenRevision: Int): Job? =
+    // Null, and nothing answered, while the thread could not be read: the card may not be the request as it is.
+    if (!_state.value.takesAnswers) null else j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision)
 
   /** The thread goes on by itself when the limit that stopped it resets: `continue` is sent then, once. */
   fun continueAtReset() {
@@ -870,8 +886,11 @@ class ChatViewModel(
   private fun now() = System.currentTimeMillis() / 1000
 
   /** Answers the agent's open question. Null [answers] dismiss it without an answer. */
-  fun answerQuestion(key: String, answers: Map<String, List<String>>?) {
+  fun answerQuestion(key: String, answers: Map<String, List<String>>?): Boolean {
+    // Not while the thread could not be read: the question shown may not be the one that waits.
+    if (!_state.value.takesAnswers) return false
     scope.launch { session.answerQuestion(key, answers) }
+    return true
   }
 
   fun selectModel(id: String) {

@@ -108,6 +108,52 @@ class ChatViewModelTest {
     }
   }
 
+  /** A store whose reads of a transcript fail while [broken]: the disk said no. */
+  private class BreakableStore : ThreadStore() {
+    @Volatile var broken = false
+    override fun transcript(id: String): List<TranscriptItem> {
+      if (broken) throw java.io.UncheckedIOException(java.io.IOException("the disk said no"))
+      return super.transcript(id)
+    }
+  }
+
+  @Test
+  fun `a read that fails after a good one keeps what was shown, says so, and takes no answer, no send-now and no message until a read succeeds`() = withTempHome {
+    agentTest { background ->
+      val store = BreakableStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      val model = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background).loaded()
+      model.send("showcase")
+      val waiting = model.await { s -> s.items.any { it is TranscriptItem.Permission && !it.resolved } }
+      val permission = waiting.items.filterIsInstance<TranscriptItem.Permission>().single()
+      model.send("count")
+      val queued = model.await { it.queued.isNotEmpty() }.queued.single()
+      store.broken = true
+      store.update(id) { it.copy(title = "read again") }
+      val stale = model.await { it.readProblem != null }
+      assertEquals(THREAD_NOT_READ_AGAIN, stale.readProblem)
+      // What was read last is still shown; Enter approves nothing.
+      assertTrue(stale.items.any { it.key == permission.key })
+      assertEquals(null, stale.enter)
+      assertFalse(stale.takesAnswers)
+      assertEquals(null, model.answer(permission.key, "allow", permission.revision))
+      assertFalse(model.sendNow(queued.id))
+      assertFalse(model.answerQuestion("any", null))
+      assertFalse(model.send("more"))
+      store.broken = false
+      // Nothing of it reached the session: the request still waits and the message still waits behind the turn.
+      assertTrue((store.transcript(id).first { it.key == permission.key } as TranscriptItem.Permission).resolved.not())
+      assertEquals(listOf(queued.id), session.queued.value.map { it.id })
+      // A read that succeeds gives the buttons back.
+      store.update(id) { it.copy(title = "read once more") }
+      val back = model.await { it.readProblem == null && it.title == "read once more" }
+      assertTrue(back.takesAnswers)
+      assertTrue(model.answer(permission.key, "allow", permission.revision) != null)
+      model.await { s -> !s.running && s.queued.isEmpty() && s.items.count { it is TranscriptItem.UserMessage } == 2 && s.items.last() is TranscriptItem.AgentMessage }
+    }
+  }
+
   @Test
   fun `the first state is loading and holds no text`() {
     val state = loadingChatState("Replay", AgentDefinitions.replay.modes)

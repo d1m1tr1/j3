@@ -263,7 +263,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       if (follow && state.blocks.isNotEmpty()) list.scrollToItem(state.blocks.lastIndex, Int.MAX_VALUE / 2)
     }
     Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { sight.view = it.boundsInWindow().let { bounds -> bounds.top.toInt() to bounds.bottom.toInt() } }) {
-      if (state.readProblem != null) {
+      if (state.readProblem != null && state.items.isEmpty()) {
         Text(state.readProblem!!, color = JewelTheme.globalColors.text.info, modifier = Modifier.align(Alignment.Center))
       }
       else if (state.items.isEmpty()) {
@@ -311,7 +311,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       }
     }
     // The agent's question sits above the composer while the turn waits. The composer stays usable under it.
-    state.question?.let { question -> QuestionPanel(question, state.agentName) { answers -> model.answerQuestion(question.key, answers) } }
+    // Read once and not again: what was read last is shown, said to be out of date, and takes no answer.
+    if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = JewelTheme.globalColors.text.warning)
+    state.question?.let { question -> QuestionPanel(question, state.agentName, state.takesAnswers) { answers -> model.answerQuestion(question.key, answers) } }
     // Since when the card of the request Enter is for can be seen: the end of its block is in the list's window, and
     // this window has the focus. Null while it cannot: Enter then approves nothing.
     state.gone?.let { gone -> GoneFolderBar(gone, model, tab.settle) }
@@ -534,7 +536,7 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
   val colors = JewelTheme.globalColors
   val tool = state.items.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
   planCard(item, tool)?.let { plan ->
-    PlanCardView(plan) { model.answer(item.key, it, item.revision) }
+    PlanCardView(plan, state.takesAnswers) { model.answer(item.key, it, item.revision) }
     return
   }
   val card = approvalCard(item, tool, state.permissionMode, alone = state.openRequests == 1)
@@ -580,7 +582,7 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
            modifier = Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.window), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
     }
     if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (state.takesAnswers) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       for (button in card.buttons) PillButton(button.label, button.primary, button.tip) { model.answer(item.key, button.id, item.revision) }
     }
   }
@@ -589,7 +591,7 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
 /** A plan review: the agent's plan as markdown, and under it the agent's own choices. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PlanCardView(card: PlanCard, onAnswer: (String) -> Unit) {
+private fun PlanCardView(card: PlanCard, answerable: Boolean, onAnswer: (String) -> Unit) {
   val colors = JewelTheme.globalColors
   if (card.outcome != null) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -610,7 +612,7 @@ private fun PlanCardView(card: PlanCard, onAnswer: (String) -> Unit) {
     // Drawn anew for each text: a plan that changed is never shown as it was while the buttons answer the new one.
     if (card.plan.isBlank()) Text("The agent sent no text for its plan.", color = colors.text.info) else androidx.compose.runtime.key(card.plan) { MarkdownMessage(card.plan) }
     if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (answerable) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       for (button in card.buttons) {
         if (button.primary) DefaultButton(onClick = { onAnswer(button.id) }) { Text(button.label) }
         else OutlinedButton(onClick = { onAnswer(button.id) }) { Text(button.label) }

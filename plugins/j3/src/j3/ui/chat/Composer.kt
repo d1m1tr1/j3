@@ -480,7 +480,7 @@ fun Composer(
   }
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
   // What waits behind the running turn, over the box and not in it.
-  for (message in state.queued) QueuedRow(message, { model.sendNow(message.id) }, { editQueued(message.id) }, { model.removeQueued(message.id) })
+  for (message in state.queued) QueuedRow(message, state.takesAnswers, { model.sendNow(message.id) }, { editQueued(message.id) }, { model.removeQueued(message.id) })
   val switch = planSwitch(state.shownModes, state.permissionMode)
   var boxWidth by remember { mutableStateOf(0) }
   val compact = composerCompact(with(androidx.compose.ui.platform.LocalDensity.current) { boxWidth.toDp().value.toInt() }.let { if (boxWidth == 0) 1_000 else it })
@@ -705,7 +705,7 @@ internal fun monotonicMs(): Long = System.nanoTime() / 1_000_000
 
 /** A message that waits behind the running turn: one line in an outline of dashes, and at its right what can be done with it. */
 @Composable
-private fun QueuedRow(message: QueuedMessage, onSendNow: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
+private fun QueuedRow(message: QueuedMessage, answerable: Boolean, onSendNow: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
   val line = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
   val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
   val dim = JewelTheme.globalColors.text.info
@@ -722,9 +722,12 @@ private fun QueuedRow(message: QueuedMessage, onSendNow: () -> Unit, onEdit: () 
     @Composable fun action(label: String, tip: String, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
       org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) { Text(label, color = color, maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onClick)) }
     }
-    action("Send now", "Stop the running turn and send this message now", link, onSendNow)
-    action("Edit", "Edit the queued message (⌥↑)", link, onEdit)
-    action("Remove", "Remove from the queue", dim, onRemove)
+    // While the thread could not be read the row is only shown: what waits may not be what is drawn.
+    if (answerable) {
+      action("Send now", "Stop the running turn and send this message now", link, onSendNow)
+      action("Edit", "Edit the queued message (⌥↑)", link, onEdit)
+      action("Remove", "Remove from the queue", dim, onRemove)
+    }
   }
 }
 

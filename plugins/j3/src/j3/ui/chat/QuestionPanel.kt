@@ -143,7 +143,7 @@ private val DIGITS = listOf(Key.One, Key.Two, Key.Three, Key.Four, Key.Five, Key
  * words, and the way out without an answer. Only [onAnswer] with answers answers it. Null answers dismiss it.
  */
 @Composable
-fun QuestionPanel(question: TranscriptItem.Question, agentName: String, onAnswer: (Map<String, List<String>>?) -> Unit) {
+fun QuestionPanel(question: TranscriptItem.Question, agentName: String, answerable: Boolean, onAnswer: (Map<String, List<String>>?) -> Unit) {
   val colors = JewelTheme.globalColors
   val amber = j3.ui.statusColor(j3.ui.ThreadStatus.QUESTION)
   var draft by remember(question.key) { mutableStateOf(QuestionDraft()) }
@@ -215,7 +215,8 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, onAnswer
       }
     }
     autoAnswerLine(agentName, question.autoAnswerAt, now)?.let { Text(it, color = colors.text.warning) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    // While the thread could not be read the question is only shown: the one that waits may be another.
+    if (answerable) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       if (last) DefaultButton(onClick = { onAnswer(answersOf(fields, draft)) }, enabled = canSubmit(fields, draft)) { Text("Submit") }
       else DefaultButton(onClick = { draft = draft.copy(index = index + 1) }) { Text("Next question") }
       if (index > 0) OutlinedButton(onClick = { draft = draft.copy(index = index - 1) }) { Text("Previous") }

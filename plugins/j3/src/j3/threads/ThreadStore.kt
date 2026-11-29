@@ -27,7 +27,7 @@ import kotlin.io.path.readText
  * The transcript file is append-only, one item per line; a later line with the same key replaces the earlier one when
  * it is read back, and a crash can damage the last line at most. Transcripts are kept in memory once read.
  */
-class ThreadStore(
+open class ThreadStore(
   private val root: Path = J3Paths.threads(),
   /** Removes the snapshots a thread left in its repository. Runs git: [delete] is not called on the UI thread. */
   private val deleteCheckpoints: (J3Thread) -> Unit = ::deleteCheckpointsOf,
@@ -170,7 +170,7 @@ class ThreadStore(
    * Items in the order they first appeared, each in its latest version. Lines that cannot be read are skipped.
    * Takes the lock and reads the file only for a transcript that is not in memory yet.
    */
-  fun transcript(id: String): List<TranscriptItem> = shown[id] ?: synchronized(lock) { loaded(id).values.toList() }
+  open fun transcript(id: String): List<TranscriptItem> = shown[id] ?: synchronized(lock) { loaded(id).values.toList() }
 
   /**
    * The transcript for one look at it. Unlike [transcript] it does not keep in memory a transcript that was not
