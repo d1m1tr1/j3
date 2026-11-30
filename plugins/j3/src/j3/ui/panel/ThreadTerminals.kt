@@ -230,10 +230,11 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         }
         // The end is said once, when the process is gone. A terminal closed before that says only that the command stops.
         val ending = RunEnding(stopping = { fileTaken(); stopping() }) { exit, text ->
-          fileTaken().thenAccept { left ->
+          // Never on the thread that said the end, which can be the UI thread: the folder is looked at here.
+          fileTaken().thenAcceptAsync({ left ->
             val there = stillProven(runCatching { Path.of(start.folder).toRealPath().toString() }.getOrNull(), start.folder)
             if (nothingRan(exit, left, there)) ended(RUN_GONE_EXIT, RUN_GONE) else ended(exit, text)
-          }
+          }, com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService())
         }
         // From here the end takes the file. A terminal that is closed gives its command up at once, also while its process is still awaited.
         handed = true
@@ -258,7 +259,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         scope.launch {
           kotlinx.coroutines.delay(2 * SHELL_START_WAIT_MS)
           // No process came: the terminal is closed, so that none comes later and runs the command after its end was said.
+          // Asked again on the UI thread, where a process arrives: one that came in this moment is waited for, and its end is its own to say.
           if (entry.widget.widget.ttyConnector == null) withContext(Dispatchers.EDT) {
+            if (entry.widget.widget.ttyConnector != null) return@withContext
             book.close(threadId, entry.id)
             ending.gone(null, "")
           }

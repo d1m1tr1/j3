@@ -200,6 +200,9 @@ class Attached(val attachments: List<Attachment>, val facts: Map<String, Attachm
  * The chat tab without its drawing: turns the store and the session into one [ChatState] and passes the user's
  * actions on. Holds no Compose types, so it is tested without a window.
  */
+/** The file work of the cards that comes from outside a tab runs in the order it was asked for: `Stopping` before `Ended`. */
+private val CARD_WORK = Dispatchers.IO.limitedParallelism(1)
+
 /** How often a view that shows no `Added …` line looks whether it does now. */
 private const val ADDED_LOOK_MS = 30_000L
 
@@ -251,18 +254,19 @@ class ChatViewModel(
     val terminal = runTerminal ?: return@launch
     val item = runItem(key) ?: return@launch
     if (!runCards.apply(threadId, key, j3.threads.RunEvent.Run(System.currentTimeMillis()))) return@launch
-    // What the terminal says comes on any thread: the log of the thread is written off the UI thread.
+    // What the terminal says comes on any thread, and at any time: the log of the thread is written off the UI
+    // thread, and not in the scope of this tab, which may be closed before the command has ended.
     terminal.run(threadId, key, item.command, item.folder, { problem ->
-      if (problem != null) scope.launch(Dispatchers.IO) {
+      if (problem != null) afterDrop {
         if (runCards.apply(threadId, key, j3.threads.RunEvent.NotStarted)) {
           store.append(threadId, TranscriptItem.Notice("$key-not-run", "The command was not run: $problem.", isError = true))
         }
       }
     }, {
       // The terminal was closed and the process may still run: the card stops, and offers nothing until the process is gone.
-      scope.launch(Dispatchers.IO) { runCards.apply(threadId, key, j3.threads.RunEvent.Closing) }
+      afterDrop { runCards.apply(threadId, key, j3.threads.RunEvent.Closing) }
     }) { exit, output ->
-      scope.launch(Dispatchers.IO) { runCards.apply(threadId, key, j3.threads.RunEvent.Finished(exit, j3.threads.runTail(output))) }
+      afterDrop { runCards.apply(threadId, key, j3.threads.RunEvent.Finished(exit, j3.threads.runTail(output))) }
     }
   }
 
@@ -840,12 +844,13 @@ class ChatViewModel(
   }
 
   /**
-   * Runs the file work that follows a message leaving the queue (the card of a result gets its result back, which
-   * is written to the thread's log) off the thread that dropped it: Edit and Remove are pressed on the UI thread.
-   * Not in the scope of this tab: the queue outlives it. A seam for tests.
+   * Runs the file work of a card "Run this yourself" that does not come from a press in this tab: a message that
+   * leaves the queue gives the card its result back, and a terminal says that a command stops or has ended. It is
+   * written to the thread's log off the thread that said so, one piece after the other, and not in the scope of
+   * this tab: the queue and the command outlive it. A seam for tests.
    */
   @OptIn(DelicateCoroutinesApi::class)
-  internal var afterDrop: (() -> Unit) -> Unit = { work -> kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) { work() } }
+  internal var afterDrop: (() -> Unit) -> Unit = { work -> kotlinx.coroutines.GlobalScope.launch(CARD_WORK) { work() } }
 
   /** For tests: runs after a message was checked and before it reaches the gate. */
   internal var beforeSubmit: (() -> Unit)? = null

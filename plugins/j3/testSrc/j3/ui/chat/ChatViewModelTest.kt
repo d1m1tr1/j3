@@ -137,6 +137,32 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `the end of a command reaches its card also when the tab that started it is closed`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      class Said(val stopping: () -> Unit, val ended: (Int?, String) -> Unit)
+      val said = kotlinx.coroutines.CompletableDeferred<Said>()
+      val terminal = RunTerminal(run = { _, _, _, _, started, stopping, ended -> started(null); said.complete(Said(stopping, ended)) }, show = { _, _ -> })
+      val tab = CoroutineScope(background.coroutineContext + kotlinx.coroutines.Job())
+      val model = ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, tab, runTerminal = terminal).loaded()
+      val cards = j3.threads.RunYourselfCards.of(store)
+      val key = cards.offer(id, "sleep 30", "/tmp", "why")!!
+      fun state() = j3.threads.runState(store.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().single())
+      model.runYourself(key).join()
+      val terminalSays = withTimeout(5_000) { said.await() }
+      // The tab is closed while the command runs. Then its terminal is closed, and later the process is gone.
+      tab.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+      terminalSays.stopping()
+      withTimeout(5_000) { while (state() !is j3.threads.RunYourself.Stopping) kotlinx.coroutines.delay(10) }
+      terminalSays.ended(143, "")
+      withTimeout(5_000) { while (state() !is j3.threads.RunYourself.Ended) kotlinx.coroutines.delay(10) }
+      assertEquals(j3.threads.RunYourself.Ended(143, ""), state())
+    }
+  }
+
+  @Test
   fun `a settled thread takes no message from its box, by Send or by Steer, and says so to the box`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
