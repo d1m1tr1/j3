@@ -89,9 +89,6 @@ import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 
-/** Until j3 writes an approved plan to a file (the next task of its plan), the note does not say that it will. */
-const val PLAN_IS_SAVED = false
-
 /** How often, at most, the conversation of the thread in front is read again for its plan while an agent writes. */
 private const val PLAN_EVERY_MS = 300L
 
@@ -99,7 +96,39 @@ private const val PLAN_EVERY_MS = 300L
  * What the Plan window shows: the [plan] of the thread [threadId] that is in front, what stands beside the title
  * ([header]), the [note] under the steps, and the [foot]. Made of one reading of the conversation, off the UI thread.
  */
-data class PlanFront(val threadId: String, val plan: ThreadPlan, val header: String, val note: String, val foot: PlanFoot)
+data class PlanFront(
+  val threadId: String, val plan: ThreadPlan, val header: String, val note: String, val foot: PlanFoot,
+  /** Every draft of the thread, in order, for Plan history. */
+  val drafts: List<j3.ui.chat.PlanDraft> = emptyList(),
+  /** The folder the thread works in, where its plans are saved, and its project. */
+  val folder: String = "", val project: String = "",
+)
+
+/** Which of the two actions of the header are there: [open] the plan as a file, and its [history]. */
+data class PlanActions(val open: Boolean, val history: Boolean)
+
+/**
+ * The actions of the header for what the window shows. A plan that is steps only is no text to open, and has no
+ * history: both are there for a thread with a draft. With nothing in front there is neither.
+ */
+fun planActions(front: PlanFront?): PlanActions = PlanActions(open = front?.plan?.draft != null, history = front?.drafts?.isNotEmpty() == true)
+
+/** What opening a draft opens. */
+sealed interface OpenPlan {
+  /** The file the approved draft was written to, from the top of the thread's folder: a read-only tab of that file. */
+  data class Saved(val relative: String) : OpenPlan
+
+  /** The text of the draft in a read-only tab called [name], with no file on disk. */
+  data class Text(val name: String, val text: String) : OpenPlan
+}
+
+/**
+ * What "Open the plan as a file" opens for [draft]: its file, when it was approved and written to one; else its
+ * text, in a tab that has no file. Nothing is written for a plan the user has not approved.
+ */
+fun openPlan(draft: j3.ui.chat.PlanDraft): OpenPlan =
+  draft.savedAs?.takeIf { draft.state == j3.ui.chat.DraftState.APPROVED }?.let { OpenPlan.Saved(it) } ?: OpenPlan.Text(j3.ui.chat.draftTabName(draft), draft.text)
+
 
 /**
  * The Plan window's content for the thread in front: [thread] with its conversation [items] as they are kept, and
@@ -111,7 +140,10 @@ fun planFront(thread: J3Thread?, items: List<TranscriptItem>, agent: AgentDefini
   val plan = threadPlan(visibleItems(items)) ?: return null
   // An agent nobody knows says nothing about its answers: as one the user added.
   val known = agent ?: AgentDefinition(thread.agentId, thread.agentId) { error("not an agent to start") }
-  return PlanFront(thread.id, plan, planHeader(plan), planNote(plan, plan.draft?.savedAs, saves = PLAN_IS_SAVED), planFoot(plan, known, thread.permissionMode, thread.modeBeforePlan))
+  return PlanFront(
+    thread.id, plan, planHeader(plan), planNote(plan, plan.draft?.savedAs), planFoot(plan, known, thread.permissionMode, thread.modeBeforePlan),
+    drafts = j3.ui.chat.planDrafts(visibleItems(items)), folder = thread.workDir, project = thread.projectPath,
+  )
 }
 
 /**
@@ -152,6 +184,27 @@ internal class PlanWindowFollow(private val project: Project, private val scope:
     }
   }
 
+  /** The tabs of the drafts that are in no file, by thread and review: a draft that is opened again comes to the front. On the UI thread only. */
+  private val draftTabs = HashMap<String, j3.ui.files.PlanDraftFile>()
+
+  /**
+   * Opens [draft] of the thread [threadId], which is the one in front: the file it was saved to, as a read-only tab,
+   * or its text in a tab that has no file ([openPlan]). A file that is gone, or that is not inside the thread's
+   * folder any more, links followed, is not opened: the text is. Nothing is written.
+   */
+  fun open(threadId: String, draft: j3.ui.chat.PlanDraft) {
+    scope.launch(Dispatchers.EDT) {
+      val held = _front.value?.takeIf { it.threadId == threadId } ?: return@launch
+      val what = openPlan(draft)
+      val opened = what is OpenPlan.Saved && held.folder.isNotEmpty() &&
+                   j3.ui.right.openInEditor(project, held.folder, what.relative, owner = j3.ui.files.Owner(threadId, held.project, held.folder)) { _front.value?.threadId == threadId }
+      if (opened || project.isDisposed) return@launch
+      val key = "$threadId/${draft.key}"
+      val file = draftTabs[key]?.takeIf { it.isValid && it.draft == draft.text } ?: j3.ui.files.PlanDraftFile(j3.ui.chat.draftTabName(draft), draft.text).also { draftTabs[key] = it }
+      com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(file, true)
+    }
+  }
+
   /** Puts the window on its stripe or takes it off, as [front] says. On the UI thread. */
   fun showOnStripe() {
     if (project.isDisposed) return
@@ -188,6 +241,43 @@ internal class PlanWindowFactory : ToolWindowFactory, DumbAware {
     }
     // Beside the title, dim: `draft 1 · 0 of 4`.
     (toolWindow as? ToolWindowEx)?.setTabActions(DimTitleAction { follow.front.value?.header })
+    // What the window shows now, and nothing of a thread that is no longer in front.
+    fun shown(): PlanFront? = frontFor(controller.visible.value, follow.front.value)
+    val open = object : com.intellij.openapi.project.DumbAwareAction("Open the Plan as a File", "Open the plan as a file", J3Icons.OpenPlan) {
+      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+      override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        e.presentation.isEnabledAndVisible = planActions(shown()).open
+      }
+
+      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        val now = shown() ?: return
+        now.plan.draft?.let { follow.open(now.threadId, it) }
+      }
+    }
+    val history = object : com.intellij.openapi.project.DumbAwareAction("Plan History", "Plan history", J3Icons.PlanHistory) {
+      override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
+      override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        e.presentation.isEnabledAndVisible = planActions(shown()).history
+      }
+
+      override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        val now = shown() ?: return
+        val zone = java.time.ZoneId.systemDefault()
+        val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
+        // The newest draft first. A row opens its draft: the file of an approved one, the text of any other.
+        for (draft in j3.ui.chat.planHistory(now.drafts)) group.add(object : com.intellij.openapi.project.DumbAwareAction(j3.ui.chat.historyRow(draft, zone)) {
+          init {
+            templatePresentation.setText(j3.ui.chat.historyRow(draft, zone), false)
+          }
+
+          override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = follow.open(now.threadId, draft)
+        })
+        val popup = j3.ui.selectPopup(null, group, e.dataContext)
+        val from = e.inputEvent?.component
+        if (from != null && from.isShowing) popup.showUnderneathOf(from) else popup.showInBestPositionFor(e.dataContext)
+      }
+    }
+    toolWindow.setTitleActions(listOf(open, history))
   }
 }
 

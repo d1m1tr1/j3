@@ -203,8 +203,7 @@ fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?, dr
   val default = item.choices.firstOrNull { it.allows && it.once }
   val ordered = listOfNotNull(default) + item.choices.filter { it.allows && it != default } + item.choices.filter { !it.allows }
   val chosen = item.choices.firstOrNull { it.id == item.chosenId }
-  // The plan is the text of the tool call. A request without a tool call has only its own words after the question.
-  val plan = if (tool != null) tool.output.orEmpty() else item.title.lines().drop(1).joinToString("\n")
+  val plan = planText(item, tool)
   // A character that is not drawn stands in the plan as its number. A tab stays: it is the indent of code.
   val shown = visible(plan, tabs = true)
   val (title, body) = planTitle(shown)
@@ -220,6 +219,13 @@ fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?, dr
     },
   )
 }
+
+/**
+ * The plan of the review [item] as the agent sent it: the text of its [tool] call. A request without a tool call
+ * has only its own words after the question.
+ */
+fun planText(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?): String =
+  if (tool != null) tool.output.orEmpty() else item.title.lines().drop(1).joinToString("\n")
 
 /** The kinds of request that j3 has a heading of its own for. */
 private val NAMED_KINDS = setOf("execute", "edit", "delete", "move", "read")

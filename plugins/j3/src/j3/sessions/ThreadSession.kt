@@ -1610,7 +1610,44 @@ class ThreadSession(
         }
         markResolved(permissionKey, given, automatic = false)
         workingIfNothingIsOpen()
+        // The agent has the approval of its plan: the plan is written to a file of the thread's folder, off this thread.
+        // A plan that was refused, dismissed or stopped is written nowhere.
+        if (accepted != null && given != null && savesPlans) planSave = scope.launch(Dispatchers.IO) { savePlanOf(permissionKey) }
       }
+    }
+  }
+
+  /** A seam for tests: whether an approved plan is written to a file. */
+  @Volatile internal var savesPlans = true
+
+  /** A seam for tests: the day a plan's file is named by. */
+  @Volatile internal var planDay: () -> java.time.LocalDate = { java.time.LocalDate.now() }
+
+  /** The writing of the plan that was approved last, for a test to wait for. */
+  @Volatile internal var planSave: Job? = null
+
+  /**
+   * Writes the plan of the approved review [key] to a new file in `docs/plans` of the folder the thread works in
+   * ([savePlanNamed]): never outside that folder, never over a file. The review then says where its plan is
+   * ([TranscriptItem.Permission.savedAs]), and the conversation says it too, or says why nothing was written. The
+   * approval stands either way. Nothing of the plan is logged.
+   */
+  private suspend fun savePlanOf(key: String) = withContext(NonCancellable) {
+    val thread = store.get(threadId) ?: return@withContext
+    val items = store.transcript(threadId)
+    val item = items.firstOrNull { it.key == key } as? TranscriptItem.Permission ?: return@withContext
+    val raw = j3.ui.chat.planText(item, items.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall)
+    // A review with no text of its own: the steps the agent listed, as the Plan window shows them.
+    val steps = if (raw.isNotBlank()) emptyList() else j3.ui.chat.threadPlan(j3.threads.visibleItems(items))?.steps.orEmpty()
+    val text = planFileText(raw, steps, thread.title)
+    val saved = if (text.isEmpty()) PlanSaved.NotSaved(PLAN_EMPTY)
+                else savePlanNamed(java.nio.file.Path.of(thread.workDir), planDay(), j3.ui.chat.planTitle(raw).first ?: thread.title, text)
+    // One step with every other writing of the card.
+    synchronized(transcriptOrder) {
+      if (saved is PlanSaved.Saved) {
+        (store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Permission)?.let { store.append(threadId, it.copy(savedAs = saved.relative)) }
+      }
+      store.append(threadId, TranscriptItem.Notice("plan-saved-$key", planSavedNotice(saved), isError = saved is PlanSaved.NotSaved))
     }
   }
 

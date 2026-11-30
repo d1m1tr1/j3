@@ -32,7 +32,7 @@ fun planDrafts(items: List<TranscriptItem>): List<PlanDraft> {
       else -> DraftState.SENT_BACK
     }
     number++
-    drafts += PlanDraft(number, item.key, card.plan, state, tool?.startedAt, null)
+    drafts += PlanDraft(number, item.key, card.plan, state, tool?.startedAt, item.savedAs.takeIf { state == DraftState.APPROVED })
     // After an approval the next planning starts again at draft 1.
     if (state == DraftState.APPROVED) number = 0
   }
@@ -125,3 +125,28 @@ fun planBody(body: String): PlanBody {
   if (block.none { LIST_ITEM.containsMatchIn(it) } || !LIST_ITEM.containsMatchIn(block.first())) return whole
   return PlanBody(head.joinToString("\n"), tail.joinToString("\n"))
 }
+
+/**
+ * A draft in the list of Plan history: `draft 2 · 14:02 · open`, `draft 1 · 13:40 · sent back`,
+ * `draft 1 · 13:12 · approved · docs/plans/<name>`, `draft 1 · dismissed`. The time is when the draft arrived, by
+ * the clock of [zone], and is left out when it is not known.
+ */
+fun historyRow(draft: PlanDraft, zone: java.time.ZoneId): String = listOfNotNull(
+  "draft ${draft.number}",
+  draft.at?.let { HISTORY_TIME.format(java.time.Instant.ofEpochMilli(it).atZone(zone)) },
+  when (draft.state) {
+    DraftState.OPEN -> "open"
+    DraftState.APPROVED -> "approved"
+    DraftState.SENT_BACK -> "sent back"
+    DraftState.DISMISSED -> "dismissed"
+  },
+  draft.savedAs?.takeIf { draft.state == DraftState.APPROVED },
+).joinToString(" · ")
+
+private val HISTORY_TIME = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+
+/** The name of the tab that shows a draft which is in no file: `Plan · draft 1.md`. */
+fun draftTabName(draft: PlanDraft): String = "Plan · draft ${draft.number}.md"
+
+/** The drafts as Plan history lists them: the newest first. */
+fun planHistory(drafts: List<PlanDraft>): List<PlanDraft> = drafts.asReversed().toList()

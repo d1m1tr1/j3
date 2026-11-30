@@ -26,6 +26,10 @@ internal object J3Icons {
   val NewThread: Icon = icon("newThread")
   val Comment: Icon = icon("comment")
 
+  /** The header of the Plan window: the plan in a tab, and the drafts of the thread. */
+  val OpenPlan: Icon = icon("openPlan")
+  val PlanHistory: Icon = icon("planHistory")
+
   /** An arrow to the right: the next changed file, where a button has no room for its words. */
   val NextFile: Icon = icon("nextFile")
 
