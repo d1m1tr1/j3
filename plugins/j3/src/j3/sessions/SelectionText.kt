@@ -32,3 +32,6 @@ fun withSelections(selections: List<SelectionPayload>, text: String): String {
   val typed = text.trim()
   return (listOf(head) + blocks + (if (typed.isEmpty()) emptyList() else listOf(typed))).joinToString("\n\n")
 }
+
+/** What a thread says when a message came with selections of a folder the thread no longer works in. */
+const val SELECTION_NOT_SENT = "The selection was not sent with this message: the thread works in another folder now."

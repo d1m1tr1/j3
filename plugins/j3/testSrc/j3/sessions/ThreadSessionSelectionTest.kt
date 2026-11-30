@@ -125,4 +125,21 @@ class ThreadSessionSelectionTest {
       turn.join()
     }
   }
+
+  @Test
+  fun `selections of a folder the thread no longer works in when its turn starts do not go, and the thread says so`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "fake", null, "New thread").id
+      val session = ThreadSession(id, store, fake, background)
+      // Taken while the thread was in another project: it was moved before the session had the message.
+      session.send(Message("rename these", selections = picked, selectionsFolder = "/tmp/elsewhere"))
+      assertEquals(listOf("rename these"), heard.toList())
+      assertTrue(store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().single().selections.isEmpty())
+      assertEquals(listOf(SELECTION_NOT_SENT), store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text })
+      // Of the folder the thread works in, with or without a slash at its end, they go.
+      session.send(Message("and these", selections = picked, selectionsFolder = "/tmp/"))
+      assertEquals(withSelections(picked, "and these"), heard.last())
+    }
+  }
 }

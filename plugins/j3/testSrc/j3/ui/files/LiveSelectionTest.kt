@@ -284,4 +284,53 @@ class LiveSelectionTest {
     changed.add("x"); changed.remove("x")
     assertTrue(changed.drain().isEmpty())
   }
+
+  @Test
+  fun `what is pinned in one folder says nothing of the same lines in another - they are shown, pinned and sent on their own`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "src/a.kt", 3, 5)
+    held.pin("t1", SelectionPayload("src/a.kt", 3, 5, "of A"), folder = "/code/a")
+    // The thread works in B now, and the same lines of B's file are selected: not hidden by the pin of A.
+    held.set("ed1", a, folder = "/code/b") { "of B" }
+    assertEquals(a, held.shown("t1", "/code/b"))
+    // Pinned in B too: beside the one of A, which is not replaced.
+    assertTrue(held.pin("t1", SelectionPayload("src/a.kt", 3, 5, "of B"), folder = "/code/b"))
+    assertEquals(listOf("of A") to listOf("of B"), held.pinned("t1", "/code/a").map { it.text } to held.pinned("t1", "/code/b").map { it.text })
+    // A pin of A that comes back from a message that did not go does not touch what is of B.
+    val live = LiveSelection("t1", "src/c.kt", 1, 1)
+    held.set("ed1", live, folder = "/code/b") { "c" }
+    held.unpin("t1", a.key)
+    held.pin("t1", SelectionPayload("src/c.kt", 1, 1, "old"), folder = "/code/a")
+    assertEquals(live, held.shown("t1", "/code/b"))
+    assertEquals(listOf("c"), held.take("t1", "/code/b").payloads.map { it.text })
+  }
+
+  @Test
+  fun `what a selection holds is not let go while a message reads it, also when the selection changes in that moment`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "src/a.kt", 3, 5)
+    val released = java.util.concurrent.atomic.AtomicInteger()
+    held.set("ed1", a, release = { released.incrementAndGet() }) {
+      // While the text is read, the editor's selection becomes another one.
+      held.set("ed1", a.copy(endLine = 9)) { "b" }
+      if (released.get() == 0) "text a" else null
+    }
+    assertEquals(listOf("text a"), held.take("t1").payloads.map { it.text })
+    // Let go once the reading is over, once.
+    assertEquals(1, released.get())
+    assertEquals(a.copy(endLine = 9), held.shown("t1"))
+    held.clear("ed1")
+    assertEquals(1, released.get())
+  }
+
+  @Test
+  fun `the bar of a file's tab names only a selection that will go - not one of a folder its thread has left`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "src/a.kt", 3, 5)
+    held.set("ed1", a, folder = "/code/a") { "a" }
+    assertEquals(a, held.shownWhere({ "/code/a/" }) { it == "ed1" })
+    assertNull(held.shownWhere({ "/code/b" }) { it == "ed1" })
+    assertNull(held.shownWhere({ null }) { it == "ed1" })
+    assertNull(held.shownWhere({ "/code/a" }) { it == "ed2" })
+  }
 }

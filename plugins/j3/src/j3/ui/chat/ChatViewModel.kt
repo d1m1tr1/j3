@@ -667,6 +667,8 @@ class ChatViewModel(
     // What is selected in the files of this thread, taken in the gate with the message and given back when it does not go.
     val picked = java.util.concurrent.atomic.AtomicReference<j3.ui.files.TakenSelections?>(null)
     val unpick = { picked.getAndSet(null)?.let { selections.giveBack(threadId, it) }; Unit }
+    // The folder the thread works in as the selections are taken: the session sends them only to a thread that is still there.
+    var pickedIn: String? = null
     val passed = try {
       beforeSubmit?.invoke()
       gate.submit(seen) {
@@ -674,11 +676,11 @@ class ChatViewModel(
         if (!admit()) false
         else if (steer) {
           handed = true
-          if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir))
+          if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }))
           // Handed to the session in the gate: a tab that closes after this has sent it, and one that closed before sends
           // nothing. The session asks the agent and waits for its answer on its own.
           val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it },
-                                         selections = picked.get()?.payloads.orEmpty(), dropped = unpick)
+                                         selections = picked.get()?.payloads.orEmpty(), dropped = unpick, selectionsFolder = pickedIn)
           // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
           if (sent != j3.review.Sent.NOTHING) clearDraft() else unpick()
           sent != j3.review.Sent.NOTHING
@@ -686,8 +688,8 @@ class ChatViewModel(
         else {
           handed = true
           // A start nobody pressed for takes no selection with it, and neither does a command of the agent.
-          if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir))
-          handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), unpick) { afterwards += it }.also { if (!it) unpick() }
+          if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }))
+          handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick) { afterwards += it }.also { if (!it) unpick() }
         }.also { sent ->
           // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
           if (sent) synchronized(draftLock) { leftBox = Draft(text, attachments) }
@@ -747,12 +749,12 @@ class ChatViewModel(
    */
   private fun handOver(
     text: String, attachments: List<Attachment>, taken: j3.review.TakenComments, seen: Long, byItself: Boolean,
-    picked: List<j3.sessions.SelectionPayload>, unpick: () -> Unit, later: (() -> Unit) -> Unit,
+    picked: List<j3.sessions.SelectionPayload>, pickedIn: String?, unpick: () -> Unit, later: (() -> Unit) -> Unit,
   ): Boolean {
     // A first message whose worktree cannot be made comes back: to the draft, and to the box when there is one.
     // Asked before the message is handed over: it can come back at any moment after that.
     val firstOfProject = noThreadYet
-    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = unpick,
+    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = unpick, selectionsFolder = pickedIn,
                                    notStarted = { _, whole -> unpick(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
     // itself, only the writing that was sent is cleared: words typed while it left stay.

@@ -75,11 +75,13 @@ fun sendTaken(
   /** What was selected in files and goes with the message; [dropped] is called when the message will never reach the agent. */
   selections: List<j3.sessions.SelectionPayload> = emptyList(),
   dropped: () -> Unit = {},
+  /** The folder the thread worked in when [selections] were taken. */
+  selectionsFolder: String? = null,
 ): Sent {
   val pending = taken.pending
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return Sent.NOTHING
   val ids = taken.ids
-  val message = Message(formatReview(pending, text), attachments, selections)
+  val message = Message(formatReview(pending, text), attachments, selections, selectionsFolder)
   // The session says whether the message is waiting or going out. Whatever happens to the file, the promise ends
   // there: a comment that could not be deleted shows up again instead of staying hidden for good.
   val inText = java.util.concurrent.atomic.AtomicBoolean(false)

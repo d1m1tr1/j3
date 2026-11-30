@@ -121,7 +121,11 @@ data class Attachment(val path: String, val name: String, val kind: AttachmentKi
  * What the user sends: text and the files attached to it. [selections] is what was selected in files and goes with
  * the text; the session writes it in front of the text, and a message that goes to an agent has none.
  */
-data class Message(val text: String, val attachments: List<Attachment> = emptyList(), val selections: List<j3.sessions.SelectionPayload> = emptyList())
+data class Message(
+  val text: String, val attachments: List<Attachment> = emptyList(), val selections: List<j3.sessions.SelectionPayload> = emptyList(),
+  /** The folder the thread worked in when [selections] were taken; null for not said. They go only to a thread that still works there. */
+  val selectionsFolder: String? = null,
+)
 
 /** What an agent takes in a message beside text. A link to a file is part of the protocol's base; images are not. */
 data class PromptCapabilities(val images: Boolean = false, val files: Boolean = true)
