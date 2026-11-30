@@ -236,14 +236,6 @@ fun Composer(
   // Of no turn yet: a thread whose last turn has no time of its end is a turn too.
   var suggestingOf by remember { mutableStateOf<Any?>(NO_TURN_YET) }
   val pressed = remember { MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST) }
-  LaunchedEffect(state.suggestionsOf, state.suggestions) {
-    if (suggestingOf != state.suggestionsOf) {
-      suggestingOf = state.suggestionsOf
-      // With something in the prompt when the turn ends, the user is writing their own: nothing is suggested for this turn.
-      suggesting = Suggesting(state.suggestions).edited(input.text.toString())
-    }
-    else suggesting = suggesting.withAll(state.suggestions)
-  }
   // Every change of the prompt that is no take of a suggestion is the user's: typing, a paste, a prompt called back.
   LaunchedEffect(Unit) { snapshotFlow { input.text.toString() }.collect { suggesting = suggesting.edited(it) } }
   // While a clone makes the folder there is nothing to attach from it and no place to start in.
@@ -266,6 +258,15 @@ fun Composer(
       delay(REFUSAL_SHOWN_MS)
       refusal = null
     }
+  }
+  LaunchedEffect(state.suggestionsOf, state.suggestions) {
+    if (suggestingOf != state.suggestionsOf) {
+      suggestingOf = state.suggestionsOf
+      // With something in the prompt when the turn ends, the user is writing their own: nothing is suggested for this turn.
+      // And with a file attached, it has what it needs too.
+      suggesting = Suggesting(state.suggestions).edited(input.text.toString()).let { if (attachments.isNotEmpty()) it.attached() else it }
+    }
+    else suggesting = suggesting.withAll(state.suggestions)
   }
   // Whatever attaches something, a file picked, a paste that became a chip, a draft that came back with its files: the suggested message goes for this turn.
   LaunchedEffect(attachments) { if (attachments.isNotEmpty()) suggesting = suggesting.attached() }

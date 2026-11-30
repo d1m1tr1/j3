@@ -94,7 +94,8 @@ class SuggestionTest {
     }
     for (command in listOf("npm install", "git status", "cat latest.txt", "echo contest", "ls tests", "")) assertFalse(isTestCommand(command), command)
     // Words about tests are no command that runs them: only a line that begins with a program that runs tests is one.
-    for (title in listOf("Read test configuration", "Run the test suite", "Verify changes", "test", "Edit src/test/Foo.kt", "grep -r test src")) assertFalse(isTestCommand(title), title)
+    for (title in listOf("Read test configuration", "Run the test suite", "Verify changes", "test", "Edit src/test/Foo.kt", "grep -r test src", "npm install test", "yarn add jest", "go build ./test", "make install")) assertFalse(isTestCommand(title), title)
+    assertTrue(isTestCommand("./gradlew :app:test"))
     // As an agent may write its command: in the marks of code, behind a change of folder, with a variable set.
     for (command in listOf("`npm test`", "cd app && npm test", "CI=1 pnpm test", "python -m pytest -q", "php artisan test", "bundle exec rspec")) assertTrue(isTestCommand(command), command)
   }

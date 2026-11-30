@@ -256,6 +256,7 @@ class ChatViewModel(
   /** What [uncommitted] said for the turn that ended at the moment and in the folder of its key; null before it said anything. */
   @Volatile private var uncommittedSaid: Pair<String, Boolean?>? = null
   @Volatile private var uncommittedAsked: String? = null
+  private val uncommittedLock = Any()
 
   /** What [uncommitted] said of [thread] after its last turn; null while it is not known. Asks, once for a turn, when it was not asked. */
   private fun uncommittedAfterTurn(thread: J3Thread, running: Boolean): Boolean? {
@@ -263,13 +264,15 @@ class ChatViewModel(
     if (running || thread.outcome == null) return null
     val key = "${thread.finishedAt}:${thread.workDir}"
     uncommittedSaid?.takeIf { it.first == key }?.let { return it.second }
-    if (uncommittedAsked != key) {
-      uncommittedAsked = key
+    val ask = synchronized(uncommittedLock) { (uncommittedAsked != key).also { if (it) uncommittedAsked = key } }
+    if (ask) {
       scope.launch(Dispatchers.IO) {
         val said = runCatching { reader(thread.workDir) }.getOrNull()
-        // Only what was asked last is kept: an older answer that comes later is of a turn before.
-        if (uncommittedAsked != key) return@launch
-        uncommittedSaid = key to said
+        // Only what was asked last is kept, looked at and kept in one step: an older answer that comes later is of a turn before.
+        synchronized(uncommittedLock) {
+          if (uncommittedAsked != key) return@launch
+          uncommittedSaid = key to said
+        }
         // Only a yes changes what is shown.
         if (said == true) refresh()
       }

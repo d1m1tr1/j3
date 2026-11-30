@@ -99,23 +99,33 @@ fun suggestionDrawn(text: String): String = if (text.length <= SUGGESTION_DRAWN)
 /** What a screen reader hears for a suggestion. */
 fun suggestionSpoken(text: String): String = "Suggestion: $text. Tab to take it."
 
-/** A program that runs tests when it is told to, at the start of a command line. */
-private val RUNNER = Regex("^(npm|pnpm|yarn|npx|bun|bunx|deno|go|cargo|python3?|pytest|tox|nox|gradle|mvn|make|bazel|bazelisk|php|phpunit|composer|jest|vitest|mocha|rspec|bundle|rake|ctest|dotnet|swift|xcodebuild|mix|sbt|ant)$")
-private val TEST_WORD = Regex("(^|[\\s/:;&|(])(test|pytest|jest|vitest|phpunit|rspec|ctest|mocha)($|[\\s:;&|)])|\\btest:[\\w-]+")
+/** A program that is run to run tests, and nothing else. */
+private val TEST_PROGRAMS = setOf("pytest", "jest", "vitest", "phpunit", "rspec", "ctest", "mocha", "tox", "nox")
+
+/** A program that runs tests when its first word says so: `npm test`, `go test`, `bazel test`. */
+private val RUNNERS = setOf("npm", "pnpm", "yarn", "npx", "bun", "bunx", "deno", "go", "cargo", "python", "python3", "gradle", "gradlew", "mvn", "mvnw", "make", "bazel", "bazelisk", "php",
+                            "composer", "bundle", "rake", "dotnet", "swift", "xcodebuild", "mix", "sbt", "ant")
+
+/** Words between such a program and what it is told to do: `npm run test`, `bundle exec rspec`, `python -m pytest`, `php artisan test`. */
+private val PASSED_BY = setOf("run", "run-script", "exec", "-m", "artisan")
+private val VARIABLE = Regex("^[A-Za-z_][A-Za-z0-9_]*=.*")
 
 /**
  * Whether [command] is a command line that runs tests, by its words: `npm test`, `go test ./...`, `pytest -q`,
- * `vendor/bin/phpunit`, also behind `cd app &&` or a variable set before it. Only a line that begins with a program
- * that runs tests: words about tests (`Read test configuration`) are no command. A guess from what the agent calls
- * its tool call, used only to pick a suggestion.
+ * `vendor/bin/phpunit`, `./gradlew :app:test`, also behind `cd app &&` or a variable set before it. The program is
+ * one that runs tests, or what it is told to do first is `test`: `npm install test` installs, and words about tests
+ * (`Read test configuration`) are no command. A guess from what the agent calls its tool call, used only to pick a suggestion.
  */
 fun isTestCommand(command: String): Boolean {
   val line = command.trim().trim('`').trim()
   // The last command of a line of several, without the variables set before it.
-  val last = line.split("&&", ";").last().trim().split(Regex("\\s+")).dropWhile { Regex("^[A-Za-z_][A-Za-z0-9_]*=.*").matches(it) }
-  val program = last.firstOrNull()?.substringAfterLast('/')?.removeSuffix(".cmd")?.removePrefix("./") ?: return false
-  val wrapped = if (program == "gradlew" || program == "mvnw") true else RUNNER.matches(program)
-  return wrapped && TEST_WORD.containsMatchIn(last.joinToString(" "))
+  val words = line.split("&&", ";").last().trim().split(Regex("\\s+")).dropWhile { VARIABLE.matches(it) }
+  fun program(word: String) = word.substringAfterLast('/').removeSuffix(".cmd")
+  val first = words.firstOrNull()?.let(::program) ?: return false
+  if (first in TEST_PROGRAMS) return true
+  if (first !in RUNNERS) return false
+  val told = words.drop(1).dropWhile { it in PASSED_BY }.firstOrNull() ?: return false
+  return told == "test" || told.startsWith("test:") || told.endsWith(":test") || program(told) in TEST_PROGRAMS
 }
 
 /** What Esc did in the box: whether it was [taken] for a suggestion, and whether it [clears] the prompt. */
