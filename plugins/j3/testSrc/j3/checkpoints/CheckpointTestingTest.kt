@@ -146,6 +146,29 @@ class CheckpointTestingTest {
   }
 
   @Test
+  fun `a repository of a test's own that lies inside the checkout around, and a j3 home there, are the test's to write`(@TempDir tmp: Path) {
+    val outer = gitRepo(tmp.toRealPath().resolve("outer"))
+    // Where the temporary folders of a test run are inside the checkout: a repository of its own, and the home with j3's own index.
+    val own = gitRepo(outer.resolve("tmp/own"))
+    val home = Files.createDirectories(outer.resolve("tmp/home/scratch"))
+    val around = outer.resolve(".git")
+    val pinned = listOf("git", "--git-dir=${own.resolve(".git")}")
+    assertFalse(straysInto(around, own, pinned + listOf("--work-tree=$own", "add", "-A"), mapOf("GIT_INDEX_FILE" to home.resolve("index").toString())))
+    assertFalse(straysInto(around, own, pinned + "write-tree", mapOf("GIT_WORK_TREE" to own.toString(), "GIT_INDEX_FILE" to home.resolve("index").toString())))
+    // The files of the checkout around, from a folder of it that is no repository of its own, are not.
+    assertTrue(straysInto(around, own, pinned + listOf("checkout-index", "-a"), mapOf("GIT_WORK_TREE" to outer.resolve("tmp/home").toString())))
+    assertTrue(straysInto(around, own, pinned + "write-tree", mapOf("GIT_INDEX_FILE" to around.resolve("j3-index").toString())))
+  }
+
+  @Test
+  fun `a listing that names the file it reads is still a listing`() {
+    assertTrue(asksOnly(listOf("git", "config", "--file", ".git/config", "--list")))
+    assertTrue(asksOnly(listOf("git", "config", "-f", ".git/config", "--name-only", "-l")))
+    assertFalse(asksOnly(listOf("git", "config", "--file", ".git/config", "a.b", "c")))
+    assertFalse(asksOnly(listOf("git", "config", "--file")))
+  }
+
+  @Test
   fun `a setting whose value is the word of a listing is a write`() {
     assertFalse(asksOnly(listOf("git", "config", "--", "example.key", "--list")))
     assertFalse(asksOnly(listOf("git", "config", "example.key", "--list")))

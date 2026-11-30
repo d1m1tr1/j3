@@ -107,28 +107,45 @@ internal fun asksOnly(command: List<String>): Boolean {
   return when (own.firstOrNull()) {
     "rev-parse" -> true
     // Every word an option, one of them the listing: a word that is no option names a setting, and a second one is its new value.
-    "config" -> own.drop(1).let { words -> words.all { it.startsWith("-") && it != "--" } && words.any { it == "--list" || it == "-l" } && words.none { it in WRITES_CONFIG } }
+    "config" -> {
+      // Without the files an option names: `--file .git/config` reads that file.
+      val words = ArrayList<String>()
+      var at = 1
+      while (at < own.size) {
+        if (own[at] in CONFIG_TAKES_VALUE) {
+          if (at + 1 >= own.size) return false
+          at += 2
+          continue
+        }
+        words += own[at++]
+      }
+      words.all { it.startsWith("-") && it != "--" } && words.any { it == "--list" || it == "-l" } && words.none { it in WRITES_CONFIG }
+    }
     else -> false
   }
 }
 
+private val CONFIG_TAKES_VALUE = setOf("--file", "-f", "--blob", "--type", "--default")
 private val WRITES_CONFIG = setOf("--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "--edit", "-e")
 
 /**
  * Whether a git [command] started in [dir] with [environment] strays into the repository [around], or into the
  * checkout that repository is of: it works in that repository, unless it only asks whose folder it is in
- * ([asksOnly]); or it is given the objects or an index in it, or the files of the checkout, whatever repository it names.
+ * ([asksOnly]); or it is given the objects or an index inside it, or files whose nearest repository it is, whatever
+ * repository the command names.
  */
 internal fun straysInto(around: Path, dir: Path, command: List<String>, environment: Map<String, String>): Boolean {
   val start = gitStart(dir, command)
   // A path of the environment is read from the folder the command runs in after its `-C`.
   fun at(path: String): Path = real(start.from.resolve(path))
-  val checkout = around.parent
   fun inRepository(path: Path) = path.startsWith(around)
-  fun inCheckout(path: Path) = checkout != null && path.startsWith(checkout)
+  // Files are those of the checkout around when the nearest repository above them is that one: a repository of the
+  // test's own that lies inside the checkout has its own files.
+  // And they lie in that checkout itself: a temporary folder that only finds the repository through a link above it is not of it.
+  fun filesOfAround(path: Path) = around.parent?.let { path.startsWith(it) } == true && repositoryOf(path, listOf("git"), emptyMap()) == around
   if (environment["GIT_OBJECT_DIRECTORY"]?.let { inRepository(at(it)) } == true) return true
-  if (environment["GIT_INDEX_FILE"]?.let { inCheckout(at(it)) } == true) return true
-  if ((start.workTree ?: environment["GIT_WORK_TREE"])?.let { inCheckout(at(it)) } == true) return true
+  if (environment["GIT_INDEX_FILE"]?.let { inRepository(at(it)) } == true) return true
+  if ((start.workTree ?: environment["GIT_WORK_TREE"])?.let { filesOfAround(at(it)) } == true) return true
   return !asksOnly(command) && repositoryOf(dir, command, environment) == around
 }
 
@@ -137,7 +154,7 @@ private val guarded = java.util.concurrent.CopyOnWriteArrayList<Pair<Path, Mutab
 private val guardLock = Any()
 
 /** What stood in the seam before the first guarded test, to be put back after the last. */
-private var seamBefore: ((String, List<String>, Map<String, String>) -> Unit)? = null
+@Volatile private var seamBefore: ((String, List<String>, Map<String, String>) -> Unit)? = null
 
 /** Told every command j3 starts while a test is guarded: each guarded test hears of it, whichever test started it. */
 private val watch: (String, List<String>, Map<String, String>) -> Unit = { dir, command, environment ->
@@ -169,8 +186,8 @@ internal fun <T> startingNoGitIn(around: Path?, block: () -> T): T {
     synchronized(guardLock) {
       guarded.removeIf { it === mine }
       if (guarded.isEmpty()) {
+        // What stood before stays known to a command that is being told of in this moment.
         j3.git.processStarting = seamBefore
-        seamBefore = null
       }
     }
     assertEquals(emptyList<String>(), mine.second.toList(), "a test started git in the checkout around it: $around")
