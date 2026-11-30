@@ -374,7 +374,7 @@ fun workLog(
     val lines = tool.diff?.takeIf { kind == StepKind.EDIT }?.let(counts)
     // j3's own card of the result: for a command the project declared, once it ran or runs. One that was refused,
     // or still waits to be allowed, ran nothing.
-    val evidence = if (kind != StepKind.COMMAND || declared.isEmpty() || end == StepEnd.REJECTED || waiting) null else declaredFor(tool, declared)
+    val evidence = if (kind != StepKind.COMMAND || declared.isEmpty() || end == StepEnd.REJECTED || waiting || neverAllowed(permission)) null else declaredFor(tool, declared)
     return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null, exitCode = tool.exitCode, evidence = evidence,
                     quiet = if (kind == StepKind.COMMAND && end == StepEnd.RUNNING && !waiting) j3.ui.quietNote(tool.startedAt, tool.outputAt, now) else null)
   }

@@ -316,13 +316,12 @@ private fun NowBody(now: Now, actions: DetailsActions) {
  */
 @Composable
 internal fun WaitingLineText(line: j3.ui.WaitingLine, modifier: Modifier = Modifier) {
-  val dimmed = dim()
-  val amber = shadeColor(J3Palette.ranRunning)
-  Text(buildAnnotatedString {
-    if (line.forUser) withStyle(SpanStyle(color = amber)) { append(line.lead) } else append(line.lead)
-    withStyle(SpanStyle(fontFamily = MONO, fontSize = 12.sp)) { append(line.code) }
-    withStyle(SpanStyle(color = dimmed)) { append(line.dim) }
-  }, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
+  // The command gives way in a narrow window; the time after it stays whole.
+  Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+    Text(line.lead, color = if (line.forUser) shadeColor(J3Palette.ranRunning) else words(), maxLines = 1, softWrap = false)
+    if (line.code.isNotEmpty()) Text(line.code, color = words(), fontFamily = MONO, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+    Text(line.dim, color = dim(), maxLines = 1, softWrap = false)
+  }
 }
 
 /**

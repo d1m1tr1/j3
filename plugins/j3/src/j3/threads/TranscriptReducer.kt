@@ -46,7 +46,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         TranscriptItem.ToolCall(
           toolKey(event.id), event.title, event.kind, ToolStatus.PENDING, paths = event.paths,
           startedAt = now(), parent = parentKey(event.id, event.parent), toolName = event.toolName, subject = named(event.toolName, event.subject),
-          answered = false,
+          answered = false, command = event.command,
         )
       }
       else {
@@ -56,6 +56,7 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
           interrupted = before.interrupted && !isPlanReview(event.kind),
           parent = before.parent ?: parentKey(event.id, event.parent), toolName = before.toolName ?: event.toolName,
           subject = before.subject ?: named(before.toolName ?: event.toolName, event.subject),
+          command = before.command ?: event.command,
         )
       }
       call.also { toolCalls[event.id] = it }
@@ -87,6 +88,8 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         answered = before.answered == true || ((before.toolName ?: event.toolName) in SUBAGENT_TOOLS && event.output != null && (
           if (before.output != null) event.output != before.output else event.status == ToolStatus.DONE || event.status == ToolStatus.FAILED)),
         exitCode = event.exitCode ?: before.exitCode,
+        // What was said first stays: a call does not become another command afterwards.
+        command = before.command ?: event.command,
       ).also { toolCalls[event.id] = it }
     }
     is AgentEvent.PermissionAsked -> {

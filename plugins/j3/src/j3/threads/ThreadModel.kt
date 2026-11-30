@@ -201,6 +201,11 @@ sealed interface TranscriptItem {
     val answered: Boolean? = null,
     /** When the text of the call ([output]) last changed, in epoch milliseconds; null when it never did. For a command that runs: when it last said something. */
     val outputAt: Long? = null,
+    /**
+     * The command the call runs, as the agent handed it to its own tool; null when the agent gave none, and for a
+     * call saved before j3 kept it. [title] is only what the agent calls the call.
+     */
+    val command: String? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")

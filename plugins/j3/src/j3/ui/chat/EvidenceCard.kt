@@ -48,14 +48,17 @@ private const val COMMAND_MAX = 4_000
 
 /**
  * The declared command of [scripts] that the agent's call [tool] ran; null for a call that is no command, and for
- * a command the project did not declare with a kind. The command is the title of the call as the agent gives it:
- * as it is, without the backticks agents put round a command, or without the word `Run` before it.
+ * a command the project did not declare with a kind. The command is what the agent handed to its own tool
+ * ([TranscriptItem.ToolCall.command]), and only that when it said it: a title that names another command is no
+ * evidence of it. For an agent that says no command, it is the title of the call: as it is, or without the
+ * backticks agents put round a command. j3 starts none of this itself: the card says what the agent reported.
  */
 fun declaredFor(tool: TranscriptItem.ToolCall, scripts: List<ProjectScript>): ProjectCommand? {
   if (tool.kind != "execute" || tool.title.length > COMMAND_MAX || scripts.none { it.kind != null }) return null
+  tool.command?.let { return declaredCommand(scripts, it) }
   val title = tool.title.trim()
   val bare = if (title.length >= 2 && title.first() == '`' && title.last() == '`') title.substring(1, title.length - 1) else title
-  return declaredCommand(scripts, bare) ?: bare.takeIf { it.startsWith("Run ") }?.let { declaredCommand(scripts, it.removePrefix("Run ")) }
+  return declaredCommand(scripts, bare)
 }
 
 /** How much of the end of an output is cut into lines for the counted line. */
@@ -73,26 +76,32 @@ fun tailLines(output: String?): Sequence<String> {
  * look at the thread. The outputs themselves are the keys, with the pattern; what is kept is a few numbers each.
  */
 class EvidenceCounts {
-  private val known = java.util.IdentityHashMap<String, Pair<String, Counted?>>()
+  // Held weakly: an output is let go with its conversation, and what is kept for it is a few numbers.
+  private val known = java.util.WeakHashMap<String, Pair<String, Counted?>>()
 
   /** The counted line of [output] by [pattern]. Can take a second the first time: not for the UI thread. */
   fun of(pattern: String, output: String): Counted? {
     synchronized(this) { known[output]?.takeIf { it.first == pattern }?.let { return it.second } }
     val counted = countedLine(pattern, tailLines(output))
-    synchronized(this) {
-      if (known.size > 500) known.clear()
-      known[output] = pattern to counted
-    }
+    synchronized(this) { known[output] = pattern to counted }
     return counted
   }
+
+  /** How many outputs have their counted line kept. */
+  val size: Int get() = synchronized(this) { known.size }
 
   companion object {
     val shared = EvidenceCounts()
   }
 }
 
+/** Whether the request for a call ended with no answer: the turn was stopped while it waited, and the call never began. */
+fun neverAllowed(permission: TranscriptItem.Permission?): Boolean {
+  return permission != null && permission.resolved && permission.chosenId == null
+}
+
 /** How the call [tool] stands: [live] says a turn of its thread runs, and a call left open by a turn that is over was stopped. */
-fun runEndOf(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permission?, live: Boolean): RunEnd? = when (callEnd(tool, permission)) {
+fun runEndOf(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permission?, live: Boolean): RunEnd? = when (if (neverAllowed(permission)) CallEnd.REJECTED else callEnd(tool, permission)) {
   CallEnd.REJECTED -> null
   CallEnd.DONE -> RunEnd.ENDED
   CallEnd.FAILED -> RunEnd.FAILED
@@ -129,7 +138,9 @@ fun evidenceRows(items: List<TranscriptItem>, scripts: List<ProjectScript>, nowM
   val answered = HashMap<String, TranscriptItem.Permission>()
   val asking = HashSet<String>()
   for (item in items) if (item is TranscriptItem.Permission) { if (item.resolved) answered[item.toolCallKey] = item else asking += item.toolCallKey }
-  val last = HashMap<j3.actions.CommandKind, Pair<Int, Evidence>>()
+  // The newest run of each kind is found first, and only those are counted: an old output is never looked through.
+  class Ran(val turn: Int, val tool: TranscriptItem.ToolCall, val command: ProjectCommand, val end: RunEnd)
+  val newest = HashMap<j3.actions.CommandKind, Ran>()
   var turn = 0
   val turns = turnOf(items)
   for (item in items) {
@@ -138,8 +149,9 @@ fun evidenceRows(items: List<TranscriptItem>, scripts: List<ProjectScript>, nowM
     val command = declaredFor(item, scripts) ?: continue
     // A call left open by a turn that is over was stopped with it.
     val end = runEndOf(item, answered[item.key], live && turn == turns) ?: continue
-    last[command.kind] = turn to toolEvidence(item, command, end, nowMs, counts)
+    newest[command.kind] = Ran(turn, item, command, end)
   }
+  val last = newest.mapValues { (_, ran) -> ran.turn to toolEvidence(ran.tool, ran.command, ran.end, nowMs, counts) }
   return kinds.map { kind -> last[kind]?.let { EvidenceRow(kind, it.second, it.first) } ?: EvidenceRow(kind, null, 0) }
 }
 

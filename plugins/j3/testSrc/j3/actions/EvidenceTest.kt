@@ -119,6 +119,30 @@ class EvidenceTest {
     assertNull(countedLine("(\\d+) passing", sequenceOf(" ".repeat(SUMMARY_LINE_CHARS) + "7 passing"), 50, 2_000))
   }
 
+  // --- Codex on the evidence cards ---------------------------------------------------------------------------------
+
+  @Test
+  fun `a pattern that repeats by a large count is refused, since no clock stops what reads no letter`() {
+    // Billions of repeats of nothing before the digit: the time of a line is never looked at.
+    assertEquals("it repeats by a count more than 3 times, or more than 100 times at once", summaryProblem("(?:^){2147483647}+(\\d+)"))
+    assertNull(countedLine("(?:^){2147483647}+(\\d+)", sequenceOf("1"), 50, 200))
+    assertEquals("it repeats by a count more than 3 times, or more than 100 times at once", summaryProblem("(?:(?:(?:(?:^){99}){99}){99}){99}(\\d+)"))
+    assertEquals("it repeats by a count more than 3 times, or more than 100 times at once", summaryProblem("(\\d{1,5000})"))
+    assertNull(summaryProblem("(\\d{1,9}) passing, (\\d{1,9}) failing"))
+    assertEquals(Counted(12, 3), countedLine("(\\d{1,9}) passing, (\\d{1,9}) failing", sequenceOf("12 passing, 3 failing"), 50, 200))
+  }
+
+  @Test
+  fun `a line too long to be looked at whole counts nothing, rather than what a piece of it says`() {
+    val pattern = "(\\d+) passing.* (\\d+) failing"
+    // Whole, the line says three failed; its first characters alone would say none.
+    val long = "10 passing 0 failing" + " ".repeat(SUMMARY_LINE_CHARS) + " 3 failing"
+    assertNull(countedLine(pattern, sequenceOf(long), 50, 2_000))
+    assertEquals("exit 0" to EvidenceState.ENDED, evidence(test.copy(summary = pattern), 0, sequenceOf(long), 1_000).let { it.result to it.state })
+    // An earlier line that is whole still counts.
+    assertEquals(Counted(4, 1), countedLine(pattern, sequenceOf("4 passing 1 failing", long), 50, 2_000))
+  }
+
   @Test
   fun `a row of the last result says the first number, the time and the turn`() {
     val passed = evidence(test, 0, sequenceOf("Test cases: finished with 2639 passing, 0 skipped and 0 failing"), 581_000)

@@ -28,7 +28,8 @@ class EvidenceCardTest {
   fun `the command of a call is its title, as agents write it`() {
     assertEquals(CommandKind.TEST, declaredFor(call("a", "./bazel.cmd test //x"), scripts)?.kind)
     assertEquals(CommandKind.TEST, declaredFor(call("a", "`./bazel.cmd test //x`"), scripts)?.kind)
-    assertEquals(CommandKind.BUILD, declaredFor(call("a", "Run make all"), scripts)?.kind)
+    // `Run make all` is another command than `make all`.
+    assertNull(declaredFor(call("a", "Run make all"), scripts))
     assertEquals(CommandKind.LINT, declaredFor(call("a", " tools/lint.sh\n"), scripts)?.kind)
     // Nothing that only looks like one, no command without a kind, and no call that is no command.
     assertNull(declaredFor(call("a", "./bazel.cmd test //x && echo done"), scripts))
@@ -105,5 +106,46 @@ class EvidenceCardTest {
     // How the card of a step stands is read from its call.
     assertEquals(RunEnd.ENDED, evidenceEnd(items, "t1-b", running = false)?.second)
     assertNull(evidenceEnd(items, "nothing", running = false))
+  }
+
+  // --- Codex on the evidence cards ---------------------------------------------------------------------------------
+
+  @Test
+  fun `the command the agent handed to its tool decides, not what it calls the call`() {
+    // Titled as the declared build, and running something else: no card.
+    assertNull(declaredFor(call("a", "make all").copy(command = "true"), scripts))
+    // Titled anyhow, and running the declared command: its card.
+    assertEquals(CommandKind.BUILD, declaredFor(call("a", "Build the project").copy(command = " make all\n"), scripts)?.kind)
+    // The raw input of a call: the text under `command`, and nothing put together from a list.
+    assertEquals("make all", j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"command":"make all","description":"build"}""")))
+    assertNull(j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"command":["bash","-lc","make all"]}""")))
+    assertNull(j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"command":"${"x".repeat(5_000)}"}""")))
+    assertNull(j3.agents.acp.toolCommand(null))
+    // Kept with the call from the first time it is said.
+    val reducer = j3.threads.TranscriptReducer(1) { 5 }
+    reducer.apply(j3.agents.AgentEvent.ToolCallStarted("a", "Build", "execute", command = "make all"), stopped = false)
+    val later = reducer.apply(j3.agents.AgentEvent.ToolCallUpdated("a", ToolStatus.DONE, null, null, null, command = "true"), stopped = false) as TranscriptItem.ToolCall
+    assertEquals("make all", later.command)
+  }
+
+  @Test
+  fun `a command whose request ended with no answer never began, and has no card`() {
+    // Stop was pressed while the request waited: resolved, nothing chosen, the call closed as interrupted.
+    val dismissed = TranscriptItem.Permission("p", "t2-d", "Run?", choices, null, resolved = true)
+    val never = call("t2-d", "tools/lint.sh", ToolStatus.FAILED, exit = null, ms = null, interrupted = true)
+    assertNull(runEndOf(never, dismissed, live = false))
+    val before = listOf(user(1), call("t1-l", "tools/lint.sh", ms = 70_000))
+    val rows = evidenceRows(before + listOf(user(2), never, dismissed), scripts, 43_000, live = false, counts = EvidenceCounts())
+    // The run of turn 1 is still the last one.
+    assertEquals("exit 0|1m 10s · turn 1", rows.last().let { "${it.result}|${it.dim}" })
+    assertNull((workLog(listOf(never, dismissed), "/w", "/h", 43_000, running = false, declared = scripts).second.first { it is WorkRow.Step } as WorkRow.Step).line.evidence)
+  }
+
+  @Test
+  fun `only the newest run of each kind is counted, and an output is let go with its conversation`() {
+    val counts = EvidenceCounts()
+    val items = (1..40).flatMap { n -> listOf(user(n), call("t$n-a", "./bazel.cmd test //x", output = "Test cases: finished with $n passing, 0 skipped and 0 failing\n")) }
+    assertEquals("40 passing", evidenceRows(items, scripts, 9_000_000, live = false, counts = counts).first().result)
+    assertEquals(1, counts.size)
   }
 }

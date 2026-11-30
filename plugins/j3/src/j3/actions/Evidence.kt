@@ -38,8 +38,19 @@ fun summaryProblem(pattern: String): String? {
   catch (_: StackOverflowError) {
     return "it is no regular expression"
   }
-  return if (groups == 1 || groups == 2) null else "it needs one group for what passed, or two: what passed and what failed"
+  if (groups != 1 && groups != 2) return "it needs one group for what passed, or two: what passed and what failed"
+  // A counted repeat (`{n}`) runs its count whether or not it reads a letter, and no clock stops what reads none:
+  // only a few small ones are taken, so that all of them nested still end at once.
+  val repeats = COUNTED_REPEAT.findAll(pattern).toList()
+  val counts = repeats.flatMap { found -> found.groupValues.drop(1).filter { it.isNotEmpty() } }
+  if (repeats.size > SUMMARY_REPEATS || counts.any { it.length > 3 || it.toInt() > SUMMARY_REPEAT_MAX }) return "it repeats by a count more than $SUMMARY_REPEATS times, or more than $SUMMARY_REPEAT_MAX times at once"
+  return null
 }
+
+/** How many counted repeats (`{n}`, `{n,m}`) a `summary` pattern may have, and the most each may count. */
+const val SUMMARY_REPEATS = 3
+const val SUMMARY_REPEAT_MAX = 100
+private val COUNTED_REPEAT = Regex("\\{(\\d+)(?:,(\\d*))?\\}")
 
 /** A command the project declared with its [kind]: the only commands j3 calls a test, a build or a lint run. */
 data class ProjectCommand(val name: String, val command: String, val kind: CommandKind, val summary: String? = null)
@@ -106,8 +117,8 @@ private fun number(group: String?): Int? {
 
 /**
  * The numbers of the last of [lines] that [pattern] matches; null when none does, when the pattern is no pattern
- * ([summaryProblem]), or when it took too long. Only the last [SUMMARY_LINES] lines are looked at, of each its
- * first [SUMMARY_LINE_CHARS] characters, each for [lineMs] at most and all of them together for [totalMs]: a
+ * ([summaryProblem]), or when it took too long. Only the last [SUMMARY_LINES] lines are looked at, and none longer
+ * than [SUMMARY_LINE_CHARS] characters, each for [lineMs] at most and all of them together for [totalMs]: a
  * pattern that does not end on a line counts nothing, and neither does one that throws. Nothing is thrown from
  * here. It can take up to [totalMs]: not for the UI thread.
  */
@@ -123,10 +134,14 @@ fun countedLine(pattern: String, lines: Sequence<String>, lineMs: Long = SUMMARY
   for (line in last.asReversed()) {
     val now = clock()
     if (now > end) return null
-    val looked = if (line.length > SUMMARY_LINE_CHARS) line.substring(0, SUMMARY_LINE_CHARS) else line
+    // A line too long to be looked at whole is not looked at: a piece of it could count what the line does not say.
+    if (line.length > SUMMARY_LINE_CHARS) continue
     try {
-      val matcher = compiled.matcher(Timed(looked, minOf(end, now + lineMs * 1_000_000), clock))
+      val lineEnd = minOf(end, now + lineMs * 1_000_000)
+      val matcher = compiled.matcher(Timed(line, lineEnd, clock))
       if (!matcher.find()) continue
+      // A match that came after its time is no count either.
+      if (clock() > lineEnd) continue
       val passing = number(matcher.group(1)) ?: continue
       if (matcher.groupCount() < 2) return Counted(passing, null)
       return Counted(passing, number(matcher.group(2)) ?: continue)
