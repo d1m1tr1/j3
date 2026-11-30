@@ -472,12 +472,15 @@ fun Composer(
   }
   // The menu a `/` or `@` at the caret opens. Worked out from the text as it is, so it cannot disagree with it.
   val text = input.text.toString()
-  val trigger = if (input.selection.collapsed) composerTrigger(text, input.selection.end) else null
+  val trigger = if (input.selection.collapsed) composerTrigger(text, input.selection.end, skills = state.skillsOffered.isNotEmpty()) else null
+  // `$`: the skills of the thread's agent, those used in this thread first.
+  val skillTrigger = trigger?.kind == TriggerKind.SKILL
+  val skills = if (skillTrigger) matchSkills(state.skillsOffered, trigger?.query.orEmpty(), state.usedSkills) else emptyList()
   val commands = if (trigger?.kind == TriggerKind.COMMAND) byPlugin(matchCommands(state.commands, trigger.query)) else emptyList()
   val fileTrigger = trigger?.kind == TriggerKind.FILE
   // Looked up again when the query changes and when the folder has been listed, not on every redraw.
   val files = remember(if (fileTrigger) trigger?.query else null, state.filesRevision) { if (fileTrigger) model.files(trigger?.query ?: "") else emptyList() }
-  val rows = if (fileTrigger) files.map(::fileRow) else commands.map(::commandRow)
+  val rows = if (fileTrigger) files.map(::fileRow) else if (skillTrigger) emptyList() else commands.map(::commandRow)
   val status = if (fileTrigger && rows.isEmpty() && state.filesListing) "Listing files…" else null
   /** The trigger as it was when Esc closed its menu; the menu stays closed until the trigger changes. */
   var dismissed by remember { mutableStateOf<Trigger?>(null) }
@@ -489,12 +492,19 @@ fun Composer(
   // Each time a file menu comes up, also after Esc and more typing: the folder may have changed since.
   val fileMenu = fileTrigger && trigger != dismissed
   LaunchedEffect(fileMenu) { if (fileMenu) model.fileMenuOpened() }
+  // The menu of the skills is there also with nothing that matches: it says so in one row.
+  val skillMenu = skillTrigger && trigger != dismissed
+  // Each time it comes up the skills are read again, off the UI thread: a skill may have been added since.
+  LaunchedEffect(skillMenu) { if (skillMenu) model.readSkillsAgain() }
   val heldKey = remember { HeldKey<Key>() }
-  val menu = menuOpen(trigger, rows.size + (if (status != null) 1 else 0), dismissed)
-  val selected = selectedRow.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+  val picks = if (skillTrigger) skills.size else rows.size
+  val menu = if (skillTrigger) skillMenu && skills.isNotEmpty() else menuOpen(trigger, rows.size + (if (status != null) 1 else 0), dismissed)
+  val selected = selectedRow.coerceIn(0, (picks - 1).coerceAtLeast(0))
   fun pick(index: Int) {
     val at = trigger ?: return
-    val insert = (if (fileTrigger) files.getOrNull(index)?.let(::mention) else commands.getOrNull(index)?.let(::commandText)) ?: return
+    val insert = (if (fileTrigger) files.getOrNull(index)?.let(::mention)
+                  else if (skillTrigger) skills.getOrNull(index)?.let { j3.setup.skillMention(state.skillAgent, it) }
+                  else commands.getOrNull(index)?.let(::commandText)) ?: return
     val (picked, caret) = applyPick(text, at, insert)
     input.edit {
       replace(0, length, picked)
@@ -503,11 +513,17 @@ fun Composer(
   }
   /** The keys a menu takes while it is open, before anything else sees them: none of them may send the message. */
   fun menuKey(event: KeyEvent): Boolean {
+    // The one row `No skill named …` takes Esc alone: every other key does in the box what it does without a menu.
+    if (skillMenu && skills.isEmpty()) {
+      if (event.key != Key.Escape || !skillMenuTakes(0, enter = false)) return false
+      if (event.type == KeyEventType.KeyDown) dismissed = trigger
+      return true
+    }
     if (!menu) return false
     val down = event.type == KeyEventType.KeyDown
     when (event.key) {
-      Key.DirectionUp -> if (down) selectedRow = menuMove(selected, rows.size, up = true)
-      Key.DirectionDown -> if (down) selectedRow = menuMove(selected, rows.size, up = false)
+      Key.DirectionUp -> if (down) selectedRow = menuMove(selected, picks, up = true)
+      Key.DirectionDown -> if (down) selectedRow = menuMove(selected, picks, up = false)
       Key.Tab -> if (down) { heldKey.take(event.key); pick(selected) }
       Key.Enter -> if (event.isShiftPressed) return false else if (down) { heldKey.take(event.key); pick(selected) }
       Key.Escape -> if (down) dismissed = trigger
@@ -553,6 +569,8 @@ fun Composer(
   val boxShape = RoundedCornerShape(boxLook.radius.dp)
   // The outline is the accent while the caret is in the prompt, as the boards draw the box.
   var boxFocused by remember { mutableStateOf(false) }
+  // The skills `$` offers, over the box as their board draws them.
+  if (skillMenu) SkillsMenu(skills.map { skillRow(it, state.usedSkills) }, selected, trigger?.query.orEmpty()) { pick(it) }
   // One quiet box: the chips, the text with no outline of its own, and one row of controls with no outlines.
   Column(
     Modifier.fillMaxWidth().background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover), boxShape).border(1.dp, boxOutline(boxFocused, form)?.let { j3.ui.shadeColor(it) } ?: j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), boxShape)
@@ -618,14 +636,14 @@ fun Composer(
         Text("Dismiss", color = colors.text.info, modifier = Modifier.clickable { model.dismissLimit() })
       }
     }
-    if (menu) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
+    if (menu && !skillTrigger) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
     val withSelection = state.selection != null || state.pinned.isNotEmpty()
     TextArea(
       state = input,
       // A thread whose agent is gone takes nothing: not a message, and not a draft.
       enabled = state.missingAgent == null,
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
-      placeholder = { Text(if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection) else placeholder(state.running, state.canSteer, state.question != null, state.commands.isNotEmpty(), withSelection), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+      placeholder = { Text(if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection, state.skillsReader) else placeholder(state.running, state.canSteer, state.question != null, state.commands.isNotEmpty(), withSelection, state.skillsReader), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
       undecorated = true,
       // Before everything that takes the focus, so that it is asked while the caret is in the box.
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
@@ -700,7 +718,7 @@ fun Composer(
       // For a dev run: what the form draws now.
       val heading = formHeading(state.firstSteps?.name ?: projectNameOf(state.newThread))
       val where = state.newThread?.let { whereRow(it, it.checkoutBranch, namedFrom(text, state.comments)) }
-      val says = formPlaceholder(state.commands.isNotEmpty(), state.selection != null || state.pinned.isNotEmpty())
+      val says = formPlaceholder(state.commands.isNotEmpty(), state.selection != null || state.pinned.isNotEmpty(), state.skillsReader)
       androidx.compose.runtime.SideEffect { FormSeen.at[model.threadId] = FormSeen.Said(heading, where, startable, text, boxFocused, says) }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

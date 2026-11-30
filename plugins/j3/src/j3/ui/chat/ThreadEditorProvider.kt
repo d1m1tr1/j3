@@ -32,7 +32,9 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
                               projects = { project.service<j3.ui.ThreadsController>().projectChoices() },
                               projectChanged = { project.service<j3.projects.RootAttacher>().sync() },
                               firstSteps = project.service<j3.ui.ThreadsController>().firstSteps,
-                              cloneTabs = project.service<j3.ui.ThreadsController>().cloneTabs, known = sessions.knownModels)
+                              cloneTabs = project.service<j3.ui.ThreadsController>().cloneTabs, known = sessions.knownModels,
+                              // The scan that Details makes for "Agent setup": names and descriptions of the skills only.
+                              readSkills = { agentId, folder -> j3.setup.setupSkills(j3.setup.readSetupView(agentId, folder, emptyList())) })
     component = chatPanel(model, project, threadFile.threadId)
   }
 

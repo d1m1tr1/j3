@@ -37,6 +37,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
@@ -135,6 +137,14 @@ data class ChatState(
   val recent: List<Pair<StartCard, String>> = emptyList(),
   /** [models] and [efforts] are what the agent listed the last time it ran: its session has not started and listed none. */
   val modelsKept: Boolean = false,
+  /** The skills `$` offers: what the setup scan found for the thread's agent in its folder. None for an agent j3 reads no skills of. */
+  val skillsOffered: List<j3.setup.SetupSkill> = emptyList(),
+  /** j3 can read the skills of the thread's agent: the empty box names `$ skills`. */
+  val skillsReader: Boolean = false,
+  /** The skills the thread loaded, as the agent names them, in small letters: they stand first in the menu. */
+  val usedSkills: Set<String> = emptySet(),
+  /** How the thread's agent takes the name of a skill in a message. */
+  val skillAgent: j3.setup.AgentKind = j3.setup.AgentKind.OTHER,
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -224,7 +234,28 @@ class ChatViewModel(
   private val known: j3.agents.KnownModels? = null,
   /** What is selected in the files of the threads, and what the user pinned of it. */
   private val selections: j3.ui.files.LiveSelections = j3.ui.files.LiveSelections.shared,
+  /** Reads the skills of an agent for a folder, as the setup scan finds them; null for a view that offers none. Reads the disk: called off the UI thread. */
+  private val readSkills: ((agentId: String, folder: String) -> List<j3.setup.SetupSkill>)? = null,
 ) {
+  /** The skills that were read for the thread's agent in its folder. */
+  private class SkillsRead(val agentId: String, val folder: String, val list: List<j3.setup.SetupSkill>)
+  @Volatile private var skillsRead: SkillsRead? = null
+  /** The skills are read one at a time: a later reading is never replaced by an earlier one. */
+  private val skillsQueue = Dispatchers.IO.limitedParallelism(1)
+
+  /**
+   * Reads the skills of the thread's agent again, off the caller's thread: when the tab opens, when the thread has
+   * another agent or folder, and each time the menu of `$` comes up. Names and descriptions only.
+   */
+  fun readSkillsAgain(): Job = scope.launch(skillsQueue) {
+    val read = readSkills ?: return@launch
+    val thread = store.get(threadId) ?: return@launch
+    if (!hasSkillsReader(thread.agentId)) return@launch
+    val list = try { read(thread.agentId, thread.workDir) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { emptyList() }
+    skillsRead = SkillsRead(thread.agentId, thread.workDir, list)
+    refresh()
+  }
+
   /**
    * Reads the review comments that wait, from their file, and promises them to one message. A seam for tests.
    * Above `init`: a start after a clone, which a coroutine of `init` makes, uses it.
@@ -364,6 +395,10 @@ class ChatViewModel(
     scope.launch { session.canSteer.collect { refresh() } }
     scope.launch { session.startProblem.collect { refresh() } }
     scope.launch { selections.changes.collect { refresh() } }
+    // The skills are the agent's in the folder the thread works in: read again when either is another.
+    if (readSkills != null) scope.launch {
+      store.revision.map { store.get(threadId)?.let { it.agentId to it.workDir } }.distinctUntilChanged().collect { if (it != null) readSkillsAgain() }
+    }
     if (agentsChanged != null) scope.launch {
       agentsChanged.collect {
         refresh()
@@ -1636,6 +1671,10 @@ class ChatViewModel(
       enter = requests.enter,
       turn = turnOf(items),
       skills = j3.threads.skillsOfTurn(items),
+      skillsOffered = skillsRead?.takeIf { thread != null && it.agentId == thread.agentId && it.folder == thread.workDir }?.list.orEmpty(),
+      skillsReader = readSkills != null && thread != null && hasSkillsReader(thread.agentId),
+      usedSkills = j3.ui.details.usedSkills(items),
+      skillAgent = j3.setup.agentKind(j3.setup.setupAgent(thread?.agentId.orEmpty())),
       modeBeforePlan = thread?.modeBeforePlan,
       quick = if (scripts == null) QuickActions.NONE else quickActions(scripts.actions, scripts.scratch),
       place = if (thread == null || scratch == null) emptyList() else placeLine(thread.projectPath, scratch, thread.worktreePath != null, thread.branch, thread.baseBranch),

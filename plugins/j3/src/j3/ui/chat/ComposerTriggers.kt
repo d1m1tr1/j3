@@ -2,9 +2,9 @@ package j3.ui.chat
 
 import j3.agents.AgentCommand
 
-enum class TriggerKind { COMMAND, FILE }
+enum class TriggerKind { COMMAND, FILE, SKILL }
 
-/** A `/` or `@` the caret stands in: [start] is the index of that character, [end] the caret, [query] what is between. */
+/** A `/`, `@` or `$` the caret stands in: [start] is the index of that character, [end] the caret, [query] what is between. */
 data class Trigger(val kind: TriggerKind, val query: String, val start: Int, val end: Int)
 
 /**
@@ -12,9 +12,10 @@ data class Trigger(val kind: TriggerKind, val query: String, val start: Int, val
  *
  * `/` counts only as the first character of the message, while the caret is still in that first word. `@` counts at
  * the start of the text or after whitespace, with no whitespace up to the caret. A `/` or `@` anywhere else is
- * ordinary text: a path, an e-mail address.
+ * ordinary text: a path, an e-mail address. `$` counts as `@` does, and only when the agent has [skills] to offer:
+ * for any other agent it is a plain character.
  */
-fun composerTrigger(text: String, caret: Int): Trigger? {
+fun composerTrigger(text: String, caret: Int, skills: Boolean = false): Trigger? {
   val end = caret.coerceAtMost(text.length)
   if (end <= 0) return null
   var start = end
@@ -24,6 +25,7 @@ fun composerTrigger(text: String, caret: Int): Trigger? {
   return when {
     start == 0 && text[0] == '/' -> Trigger(TriggerKind.COMMAND, query, start, end)
     text[start] == '@' -> Trigger(TriggerKind.FILE, query, start, end)
+    skills && text[start] == '$' -> Trigger(TriggerKind.SKILL, query, start, end)
     else -> null
   }
 }

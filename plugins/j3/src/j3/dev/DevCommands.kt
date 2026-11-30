@@ -96,6 +96,7 @@ internal class DevCommands : ProjectActivity {
         when (command) {
           "details-boards" -> detailsBoards(project)
           "p7k" -> p7k(project)
+          "p7l skills" -> p7lSkills(project)
           "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -908,15 +909,8 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev file-tab: $seen typed=$typed converter=[$converted] status=[$status] afterEditFile: typed=$typedAfter status=[$statusAfter] markdown=[$markdown parts=$blocks status=${j3.ui.J3StatusWidgetFactory.describe(project)}]")
   }
 
-  /**
-   * "Agent setup" in Details, from fixtures written into the dev home: a home folder and a work folder with the
-   * files of Claude and of Codex. Each reader's groups are logged with their counts and first names, and the
-   * Details window shows Claude's for a Replay thread. Nothing of the user's real home is read.
-   */
-  private suspend fun details(project: Project) {
-    val base = J3Paths.home().resolve("dev-setup")
-    val home = base.resolve("home")
-    val work = base.resolve("work")
+  /** Writes the fixtures of "Agent setup" into the dev home: a [home] folder and a [work] folder with the files of Claude and of Codex. */
+  private suspend fun setupFixtures(home: java.nio.file.Path, work: java.nio.file.Path) {
     withContext(Dispatchers.IO) {
       fun write(root: java.nio.file.Path, path: String, text: String) {
         val file = root.resolve(path)
@@ -945,6 +939,18 @@ internal class DevCommands : ProjectActivity {
       write(home, ".codex/config.toml", "[mcp_servers.github]\nenv = { TOKEN = \"fixture-secret-value\" }\n[plugins.helper]\n[agents.reviewer]\n[hooks]\n")
       write(work, ".agents/skills/lint/SKILL.md", "---\nname: lint\ndescription: Lints\n---\n")
     }
+  }
+
+  /**
+   * "Agent setup" in Details, from fixtures written into the dev home: a home folder and a work folder with the
+   * files of Claude and of Codex. Each reader's groups are logged with their counts and first names, and the
+   * Details window shows Claude's for a Replay thread. Nothing of the user's real home is read.
+   */
+  private suspend fun details(project: Project) {
+    val base = J3Paths.home().resolve("dev-setup")
+    val home = base.resolve("home")
+    val work = base.resolve("work")
+    setupFixtures(home, work)
     // For each agent: its groups, and the kinds whose rows open a file.
     fun line(agent: String): Pair<String, String> {
       val view = j3.setup.setupView(j3.setup.setupReaderFor(agent)?.read(home, work), emptyList())
@@ -4034,6 +4040,94 @@ internal class DevCommands : ProjectActivity {
     val removed = withContext(Dispatchers.IO) { card() }
     val many = j3.threads.documentCard((1..12).map { j3.threads.TurnDocument("docs/d$it.md", "D$it", 1) })?.line
     LOG.info("j3 dev p7k: details=$sizes skillsFirst=$first folder=${folder != null} card=$there afterDelete=$removed many='$many'")
+  }
+
+  /** Writes [image] as `p7l-<name>.png` into the dev home, and says its size. Off the UI thread. */
+  private suspend fun p7lPicture(name: String, image: BufferedImage): String {
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("p7l-$name.png").toFile()) }
+    return "$name=${image.width}x${image.height}"
+  }
+
+  /** The tab in front as a picture `p7l-<name>.png`; null when there is none. */
+  private suspend fun p7lTab(project: Project, name: String): String? {
+    val image = withContext(Dispatchers.EDT) {
+      val tab = frontTab(project)?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext null
+      BufferedImage(tab.width, tab.height, BufferedImage.TYPE_INT_RGB).also {
+        val graphics = it.createGraphics()
+        tab.paint(graphics)
+        graphics.dispose()
+      }
+    } ?: return null
+    return p7lPicture(name, image)
+  }
+
+  /** A Replay thread of the dev repository with its tab in front, for the pictures of part 7l. */
+  private suspend fun p7lThread(project: Project, title: String, worktree: Boolean = false): j3.threads.J3Thread {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, title, wantsWorktree = worktree)
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    return thread
+  }
+
+  /**
+   * `p7l skills`: the board `SkillsMenu`. The menu as the board draws it, off screen, and the box of a Replay thread
+   * with `$bra` typed, with the name that a pick puts in, with `$brx`, and empty. The skills are the fixtures of
+   * `details` in the dev home: nothing of the user's is read. No key is pressed and nothing is sent but a Replay turn.
+   */
+  private suspend fun p7lSkills(project: Project) {
+    val base = J3Paths.home().resolve("dev-setup")
+    setupFixtures(base.resolve("home"), base.resolve("work"))
+    j3.setup.devSetup = AgentDefinitions.claude.id to base.resolve("work")
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, "Skills in the box")
+    val session = sessions.get(thread.id)
+    // A turn that loads two skills of a plugin: they stand first in the menu, with their dot.
+    session.send("details-1")
+    session.awaitSnapshots()
+    while (sessions.store.get(thread.id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
+    val used = j3.ui.details.usedSkills(j3.threads.visibleItems(sessions.store.transcript(thread.id)))
+    val skills = withContext(Dispatchers.IO) { j3.setup.setupSkills(j3.setup.readSetupView(thread.agentId, thread.workDir, emptyList())) }
+    val pictures = ArrayList<String>()
+    // The board's own rows, drawn off screen at the width of the board's column.
+    val board = listOf(
+      j3.ui.chat.SkillRow("brainstorming", "Before any creative work, find out what is wanted", "Superpowers", used = true),
+      j3.ui.chat.SkillRow("test-driven-development", "Write the test first, watch it fail", "Superpowers", used = true),
+      j3.ui.chat.SkillRow("release-notes", "Write the notes for a release from the log", "Project", used = false),
+      j3.ui.chat.SkillRow("debugging", "Find the cause before the fix", "User", used = false),
+    )
+    val drawn = withContext(Dispatchers.EDT) {
+      listOf("skills-board-menu" to StatesSheet.compose(696, 400, whole = true) { j3.ui.chat.SkillsMenu(board, 0, "bra") {} },
+             "skills-board-none" to StatesSheet.compose(696, 200, whole = true) { j3.ui.chat.SkillsMenu(emptyList(), 0, "brx") {} })
+    }
+    for ((name, image) in drawn) pictures += p7lPicture(name, image)
+    delay(1500)
+    val typed = "Before the change, \$bra"
+    j3.ui.chat.ComposerRequests.type(thread.id, typed)
+    delay(1500)
+    p7lTab(project, "skills-open")?.let { pictures += it }
+    val trigger = j3.ui.chat.composerTrigger(typed, typed.length, skills = skills.isNotEmpty())
+    val offered = j3.ui.chat.matchSkills(skills, trigger?.query.orEmpty(), used)
+    val kind = j3.setup.agentKind(j3.setup.setupAgent(thread.agentId))
+    val picked = if (trigger == null || offered.isEmpty()) null else j3.ui.chat.applyPick(typed, trigger, j3.setup.skillMention(kind, offered[0])).first
+    if (picked != null) {
+      j3.ui.chat.ComposerRequests.type(thread.id, picked)
+      delay(1500)
+      p7lTab(project, "skills-picked")?.let { pictures += it }
+    }
+    j3.ui.chat.ComposerRequests.type(thread.id, "Before the change, \$brx")
+    delay(1500)
+    p7lTab(project, "skills-none")?.let { pictures += it }
+    j3.ui.chat.ComposerRequests.type(thread.id, "")
+    delay(1500)
+    p7lTab(project, "skills-placeholder")?.let { pictures += it }
+    val all = j3.ui.chat.matchSkills(skills, "", used).map { j3.ui.chat.skillRow(it, used) }.joinToString(", ") { "${it.name}${if (it.used) "*" else ""}|${it.source}" }
+    LOG.info("j3 dev p7l skills: pictures=$pictures reader=${j3.ui.chat.hasSkillsReader(thread.agentId)} trigger=$trigger offered=${offered.map { it.name }} picked='$picked' " +
+             "forCodex='${offered.firstOrNull()?.let { j3.setup.skillMention(j3.setup.AgentKind.CODEX, it) }}' none=${j3.ui.chat.noSkill("brx")} " +
+             "placeholder='${j3.ui.chat.placeholder(false, false, false, commands = true, skills = j3.ui.chat.hasSkillsReader(thread.agentId))}' all=[$all]")
   }
 
   /**
