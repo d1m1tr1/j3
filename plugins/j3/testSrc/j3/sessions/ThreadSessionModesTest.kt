@@ -90,6 +90,22 @@ class ThreadSessionModesTest {
   }
 
   @Test
+  fun `the plan goes to the folder the thread worked in when it was approved, whatever the thread is given after`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, folder) = planning(background, home)
+      val other = java.nio.file.Files.createDirectories(home.resolve("other"))
+      // Between the approval and the writing the thread is moved to another folder.
+      f.session.planSaveStarts = { f.store.update(f.id) { it.copy(projectPath = other.toString(), title = "Another title") } }
+      val turn = launch { f.session.send("plan") }
+      f.session.answer(f.awaitOpenPermission().key, "exit-plan-accept-edits")
+      turn.join()
+      f.session.planSave!!.join()
+      assertTrue(java.nio.file.Files.isRegularFile(folder.resolve("docs/plans/2026-11-28-links-that-expire.md")))
+      assertFalse(java.nio.file.Files.exists(other.resolve("docs")))
+    }
+  }
+
+  @Test
   fun `a plan that is sent back, dismissed or stopped is written nowhere`() = withTempHome { home ->
     agentTest { background ->
       val (f, folder) = planning(background, home)

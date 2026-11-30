@@ -122,4 +122,41 @@ class PlanFileTest {
     assertEquals("The plan is saved as docs/plans/2026-11-28-links.md.", planSavedNotice(PlanSaved.Saved("docs/plans/2026-11-28-links.md")))
     assertEquals("The plan was not saved: $PLAN_LEAVES_FOLDER.", planSavedNotice(PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)))
   }
+
+  // --- Codex: a link put on the way between the look and the writing ------------------------------------------------
+
+  @Test
+  fun `a link put in the place of docs after the look and before the folders are made leads nothing outside`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    val outside = Files.createDirectories(tmp.resolve("outside"))
+    val saved = savePlan(folder, "2026-11-28-links.md", "# Links\n", afterLook = { Files.createSymbolicLink(folder.resolve("docs"), outside) }, beforeWrite = null)
+    assertTrue(saved is PlanSaved.NotSaved, "$saved")
+    // Not even an empty folder is made there.
+    assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
+  }
+
+  @Test
+  fun `a link put in the place of docs when the folders are made and the file is not leads nothing outside, and says nothing is saved`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    val outside = Files.createDirectories(tmp.resolve("outside"))
+    Files.createDirectories(outside.resolve("plans"))
+    val saved = savePlan(folder, "2026-11-28-links.md", "# Links\n", afterLook = null, beforeWrite = {
+      Files.move(folder.resolve("docs"), folder.resolve("docs-moved"))
+      Files.createSymbolicLink(folder.resolve("docs"), outside)
+    })
+    assertEquals(PlanSaved.NotSaved(PLAN_LEAVES_FOLDER), saved)
+    assertEquals(emptyList<Path>(), Files.list(outside.resolve("plans")).use { it.toList() })
+    // And no file is left where the folder went: nothing says a plan is saved that is not at its place.
+    assertEquals(emptyList<Path>(), Files.list(folder.resolve("docs-moved/plans")).use { it.toList() })
+  }
+
+  @Test
+  fun `a link put at the name of the plans folder itself is not written through either`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    val outside = Files.createDirectories(tmp.resolve("outside"))
+    Files.createDirectories(folder.resolve("docs"))
+    val saved = savePlan(folder, "2026-11-28-links.md", "# Links\n", afterLook = { Files.createSymbolicLink(folder.resolve("docs/plans"), outside) }, beforeWrite = null)
+    assertTrue(saved is PlanSaved.NotSaved, "$saved")
+    assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
+  }
 }

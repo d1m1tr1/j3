@@ -10,7 +10,12 @@ import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.NoSuchFileException
+import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.BasicFileAttributes
+import j3.checkpoints.NativeFolders
 import java.time.LocalDate
 
 /** Where the plans of a thread are kept, from the top of the folder the thread works in. */
@@ -66,28 +71,128 @@ private fun plainName(name: String): Boolean =
  * Writes [text] to the new file [name] in `docs/plans` of [folder], which is made when it is missing. Nothing is
  * written outside [folder]: `docs` or `docs/plans` that is a link out of it is refused, links followed. A link that
  * stays inside is a folder like any other. The file is made as a new one only: a name that is there, also as a
- * link that leads nowhere, is refused and nothing is written over or through it. Reads and writes the disk: not
- * for the UI thread.
+ * link that leads nowhere, is refused and nothing is written over or through it.
+ *
+ * Nothing is made by a path. The place is looked at once, links followed; then each folder on the way is opened
+ * from the one above it, never through a link, a missing one is made in the folder that is open, and the file is
+ * made in the last. A link put on the way after the look is therefore refused, or leads nowhere: what is open stays
+ * what it was. A file that then does not lie where its path says, because its folder was moved meanwhile, is taken
+ * away again and nothing is said to be saved. A file that could not be written whole is taken away too. Reads and
+ * writes the disk: not for the UI thread.
  */
-fun savePlan(folder: Path, name: String, text: String): PlanSaved {
+fun savePlan(folder: Path, name: String, text: String): PlanSaved = savePlan(folder, name, text, null, null)
+
+/** [savePlan] with seams for tests: [afterLook] runs when the place was looked at and nothing is made yet, [beforeWrite] when the folders are there and the file is not. */
+internal fun savePlan(folder: Path, name: String, text: String, afterLook: (() -> Unit)?, beforeWrite: (() -> Unit)?): PlanSaved {
   if (!plainName(name)) return PlanSaved.NotSaved(PLAN_BAD_NAME)
   val root = try { folder.toRealPath() } catch (_: IOException) { return PlanSaved.NotSaved(PLAN_NO_FOLDER) }
   if (!Files.isDirectory(root)) return PlanSaved.NotSaved(PLAN_NO_FOLDER)
   // Where `docs/plans` is, links followed as far as it exists: it has to be inside the folder.
-  fun place(): Inside = lookInside(root, PLANS_FOLDER)
-  val plans = when (val found = place()) {
+  val plans = when (val found = lookInside(root, PLANS_FOLDER)) {
     is Inside.Found -> found.file.file
     Inside.Outside -> return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
     Inside.Failed -> return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
   }
+  val steps = root.relativize(plans).map { it.toString() }
+  afterLook?.invoke()
+  val opened = ArrayList<SecureDirectoryStream<Path>>()
+  try {
+    val top = Files.newDirectoryStream(root) as? SecureDirectoryStream<Path>
+              // A system that cannot open a file from an open folder: by its path, with the place looked at again.
+              ?: return savePlanByPath(root, plans, name, text, beforeWrite)
+    opened += top
+    val ops = NativeFolders.open(root, keyOf(top) ?: return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)) ?: return savePlanByPath(root, plans, name, text, beforeWrite)
+    ops.use {
+      var current = top
+      val above = ArrayList<String>()
+      for (step in steps) {
+        val next = try {
+          current.newDirectoryStream(Path.of(step), LinkOption.NOFOLLOW_LINKS)
+        }
+        catch (_: NoSuchFileException) {
+          // Made in the folder that is open, and opened from it: not where a path leads by now.
+          try { ops.makeFolder(above.toList(), step, keyOf(current)) } catch (_: FileAlreadyExistsException) {}
+          current.newDirectoryStream(Path.of(step), LinkOption.NOFOLLOW_LINKS)
+        }
+        @Suppress("UNCHECKED_CAST")
+        current = (next as? SecureDirectoryStream<Path>) ?: run { next.close(); return PlanSaved.NotSaved(PLAN_NOT_WRITABLE) }
+        opened += current
+        above += step
+      }
+      beforeWrite?.invoke()
+      val file = Path.of(name)
+      // A new file only, in the folder that is open, and never through a link at its name.
+      val channel = try {
+        current.newByteChannel(file, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))
+      }
+      catch (_: FileAlreadyExistsException) {
+        return PlanSaved.NotSaved(PLAN_NAME_TAKEN)
+      }
+      try {
+        val made = channel.use {
+          Channels.newOutputStream(it).let { out -> out.write(text.toByteArray()); out.flush() }
+          current.getFileAttributeView(file, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes().fileKey()
+        }
+        // The file lies where its path says: else its folder was moved while it was written, and nothing is saved there.
+        val there = (lookInside(root, "$PLANS_FOLDER/$name") as? Inside.Found)?.file?.file
+        val same = there != null && made != null && try { Files.readAttributes(there, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() == made } catch (_: IOException) { false }
+        if (!same) {
+          runCatching { current.deleteFile(file) }
+          return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
+        }
+      }
+      catch (e: IOException) {
+        // Not left half written: the name would be taken by a file that is no plan.
+        runCatching { current.deleteFile(file) }
+        return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
+      }
+    }
+  }
+  catch (_: java.nio.file.AccessDeniedException) {
+    return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
+  }
+  catch (_: java.nio.file.NotDirectoryException) {
+    return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
+  }
+  catch (_: java.nio.file.FileSystemException) {
+    // A step of the way that is a link now, or is gone: it was a folder inside the thread's folder when it was looked at.
+    return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
+  }
+  catch (_: IOException) {
+    return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
+  }
+  catch (_: SecurityException) {
+    return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
+  }
+  finally {
+    for (stream in opened.asReversed()) runCatching { stream.close() }
+  }
+  return PlanSaved.Saved("$PLANS_FOLDER/$name")
+}
+
+/** The file key of the folder that [stream] holds open; null when the system gives none. */
+private fun keyOf(stream: SecureDirectoryStream<Path>): Any? = stream.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey()
+
+/**
+ * [savePlan] where a file cannot be made from an open folder: by its path. The place is looked at again when the
+ * folders are made, and the file is made as a new one, never through a link at its name. A link put on the way
+ * between that look and the writing is not seen here.
+ */
+private fun savePlanByPath(root: Path, plans: Path, name: String, text: String, beforeWrite: (() -> Unit)?): PlanSaved {
   val file = plans.resolve(name)
   try {
     Files.createDirectories(plans)
-    // Looked at again now that the folders are there: a link put on the way meanwhile is refused, before anything is written.
-    if ((place() as? Inside.Found)?.file?.file != plans || plans.toRealPath() != plans) return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
-    // A new file only, and never through a link at its name.
-    Files.newByteChannel(file, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use { channel ->
-      Channels.newOutputStream(channel).use { it.write(text.toByteArray()) }
+    val again = lookInside(root, PLANS_FOLDER)
+    if (again == Inside.Failed) return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
+    if ((again as? Inside.Found)?.file?.file != plans || plans.toRealPath() != plans) return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
+    beforeWrite?.invoke()
+    val channel = Files.newByteChannel(file, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))
+    try {
+      channel.use { Channels.newOutputStream(it).let { out -> out.write(text.toByteArray()); out.flush() } }
+    }
+    catch (e: IOException) {
+      runCatching { Files.deleteIfExists(file) }
+      return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
     }
   }
   catch (_: FileAlreadyExistsException) {
@@ -118,6 +223,10 @@ fun savePlanNamed(folder: Path, day: LocalDate, title: String, text: String): Pl
         if (Files.isDirectory(plans.file.file)) Files.list(plans.file.file).use { all -> all.map { it.fileName.toString() }.toList() } else emptyList()
       }
       catch (_: IOException) {
+        return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
+      }
+      catch (_: java.io.UncheckedIOException) {
+        // A listing that fails half-way says so in this way.
         return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
       }
       Inside.Outside -> return PlanSaved.NotSaved(if (Files.isDirectory(folder)) PLAN_LEAVES_FOLDER else PLAN_NO_FOLDER)

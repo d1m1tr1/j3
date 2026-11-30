@@ -89,6 +89,9 @@ import org.jetbrains.jewel.foundation.theme.JewelTheme
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.Tooltip
 
+/** How many tabs of drafts that are in no file are remembered. */
+private const val DRAFT_TABS_KEPT = 8
+
 /** How often, at most, the conversation of the thread in front is read again for its plan while an agent writes. */
 private const val PLAN_EVERY_MS = 300L
 
@@ -185,7 +188,10 @@ internal class PlanWindowFollow(private val project: Project, private val scope:
   }
 
   /** The tabs of the drafts that are in no file, by thread and review: a draft that is opened again comes to the front. On the UI thread only. */
-  private val draftTabs = HashMap<String, j3.ui.files.PlanDraftFile>()
+  private val draftTabs = object : LinkedHashMap<String, j3.ui.files.PlanDraftFile>() {
+    // A few are kept, so that a draft opened again comes to the front; the text of every draft ever opened is not.
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, j3.ui.files.PlanDraftFile>?): Boolean = size > DRAFT_TABS_KEPT
+  }
 
   /**
    * Opens [draft] of the thread [threadId], which is the one in front: the file it was saved to, as a read-only tab,

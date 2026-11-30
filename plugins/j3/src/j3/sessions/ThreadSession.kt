@@ -1612,7 +1612,11 @@ class ThreadSession(
         workingIfNothingIsOpen()
         // The agent has the approval of its plan: the plan is written to a file of the thread's folder, off this thread.
         // A plan that was refused, dismissed or stopped is written nowhere.
-        if (accepted != null && given != null && savesPlans) planSave = scope.launch(Dispatchers.IO) { savePlanOf(permissionKey) }
+        // What is written, and where, is what it was at the approval: the thread may be given another folder, and the agent may go on writing.
+        // Started whatever becomes of the session: an approved plan gets its file, or the line that says why not.
+        if (accepted != null && given != null && savesPlans) planToSave(permissionKey)?.let { plan ->
+          planSave = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.ATOMIC) { savePlanOf(permissionKey, plan) }
+        }
       }
     }
   }
@@ -1623,32 +1627,52 @@ class ThreadSession(
   /** A seam for tests: the day a plan's file is named by. */
   @Volatile internal var planDay: () -> java.time.LocalDate = { java.time.LocalDate.now() }
 
+  /** A seam for tests: runs when the writing of an approved plan begins, before anything of the thread is read for it. */
+  @Volatile internal var planSaveStarts: (suspend () -> Unit)? = null
+
   /** The writing of the plan that was approved last, for a test to wait for. */
   @Volatile internal var planSave: Job? = null
 
-  /**
-   * Writes the plan of the approved review [key] to a new file in `docs/plans` of the folder the thread works in
-   * ([savePlanNamed]): never outside that folder, never over a file. The review then says where its plan is
-   * ([TranscriptItem.Permission.savedAs]), and the conversation says it too, or says why nothing was written. The
-   * approval stands either way. Nothing of the plan is logged.
-   */
-  private suspend fun savePlanOf(key: String) = withContext(NonCancellable) {
-    val thread = store.get(threadId) ?: return@withContext
+  /** An approved plan as it is written to its file: the [folder] the thread worked in, the [title] its file is named by, and the [text]. */
+  private class PlanToSave(val folder: String, val title: String, val text: String)
+
+  /** The plan of the review [key] as it stands now, with the folder the thread works in now; null when there is no such thread or review. */
+  private fun planToSave(key: String): PlanToSave? {
+    val thread = store.get(threadId) ?: return null
     val items = store.transcript(threadId)
-    val item = items.firstOrNull { it.key == key } as? TranscriptItem.Permission ?: return@withContext
+    val item = items.firstOrNull { it.key == key } as? TranscriptItem.Permission ?: return null
     val raw = j3.ui.chat.planText(item, items.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall)
     // A review with no text of its own: the steps the agent listed, as the Plan window shows them.
     val steps = if (raw.isNotBlank()) emptyList() else j3.ui.chat.threadPlan(j3.threads.visibleItems(items))?.steps.orEmpty()
-    val text = planFileText(raw, steps, thread.title)
-    val saved = if (text.isEmpty()) PlanSaved.NotSaved(PLAN_EMPTY)
-                else savePlanNamed(java.nio.file.Path.of(thread.workDir), planDay(), j3.ui.chat.planTitle(raw).first ?: thread.title, text)
-    // One step with every other writing of the card.
-    synchronized(transcriptOrder) {
-      if (saved is PlanSaved.Saved) {
-        (store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Permission)?.let { store.append(threadId, it.copy(savedAs = saved.relative)) }
-      }
-      store.append(threadId, TranscriptItem.Notice("plan-saved-$key", planSavedNotice(saved), isError = saved is PlanSaved.NotSaved))
+    return PlanToSave(thread.workDir, j3.ui.chat.planTitle(raw).first ?: thread.title, planFileText(raw, steps, thread.title))
+  }
+
+  /**
+   * Writes the approved [plan] of the review [key] to a new file in `docs/plans` of the folder the thread worked in
+   * ([savePlanNamed]): never outside that folder, never over a file. The review then says where its plan is
+   * ([TranscriptItem.Permission.savedAs]), and the conversation says it too, or says why nothing was written. The
+   * approval stands either way. Not cut off once it began. Nothing of the plan is logged.
+   */
+  private suspend fun savePlanOf(key: String, plan: PlanToSave) = withContext(NonCancellable) {
+    planSaveStarts?.invoke()
+    val saved = try {
+      if (plan.text.isEmpty()) PlanSaved.NotSaved(PLAN_EMPTY) else savePlanNamed(java.nio.file.Path.of(plan.folder), planDay(), plan.title, plan.text)
     }
+    catch (_: Exception) {
+      // Whatever went wrong: the conversation says that nothing was saved, never nothing at all.
+      PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
+    }
+    // A thread that was deleted meanwhile takes no line: there is no conversation to say it in.
+    runCatching {
+      // One step with every other writing of the card.
+      synchronized(transcriptOrder) {
+        if (saved is PlanSaved.Saved) {
+          (store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Permission)?.let { store.append(threadId, it.copy(savedAs = saved.relative)) }
+        }
+        store.append(threadId, TranscriptItem.Notice("plan-saved-$key", planSavedNotice(saved), isError = saved is PlanSaved.NotSaved))
+      }
+    }
+    Unit
   }
 
   /**
