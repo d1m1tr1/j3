@@ -236,8 +236,10 @@ class ChatViewModel(
   @Volatile private var rowFacts: RowFacts? = null
 
   /** The first prompts of the threads of the project [firstsOf], as they were typed: read off the UI thread ([loadFirsts]). */
-  @Volatile private var firsts: List<FirstPrompt> = emptyList()
-  @Volatile private var firstsOf: String? = null
+  @Volatile private var firsts: Firsts = Firsts(null, emptyList())
+
+  /** The first prompts of the threads of one [project], each with the id of its thread: one value, read as one. */
+  private class Firsts(val project: String?, val prompts: List<Pair<String, FirstPrompt>>)
 
   /** What the agent with this id listed the last time it ran, as far as it was read: off the UI thread ([loadKnown]). */
   @Volatile private var knownNow: KnownOf? = null
@@ -815,17 +817,18 @@ class ChatViewModel(
    */
   fun saveDraft(text: String, attachments: List<Attachment> = emptyList()) {
     val draft = Draft(text, attachments)
-    synchronized(draftLock) {
+    val waiting = synchronized(draftLock) {
       unsavedDraft = ++draftNumber to draft
       draftSeen = draft
       leftBox = null
       boxSeen = draftNumber to draft
-      if (draftWriteWaiting) return wroteOn()
-      draftWriteWaiting = true
+      draftWriteWaiting.also { draftWriteWaiting = true }
     }
     wroteOn()
-    // A prompt that is in the box is not offered under it.
-    if (firsts.isNotEmpty() && _state.value.newThread?.locked == false) scope.launch { refresh() }
+    // A prompt that is in the box is not offered under it: looked at with every change of the box.
+    if (firsts.prompts.isNotEmpty() && _state.value.newThread?.locked == false) scope.launch { refresh() }
+    // A write that waits carries this draft.
+    if (waiting) return
     scope.launch(Dispatchers.IO) {
       delay(DRAFT_WRITE_MS)
       val (number, newest) = synchronized(draftLock) {
@@ -1112,7 +1115,7 @@ class ChatViewModel(
     // Outside the session's hold: whoever listens may take its time.
     if (store.get(threadId)?.projectPath != seen.projectPath) try { projectChanged() } catch (_: Exception) {}
     // Another project has prompts of its own.
-    if (store.get(threadId)?.projectPath != firstsOf) {
+    if (store.get(threadId)?.projectPath != firsts.project) {
       loadFirsts()
       refresh()
     }
@@ -1195,11 +1198,10 @@ class ChatViewModel(
         .mapNotNull { other ->
           // A transcript that cannot be read gives no prompt.
           val first = try { visibleItems(store.peekTranscript(other.id)).firstOrNull { it is TranscriptItem.UserMessage && !it.steer } as? TranscriptItem.UserMessage } catch (_: Exception) { null }
-          first?.let { FirstPrompt(typedPart(it.text), other.createdAt) }
+          first?.let { other.id to FirstPrompt(typedPart(it.text), other.createdAt) }
         }
     }
-    firstsOf = thread.projectPath
-    firsts = found
+    firsts = Firsts(thread.projectPath, found)
   }
 
   /** A press of a card `Recent: …`: the prompt goes into the box, as its text when the box is empty and at the caret otherwise. Nothing is sent. */
@@ -1630,8 +1632,11 @@ class ChatViewModel(
       continueLabel = thread?.let { continueLabel(it) },
       agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
       newThread = row,
-      recent = if (thread == null || row?.locked != false || first != null || firstsOf != thread.projectPath) emptyList()
-               else System.currentTimeMillis().let { at -> recentPrompts(firsts, draftNow().second?.text.orEmpty(), at).map { recentCard(it, at) to it.text } },
+      // Of the project the thread is in now, and of threads that are still there: a deleted thread takes its prompt with it.
+      recent = firsts.takeIf { thread != null && row?.locked == false && first == null && it.project == thread.projectPath }?.let { read ->
+        val at = System.currentTimeMillis()
+        recentPrompts(read.prompts.filter { store.get(it.first) != null }.map { it.second }, draftNow().second?.text.orEmpty(), at).map { recentCard(it, at) to it.text }
+      }.orEmpty(),
       // A chosen card names the branch only while the row starts the worktree from it.
       continueCard = source?.let {
         val chosen = thread?.continues == it.id

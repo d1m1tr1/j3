@@ -34,7 +34,11 @@ class ThreadSessionContinueTest {
         override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
         override fun prompt(text: String) = flow {
           // The agent goes away before it has the message.
-          if (failFirst && lost.compareAndSet(false, true)) throw IllegalStateException("the agent ended")
+          // What it lists comes before the message is sent, and says nothing of the message.
+          if (failFirst && lost.compareAndSet(false, true)) {
+            emit(AgentEvent.CommandsAvailable(emptyList()))
+            throw IllegalStateException("the agent ended")
+          }
           prompts += text
           emit(AgentEvent.TurnEnded("end_turn"))
         }

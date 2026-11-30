@@ -870,7 +870,9 @@ class ThreadSession(
       var stopRepeated = false
       sentToAgent?.invoke(outgoing.text)
       connection.prompt(outgoing).collect { event ->
-        if (event !is AgentEvent.Failed) handedOver()
+        // Only what shows that the agent works on this message: what it lists and counts can come before the message is sent.
+        if (event is AgentEvent.MessageChunk || event is AgentEvent.ThoughtChunk || event is AgentEvent.ToolCallStarted || event is AgentEvent.PermissionAsked ||
+            event is AgentEvent.QuestionAsked || event is AgentEvent.TurnEnded) handedOver()
         // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
         // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
         // is sent once more, for this turn only.

@@ -1015,7 +1015,7 @@ class ChatViewModelTest {
       started(folder, TranscriptItem.UserMessage("t1-u", j3.review.formatReview(listOf(comment), "Write the follow-ups doc"),
                                                  attachments = listOf(j3.agents.Attachment("/tmp/secret.txt", "secret.txt", j3.agents.AttachmentKind.FILE))),
               TranscriptItem.UserMessage("t2-u", "a later message"))
-      started(folder, TranscriptItem.UserMessage("t1-u", "Fix the paste"))
+      val paste = started(folder, TranscriptItem.UserMessage("t1-u", "Fix the paste"))
       started(folder, TranscriptItem.UserMessage("t1-u", "/usage"))
       started("/tmp/elsewhere", TranscriptItem.UserMessage("t1-u", "of another project"))
       val id = store.create(folder, "replay", null, "New thread").id
@@ -1029,6 +1029,11 @@ class ChatViewModelTest {
       assertEquals(listOf("Write the follow-ups doc"), model.await { it.recent.size == 1 }.recent.map { it.second })
       // Nothing of this sends anything.
       assertTrue(store.transcript(id).isEmpty() && store.get(id)!!.sessionId == null)
+      // A thread that is deleted takes its prompt with it, also from a form that is open.
+      model.saveDraft("")
+      model.await { it.recent.size == 2 }
+      store.delete(paste)
+      assertEquals(listOf("Write the follow-ups doc"), model.await { it.recent.size == 1 }.recent.map { it.second })
     }
   }
 
