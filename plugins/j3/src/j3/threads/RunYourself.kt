@@ -158,8 +158,14 @@ private fun withoutQuotedValues(lines: List<String>): List<String> {
       out.append('…')
       // The quote that ends it is the one a credential named here begins with: the value before ends and that one
       // begins, with nothing shown between them. It ends at its own closing quote, on this line or on a later one.
+      // The same for a quote that begins this line when the line before ended with the name of a credential.
+      if (end >= 0 && awaited && line.substring(0, end).isBlank()) end = closingQuote(line, end + 1, quote)
       while (end >= 0 && NAMED_OPENING.containsMatchIn(line.substring(0, end + 1))) end = closingQuote(line, end + 1, quote)
-      if (end < 0) return@mapIndexed out.toString()
+      if (end < 0) {
+        // A name of a credential at the end of this line: a quote of this kind that begins the next is its value's, not the end of this one.
+        awaited = NAME_AT_END.containsMatchIn(line)
+        return@mapIndexed out.toString()
+      }
       open = null
       at = end + 1
     }
