@@ -131,6 +131,9 @@ fun copyToWorktree(
   if (!Files.isDirectory(from, LinkOption.NOFOLLOW_LINKS) || !Files.isDirectory(to, LinkOption.NOFOLLOW_LINKS) || from == to) {
     return CopyResult(refused = paths.distinct().map { it to NOT_COPIED })
   }
+  // Which folders these are, as the disk knows them: a folder or a link put under one of the names later is another.
+  val source = try { Top(from, keyOf(from)) } catch (_: IOException) { return CopyResult(refused = paths.distinct().map { it to NOT_COPIED }) }
+  val target = try { Top(to, keyOf(to)) } catch (_: IOException) { return CopyResult(refused = paths.distinct().map { it to NOT_COPIED }) }
   for ((index, path) in paths.distinct().withIndex()) {
     if (index >= COPY_MAX_PATHS) {
       refused += path to TOO_MANY_PATHS
@@ -142,18 +145,17 @@ fun copyToWorktree(
       continue
     }
     try {
-      when (val source = lookAt(from, names)) {
+      when (val looked = lookAt(from, names)) {
         Looked.MISSING -> missing += path
         Looked.LINK -> refused += path to THROUGH_A_LINK
         Looked.OTHER -> refused += path to NOT_A_FILE
         is Looked.File -> {
-          if (source.attributes.size() > maxBytes) {
+          if (looked.attributes.size() > maxBytes) {
             refused += path to TOO_LARGE_TO_COPY
             continue
           }
           // The worktree has it, as a file, a folder or a link, whole or broken: it is left as it is.
-          val target = names.fold(to) { at, name -> at.resolve(name) }
-          if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+          if (Files.exists(names.fold(to) { at, name -> at.resolve(name) }, LinkOption.NOFOLLOW_LINKS)) {
             had += path
             continue
           }
@@ -163,7 +165,7 @@ fun copyToWorktree(
             continue
           }
           beforeOpen(path)
-          when (copyOne(source, from, to, names, folder.resolve(names.last()), maxBytes) { place ->
+          when (copyOne(looked, source, target, names, folder.resolve(names.last()), maxBytes) { place ->
             // Half a file that stays: it is said by its name. What it holds is not looked at.
             try { remove(place) } catch (_: IOException) { left += path } catch (_: SecurityException) { left += path }
           }) {
@@ -242,7 +244,7 @@ private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(setOf(PosixFilePer
  * following a link and must still be the file that was looked at; at most [maxBytes] are taken, and a file that
  * turns out longer leaves nothing behind: what was begun is handed to [remove], which does not throw.
  */
-private fun copyOne(looked: Looked.File, from: Path, to: Path, names: List<String>, target: Path, maxBytes: Long, remove: (Path) -> Unit): Copied {
+private fun copyOne(looked: Looked.File, from: Top, to: Top, names: List<String>, target: Path, maxBytes: Long, remove: (Path) -> Unit): Copied {
   val posix = try { Files.getPosixFilePermissions(looked.path, LinkOption.NOFOLLOW_LINKS) } catch (_: UnsupportedOperationException) { null }
   Files.newByteChannel(looked.path, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { input ->
     // The file that was opened is the one that was looked at: one put in its place in between is not copied.
@@ -324,15 +326,33 @@ private fun kindAt(path: Path): StepKind {
   }
 }
 
+/** A folder the copy works in: its [path] without links as it was at the start, and what the disk knew it by then ([key]; null where a disk gives none). */
+private class Top(val path: Path, val key: Any?)
+
+private fun keyOf(folder: Path): Any? = Files.readAttributes(folder, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+
 /**
- * Whether the file that was reached as [path] really is at [names] below [root], a folder without links: see
- * [isInsideByIdentity]. The folder the file is in is compared as the disk knows it, whatever its letters.
+ * Whether [top] is still the folder it was at the start: its path leads through no link, also not above it, a
+ * folder stands there, and it is the same folder to the disk. A link or another folder under its name is not it.
  */
-private fun isAt(path: Path, root: Path, names: List<String>): Boolean = try {
-  isInsideByIdentity(names, { steps -> kindAt(steps.fold(root) { at, name -> at.resolve(name) }) }) { parent ->
+private fun isStill(top: Top): Boolean {
+  if (top.path.toRealPath() != top.path) return false
+  val now = Files.readAttributes(top.path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  return now.isDirectory && !now.isSymbolicLink && now.fileKey() == top.key
+}
+
+/**
+ * Whether the file that was reached as [path] really is at [names] below [top], a folder without links that is
+ * still the folder it was: see [isInsideByIdentity]. The folder the file is in is compared as the disk knows it,
+ * whatever its letters.
+ */
+private fun isAt(path: Path, top: Top, names: List<String>): Boolean = try {
+  val root = top.path
+  // The top first, and last again: every step below is looked at through its name.
+  isStill(top) && isInsideByIdentity(names, { steps -> kindAt(steps.fold(root) { at, name -> at.resolve(name) }) }) { parent ->
     val real = path.toRealPath().parent
     real != null && Files.isSameFile(real, parent.fold(root) { at, name -> at.resolve(name) })
-  }
+  } && isStill(top)
 }
 catch (_: IOException) {
   false

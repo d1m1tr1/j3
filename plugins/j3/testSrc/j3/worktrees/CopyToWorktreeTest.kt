@@ -213,9 +213,10 @@ class CopyToWorktreeTest {
   fun `where names differ by case, a folder that becomes a link to its other spelling is not written through`() {
     val why = StringBuilder()
     val mount = temp.resolve("volume")
-    val volume = caseSensitiveVolume(mount, why)
-    org.junit.jupiter.api.Assumptions.assumeTrue(volume != null, "no case-sensitive disk: $why")
+    // The disk is let go whatever comes of making it: an attach that failed half-way may have mounted it all the same.
     try {
+      val volume = caseSensitiveVolume(mount, why)
+      org.junit.jupiter.api.Assumptions.assumeTrue(volume != null, "no case-sensitive disk: $why")
       val tree = Files.createDirectories(volume!!.resolve("tree"))
       // Proof that this disk tells the two apart.
       Files.createDirectories(tree.resolve("probe"))
@@ -231,7 +232,17 @@ class CopyToWorktreeTest {
       assertFalse(Files.exists(tree.resolve("Deep/b.json")), "nothing is left behind the link")
     }
     finally {
-      try { ProcessBuilder("/usr/bin/hdiutil", "detach", "-quiet", "-force", mount.toString()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor(60, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+      if (Files.exists(temp.resolve("cs.sparseimage"))) {
+        try {
+          val detach = ProcessBuilder("/usr/bin/hdiutil", "detach", "-quiet", "-force", mount.toString()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+          if (!detach.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) detach.destroyForcibly().waitFor()
+        }
+        catch (_: Exception) {
+        }
+        // Still a disk of its own: the test says so, and nobody finds it mounted later without a word.
+        val mounted = try { Files.isDirectory(mount) && Files.getFileStore(mount) != Files.getFileStore(temp) } catch (_: Exception) { false }
+        assertFalse(mounted, "the test disk at $mount is still mounted: hdiutil detach it")
+      }
     }
   }
 
@@ -251,8 +262,46 @@ class CopyToWorktreeTest {
     // Every one that is left is named, also in a long list, and each in one line.
     val many = CopyResult(refused = (1..9).map { "f$it" to NOT_COPIED }, left = listOf("f8", "bad\nname"))
     assertTrue(refusedNotice(many)!!.endsWith("; and 4 more. Parts of files are left in the worktree and could not be removed: f8; bad?name"), refusedNotice(many))
-    // Taken away as before: nothing is said of it.
-    val clean = copyToWorktree(project, worktree, listOf("grows.bin"), maxBytes = 1_000)
-    assertEquals(emptyList<String>(), clean.left)
+    // Taken away as before, of a file that grows after it was looked at: nothing is left, and nothing is said of it.
+    Files.delete(worktree.resolve("grows.bin"))
+    Files.writeString(project.resolve("grows.bin"), "x".repeat(10))
+    val clean = copyToWorktree(project, worktree, listOf("grows.bin"), maxBytes = 1_000) { Files.writeString(project.resolve("grows.bin"), "y".repeat(5_000)) }
+    assertEquals(listOf("grows.bin" to TOO_LARGE_TO_COPY) to emptyList<String>(), clean.refused to clean.left)
+    assertFalse(Files.exists(worktree.resolve("grows.bin"), LinkOption.NOFOLLOW_LINKS))
+  }
+
+  @Test
+  fun `a worktree whose folder is a link, or another folder, by the time a file is on its way is not written to`() {
+    write(project.resolve("a.txt"), "inside")
+    write(project.resolve("b.txt"), "inside")
+    val outside = Files.createDirectories(temp.resolve("outside"))
+    val tree = worktree
+    val linked = copyToWorktree(project, tree, listOf("a.txt")) {
+      // After the worktree was looked at: it is moved away, and a link out of it stands under its name.
+      Files.move(tree, temp.resolve("tree-was"))
+      Files.createSymbolicLink(tree, outside)
+    }
+    assertEquals(emptyList<String>() to listOf("a.txt" to NOT_COPIED), linked.copied to linked.refused)
+    assertTrue(Files.list(outside).use { it.count() } == 0L, "nothing was left behind the link")
+    assertFalse(Files.exists(temp.resolve("tree-was/a.txt")))
+    Files.delete(tree)
+    Files.createDirectories(tree)
+    val other = copyToWorktree(project, tree, listOf("b.txt")) {
+      // Another folder under the same name: it is not the worktree that was asked for.
+      Files.move(tree, temp.resolve("tree-was-2"))
+      Files.createDirectories(tree)
+    }
+    assertEquals(emptyList<String>() to listOf("b.txt" to NOT_COPIED), other.copied to other.refused)
+    assertFalse(Files.exists(tree.resolve("b.txt")) || Files.exists(temp.resolve("tree-was-2/b.txt")))
+    // The project the same way: a link under its name leads to no file of it.
+    val source = project
+    write(outside.resolve("c.txt"), "outside")
+    write(source.resolve("c.txt"), "inside")
+    val from = copyToWorktree(source, tree, listOf("c.txt")) {
+      Files.move(source, temp.resolve("project-was"))
+      Files.createSymbolicLink(source, outside)
+    }
+    assertEquals(emptyList<String>() to listOf("c.txt" to NOT_COPIED), from.copied to from.refused)
+    assertFalse(Files.exists(tree.resolve("c.txt")))
   }
 }

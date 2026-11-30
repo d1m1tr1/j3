@@ -419,14 +419,27 @@ class LiveSelectionTest {
     // The message did not go after all: it is back.
     held.giveBack("t1", sent)
     assertEquals(a, held.shown("t1"))
-    // Closed with the cross, then a change: stays closed. Other characters are another selection.
+    // Closed with the cross, then a line put in above it: the same selection stands lower, and stays closed.
     held.dismiss("t1")
     held.edited("ed1")
-    held.set("ed1", a, block = Block(10, 20)) { "a4" }
+    val lower = a.copy(startLine = 4, endLine = 6)
+    held.set("ed1", lower, block = Block(15, 25)) { "a4" }
     assertNull(held.shown("t1"))
+    // Two changes before the editor is looked at again: closed still.
     held.edited("ed1")
+    held.edited("ed1")
+    held.set("ed1", lower, block = Block(15, 25)) { "a4" }
+    assertNull(held.shown("t1"))
+    // Another selection made by the user is shown: the editor says that with a clear.
+    held.clear("ed1")
     held.set("ed1", a, block = Block(11, 20)) { "a5" }
     assertEquals(a, held.shown("t1"))
+    // What is hidden in one file says nothing of a selection in another file of the same editor.
+    held.dismiss("t1")
+    held.edited("ed1")
+    held.set("ed1", a.copy(path = "src/b.kt"), block = Block(11, 20)) { "b" }
+    assertEquals("src/b.kt", held.shown("t1")?.path)
+    held.set("ed1", a, block = Block(11, 20)) { "a5" }
     // The selection itself going away forgets what hid it, as before.
     held.dismiss("t1")
     held.edited("ed1")
@@ -434,4 +447,108 @@ class LiveSelectionTest {
     held.set("ed1", a, block = Block(11, 20)) { "a6" }
     assertEquals(a, held.shown("t1"))
   }
+
+  @Test
+  fun `a selection whose file is no longer in the folder when the message goes is not sent, and is over`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "link/a.kt", 3, 5)
+    val released = java.util.concurrent.atomic.AtomicInteger()
+    var inside = true
+    var reads = 0
+    held.setRead("ed1", a, release = { released.incrementAndGet() }, still = { inside }) { reads++; SelectionNow(3, 5, "text") }
+    assertEquals(SelectionPayload("link/a.kt", 3, 5, "text"), held.preview("t1"))
+    // The link leads elsewhere by now: nothing of the file is read, and nothing of it is named to the agent.
+    inside = false
+    reads = 0
+    assertNull(held.preview("t1"))
+    held.pin("t1", SelectionPayload("src/p.kt", 1, 2, "p"))
+    val taken = held.take("t1")
+    assertEquals(listOf(SelectionPayload("src/p.kt", 1, 2, "p")), taken.payloads)
+    assertEquals(0, reads)
+    assertNull(held.shown("t1"))
+    assertEquals(1, released.get())
+    // A message that did not go gives back what it took, and that is not this.
+    held.giveBack("t1", taken)
+    assertNull(held.shown("t1"))
+    // A question that fails is no yes.
+    held.setRead("ed1", a, still = { throw java.io.IOException("the disk is gone") }) { SelectionNow(3, 5, "text") }
+    assertTrue(held.take("t1").payloads.none { it.path == "link/a.kt" })
+  }
+
+  @Test
+  fun `where a file really is is asked again each time, and an answer that is another one is said`() {
+    val io = ArrayDeque<() -> Unit>()
+    val ui = ArrayDeque<() -> Unit>()
+    fun run() { while (io.isNotEmpty() || ui.isNotEmpty()) (io.removeFirstOrNull() ?: ui.removeFirst())() }
+    var answer = true
+    var asked = 0
+    val gate = InsideGate({ _, _ -> asked++; answer }, { io += it }, { ui += it })
+    var changes = 0
+    // Not known: nothing is admitted, the disk is asked off the UI thread, and the answer is said on it.
+    assertNull(gate.admit("ed1", "/f/link/a.kt", "/f") { changes++ })
+    assertEquals(0 to 0, asked to changes)
+    run()
+    assertEquals(1 to 1, asked to changes)
+    // Known, and asked again all the same: the same answer says nothing.
+    assertEquals(true, gate.admit("ed1", "/f/link/a.kt", "/f") { changes++ })
+    run()
+    assertEquals(2 to 1, asked to changes)
+    // The link leads elsewhere now: the next look finds that out, and what was admitted is looked at again.
+    answer = false
+    assertEquals(true, gate.admit("ed1", "/f/link/a.kt", "/f") { changes++ })
+    run()
+    assertEquals(3 to 2, asked to changes)
+    assertEquals(false, gate.admit("ed1", "/f/link/a.kt", "/f") { changes++ })
+    run()
+    assertEquals(false, gate.known("ed1", "/f/link/a.kt", "/f"))
+    // For a pin nothing that is kept counts: the disk says it, then.
+    answer = true
+    var pinned: Boolean? = null
+    gate.fresh("ed1", "/f/link/a.kt", "/f") { pinned = it }
+    assertNull(pinned)
+    run()
+    assertEquals(true, pinned)
+    gate.forget("ed1")
+    assertNull(gate.known("ed1", "/f/link/a.kt", "/f"))
+  }
+
+  @Test
+  fun `of two editors that are asked about at once the one whose selection is the newer stays, whichever answer comes first`() {
+    val order = ChangeOrder<String>()
+    order.touch("A")
+    order.touch("B")
+    order.touch("C")
+    assertEquals(listOf("B", "C"), order.since("B"))
+    order.touch("A")
+    assertEquals(listOf("B", "C", "A"), order.since("B"))
+    order.remove("C")
+    assertEquals(listOf("B", "A"), order.since("B"))
+    assertEquals(emptyList<String>(), order.since("none"))
+    // As the watcher does it: an editor is looked at, and when the answer about its file comes, it and every editor
+    // that changed after it are looked at again, in that order.
+    val held = LiveSelections()
+    val waiting = HashMap<String, () -> Unit>()
+    val ui = ArrayDeque<() -> Unit>()
+    val gate = InsideGate({ _, _ -> true }, { waiting[asking!!] = it }, { ui += it })
+    val changed = ChangeOrder<String>()
+    fun look(editor: String) {
+      asking = editor
+      val inside = gate.admit(editor, "/f/$editor.kt", "/f") { changed.since(editor).forEach { look(it) } }
+      if (inside == true) held.set(editor, LiveSelection("t1", "$editor.kt", 1, 2)) { editor } else held.clear(editor)
+    }
+    changed.touch("A")
+    look("A")
+    changed.touch("B")
+    look("B")
+    assertNull(held.shown("t1"))
+    // The answer about the later one comes first, then the one about the earlier one.
+    waiting.remove("B")!!()
+    while (ui.isNotEmpty()) ui.removeFirst()()
+    assertEquals("B.kt", held.shown("t1")?.path)
+    waiting.remove("A")!!()
+    while (ui.isNotEmpty()) ui.removeFirst()()
+    assertEquals("B.kt", held.shown("t1")?.path)
+  }
+
+  private var asking: String? = null
 }
