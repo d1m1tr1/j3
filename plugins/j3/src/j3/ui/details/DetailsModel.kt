@@ -78,6 +78,8 @@ internal class DetailsModel(
   private val projects: () -> List<String>,
   private val repos: (String) -> List<j3.repos.Repo>,
   private val home: String = System.getProperty("user.home"),
+  /** Where the notes of a thread are, by its id; null for nowhere. Names a path. */
+  private val notes: (String) -> Path? = { null },
 ) {
   fun facts(ask: DetailsAsk, nowMs: Long = System.currentTimeMillis()): DetailsFacts {
     val state = ask.state
@@ -116,6 +118,9 @@ internal class DetailsModel(
       workspace = workspace(state, home, commandRows(state.scripts, emptyMap())),
       now = now(shown, items, nowMs, j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)),
       documents = documents,
+      // The notes of a thread that has started: read here, bounded, never through a link. Only counted, never shown from here.
+      notes = (if (started) notes(shown.id) else null)?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
+        ?.let { file -> notesRow(j3.threads.readNotes(file), j3.threads.notesChangedIn(items, file.toString()), shown.notesTold) },
       setup = setup,
       usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns),
       snapshots = snapshots(state.snapshots, messages, worktree != null),

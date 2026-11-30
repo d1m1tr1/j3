@@ -100,6 +100,18 @@ data class Now(
 data class DocumentRow(val title: String, val path: String, val turn: Int, val state: DocState)
 
 /**
+ * The notes of the thread, the first row of Documents: the [line] under `Notes of this thread`, and whether the
+ * mark `kept by the agent` stands beside it, which it does once there is something in them.
+ */
+data class NotesRow(val line: String, val kept: Boolean)
+
+/** The row of the notes whose text is [text] (null when they could not be read): see [j3.threads.notesLine]. */
+fun notesRow(text: String?, changedIn: Int?, told: Boolean): NotesRow {
+  val summary = text?.let { j3.threads.notesSummary(it) }
+  return NotesRow(j3.threads.notesLine(summary, changedIn, told), kept = summary != null && !summary.empty)
+}
+
+/**
  * What the thread's agent brings with it. [used] are the skills the thread loaded ([usedSkills]) and [missing] the
  * setup files the project has and this worktree lacks, by name. [cli] is the agent's own command for a terminal.
  */
@@ -143,6 +155,8 @@ data class DetailsFacts(
   val workspace: Workspace? = null,
   val now: Now? = null,
   val documents: List<DocumentRow> = emptyList(),
+  /** The notes of the thread, before its documents; null for a thread that has none yet. */
+  val notes: NotesRow? = null,
   val setup: Setup? = null,
   val usage: UsageFacts? = null,
   val snapshots: Snapshots? = null,
@@ -173,7 +187,7 @@ fun detailsBlocks(facts: DetailsFacts, folded: Set<String>): List<Block> {
     if (facts.needsYou != null) add(BlockId.NEEDS_YOU)
     facts.workspace?.let { add(BlockId.WORKSPACE, it.summary) }
     facts.now?.let { add(BlockId.NOW, it.summary) }
-    if (facts.documents.isNotEmpty()) add(BlockId.DOCUMENTS, facts.documents.size.toString())
+    if (facts.documents.isNotEmpty() || facts.notes != null) add(BlockId.DOCUMENTS, documentCount(facts).toString())
     facts.setup?.let { add(BlockId.SETUP, it.summary) }
     facts.usage?.let { add(BlockId.USAGE, it.summary) }
     facts.snapshots?.takeIf { it.rows.isNotEmpty() }?.let { add(BlockId.SNAPSHOTS, it.rows.size.toString()) }
@@ -187,6 +201,11 @@ fun detailsBlocks(facts: DetailsFacts, folded: Set<String>): List<Block> {
   }
   else if (facts.projects.isNotEmpty()) add(BlockId.PROJECTS)
   return out
+}
+
+/** How many rows the block Documents has: the notes of the thread, and its documents. */
+fun documentCount(facts: DetailsFacts): Int {
+  return facts.documents.size + if (facts.notes != null) 1 else 0
 }
 
 private const val COMMAND_SHOWN = 120

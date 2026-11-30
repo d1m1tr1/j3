@@ -31,7 +31,8 @@ fun isPlanReview(kind: String?): Boolean = kind.equals(SWITCH_MODE, ignoreCase =
  *
  * j3 only ever approves, and only with a one-time choice: it never rejects on the user's behalf and never picks an
  * "always allow" answer, which would change the agent's behaviour beyond this one request. A request is approved only
- * when the mode clearly covers it; see [isInside] for what counts as a file inside the thread's folder.
+ * when the mode clearly covers it; see [isInside] for what counts as a file inside the thread's folder. The notes of
+ * the thread ([alsoFiles]) are written as the folder is: they lie in j3's home, and are the agent's to keep.
  *
  * The decision rests on what the agent declares (the kind of tool and the files it names). An agent that declares one
  * thing and does another is outside what j3 can check.
@@ -39,7 +40,11 @@ fun isPlanReview(kind: String?): Boolean = kind.equals(SWITCH_MODE, ignoreCase =
  * A plan review ([SWITCH_MODE]) is never answered here, in any mode. To accept a plan is to decide what happens next,
  * which is the user's decision and not the approval of one action.
  */
-fun decide(mode: PermissionMode, request: PermissionRequest, projectPath: String): PermissionDecision {
+fun decide(
+  mode: PermissionMode, request: PermissionRequest, projectPath: String,
+  /** Single files outside the folder that the thread may write as it writes its folder: the notes of the thread, and nothing else of j3's home. */
+  alsoFiles: List<String> = emptyList(),
+): PermissionDecision {
   if (isPlanReview(request.toolKind)) return PermissionDecision.Ask
   val approve = request.choices.firstOrNull { it.allows && it.once }?.let { PermissionDecision.Answer(it.id) } ?: return PermissionDecision.Ask
   return when (mode) {
@@ -50,7 +55,7 @@ fun decide(mode: PermissionMode, request: PermissionRequest, projectPath: String
     PermissionMode.AUTO -> PermissionDecision.Ask
     PermissionMode.FULL_ACCESS -> approve
     PermissionMode.AUTO_ACCEPT_EDITS ->
-      if (request.toolKind in EDIT_KINDS && request.paths.isNotEmpty() && request.paths.all { isInside(it, projectPath) }) approve
+      if (request.toolKind in EDIT_KINDS && request.paths.isNotEmpty() && request.paths.all { isInside(it, projectPath) || isOneOf(it, alsoFiles) }) approve
       else PermissionDecision.Ask
   }
 }
@@ -78,6 +83,26 @@ private fun isInside(path: String, folder: String): Boolean {
     if (realRoot.parent == null) return false
     val realTarget = real(target.normalize())
     return realTarget != realRoot && realTarget.startsWith(realRoot)
+  }
+  catch (_: InvalidPathException) {
+    return false
+  }
+  catch (_: IOException) {
+    return false
+  }
+}
+
+/**
+ * True when [path] can be shown to be one of [files], each a single file: the same place once links are followed,
+ * by the rules of [isInside]. A file beside it, a folder above it, and a path with `..` in it are not.
+ */
+private fun isOneOf(path: String, files: List<String>): Boolean {
+  if (files.isEmpty()) return false
+  try {
+    val target = Path.of(path)
+    if (!target.isAbsolute || target.any { it.toString() == ".." }) return false
+    val real = real(target.normalize())
+    return files.any { file -> Path.of(file).let { it.isAbsolute && real(it.normalize()) == real } }
   }
   catch (_: InvalidPathException) {
     return false

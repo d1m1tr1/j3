@@ -267,7 +267,8 @@ private class ReplaySession(override val sessionId: SessionId, private val model
     cancelled = false
     val heard = content.filterIsInstance<ContentBlock.Text>().joinToString(" ") { it.text }
     // A conversation handed over by j3 comes before the message itself: the message is what picks the scenario.
-    val prompt = heard.substringAfterLast(j3.sessions.HANDOFF_END)
+    // And so does what j3 says of the thread's notes: a few lines, then an empty one.
+    val prompt = heard.substringAfterLast(j3.sessions.HANDOFF_END).let { said -> if (said.trimStart().startsWith(j3.threads.NOTES_MARK)) said.substringAfter("\n\n", "") else said }
     val seen = ReplayAgent.remembered.getOrPut(sessionId.value) { AtomicInteger() }.incrementAndGet()
     if (prompt.trim() == "count") {
       // Says how many prompts this session has seen, so a test can tell a resumed session from a new one.

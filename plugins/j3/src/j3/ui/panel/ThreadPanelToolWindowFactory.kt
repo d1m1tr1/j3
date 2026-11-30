@@ -647,6 +647,23 @@ internal class ThreadPanelController(private val project: Project, private val s
     }
   }
 
+  /**
+   * Opens the notes of the thread [threadId] in a tab the user can write in: the one file of the j3 window that is
+   * not only read when it opens. What is typed is saved when the tab is left or closed ([j3.ui.files.NotesTabs]).
+   * j3 itself writes nothing in them.
+   */
+  fun openNotes(threadId: String) {
+    scope.launch(Dispatchers.EDT) {
+      val (thread, folder) = withContext(Dispatchers.IO) {
+        val thread = sessions.store.get(threadId) ?: return@withContext null
+        val file = runCatching { sessions.store.notesFile(threadId) }.getOrNull() ?: return@withContext null
+        thread to file.parent.toString()
+      } ?: return@launch
+      project.service<j3.ui.files.NotesTabs>()
+      j3.ui.right.openInEditor(project, folder, j3.threads.NOTES_FILE, editable = true, owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir))
+    }
+  }
+
   /** Starts a terminal of the thread [threadId] and brings the Terminal window up, so the terminal is seen and its shell starts. */
   fun openTerminal(threadId: String, name: String? = null, command: String? = null) {
     showToolWindow(J3Window.TERMINAL.id)

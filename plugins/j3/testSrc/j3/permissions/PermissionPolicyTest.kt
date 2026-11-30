@@ -193,4 +193,25 @@ class PermissionPolicyTest {
       for (mode in PermissionMode.entries) assertEquals(ask, decide(mode, PermissionRequest(kind, emptyList(), listOf(allow, reject)), "/repo"), "$kind in $mode")
     }
   }
+
+  @Test
+  fun `the notes of the thread are written as its folder is, and nothing beside them`(@org.junit.jupiter.api.io.TempDir tmp: java.nio.file.Path) {
+    val home = java.nio.file.Files.createDirectories(tmp.toRealPath().resolve("home/threads/t"))
+    val notes = home.resolve("notes.md").toString()
+    java.nio.file.Files.writeString(home.resolve("notes.md"), "## Decisions\n")
+    val repo = java.nio.file.Files.createDirectories(tmp.toRealPath().resolve("repo")).toString()
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo, listOf(notes)))
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/a.txt", notes), repo, listOf(notes)))
+    // Not without being named, not the file beside it, not its folder, not by a way up, and not in a mode that asks.
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$home/thread.json"), repo, listOf(notes)))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(home.toString()), repo, listOf(notes)))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$home/x/../notes.md"), repo, listOf(notes)))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("notes.md"), repo, listOf(notes)))
+    assertEquals(ask, decide(PermissionMode.SUPERVISED, edit(notes), repo, listOf(notes)))
+    assertEquals(ask, decide(PermissionMode.PLAN, edit(notes), repo, listOf(notes)))
+    // A link that leads to the notes is the notes; a link at the notes' name that leads elsewhere is not followed out.
+    java.nio.file.Files.createSymbolicLink(tmp.toRealPath().resolve("repo/n.md"), home.resolve("notes.md"))
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/n.md"), repo, listOf(notes)))
+  }
 }

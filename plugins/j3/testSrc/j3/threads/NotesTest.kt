@@ -1,0 +1,109 @@
+package j3.threads
+
+import j3.agents.ToolStatus
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+
+class NotesTest {
+  @Test
+  fun `the notes are made once with the four headings, and never written over or through a link`(@TempDir tmp: Path) {
+    val folder = tmp.resolve("thread")
+    assertTrue(makeNotes(folder))
+    assertEquals("## Decisions\n\n## Rules given\n\n## Open\n\n## Done\n", Files.readString(folder.resolve(NOTES_FILE)))
+    assertEquals(NotesSummary(0, 0, empty = true), notesSummary(Files.readString(folder.resolve(NOTES_FILE))))
+    // What the agent or the user wrote stays.
+    Files.writeString(folder.resolve(NOTES_FILE), "## Decisions\n- one\n")
+    assertFalse(makeNotes(folder))
+    assertEquals("## Decisions\n- one\n", readNotes(folder.resolve(NOTES_FILE)))
+    // A link at the name leads nothing anywhere.
+    val other = Files.createDirectories(tmp.resolve("other"))
+    Files.createSymbolicLink(other.resolve(NOTES_FILE), tmp.resolve("outside.md"))
+    assertFalse(makeNotes(other))
+    assertFalse(Files.exists(tmp.resolve("outside.md")))
+    assertNull(readNotes(other.resolve(NOTES_FILE)))
+    assertNull(readNotes(tmp.resolve("nowhere.md")))
+    // A file too large to be notes is not read.
+    Files.write(folder.resolve("big.md"), ByteArray(NOTES_MAX_BYTES + 1) { 'a'.code.toByte() })
+    assertNull(readNotes(folder.resolve("big.md")))
+  }
+
+  @Test
+  fun `the row counts the list items under Decisions and under Open`() {
+    val text = """
+      ## Decisions
+      - Pictures over 10 MB are refused with a line, not resized.
+      - The clipboard is read on paste only, never watched.
+        - also from a drop
+      1. A numbered one
+      A line that is no item.
+
+      ## Rules given
+      - No new dependency.
+      * Tests first.
+
+      # OPEN ##
+      + What happens to a pasted folder?
+      -not an item
+      -
+
+      ## Done
+      - Paste of one picture, with a thumbnail chip.
+    """.trimIndent()
+    assertEquals(NotesSummary(decisions = 4, open = 1, empty = false), notesSummary(text))
+    assertEquals(NotesSummary(0, 0, empty = true), notesSummary(notesTemplate()))
+    assertEquals(NotesSummary(0, 0, empty = true), notesSummary(""))
+    assertEquals(NotesSummary(0, 0, empty = false), notesSummary("just words"))
+    // Under a heading of another name nothing is counted.
+    assertEquals(NotesSummary(0, 0, empty = false), notesSummary("## Decisions made\n- one\n"))
+  }
+
+  @Test
+  fun `the second line of the row`() {
+    assertEquals("4 decisions · 2 open · changed in turn 6", notesLine(NotesSummary(4, 2, false), 6, told = true))
+    assertEquals("1 decision · 0 open", notesLine(NotesSummary(1, 0, false), null, told = true))
+    assertEquals("empty · the agent was told where they are", notesLine(NotesSummary(0, 0, true), null, told = true))
+    assertEquals("empty", notesLine(NotesSummary(0, 0, true), null, told = false))
+    assertEquals("not read", notesLine(null, 3, told = true))
+  }
+
+  @Test
+  fun `the turn that last changed the notes is the last one whose edit names the file`() {
+    val notes = "/home/.j3/threads/t/notes.md"
+    fun user(n: Int) = TranscriptItem.UserMessage("t$n-u", "go")
+    fun edit(key: String, path: String) = TranscriptItem.ToolCall(key, "Edit", "edit", ToolStatus.DONE, paths = listOf(path))
+    val items = listOf(user(1), edit("a", notes), user(2), edit("b", "/w/src/a.kt"), user(3), edit("c", notes), TranscriptItem.ToolCall("d", "Read", "read", ToolStatus.DONE, paths = listOf(notes)), user(4))
+    assertEquals(3, notesChangedIn(items, notes))
+    assertNull(notesChangedIn(items.filter { it.key != "a" && it.key != "c" }, notes))
+    assertEquals(1, notesChangedIn(listOf(user(1), TranscriptItem.ToolCall("x", "Write", "edit", ToolStatus.DONE, diff = j3.agents.FileDiff(notes, null, "x"))), notes))
+  }
+
+  @Test
+  fun `the agent is told the path once, and again when it is due, never in front of its own command, and never the text`() {
+    val path = "/home/.j3/threads/t/notes.md"
+    assertEquals(notesFirst(path), notesFor("add the test", path, told = false, due = false))
+    assertEquals(notesFirst(path), notesFor("add the test", path, told = false, due = true))
+    assertEquals(notesAgain(path), notesFor("go on", path, told = true, due = true))
+    assertNull(notesFor("go on", path, told = true, due = false))
+    assertNull(notesFor("  /compact", path, told = false, due = true))
+    assertTrue(path in notesFirst(path) && path in notesAgain(path))
+    assertEquals("${notesFirst(path)}\n\nadd the test", withNotes(notesFirst(path), "add the test"))
+    assertEquals("add the test", withNotes(null, "add the test"))
+  }
+
+  @Test
+  fun `a context that fell to under half was summarised`() {
+    assertTrue(summarised(150_000, 40_000))
+    assertFalse(summarised(150_000, 80_000))
+    assertFalse(summarised(150_000, 160_000))
+    // Small numbers move by little things; unknown ones say nothing.
+    assertFalse(summarised(10_000, 2_000))
+    assertFalse(summarised(null, 2_000))
+    assertFalse(summarised(150_000, null))
+  }
+}

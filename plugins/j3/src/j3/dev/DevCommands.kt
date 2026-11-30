@@ -121,6 +121,7 @@ internal class DevCommands : ProjectActivity {
           "p8c plan-file" -> p8cPlanFile(project)
           "p8d evidence" -> p8dEvidence(project)
           "p8d waiting" -> p8dWaiting(project)
+          "p8d notes" -> p8dNotes(project)
           "plan-question" -> planQuestion(project)
           "wheel" -> wheel(project)
           "welcome" -> {
@@ -5822,5 +5823,85 @@ internal class DevCommands : ProjectActivity {
     session.stop()
     LOG.info("j3 dev p8d waiting: board[$board] thread=$state now[lead='${now?.lead}' dim='${now?.dim}'] workLogRow='$row' listRowSaysRunning=${inList.startsWith("Running ")} listRowTime='${inList.substringAfterLast(" · ", "")}' " +
              "barSaysRunning=${"does='Running'" in bar} listDoing=${list.doing.size}")
+  }
+
+  /**
+   * `p8d notes`: V.3. The board `Notes` drawn off screen with its own words (`p8d-notes-board.png`): the notes as the
+   * first row of Documents, the row of empty notes, and the line after a summary. Then in a thread of the dev
+   * repository: the first message makes the notes and tells the agent their path; the dev command then writes into
+   * the file as an agent would, the row of Details counts it (`dev-frame-p8d-notes-details.png`), the notes are
+   * opened in their tab (`dev-frame-p8d-notes-tab.png`), a line is typed there and the tab is left, and a summary is
+   * played. The line says what was made, told and counted, by numbers and yes or no: no word of the notes is in it.
+   */
+  private suspend fun p8dNotes(project: Project) {
+    val box = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+    val documents = listOf(
+      j3.ui.details.DocumentRow("Paste images from the clipboard: plan", "docs/plans/2026-11-29-paste.md", 2, j3.threads.DocState.THERE),
+      j3.ui.details.DocumentRow("Paste images: design", "docs/specs/2026-11-29-paste.md", 1, j3.threads.DocState.THERE),
+    )
+    val board = p8dSheet("notes-board", 720) {
+      p8dHead("1 · Details › Documents: the thread's notes are always the first row")
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 6.dp)) {
+        j3.ui.details.DocumentsBody(documents, j3.ui.details.NotesRow("4 decisions · 2 open · changed in turn 6", kept = true), j3.ui.details.DetailsActions())
+      }
+      p8dHead("3 · Empty, and after a summary or a resume")
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 4.dp, vertical = 4.dp)) {
+        j3.ui.details.NotesRowView(j3.ui.details.NotesRow("empty · the agent was told where they are", kept = false)) {}
+      }
+      org.jetbrains.jewel.ui.component.Text(j3.threads.NOTES_AFTER_SUMMARY, color = j3.ui.shadeColor(j3.ui.J3Palette.dim))
+    }
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p8d notes: board[$board] not the dev repository, no thread was made")
+      return
+    }
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, "Fix paste into the composer")
+    val session = sessions.get(thread.id)
+    val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+    session.sentToAgent = { sent += it }
+    val notes = sessions.store.notesFile(thread.id)
+    val before = withContext(Dispatchers.IO) { Files.exists(notes) }
+    session.send("markdown")
+    val made = withContext(Dispatchers.IO) { Files.exists(notes) && Files.readString(notes) == j3.threads.notesTemplate() }
+    // As the agent would write them.
+    withContext(Dispatchers.IO) {
+      Files.writeString(notes, "## Decisions\n\n- Pictures over 10 MB are refused with a line, not resized.\n- The clipboard is read on paste only, never watched.\n\n" +
+                               "## Rules given\n\n- No new dependency.\n- Tests first.\n\n## Open\n\n- What happens to a pasted folder?\n\n## Done\n\n- Paste of one picture, with a thumbnail chip.\n")
+    }
+    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.DETAILS.id)?.show() }
+    delay(3500)
+    frame(project, "p8d-notes-details", quiet = true)
+    project.service<j3.ui.panel.ThreadPanelController>().openNotes(thread.id)
+    delay(2500)
+    val tab = withContext(Dispatchers.EDT) {
+      val file = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+      val editor = FileEditorManager.getInstance(project).selectedEditor as? j3.ui.files.MarkdownFileEditor
+      editor?.showAs(j3.ui.files.PreviewLayout.PREVIEW)
+      "isNotes=${file?.path == notes.toString()} title='${file?.let { com.intellij.openapi.fileEditor.impl.EditorTabPresentationUtil.getEditorTabTitle(project, it) }?.substringBefore(" · ")}' " +
+      "locked=${file?.let { j3.ui.files.UnlockedFiles.of(project).locked(it) }} markdownTab=${editor != null}"
+    }
+    delay(1500)
+    frame(project, "p8d-notes-tab", quiet = true)
+    // A line typed by the user, and the tab left: it is on the disk when the agent reads the file next.
+    withContext(Dispatchers.EDT) {
+      val file = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+      val document = file?.let { com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getDocument(it) }
+      if (document != null) com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { document.insertString(document.textLength, "- typed by the user\n") }
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    delay(1500)
+    val saved = withContext(Dispatchers.IO) { Files.readString(notes).endsWith("- typed by the user\n") }
+    // A summary, as the usage of the agent would show it; then the next message.
+    sessions.store.update(thread.id) { it.copy(notesDue = j3.sessions.NOTES_DUE_SUMMARY) }
+    session.send("markdown")
+    delay(1000)
+    frame(project, "p8d-notes-summary", quiet = true)
+    val items = sessions.store.transcript(thread.id)
+    val row = withContext(Dispatchers.IO) { j3.ui.details.notesRow(j3.threads.readNotes(notes), j3.threads.notesChangedIn(items, notes.toString()), sessions.store.get(thread.id)?.notesTold == true) }
+    val word = listOf("thumbnail", "chip").joinToString(" ")
+    LOG.info("j3 dev p8d notes: board[$board] before=$before madeWithHeadings=$made told=${sessions.store.get(thread.id)?.notesTold} messages=${sent.size} withPath=${sent.count { notes.toString() in it }} " +
+             "withNotesText=${sent.count { word in it }} row[decisions/open counted=${row.line.substringBefore(" · changed")} kept=${row.kept}] tab[$tab] savedOnLeave=$saved " +
+             "saidAfterSummary=${items.count { it is TranscriptItem.Notice && it.text == j3.threads.NOTES_AFTER_SUMMARY }} notesWordInLog=${linesInLog(word)}")
   }
 }

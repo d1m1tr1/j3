@@ -75,6 +75,8 @@ class DetailsActions(
   val copyText: (String) -> Unit = {},
   /** Opens the document at this path of the thread's folder, as a tab that is read. */
   val openDocument: (String) -> Unit = {},
+  /** Opens the notes of the thread in a tab the user can write in. */
+  val openNotes: () -> Unit = {},
   val openSetupFile: (SetupFile, () -> Unit) -> Unit = { _, _ -> },
   val openSetupFolder: () -> Unit = {},
   val manageSetup: () -> Unit = {},
@@ -342,9 +344,26 @@ internal fun EvidenceRows(rows: List<j3.actions.EvidenceRow>, modifier: Modifier
   }
 }
 
+/**
+ * The notes of the thread, the first row of Documents, as the board `Notes` draws it: the link, the mark `kept by
+ * the agent` in a line of 1 px with corners of 4, and under them what is in the notes, dim.
+ */
 @Composable
-private fun DocumentsBody(rows: List<DocumentRow>, actions: DetailsActions) {
+internal fun NotesRowView(row: NotesRow, onOpen: () -> Unit) {
+  Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClick = onOpen).padding(horizontal = 8.dp, vertical = 4.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text("Notes of this thread", color = link(), maxLines = 1, softWrap = false)
+      if (row.kept) Text("kept by the agent", color = dim(), fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, softWrap = false,
+                         modifier = Modifier.border(1.dp, shadeColor(J3Palette.strongLine), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp))
+    }
+    Text(row.line, color = dim(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+  }
+}
+
+@Composable
+internal fun DocumentsBody(rows: List<DocumentRow>, notes: NotesRow?, actions: DetailsActions) {
   Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    notes?.let { NotesRowView(it, actions.openNotes) }
     for (row in rows) {
       val there = row.state == DocState.THERE
       val open = if (there) Modifier.clickable { actions.openDocument(row.path) } else Modifier
@@ -537,7 +556,7 @@ fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsAction
           BlockId.NOW -> facts.now?.let { now ->
             BlockView(block, first, last, 8.dp, null, toggle, right = { Text(now.head, color = dim(), fontSize = 12.sp, maxLines = 1, softWrap = false) }) { NowBody(now, actions) }
           }
-          BlockId.DOCUMENTS -> BlockView(block, first, last, 6.dp, facts.documents.size.toString(), toggle) { DocumentsBody(facts.documents, actions) }
+          BlockId.DOCUMENTS -> BlockView(block, first, last, 6.dp, documentCount(facts).toString(), toggle) { DocumentsBody(facts.documents, facts.notes, actions) }
           BlockId.SETUP -> facts.setup?.let { setup ->
             BlockView(block, first, last, 10.dp, setup.agent, toggle, right = {
               Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {

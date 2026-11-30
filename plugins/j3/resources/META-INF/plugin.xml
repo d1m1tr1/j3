@@ -55,6 +55,7 @@
     <!-- A Markdown file: its source beside a preview that j3 draws as it draws a message. -->
     <fileEditorProvider implementation="j3.ui.files.MarkdownFileEditorProvider"/>
     <editorTabTitleProvider implementation="j3.ui.diff.DiffTabTitleProvider"/>
+    <editorTabTitleProvider implementation="j3.ui.files.NotesTabTitleProvider" order="first"/>
     <!-- At the right of the bottom bar, as the boards draw it: needs you, working, context, then the agents' limits. -->
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
     <!-- A removed line of a diff on the red ground of the boards, an added one on the green: in the viewer and in the chat. -->

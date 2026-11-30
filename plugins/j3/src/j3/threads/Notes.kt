@@ -1,0 +1,154 @@
+package j3.threads
+
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+
+/** The notes of a thread: a file in the thread's own folder in j3's home, not in the repository. The agent writes it, the user may edit it, j3 only makes it. */
+const val NOTES_FILE = "notes.md"
+
+/** The four headings a notes file is made with. */
+val NOTES_HEADINGS: List<String> = listOf("Decisions", "Rules given", "Open", "Done")
+
+/** What a notes file holds when j3 makes it: the four headings and nothing under them. */
+fun notesTemplate(): String = NOTES_HEADINGS.joinToString("\n") { "## $it\n" }
+
+/** No notes file is read past this: a larger one is not counted. */
+const val NOTES_MAX_BYTES = 1_048_576
+
+/**
+ * Makes the notes file in [folder], the thread's own folder, with the four headings: as a new file only, never
+ * through a link at its name, never over one that is there. True when it was made now. j3 writes nothing into it
+ * afterwards. Writes a file: not for the UI thread.
+ */
+fun makeNotes(folder: Path): Boolean = try {
+  Files.createDirectories(folder)
+  Files.newByteChannel(folder.resolve(NOTES_FILE), setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use {
+    it.write(java.nio.ByteBuffer.wrap(notesTemplate().toByteArray()))
+  }
+  true
+}
+catch (_: FileAlreadyExistsException) {
+  false
+}
+catch (_: IOException) {
+  false
+}
+
+/** The text of the notes file [file], bounded; null when it is not there, is a link or no plain file, is too large, or cannot be read. Not for the UI thread. */
+fun readNotes(file: Path): String? = try {
+  if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
+  else Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(NOTES_MAX_BYTES + 1) }.takeIf { it.size <= NOTES_MAX_BYTES }?.let { String(it, Charsets.UTF_8) }
+}
+catch (_: IOException) {
+  null
+}
+
+/** What a notes file holds, for its row: the list items under `Decisions` and under `Open`, and whether there is nothing but headings in it. */
+data class NotesSummary(val decisions: Int, val open: Int, val empty: Boolean)
+
+private val HEADING = Regex("^\\s{0,3}#{1,6}\\s+(.*?)\\s*#*\\s*$")
+private val ITEM = Regex("^\\s*(?:[-*+]|\\d{1,9}[.)])\\s+\\S.*$")
+
+/**
+ * What [text], the notes of a thread, holds: how many list items stand under the heading `Decisions` and under
+ * `Open` (of any level, in whatever case; an item is a line that begins a list entry, nested ones too), and
+ * whether it is empty, which is nothing but headings and blank lines. Only the text is looked at, once.
+ */
+fun notesSummary(text: String): NotesSummary {
+  var decisions = 0
+  var open = 0
+  var empty = true
+  var under = ""
+  for (line in text.lineSequence()) {
+    val heading = HEADING.matchEntire(line)
+    if (heading != null) {
+      under = heading.groupValues[1].trim().lowercase()
+      continue
+    }
+    if (line.isBlank()) continue
+    empty = false
+    if (!ITEM.matches(line)) continue
+    when (under) {
+      "decisions" -> decisions++
+      "open" -> open++
+    }
+  }
+  return NotesSummary(decisions, open, empty)
+}
+
+/**
+ * The second line of the row of the notes: `4 decisions · 2 open · changed in turn 6`; for notes with nothing in
+ * them `empty · the agent was told where they are`, or `empty` alone before the agent was told. [summary] is null
+ * for notes that could not be read: `not read`. [changedIn] is the last turn in which the agent wrote them, null
+ * when it never did.
+ */
+fun notesLine(summary: NotesSummary?, changedIn: Int?, told: Boolean): String {
+  if (summary == null) return "not read"
+  if (summary.empty) return if (told) "empty · the agent was told where they are" else "empty"
+  return listOfNotNull(
+    if (summary.decisions == 1) "1 decision" else "${summary.decisions} decisions", "${summary.open} open", changedIn?.let { "changed in turn $it" },
+  ).joinToString(" · ")
+}
+
+/**
+ * The last turn of [items] in which a call of the agent wrote the file at [notes]: an edit that names it, by its
+ * path as it is written. Null when none did. What the user typed into the file is no turn's.
+ */
+fun notesChangedIn(items: List<TranscriptItem>, notes: String): Int? {
+  var turn = 0
+  var last: Int? = null
+  for (item in items) {
+    if (item is TranscriptItem.UserMessage && !item.steer) turn++
+    val call = item as? TranscriptItem.ToolCall ?: continue
+    if (call.kind == "edit" && (call.paths.any { it == notes } || call.diff?.path == notes)) last = turn
+  }
+  return last
+}
+
+/** What begins every line j3 says to an agent about its notes. */
+const val NOTES_MARK = "[j3: notes]"
+
+/** What the agent is told of its notes before the user's first message: where they are, and nothing of what is in them. */
+fun notesFirst(path: String): String =
+  "$NOTES_MARK This thread has a notes file that only you and the user write: $path\n" +
+  "It has four headings: Decisions, Rules given, Open, Done. Keep it up to date as you work: it is what is still there " +
+  "when your context is summarised or your session starts anew. j3 never writes in it and does not read it to you."
+
+/** What the agent is told with the first message after its context was summarised or its session started anew: the path again, never the text. */
+fun notesAgain(path: String): String =
+  "$NOTES_MARK Your context was summarised or your session started anew. The notes of this thread are in $path\n" +
+  "Read them before you go on: what was decided is there, not in a summary."
+
+/** [text] as it goes to the agent with [note] about the notes in front; [text] alone when there is nothing to say. */
+fun withNotes(note: String?, text: String): String = if (note == null) text else "$note\n\n$text"
+
+/** What the thread says where the agent was pointed to its notes again. */
+const val NOTES_AFTER_SUMMARY = "Context was summarised · the agent was pointed to its notes again"
+const val NOTES_AFTER_RESUME = "The agent's session started anew · the agent was pointed to its notes again"
+
+/** A context smaller than this is not looked at for a summary: its numbers move by little things. */
+const val SUMMARY_MIN_TOKENS = 20_000L
+
+/**
+ * Whether the agent's context was summarised between two of its reports: it used [before] and uses [after], and
+ * that is less than half. j3 is told of no summary; this is what it can see of one.
+ */
+fun summarised(before: Long?, after: Long?): Boolean {
+  return before != null && after != null && before >= SUMMARY_MIN_TOKENS && after >= 0 && after < before / 2
+}
+
+/**
+ * What goes in front of a message about the notes at [path]: the first telling when the agent was never [told],
+ * the path again when it is [due], else nothing. A command of the agent's own (`/…`) must stand first in what the
+ * agent gets: nothing goes in front of it, and what was to be said waits for the next message.
+ */
+fun notesFor(text: String, path: String, told: Boolean, due: Boolean): String? = when {
+  text.trimStart().startsWith("/") -> null
+  !told -> notesFirst(path)
+  due -> notesAgain(path)
+  else -> null
+}

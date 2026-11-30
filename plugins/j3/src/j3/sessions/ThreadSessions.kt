@@ -47,6 +47,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       ending = ending,
       folders = folders,
       knownModels = knownModels,
+      keepsNotes = true,
     )
   }
 

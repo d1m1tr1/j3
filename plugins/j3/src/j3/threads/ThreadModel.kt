@@ -125,6 +125,10 @@ data class J3Thread(
   val subagentsRan: Int = 0,
   /** The other agents that have checked this thread's work through their plugin, by name: `Codex`. Kept for good. */
   val checkedBy: List<String> = emptyList(),
+  /** The agent was told where the notes of the thread are ([NOTES_FILE]): the path, never what is in them. */
+  val notesTold: Boolean = false,
+  /** Why the path of the notes goes with the next message again: `summary` or `resume`. Null when it does not. */
+  val notesDue: String? = null,
 ) {
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
@@ -203,7 +207,7 @@ sealed interface TranscriptItem {
     val outputAt: Long? = null,
     /**
      * The command the call runs, as the agent handed it to its own tool; null when the agent gave none, and for a
-     * call saved before j3 kept it. [title] is only what the agent calls the call.
+     * call saved before j3 kept it; empty when it gave one that j3 does not compare (no text, or too long). [title] is only what the agent calls the call.
      */
     val command: String? = null,
   ) : TranscriptItem

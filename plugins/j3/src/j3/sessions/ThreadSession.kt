@@ -56,6 +56,13 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Why the path of the notes is due again, as it is kept with the thread. */
+const val NOTES_DUE_SUMMARY = "summary"
+const val NOTES_DUE_RESUME = "resume"
+
+/** What goes to the agent about the notes with a message ([text]), and what the thread says of it ([said], null for the first telling). */
+class NotesNote(val text: String, val said: String?)
+
 /** What the card of a question says when `Answer and build` did not answer it. */
 const val BUILD_REFUSED = "The agent did not leave Plan mode; nothing was answered"
 
@@ -108,6 +115,11 @@ class ThreadSession(
   },
   /** The snapshots of the thread in a folder. They run git: they are used off the UI thread only. */
   private val checkpoints: (workDir: String) -> Checkpoints = { Checkpoints(threadId, Path.of(it)) },
+  /**
+   * Whether the thread keeps notes: a file of its own that is made with its first message, whose path the agent is
+   * told in front of that message, and again after a summary or a new session. The app's threads do.
+   */
+  private val keepsNotes: Boolean = false,
   /**
    * The agent with an id as j3 knows it now; null when it knows none. Asked before each turn: the user can change
    * or remove an agent in the settings while a thread of it is open. Without it the agent stays the one given.
@@ -878,12 +890,16 @@ class ThreadSession(
         handoffText(from.shown, head = continueHead(from.title, from.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }))
       }
       val told = withSelections(selections, text)
+      // The notes of the thread: made once, with their headings, and the agent is told where they are in front of
+      // the first message; again with the first message after its context was summarised or its session began
+      // anew. The path only: j3 never sends what is in them, and never writes in them again.
+      val notes = notesNote(text, anew = !hadConnection && !first)
       val outgoing = Message(
-        when {
+        j3.threads.withNotes(notes?.text, when {
           continued != null -> withHandoff(continued, told)
           handsOver -> withHandoff(handoffText(visibleItems(before)), told)
           else -> told
-        },
+        }),
         message.attachments,
       )
       // Only now is it known what this agent takes: the first message of a thread is written before the agent starts.
@@ -913,6 +929,10 @@ class ThreadSession(
       catch (e: CancellationException) { throw e }
       catch (_: Exception) {}
       if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
+      if (notes != null) {
+        store.update(threadId) { it.copy(notesTold = true, notesDue = null) }
+        notes.said?.let { store.append(threadId, reducer.notice(it, isError = false)) }
+      }
       // The conversation of the other thread is given once. It is no longer due from the moment it is sent: whether
       // an agent that goes away then had it cannot be known, and a second copy would be in front of the next message.
       var handOverDue = other != null && !other.gone
@@ -972,7 +992,10 @@ class ThreadSession(
           // An update without a cost or a limit does not mean there is none: the agent sends those only now and then.
           is AgentEvent.Usage -> {
             for (limit in event.usage.limits) turnLimits[limit.kind] = limit
+            val usedBefore = store.get(threadId)?.usage?.used
             val merged = event.usage.after(store.get(threadId)?.usage)
+            // A context that fell to under half was summarised: the agent is pointed to its notes with the next message.
+            if (j3.threads.summarised(usedBefore, merged.used)) store.update(threadId) { if (it.notesTold && it.notesDue == null) it.copy(notesDue = NOTES_DUE_SUMMARY) else it }
             // Agents repeat themselves; an update that changes nothing is not written to disk again.
             if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
           }
@@ -1474,7 +1497,7 @@ class ThreadSession(
     )
     // A request about a tool call nobody announced can be anything, a plan review included: the agent may say what
     // it is only afterwards. No mode answers it; it is for the user.
-    val decision = if (tool == null) PermissionDecision.Ask else decide(thread.permissionMode, request, thread.workDir)
+    val decision = if (tool == null) PermissionDecision.Ask else decide(thread.permissionMode, request, thread.workDir, notesPaths())
     when (decision) {
       is PermissionDecision.Answer -> answerGate.withLock {
         // In one step with a Stop, like an answer of the user's: after a Stop nothing is approved for them, and
@@ -2088,7 +2111,7 @@ class ThreadSession(
         val items = store.transcript(threadId)
         val tool = (items.firstOrNull { it.key == key } as? TranscriptItem.Permission)?.let { shown -> items.firstOrNull { it.key == shown.toolCallKey } as? TranscriptItem.ToolCall }
         if (tool == null || isPlanReview(tool.kind) || isPlanReview(open.request.toolKind)) return@synchronized null
-        val decision = decide(mode, open.request, thread.workDir) as? PermissionDecision.Answer ?: return@synchronized null
+        val decision = decide(mode, open.request, thread.workDir, notesPaths()) as? PermissionDecision.Answer ?: return@synchronized null
         if (openPermissions.remove(key) == null) null else open to decision.choiceId
       } ?: continue
       var delivered = false
@@ -2206,6 +2229,29 @@ class ThreadSession(
       store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(effortId = effortId).also { taken = true } }
       if (taken) connection?.selectEffort(effortId)
     }
+  }
+
+  /** The files outside its folder that the thread's agent may write as it writes the folder: its notes. Names a path; reads nothing. */
+  private fun notesPaths(): List<String> = if (!keepsNotes) emptyList() else try { listOf(store.notesFile(threadId).toString()) } catch (_: Exception) { emptyList() }
+
+  /** [notesPaths], for a test. */
+  internal fun notesPathsForTest(): List<String> = notesPaths()
+
+  /**
+   * What is said to the agent about the notes of the thread with the message [text]; null for nothing. The notes are
+   * made here when the agent was never told of them, and never touched afterwards. [anew] says the agent's session
+   * began anew for a thread that has a history. Writes a file: called where the turn starts, off the UI thread.
+   */
+  private fun notesNote(text: String, anew: Boolean): NotesNote? {
+    if (!keepsNotes) return null
+    val thread = store.get(threadId) ?: return null
+    val path = try { store.notesFile(threadId).toString() } catch (_: Exception) { return null }
+    if (!thread.notesTold) try { store.makeNotes(threadId) } catch (_: Exception) {}
+    val due = thread.notesDue ?: NOTES_DUE_RESUME.takeIf { anew && thread.notesTold }
+    // Kept with the thread: a command of the agent's own takes nothing in front of it, and the next message does.
+    if (due != null && thread.notesDue == null) store.update(threadId) { it.copy(notesDue = due) }
+    val note = j3.threads.notesFor(text, path, thread.notesTold, due != null) ?: return null
+    return NotesNote(note, if (!thread.notesTold) null else if (due == NOTES_DUE_SUMMARY) j3.threads.NOTES_AFTER_SUMMARY else j3.threads.NOTES_AFTER_RESUME)
   }
 
   suspend fun stop() {

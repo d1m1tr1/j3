@@ -1,0 +1,119 @@
+package j3.sessions
+
+import j3.agents.AgentDefinitions
+import j3.agents.agentTest
+import j3.threads.NOTES_AFTER_RESUME
+import j3.threads.NOTES_AFTER_SUMMARY
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.threads.notesAgain
+import j3.threads.notesFirst
+import j3.threads.notesTemplate
+import j3.withTempHome
+import kotlinx.coroutines.CoroutineScope
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+
+class ThreadSessionNotesTest {
+  private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession, val sent: MutableList<String>)
+
+  private fun fixture(background: CoroutineScope, store: ThreadStore = ThreadStore(), id: String = store.create("/tmp", AgentDefinitions.replay.id, null, "New thread").id): Fixture {
+    val sent = CopyOnWriteArrayList<String>()
+    val session = ThreadSession(id, store, AgentDefinitions.replay, background, keepsNotes = true)
+    session.sentToAgent = { sent += it }
+    return Fixture(store, id, session, sent)
+  }
+
+  private fun notices(f: Fixture) = f.store.transcript(f.id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+
+  @Test
+  fun `the notes are made with the first message, and the agent is told their path once, in front of it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val notes = f.store.notesFile(f.id)
+      assertFalse(Files.exists(notes))
+      f.session.send("markdown")
+      assertEquals(notesTemplate(), Files.readString(notes))
+      assertEquals(listOf(notesFirst(notes.toString()) + "\n\nmarkdown"), f.sent.toList())
+      assertTrue(f.store.get(f.id)!!.notesTold)
+      // The message is kept and shown as the user wrote it, and the agent heard it as that.
+      assertEquals("markdown", (f.store.transcript(f.id).first() as TranscriptItem.UserMessage).text)
+      assertTrue(f.store.transcript(f.id).any { it is TranscriptItem.AgentMessage })
+      // The second message goes as it is, and what the agent or the user wrote meanwhile is not touched.
+      Files.writeString(notes, "## Decisions\n- kept\n")
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+      assertEquals("## Decisions\n- kept\n", Files.readString(notes))
+      // Never the text of the notes.
+      assertTrue(f.sent.none { "kept" in it })
+    }
+  }
+
+  @Test
+  fun `after a summary the path goes with the next message again, once, and the thread says so`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("markdown")
+      val notes = f.store.notesFile(f.id).toString()
+      f.store.update(f.id) { it.copy(notesDue = NOTES_DUE_SUMMARY) }
+      // A command of the agent's own takes nothing in front of it: the path waits for the message after.
+      f.session.send("/compact")
+      assertEquals("/compact", f.sent.last())
+      assertEquals(NOTES_DUE_SUMMARY, f.store.get(f.id)!!.notesDue)
+      f.session.send("markdown")
+      assertEquals(notesAgain(notes) + "\n\nmarkdown", f.sent.last())
+      assertEquals(1, notices(f).count { it == NOTES_AFTER_SUMMARY })
+      assertEquals(null, f.store.get(f.id)!!.notesDue)
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+      assertEquals(1, notices(f).count { it == NOTES_AFTER_SUMMARY })
+    }
+  }
+
+  @Test
+  fun `a session that begins anew for a thread with a history is pointed to the notes again`() = withTempHome {
+    agentTest { background ->
+      val first = fixture(background)
+      first.session.send("markdown")
+      val notes = first.store.notesFile(first.id).toString()
+      // The app was started again: another session object for the same thread.
+      val again = fixture(background, first.store, first.id)
+      again.session.send("markdown")
+      assertEquals(notesAgain(notes) + "\n\nmarkdown", again.sent.single())
+      assertEquals(1, notices(again).count { it == NOTES_AFTER_RESUME })
+      // A session that keeps no notes makes none and says nothing of them.
+      val plain = ThreadStore().let { store -> store to store.create("/tmp", AgentDefinitions.replay.id, null, "Plain").id }
+      val sentPlain = CopyOnWriteArrayList<String>()
+      ThreadSession(plain.second, plain.first, AgentDefinitions.replay, background).also { it.sentToAgent = { text -> sentPlain += text } }.send("markdown")
+      assertEquals(listOf("markdown"), sentPlain.toList())
+      assertFalse(Files.exists(plain.first.notesFile(plain.second)))
+      // A thread from before there were notes is told as for the first time, and gets its file.
+      val old = fixture(background)
+      old.session.send("markdown")
+      Files.delete(old.store.notesFile(old.id))
+      old.store.update(old.id) { it.copy(notesTold = false) }
+      val later = fixture(background, old.store, old.id)
+      later.session.send("markdown")
+      assertEquals(notesFirst(old.store.notesFile(old.id).toString()) + "\n\nmarkdown", later.sent.single())
+      assertTrue(Files.exists(old.store.notesFile(old.id)))
+    }
+  }
+
+  @Test
+  fun `the agent may write its notes as it writes its folder`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val notes = f.store.notesFile(f.id).toString()
+      val request = j3.permissions.PermissionRequest("edit", listOf(notes), listOf(j3.agents.PermissionChoice("allow", "Allow", true)))
+      // As the session asks it: with the notes of this thread, and of no other.
+      assertEquals(j3.permissions.PermissionDecision.Answer("allow"), j3.permissions.decide(j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, request, "/tmp", f.session.notesPathsForTest()))
+      val other = f.store.create("/tmp", AgentDefinitions.replay.id, null, "Other").id
+      val theirs = j3.permissions.PermissionRequest("edit", listOf(f.store.notesFile(other).toString()), listOf(j3.agents.PermissionChoice("allow", "Allow", true)))
+      assertEquals(j3.permissions.PermissionDecision.Ask, j3.permissions.decide(j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, theirs, "/tmp", f.session.notesPathsForTest()))
+    }
+  }
+}

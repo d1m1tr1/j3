@@ -122,6 +122,12 @@ open class ThreadStore(
   /** The thread [id] as it stood after its last change. Takes no lock. */
   fun get(id: String): J3Thread? = seen[id]
 
+  /** The notes of the thread [id]: a file in the thread's own folder here, not in any repository. Names a path; reads nothing. */
+  fun notesFile(id: String): Path = folder(id).resolve(NOTES_FILE)
+
+  /** Makes the notes of the thread [id] with their four headings, when it has none and is there: see [j3.threads.makeNotes]. Writes a file. */
+  fun makeNotes(id: String): Boolean = if (seen.containsKey(id)) makeNotes(folder(id)) else false
+
   fun create(
     projectPath: String, agentId: String, modelId: String?, title: String, wantsWorktree: Boolean = false,
     effortId: String? = null, permissionMode: j3.permissions.PermissionMode = j3.permissions.PermissionMode.SUPERVISED, baseBranch: String? = null,

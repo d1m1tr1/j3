@@ -265,7 +265,9 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
       }
     }
     val front = frontOf(file, thread, file?.takeIf { local }?.let { j3.ui.files.ownerNow(it) }, logDiff)
-    val where = breadcrumbText(breadcrumb(front))
+    // The notes of a thread lie in j3's own folders: the bar says whose they are, not where j3 keeps them.
+    val notesOf = file?.takeIf { local }?.let { opened -> runCatching { j3.ui.files.notesThread(opened.path, j3.J3Paths.threads().toString()) }.getOrNull() }
+    val where = if (notesOf != null) breadcrumbText(listOfNotNull(j3.sessions.ThreadSessions.getInstance().store.get(notesOf)?.title, "Notes")) else breadcrumbText(breadcrumb(front))
     // After it, for the thread in front, what it does at this moment, in the words of its row in the list.
     val does = doingShown((file as? ThreadVirtualFile)?.threadId, threads.doing)
     crumbs.text = if (does.isEmpty()) where

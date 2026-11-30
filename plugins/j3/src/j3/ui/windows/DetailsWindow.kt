@@ -60,6 +60,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           thread = { sessions.store.get(it) }, threads = { sessions.store.list().filter { thread -> !sessions.isDeleting(thread.id) } },
           transcript = { sessions.store.peekTranscript(it) }, projects = { j3.projects.J3Projects().list() },
           repos = { j3.repos.RepoService.getInstance().lists()[it].orEmpty() },
+          notes = { id -> runCatching { sessions.store.notesFile(id) }.getOrNull() },
         )
       }
       // The conversation changes many times a second while an agent writes: looked at once a second at most. A clock moves what runs.
@@ -111,6 +112,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         },
         copyText = ::copyText,
         openDocument = { path -> facts.threadId?.let { controller.openDocument(it, path, facts.workspace?.folder) { again++ } } },
+        openNotes = { facts.threadId?.let { controller.openNotes(it) } },
         openSetupFile = setupFiles.openSetupFile,
         openSetupFolder = { facts.setup?.folder?.let { revealFolder(it) } },
         manageSetup = { facts.setup?.cli?.let { cli -> threadId?.let { controller.openTerminal(it, cli, cli) } } },
