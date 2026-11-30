@@ -32,6 +32,15 @@ class Drafts(private val root: Path = J3Paths.threads()) {
     Draft()
   }
 
+  /** [readDraft], and null when the draft is there and cannot be read: its words are not known, and it is not taken for empty. */
+  fun readChecked(threadId: String): Draft? = try {
+    val file = root.resolve(threadId).resolve(DRAFT)
+    if (Files.isRegularFile(file)) json.decodeFromString(Draft.serializer(), Files.readString(file)) else if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) null else Draft()
+  }
+  catch (_: Exception) {
+    null
+  }
+
   /** Where files made for a thread's messages are kept: a pasted image, a long paste turned into a file. */
   fun attachmentsFolder(threadId: String): Path = root.resolve(threadId).resolve("attachments")
 

@@ -497,15 +497,17 @@ fun Composer(
   val switch = planSwitch(state.shownModes, state.permissionMode)
   var boxWidth by remember { mutableStateOf(0) }
   val compact = composerCompact(with(androidx.compose.ui.platform.LocalDensity.current) { boxWidth.toDp().value.toInt() }.let { if (boxWidth == 0) 1_000 else it })
-  val boxShape = RoundedCornerShape(10.dp)
+  // A thread that has not started has the box of the new-thread boards; a conversation keeps its own.
+  val boxLook = composerBox(newThread = state.newThread?.locked == false)
+  val boxShape = RoundedCornerShape(boxLook.radius.dp)
   // The outline is the accent while the caret is in the prompt, as the boards draw the box.
   var boxFocused by remember { mutableStateOf(false) }
   // One quiet box: the chips, the text with no outline of its own, and one row of controls with no outlines.
   Column(
     Modifier.fillMaxWidth().background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover), boxShape).border(1.dp, boxOutline(boxFocused)?.let { j3.ui.shadeColor(it) } ?: j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), boxShape)
       .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget)
-      .onSizeChanged { boxWidth = it.width }.padding(10.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+      .onSizeChanged { boxWidth = it.width }.padding(boxLook.padding.dp),
+    verticalArrangement = Arrangement.spacedBy(boxLook.gap.dp),
   ) {
     // Where the thread works and who answers can be chosen until its first message. After that the tab's info line says it.
     state.newThread?.takeIf { !it.locked }?.let { NewThreadRow(it, model, cloning = clone != null) }
@@ -530,7 +532,7 @@ fun Composer(
         for (attachment in attachments) AttachmentChip(attachment, facts[attachment.path], model) { attachments = attachments - attachment }
       }
     }
-    refusal?.let { Text(it, color = colors.text.warning) }
+    (refusal ?: state.notStarted)?.let { Text(it, color = colors.text.warning) }
     state.missingAgent?.let { missing ->
       Text("$missing. Add it again in Settings, or go on in a new thread.", color = j3.ui.statusColor(j3.ui.ThreadStatus.FAILED), maxLines = 2)
     }

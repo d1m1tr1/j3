@@ -129,4 +129,10 @@ class FirstStepsRowsTest {
     assertEquals(null, boxAfterSent(box = "count and more", sent = "count"))
     assertEquals(null, boxAfterSent(box = "", sent = "count"))
   }
+
+  @Test
+  fun `the box of a new thread is the board's, radius 12, padding 12 and 10 between its rows`() {
+    assertEquals(BoxLook(radius = 12, padding = 12, gap = 10), composerBox(newThread = true))
+    assertEquals(BoxLook(radius = 10, padding = 10, gap = 8), composerBox(newThread = false))
+  }
 }

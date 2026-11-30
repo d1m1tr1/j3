@@ -500,10 +500,11 @@ internal class ThreadsController(private val project: Project, private val scope
     // The chooser and the tab in front as they are at the ask: a pick or a tab change made meanwhile wins over this tab.
     val asked = firstOpener.asked()
     scope.launch(Dispatchers.IO) {
-      J3Projects().add(folder)
+      val new = J3Projects().add(folder)
       project.service<RootAttacher>().sync()
       val path = J3Projects.normalise(folder)
-      firstSteps.added(path)
+      // The time of this add. A folder that was a project already is not added again, and keeps its time.
+      if (new) firstSteps.added(path)
       // The new-thread tab of the project, with the caret in the prompt, and the chooser on it: one step, or neither.
       if (firstOpener.show(path, asked) == null) choicesChanged()
     }

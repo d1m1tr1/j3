@@ -16,10 +16,12 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
 
   fun list(): List<String> = synchronized(lock) { read() }
 
-  fun add(path: String) = synchronized(lock) {
+  /** Makes [path] a project. True when it was not one before. */
+  fun add(path: String): Boolean = synchronized(lock) {
     val normal = normalise(path)
     val current = read()
     if (normal !in current) write(current + normal)
+    normal !in current
   }
 
   fun remove(path: String) = synchronized(lock) {

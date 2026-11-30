@@ -419,4 +419,55 @@ class FirstStepsModelTest {
       assertEquals(listOf("count"), done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
     }
   }
+
+  @Test
+  fun `a thread moved to the folder of another clone drops its press for the first`() = withTempHome { home ->
+    agentTest { background ->
+      val first = home.toRealPath().resolve("first")
+      val second = Files.createDirectories(home.toRealPath().resolve("second"))
+      val clone = CloneTabs().apply {
+        begin(first.toString(), "file:///first")
+        begin(second.toString(), "file:///second")
+      }
+      val f = fixture(background, home, first, clone)
+      clone.setStartAfter(first.toString(), true, by = f.id)
+      f.model.await { it.firstSteps?.clone?.folder == first.toString() }
+      f.model.flushDraft("count").join()
+      f.model.setProject(second.toString())
+      f.model.await { it.firstSteps?.clone?.folder == second.toString() }
+      withTimeout(20_000) { clone.state.first { it[first.toString()]?.startAfter == false } }
+      assertNull(clone.of(first.toString())!!.startBy)
+      // The first clone ends: nothing starts, in either folder.
+      gitRepo(first)
+      clone.done(first.toString())
+      assertFalse(clone.claimStart(first.toString(), f.id))
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      assertEquals("count", f.model.draft())
+    }
+  }
+
+  @Test
+  fun `a prompt that cannot be read cancels the start by itself, and the tab says so`() = withTempHome { home ->
+    agentTest { background ->
+      val target = home.toRealPath().resolve("cloned")
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source") }
+      val f = fixture(background, home, target, clone)
+      clone.setStartAfter(target.toString(), true, by = f.id)
+      f.model.await { it.firstSteps?.clone != null }
+      // The view was never told the prompt, and its file is not a draft.
+      val file = home.resolve("threads").resolve(f.id).resolve("draft.json")
+      Files.writeString(file, "{ not a draft")
+      gitRepo(target)
+      clone.done(target.toString())
+      val said = f.model.await { it.notStarted != null }
+      assertEquals(NOT_STARTED_UNREAD, said.notStarted)
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      assertNull(f.store.get(f.id)!!.sessionId)
+      assertFalse(clone.of(target.toString())!!.startAfter)
+      assertEquals("{ not a draft", Files.readString(file))
+      // The next thing typed takes the line away.
+      f.model.saveDraft("count")
+      f.model.await { it.notStarted == null }
+    }
+  }
 }

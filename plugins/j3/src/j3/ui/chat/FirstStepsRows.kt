@@ -189,6 +189,15 @@ fun headLead(clone: j3.projects.CloneTabState?, added: String?): String = when {
 /** The outline of the box of the prompt: the accent while the caret is in it ([focused]); null for the quiet line of the theme. */
 fun boxOutline(focused: Boolean): j3.ui.Shade? = if (focused) j3.ui.J3Palette.accent else null
 
+/** The box of the prompt in numbers: the [radius] of its corners, its [padding], and the [gap] between its rows. */
+data class BoxLook(val radius: Int, val padding: Int, val gap: Int)
+
+/** The box as the boards draw it: of a thread that has not started ([newThread]), and of a conversation. */
+fun composerBox(newThread: Boolean): BoxLook = if (newThread) BoxLook(radius = 12, padding = 12, gap = 10) else BoxLook(radius = 10, padding = 10, gap = 8)
+
+/** What the tab says when the thread did not start by itself because its prompt could not be read. */
+const val NOT_STARTED_UNREAD = "Not started: the prompt could not be read. Write it again and press Start."
+
 /**
  * What the box holds after a message that left by itself, when it held [box] and [sent] was sent: empty when it
  * still holds what was sent, and null, nothing to change, when the user typed on since.

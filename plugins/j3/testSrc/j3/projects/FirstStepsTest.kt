@@ -53,12 +53,13 @@ class FirstStepsTest {
   }
 
   @Test
-  fun `when a project was added is kept, the first time only`() = withTempHome { home ->
+  fun `when a project was added is the time of its newest add`() = withTempHome { home ->
     val steps = FirstSteps(home.resolve("first-steps.json"))
     assertNull(steps.addedAt("/p/a"))
     steps.added("/p/a", 100)
+    // Removed and added again: the line says this add.
     steps.added("/p/a", 200)
-    assertEquals(100L, steps.addedAt("/p/a"))
+    assertEquals(200L, steps.addedAt("/p/a"))
   }
 
   @Test

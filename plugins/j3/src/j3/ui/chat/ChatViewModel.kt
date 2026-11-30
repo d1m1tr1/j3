@@ -119,6 +119,8 @@ data class ChatState(
   val readProblem: String? = null,
   /** The head and block of a project that has had no thread yet; null otherwise. */
   val firstSteps: FirstStepsState? = null,
+  /** Why the thread did not start by itself when that was asked; null when there is nothing to say. Gone with the next thing typed. */
+  val notStarted: String? = null,
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -262,6 +264,9 @@ class ChatViewModel(
   private val gate = SubmitGate { synchronized(draftLock) { draftNumber } }
   /** The folder of the clone this view was last told of for its thread: where a press of `Start after clone` is kept. */
   @Volatile private var cloneFolder: String? = null
+  private val cloneFolderLock = Any()
+  /** Why the start by itself did not happen; null when there is nothing to say. */
+  @Volatile private var notStarted: String? = null
 
   // The first read can load the transcript from its file under the store's lock: not in the constructor, which runs on
   // the UI thread. Until it is done the tab shows its empty ground.
@@ -325,11 +330,13 @@ class ChatViewModel(
       cloneTabs.state.collect { clones ->
         val clone = store.get(threadId)?.let { clones[it.projectPath.trimEnd('/')] }
         // Known before the clone is drawn: a press made the moment it shows is taken back when the tab closes.
-        if (clone != null) cloneFolder = clone.folder
+        inCloneFolder(clone?.folder)
         refresh()
         if (clone?.done == true) launch(rowQueue) { afterClone(clone) }
       }
     }
+    // The thread can be given another project while a clone runs: its press stays with the folder it left.
+    scope.launch { store.revision.collect { store.get(threadId)?.let { inCloneFolder(cloneTabs.of(it.projectPath.trimEnd('/'))?.folder, it.projectPath.trimEnd('/')) } } }
     reloadQuick()
     // The thread gets its worktree with its first message: the scripts are then the ones of that folder.
     scope.launch { store.revision.collect { if (quick?.let { it.workDir != store.get(threadId)?.workDir } == true) reloadQuick() } }
@@ -639,9 +646,10 @@ class ChatViewModel(
       unsavedDraft = ++draftNumber to draft
       draftSeen = draft
       boxSeen = draftNumber to draft
-      if (draftWriteWaiting) return
+      if (draftWriteWaiting) return wroteOn()
       draftWriteWaiting = true
     }
+    wroteOn()
     scope.launch(Dispatchers.IO) {
       delay(DRAFT_WRITE_MS)
       val (number, newest) = synchronized(draftLock) {
@@ -664,6 +672,7 @@ class ChatViewModel(
       draftSeen = draft
       (++draftNumber).also { boxSeen = it to draft }
     }
+    wroteOn()
     return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, draft) }.also { DraftWrites.track(threadId, it) }
   }
 
@@ -1129,7 +1138,14 @@ class ChatViewModel(
     if (cloneTabs.of(clone.folder)?.let { j3.projects.startPressedIn(it, threadId) } != true) return
     // What the box holds now: the newest the view was told, written to the disk or not yet, and which writing it is.
     val (revision, known) = draftNow()
-    val draft = known ?: drafts.readDraft(threadId)
+    val draft = known ?: drafts.readChecked(threadId)
+    if (draft == null) {
+      // Not taken for an empty prompt, and not sent: nobody saw what it holds. The press is over.
+      cloneTabs.revokeStart(clone.folder, threadId)
+      notStarted = NOT_STARTED_UNREAD
+      refresh()
+      return
+    }
     val started = startWith(revision, draft) {
       // Once for the clone, whatever number of tabs of the folder are open.
       if (!cloneTabs.claimStart(clone.folder, threadId) || draft.isEmpty) false
@@ -1143,6 +1159,24 @@ class ChatViewModel(
     if (started) ComposerRequests.clearSent(threadId, draft)
     // A start that did not happen is over: the press does not wait for another clone.
     else cloneTabs.revokeStart(clone.folder, threadId)
+  }
+
+  /**
+   * The thread is in [folder] now, the folder of a clone, or in [path] with no clone. A press of `Start after clone`
+   * made for another folder is taken back: the thread that left starts nothing there.
+   */
+  private fun inCloneFolder(folder: String?, path: String? = folder) {
+    val before = synchronized(cloneFolderLock) {
+      cloneFolder.also { if (folder != null) cloneFolder = folder }
+    }
+    if (before != null && path != null && before != path) cloneTabs.revokeStart(before, threadId)
+  }
+
+  /** Takes the line about a start that did not happen away: the user wrote on. */
+  private fun wroteOn() {
+    if (notStarted == null) return
+    notStarted = null
+    scope.launch { refresh() }
   }
 
   /**
@@ -1295,6 +1329,7 @@ class ChatViewModel(
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },
       firstSteps = thread?.let { firstStepsOf(it, all) },
+      notStarted = notStarted,
     )
   }
 

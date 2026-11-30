@@ -306,4 +306,18 @@ class DraftsTest {
     // Nothing scheduled: nothing to wait for.
     DraftWrites.await("no-such-thread")
   }
+
+  @Test
+  fun `a draft that cannot be read is told from no draft`() = withTempHome { home ->
+    val root = home.resolve("threads")
+    Files.createDirectories(root.resolve("t1"))
+    val drafts = Drafts(root)
+    assertEquals(Draft(), drafts.readChecked("t1"))
+    drafts.write("t1", "words")
+    assertEquals(Draft("words"), drafts.readChecked("t1"))
+    Files.writeString(root.resolve("t1").resolve("draft.json"), "{ not a draft")
+    assertNull(drafts.readChecked("t1"))
+    // For the box it reads as empty, as before.
+    assertEquals(Draft(), drafts.readDraft("t1"))
+  }
 }

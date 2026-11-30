@@ -36,4 +36,13 @@ class J3ProjectsTest {
     projects.add("/x/alpha")
     assertEquals(listOf("/x/alpha"), J3Projects().list())
   }
+
+  @Test
+  fun `an add says whether the folder is new to the list`() = withTempHome {
+    val projects = J3Projects()
+    assertEquals(true, projects.add("/x/alpha"))
+    assertEquals(false, projects.add("/x/alpha/"))
+    projects.remove("/x/alpha")
+    assertEquals(true, projects.add("/x/alpha"))
+  }
 }

@@ -41,10 +41,10 @@ class FirstSteps(private val file: Path = J3Paths.home().resolve("first-steps.js
     Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
   }
 
-  /** Notes that [key] was added at [at], unless it was noted before. */
+  /** Notes that [key] was added at [at]. The newest add counts: a project that was removed and added again says this add. */
   fun added(key: String, at: Long = System.currentTimeMillis()) = synchronized(lock) {
     val kept = read() ?: return@synchronized
-    if (key !in kept.added) write(kept.copy(added = kept.added + (key to at)))
+    if (kept.added[key] != at) write(kept.copy(added = kept.added + (key to at)))
   }
 
   /** When [key] was added; null when j3 did not note it (a project from before) or the file cannot be read. */
