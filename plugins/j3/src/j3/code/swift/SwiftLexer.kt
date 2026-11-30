@@ -151,7 +151,8 @@ internal fun swiftLex(text: String): Lexed {
         while (i < n && namePart(text[i])) i++
         val word = text.substring(start + 1, i)
         if (word == "if" || word == "elseif" || word == "else" || word == "endif") {
-          while (i < n && text[i] != '\n') i++
+          // To the end of the line, or to a comment on it: that one may go on over the lines that follow.
+          while (i < n && text[i] != '\n' && !(text[i] == '/' && i + 1 < n && (text[i + 1] == '*' || text[i + 1] == '/'))) i++
           emit(TokKind.TEXT, start, i, false, false)
           // What follows a condition starts a statement of its own.
           lineEnd = -1

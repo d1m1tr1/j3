@@ -37,7 +37,6 @@ fun swiftModules(packageSwift: String): Map<String, String> {
   var i = 0
   while (i + 2 < tokens.size && out.size < TARGETS_MAX) {
     if (punct(i, '.') && tokens[i + 1].kind == TokKind.IDENT && punct(i + 2, '(') && word(i + 1) in TARGET_KINDS) {
-      val test = word(i + 1) == "testTarget"
       var depth = 0
       var k = i + 2
       var name: String? = null
@@ -54,7 +53,7 @@ fun swiftModules(packageSwift: String): Map<String, String> {
         k++
       }
       if (name != null && name.isNotEmpty()) {
-        val stated = path ?: ((if (test) "Tests/" else "Sources/") + name)
+        val stated = path ?: ((when (word(i + 1)) { "testTarget" -> "Tests/"; "plugin" -> "Plugins/"; else -> "Sources/" }) + name)
         val folder = stated.trimEnd('/').let { if (it == ".") "" else it.removePrefix("./") }
         if (!stated.startsWith("/") && safeRelative(folder)) out.putIfAbsent(name, folder)
       }
@@ -201,6 +200,7 @@ private class Names {
 /** One module: a target's files, or the files of a root that lie in no target ([name] null). Its names are read when first asked for. */
 private class SwiftModule(val name: String?, val view: IndexView) {
   val paths = ArrayList<String>()
+  var mixed = false
   val names: Names by lazy {
     val all = Names()
     for (path in paths) view.file(path)?.let { all.add(SwiftFileAt(view, path, it)) }
@@ -223,7 +223,13 @@ private class SwiftWorld(val views: List<IndexView>) {
         for ((name, folder) in swiftModules(text)) {
           val module = SwiftModule(name, view)
           val place = if (dir.isEmpty()) folder else if (folder.isEmpty()) dir else "$dir/$folder"
-          if (targets.putIfAbsent(place, module) == null) byName.putIfAbsent(name, module)
+          val there = targets.putIfAbsent(place, module)
+          if (there == null) byName.putIfAbsent(name, module)
+          else {
+            // Two targets in one folder (told apart by lists of sources, which are not read) are one module here, and nothing in it is certain.
+            there.mixed = true
+            byName.putIfAbsent(name, there)
+          }
         }
       }
       folders[view] = targets
@@ -301,7 +307,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
 
   /** The answer for one use; what the use before it found out is forgotten first. */
   fun ask(use: Use): Resolution? {
-    lost = false
+    lost = hereModule?.mixed == true || hereCtx.imported.any { it.first.mixed }
     followed = 0
     fromProtocol.clear()
     return when {
@@ -482,10 +488,20 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     val functions = fitting.filter { isFunction(it.decl) }
     // In an extension that holds under a condition only, it may not be there at all: what stands further up may be the one.
     val conditional = fitting.any { SWIFT_CONSTRAINED in marks(it.decl) }
-    // A function that overrides nothing beside one of the same labels further up a class differs from it by the types of its arguments, which are not read.
-    val overloads = use.labels != null && functions.any { SWIFT_OVERRIDE !in marks(it.decl) }
-    if (conditional || overloads) {
-      val further = levels.drop(index + 1).flatten().filter { fits(use, it.decl) && (conditional || (isFunction(it.decl) && !fromProtocol.containsKey(it))) }
+    // A function beside one of the same labels further up differs from it by the types of its arguments, which are not read.
+    val called = use.labels != null && functions.isNotEmpty()
+    if (conditional || called) {
+      val rest = levels.drop(index + 1).flatten().filter { fits(use, it.decl) }
+      val further = if (conditional) rest
+      else {
+        val classes = rest.filter { isFunction(it.decl) && !fromProtocol.containsKey(it) }
+        val protocols = rest.filter { isFunction(it.decl) && fromProtocol.containsKey(it) }
+        // One that overrides stands for the one further up that overrides nothing: where there are two of those, which of them is not known.
+        val overloads = functions.any { SWIFT_OVERRIDE !in marks(it.decl) } || classes.count { SWIFT_OVERRIDE !in marks(it.decl) } > 1
+        // What a protocol asks for is what the type has; what only its extensions have under those labels may differ by the types of its arguments.
+        val asked = protocols.any { SWIFT_REQUIREMENT in marks(it.decl) }
+        (if (overloads) classes else emptyList()) + (if (asked) emptyList() else protocols)
+      }
       if (further.isNotEmpty()) fitting = fitting + further
       if (conditional) sure = false
     }
@@ -760,7 +776,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     val name = use.name
     var found = topVisible(hereCtx, name)
     // A function of the file's own module does not hide one an imported module makes public under other types of arguments.
-    if (use.labels != null && found.isNotEmpty() && found.all { isFunction(it.decl) && moduleOf(it.file) === hereCtx.module }) {
+    if (found.isNotEmpty() && found.all { isFunction(it.decl) && moduleOf(it.file) === hereCtx.module }) {
       val beside = ArrayList<Member>()
       for ((other, all) in hereCtx.imported) for (member in top(other, name)) if (isFunction(member.decl) && (all || member.decl.exported)) beside += member
       if (beside.isNotEmpty()) found = found + beside

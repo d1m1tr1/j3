@@ -218,4 +218,34 @@ class SwiftRulesTest {
     )
     assertEquals(2, (click(modules, "Sources/App/a.swift", "show(\"x\")", "show") as Resolution.Candidates).total, "an imported function of the same labels may be the one")
   }
+  @Test
+  fun `comparisons in arguments, overloads beside an override, a protocol's extension, references, and what stands under a condition's line`() {
+    val compared = mapOf("a.swift" to "func f(_ x: Bool) {}\nfunc f(_ x: Bool, _ y: Bool) {}\nfunc demo(a: Int, b: Int, c: Int, d: Int) { f(a<b,c>d) }\n")
+    assertEquals("a.swift:2", place(click(compared, "a.swift", "f(a<b,c>d)", "f")), "two comparisons are two arguments")
+    val over = mapOf("a.swift" to "class Base { func f(_ x: Int) {}\n  func f(_ x: String) {}\n  func g() {} }\nclass Mid: Base { override func g() {} }\nclass Child: Mid { override func f(_ x: Int) {}\n  override func g() {} }\n" +
+                                  "func demo(_ c: Child) { c.f(\"s\"); c.g() }\n")
+    assertEquals(3, (click(over, "a.swift", "c.f(\"s\")", "f") as Resolution.Candidates).total, "which of the parent's two it overrides is not known")
+    assertEquals("a.swift:6", place(click(over, "a.swift", "c.g()", "g")), "one further up, overridden all the way down")
+    val proto = mapOf("a.swift" to "protocol P { func h() }\nextension P { func f(_ x: String) {}\n  func h() {} }\nstruct S: P { func f(_ x: Int) {}\n  func h() {} }\nfunc demo(_ s: S) { s.f(\"s\"); s.h() }\n")
+    assertEquals(2, (click(proto, "a.swift", "s.f(\"s\")", "f") as Resolution.Candidates).total, "what only an extension of the protocol has is not what the type's stands for")
+    assertEquals("a.swift:5", place(click(proto, "a.swift", "s.h()", "h")))
+    val modules = mapOf(
+      "Package.swift" to "let package = Package(name: \"P\", targets: [.target(name: \"Core\"), .target(name: \"App\"), .target(name: \"A\", path: \"Shared\", sources: [\"A\"]), .target(name: \"B\", path: \"Shared\", sources: [\"B\"]), .plugin(name: \"Tool\")])\n",
+      "Sources/Core/c.swift" to "public func show(_ s: String) {}\npublic func helper() {}\n",
+      "Sources/App/a.swift" to "import Core\n\nfunc show(_ n: Int) {}\nlet callback: (String) -> Void = show\n",
+      "Shared/A/a.swift" to "func helper() {}\n",
+      "Shared/B/b.swift" to "import Core\n\nfunc run() { helper() }\n",
+    )
+    assertEquals(2, (click(modules, "Sources/App/a.swift", "= show", "show") as Resolution.Candidates).total, "a function named without its arguments may be the imported one")
+    assertTrue(click(modules, "Shared/B/b.swift", "{ helper() }", "helper") !is Resolution.Exact, "two targets in one folder are not told apart")
+    assertEquals("Plugins/Tool", swiftModules(modules.getValue("Package.swift"))["Tool"])
+    val scopes = mapOf("a.swift" to "let x = 1\nlet error = 0\nstruct Pair<A, B> { init(_ a: Int) {} }\nenum E: Error { case bad }\nfunc demo() {\n    let x = Pair<Int, Int>(x)\n    do { throw E.bad } catch where error is E { print(error) }\n}\n" +
+                                    "#if FLAG /*\nlet ghost = 1\n*/\n#endif\nlet seen = ghost\n")
+    assertEquals("a.swift:1", place(click(scopes, "a.swift", "Pair<Int, Int>(x)", "(x")).let { place(click(scopes, "a.swift", "Int>(x)", "x")) }, "a name is not seen in its own value")
+    assertEquals("a.swift:7", place(click(scopes, "a.swift", "where error is E", "error")))
+    assertEquals("a.swift:7", place(click(scopes, "a.swift", "print(error)", "error")))
+    assertTrue(click(scopes, "a.swift", "let seen = ghost", "ghost") !is Resolution.Exact, "a comment that starts on a condition's line is a comment")
+    val cast = mapOf("a.swift" to "struct S { func m() {} }\nfunc make() throws -> Any { S() }\nfunc demo() {\n    if let v = try? make() as S { v.m() }\n}\n")
+    assertEquals("a.swift:1", place(click(cast, "a.swift", "v.m()", "m")))
+  }
 }

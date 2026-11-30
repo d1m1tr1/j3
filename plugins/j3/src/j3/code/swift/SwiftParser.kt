@@ -47,11 +47,12 @@ internal const val SWIFT_IMPLICIT = "?"
 /** The alias of an import written `@testable import`. */
 internal const val SWIFT_TESTABLE = "testable"
 
-/** The marks before the labels of a declaration: it stands under a build condition; it overrides what its type inherits; it stands in an extension that holds under a condition only (`where`). */
+/** The marks before the labels of a declaration: it stands under a build condition; it overrides what its type inherits; it stands in an extension that holds under a condition only (`where`); it stands in a protocol's own body. */
 internal const val SWIFT_CONDITIONAL = '#'
 internal const val SWIFT_OVERRIDE = '^'
 internal const val SWIFT_CONSTRAINED = '~'
-internal const val SWIFT_MARKS = "#^~"
+internal const val SWIFT_REQUIREMENT = '!'
+internal const val SWIFT_MARKS = "#^~!"
 
 private val RESERVED = setOf(
   "associatedtype", "class", "deinit", "enum", "extension", "func", "import", "init", "inout", "let", "operator", "precedencegroup", "protocol", "struct", "subscript",
@@ -99,6 +100,7 @@ private class Frame(
   val inherit: Boolean = false,
   val subject: String? = null,
   val constrained: Boolean = false,
+  val requirement: Boolean = false,
 ) {
   /** For a switch: where the case that is being walked ends. */
   var caseEnd = -1
@@ -253,6 +255,7 @@ private class SwiftFile(private val text: String) {
       if (at in 0 until n && conditional[at]) marks += SWIFT_CONDITIONAL
       if (word >= 0 && overrides(word)) marks += SWIFT_OVERRIDE
       if (owner != null && types.lastOrNull()?.constrained == true) marks += SWIFT_CONSTRAINED
+      if (owner != null && types.lastOrNull()?.requirement == true) marks += SWIFT_REQUIREMENT
     }
     val marked = if (marks.isEmpty()) labels else marks + (labels ?: "")
     decls += Decl(name, kind, owner, start, lines.lineOf(start), scope, exported, headOf(start), type, marked)
@@ -403,8 +406,9 @@ private class SwiftFile(private val text: String) {
     val (chain, e) = chainFrom(k) ?: return null
     if (e == stop || semi(e) || p(e, ',') || closer(e) || kw(e, "else")) return if (tried) "=$chain?" else "=$chain"
     if (kw(e, "as")) {
-      val maybe = p(e + 1, '?') || tried
-      return typeName(if (maybe || p(e + 1, '!')) e + 2 else e + 1)?.let { if (maybe && !it.endsWith("?")) "$it?" else it }
+      val asked = p(e + 1, '?')
+      val maybe = asked || tried
+      return typeName(if (asked || p(e + 1, '!')) e + 2 else e + 1)?.let { if (maybe && !it.endsWith("?")) "$it?" else it }
     }
     return null
   }
@@ -499,7 +503,7 @@ private class SwiftFile(private val text: String) {
 
   private fun brace(i: Int) {
     val known = braces[i]
-    val frame = if (known != null) Frame(known.kind, i, end[i], endOffset(i), known.owner, known.enum, known.exported, known.inherit, known.subject, known.constrained)
+    val frame = if (known != null) Frame(known.kind, i, end[i], endOffset(i), known.owner, known.enum, known.exported, known.inherit, known.subject, known.constrained, known.requirement)
     else {
       closure(i)
       Frame(BLOCK, i, end[i], endOffset(i))
@@ -712,7 +716,7 @@ private class SwiftFile(private val text: String) {
     if (body >= 0) {
       var constrained = false
       if (extension) for (m in k until minOf(body, k + HEAD_MAX)) if (kw(m, "where")) constrained = true
-      braces[body] = Frame(TYPE_BODY, body, 0, 0, path, kw(i, "enum"), public, kw(i, "protocol") || (extension && public), constrained = constrained)
+      braces[body] = Frame(TYPE_BODY, body, 0, 0, path, kw(i, "enum"), public, kw(i, "protocol") || (extension && public), constrained = constrained, requirement = kw(i, "protocol"))
       val from = t[body].start
       decls += Decl("self", SymbolKind.PARAMETER, null, t[j].start, lines.lineOf(t[j].start), from..maxOf(from, bodyEnd), false, headOf(t[j].start), path)
     }
@@ -890,7 +894,14 @@ private class SwiftFile(private val text: String) {
         // Past the value, to the comma that brings the next name.
         var m = j + 1
         var steps = 0
-        while (m < n && !semi(m) && !closer(m) && !p(m, ',') && steps++ < HEAD_MAX) m = if (opener(m)) after(m) else m + 1
+        while (m < n && !semi(m) && !closer(m) && !p(m, ',') && steps++ < HEAD_MAX) {
+          m = when {
+            opener(m) -> after(m)
+            // The commas of a generic type's arguments do not end the value.
+            p(m, '<') && adjacent(m) && ident(m - 1) -> genericEnd(m).let { if (it > m) it + 1 else m + 1 }
+            else -> m + 1
+          }
+        }
         j = m
       }
       else if (p(j, '{')) {
@@ -1129,7 +1140,7 @@ private class SwiftFile(private val text: String) {
       break
     }
     val scope = scopeBetween(t[from].start, endOffset(body))
-    if (body == i + 1) {
+    if (body == i + 1 || kw(i + 1, "where")) {
       // A catch that names nothing binds `error`.
       val at = t[i].start
       decls += Decl("error", SymbolKind.VARIABLE, null, at, lines.lineOf(at), scope, false, headOf(at), null)
@@ -1265,7 +1276,7 @@ private class SwiftFile(private val text: String) {
         b = when {
           opener(b) -> after(b)
           // The commas between the arguments of a generic type part no arguments of the call.
-          p(b, '<') && adjacent(b) && ident(b - 1) -> angleClose(b).let { if (it in (b + 1) until stop) it + 1 else b + 1 }
+          p(b, '<') && adjacent(b) && ident(b - 1) -> genericEnd(b).let { if (it in (b + 1) until stop) it + 1 else b + 1 }
           else -> b + 1
         }
       }
@@ -1273,6 +1284,12 @@ private class SwiftFile(private val text: String) {
     }
     if (p(stop + 1, '{')) out.append(if (out.isEmpty()) "+" else " +")
     return out.toString()
+  }
+
+  /** The `>` that closes the `<` at [open] where the two hold the arguments of a generic type that is then called, named into or passed on; -1 where they may be two comparisons. */
+  private fun genericEnd(open: Int): Int {
+    val close = angleClose(open)
+    return if (close >= 0 && (p(close + 1, '(') || p(close + 1, '.') || p(close + 1, ',') || p(close + 1, ')'))) close else -1
   }
 
   private fun labelsAfter(i: Int): String? = if (p(i + 1, '(') && adjacent(i + 1)) callLabels(i + 1) else null
