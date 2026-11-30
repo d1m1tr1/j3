@@ -890,13 +890,17 @@ class ChatViewModel(
    * `Send to thread…` and `Ask another thread…`: puts [text], a piece of this thread that stands at the item
    * [itemKey], into the message box of the thread [target] as a quoted block. Nothing is sent: the block waits
    * there for the user's own send. With [ask], the answer of that thread's next turn is offered back here. False
-   * when the box of that thread is full, or that thread or the piece is gone.
+   * when the box of that thread is full, that thread is of another project, or it or the piece is gone. Not for the UI thread.
    */
   fun sendTo(target: String, text: String, itemKey: String?, ask: Boolean = false): Boolean {
     val from = store.get(threadId) ?: return false
-    if (text.isBlank() || store.get(target).let { it == null || it.state == ThreadState.SETTLED }) return false
+    val to = store.get(target)
+    // Asked again at the press: only a thread of this project that is still open. It asks the disk whether a thread has a project.
+    if (text.isBlank() || to == null || !j3.sessions.mayReceive(from, to)) return false
     val turn = itemKey?.let { j3.sessions.turnOfItem(visibleItems(store.peekTranscript(threadId)), it) } ?: 0
-    return quotes.add(target, j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), threadId, from.title, turn, text.take(j3.sessions.QUOTE_MAX_CHARS), ask))
+    return quotes.add(target, j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), threadId, from.title, turn, 
+                                                    // One more than goes: the cut is made where it is said, with its sign, and never through a character.
+                                                    text.take(j3.sessions.QUOTE_MAX_CHARS + 2), ask))
   }
 
   /** Says in the thread which pins did not go with the message, by the names of their files: their file is another one by now. */

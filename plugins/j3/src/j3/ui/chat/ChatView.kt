@@ -595,6 +595,8 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
       // Given to the agent in the middle of its turn, not at the start of one.
       if (offer.steer) Text("Steer", color = colors.text.info, fontSize = 12.sp)
       if (offer.copy) CopyLink(item.text)
+      // The user's own earlier words can go to another thread like anything else of the conversation.
+      if (offer.copy) SendLinks(item.text, item.key)
       if (offer.edit) EditFromHereLink {
         // The tab's own scope: going back is worked out and asked about even when the link has gone from under the
         // pointer, or the row has been scrolled out of sight.

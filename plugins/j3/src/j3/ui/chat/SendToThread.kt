@@ -41,8 +41,8 @@ const val ASK_ANOTHER_THREAD = "Ask another thread…"
 const val QUOTE_PLACEHOLDER = "Add your own words, or send as it is"
 const val QUOTE_NOTE = "Nothing is sent until you press send"
 
-/** What is said when the box of the thread that was chosen takes no more blocks. */
-const val QUOTE_BOX_FULL = "The message box of that thread holds ${j3.sessions.QUOTES_IN_BOX} quoted blocks already. Send or remove one first."
+/** What is said when the thread that was chosen did not take the block. */
+const val QUOTE_NOT_TAKEN = "Nothing was put into that thread's message box: it holds ${j3.sessions.QUOTES_IN_BOX} quoted blocks already, or the thread is not open in this project any more."
 
 /** The head of the list of threads: `Send to thread · sintick-platform`, `Ask another thread · sintick-platform`; the words alone for a thread with no project. */
 fun sendListTitle(ask: Boolean, project: String?): String = (if (ask) "Ask another thread" else "Send to thread") + if (project.isNullOrBlank()) "" else " · $project"
@@ -101,26 +101,43 @@ private const val QUOTE_DRAWN = 2_000
  * message box as a quoted block and brings its tab forward. Nothing is sent. On the UI thread.
  */
 internal fun showSendPopup(project: Project, model: ChatViewModel, text: String, itemKey: String?, ask: Boolean) {
-  val frame = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project) ?: return
   val threads = project.service<j3.ui.ThreadsController>()
-  val group = DefaultActionGroup()
-  fun put(target: String) {
-    if (model.sendTo(target, text, itemKey, ask)) threads.actions.open(target)
-    else com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createMessage(QUOTE_BOX_FULL).showInFocusCenter()
-  }
-  for (target in model.sendTargets()) {
-    if (target.threadId == null) group.addSeparator()
-    group.add(object : DumbAwareAction(sendRowText(target)) {
-      override fun getActionUpdateThread() = ActionUpdateThread.EDT
-      override fun actionPerformed(e: AnActionEvent) {
-        val id = target.threadId
-        if (id != null) put(id) else threads.newThreadIn(model.projectOfThread()) { made -> put(made) }
-      }
-    })
-  }
-  val popup = j3.ui.selectPopup(sendListTitle(ask, model.projectName()), group, com.intellij.ide.DataManager.getInstance().getDataContext(frame.rootPane))
   val pointer = java.awt.MouseInfo.getPointerInfo()?.location
-  if (pointer != null) popup.showInScreenCoordinates(frame.rootPane, pointer) else popup.showInCenterOf(frame.rootPane)
+  val ui = com.intellij.openapi.application.ApplicationManager.getApplication()
+  fun put(target: String) {
+    // The box is filled off the UI thread, which asks the disk about the two threads; the tab comes forward on it.
+    ui.executeOnPooledThread {
+      val added = model.sendTo(target, text, itemKey, ask)
+      ui.invokeLater {
+        if (project.isDisposed) return@invokeLater
+        if (added) threads.actions.open(target)
+        else com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createMessage(QUOTE_NOT_TAKEN).showInFocusCenter()
+      }
+    }
+  }
+  // The threads are listed off the UI thread: whether a thread has a project is asked of the disk.
+  ui.executeOnPooledThread {
+    val targets = model.sendTargets()
+    val title = sendListTitle(ask, model.projectName())
+    val place = model.projectOfThread() ?: j3.ui.SCRATCH_PROJECT
+    ui.invokeLater {
+      val frame = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project) ?: return@invokeLater
+      val group = DefaultActionGroup()
+      for (target in targets) {
+        if (target.threadId == null) group.addSeparator()
+        group.add(object : DumbAwareAction(sendRowText(target)) {
+          override fun getActionUpdateThread() = ActionUpdateThread.EDT
+          override fun actionPerformed(e: AnActionEvent) {
+            val id = target.threadId
+            // A new thread beside this one: in its project, or with none when this one has none. Never "where the last thread was".
+            if (id != null) put(id) else threads.newThreadIn(place) { made -> put(made) }
+          }
+        })
+      }
+      val popup = j3.ui.selectPopup(title, group, com.intellij.ide.DataManager.getInstance().getDataContext(frame.rootPane))
+      if (pointer != null) popup.showInScreenCoordinates(frame.rootPane, pointer) else popup.showInCenterOf(frame.rootPane)
+    }
+  }
 }
 
 /**

@@ -596,7 +596,8 @@ class ThreadSession(
       synchronized(transcriptOrder) {
         store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, steer = true, selections = refs(selectionsOf(message.text, message.selections, message.selectionsFolder)),
                                                            quotes = quotesOf(message.text, message.quotes).map { it.ref }))
-        linkQuotes(quotesOf(message.text, message.quotes), key, turn)
+        // Only for a message the agent said it took: one it may not have is not called sent in the other thread.
+        if (outcome != SteerOutcome.UNKNOWN) linkQuotes(quotesOf(message.text, message.quotes), key, turn)
         if (outcome == SteerOutcome.UNKNOWN) {
           store.append(threadId, TranscriptItem.Notice(
             "$key-n", "The agent did not say whether it took the message above. It was not sent again: send it again if the agent does not act on it.", isError = true,
@@ -935,8 +936,6 @@ class ThreadSession(
       catch (e: CancellationException) { throw e }
       catch (_: Exception) {}
       if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
-      // Both threads keep a line of what went from one to the other, with the way to the other.
-      linkQuotes(quotes, "t$turn-u", turn)
       if (notes != null) try {
         store.update(threadId) { it.copy(notesTold = true, notesDue = null) }
         notes.said?.let { store.append(threadId, reducer.notice(it, isError = false)) }
@@ -949,7 +948,14 @@ class ThreadSession(
       var handOverDue = other != null && !other.gone
       if (other != null && handOverDue) store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
       // Said once the agent shows that it has the message.
+      // Both threads keep a line of what went from one to the other, with the way to the other: written once the
+      // agent shows that it has the message, not before. A message that never reached it is not called sent.
+      var linksDue = quotes.isNotEmpty()
       fun handedOver() {
+        if (linksDue) {
+          linksDue = false
+          linkQuotes(quotes, "t$turn-u", turn)
+        }
         if (!handOverDue || other == null) return
         handOverDue = false
         if (continued != null) store.append(threadId, reducer.notice(continuedNotice(other.title), isError = false))

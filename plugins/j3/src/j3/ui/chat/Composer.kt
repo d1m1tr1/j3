@@ -359,7 +359,8 @@ fun Composer(
     if (asked != null && state.takesAnswers && !sending) {
       val typed = input.text.toString()
       val words = boxAnswers(asked.fields.singleOrNull(), asked.fields.size, state.permissionMode, typed, attachments.size, state.comments.size,
-                             state.selection != null || state.pinned.isNotEmpty(), model.pastePending, steer)
+                             // A quoted block in the box makes the press a message, as a selection does: the block goes with it.
+                             state.selection != null || state.pinned.isNotEmpty() || state.quotes.isNotEmpty(), model.pastePending, steer)
       if (words != null) {
         sending = true
         scope.launch {
