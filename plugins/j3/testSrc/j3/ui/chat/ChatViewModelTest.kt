@@ -108,6 +108,35 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `Remove and Edit of a queued result take the row out at once and leave the card's file work to another thread`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val cards = j3.threads.RunYourselfCards.of(f.store)
+      val key = cards.offer(f.id, "echo j3", "/tmp", "why")!!
+      fun state() = j3.threads.runState(f.store.transcript(f.id).filterIsInstance<TranscriptItem.RunYourself>().last { it.key == key })
+      cards.apply(f.id, key, j3.threads.RunEvent.Run(1))
+      cards.apply(f.id, key, j3.threads.RunEvent.Finished(0, "out"))
+      val later = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+      f.model.afterDrop = { later += it }
+      f.model.send("showcase")
+      f.model.await { s -> s.items.any { it is TranscriptItem.Permission && !it.resolved } }
+      for (press in listOf<(String) -> Unit>({ f.model.removeQueued(it) }, { f.model.editQueued(it) })) {
+        assertTrue(f.model.sendRunResult(key, 1))
+        val queued = f.model.await { it.queued.isNotEmpty() }.queued.single()
+        val written = f.store.transcript(f.id).size
+        press(queued.id)
+        // When the press returns the row is gone, and nothing was written to the thread: that is left for later.
+        assertEquals(emptyList<String>(), f.session.queued.value.map { it.id })
+        assertEquals(written, f.store.transcript(f.id).size)
+        assertEquals(j3.threads.RunYourself.Sent, state())
+        assertEquals(1, later.size)
+        later.removeAt(0)()
+        assertEquals(j3.threads.RunYourself.Ended(0, "out"), state())
+      }
+    }
+  }
+
+  @Test
   fun `a settled thread takes no message from its box, by Send or by Steer, and says so to the box`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

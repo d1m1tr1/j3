@@ -274,9 +274,11 @@ class ChatViewModel(
   fun sendRunResult(key: String, run: Int): Boolean {
     val result = runCards.takeForSend(threadId, key, run) ?: return false
     // The message says which card and which run it carries: it may wait in a queue, and leave it unsent.
-    if (pressed(j3.threads.runResultMessage(result.command, result.folder, result.exit, result.tail), emptyList(), steer = false, runCard = j3.threads.RunRef(key, result.run))) return true
-    // The thread took nothing: the result is there to send again.
-    runCards.apply(threadId, key, j3.threads.RunEvent.NotSent(result.exit, result.tail))
+    // Once it is handed to the session, the session says when it is dropped, and the card is restored there and nowhere else.
+    var handed = false
+    if (pressed(j3.threads.runResultMessage(result.command, result.folder, result.exit, result.tail), emptyList(), steer = false, runCard = j3.threads.RunRef(key, result.run), onHanded = { handed = true })) return true
+    // The message did not get as far as the session: the result is there to send again.
+    if (!handed) runCards.apply(threadId, key, j3.threads.RunEvent.NotSent(result.exit, result.tail))
     return false
   }
 
@@ -708,8 +710,8 @@ class ChatViewModel(
    */
   fun steer(text: String, attachments: List<Attachment> = emptyList()): Boolean = pressed(text, attachments, steer = true)
 
-  private fun pressed(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long = boxWriting(Draft(text, attachments)), runCard: j3.threads.RunRef? = null): Boolean =
-    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard)) {
+  private fun pressed(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long = boxWriting(Draft(text, attachments)), runCard: j3.threads.RunRef? = null, onHanded: () -> Unit = {}): Boolean =
+    when (deliver(text, attachments, steer, seen, byItself = false, runCard = runCard, onHanded = onHanded)) {
       Passed.SENT -> true
       Passed.ALREADY_SENT -> {
         // The caller empties the box: what is typed next is a new writing, also the same words. Until it does, the box
@@ -745,7 +747,7 @@ class ChatViewModel(
    * Passes the writing [seen] of the prompt through the [gate]. [byItself] is a start nobody pressed for. [admit] is
    * asked in the gate, before anything is handed over.
    */
-  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long, byItself: Boolean, runCard: j3.threads.RunRef? = null, admit: () -> Boolean = { true }): Passed {
+  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long, byItself: Boolean, runCard: j3.threads.RunRef? = null, onHanded: () -> Unit = {}, admit: () -> Boolean = { true }): Passed {
     // A thread that could not be read takes no message: the user has not seen what it holds.
     if (_state.value.readProblem != null) return Passed.NOTHING
     // A thread whose agent is gone takes no message: nobody would answer.
@@ -783,6 +785,7 @@ class ChatViewModel(
         }
         else {
           handed = true
+          onHanded()
           // A start nobody pressed for takes no selection with it, and neither does a command of the agent.
           if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
           handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick, runCard) { afterwards += it }.also { if (!it) unpick() }
@@ -833,6 +836,14 @@ class ChatViewModel(
     }
   }
 
+  /**
+   * Runs the file work that follows a message leaving the queue (the card of a result gets its result back, which
+   * is written to the thread's log) off the thread that dropped it: Edit and Remove are pressed on the UI thread.
+   * Not in the scope of this tab: the queue outlives it. A seam for tests.
+   */
+  @OptIn(DelicateCoroutinesApi::class)
+  internal var afterDrop: (() -> Unit) -> Unit = { work -> kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) { work() } }
+
   /** For tests: runs after a message was checked and before it reaches the gate. */
   internal var beforeSubmit: (() -> Unit)? = null
 
@@ -856,7 +867,8 @@ class ChatViewModel(
     // Asked before the message is handed over: it can come back at any moment after that.
     val firstOfProject = noThreadYet
     // A message that carries the result of a card and never reaches the agent, whoever drops it: the card has its result again.
-    val back = { unpick(); runCard?.let { runCards.leftQueue(threadId, it.card, it.run) }; Unit }
+    // The restore writes the thread's log: never on the thread that dropped the message, which is the UI thread for Edit and Remove.
+    val back = { unpick(); runCard?.let { from -> afterDrop { runCards.leftQueue(threadId, from.card, from.run) } }; Unit }
     val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard,
                                    notStarted = { _, whole -> back(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
