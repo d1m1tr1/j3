@@ -91,4 +91,24 @@ class WaitingTest {
     assertNull(quietNote(null, null, now))
     assertEquals("no output for 6m", quietNote(null, now - 6 * minute, now))
   }
+
+  // --- Codex on waiting that shows ---------------------------------------------------------------------------------
+
+  @Test
+  fun `a command the user refused, or whose request ended with no answer, does not run`() {
+    val refused = listOf(user, call("a", "rm -rf build", ToolStatus.PENDING), TranscriptItem.Permission("p", "a", "Run?", choices, "reject", resolved = true))
+    assertNull(threadNow(thread(ThreadState.WORKING), refused))
+    val dismissed = listOf(user, call("a", "rm -rf build", ToolStatus.PENDING), TranscriptItem.Permission("p", "a", "Run?", choices, null, resolved = true))
+    assertNull(threadNow(thread(ThreadState.WORKING), dismissed))
+    // One that was allowed runs.
+    val allowed = listOf(user, call("a", "make", ToolStatus.RUNNING), TranscriptItem.Permission("p", "a", "Run?", choices, "allow", resolved = true))
+    assertEquals(ThreadNow.Running("make", now - 7 * minute), threadNow(thread(ThreadState.WORKING), allowed))
+  }
+
+  @Test
+  fun `what a dev command may say of the bar names no command`() {
+    assertEquals("Running", doingWord("Running curl secret-url · 7m"))
+    assertEquals("Waiting", doingWord("Waiting for dev-app · held by “Fix paste” · 3m"))
+    assertEquals("", doingWord(""))
+  }
 }

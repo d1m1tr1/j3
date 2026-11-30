@@ -44,6 +44,9 @@ fun breadcrumb(front: Front?, home: String = System.getProperty("user.home")): L
  */
 fun doingShown(frontThreadId: String?, doing: Map<String, String>): String = frontThreadId?.let { doing[it] }.orEmpty()
 
+/** The first word of what a thread does ([doingShown]), and nothing after it: all that is kept for a dev command to say, since the rest can be a command. */
+fun doingWord(does: String): String = does.substringBefore(' ')
+
 /** The parts of [breadcrumb] as one line. */
 fun breadcrumbText(parts: List<String>): String = parts.joinToString(" › ")
 

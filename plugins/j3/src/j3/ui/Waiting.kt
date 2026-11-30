@@ -80,10 +80,17 @@ fun threadNow(thread: J3Thread, items: List<TranscriptItem>): ThreadNow? {
   if (thread.state != ThreadState.WORKING) return null
   thread.subagents.firstOrNull { it.state == SubagentState.RUNNING && checkOf(it) != null }?.let { sub -> return ThreadNow.ForCheck(checkOf(sub)!!.agent, sub.startedAt) }
   val from = items.indexOfLast { it is TranscriptItem.UserMessage && !it.steer }
+  // What became of the request for each call of the turn: a command that was refused, or whose request ended with
+  // no answer, does not run, whatever the agent leaves its call as.
+  val asked = HashMap<String, TranscriptItem.Permission>()
+  for (index in from + 1 until items.size) (items[index] as? TranscriptItem.Permission)?.let { asked[it.toolCallKey] = it }
   for (index in items.indices.reversed()) {
     if (index <= from) break
     val call = items[index] as? TranscriptItem.ToolCall ?: continue
-    if (call.kind == "execute" && callEnd(call, null) == CallEnd.OPEN) return ThreadNow.Running(bareCommand(call.title), call.startedAt)
+    if (call.kind != "execute") continue
+    val request = asked[call.key]
+    if (request != null && (!request.resolved || request.chosenId == null)) continue
+    if (callEnd(call, request) == CallEnd.OPEN) return ThreadNow.Running(bareCommand(call.title), call.startedAt)
   }
   return null
 }

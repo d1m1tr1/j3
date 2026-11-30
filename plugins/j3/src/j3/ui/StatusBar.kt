@@ -280,7 +280,7 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     set(needsYou, needsYouText(threads.needsYouCount))
     set(working, workingText(threads.workingCount))
     set(context, contextText(contextShown((file as? ThreadVirtualFile)?.threadId, thread)))
-    project.putUserData(SHOWN, "where='$where' does='$does' right=${listOf(selection, fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { com.intellij.openapi.util.text.StringUtil.removeHtmlTags(it.text) }}")
+    project.putUserData(SHOWN, "where='$where' does='${doingWord(does)}' right=${listOf(selection, fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { com.intellij.openapi.util.text.StringUtil.removeHtmlTags(it.text) }}")
     panel.revalidate()
     panel.repaint()
   }

@@ -5821,6 +5821,6 @@ internal class DevCommands : ProjectActivity {
     val state = sessions.store.get(thread.id)?.state
     session.stop()
     LOG.info("j3 dev p8d waiting: board[$board] thread=$state now[lead='${now?.lead}' dim='${now?.dim}'] workLogRow='$row' listRowSaysRunning=${inList.startsWith("Running ")} listRowTime='${inList.substringAfterLast(" · ", "")}' " +
-             "barSaysRunning=${"Running " in bar} listDoing=${list.doing.size}")
+             "barSaysRunning=${"does='Running'" in bar} listDoing=${list.doing.size}")
   }
 }
