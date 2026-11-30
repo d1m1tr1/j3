@@ -766,10 +766,11 @@ internal fun DocumentsCard(card: j3.threads.DocumentCard, turn: Int, workDir: St
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {
             if (removed) {
-              Text(buildAnnotatedString {
-                append(document.title)
-                withStyle(SpanStyle(color = quiet)) { append(" · removed") }
-              }, color = dim, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+              // The word stays in sight beside a title that is cut.
+              Row {
+                Text(document.title, color = dim, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(" · removed", color = quiet, maxLines = 1, softWrap = false)
+              }
             }
             else Text(document.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             Text(look?.relative ?: plain(document.path, 200, oneLine = true), color = if (removed) quiet else dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1,

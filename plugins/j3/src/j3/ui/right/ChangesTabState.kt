@@ -274,6 +274,27 @@ fun filterChanges(all: List<FileChange>, paths: Set<String>): List<FileChange> =
  */
 data class TurnFilter(val threadId: String, val turn: Int, val paths: Set<String>)
 
+/**
+ * [all], the other repositories of the thread's [folder], with the files alone whose path from the top of that
+ * folder is one of [paths]. A repository with none of them is left out, and so is one that is not below the folder
+ * or was not read. A moved pointer is no document.
+ */
+fun filterRepoChanges(all: List<j3.changes.RepoChanges>, folder: String, paths: Set<String>): List<j3.changes.RepoChanges> {
+  val top = folder.trimEnd('/')
+  return all.mapNotNull { repo ->
+    val below = repo.repo.root.trimEnd('/').takeIf { it.startsWith("$top/") }?.removePrefix("$top/") ?: return@mapNotNull null
+    val changes = repo.changes ?: return@mapNotNull null
+    val files = changes.files.filter { "$below/${it.path}" in paths }
+    if (files.isEmpty()) null else repo.copy(changes = changes.copy(files = files), pointers = emptyList())
+  }
+}
+
+/** Whether Changes has its Commit: not while it lists the documents of a turn alone, since a commit would take files that are not listed. */
+fun commitShown(filter: TurnFilter?): Boolean = filter == null
+
+/** What Changes says in place of Commit while the filter is on. */
+const val FILTER_NO_COMMIT = "Show all changes to commit: a commit takes files that are not listed here."
+
 /** What the chip of [filter] says in the header of Changes: `Documents of turn 4 · 12`. */
 fun filterChip(filter: TurnFilter): String = "Documents of turn ${filter.turn} · ${filter.paths.size}"
 

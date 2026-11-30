@@ -1,6 +1,7 @@
 package j3.dev
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.dp
@@ -4091,10 +4092,18 @@ internal class DevCommands : ProjectActivity {
       Triple("documents-many", j3.threads.documentCard(many)!!, emptyMap()),
     )
     val drawn = withContext(Dispatchers.EDT) {
-      states.map { (name, card, looks) -> name to StatesSheet.compose(696, 300, whole = true) { j3.ui.chat.DocumentsCard(card, 4, "/w", looks, j3.ui.chat.ThreadTabActions()) } }
+      states.map { (name, card, looks) -> name to StatesSheet.compose(696, 300, whole = true) { p7lGround { j3.ui.chat.DocumentsCard(card, 4, "/w", looks, j3.ui.chat.ThreadTabActions()) } } }
     }
     val pictures = drawn.map { (name, image) -> p7lPicture(name, image) }
     LOG.info("j3 dev p7l documents: pictures=$pictures many='${states[3].second.line} · ${j3.threads.cardFolders(many, "/w")}' paths=${j3.threads.documentPaths(many, "/w").size} limit=${j3.threads.DOCUMENTS_IN_CARD}")
+  }
+
+  /** The ground of a thread's tab under a card that is drawn off screen, with the words of the theme on it. */
+  @androidx.compose.runtime.Composable
+  private fun p7lGround(content: @androidx.compose.runtime.Composable () -> Unit) {
+    androidx.compose.foundation.layout.Box(
+      androidx.compose.ui.Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(12.dp),
+    ) { content() }
   }
 
   /** [component] as it is drawn now, as a picture `p7l-<name>.png`. */

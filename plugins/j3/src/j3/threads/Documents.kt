@@ -131,18 +131,18 @@ fun documentPaths(documents: List<TurnDocument>, workDir: String): Set<String> {
   for (document in documents) {
     val path = document.path
     if (path.isEmpty() || path.length > PATH_MAX) continue
-    val below = if (path.startsWith("/")) (if (path.startsWith("$top/")) path.removePrefix("$top/") else continue) else path
+    // The whole path first, with its `.` and `..` taken out: only then it is asked whether it is below the folder.
     val names = ArrayList<String>()
-    var inside = true
-    for (name in below.split('/')) {
+    var above = false
+    for (name in (if (path.startsWith("/")) path else "$top/$path").split('/')) {
       when (name) {
         "", "." -> {}
-        ".." -> if (names.isEmpty()) inside = false else names.removeAt(names.size - 1)
+        ".." -> if (names.isEmpty()) above = true else names.removeAt(names.size - 1)
         else -> names += name
       }
-      if (!inside) break
     }
-    if (inside && names.isNotEmpty()) out += names.joinToString("/")
+    val whole = "/" + names.joinToString("/")
+    if (!above && whole.startsWith("$top/")) out += whole.removePrefix("$top/")
   }
   return out
 }

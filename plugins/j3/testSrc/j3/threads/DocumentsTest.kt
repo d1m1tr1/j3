@@ -94,6 +94,8 @@ class DocumentsTest {
     val docs = listOf("/w/docs/a.md", "docs/b.md", "./docs/c.md", "/w/docs/./d.md", "/w/docs/x/../e.md", "/elsewhere/f.md", "../g.md", "/w", "").map { TurnDocument(it, "T", 4) }
     assertEquals(setOf("docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md", "docs/e.md"), documentPaths(docs, "/w"))
     assertEquals(setOf("docs/a.md"), documentPaths(listOf(TurnDocument("/w/docs/a.md", "T", 1)), "/w/"))
+    // Spelled out of the folder and back into it: the same file.
+    assertEquals(setOf("docs/a.md", "docs/b.md"), documentPaths(listOf(TurnDocument("/w/../w/docs/a.md", "T", 1), TurnDocument("../w/docs/b.md", "T", 1), TurnDocument("/w/../x/c.md", "T", 1)), "/w"))
   }
 
   @Test

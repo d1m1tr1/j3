@@ -21,6 +21,23 @@ class TurnFilterTest {
   }
 
   @Test
+  fun `the documents in another repository of the folder are found by their path from the top of the thread's folder`() {
+    fun repo(root: String, vararg files: String) = j3.changes.RepoChanges(
+      j3.repos.Repo(root, "/w", root.substringAfterLast('/'), j3.repos.RepoKind.entries.first()), "main", j3.changes.ThreadChanges(files.map { change(it) }, null),
+      pointers = listOf(j3.changes.PointerMove("lib", "a", "b")),
+    )
+    val all = listOf(repo("/w/web", "docs/a.md", "src/x.kt"), repo("/w/api", "README.md"), repo("/w/libs/proto", "docs/a.md"))
+    val kept = filterRepoChanges(all, "/w", setOf("web/docs/a.md", "libs/proto/docs/a.md", "docs/a.md"))
+    assertEquals(listOf("/w/web" to listOf("docs/a.md"), "/w/libs/proto" to listOf("docs/a.md")), kept.map { it.repo.root to it.changes!!.files.map { file -> file.path } })
+    // A moved pointer is no document.
+    assertEquals(true, kept.all { it.pointers.isEmpty() })
+    // A repository that was not read, or that is not below the folder, has none of the documents.
+    assertEquals(emptyList<j3.changes.RepoChanges>(), filterRepoChanges(listOf(repo("/elsewhere/web", "docs/a.md"), all[0].copy(changes = null)), "/w", setOf("web/docs/a.md")))
+    // While the filter is on there is no Commit: it would act on files that are not listed.
+    assertEquals(true to false, commitShown(null) to commitShown(TurnFilter("t1", 1, setOf("a.md"))))
+  }
+
+  @Test
   fun `the chip names the turn and counts its documents, and the filter is of one thread only`() {
     val filter = TurnFilter("t1", 4, (1..12).mapTo(LinkedHashSet()) { "docs/$it.md" })
     assertEquals("Documents of turn 4 · 12", filterChip(filter))

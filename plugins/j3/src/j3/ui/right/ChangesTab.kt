@@ -760,13 +760,32 @@ internal class ChangesTab(
   }
 
   private fun render(thread: ThreadPanelState?, busy: Boolean) {
+    renderAll(thread, busy)
+    // While the documents of a turn are listed alone there is no Commit: it would take files that are not listed.
+    if (!commitShown(filter)) {
+      selection = j3.git.CommitSelection(emptyList(), emptyList(), null)
+      commitArea.show(CommitAreaState(shown = false, commit = false, pushShown = false, amend = false, note = null, problem = false, running = false), CommitDraft())
+      showMerge(null)
+      say(FILTER_NO_COMMIT)
+      saidFilter = true
+    }
+    else if (saidFilter) {
+      say("")
+      saidFilter = false
+    }
+  }
+
+  /** Whether the line under Commit says [FILTER_NO_COMMIT] now. */
+  private var saidFilter = false
+
+  private fun renderAll(thread: ThreadPanelState?, busy: Boolean) {
     lastBusy = busy
     val before = this.thread
     this.thread = thread?.takeIf { !it.scratch }
     val now = this.thread
     // The filter is of the thread it was asked for: with another thread in front it is dropped.
     filter = filterFor(filter, now?.threadId)
-    val turn = filter?.takeIf { now?.repoChanges == null }
+    val turn = filter
     filterRow.isVisible = turn != null
     filterWords.text = turn?.let { filterChip(it) }.orEmpty()
     showPush(now)
@@ -812,7 +831,9 @@ internal class ChangesTab(
     val unfiltered = j3.ui.diff.withoutShadowed(changes, now.folder, now.others)?.takeIf { it.problem == null }?.files ?: state.files
     val ownFiles = if (turn == null) unfiltered else filterChanges(unfiltered, turn.paths)
     // With the filter on and none of its documents listed, the tab says so in place of an empty list.
-    val said = if (turn != null && ownFiles.isEmpty() && !state.problem) filterEmpty(turn) else state.note
+    // The documents in the other repositories of the folder, by their paths from its top.
+    val besideOfTurn = if (turn == null) emptyList() else filterRepoChanges(now.others, now.folder, turn.paths)
+    val said = if (turn != null && ownFiles.isEmpty() && besideOfTurn.isEmpty() && !state.problem) filterEmpty(turn) else state.note
     note.text = said.orEmpty()
     note.isVisible = said != null
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
@@ -820,7 +841,7 @@ internal class ChangesTab(
     val pointers = now.ownPointers.map { ChangeRow.Pointer(now.folder, it.path, j3.changes.pointerText(it), pointerKey(now.folder, it.path) !in choice.pointersOff) }
     val beside = if (now.others.isEmpty()) emptyList() else repoRows(now.others, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
     // With the filter on, the documents of the turn alone: no pointer and no other repository.
-    if (turn != null) fill(changeTree(ownFiles, grouped, choice.collapsed, now.viewed), state.selected)
+    if (turn != null) fill(changeTree(ownFiles, grouped, choice.collapsed, now.viewed) + (if (besideOfTurn.isEmpty()) emptyList() else repoRows(besideOfTurn, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)), state.selected)
     else fill(pointers + changeTree(ownFiles, grouped, choice.collapsed, now.viewed) + beside, state.selected)
     showViewed(state.files.count { it.path in now.viewed }, state.files.size)
     showJunk(changes, choice.showJunk)
@@ -878,10 +899,13 @@ internal class ChangesTab(
     this.state = state
     val whole = several.all { it.changes?.let { changes -> j3.changes.lineTotals(changes) != null } ?: !it.notRead } && files.isNotEmpty()
     showSummary(ChangesSummary(if (count == 1) "1 file" else "$count files", if (whole) "+${files.sumOf { it.added }}" else null, if (whole) "−${files.sumOf { it.removed }}" else null, null), busy || !read)
-    note.text = state.note.orEmpty()
-    note.isVisible = state.note != null
+    // With the filter on: the documents of the turn alone, in whichever repository they are.
+    val listed = filter?.let { filterRepoChanges(several, now.folder, it.paths) } ?: several
+    val said = filter?.takeIf { listed.isEmpty() }?.let { filterEmpty(it) } ?: state.note
+    note.text = said.orEmpty()
+    note.isVisible = said != null
     note.foreground = UIUtil.getContextHelpForeground()
-    val rows = repoRows(several, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
+    val rows = repoRows(listed, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
     fill(rows, choice.selected)
     showViewed(rows.count { it is ChangeRow.File && it.viewed }, files.size)
     // The junk of every repository together, with the link that lists it. The lines for `.gitignore` are of one repository: that link is not drawn here.
