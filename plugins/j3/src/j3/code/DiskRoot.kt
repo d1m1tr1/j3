@@ -231,8 +231,24 @@ fun refreshListed(
   limits: IndexLimits,
   now: Long,
   complete: Boolean = true,
+): IndexState = refreshWith(root.toString(), DiskReader(root, listed.map { it.relative }, limits), listed, previous, parserOf, limits, now, complete)
+
+/**
+ * As [refreshListed], reading through [reader], which answers for the root called [rootName] and reads nothing
+ * outside it. [step] is called before each file that is read: it may count them, and may throw to end the refresh
+ * (the index is then left as it was).
+ */
+fun refreshWith(
+  rootName: String,
+  reader: RootReader,
+  listed: List<Listed>,
+  previous: IndexState?,
+  parserOf: (String) -> LanguageParser?,
+  limits: IndexLimits,
+  now: Long,
+  complete: Boolean = true,
+  step: (() -> Unit)? = null,
 ): IndexState {
-  val reader = DiskReader(root, listed.map { it.relative }, limits)
   val old = previous?.index
   val seen = HashMap(previous?.seenClean ?: emptyMap())
   // A file whose kept names have run out is looked at again although it did not change.
@@ -246,6 +262,7 @@ fun refreshListed(
   // In a cut listing the files it lacks stay in the index, and their places are not given away.
   val reserved = if (listedPaths == null) 0 else known.keys.count { it !in listedPaths }
   val plan = indexPlanReading(parsable, known, { path ->
+    step?.invoke()
     val text = reader.read(path)
     val parser = parserOf(path)
     val stamp = stamps[path]
@@ -260,6 +277,6 @@ fun refreshListed(
   val dropped = plan.drop.filter { listedPaths == null || it in listedPaths }
   for (path in dropped) seen.remove(path)
   val capped = plan.capped || !complete
-  val base = old ?: RepoIndex(root.toString(), emptyMap(), capped, reader, limits, parserOf)
+  val base = old ?: RepoIndex(rootName, emptyMap(), capped, reader, limits, parserOf)
   return IndexState(applyParsed(base, parsed, dropped, capped).withReader(reader), seen, plan.skipped, parsed.size)
 }

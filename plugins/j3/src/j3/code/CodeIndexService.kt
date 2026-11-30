@@ -1,0 +1,418 @@
+package j3.code
+
+import java.nio.file.Path
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
+
+/**
+ * A root's files as a listing gives them: [files] never read yet, whether that is all there is ([complete]), and the
+ * paths git reports as changed or untracked ([dirty]); null where that is not known, and then a worktree shares
+ * nothing with its main checkout.
+ */
+class RootListing(val files: List<Listed>, val complete: Boolean, val dirty: Set<String>? = null)
+
+/**
+ * How the service reaches the disk: the listing of a root and a reader of it. An implementation answers only for
+ * the folder it is asked for, follows no link and reads nothing outside it. A listing through git gives blob ids
+ * and the dirty paths; [DiskFiles] walks the folder and gives neither.
+ */
+interface RootFiles {
+  fun list(root: String): RootListing
+
+  fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader
+}
+
+/** The disk by a walk of the folder: no link followed, no folder of dependencies entered. */
+object DiskFiles : RootFiles {
+  override fun list(root: String): RootListing = listDisk(Path.of(root)).let { RootListing(it.files, it.complete) }
+
+  override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader = DiskReader(Path.of(root), listed, limits)
+}
+
+/**
+ * The indexes of the roots in use: built and refreshed on [dispatcher] and never on the calling thread, one build
+ * per root at a time, held in memory only, at most [maxRoots] of them (the least recently used is dropped).
+ *
+ * A root is read when it is first asked for and again when [refresh] is called: at once when forced (a turn of a
+ * thread ended, the window got the focus), else not sooner than [refreshEvery] milliseconds after the last reading
+ * began (a tab in front). There is no watcher. A file that parses broken keeps the names of its last clean parse
+ * for a minute. A worktree whose main checkout is among the roots takes from it the files git says are the same
+ * in both and parses only the others.
+ *
+ * Only folders that [roots] names are ever listed or read, each through [files]. Every method may be called from
+ * any thread and none of them waits for a build. What [view] gives is an immutable value: a click reads one
+ * consistent state however many refreshes pass meanwhile. Listeners are called on the dispatcher's threads.
+ */
+class CodeIndexService(
+  private val roots: () -> List<CodeRoot>,
+  private val clock: () -> Long,
+  private val dispatcher: Executor,
+  private val files: RootFiles = DiskFiles,
+  private val parserOf: (String) -> LanguageParser? = ::parserFor,
+  private val limits: IndexLimits = IndexLimits(),
+  private val maxRoots: Int = MAX_ROOTS,
+  private val refreshEvery: Long = REFRESH_MILLIS,
+) {
+  private class Job {
+    @Volatile
+    var cancelled = false
+  }
+
+  private class Entry(val root: String) {
+    var state: IndexState? = null
+    var view: IndexView? = null
+    var blobs: Map<String, String> = emptyMap()
+    var dirty: Set<String>? = null
+    var running: Job? = null
+    var again = false
+    var lastStarted = 0L
+    var used = 0L
+    var counts: Map<Lang, Int> = emptyMap()
+    var skipped: Map<String, Skip> = emptyMap()
+    var capped = false
+    var capSaid = false
+    var failed = false
+    val waiters = ArrayList<CompletableFuture<IndexView>>()
+
+    /** Worktrees that wait for this root, their main checkout, to be read first. */
+    val after = LinkedHashSet<String>()
+
+    @Volatile
+    var done = 0
+
+    @Volatile
+    var total = 0
+  }
+
+  /** What a worktree needs of its main checkout, taken in one piece. */
+  private class Base(val state: IndexState, val blobs: Map<String, String>, val dirty: Set<String>?)
+
+  private class Built(val state: IndexState, val view: IndexView, val blobs: Map<String, String>, val dirty: Set<String>?, val counts: Map<Lang, Int>, val failed: Boolean)
+
+  private val lock = Any()
+  private val entries = HashMap<String, Entry>()
+  private var tick = 0L
+  private val listeners = CopyOnWriteArrayList<(String) -> Unit>()
+
+  private fun known(root: String): CodeRoot? = roots().firstOrNull { it.root == root }
+
+  /** Must hold [lock]. The entry of [root], made when there is none, marked as just used. */
+  private fun touch(root: String): Entry {
+    val entry = entries.getOrPut(root) { Entry(root) }
+    entry.used = ++tick
+    return entry
+  }
+
+  /** Must hold [lock]. Drops the least recently used roots beyond the bound; one that is being read is kept until it is done. Gives those dropped. */
+  private fun trim(): List<Entry> {
+    val dropped = ArrayList<Entry>()
+    while (entries.size > maxOf(1, maxRoots)) {
+      val oldest = entries.values.filter { it.running == null }.minByOrNull { it.used } ?: break
+      entries.remove(oldest.root)
+      dropped += oldest
+    }
+    return dropped
+  }
+
+  /** Outside [lock]: those who waited for a dropped root learn it, and worktrees that waited for it are read without it. */
+  private fun release(dropped: List<Entry>) {
+    for (entry in dropped) {
+      entry.running?.cancelled = true
+      for (waiter in entry.waiters) waiter.completeExceptionally(CancellationException("the index of ${entry.root} was dropped"))
+      for (root in entry.after) refresh(root, force = true)
+      changed(entry.root)
+    }
+  }
+
+  private fun changed(root: String) {
+    for (listener in listeners) {
+      try {
+        listener(root)
+      }
+      catch (_: Exception) {
+      }
+    }
+  }
+
+  /** Calls [listener] with a root whenever what [status] or [view] gives of it has changed. Gives what takes the listener away again. */
+  fun onChange(listener: (root: String) -> Unit): () -> Unit {
+    listeners += listener
+    return { listeners.remove(listener) }
+  }
+
+  /**
+   * Asks for [root] to be read: at once when there is no index of it yet or when [force] is set, else only when the
+   * last reading began [refreshEvery] milliseconds ago or longer. While a reading runs, a forced call has it run
+   * once more afterwards. False when the root is not among the roots; nothing is read then.
+   */
+  fun refresh(root: String, force: Boolean = false): Boolean {
+    val all = roots()
+    val known = all.firstOrNull { it.root == root } ?: return false
+    val job = Job()
+    val entry: Entry
+    val dropped: List<Entry>
+    synchronized(lock) {
+      entry = touch(root)
+      // A worktree's main checkout is in use as long as the worktree is.
+      known.mainCheckout?.let { base -> entries[base]?.used = ++tick }
+      if (entry.running != null) {
+        if (force) entry.again = true
+        return true
+      }
+      val now = clock()
+      if (!force && entry.view != null && now - entry.lastStarted in 0 until refreshEvery) return true
+      entry.running = job
+      entry.lastStarted = now
+      entry.done = 0
+      entry.total = 0
+      dropped = trim()
+    }
+    release(dropped)
+    changed(root)
+    try {
+      dispatcher.execute { run(known, entry, job) }
+    }
+    catch (e: RejectedExecutionException) {
+      finish(entry, job, null, e)
+    }
+    return true
+  }
+
+  /** The index of [root] as it is now, or null while there is none. Marks the root as used. */
+  fun view(root: String): IndexView? = synchronized(lock) {
+    val entry = entries[root] ?: return null
+    entry.used = ++tick
+    entry.view
+  }
+
+  /**
+   * The index of [root] once there is one: at once when it is there (a refresh is asked for beside it, by the rule
+   * of [refresh]), else when the first reading is done. Fails when the root is not among the roots, and when it is
+   * forgotten or dropped before it was read.
+   */
+  fun ready(root: String): CompletableFuture<IndexView> {
+    if (known(root) == null) return CompletableFuture.failedFuture(IllegalArgumentException("not a root: $root"))
+    val future = CompletableFuture<IndexView>()
+    val have = synchronized(lock) {
+      val entry = touch(root)
+      val view = entry.view
+      if (view == null) entry.waiters += future
+      view
+    }
+    if (have != null) future.complete(have)
+    if (!refresh(root)) future.completeExceptionally(IllegalArgumentException("not a root: $root"))
+    return future
+  }
+
+  /**
+   * The indexes a file of [root] resolves into, the root's own first, once all of them are there: the thread's own
+   * folder and the project's other repositories ([viewsFor]). A root that cannot be read is left out, unless it is [root] itself.
+   */
+  fun readyViews(root: String): CompletableFuture<List<IndexView>> {
+    val all = roots()
+    val known = all.firstOrNull { it.root == root } ?: return CompletableFuture.failedFuture(IllegalArgumentException("not a root: $root"))
+    val asked = viewsFor(known, all).take(maxOf(1, maxRoots)).map { ready(it.root) }
+    return CompletableFuture.allOf(*asked.map { it.handle { _, _ -> null } }.toTypedArray()).thenApply {
+      val own = asked[0].join()
+      listOf(own) + asked.drop(1).mapNotNull { if (it.isCompletedExceptionally) null else it.join() }
+    }
+  }
+
+  /** What is shown of [root]'s index. */
+  fun status(root: String): IndexStatus = synchronized(lock) {
+    val entry = entries[root] ?: return IndexStatus(root, IndexPhase.NONE, maxFiles = limits.maxFiles)
+    val phase = if (entry.running != null) IndexPhase.INDEXING else if (entry.view != null) IndexPhase.READY else IndexPhase.NONE
+    IndexStatus(root, phase, entry.view == null && entry.running != null, entry.done, entry.total, entry.counts, entry.skipped.count { it.value != Skip.VENDORED }, entry.capped, limits.maxFiles, entry.failed)
+  }
+
+  /** Why the file [relative] of [root] is not indexed, or null when it is, or when nothing is known of it. */
+  fun skipOf(root: String, relative: String): Skip? = synchronized(lock) { entries[root]?.skipped?.get(relative) }
+
+  /** True once for a root whose index stopped at the cap: the moment to show the notice. */
+  fun capNoticeDue(root: String): Boolean = synchronized(lock) {
+    val entry = entries[root] ?: return false
+    if (!entry.capped || entry.capSaid) return false
+    entry.capSaid = true
+    true
+  }
+
+  /** Whether any root is being read just now. */
+  fun busy(): Boolean = synchronized(lock) { entries.values.any { it.running != null } }
+
+  /** Drops the index of [root] and ends its reading: for a root that was detached. */
+  fun forget(root: String) {
+    val entry = synchronized(lock) { entries.remove(root) } ?: return
+    release(listOf(entry))
+  }
+
+  /** Drops every root that is no longer among the roots. */
+  fun prune() {
+    val wanted = roots().mapTo(HashSet()) { it.root }
+    val gone = synchronized(lock) { entries.keys.filter { it !in wanted } }
+    for (root in gone) forget(root)
+  }
+
+  private fun run(known: CodeRoot, entry: Entry, job: Job) {
+    var built: Built? = null
+    var error: Throwable? = null
+    try {
+      val base = baseOf(known, entry, job)
+      if (base === WAIT) return
+      built = build(known.root, entry, job, base as Base?)
+    }
+    catch (e: Throwable) {
+      error = e
+    }
+    finish(entry, job, built, error)
+  }
+
+  /**
+   * The main checkout's index for a worktree: taken when it is there, read here and now when nobody reads it, and
+   * when another reading of it runs this one steps back and is started again when that is done ([WAIT]). Null for a
+   * root that is no worktree, or whose main checkout is not among the roots.
+   */
+  private fun baseOf(known: CodeRoot, entry: Entry, job: Job): Any? {
+    val baseRoot = known.mainCheckout ?: return null
+    if (baseRoot == known.root || known.threadId == null) return null
+    val baseKnown = roots().firstOrNull { it.root == baseRoot && it.threadId == null && it.mainCheckout == null } ?: return null
+    val baseJob = Job()
+    val base: Entry
+    synchronized(lock) {
+      if (job.cancelled || entries[entry.root] !== entry) return null
+      base = touch(baseRoot)
+      entry.used = ++tick
+      val state = base.state
+      if (state != null) return Base(state, base.blobs, base.dirty)
+      if (base.running != null) {
+        base.after += entry.root
+        entry.running = null
+        return WAIT
+      }
+      base.running = baseJob
+      base.lastStarted = clock()
+    }
+    changed(baseRoot)
+    var built: Built? = null
+    var error: Throwable? = null
+    try {
+      built = build(baseKnown.root, base, baseJob, null)
+    }
+    catch (e: Throwable) {
+      error = e
+    }
+    finish(base, baseJob, built, error)
+    val state = built?.state ?: return null
+    return Base(state, built.blobs, built.dirty)
+  }
+
+  private fun stop(job: Job) {
+    if (job.cancelled) throw CancellationException("the root is no longer wanted")
+  }
+
+  private fun build(root: String, entry: Entry, job: Job, base: Base?): Built {
+    val previous = synchronized(lock) { entry.state }
+    stop(job)
+    val listing = files.list(root)
+    stop(job)
+    val blobs = HashMap<String, String>()
+    for (file in listing.files) if (!file.link && file.blob != null) blobs[file.relative] = file.blob
+    var shared: Set<String> = emptySet()
+    if (base != null && base.dirty != null && listing.dirty != null) {
+      val baseIndex = base.state.index
+      shared = sharedWithBase(base.blobs, base.dirty, blobs, listing.dirty).filterTo(HashSet()) { baseIndex.entry(it)?.stamp?.blob == blobs[it] }
+    }
+    val own = if (shared.isEmpty()) listing.files else listing.files.filter { it.relative !in shared }
+    val bounds = if (shared.isEmpty()) limits else limits.copy(maxFiles = maxOf(0, limits.maxFiles - shared.size))
+    val known = previous?.index?.stamps() ?: emptyMap()
+    var unchanged = 0
+    var wanted = 0
+    for (file in own) {
+      if (file.link || file.size > limits.maxFileBytes || vendoredPath(file.relative) || parserOf(file.relative) == null) continue
+      wanted++
+      if (known[file.relative] == FileStamp(file.size, file.modified, file.blob)) unchanged++
+    }
+    entry.total = minOf(wanted, bounds.maxFiles)
+    entry.done = minOf(unchanged, entry.total)
+    changed(root)
+    val reader = files.reader(root, listing.files.map { it.relative }, limits)
+    var steps = 0
+    var state = refreshWith(root, reader, own, previous, parserOf, bounds, clock(), listing.complete) {
+      stop(job)
+      if (entry.done < entry.total) entry.done++
+      if (++steps % PROGRESS_EVERY == 0) changed(root)
+    }
+    stop(job)
+    // A listing that was cut drops nothing: what the worktree now shares must leave its own index all the same.
+    val stale = shared.filter { state.index.entry(it) != null }
+    if (stale.isNotEmpty()) state = IndexState(applyParsed(state.index, emptyList(), stale), state.seenClean - stale.toSet(), state.skipped, state.parsed)
+    val view: IndexView = if (base != null) OverlayIndex(root, base.state.index, state.index, shared) else state.index
+    val counts = LinkedHashMap<Lang, Int>()
+    for (lang in INDEXED_LANGUAGES) counts[lang] = 0
+    for (path in view.paths()) langOf(path)?.let { lang -> counts[lang]?.let { counts[lang] = it + 1 } }
+    entry.done = entry.total
+    return Built(state, view, blobs, listing.dirty, counts, false)
+  }
+
+  /** The end of a reading, whatever it came to: its result is taken, those who wait are answered, and what was asked for meanwhile is started. */
+  private fun finish(entry: Entry, job: Job, built: Built?, error: Throwable?) {
+    val waiters: List<CompletableFuture<IndexView>>
+    val after: List<String>
+    val again: Boolean
+    val view: IndexView?
+    val dropped: List<Entry>
+    val live: Boolean
+    synchronized(lock) {
+      live = entries[entry.root] === entry && !job.cancelled
+      if (entry.running === job) entry.running = null
+      if (live && built != null) {
+        entry.state = built.state
+        entry.view = built.view
+        entry.blobs = built.blobs
+        entry.dirty = built.dirty
+        entry.counts = built.counts
+        entry.skipped = built.state.skipped
+        val capped = built.state.index.capped || ((built.view as? OverlayIndex)?.base?.capped == true)
+        if (!capped) entry.capSaid = false
+        entry.capped = capped
+        entry.failed = false
+      }
+      else if (live && error != null && error !is CancellationException) {
+        entry.failed = true
+        // A root that cannot be read still answers: with what it had, or with nothing.
+        if (entry.view == null) {
+          val empty = RepoIndex(entry.root, emptyMap(), false)
+          entry.state = IndexState(empty, emptyMap(), emptyMap(), 0)
+          entry.view = empty
+        }
+      }
+      view = if (live) entry.view else null
+      waiters = if (view != null || !live) ArrayList(entry.waiters).also { entry.waiters.clear() } else emptyList()
+      after = ArrayList(entry.after).also { entry.after.clear() }
+      again = live && entry.again
+      entry.again = false
+      if (live) entry.used = ++tick
+      dropped = trim()
+    }
+    for (waiter in waiters) {
+      if (view != null) waiter.complete(view) else waiter.completeExceptionally(CancellationException("the index of ${entry.root} was dropped"))
+    }
+    release(dropped)
+    changed(entry.root)
+    for (root in after) refresh(root, force = true)
+    if (again) refresh(entry.root, force = true)
+  }
+
+  companion object {
+    /** How many roots are held at most (ruling 4). */
+    const val MAX_ROOTS: Int = 8
+
+    /** How soon a root is read again at the earliest while nothing forces it (ruling 8). */
+    const val REFRESH_MILLIS: Long = 10_000
+
+    private const val PROGRESS_EVERY = 50
+    private val WAIT = Any()
+  }
+}

@@ -1,0 +1,444 @@
+package j3.code
+
+import j3.code.go.GoParser
+import j3.code.go.GoRules
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.FileTime
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class CodeIndexServiceTest {
+  /** Runs what it is given only when told to: a build is seen before, during and after. */
+  private class Manual : Executor {
+    val queue = ArrayDeque<Runnable>()
+    override fun execute(command: Runnable) {
+      synchronized(queue) { queue += command }
+    }
+
+    fun run(): Int {
+      var ran = 0
+      while (true) {
+        val next = synchronized(queue) { queue.removeFirstOrNull() } ?: return ran
+        next.run()
+        ran++
+      }
+    }
+
+    fun waiting(): Int = synchronized(queue) { queue.size }
+  }
+
+  /** The disk as a git listing would give it: every file with the id of its content, and nothing dirty. Remembers which roots were listed. */
+  private class Tracked(val dirty: (String) -> Set<String> = { emptySet() }) : RootFiles {
+    val listed: MutableList<String> = Collections.synchronizedList(ArrayList())
+    override fun list(root: String): RootListing {
+      listed += root
+      val walked = listDisk(Path.of(root))
+      val files = walked.files.map { if (it.link) it else it.copy(blob = Files.readString(Path.of(root, it.relative)).hashCode().toString()) }
+      return RootListing(files, walked.complete, dirty(root))
+    }
+
+    override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader = DiskFiles.reader(root, listed, limits)
+  }
+
+  private val now = AtomicLong(1_000_000)
+  private val parsed: MutableList<String> = Collections.synchronizedList(ArrayList())
+  private val counting: (String) -> LanguageParser? = { name ->
+    parserFor(name)?.let { real -> LanguageParser { text, file -> parsed += file; real.parse(text, file) } }
+  }
+
+  private var stamp = 5_000L
+
+  private fun write(root: Path, relative: String, text: String) {
+    val file = root.resolve(relative)
+    Files.createDirectories(file.parent)
+    Files.writeString(file, text)
+    // Each writing a later time, so a change is seen whatever the clock of the disk.
+    stamp += 2_000
+    Files.setLastModifiedTime(file, FileTime.fromMillis(stamp))
+  }
+
+  private fun root(dir: Path, name: String): Path = Files.createDirectories(dir.resolve(name))
+
+  private fun plain(vararg roots: Path): () -> List<CodeRoot> = { roots.map { CodeRoot(it.toString(), "/project", null, null) } }
+
+  @Test
+  fun `a root is read off the calling thread with its progress said, and answers when it is done`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    write(repo, "a.go", "package a\n\nfunc A() {}\n")
+    write(repo, "b/b.go", "package b\n\nfunc B() {}\n")
+    write(repo, "web/app.ts", "export function app() {}\n")
+    write(repo, "notes.md", "func Notes() {}\n")
+    val manual = Manual()
+    val seen = ArrayList<String?>()
+    lateinit var service: CodeIndexService
+    val watching: (String) -> LanguageParser? = { name -> parserFor(name)?.let { real -> LanguageParser { text, file -> seen += indexingLine(service.status(repo.toString())); real.parse(text, file) } } }
+    service = CodeIndexService(plain(repo), now::get, manual, parserOf = watching)
+    val changes = AtomicInteger()
+    service.onChange { changes.incrementAndGet() }
+
+    assertEquals(IndexPhase.NONE, service.status(repo.toString()).phase)
+    val ready = service.ready(repo.toString())
+    assertFalse(ready.isDone, "nothing is read on the calling thread")
+    assertNull(service.view(repo.toString()))
+    assertEquals(IndexPhase.INDEXING, service.status(repo.toString()).phase)
+    assertTrue(service.status(repo.toString()).first)
+    assertEquals("Indexing code · 0 of 0 files", indexingLine(service.status(repo.toString())))
+    assertTrue(service.busy())
+    assertEquals(1, manual.run())
+
+    assertEquals(listOf<String?>("Indexing code · 1 of 3 files", "Indexing code · 2 of 3 files", "Indexing code · 3 of 3 files"), seen)
+    val view = ready.get(1, TimeUnit.SECONDS)
+    assertEquals(repo.toString(), view.root)
+    assertEquals(setOf("a.go", "b/b.go", "web/app.ts"), view.paths().toSet())
+    assertEquals(1, view.named("A").size)
+    assertTrue(view.named("Notes").isEmpty())
+    val status = service.status(repo.toString())
+    assertEquals(IndexPhase.READY, status.phase)
+    assertEquals(mapOf(Lang.GO to 2, Lang.PHP to 0, Lang.TS to 1, Lang.JS to 0), status.counts)
+    assertEquals("Go 2 · PHP 0 · TypeScript 1 · JavaScript 0", indexCounts(status))
+    assertEquals("Code index · repo", indexTitle(status))
+    assertEquals("kept in memory, rebuilt after a restart", indexFooter(status))
+    assertNull(indexingLine(status), "once done nothing is shown")
+    assertFalse(service.busy())
+    assertTrue(changes.get() >= 2)
+    assertTrue(service.ready(repo.toString()).isDone, "an index that is there answers at once")
+    assertSame(view, service.view(repo.toString()))
+  }
+
+  private fun assertSame(a: Any?, b: Any?) = assertTrue(a === b)
+
+  @Test
+  fun `a changed file is read again at the next refresh, which comes no sooner than ten seconds unless it is forced`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    write(repo, "a.go", "package a\n\nfunc A() {}\n")
+    write(repo, "b.go", "package a\n\nfunc B() {}\n")
+    val manual = Manual()
+    val service = CodeIndexService(plain(repo), now::get, manual, parserOf = counting)
+    service.refresh(repo.toString())
+    manual.run()
+    assertEquals(listOf("a.go", "b.go"), parsed.sorted())
+    parsed.clear()
+
+    write(repo, "b.go", "package a\n\nfunc B2() {}\n")
+    now.addAndGet(9_999)
+    assertTrue(service.refresh(repo.toString()))
+    assertEquals(0, manual.waiting(), "too soon: nothing is read")
+    assertNotNull(service.ready(repo.toString()).getNow(null))
+    assertEquals(0, manual.waiting())
+    assertEquals(1, service.view(repo.toString())!!.named("B").size, "the index is as old as its last reading")
+
+    now.addAndGet(1)
+    service.refresh(repo.toString())
+    assertEquals(1, manual.waiting())
+    val before = service.view(repo.toString())!!
+    assertEquals(IndexPhase.INDEXING, service.status(repo.toString()).phase)
+    assertFalse(service.status(repo.toString()).first)
+    assertNull(indexingLine(service.status(repo.toString())), "a later reading is not shown")
+    manual.run()
+    assertEquals(listOf("b.go"), parsed, "only what changed is parsed")
+    assertEquals(1, service.view(repo.toString())!!.named("B2").size)
+    assertTrue(service.view(repo.toString())!!.named("B").isEmpty())
+    assertEquals(1, before.named("B").size, "an index a click already holds does not change under it")
+
+    write(repo, "a.go", "package a\n\nfunc A2() {}\n")
+    service.refresh(repo.toString(), force = true)
+    assertEquals(1, manual.waiting(), "forced: at once, whatever the clock")
+    service.refresh(repo.toString(), force = true)
+    service.refresh(repo.toString())
+    assertEquals(1, manual.waiting(), "one reading of a root at a time")
+    assertEquals(1, manual.run() - 1, "what was forced while a reading waited runs once more after it, and only once")
+    assertEquals(1, service.view(repo.toString())!!.named("A2").size)
+  }
+
+  @Test
+  fun `a link out of the root is never read, a file too large is said in its own tab, the cap is said once`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    val outside = root(dir, "outside")
+    write(outside, "secret.go", "package secret\n\nfunc OutsideMarker() {}\n")
+    write(repo, "a.go", "package a\n\nfunc A() {}\n")
+    write(repo, "big.go", "package a\n\n" + "// filler filler filler filler filler filler filler filler\n".repeat(40_000))
+    write(repo, "gen.go", "// Code generated by a tool. DO NOT EDIT.\npackage a\n\nfunc Gen() {}\n")
+    write(repo, "vendor/x/y.go", "package y\n\nfunc Vendored() {}\n")
+    val linked = try {
+      Files.createSymbolicLink(repo.resolve("link.go"), outside.resolve("secret.go"))
+      Files.createSymbolicLink(repo.resolve("linked"), outside)
+      true
+    }
+    catch (_: Exception) {
+      false
+    }
+    assumeTrue(linked)
+    val files = Tracked()
+    val manual = Manual()
+    val service = CodeIndexService(plain(repo), now::get, manual, files)
+    service.refresh(repo.toString())
+    manual.run()
+    val view = service.view(repo.toString())!!
+    assertEquals(setOf("a.go"), view.paths().toSet())
+    assertTrue(view.named("OutsideMarker").isEmpty() && view.named("Gen").isEmpty() && view.named("Vendored").isEmpty())
+    assertEquals(listOf(repo.toString()), files.listed, "only the root is listed")
+    assertEquals(Skip.TOO_LARGE, service.skipOf(repo.toString(), "big.go"))
+    assertEquals(Skip.LINK, service.skipOf(repo.toString(), "link.go"))
+    assertEquals(Skip.GENERATED, service.skipOf(repo.toString(), "gen.go"))
+    assertNull(service.skipOf(repo.toString(), "a.go"))
+    assertEquals("This file is over 1 MB and is not indexed: clicks on names here search by text.", fileNotIndexedLine(Skip.TOO_LARGE))
+    val status = service.status(repo.toString())
+    assertTrue(status.skipped >= 3)
+    assertEquals("${status.skipped} files skipped · kept in memory, rebuilt after a restart", indexFooter(status))
+    assertFalse(status.capped)
+    assertNull(capMark(status))
+    assertFalse(service.capNoticeDue(repo.toString()))
+
+    val many = root(dir, "monorepo")
+    for (i in 1..5) write(many, "f$i.go", "package m\n\nfunc F$i() {}\n")
+    val small = CodeIndexService(plain(many), now::get, manual, limits = IndexLimits(maxFiles = 3))
+    small.refresh(many.toString())
+    manual.run()
+    val capped = small.status(many.toString())
+    assertTrue(capped.capped)
+    assertEquals(3, small.view(many.toString())!!.paths().size)
+    assertEquals("Code index: first 3 files", capMark(capped))
+    assertEquals("Only the first 3 files of monorepo are indexed for navigation", capNoticeTitle(capped))
+    assertEquals("Only the first 50,000 files of monorepo are indexed for navigation", capNoticeTitle(capped.copy(maxFiles = 50_000)))
+    assertTrue(small.capNoticeDue(many.toString()))
+    assertFalse(small.capNoticeDue(many.toString()), "once per root")
+    small.refresh(many.toString(), force = true)
+    manual.run()
+    assertFalse(small.capNoticeDue(many.toString()))
+  }
+
+  @Test
+  fun `a file that parses broken keeps its names for a minute`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    write(repo, "a.go", "package a\n\nfunc A() {}\n\nfunc B() {}\n")
+    val manual = Manual()
+    val service = CodeIndexService(plain(repo), now::get, manual)
+    service.refresh(repo.toString())
+    manual.run()
+    write(repo, "a.go", "package a\n\nfunc A() {}\n\nfunc X() {\n")
+    now.addAndGet(11_000)
+    service.refresh(repo.toString())
+    manual.run()
+    val kept = service.view(repo.toString())!!
+    assertEquals(1, kept.named("B").size, "half-written: the names of the last clean parse stay")
+    assertEquals(1, kept.named("X").size)
+    now.addAndGet(50_000)
+    service.refresh(repo.toString())
+    manual.run()
+    assertTrue(service.view(repo.toString())!!.named("B").isEmpty(), "61 s after it was last clean they are gone")
+    assertEquals(1, service.view(repo.toString())!!.named("A").size)
+  }
+
+  @Test
+  fun `the least recently used root is dropped beyond the bound`(@TempDir dir: Path) {
+    val roots = (1..4).map { root(dir, "r$it").also { folder -> write(folder, "a.go", "package a\n\nfunc F$it() {}\n") } }
+    val manual = Manual()
+    val service = CodeIndexService(plain(*roots.toTypedArray()), now::get, manual, maxRoots = 3)
+    assertEquals(8, CodeIndexService.MAX_ROOTS)
+    for (folder in roots.take(3)) service.refresh(folder.toString())
+    manual.run()
+    assertNotNull(service.view(roots[0].toString()))
+    assertNotNull(service.view(roots[2].toString()))
+    assertNotNull(service.view(roots[0].toString()))
+    service.refresh(roots[3].toString())
+    manual.run()
+    assertNull(service.view(roots[1].toString()), "the one that was used longest ago")
+    assertEquals(IndexPhase.NONE, service.status(roots[1].toString()).phase)
+    assertNotNull(service.view(roots[0].toString()))
+    assertNotNull(service.view(roots[2].toString()))
+    assertNotNull(service.view(roots[3].toString()))
+    val again = service.ready(roots[1].toString())
+    manual.run()
+    assertEquals(1, again.get(1, TimeUnit.SECONDS).named("F2").size, "asked for again it is read again")
+  }
+
+  @Test
+  fun `a worktree takes what it shares from its main checkout and parses only its own files`(@TempDir dir: Path) {
+    val main = root(dir, "api")
+    val tree = root(dir, "worktrees/t1")
+    for (i in 1..10) {
+      write(main, "p/f$i.go", "package p\n\nfunc F$i() {}\n")
+      write(tree, "p/f$i.go", if (i == 3) "package p\n\n// moved down\n\nfunc F3() {}\n" else "package p\n\nfunc F$i() {}\n")
+    }
+    write(main, "p/old.go", "package p\n\nfunc Old() {}\n")
+    val all = { listOf(CodeRoot(main.toString(), "/project", null, null), CodeRoot(tree.toString(), "/project", "t1", main.toString())) }
+    val manual = Manual()
+    val files = Tracked()
+    val service = CodeIndexService(all, now::get, manual, files, parserOf = counting)
+    val ready = service.ready(tree.toString())
+    manual.run()
+    val view = ready.get(1, TimeUnit.SECONDS)
+    assertEquals(12, parsed.size, "the main checkout's eleven files and the worktree's one")
+    assertEquals(2, parsed.count { it == "p/f3.go" }, "the changed file is parsed for each of the two")
+    assertEquals(tree.toString(), view.root)
+    assertEquals(10, view.paths().size)
+    assertTrue(view.named("F1").all { it.root == tree.toString() }, "what is shared is given in the worktree's own path")
+    assertEquals(5, view.named("F3").single().decl.line, "the worktree's own text")
+    assertEquals(3, service.view(main.toString())!!.named("F3").single().decl.line)
+    assertTrue(view.named("Old").isEmpty(), "a file the worktree does not have is not found through the main checkout")
+    assertEquals(mapOf(Lang.GO to 10, Lang.PHP to 0, Lang.TS to 0, Lang.JS to 0), service.status(tree.toString()).counts)
+    assertEquals(setOf(main.toString(), tree.toString()), files.listed.toSet())
+
+    val views = service.readyViews(tree.toString()).get(1, TimeUnit.SECONDS)
+    assertEquals(listOf(tree.toString()), views.map { it.root }, "a worktree never looks into its own main checkout")
+
+    // A file dirty in the worktree is its own although git's id of it is the same.
+    val dirty = CodeIndexService(all, now::get, manual, Tracked { root -> if (root == tree.toString()) setOf("p/f5.go") else emptySet() }, parserOf = counting)
+    parsed.clear()
+    dirty.ready(tree.toString())
+    manual.run()
+    assertEquals(13, parsed.size)
+    // Without what git knows nothing is shared and the worktree is read whole.
+    val walked = CodeIndexService(all, now::get, manual, DiskFiles, parserOf = counting)
+    parsed.clear()
+    walked.ready(tree.toString())
+    manual.run()
+    assertEquals(21, parsed.size)
+  }
+
+  @Test
+  fun `a folder that is not among the roots is never listed or read`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    val other = root(dir, "elsewhere")
+    write(repo, "a.go", "package a\n\nfunc A() {}\n")
+    write(other, "x.go", "package x\n\nfunc X() {}\n")
+    val manual = Manual()
+    val files = Tracked()
+    val service = CodeIndexService(plain(repo), now::get, manual, files)
+    assertFalse(service.refresh(other.toString(), force = true))
+    assertTrue(service.ready(other.toString()).isCompletedExceptionally)
+    assertTrue(service.readyViews(other.toString()).isCompletedExceptionally)
+    assertNull(service.view(other.toString()))
+    assertEquals(0, manual.waiting())
+    val views = service.readyViews(repo.toString())
+    manual.run()
+    assertEquals(listOf(repo.toString()), views.get(1, TimeUnit.SECONDS).map { it.root })
+    assertEquals(listOf(repo.toString()), files.listed)
+  }
+
+  @Test
+  fun `forgetting a root ends its reading and tells those who wait`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    write(repo, "a.go", "package a\n\nfunc A() {}\n")
+    val manual = Manual()
+    val gone = ArrayList<CodeRoot>()
+    val current = ArrayList(plain(repo)())
+    val service = CodeIndexService({ current.toList() }, now::get, manual, parserOf = counting)
+    val waiting = service.ready(repo.toString())
+    service.forget(repo.toString())
+    assertTrue(waiting.isCompletedExceptionally)
+    manual.run()
+    assertNull(service.view(repo.toString()), "a reading that was no longer wanted leaves nothing")
+    assertEquals(emptyList<String>(), parsed)
+    assertFalse(service.busy())
+
+    service.ready(repo.toString())
+    manual.run()
+    assertNotNull(service.view(repo.toString()))
+    gone += current
+    current.clear()
+    service.prune()
+    assertNull(service.view(repo.toString()), "a root that is no longer one is dropped")
+  }
+
+  @Test
+  fun `clicks while refreshes run - one reading of a root at a time, every click on one whole state`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    val lib = root(dir, "lib")
+    fun main(version: Int) = "package main\n\nfunc helper$version() int { return $version }\n\nfunc main() {\n\t_ = helper$version()\n}\n"
+    write(repo, "cmd/main.go", main(0))
+    for (i in 1..40) write(repo, "pkg$i/f.go", "package pkg$i\n\nfunc F$i() {}\n")
+    write(lib, "x/x.go", "package x\n\nfunc Hello() {}\n")
+    val pool = Executors.newFixedThreadPool(4)
+    val running = ConcurrentHashMap<String, AtomicInteger>()
+    val overlaps = AtomicInteger()
+    val builds = AtomicInteger()
+    val files = object : RootFiles {
+      override fun list(root: String): RootListing {
+        if (running.getOrPut(root) { AtomicInteger() }.incrementAndGet() > 1) overlaps.incrementAndGet()
+        builds.incrementAndGet()
+        try {
+          Thread.sleep(1)
+          return DiskFiles.list(root)
+        }
+        finally {
+          running.getValue(root).decrementAndGet()
+        }
+      }
+
+      override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader = DiskFiles.reader(root, listed, limits)
+    }
+    val service = CodeIndexService(plain(repo, lib), { System.currentTimeMillis() }, pool, files)
+    val errors: MutableList<String> = Collections.synchronizedList(ArrayList())
+    val clicks = AtomicInteger()
+    try {
+      val clickers = (1..8).map { worker ->
+        Thread {
+          try {
+            repeat(150) {
+              val views = service.readyViews(repo.toString()).get(20, TimeUnit.SECONDS)
+              if (views.map { it.root } != listOf(repo.toString(), lib.toString())) errors += "views ${views.map { it.root }}"
+              val view = views[0]
+              // The state a click holds is one whole: the use and its declaration are of the same version of the file.
+              val symbols = view.file("cmd/main.go") ?: error("no main.go")
+              val use = symbols.uses.first { it.name.startsWith("helper") }
+              val found = resolve(views, "cmd/main.go", symbols, use.start, GoRules, IndexLimits())
+              if (found !is Resolution.Exact || found.target.decl.name != use.name) errors += "click $worker: $found"
+              if (view.named("F7").size != 1) errors += "F7 ${view.named("F7").size}"
+              service.status(repo.toString())
+              if (it % 10 == worker % 10) service.refresh(repo.toString(), force = true)
+              clicks.incrementAndGet()
+            }
+          }
+          catch (e: Throwable) {
+            errors += "clicker $worker: $e"
+          }
+        }
+      }
+      val writer = Thread {
+        try {
+          for (version in 1..60) {
+            write(repo, "cmd/main.go", main(version))
+            service.refresh(repo.toString(), force = true)
+            service.refresh(lib.toString(), force = version % 7 == 0)
+            Thread.sleep(2)
+          }
+        }
+        catch (e: Throwable) {
+          errors += "writer: $e"
+        }
+      }
+      clickers.forEach { it.start() }
+      writer.start()
+      writer.join(60_000)
+      clickers.forEach { it.join(60_000) }
+      service.refresh(repo.toString(), force = true)
+      val until = System.currentTimeMillis() + 20_000
+      while (service.busy() && System.currentTimeMillis() < until) Thread.sleep(5)
+      assertFalse(service.busy())
+      assertEquals(emptyList<String>(), errors.take(5))
+      assertEquals(0, overlaps.get(), "two readings of one root never run at the same time")
+      assertEquals(1_200, clicks.get())
+      assertEquals(1, service.view(repo.toString())!!.named("helper60").size, "the last text written is the one indexed in the end")
+      assertTrue(service.view(repo.toString())!!.named("helper59").isEmpty())
+      println("j3 nav service: ${clicks.get()} clicks beside ${builds.get()} readings of 2 roots on 4 threads, ${overlaps.get()} overlapping, ${errors.size} errors")
+    }
+    finally {
+      pool.shutdownNow()
+    }
+  }
+}
