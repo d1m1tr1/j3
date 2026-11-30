@@ -113,3 +113,29 @@ fun sweepRunFiles(dir: Path, now: Long) {
     }
   }
 }
+
+/**
+ * In which order a run says how it is over. A terminal that is closed while its process is not known to be gone
+ * says [stopping], once; [ended] is said once, when the process is gone ([gone]), with what is known of it then.
+ * A terminal closed after that changes nothing. Safe to use from several threads at once.
+ */
+class RunEnding(private val stopping: () -> Unit, private val ended: (exit: Int?, text: String) -> Unit) {
+  private var isGone = false
+  private var isClosed = false
+
+  /** The terminal was closed, by the user or with its thread. */
+  fun closed() {
+    val say = synchronized(this) {
+      if (isGone || isClosed) false else { isClosed = true; true }
+    }
+    if (say) stopping()
+  }
+
+  /** The process is no more: it ended with [exit], or none ever came. [text] is what the terminal holds then. */
+  fun gone(exit: Int?, text: String) {
+    val say = synchronized(this) {
+      if (isGone) false else { isGone = true; true }
+    }
+    if (say) ended(exit, text)
+  }
+}

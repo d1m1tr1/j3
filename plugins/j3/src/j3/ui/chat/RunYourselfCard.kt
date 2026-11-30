@@ -40,8 +40,9 @@ class RunTerminal(
    * Runs [command] in a new terminal of the thread, in [folder], where it is seen. [started] gets null once the
    * terminal is there, or why none was started. [ended] gets the exit code, null when it is not known, and what
    * the terminal holds then.
+   * [stopping] is called when the terminal is closed while the process is not known to be gone: [ended] comes when it is.
    */
-  val run: (threadId: String, key: String, command: String, folder: String, started: (String?) -> Unit, ended: (Int?, String) -> Unit) -> Unit,
+  val run: (threadId: String, key: String, command: String, folder: String, started: (String?) -> Unit, stopping: () -> Unit, ended: (Int?, String) -> Unit) -> Unit,
   /** Brings the terminal of the card forward. */
   val show: (threadId: String, key: String) -> Unit,
 )
@@ -50,6 +51,7 @@ class RunTerminal(
 class RunYourselfActions(val run: () -> Unit = {}, val copy: () -> Unit = {}, val dismiss: () -> Unit = {}, val send: () -> Unit = {}, val showTerminal: () -> Unit = {})
 
 const val RUN_TITLE = "Run this yourself?"
+const val RUN_STOPPING = "Stopping…"
 const val RUN_HINT = "Nothing runs until you press"
 const val SEND_HINT = "Sends the exit code and these last lines as your next message"
 
@@ -138,6 +140,11 @@ fun RunYourselfCard(item: TranscriptItem.RunYourself, nowMs: Long, folderShown: 
             }, maxLines = 1, modifier = Modifier.weight(1f))
             Text("Show terminal", color = shadeColor(J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = actions.showTerminal))
           }
+          Code(item.command, words)
+        }
+        is RunYourself.Stopping -> {
+          // The terminal was closed and the process is not known to be gone: nothing to press until it is.
+          Text(RUN_STOPPING, fontWeight = FontWeight.SemiBold, maxLines = 1)
           Code(item.command, words)
         }
         is RunYourself.Ended -> {

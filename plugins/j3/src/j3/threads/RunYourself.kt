@@ -11,6 +11,12 @@ sealed interface RunYourself {
   /** The command runs in a terminal of the thread, [since] this time in milliseconds. */
   data class Running(val since: Long) : RunYourself
 
+  /**
+   * The terminal of the command was closed and its process is not known to be gone yet; the run began at [since].
+   * Nothing is offered until the process has ended: a second run beside the first is impossible.
+   */
+  data class Stopping(val since: Long) : RunYourself
+
   /** The command ended with [exit], null when nobody knows it; [tail] is the end of what it printed ([runTail]). */
   data class Ended(val exit: Int?, val tail: String) : RunYourself
 
@@ -28,6 +34,9 @@ sealed interface RunEvent {
 
   /** The command ended. */
   data class Finished(val exit: Int?, val tail: String) : RunEvent
+
+  /** The terminal of the command was closed while its process was not known to be gone. */
+  data object Closing : RunEvent
 
   /** The user pressed `Send result`, and the message was taken. */
   data object Send : RunEvent
@@ -59,12 +68,18 @@ fun next(state: RunYourself, event: RunEvent, offer: RunYourself.Offered? = null
     is RunEvent.Finished -> RunYourself.Ended(event.exit, event.tail)
     RunEvent.Restarted -> RunYourself.Ended(null, "")
     RunEvent.NotStarted -> offer ?: state
+    RunEvent.Closing -> RunYourself.Stopping(state.since)
     else -> state
   }
   is RunYourself.Ended -> when (event) {
     is RunEvent.Run -> RunYourself.Running(event.now)
     RunEvent.Send -> RunYourself.Sent
     RunEvent.Dismiss -> RunYourself.Dismissed
+    else -> state
+  }
+  is RunYourself.Stopping -> when (event) {
+    is RunEvent.Finished -> RunYourself.Ended(event.exit, event.tail)
+    RunEvent.Restarted -> RunYourself.Ended(null, "")
     else -> state
   }
   RunYourself.Sent -> if (event is RunEvent.NotSent) RunYourself.Ended(event.exit, event.tail) else state
@@ -215,6 +230,7 @@ fun runnableCommand(command: String): String? {
 
 private const val OFFERED = "offered"
 private const val RUNNING = "running"
+private const val STOPPING = "stopping"
 private const val ENDED = "ended"
 private const val SENT = "sent"
 private const val DISMISSED = "dismissed"
@@ -222,6 +238,7 @@ private const val DISMISSED = "dismissed"
 /** The state of the card [item] as it is kept in the thread's log. */
 fun runState(item: TranscriptItem.RunYourself): RunYourself = when (item.phase) {
   RUNNING -> RunYourself.Running(item.since ?: 0)
+  STOPPING -> RunYourself.Stopping(item.since ?: 0)
   ENDED -> RunYourself.Ended(item.exit, item.tail)
   SENT -> RunYourself.Sent
   DISMISSED -> RunYourself.Dismissed
@@ -233,6 +250,7 @@ private fun withState(item: TranscriptItem.RunYourself, state: RunYourself, now:
   is RunYourself.Offered -> item.copy(phase = OFFERED, since = null, exit = null, tail = "", seconds = null)
   // Each run has a number, one more than the run before: who sends a result says which run it saw.
   is RunYourself.Running -> item.copy(phase = RUNNING, since = state.since, exit = null, tail = "", seconds = null, run = item.run + 1)
+  is RunYourself.Stopping -> item.copy(phase = STOPPING, since = state.since)
   is RunYourself.Ended -> item.copy(phase = ENDED, exit = state.exit, tail = state.tail, seconds = item.since?.takeIf { state.exit != null || state.tail.isNotEmpty() }?.let { ((now - it) / 1000).coerceAtLeast(0) })
   RunYourself.Sent -> item.copy(phase = SENT)
   RunYourself.Dismissed -> item.copy(phase = DISMISSED, tail = "")
@@ -279,7 +297,7 @@ class RunYourselfCards(private val store: ThreadStore) {
     val after = next(before, event, RunYourself.Offered(item.command, item.folder, item.why))
     if (after == before) return false
     val id = "$threadId/$key"
-    if (after is RunYourself.Running) live += id else live -= id
+    if (after is RunYourself.Running || after is RunYourself.Stopping) live += id else live -= id
     store.append(threadId, withState(item, after, now))
     true
   }
@@ -316,7 +334,7 @@ class RunYourselfCards(private val store: ThreadStore) {
   fun settleStale(threadId: String) = synchronized(lock) {
     if (store.get(threadId) == null) return
     for (item in store.transcript(threadId)) {
-      if (item is TranscriptItem.RunYourself && runState(item) is RunYourself.Running && "$threadId/${item.key}" !in live) {
+      if (item is TranscriptItem.RunYourself && runState(item).let { it is RunYourself.Running || it is RunYourself.Stopping } && "$threadId/${item.key}" !in live) {
         store.append(threadId, withState(item, RunYourself.Ended(null, ""), 0))
       }
     }

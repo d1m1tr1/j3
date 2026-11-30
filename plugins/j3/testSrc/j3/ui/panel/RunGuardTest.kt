@@ -187,4 +187,21 @@ class RunGuardTest {
     // A folder that is not there is nothing to sweep.
     sweepRunFiles(temp.resolve("none"), now = 0)
   }
+
+  @Test
+  fun `a terminal that is closed says that its command stops, and that it ended only when the process is gone`() {
+    val said = ArrayList<String>()
+    fun ending() = RunEnding({ said += "stopping" }) { exit, text -> said += "ended $exit '$text'" }
+    // Closed while the process runs: the card stops. The process ends: the card has ended, with what the process said.
+    ending().apply { closed(); closed(); assertEquals(listOf("stopping"), said); gone(143, ""); gone(0, "late") }
+    assertEquals(listOf("stopping", "ended 143 ''"), said)
+    // The process ended by itself: no stopping. The terminal is closed afterwards: nothing more.
+    said.clear()
+    ending().apply { gone(0, "done"); closed() }
+    assertEquals(listOf("ended 0 'done'"), said)
+    // No process ever came, and that is known only after the close.
+    said.clear()
+    ending().apply { closed(); gone(null, "") }
+    assertEquals(listOf("stopping", "ended null ''"), said)
+  }
 }

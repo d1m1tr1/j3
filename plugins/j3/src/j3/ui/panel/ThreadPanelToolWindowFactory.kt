@@ -509,9 +509,9 @@ internal class ThreadPanelController(private val project: Project, private val s
    * brought up so that the run is seen.
    */
   val runTerminal = j3.ui.chat.RunTerminal(
-    run = { threadId, key, command, folder, started, ended ->
+    run = { threadId, key, command, folder, started, stopping, ended ->
       showToolWindow(J3Window.TERMINAL.id)
-      project.service<ThreadTerminals>().runCommand(threadId, key, folder, command, started, ended = ended)
+      project.service<ThreadTerminals>().runCommand(threadId, key, folder, command, started, stopping = stopping, ended = ended)
     },
     show = { threadId, key ->
       showToolWindow(J3Window.TERMINAL.id)

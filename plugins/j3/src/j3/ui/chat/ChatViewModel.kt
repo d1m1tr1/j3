@@ -258,6 +258,9 @@ class ChatViewModel(
           store.append(threadId, TranscriptItem.Notice("$key-not-run", "The command was not run: $problem.", isError = true))
         }
       }
+    }, {
+      // The terminal was closed and the process may still run: the card stops, and offers nothing until the process is gone.
+      scope.launch(Dispatchers.IO) { runCards.apply(threadId, key, j3.threads.RunEvent.Closing) }
     }) { exit, output ->
       scope.launch(Dispatchers.IO) { runCards.apply(threadId, key, j3.threads.RunEvent.Finished(exit, j3.threads.runTail(output))) }
     }

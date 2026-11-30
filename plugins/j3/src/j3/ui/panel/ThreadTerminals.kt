@@ -174,9 +174,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
    * terminal is there, or why none was started. [ended] gets the exit code and the text the terminal holds then:
    * [RUN_GONE_EXIT] and [RUN_GONE] when the folder was gone and nothing ran. Neither the command nor that text is logged.
    * [gone] runs once for a terminal that was started, when its process is no more: it ended, or none ever came. A
-   * terminal that is closed while its process runs has ended for the card, but [gone] waits for the process.
+   * terminal that is closed while its process is not known to be gone says [stopping]: [ended] comes only when the
+   * process is gone ([RunEnding]), so that no second run starts beside one that still runs.
    */
-  fun runCommand(threadId: String, key: String, folder: String, command: String, started: (String?) -> Unit, gone: () -> Unit = {}, ended: (Int?, String) -> Unit) {
+  fun runCommand(threadId: String, key: String, folder: String, command: String, started: (String?) -> Unit, gone: () -> Unit = {}, stopping: () -> Unit = {}, ended: (Int?, String) -> Unit) {
     scope.launch {
       var file: Path? = null
       var handed = false
@@ -221,28 +222,37 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         // As for every terminal: a process that is not where it was started, because the folder went in that moment, is ended.
         watchStart(threadId, entry, start.folder)
         started(null)
-        // The end is said once, whichever way it comes: the process ended, its terminal was closed, or no process ever came.
-        // A file that is still there then was not taken by the guard: the command did not run.
-        val said = java.util.concurrent.atomic.AtomicBoolean()
-        fun end(exit: Int?, text: String) {
-          if (said.compareAndSet(false, true)) takeFile { left ->
+        // The file of the command is taken once: when the terminal is closed, so that a guard that comes later finds
+        // no command, or at the end. A file that was still there then was not taken by the guard: the command did not run.
+        var taken: java.util.concurrent.CompletableFuture<Boolean>? = null
+        fun fileTaken(): java.util.concurrent.CompletableFuture<Boolean> = synchronized(runs) {
+          taken ?: java.util.concurrent.CompletableFuture<Boolean>().also { future -> taken = future; takeFile { future.complete(it) } }
+        }
+        // The end is said once, when the process is gone. A terminal closed before that says only that the command stops.
+        val ending = RunEnding(stopping = { fileTaken(); stopping() }) { exit, text ->
+          fileTaken().thenAccept { left ->
             val there = stillProven(runCatching { Path.of(start.folder).toRealPath().toString() }.getOrNull(), start.folder)
             if (nothingRan(exit, left, there)) ended(RUN_GONE_EXIT, RUN_GONE) else ended(exit, text)
           }
         }
         // From here the end takes the file. A terminal that is closed gives its command up at once, also while its process is still awaited.
         handed = true
-        entry.widget.closing = { end(null, "") }
+        entry.widget.closing = { ending.closed() }
         val goneSaid = java.util.concurrent.atomic.AtomicBoolean()
         fun processGone() {
           if (goneSaid.compareAndSet(false, true)) gone()
         }
         Disposer.register(entry.widget.disposable) {
-          end(null, "")
+          ending.closed()
           // No process is known to this terminal. One may have been made all the same and be on its way here: when it
           // arrives its end is waited for below. When none arrives in the time a start may take, there is none.
           if (entry.widget.widget.ttyConnector == null) {
-            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({ if (entry.widget.widget.ttyConnector == null) processGone() }, 2 * SHELL_START_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
+              if (entry.widget.widget.ttyConnector == null) {
+                processGone()
+                ending.gone(null, "")
+              }
+            }, 2 * SHELL_START_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
           }
         }
         scope.launch {
@@ -250,23 +260,25 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
           // No process came: the terminal is closed, so that none comes later and runs the command after its end was said.
           if (entry.widget.widget.ttyConnector == null) withContext(Dispatchers.EDT) {
             book.close(threadId, entry.id)
-            end(null, "")
+            ending.gone(null, "")
           }
         }
         entry.widget.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
           val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process
           if (process == null) {
-            end(null, "")
+            ending.gone(null, "")
             processGone()
           }
           else process.onExit().whenComplete { done, _ ->
             processGone()
-            scope.launch {
-              // The last of the output is drawn a moment after the process is gone.
+            val exit = runCatching { done?.exitValue() }.getOrNull()
+            // The last of the output is drawn a moment after the process is gone. A project that closes meanwhile still gets the end.
+            val told = scope.launch {
               kotlinx.coroutines.delay(RUN_OUTPUT_SETTLES_MS)
               val text = withContext(Dispatchers.EDT) { runCatching { entry.widget.widget.getText().toString() }.getOrDefault("") }
-              end(runCatching { done?.exitValue() }.getOrNull(), text)
+              ending.gone(exit, text)
             }
+            told.invokeOnCompletion { ending.gone(exit, "") }
           }
         }
       }

@@ -100,6 +100,39 @@ class RunYourselfTest {
   }
 
   @Test
+  fun `a run whose terminal was closed stops, with nothing to press, until its process is gone`() = withTempHome {
+    // The terminal is closed while the command runs: the card stops. No press starts a second run or sends anything.
+    val stopping = next(RunYourself.Running(1_000), RunEvent.Closing)
+    assertEquals(RunYourself.Stopping(1_000), stopping)
+    for (press in listOf(RunEvent.Run(2_000), RunEvent.Send, RunEvent.Dismiss, RunEvent.Closing, RunEvent.NotStarted)) assertEquals(stopping, next(stopping, press))
+    assertFalse(j3.ui.chat.runAgainOffered(stopping))
+    assertEquals("Stopping…", j3.ui.chat.RUN_STOPPING)
+    // The process is gone: the card has ended, and `Run again` is there.
+    assertEquals(RunYourself.Ended(143, "out"), next(stopping, RunEvent.Finished(143, "out")))
+    assertTrue(j3.ui.chat.runAgainOffered(next(stopping, RunEvent.Finished(null, ""))))
+    // A terminal closed at any other moment changes nothing.
+    for (state in listOf(RunYourself.Offered("c", "/f", "w"), RunYourself.Ended(0, ""), RunYourself.Sent, RunYourself.Dismissed)) assertEquals(state, next(state, RunEvent.Closing))
+    // Kept in the log of the thread, with the time the run began; an app that is started again finds no process of its own.
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    val cards = RunYourselfCards(store)
+    val key = cards.offer(id, "sleep 30", "/repo", "why")!!
+    fun item(of: ThreadStore = store) = of.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().single { it.key == key }
+    cards.apply(id, key, RunEvent.Run(1_000))
+    assertTrue(cards.apply(id, key, RunEvent.Closing))
+    assertEquals(RunYourself.Stopping(1_000) to 1, runState(item()) to item().run)
+    assertNull(cards.takeForSend(id, key, 1))
+    cards.settleStale(id)
+    assertEquals(RunYourself.Stopping(1_000), runState(item()))
+    store.flushAll()
+    val later = ThreadStore()
+    RunYourselfCards(later).settleStale(id)
+    assertEquals(RunYourself.Ended(null, ""), runState(item(later)))
+    assertTrue(cards.apply(id, key, RunEvent.Finished(143, ""), now = 4_000))
+    assertEquals(RunYourself.Ended(143, "") to 3L, runState(item()) to item().seconds)
+  }
+
+  @Test
   fun `the message says the command, the folder, the exit code and the last lines`() {
     assertEquals(
       "I ran this myself in /w:\n\ngit push origin j3/fix-paste\n\nExit code: 0\nLast lines of the output:\n\nTo github.com:example/j3.git",
