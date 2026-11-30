@@ -118,6 +118,50 @@ class ChatSubmitGateTest {
   }
 
   @Test
+  fun `a box that goes away with the words that left does not write them back as a draft`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("count").join()
+      assertTrue(kotlinx.coroutines.runBlocking { f.model.sendFromBox("count") })
+      // The tab closed before the box was emptied: it still holds what left.
+      assertNull(f.model.closeDraft("count"))
+      DraftWrites.await(f.id)
+      assertEquals("", f.model.draft())
+      assertEquals(listOf("count"), f.userMessages())
+    }
+  }
+
+  @Test
+  fun `words the box held at a press that never reached the gate are written when the box goes away`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("cou").join()
+      // The tab closes while the press is on its way: nothing is handed over.
+      f.model.takeComments = { throw java.util.concurrent.CancellationException("the tab closed") }
+      val thrown = runCatching { kotlinx.coroutines.runBlocking { f.model.sendFromBox("count") } }.exceptionOrNull()
+      assertTrue(thrown is java.util.concurrent.CancellationException, "$thrown")
+      val write = f.model.closeDraft("count")
+      assertTrue(write != null, "the newest words were not written")
+      write!!.join()
+      assertEquals("count", f.model.draft())
+      assertTrue(f.store.transcript(f.id).isEmpty())
+    }
+  }
+
+  @Test
+  fun `a press with an attachment that is gone sends nothing and says why`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      val gone = j3.agents.Attachment(home.resolve("gone.txt").toString(), "gone.txt", j3.agents.AttachmentKind.FILE)
+      val press = kotlinx.coroutines.runBlocking { f.model.pressFromBox("count", listOf(gone)) }
+      assertFalse(press.sent)
+      assertTrue(press.problem != null)
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      assertNull(f.store.get(f.id)!!.sessionId)
+    }
+  }
+
+  @Test
   fun `the tab closes between the check and the handing over, and nothing is sent`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home)

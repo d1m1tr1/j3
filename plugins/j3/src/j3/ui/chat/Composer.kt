@@ -332,18 +332,19 @@ fun Composer(
     // the review comments are read off this thread.
     if (sending) return
     sending = true
+    // What the box holds at the press, words and files together: what is typed or taken out later does not go with it.
+    val going = attachments
+    val leaving = text
     scope.launch {
       try {
-        val going = attachments
-        val problem = model.sendProblem(going)
-        if (problem != null) {
+        val press = model.pressFromBox(leaving, going, steer)
+        if (press.problem != null) {
           // Nothing is sent and nothing leaves the box.
-          refusal = "Not sent: $problem Remove it from the message, or put the file back."
+          refusal = "Not sent: ${press.problem} Remove it from the message, or put the file back."
           return@launch
         }
-        val leaving = input.text.toString()
         // The session took nothing: the thread was settled in this moment, or the box was written on. What was typed stays in the box.
-        if (!model.sendFromBox(leaving, going, steer)) {
+        if (!press.sent) {
           refusal = if (state.settled) SETTLED_REFUSAL else NOT_TAKEN_REFUSAL
           return@launch
         }

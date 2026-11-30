@@ -156,6 +156,9 @@ fun textMark(file: Path): String {
   return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
+/** What came of a press in the box: whether the message left, and the [problem] of an attachment that kept it. */
+class BoxPress(val sent: Boolean, val problem: String? = null)
+
 /** A pasted text as it was read for its chip's View: [text], and whether that is the [whole] of the file. */
 class PastedRead(val text: String, val whole: Boolean)
 
@@ -255,6 +258,8 @@ class ChatViewModel(
   private var draftSeen: Draft? = null
   /** The writing the box was last known to hold, and its number: what a press of Send sends. Null when the box has a new one. */
   private var boxSeen: Pair<Long, Draft>? = null
+  /** What left the box with a press, until the box says what it holds next; null otherwise. */
+  private var leftBox: Draft? = null
   /** The writing that stands for a draft which could not be read; [NO_WRITING] when the last read was good. */
   private var draftUnread = NO_WRITING
   private val pasteNumber = java.util.concurrent.atomic.AtomicInteger()
@@ -540,7 +545,11 @@ class ChatViewModel(
 
   private fun pressed(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long = boxWriting(Draft(text, attachments))): Boolean =
     when (deliver(text, attachments, steer, seen, byItself = false)) {
-      Passed.SENT -> true
+      Passed.SENT -> {
+        // A box that goes away before it was emptied still holds this: it is not a draft again ([closeDraft]).
+        synchronized(draftLock) { leftBox = Draft(text, attachments) }
+        true
+      }
       Passed.ALREADY_SENT -> {
         // The caller empties the box: what is typed next is a new writing, also the same words.
         boxEmptied()
@@ -561,7 +570,7 @@ class ChatViewModel(
   private fun boxWriting(inBox: Draft): Long = synchronized(draftLock) {
     boxSeen?.takeIf { it.second == inBox }?.first ?: (++draftNumber).also { number ->
       boxSeen = number to inBox
-      draftSeen = inBox
+      // Not noted as seen on the disk: a press that never reaches the gate leaves these words to be written when the box goes.
       // A write that waits carries this writing.
       if (unsavedDraft != null) unsavedDraft = number to inBox
     }
@@ -620,9 +629,19 @@ class ChatViewModel(
    * caller's thread. The thread and the review comments are read off it, before the gate. Words typed meanwhile
    * make the press one of a writing the box no longer holds: nothing leaves, and the next press sends them.
    */
-  suspend fun sendFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): Boolean {
+  suspend fun sendFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): Boolean = pressFromBox(text, attachments, steer).sent
+
+  /**
+   * A press of Send or Steer in the box. [text] and [attachments] are what the box held at the press: which writing
+   * that is, is said then, on the caller's thread. The files are looked at once more off it, before anything leaves:
+   * one may have gone or grown. What is typed or taken out meanwhile is another writing, and this one does not leave.
+   */
+  suspend fun pressFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): BoxPress {
     val seen = boxWriting(Draft(text, attachments))
-    return withContext(Dispatchers.IO) { pressed(text, attachments, steer, seen) }
+    return withContext(Dispatchers.IO) {
+      val problem = if (attachments.isEmpty()) null else firstProblem(attachments)
+      if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen))
+    }
   }
 
   /** Reads the review comments that wait, from their file, and promises them to one message. A seam for tests. */
@@ -630,7 +649,10 @@ class ChatViewModel(
 
   /** The box was emptied for a message that left: what it holds next is a new writing, also the same words. */
   fun boxEmptied() {
-    synchronized(draftLock) { boxSeen = null }
+    synchronized(draftLock) {
+      boxSeen = null
+      leftBox = null
+    }
   }
 
   /** For tests: runs after a message was checked and before it reaches the gate. */
@@ -688,6 +710,7 @@ class ChatViewModel(
     synchronized(draftLock) {
       unsavedDraft = ++draftNumber to draft
       draftSeen = draft
+      leftBox = null
       boxSeen = draftNumber to draft
       if (draftWriteWaiting) return wroteOn()
       draftWriteWaiting = true
@@ -742,6 +765,8 @@ class ChatViewModel(
     val waiting = pendingPastes.toList()
     if (waiting.isNotEmpty()) return flushDraft((listOf(text).filter { it.isNotEmpty() } + waiting).joinToString("\n"), attachments)
     val draft = Draft(text, attachments)
+    // The box was not emptied yet for the message that left with a press: that message is not a draft.
+    if (synchronized(draftLock) { leftBox == draft }) return null
     val needed = synchronized(draftLock) {
       unsavedDraft != null || (draft != draftSeen && (draftSeen != null || text.isNotEmpty() || attachments.isNotEmpty()))
     }
