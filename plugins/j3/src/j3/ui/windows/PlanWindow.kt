@@ -60,7 +60,6 @@ import j3.agents.AgentDefinition
 import j3.agents.AgentDefinitions
 import j3.permissions.PermissionMode
 import j3.permissions.description
-import j3.permissions.label
 import j3.permissions.warning
 import j3.threads.J3Thread
 import j3.threads.TranscriptItem
@@ -258,7 +257,7 @@ private fun PlanWindowBody(front: PlanFront, soft: Color, dim: Color, onApprove:
           Text("Permissions", color = soft)
           val now = picked ?: foot.chosen
           // One way is no choice: it is said, and nothing opens.
-          if (foot.choices.size == 1) Text(now.mode.label, fontSize = 12.sp) else BuildChooser(foot.choices, now) { picked = it }
+          if (foot.choices.size == 1) Text(j3.ui.chat.buildLabel(now), fontSize = 12.sp) else BuildChooser(foot.choices, now) { picked = it }
         }
         is PlanFoot.Plain -> Text(foot.line, color = soft, fontSize = 12.sp)
         is PlanFoot.CardOnly -> Text(foot.line, color = soft, fontSize = 12.sp)
@@ -321,13 +320,13 @@ private fun BuildChooser(choices: List<BuildChoice>, chosen: BuildChoice, onPick
   }
   val shape = RoundedCornerShape(6.dp)
   Box {
-    Tooltip(tooltip = { Text(chosen.mode.label) }) {
+    Tooltip(tooltip = { Text(j3.ui.chat.buildLabel(chosen)) }) {
       Row(
         Modifier.onSizeChanged { height = it.height }.clip(shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), shape)
           .clickable(role = Role.Button) { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }.padding(horizontal = 8.dp, vertical = 1.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(chosen.mode.label, fontSize = 12.sp, maxLines = 1, softWrap = false, color = if (chosen.mode == PermissionMode.FULL_ACCESS) amber else colors.text.normal)
+        Text(j3.ui.chat.buildLabel(chosen), fontSize = 12.sp, maxLines = 1, softWrap = false, color = if (chosen.mode == PermissionMode.FULL_ACCESS) amber else colors.text.normal)
         j3.ui.Chevron(colors.text.normal)
       }
     }
@@ -347,7 +346,7 @@ private fun BuildChooser(choices: List<BuildChoice>, chosen: BuildChoice, onPick
             Modifier.fillMaxWidth().background(if (on) j3.ui.argb(look.chosenGround) else Color.Transparent, RoundedCornerShape(look.rowRadius.dp))
               .clickable(role = Role.Button) { onPick(choice); close() }.padding(horizontal = 8.dp, vertical = 5.dp),
           ) {
-            Text(choice.mode.label)
+            Text(j3.ui.chat.buildLabel(choice))
             Text(choice.mode.warning ?: choice.mode.description, color = if (choice.mode.warning != null) amber else colors.text.info, fontSize = 12.sp)
           }
         }

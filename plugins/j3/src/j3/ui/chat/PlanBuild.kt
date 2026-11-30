@@ -2,6 +2,7 @@ package j3.ui.chat
 
 import j3.agents.AgentDefinition
 import j3.permissions.PermissionMode
+import j3.permissions.label
 import j3.threads.TranscriptItem
 
 /** Whether the Plan window has something to show for the thread in front: only for a thread that has a [plan]. */
@@ -33,6 +34,12 @@ fun buildChoices(review: TranscriptItem.Permission, agent: AgentDefinition, mode
   for (id in review.choices.map { it.id }) if (id in accepting && id in agent.planOptionsAsBefore) ways.putIfAbsent(before, id)
   return PermissionMode.entries.mapNotNull { mode -> ways[mode]?.let { BuildChoice(mode, it) } }
 }
+
+/**
+ * What the Plan window says for a way to build: the words the permissions button has for that mode, `Auto-accept edits`
+ * and not the `Accept edits` of the older board. One mode has one name in j3.
+ */
+fun buildLabel(choice: BuildChoice): String = choice.mode.label
 
 /** The way that is shown first: the mode from before when it is on offer, else Accept edits, else the first. */
 fun defaultBuild(choices: List<BuildChoice>, modeBefore: PermissionMode?): BuildChoice? =

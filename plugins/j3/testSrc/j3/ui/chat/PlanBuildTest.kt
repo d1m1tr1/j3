@@ -127,4 +127,10 @@ class PlanBuildTest {
     // A draft with no steps at all, of either kind.
     assertEquals("This agent reports no steps of its own, so nothing is ticked.", planNote(plan(draft(), ticked = false, review = open, steps = 0), null, saves = false))
   }
+
+  @Test
+  fun `a way to build is named as the permissions button names its mode`() {
+    assertEquals(listOf("Supervised", "Auto-accept edits", "Auto", "Full access"),
+                 listOf(PermissionMode.SUPERVISED, PermissionMode.AUTO_ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.FULL_ACCESS).map { buildLabel(BuildChoice(it, "x")) })
+  }
 }
