@@ -14,8 +14,9 @@ data class Known(val models: List<ModelChoice>, val efforts: List<ModelChoice>)
 /**
  * What each agent listed the last time it ran, for the picker of a thread whose agent has not started. One entry
  * per agent. The file `agent-models.json` holds ids and names of models and effort levels and nothing else. The
- * entry of an agent the user added is good only for the command it was listed with. It is kept in memory for this
- * run and never written: a command can hold anything. It reads and writes a small file: not for the UI thread.
+ * entry of an agent the user added is good only for the command it was listed with, and is dropped when the
+ * command changes. The command itself is never written, since a command can hold anything: the file keeps a
+ * fingerprint of it. It reads and writes a small file: not for the UI thread.
  */
 class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.json")) {
   @Serializable
@@ -24,8 +25,18 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   @Serializable
   private data class Entry(val models: List<Choice> = emptyList(), val efforts: List<Choice> = emptyList())
 
+  /** Of an agent the user added: which command it listed this with ([command], a fingerprint and no word of the command), and the list. */
   @Serializable
-  private data class Kept(val agents: Map<String, Entry> = emptyMap())
+  private data class CustomEntry(val command: String, val models: List<Choice> = emptyList(), val efforts: List<Choice> = emptyList())
+
+  @Serializable
+  private data class Kept(val agents: Map<String, Entry> = emptyMap(), val custom: Map<String, CustomEntry> = emptyMap())
+
+  /** Which command [command] is, as a number: the same for the same words, and nothing of them can be read from it. */
+  private fun fingerprint(command: List<String>): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(command.joinToString("\u0000") { "${it.length}:$it" }.toByteArray()).joinToString("") { "%02x".format(it) }
+
+  private fun known(models: List<Choice>, efforts: List<Choice>) = Known(plain(models.map { ModelChoice(it.id, it.label) }), plain(efforts.map { ModelChoice(it.id, it.label) }))
 
   private val json = Json { ignoreUnknownKeys = true }
   private val lock = Any()
@@ -37,12 +48,15 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
   fun put(agentId: String, command: List<String>?, models: List<ModelChoice>, efforts: List<ModelChoice>) {
     val known = Known(plain(models), plain(efforts))
     synchronized(lock) {
-      if (command != null) {
-        ofCommands[agentId] = command.toList() to known
-        return
-      }
       // A file that cannot be read is no entries: it is replaced whole.
       val kept = read() ?: Kept()
+      if (command != null) {
+        ofCommands[agentId] = command.toList() to known
+        // Kept for the next run too, under the fingerprint of the command: a list of another command takes its place.
+        val entry = CustomEntry(fingerprint(command), known.models.map { Choice(it.id, it.label) }, known.efforts.map { Choice(it.id, it.label) })
+        if (kept.custom[agentId] != entry) write(kept.copy(custom = kept.custom + (agentId to entry)))
+        return
+      }
       val entry = Entry(known.models.map { Choice(it.id, it.label) }, known.efforts.map { Choice(it.id, it.label) })
       if (kept.agents[agentId] == entry) return
       write(kept.copy(agents = kept.agents + (agentId to entry)))
@@ -51,9 +65,22 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
 
   /** What [agentId] listed last; null when nothing is kept, the file cannot be read, or [command] is not the one it was listed with. */
   fun of(agentId: String, command: List<String>?): Known? = synchronized(lock) {
-    val known = if (command != null) ofCommands[agentId]?.takeIf { it.first == command }?.second
-                else read()?.agents?.get(agentId)?.let { entry -> Known(plain(entry.models.map { ModelChoice(it.id, it.label) }), plain(entry.efforts.map { ModelChoice(it.id, it.label) })) }
+    val known = if (command != null) ofCommands[agentId]?.takeIf { it.first == command }?.second ?: keptOfCommand(agentId, command)
+                else read()?.agents?.get(agentId)?.let { entry -> known(entry.models, entry.efforts) }
     known?.takeIf { it.models.isNotEmpty() || it.efforts.isNotEmpty() }
+  }
+
+  /**
+   * What the file keeps for the agent [agentId] that the user added, when it was listed with [command]. A list of
+   * another command is dropped from the file: the command changed, and the list is not its. Under the lock.
+   */
+  private fun keptOfCommand(agentId: String, command: List<String>): Known? {
+    val kept = read() ?: return null
+    val entry = kept.custom[agentId] ?: return null
+    if (entry.command == fingerprint(command)) return known(entry.models, entry.efforts)
+    write(kept.copy(custom = kept.custom - agentId))
+    ofCommands.remove(agentId)
+    return null
   }
 
   /** Ids and names as short plain text: one line each, no control character. A choice without an id, or with an id too long to be one, is left out. */

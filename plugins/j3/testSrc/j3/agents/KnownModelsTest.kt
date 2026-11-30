@@ -41,17 +41,31 @@ class KnownModelsTest {
   }
 
   @Test
-  fun `the entry of an agent the user added is good only for the command it was listed with, and its command is never written`() = withTempHome { home ->
+  fun `what an agent the user added listed is kept for another run, good only for the command it was listed with, and its command is never written`() = withTempHome { home ->
     val file = home.resolve("agent-models.json")
     val kept = KnownModels(file)
-    val command = listOf("/opt/agent/bin/agent", "--key", "sk-not-for-any-file")
+    val command = listOf("/opt/agent/bin/agent", "--profile", "work-profile-name")
     kept.put("custom-1", command, models, efforts)
     assertEquals(Known(models, efforts), kept.of("custom-1", command))
-    assertNull(kept.of("custom-1", listOf("/opt/agent/bin/agent")))
     assertNull(kept.of("custom-1", null))
-    // Nothing of it is in the file, and another run knows nothing of it.
-    assertFalse(Files.exists(file) && Files.readString(file).let { "sk-not-for-any-file" in it || "custom-1" in it || "fable" in it })
+    // Another run of the app has the list, for the same command.
+    assertEquals(Known(models, efforts), KnownModels(file).of("custom-1", command))
+    // No word of the command is in the file: only which command it was, as a number nobody reads the command from.
+    val text = Files.readString(file)
+    assertFalse("/opt/agent" in text || "work-profile-name" in text || "--profile" in text)
+    // A built-in agent of the same id is another entry.
+    assertNull(KnownModels(file).of("custom-1", null))
+    // The command changed: the list is not that command's, and it is dropped for good, also for the old command.
+    assertNull(KnownModels(file).of("custom-1", listOf("/opt/agent/bin/agent")))
     assertNull(KnownModels(file).of("custom-1", command))
+    assertFalse("fable" in Files.readString(file))
+    // A list of the new command takes the place.
+    KnownModels(file).put("custom-1", listOf("/opt/agent/bin/agent"), efforts, emptyList())
+    assertEquals(Known(efforts, emptyList()), KnownModels(file).of("custom-1", listOf("/opt/agent/bin/agent")))
+    // The lists of the built-in agents stay beside it.
+    KnownModels(file).put("claude", null, models, efforts)
+    assertEquals(Known(efforts, emptyList()), KnownModels(file).of("custom-1", listOf("/opt/agent/bin/agent")))
+    assertEquals(Known(models, efforts), KnownModels(file).of("claude", null))
   }
 
   @Test
