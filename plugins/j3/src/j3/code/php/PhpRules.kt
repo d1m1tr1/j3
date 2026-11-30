@@ -287,7 +287,10 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
         val namespace = fqn.substringBeforeLast('\\', "")
         val paths = phpClassFiles(fqn, maps) { exists(view, it) }
         // More places than are looked into: none of them is taken for the one.
-        if (paths.size > REFS_MAX) continue
+        if (paths.size > REFS_MAX) {
+          lost = true
+          continue
+        }
         for (path in paths) {
           val file = view.vendored(path) ?: continue
           for (decl in file.decls) {
@@ -591,7 +594,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     val uses = usesAt(symbols, at)
     val fqn = phpFqn(written, namespaceAt(symbols, at), uses, SymbolKind.TYPE)
     val found = classes(fqn)
-    if (found.isNotEmpty()) return answer(fqn.substringAfterLast('\\'), found)
+    if (found.isNotEmpty()) return answer(fqn.substringAfterLast('\\'), found, !lost)
     val held = vendorHolds
     if (fqn in BUILTIN_CLASSES) return Resolution.Outside(fqn)
     val bare = '\\' !in written && uses.none { it.alias == null && written in it.names }

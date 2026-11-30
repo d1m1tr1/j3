@@ -627,7 +627,8 @@ private class PhpFile(private val text: String) {
       val around = (funcs.lastOrNull() ?: fileFrame).names!!
       while (k < end[captured]) {
         // Taken in by reference it is the very variable around the closure: a value given to it inside is given to that one.
-        if (variable(k)) own.putIfAbsent(w(k), if (p(k - 1, '&')) around[w(k)] ?: -1 else -1)
+        // (Unless it is an arrow function's parameter, which no function's names hold: then it is as one taken in by value.)
+        if (variable(k)) own.putIfAbsent(w(k), if (p(k - 1, '&') && (arrowNames[w(k)] ?: 0) == 0) around[w(k)] ?: -1 else -1)
         k = if (opener(k)) after(k) else k + 1
       }
     }

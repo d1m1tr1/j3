@@ -288,4 +288,20 @@ class PhpRulesTest {
     for (i in 1..9) files["vendor/v/p/s$i/C.php"] = if (i == 1 || i == 9) "<?php\nnamespace P;\nclass C {}\n" else "<?php\n"
     assertTrue(click(files, "a.php", "C();", "C") !is Resolution.Exact)
   }
+
+  @Test
+  fun `a reference to an arrow function's parameter, and too many folders beside another root's one`() {
+    val classes = "class A { function m() {} }\nclass B { function m() {} }\n"
+    val arrow = mapOf("a.php" to "<?php\n$classes${d}x = new A;\n${d}factory = fn(B ${d}x) => function () use (&${d}x) { ${d}x = new A; ${d}x->m(); };\n")
+    assertTrue(click(arrow, "a.php", "${d}x->m(); }", "m") !is Resolution.Exact)
+    val files = HashMap<String, String>()
+    files["composer.json"] = "{}"
+    files["a.php"] = "<?php\nnew \\P\\C();\n"
+    files["vendor/v/p/composer.json"] = "{\"autoload\":{\"psr-4\":{\"P\\\\\":[" + (1..9).joinToString(",") { "\"s$it/\"" } + "]}}}"
+    for (i in 1..9) files["vendor/v/p/s$i/C.php"] = "<?php\nnamespace P;\nclass C {}\n"
+    files["other/composer.json"] = "{}"
+    files["other/vendor/w/q/composer.json"] = "{\"autoload\":{\"psr-4\":{\"P\\\\\":\"src/\"}}}"
+    files["other/vendor/w/q/src/C.php"] = "<?php\nnamespace P;\nclass C {}\n"
+    assertTrue(click(files, "a.php", "C();", "C") !is Resolution.Exact)
+  }
 }
