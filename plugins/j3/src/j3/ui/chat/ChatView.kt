@@ -231,6 +231,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
         is ChatBlock.Single -> block.item.key == itemKey
         is ChatBlock.Activity -> block.steps.any { it.key == itemKey }
         is ChatBlock.Documents -> false
+        is ChatBlock.PlanSteps -> false
       }
     }
     /** Shows the line of the item [key]; false when the conversation does not have it (yet). */
@@ -331,6 +332,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
               is ChatBlock.Single -> block.item.key == currentKey
               is ChatBlock.Activity -> block.steps.any { it.key == currentKey }
               is ChatBlock.Documents -> false
+              is ChatBlock.PlanSteps -> false
+        is ChatBlock.PlanSteps -> false
             }
             val mark = if (found) Modifier.border(1.dp, JewelTheme.globalColors.outlines.focused, RoundedCornerShape(8.dp)).padding(6.dp) else Modifier
             Box(mark) {
@@ -343,6 +346,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
                   }
                 }
                 is ChatBlock.Documents -> DocumentsCardView(block, state.workDir, tab)
+                is ChatBlock.PlanSteps -> PlanShell(planChip(null), null) { MarkdownMessage(planStepsMarkdown(block.steps)) }
               }
             }
           }
@@ -630,7 +634,9 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
   val state by model.state.collectAsState()
   val colors = JewelTheme.globalColors
   val tool = state.items.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
-  planCard(item, tool)?.let { plan ->
+  // Which draft of the plan this review is: counted over what the thread shows.
+  val draft = remember(state.items, item.key) { planDrafts(state.items).firstOrNull { it.key == item.key }?.number }
+  planCard(item, tool, draft)?.let { plan ->
     PlanCardView(plan, state.takesAnswers) { model.answer(item.key, it, item.revision) }
     return
   }
@@ -683,29 +689,44 @@ private fun PermissionView(item: TranscriptItem.Permission, model: ChatViewModel
   }
 }
 
-/** A plan review: the agent's plan as markdown, and under it the agent's own choices. */
+/**
+ * The card of a plan, as the board `Plan` draws it: 14 around, a line of 1 px with corners of 10, its own ground;
+ * the [chip] and the [title] at weight 600 in one row, then [content] 10 below.
+ */
+@Composable
+internal fun PlanShell(chip: String, title: String?, content: @Composable () -> Unit) {
+  val shape = RoundedCornerShape(10.dp)
+  Column(
+    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.planCard), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.planLine), shape).padding(14.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Pill(chip, j3.ui.shadeColor(j3.ui.J3Palette.planGround), j3.ui.shadeColor(j3.ui.J3Palette.planText))
+      if (title != null) Text(styled(title), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    }
+    content()
+  }
+}
+
+/**
+ * A plan review: the chip with its draft number and the title, the agent's plan as markdown, and under it, while
+ * the review is open, the agent's own choices and Copy. Answered, one quiet line: the chip's words and the answer.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PlanCardView(card: PlanCard, answerable: Boolean, onAnswer: (String) -> Unit) {
+internal fun PlanCardView(card: PlanCard, answerable: Boolean, onAnswer: (String) -> Unit) {
   val colors = JewelTheme.globalColors
   if (card.outcome != null) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(card.heading, color = colors.text.info)
+      Text(card.chip, color = colors.text.info)
       Text(card.outcome, color = colors.text.info)
     }
     return
   }
-  val blue = j3.ui.statusColor(j3.ui.ThreadStatus.DONE_UNREAD)
-  Column(
-    Modifier.fillMaxWidth().background(colors.panelBackground, RoundedCornerShape(10.dp)).border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(12.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text(card.heading, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-      Text("Plan", color = blue, fontSize = 12.sp, modifier = Modifier.background(blue.copy(alpha = 0.15f), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 1.dp))
-    }
+  PlanShell(card.chip, card.title) {
     // Drawn anew for each text: a plan that changed is never shown as it was while the buttons answer the new one.
-    if (card.plan.isBlank()) Text("The agent sent no text for its plan.", color = colors.text.info) else androidx.compose.runtime.key(card.plan) { MarkdownMessage(card.plan) }
+    if (card.plan.isBlank()) Text("The agent sent no text for its plan.", color = colors.text.info)
+    else if (card.body.isNotBlank()) androidx.compose.runtime.key(card.body) { MarkdownMessage(card.body) }
     if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
     if (answerable) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       for (button in card.buttons) {

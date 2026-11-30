@@ -33,6 +33,29 @@ class ChatBlocksTest {
   }
 
   @Test
+  fun `in Plan mode a step list that has no review is one card after the work of its turn, and in Normal mode it stays in the log`() {
+    val steps = TranscriptItem.Plan("t1-plan", listOf(PlanEntry("Read", true), PlanEntry("Write", false)))
+    val items = listOf(user(1), TranscriptItem.Thought("t1-th1", "hm"), steps, tool("1"), message("t1-m1"))
+    fun shape(blocks: List<ChatBlock>) = blocks.map { if (it is ChatBlock.PlanSteps) "PlanSteps(${it.steps.size})" else if (it is ChatBlock.Activity) "Activity(${it.steps.size})" else (it as ChatBlock.Single).item::class.simpleName }
+    assertEquals(listOf("UserMessage", "Activity(3)", "AgentMessage"), shape(chatBlocks(items, turnRunning = false)))
+    // The card stands after the work log, before what the agent said at the end. The log keeps its row.
+    val planning = chatBlocks(items, turnRunning = false, planMode = true)
+    assertEquals(listOf("UserMessage", "Activity(3)", "PlanSteps(2)", "AgentMessage"), shape(planning))
+    assertEquals(listOf(PlanEntry("Read", true), PlanEntry("Write", false)), planning.filterIsInstance<ChatBlock.PlanSteps>().single().steps)
+    // Once: the newest list of the thread, and no card for an older turn's.
+    val two = items + listOf(user(2), TranscriptItem.Plan("t2-plan", listOf(PlanEntry("Read", true), PlanEntry("Write", true), PlanEntry("Test", false))), tool("2"))
+    assertEquals(listOf("UserMessage", "Activity(3)", "AgentMessage", "UserMessage", "Activity(2)", "PlanSteps(3)"), shape(chatBlocks(two, turnRunning = true, planMode = true)))
+    // A plan review is the card of its plan: no second card of steps.
+    val reviewed = items + listOf(
+      TranscriptItem.ToolCall("t1-tool-r", "Ready?", "switch_mode", ToolStatus.PENDING, output = "1. One"),
+      TranscriptItem.Permission("review-1", "t1-tool-r", "Ready?", listOf(PermissionChoice("yes", "Yes", true)), kind = "switch_mode"),
+    )
+    assertTrue(chatBlocks(reviewed, turnRunning = true, planMode = true).none { it is ChatBlock.PlanSteps })
+    // The words of the card: the steps, numbered.
+    assertEquals("1. Read\n2. Write", planStepsMarkdown(listOf(PlanEntry("Read", true), PlanEntry("Write\nand more", false))))
+  }
+
+  @Test
   fun `a permission that waits is part of the activity, where the log shows its card`() {
     val blocks = chatBlocks(listOf(user(1), tool("1"), permission("a", resolved = false), tool("2")), turnRunning = true)
     assertEquals(listOf("UserMessage", "Activity(3)"), kinds(blocks))

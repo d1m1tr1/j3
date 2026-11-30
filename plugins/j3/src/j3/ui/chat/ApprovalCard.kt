@@ -179,11 +179,16 @@ fun approvalCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?
 }
 
 /**
- * A plan review as the chat shows it: the agent's plan and the agent's own choices. [outcome] is the one line left
- * of it once it is answered.
+ * A plan review as the chat shows it: the chip with its draft number, the agent's plan and the agent's own
+ * choices. [outcome] is what is left of it, after the chip, once it is answered.
  */
 data class PlanCard(
-  val heading: String, val plan: String, val buttons: List<ApprovalButton>, val outcome: String?,
+  /** The chip of the card: `Plan · draft 1`. */
+  val chip: String,
+  /** The title of the plan, when its first line is a heading, and the rest of it: see [planTitle]. */
+  val title: String?, val body: String,
+  /** The whole plan as the agent sent it, for Copy. */
+  val plan: String, val buttons: List<ApprovalButton>, val outcome: String?,
   /** The plan or a choice holds a character that is not drawn: it stands in [plan] as its number, and the card says so. */
   val escaped: Boolean = false,
 )
@@ -193,17 +198,19 @@ data class PlanCard(
  * agent's labels: the one-time allow first, the other allows in the agent's order, the refusals last. The default
  * button is the one-time allow and never a choice that keeps applying.
  */
-fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?): PlanCard? {
+fun planCard(item: TranscriptItem.Permission, tool: TranscriptItem.ToolCall?, draft: Int? = null): PlanCard? {
   if (!isPlanReview(item.kind) && !isPlanReview(tool?.kind)) return null
   val default = item.choices.firstOrNull { it.allows && it.once }
   val ordered = listOfNotNull(default) + item.choices.filter { it.allows && it != default } + item.choices.filter { !it.allows }
   val chosen = item.choices.firstOrNull { it.id == item.chosenId }
   // The plan is the text of the tool call. A request without a tool call has only its own words after the question.
   val plan = if (tool != null) tool.output.orEmpty() else item.title.lines().drop(1).joinToString("\n")
+  // A character that is not drawn stands in the plan as its number. A tab stays: it is the indent of code.
+  val shown = visible(plan, tabs = true)
+  val (title, body) = planTitle(shown)
   return PlanCard(
-    heading = "The agent proposes a plan",
-    // A character that is not drawn stands in the plan as its number. A tab stays: it is the indent of code.
-    plan = visible(plan, tabs = true),
+    chip = planChip(draft), title = title, body = body,
+    plan = shown,
     escaped = !showsWhole(plan, tabs = true) || item.choices.any { !showsWhole(it.label) },
     buttons = ordered.map { ApprovalButton(it.id, visible(it.label), primary = it == default) },
     outcome = when {

@@ -46,15 +46,16 @@ import org.jetbrains.jewel.ui.component.Tooltip
 /** The turn a thread is in: how many of [items] are messages that started one. A steered message went into a turn and starts none. */
 fun turnOf(items: List<TranscriptItem>): Int = items.count { it is TranscriptItem.UserMessage && !it.steer }
 
-/** What the info line says in place of the permissions while the thread is in plan mode. Drawn as a pill. */
+/** The chip at the right end of the info line while the thread is in plan mode. */
 const val PLAN_PILL = "Plan mode · read-only"
 
 /**
  * The parts of the info line after the place: who answers ([pickerLabel]), what it may do, and the turn. In plan mode
- * ([plan]) the second part is [PLAN_PILL] and [permissions] is not said. `turn N` is left out before the first turn.
+ * ([plan]) the [permissions] are not said: the chip [PLAN_PILL] at the right end of the line says that the agent
+ * only reads. `turn N` is left out before the first turn.
  */
 fun infoLine(agent: String, model: ModelChoice?, effort: ModelChoice?, permissions: String, plan: Boolean, turn: Int): List<String> =
-  listOfNotNull(pickerLabel(agent, model, effort), if (plan) PLAN_PILL else permissions, "turn $turn".takeIf { turn > 0 })
+  listOfNotNull(pickerLabel(agent, model, effort), permissions.takeIf { !plan }, "turn $turn".takeIf { turn > 0 })
 
 /**
  * Where the thread works, for the start of the info line: `j3`, and for a thread in a worktree of its own
@@ -182,11 +183,7 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
       }
       for ((index, part) in info.withIndex()) {
         if (index > 0) Text("·", color = faint)
-        if (part == PLAN_PILL) {
-          Text(part, color = shadeColor(J3Palette.planText), fontSize = 12.sp, maxLines = 1, softWrap = false,
-               modifier = Modifier.background(shadeColor(J3Palette.planGround), RoundedCornerShape(9.dp)).padding(horizontal = 7.dp))
-        }
-        else Text(part, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (index == 0) Modifier.weight(1f, fill = false) else Modifier)
+        Text(part, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (index == 0) Modifier.weight(1f, fill = false) else Modifier)
       }
       // The skills loaded in the turn, as small chips: three, then a number.
       if (state.skills.isNotEmpty()) {
@@ -217,11 +214,17 @@ fun ThreadBar(state: ChatState, actions: ThreadTabActions) {
         }
       }
     }
-    if (state.quick.scripts.isNotEmpty() || (state.quick.canAdd && actions.addQuickAction != null)) {
+    val planning = state.permissionMode == PermissionMode.PLAN
+    if (planning || state.quick.scripts.isNotEmpty() || (state.quick.canAdd && actions.addQuickAction != null)) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.align(Alignment.CenterVertically)) {
         for (script in state.quick.scripts) ScriptButton(script) { actions.runScript(script) }
         if (state.quick.canAdd && actions.addQuickAction != null) {
           IconBox("Add quick action: set up the project's commands", onClick = actions.addQuickAction) { ink -> plusGlyph(ink) }
+        }
+        // The chip of plan mode, at the right end of the line, as the board `Plan` draws it: 12 px, 1 by 8 around, corners of 8.
+        if (planning) {
+          Text(PLAN_PILL, color = shadeColor(J3Palette.planText), fontSize = 12.sp, maxLines = 1, softWrap = false,
+               modifier = Modifier.align(Alignment.CenterVertically).background(shadeColor(J3Palette.planGround), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 1.dp))
         }
       }
     }

@@ -1,0 +1,91 @@
+package j3.ui.chat
+
+import j3.agents.PlanEntry
+import j3.threads.TranscriptItem
+
+/** What became of a draft of a plan: it waits for the user, was approved, was sent back with a refusing choice, or was dismissed without an answer. */
+enum class DraftState { OPEN, APPROVED, SENT_BACK, DISMISSED }
+
+/**
+ * A plan review of a thread as a draft: its [number], which starts at 1 and starts again after a draft that was
+ * approved; the [key] of its review; the plan's [text] as the card shows it; its [state]; [at], when the draft
+ * arrived, null when the review has no tool call with a time; and [savedAs], the file an approved draft was written to.
+ */
+data class PlanDraft(val number: Int, val key: String, val text: String, val state: DraftState, val at: Long?, val savedAs: String?)
+
+/** The tool call that the request [item] is about, among [items]. */
+private fun toolOf(items: List<TranscriptItem>, item: TranscriptItem.Permission): TranscriptItem.ToolCall? =
+  items.firstOrNull { it.key == item.toolCallKey } as? TranscriptItem.ToolCall
+
+/** The drafts of [items], one for each plan review, in order. A caller that hides what a rewind cut gives the visible items. */
+fun planDrafts(items: List<TranscriptItem>): List<PlanDraft> {
+  val drafts = ArrayList<PlanDraft>()
+  var number = 0
+  for (item in items) {
+    if (item !is TranscriptItem.Permission) continue
+    val tool = toolOf(items, item)
+    val card = planCard(item, tool) ?: continue
+    val state = when {
+      !item.resolved -> DraftState.OPEN
+      item.chosenId == null -> DraftState.DISMISSED
+      item.choices.firstOrNull { it.id == item.chosenId }?.allows == true -> DraftState.APPROVED
+      else -> DraftState.SENT_BACK
+    }
+    number++
+    drafts += PlanDraft(number, item.key, card.plan, state, tool?.startedAt, null)
+    // After an approval the next planning starts again at draft 1.
+    if (state == DraftState.APPROVED) number = 0
+  }
+  return drafts
+}
+
+/**
+ * The plan of a thread: its [draft], the newest one that is open or approved; its [title]; its [steps], which are
+ * the agent's own ([ticked]) or read from the text of the draft; and the [review] that waits for an answer.
+ */
+data class ThreadPlan(val draft: PlanDraft?, val title: String?, val steps: List<PlanEntry>, val ticked: Boolean, val review: TranscriptItem.Permission?)
+
+/** A top-level item of a Markdown list: a number or a mark at the very start of the line, and its words. */
+private val LIST_ITEM = Regex("^(?:\\d{1,3}[.)]|[-*+])\\s+(.*)$")
+private val TASK_BOX = Regex("^\\[[ xX]]\\s+")
+
+/** The top-level list items of the plan [text], the first line of each, none done. */
+private fun stepsOfText(text: String): List<PlanEntry> = text.lineSequence()
+  .mapNotNull { line -> LIST_ITEM.find(line)?.groupValues?.get(1)?.let { TASK_BOX.replace(it, "").trim() }?.takeIf { it.isNotEmpty() } }
+  .map { PlanEntry(it, false) }.toList()
+
+/** The plan of [items]; null when there is neither a draft nor a step list. */
+fun threadPlan(items: List<TranscriptItem>): ThreadPlan? {
+  val draft = planDrafts(items).lastOrNull { it.state == DraftState.OPEN || it.state == DraftState.APPROVED }
+  val reviewAt = draft?.let { d -> items.indexOfFirst { it.key == d.key } } ?: -1
+  // A step list is the draft's when it is not older than the draft: it came after the review, or in the turn of the review.
+  val from = if (reviewAt < 0) 0 else items.subList(0, reviewAt).indexOfLast { it is TranscriptItem.UserMessage && !it.steer }.coerceAtLeast(0)
+  val own = (items.subList(from, items.size).lastOrNull { it is TranscriptItem.Plan } as? TranscriptItem.Plan)?.entries.orEmpty()
+  if (draft == null && own.isEmpty()) return null
+  val review = draft?.takeIf { it.state == DraftState.OPEN }?.let { items[reviewAt] as? TranscriptItem.Permission }
+  return ThreadPlan(draft, draft?.let { planTitle(it.text).first }, own.ifEmpty { draft?.let { stepsOfText(it.text) }.orEmpty() }, ticked = own.isNotEmpty(), review = review)
+}
+
+private val HEADING = Regex("^#{1,6}\\s+(.*?)\\s*#*\\s*$")
+private val PLAN_WORD = Regex("^Plan:\\s*", RegexOption.IGNORE_CASE)
+
+/**
+ * The title and the body of the plan [text]: a first line that is a Markdown heading is the title, without its `#`
+ * and a leading `Plan:`, and the rest is the body. With no such line there is no title, and the body is the whole text.
+ */
+fun planTitle(text: String): Pair<String?, String> {
+  val lines = text.lines()
+  val first = lines.indexOfFirst { it.isNotBlank() }
+  val heading = if (first < 0) null else HEADING.find(lines[first])?.groupValues?.get(1)?.let { PLAN_WORD.replace(it, "").trim() }?.takeIf { it.isNotEmpty() }
+  if (heading == null) return null to text
+  return heading to lines.drop(first + 1).dropWhile { it.isBlank() }.joinToString("\n")
+}
+
+/** The chip of the plan card: `Plan · draft 1`, and `Plan` for a plan that is no draft. */
+fun planChip(draft: Int?): String = if (draft == null) "Plan" else "Plan · draft $draft"
+
+/** What stands beside `Plan` in the head of the Plan window: `draft 1 · 0 of 4`, `0 of 4` with no draft, `draft 2` with no steps. */
+fun planHeader(plan: ThreadPlan): String = listOfNotNull(
+  plan.draft?.let { "draft ${it.number}" },
+  plan.steps.takeIf { it.isNotEmpty() }?.let { steps -> "${steps.count { it.done }} of ${steps.size}" },
+).joinToString(" · ")

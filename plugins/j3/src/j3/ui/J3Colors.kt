@@ -80,6 +80,10 @@ object J3Palette {
   val planGround = Shade(0xEBE3FB, 0x2D2640)
   val planText = Shade(0x6B4FBB, 0xC7B0FA)
 
+  /** The ground and the outline of the card of a plan, as the board `Plan` draws them in the dark theme. The light ones are j3's own: no board draws them. */
+  val planCard = Shade(0xF6F2FD, 0x1F1C29)
+  val planLine = Shade(0xCFC2F0, 0x4A3F6B)
+
   /** The outline and the ground of the card of a request that waits for the user. */
   val askLine = Shade(0xE0C46C, 0x6B5A2A)
   val askGround = Shade(0xFDF8E7, 0x26241E)

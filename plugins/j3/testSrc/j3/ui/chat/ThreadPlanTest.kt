@@ -1,0 +1,126 @@
+package j3.ui.chat
+
+import j3.agents.PermissionChoice
+import j3.agents.PlanEntry
+import j3.agents.ToolStatus
+import j3.threads.TranscriptItem
+import j3.threads.visibleItems
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class ThreadPlanTest {
+  private val approve = PermissionChoice("exit-plan-default", "Yes, approve edits by hand", allows = true, once = true)
+  private val keep = PermissionChoice("keep-planning", "Keep planning", allows = false, once = true)
+  private val replayText = "## Plan: links that expire\n\n1. Add `expires_at` in migration `0042`\n2. Check the expiry in `ShareLink.resolve`\n3. Test both sides of the **7-day** edge\n\nNothing is changed until you accept."
+
+  private fun user(n: Int) = TranscriptItem.UserMessage("u$n", "message $n")
+
+  /** The review [n] with its tool call, which holds the plan [text] and arrived at [at]. */
+  private fun review(n: Int, text: String = "1. Step of draft $n", chosen: String? = null, resolved: Boolean = false, at: Long? = n * 1_000L): List<TranscriptItem> = listOf(
+    TranscriptItem.ToolCall("tool-$n", "Ready to code?", "switch_mode", ToolStatus.PENDING, output = text, startedAt = at),
+    TranscriptItem.Permission("review-$n", "tool-$n", "Ready to code?", listOf(approve, keep), chosen, resolved, kind = "switch_mode"),
+  )
+  private fun steps(n: Int, vararg entries: Pair<String, Boolean>) = TranscriptItem.Plan("t$n-plan", entries.map { PlanEntry(it.first, it.second) })
+
+  @Test
+  fun `each plan review is a draft, numbered from 1 and from 1 again after one that was approved`() {
+    val items = listOf(user(1)) + review(1, chosen = "keep-planning", resolved = true) + user(2) + review(2, chosen = "exit-plan-default", resolved = true) +
+                user(3) + review(3, resolved = true) + user(4) + review(4)
+    assertEquals(
+      listOf(
+        PlanDraft(1, "review-1", "1. Step of draft 1", DraftState.SENT_BACK, 1_000, null),
+        PlanDraft(2, "review-2", "1. Step of draft 2", DraftState.APPROVED, 2_000, null),
+        // After an approval the planning starts again. A review that was dismissed is a draft too.
+        PlanDraft(1, "review-3", "1. Step of draft 3", DraftState.DISMISSED, 3_000, null),
+        PlanDraft(2, "review-4", "1. Step of draft 4", DraftState.OPEN, 4_000, null),
+      ),
+      planDrafts(items),
+    )
+    // No review, no draft. A request that is no plan review is none.
+    assertEquals(emptyList<PlanDraft>(), planDrafts(listOf(user(1), steps(1, "a" to false))))
+    val command = TranscriptItem.Permission("p", "tool-x", "Run it?", listOf(approve, keep), kind = "execute")
+    assertEquals(emptyList<PlanDraft>(), planDrafts(listOf(user(1), command)))
+    // A review without a tool call has its own words after the question as its plan, and no time.
+    val bare = TranscriptItem.Permission("review-9", "none", "Ready?\n1. One\n2. Two", listOf(approve, keep), kind = "switch_mode")
+    assertEquals(listOf(PlanDraft(1, "review-9", "1. One\n2. Two", DraftState.OPEN, null, null)), planDrafts(listOf(bare)))
+    assertEquals(null, planDrafts(review(1, at = null)).single().at)
+  }
+
+  @Test
+  fun `a rewind that hides a review takes its draft away`() {
+    val items = listOf(user(1)) + review(1, chosen = "keep-planning", resolved = true) + user(2) + review(2) + TranscriptItem.Cut("cut-1", "u2", 9_000)
+    assertEquals(listOf(1 to "review-1"), planDrafts(visibleItems(items)).map { it.number to it.key })
+    // The draft that was sent back is no plan of the thread: nothing is open or approved.
+    assertNull(threadPlan(visibleItems(items)))
+  }
+
+  @Test
+  fun `the plan of a thread is its newest draft that is open or approved, with the agent's steps or those of its text`() {
+    // An open draft, and no step list of the agent: the steps are the list of the text, none done, and nothing is ticked.
+    val open = listOf(user(1)) + review(1, replayText)
+    val plan = threadPlan(open)!!
+    assertEquals(1 to DraftState.OPEN, plan.draft!!.number to plan.draft!!.state)
+    assertEquals("links that expire", plan.title)
+    assertEquals(listOf("Add `expires_at` in migration `0042`", "Check the expiry in `ShareLink.resolve`", "Test both sides of the **7-day** edge").map { PlanEntry(it, false) }, plan.steps)
+    assertEquals(false, plan.ticked)
+    assertEquals("review-1", plan.review?.key)
+    // Approved, and the agent lists its steps as it builds: those, with its ticks. No review waits.
+    val building = listOf(user(1)) + review(1, replayText, chosen = "exit-plan-default", resolved = true) + steps(1, "Add the column" to true, "Check the expiry" to false)
+    val built = threadPlan(building)!!
+    assertEquals(DraftState.APPROVED, built.draft!!.state)
+    assertEquals(listOf(PlanEntry("Add the column", true), PlanEntry("Check the expiry", false)), built.steps)
+    assertEquals(true, built.ticked)
+    assertNull(built.review)
+    // The newest list counts, and a list of the turn of the review, sent before it, is that draft's too.
+    val before = listOf(user(1), steps(1, "One" to false, "Two" to false)) + review(1, replayText)
+    assertEquals(listOf("One", "Two") to true, threadPlan(before)!!.let { it.steps.map { step -> step.text } to it.ticked })
+    // A list of an earlier turn is older than the draft: the draft's own text is read.
+    val older = listOf(user(1), steps(1, "Old" to true), user(2)) + review(2, "- [ ] First\n- Second\n  more of it\n\n  * nested\n3) Third")
+    assertEquals(listOf("First", "Second", "Third") to false, threadPlan(older)!!.let { it.steps.map { step -> step.text } to it.ticked })
+    // A draft that was sent back, then a new one: the new one is the plan, as draft 2.
+    val second = listOf(user(1)) + review(1, chosen = "keep-planning", resolved = true) + user(2) + review(2)
+    assertEquals(2 to "review-2", threadPlan(second)!!.let { it.draft!!.number to it.review?.key })
+    // Only a draft that was sent back or dismissed, and no steps: no plan.
+    assertNull(threadPlan(listOf(user(1)) + review(1, chosen = "keep-planning", resolved = true)))
+    // A text with no list has no steps.
+    assertEquals(emptyList<PlanEntry>(), threadPlan(listOf(user(1)) + review(1, "I will just do it."))!!.steps)
+  }
+
+  @Test
+  fun `a step list is a plan outside Plan mode too, without a draft, and nothing is no plan`() {
+    val plan = threadPlan(listOf(user(1), steps(1, "Read" to true, "Write" to false), user(2), steps(2, "Read" to true, "Write" to true, "Test" to false)))!!
+    assertNull(plan.draft)
+    assertNull(plan.title)
+    assertNull(plan.review)
+    assertEquals(listOf(true, true, false) to true, plan.steps.map { it.done } to plan.ticked)
+    assertNull(threadPlan(listOf(user(1))))
+    assertNull(threadPlan(emptyList()))
+    assertNull(threadPlan(listOf(user(1), steps(1))))
+  }
+
+  @Test
+  fun `the title of a plan is its first line when that is a heading, without the marks and a leading Plan`() {
+    assertEquals("links that expire" to "1. Add `expires_at` in migration `0042`\n2. Check the expiry in `ShareLink.resolve`\n3. Test both sides of the **7-day** edge\n\nNothing is changed until you accept.", planTitle(replayText))
+    assertEquals("Drop files onto the composer" to "1. One", planTitle("# Drop files onto the composer\n1. One"))
+    assertEquals("Plan" to "1. One", planTitle("## Plan\n\n\n1. One"))
+    assertEquals("The plan: two parts" to "", planTitle("\n### The plan: two parts"))
+    // No heading: no title, and the whole text.
+    assertEquals(null to "1. One\n2. Two", planTitle("1. One\n2. Two"))
+    assertEquals(null to "First do this.\n## Later", planTitle("First do this.\n## Later"))
+    assertEquals(null to "#hashtag is no heading", planTitle("#hashtag is no heading"))
+    assertEquals(null to "", planTitle(""))
+  }
+
+  @Test
+  fun `the chip and the header say the draft and how many steps are done`() {
+    assertEquals("Plan · draft 1", planChip(1))
+    assertEquals("Plan · draft 12", planChip(12))
+    assertEquals("Plan", planChip(null))
+    val draft = PlanDraft(1, "review-1", "", DraftState.OPEN, null, null)
+    fun entries(done: Int, all: Int) = (1..all).map { PlanEntry("step $it", it <= done) }
+    assertEquals("draft 1 · 0 of 4", planHeader(ThreadPlan(draft, null, entries(0, 4), false, null)))
+    assertEquals("2 of 5", planHeader(ThreadPlan(null, null, entries(2, 5), true, null)))
+    assertEquals("draft 2", planHeader(ThreadPlan(draft.copy(number = 2), null, emptyList(), false, null)))
+  }
+}

@@ -6,6 +6,12 @@ import j3.threads.TranscriptItem
 sealed interface ChatBlock {
   val key: String
 
+  /**
+   * The step list of a thread in Plan mode whose agent asked for no review: drawn as the card of a plan, after the
+   * work of the turn that listed the steps.
+   */
+  data class PlanSteps(override val key: String, val steps: List<j3.agents.PlanEntry>) : ChatBlock
+
   data class Single(val item: TranscriptItem) : ChatBlock {
     override val key: String get() = item.key
   }
@@ -86,9 +92,10 @@ fun turnHead(turn: Int, continued: Boolean, steps: Int, running: Boolean, elapse
  * calls, the requests for permission, and what it said between two steps. What it says after its last step stands on
  * its own, and so do the user's messages, notices, questions and cuts, which end an activity. The activity's key
  * comes from its first step, so it stays the same block while steps are added to it. A turn that is over and wrote
- * Markdown files has a card of them at its end.
+ * Markdown files has a card of them at its end. In Plan mode ([planMode]) the step list of a thread whose agent asked
+ * for no review of a plan is a card too ([ChatBlock.PlanSteps]); its row in the work log stays.
  */
-fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBlock> {
+fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Boolean = false): List<ChatBlock> {
   val blocks = ArrayList<ChatBlock>()
   val run = ArrayList<TranscriptItem>()
   // What the agent said since the run's last step: part of the run when another step follows, on its own when none does.
@@ -142,6 +149,15 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
   }
   closeRun()
   if (!turnRunning) closeTurn()
+  if (planMode) {
+    // The step list of a thread that plans and has no review of a plan: one card, after the work that holds the newest list.
+    val plan = threadPlan(items)
+    if (plan != null && plan.draft == null && plan.steps.isNotEmpty()) {
+      val list = items.last { it is TranscriptItem.Plan }
+      val at = blocks.indexOfLast { it is ChatBlock.Activity && it.steps.any { step -> step.key == list.key } }
+      if (at >= 0) blocks.add(at + 1, ChatBlock.PlanSteps("plan-steps:${list.key}", plan.steps))
+    }
+  }
   if (turnRunning) {
     // The last activity runs for as long as nothing follows it but what the agent is saying.
     val last = blocks.indexOfLast { it is ChatBlock.Activity }
@@ -151,3 +167,7 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean): List<ChatBloc
   }
   return blocks
 }
+
+/** The steps of a plan as the card of a step list draws them: numbered, the first line of each. */
+fun planStepsMarkdown(steps: List<j3.agents.PlanEntry>): String =
+  steps.mapIndexed { index, step -> "${index + 1}. ${step.text.trim().lineSequence().firstOrNull().orEmpty().ifEmpty { "(nothing)" }}" }.joinToString("\n")

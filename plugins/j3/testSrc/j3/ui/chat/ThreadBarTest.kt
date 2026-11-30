@@ -26,7 +26,9 @@ class ThreadBarTest {
     // No effort known: it is left out.
     assertEquals(listOf("Claude Code · Fable 5.2", "Supervised", "turn 1"), infoLine("Claude Code", model, null, "Supervised", plan = false, turn = 1))
     // In plan mode the permissions are not said: the plan pill is.
-    assertEquals(listOf("Claude Code · Fable 5.2 · Xhigh", PLAN_PILL, "turn 3"), infoLine("Claude Code", model, effort, "Auto", plan = true, turn = 3))
+    // In plan mode the permissions are not said: the chip at the right end of the line says `Plan mode · read-only`.
+    assertEquals(listOf("Claude Code · Fable 5.2 · Xhigh", "turn 3"), infoLine("Claude Code", model, effort, "Auto", plan = true, turn = 3))
+    assertEquals("Plan mode · read-only", PLAN_PILL)
     assertEquals("Plan mode · read-only", PLAN_PILL)
     // Before the first message there is no turn to name.
     assertEquals(listOf("Replay", "Supervised"), infoLine("Replay", null, null, "Supervised", plan = false, turn = 0))

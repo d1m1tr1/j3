@@ -270,9 +270,16 @@ class ApprovalCardTest {
 
   @Test
   fun `a plan review is a card with the plan and the agent's own choices`() {
-    val card = planCard(review(keep, acceptEdits, bypass, byHand), planTool)!!
-    assertEquals("The agent proposes a plan", card.heading)
+    val card = planCard(review(keep, acceptEdits, bypass, byHand), planTool, draft = 1)!!
+    // The chip says the draft; the first line, a heading, is the title; the rest is the body. The whole text is kept, for Copy.
+    assertEquals("Plan · draft 1", card.chip)
+    assertEquals("Plan" to "1. Add a column", card.title to card.body)
     assertEquals("## Plan\n1. Add a column", card.plan)
+    val replay = planCard(review(byHand, keep), planTool.copy(output = "## Plan: links that expire\n\n1. Add `expires_at`\n2. Test it\n\nNothing is changed until you accept."), draft = 2)!!
+    assertEquals(Triple("Plan · draft 2", "links that expire", "1. Add `expires_at`\n2. Test it\n\nNothing is changed until you accept."), Triple(replay.chip, replay.title, replay.body))
+    // A plan without a heading has no title, and all of it is the body. With no draft told, the chip says only `Plan`.
+    val plain = planCard(review(byHand, keep), planTool.copy(output = "1. One\n2. Two"))!!
+    assertEquals(Triple("Plan", null, "1. One\n2. Two"), Triple(plain.chip, plain.title, plain.body))
     // Allow once first, the other allows in the agent's order, the refusal last; the labels are the agent's.
     assertEquals(listOf("Yes, approve edits by hand", "Yes, accept edits", "Yes, and do not ask again", "Keep planning"), card.buttons.map { it.label })
     assertEquals(listOf("exit-plan-default", "exit-plan-accept-edits", "exit-plan-bypass", "keep-planning"), card.buttons.map { it.id })
@@ -294,8 +301,8 @@ class ApprovalCardTest {
     assertNull(planCard(ask(allow, reject), tool("edit", "Edit x", "/r/x")))
     assertNull(planCard(ask(allow, reject), null))
     // The session's judgement of the request counts, also when the tool call was announced as something else.
-    assertEquals("The agent proposes a plan", planCard(review(byHand, keep), tool("other", "Tool"))?.heading)
-    assertEquals("The agent proposes a plan", planCard(review(byHand, keep, kind = null), planTool)?.heading)
+    assertEquals("Plan", planCard(review(byHand, keep), tool("other", "Tool"))?.chip)
+    assertEquals("Plan", planCard(review(byHand, keep, kind = null), planTool)?.chip)
   }
 
   @Test
