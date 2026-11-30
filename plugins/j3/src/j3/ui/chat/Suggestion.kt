@@ -1,0 +1,186 @@
+package j3.ui.chat
+
+/** What a suggestion for the next message is made from: the state of the thread when its turn has ended. */
+data class SuggestionInput(
+  /** A turn of the thread has ended and none runs. */
+  val turnEnded: Boolean,
+  /** Something waits for an answer of the user: an approval, a question, a review of a plan. */
+  val waits: Boolean,
+  /**
+   * What the agent itself proposed for the turn that ended, in its order. Text from outside. Empty today: Claude's
+   * adapter gives one only to a client that asks for it, and makes it then with a request of its own on the user's
+   * usage, so j3 does not ask.
+   */
+  val fromAgent: List<String> = emptyList(),
+  /** A plan waits and was not approved. */
+  val planWaits: Boolean = false,
+  /** The last run of a test command in the turn failed. */
+  val testsFailed: Boolean = false,
+  /** The user stopped the turn. */
+  val stopped: Boolean = false,
+  /** The turn ended with an error. */
+  val failed: Boolean = false,
+  /** Changes exist in the thread's place that nothing committed. */
+  val uncommitted: Boolean = false,
+  /** The agent's last message of the turn; null for none. */
+  val lastMessage: String? = null,
+)
+
+const val SUGGEST_PLAN = "Go ahead with the plan"
+const val SUGGEST_FIX_TESTS = "Fix the failing tests"
+const val SUGGEST_CONTINUE = "Continue"
+const val SUGGEST_AGAIN = "Try again"
+const val SUGGEST_COMMIT = "Commit these changes"
+
+/** The most suggestions that are kept for one turn. */
+const val SUGGESTIONS_MOST = 3
+
+/** The most characters of a suggestion that the box draws. */
+const val SUGGESTION_DRAWN = 120
+
+private val BLANKS = Regex("\\s+")
+
+/** Marks that may stand after the last sign of a sentence: of emphasis, of a quote, a bracket. */
+private const val CLOSING = "*_~`\"'”’)]»"
+
+/** Whether [message] ends with a question: its last sign that is no blank and no closing mark is a question mark. */
+private fun endsWithQuestion(message: String?): Boolean = message?.trimEnd { it.isWhitespace() || it in CLOSING }?.endsWith('?') == true
+
+/**
+ * The suggestions for the next message, in order: the agent's own first, then j3's fixed texts for the state of the
+ * thread, every rule that matches in the order of the rules, without doubles, [SUGGESTIONS_MOST] at most. None
+ * while a turn runs or something waits for an answer, and none when the agent's last message ends with a question:
+ * the answer is the user's. j3 makes no suggestion with a model, and sends none.
+ *
+ * A suggestion of the agent is text from outside: it is one plain line, its blanks and line ends one space each,
+ * and one that is not drawn whole ([showsWhole]: a hidden character, a turn of the writing) is not there at all.
+ */
+fun suggestionsFor(state: SuggestionInput): List<String> {
+  if (!state.turnEnded || state.waits || endsWithQuestion(state.lastMessage)) return emptyList()
+  val own = state.fromAgent.map { BLANKS.replace(it, " ").trim() }.filter { it.isNotEmpty() && showsWhole(it) }
+  val rules = listOfNotNull(
+    SUGGEST_PLAN.takeIf { state.planWaits },
+    SUGGEST_FIX_TESTS.takeIf { state.testsFailed },
+    SUGGEST_CONTINUE.takeIf { state.stopped },
+    SUGGEST_AGAIN.takeIf { state.failed },
+    SUGGEST_COMMIT.takeIf { state.uncommitted },
+  )
+  return (own + rules).distinctBy { it.lowercase() }.take(SUGGESTIONS_MOST)
+}
+
+/**
+ * What a suggestion is made from, read from the thread: its [thread], its conversation [items] as they are shown,
+ * whether a turn [running] and how many [requests] wait, and [uncommitted], what git said of the thread's folder
+ * after the turn (null when it was not asked or did not say: then nothing is suggested for it). Reads no disk.
+ */
+fun suggestionInput(thread: j3.threads.J3Thread, items: List<j3.threads.TranscriptItem>, running: Boolean, requests: Int, uncommitted: Boolean?): SuggestionInput {
+  val last = items.indexOfLast { it is j3.threads.TranscriptItem.UserMessage && !it.steer }
+  val turn = if (last < 0) items else items.subList(last, items.size)
+  val draft = planDrafts(items).lastOrNull()
+  val planning = thread.permissionMode == j3.permissions.PermissionMode.PLAN && threadPlan(items)?.let { it.draft == null } == true
+  val test = turn.lastOrNull { it is j3.threads.TranscriptItem.ToolCall && it.kind == "execute" && isTestCommand(it.title) } as? j3.threads.TranscriptItem.ToolCall
+  return SuggestionInput(
+    turnEnded = !running && thread.outcome != null && thread.state == j3.threads.ThreadState.IDLE,
+    waits = requests > 0,
+    planWaits = planning || (draft != null && draft.state != DraftState.APPROVED),
+    testsFailed = test != null && (test.status == j3.agents.ToolStatus.FAILED || (test.exitCode ?: 0) != 0),
+    stopped = thread.outcome == j3.threads.TurnOutcome.STOPPED,
+    failed = thread.outcome == j3.threads.TurnOutcome.FAILED,
+    uncommitted = uncommitted == true,
+    lastMessage = (turn.lastOrNull { it is j3.threads.TranscriptItem.AgentMessage } as? j3.threads.TranscriptItem.AgentMessage)?.text,
+  )
+}
+
+/** [text] as the box draws it: one line of [SUGGESTION_DRAWN] characters at most, cut with `…`. The tooltip says it whole. */
+fun suggestionDrawn(text: String): String = if (text.length <= SUGGESTION_DRAWN) text else text.take(SUGGESTION_DRAWN - 1) + "…"
+
+/** What a screen reader hears for a suggestion. */
+fun suggestionSpoken(text: String): String = "Suggestion: $text. Tab to take it."
+
+private val TEST_WORD = Regex("(^|[\\s/:;&|(])(test|pytest|jest|vitest|phpunit|rspec|ctest|mocha)($|[\\s:;&|)])|\\btest:[\\w-]+")
+
+/** Whether [command] runs tests, by its words: `npm test`, `go test ./...`, `pytest -q`, `vendor/bin/phpunit`. A guess, used only to pick a suggestion. */
+fun isTestCommand(command: String): Boolean = TEST_WORD.containsMatchIn(command)
+
+/** What Esc did in the box: whether it was [taken] for a suggestion, and whether it [clears] the prompt. */
+data class EscapeDid(val taken: Boolean, val clears: Boolean)
+
+/**
+ * The suggestions of one ended turn in the box: [all] of them, which one was [taken] into the prompt, and whether
+ * they are [over] for this turn. Nothing of it is stored: it lives with the view and goes when the next turn ends.
+ * Every step is given the text of the prompt as it is, and nothing here sends anything.
+ */
+data class Suggesting(val all: List<String>, val taken: Int? = null, val over: Boolean = false) {
+  /** The text of the take while it stands untouched in the prompt. */
+  private fun standing(text: String): Boolean = taken != null && all.getOrNull(taken) == text
+
+  /** The suggestion drawn in the empty prompt, in place of the placeholder; null for none. */
+  fun offered(text: String): String? = if (over || taken != null || text.isNotEmpty()) null else all.firstOrNull()
+
+  /** The mark at the right: `Tab`, `Tab · 1 of 3`, and after a take `Tab · next, 2 of 3` while Tab swaps; null when Tab is the ordinary Tab. */
+  fun mark(text: String): String? = when {
+    over -> null
+    taken == null -> offered(text)?.let { if (all.size > 1) "Tab · 1 of ${all.size}" else "Tab" }
+    standing(text) && all.size > 1 -> "Tab · next, ${(taken + 1) % all.size + 1} of ${all.size}"
+    else -> null
+  }
+
+  /**
+   * Tab: at an empty prompt it takes the first suggestion, and while the take stands untouched it swaps it for the
+   * next, after the last for the first again. The text to put in the prompt, caret at its end; null when Tab is
+   * not taken: with a [menu] open, with something else in the prompt, or with nothing to suggest.
+   */
+  fun tab(text: String, menu: Boolean = false): Pair<Suggesting, String?> {
+    if (over || menu || all.isEmpty()) return this to null
+    val next = when {
+      taken == null && text.isEmpty() -> 0
+      standing(text) && all.size > 1 -> (taken!! + 1) % all.size
+      else -> return this to null
+    }
+    return copy(taken = next) to all[next]
+  }
+
+  /** The right arrow: at an empty prompt it takes as Tab does. After a take it is the arrow. */
+  fun right(text: String, menu: Boolean = false): Pair<Suggesting, String?> = if (taken == null) tab(text, menu) else this to null
+
+  /**
+   * The prompt now reads [text]. A take that arrives, and a prompt that is empty as it was, change nothing.
+   * Anything else is the user's: a typed character or a paste removes the suggestion for this turn, and the first
+   * edit of a take ends the swapping.
+   */
+  fun edited(text: String): Suggesting = if (over || standing(text) || (taken == null && text.isEmpty())) this else copy(over = true)
+
+  /**
+   * The suggestions of the same ended turn are now [list]: something of the thread was read a moment later. They
+   * take the place of what was offered. After a take, and once the suggestions are over, nothing changes: nothing
+   * that went comes back before the next turn ends.
+   */
+  fun withAll(list: List<String>): Suggesting = if (over || taken != null || list == all) this else copy(all = list)
+
+  /** A file was attached: the suggestion goes for this turn. */
+  fun attached(): Suggesting = if (over) this else copy(over = true)
+
+  /**
+   * Esc: with a suggestion drawn it removes it for this turn; after a take that stands untouched it also empties
+   * the prompt. Not taken where nothing of a suggestion shows.
+   */
+  fun escape(text: String): Pair<Suggesting, EscapeDid> = when {
+    over -> this to EscapeDid(taken = false, clears = false)
+    offered(text) != null -> copy(over = true) to EscapeDid(taken = true, clears = false)
+    standing(text) -> copy(over = true) to EscapeDid(taken = true, clears = true)
+    else -> this to EscapeDid(taken = false, clears = false)
+  }
+}
+
+const val SUGGESTION_TIP = "Tab takes the suggestion. Esc removes it."
+const val SUGGESTION_NEXT_TIP = "Tab again swaps this text for the next suggestion, until you edit it"
+
+/** What the mark says under the pointer: before a take, and while Tab swaps. */
+fun suggestionMarkTip(taken: Boolean): String = if (taken) SUGGESTION_NEXT_TIP else SUGGESTION_TIP
+
+/** The colours of words of a suggestion on the ground of the box, in the theme [dark]: for the states sheet and its test. */
+fun suggestionInks(dark: Boolean): List<j3.ui.Ink> {
+  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
+  val box = of(j3.ui.J3Palette.hover)
+  return listOf(j3.ui.Ink("suggested message", of(j3.ui.J3Palette.boxDim), box), j3.ui.Ink("Tab mark", of(j3.ui.J3Palette.boxDim), box), j3.ui.Ink("taken suggestion", of(j3.ui.J3Palette.text), box))
+}

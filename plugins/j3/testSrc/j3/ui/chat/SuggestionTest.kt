@@ -1,0 +1,268 @@
+package j3.ui.chat
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class SuggestionTest {
+  private val ended = SuggestionInput(turnEnded = true, waits = false)
+
+  // --- where a suggestion comes from: one test for each rule ----------------------------------------------------------
+
+  @Test
+  fun `nothing is suggested while a turn runs, before the first turn, or while something waits for an answer`() {
+    val all = ended.copy(planWaits = true, testsFailed = true, stopped = true, uncommitted = true, fromAgent = listOf("Run it"))
+    assertTrue(suggestionsFor(all).isNotEmpty())
+    assertEquals(emptyList<String>(), suggestionsFor(all.copy(turnEnded = false)))
+    assertEquals(emptyList<String>(), suggestionsFor(all.copy(waits = true)))
+    assertEquals(emptyList<String>(), suggestionsFor(ended))
+  }
+
+  @Test
+  fun `a plan that waits and was not approved suggests going ahead with it`() {
+    assertEquals(listOf("Go ahead with the plan"), suggestionsFor(ended.copy(planWaits = true)))
+  }
+
+  @Test
+  fun `a test command that failed last suggests fixing the tests`() {
+    assertEquals(listOf("Fix the failing tests"), suggestionsFor(ended.copy(testsFailed = true)))
+  }
+
+  @Test
+  fun `a turn the user stopped suggests going on`() {
+    assertEquals(listOf("Continue"), suggestionsFor(ended.copy(stopped = true)))
+  }
+
+  @Test
+  fun `a turn that ended with an error suggests trying again`() {
+    assertEquals(listOf("Try again"), suggestionsFor(ended.copy(failed = true)))
+  }
+
+  @Test
+  fun `changes that nothing committed suggest committing them`() {
+    assertEquals(listOf("Commit these changes"), suggestionsFor(ended.copy(uncommitted = true)))
+  }
+
+  @Test
+  fun `a last message that ends with a question suggests nothing - the answer is the user's`() {
+    val asks = ended.copy(planWaits = true, uncommitted = true, fromAgent = listOf("Run it"))
+    assertEquals(emptyList<String>(), suggestionsFor(asks.copy(lastMessage = "Done.\n\nShould I also update the README?")))
+    assertEquals(emptyList<String>(), suggestionsFor(asks.copy(lastMessage = "Which one do you want?  \n")))
+    assertEquals(emptyList<String>(), suggestionsFor(asks.copy(lastMessage = "Shall I go on? **")))
+    // A question earlier in the message is not what it ends with.
+    assertEquals(3, suggestionsFor(asks.copy(lastMessage = "Why did it fail? The path was wrong. Fixed.")).size)
+    assertEquals(3, suggestionsFor(asks.copy(lastMessage = null)).size)
+  }
+
+  @Test
+  fun `the agent's own come first, then the rules in their order, without doubles, three at most`() {
+    val every = ended.copy(planWaits = true, testsFailed = true, stopped = true, failed = true, uncommitted = true)
+    assertEquals(listOf("Go ahead with the plan", "Fix the failing tests", "Continue"), suggestionsFor(every))
+    assertEquals(listOf("Fix the failing tests", "Try again", "Commit these changes"), suggestionsFor(every.copy(planWaits = false, stopped = false)))
+    assertEquals(listOf("Run the tests in the worktree", "Go ahead with the plan", "Fix the failing tests"), suggestionsFor(every.copy(fromAgent = listOf("Run the tests in the worktree"))))
+    // The agent's, when it says what a rule says, is there once, in its own place.
+    assertEquals(listOf("Continue", "Run it", "Commit these changes"), suggestionsFor(ended.copy(stopped = true, uncommitted = true, fromAgent = listOf("Continue", " Run it ", "continue", "Run it"))))
+    assertEquals(listOf("a", "b", "c"), suggestionsFor(ended.copy(fromAgent = listOf("a", "b", "c", "d"), stopped = true)))
+  }
+
+  @Test
+  fun `a suggestion of the agent is one plain line, and one with a hidden character is not there at all`() {
+    // Text from outside: blanks and line ends are one space each, and nothing of it is a mark of Markdown to anyone.
+    assertEquals(listOf("Run the tests and fix what fails"), suggestionsFor(ended.copy(fromAgent = listOf("  Run the tests\n  and fix\twhat fails \n"))))
+    assertEquals(listOf("**Run** [it](http://example.invalid)"), suggestionsFor(ended.copy(fromAgent = listOf("**Run** [it](http://example.invalid)"))))
+    // A character that is not drawn, or turns the writing round: the suggestion does not pass `showsWhole`.
+    assertEquals(listOf("Continue"), suggestionsFor(ended.copy(stopped = true, fromAgent = listOf("Run​ it", "Delete ‮gnp.exe", "", "   "))))
+  }
+
+  @Test
+  fun `a long suggestion is drawn cut at 120 characters and said whole by the tooltip`() {
+    val long = "Run the tests " + "and then some more ".repeat(10)
+    val drawn = suggestionDrawn(long.trim())
+    assertEquals(120, drawn.length)
+    assertTrue(drawn.endsWith("…"))
+    assertEquals("Continue", suggestionDrawn("Continue"))
+    assertEquals("x".repeat(120), suggestionDrawn("x".repeat(120)))
+    assertEquals("Suggestion: Continue. Tab to take it.", suggestionSpoken("Continue"))
+  }
+
+  @Test
+  fun `a test command is told by its words`() {
+    for (command in listOf("npm test", "npm run test:unit", "./gradlew test", "go test ./...", "cargo test", "pytest -q", "bazel test //x:y", "vendor/bin/phpunit", "yarn jest", "npx vitest run", "make test", "./bazel.cmd test //plugins/j3:j3-tests_test")) {
+      assertTrue(isTestCommand(command), command)
+    }
+    for (command in listOf("npm install", "git status", "cat latest.txt", "echo contest", "ls tests", "")) assertFalse(isTestCommand(command), command)
+  }
+
+  // --- in the box: Tab takes, and goes round -------------------------------------------------------------------------
+
+  private val three = Suggesting(listOf("Go ahead with the plan", "Fix the failing tests", "Continue"))
+
+  @Test
+  fun `the mark says Tab, with the place among several`() {
+    assertEquals("Tab · 1 of 3", three.mark(""))
+    assertEquals("Tab", Suggesting(listOf("Continue")).mark(""))
+    assertNull(Suggesting(emptyList()).mark(""))
+    assertEquals("Go ahead with the plan", three.offered(""))
+    assertNull(Suggesting(emptyList()).offered(""))
+    // With something typed there is no suggestion to draw.
+    assertNull(three.offered("x"))
+    assertNull(three.mark("x"))
+  }
+
+  @Test
+  fun `Tab at an empty prompt takes the first as ordinary text, and Tab, Tab, Tab goes round while the text is untouched`() {
+    val (one, first) = three.tab("")
+    assertEquals("Go ahead with the plan", first)
+    assertEquals("Tab · next, 2 of 3", one.mark(first!!))
+    assertNull(one.offered(first))
+    val (two, second) = one.tab(first)
+    assertEquals("Fix the failing tests", second)
+    assertEquals("Tab · next, 3 of 3", two.mark(second!!))
+    val (last, third) = two.tab(second)
+    assertEquals("Continue", third)
+    assertEquals("Tab · next, 1 of 3", last.mark(third!!))
+    val (again, round) = last.tab(third)
+    assertEquals("Go ahead with the plan", round)
+    assertEquals("Tab · next, 2 of 3", again.mark(round!!))
+  }
+
+  @Test
+  fun `an edit between two Tabs stops the swap - Tab is the ordinary Tab again and the mark goes`() {
+    val (one, first) = three.tab("")
+    val edited = one.edited(first!! + "!")
+    assertNull(edited.mark(first + "!"))
+    assertEquals(edited to null, edited.tab(first + "!"))
+    // Also when the text is made the same again: the take was touched.
+    assertEquals(edited to null, edited.tab(first))
+    assertNull(edited.mark(first))
+    // And with the prompt emptied again nothing comes back before the next turn ends.
+    assertNull(edited.offered(""))
+    assertEquals(edited to null, edited.tab(""))
+  }
+
+  @Test
+  fun `one suggestion is taken once - there is nothing to swap it for`() {
+    val (one, first) = Suggesting(listOf("Continue")).tab("")
+    assertEquals("Continue", first)
+    assertNull(one.mark("Continue"))
+    assertEquals(one to null, one.tab("Continue"))
+  }
+
+  @Test
+  fun `Tab is not taken with something typed, with a menu open, or with nothing to suggest`() {
+    assertEquals(three to null, three.tab("x"))
+    assertEquals(three to null, three.tab("", menu = true))
+    val (one, first) = three.tab("")
+    assertEquals(one to null, one.tab(first!!, menu = true))
+    val none = Suggesting(emptyList())
+    assertEquals(none to null, none.tab(""))
+  }
+
+  @Test
+  fun `typing, a paste or an attachment removes the suggestion for this turn`() {
+    val typed = three.edited("R")
+    assertNull(typed.offered(""))
+    assertNull(typed.mark(""))
+    assertEquals(typed to null, typed.tab(""))
+    val attached = three.attached()
+    assertNull(attached.offered(""))
+    assertEquals(attached to null, attached.tab(""))
+    // The text of a take arriving in the box is no edit.
+    val (one, first) = three.tab("")
+    assertEquals(one, one.edited(first!!))
+    // Nothing changed, nothing ends: the box says its text again when the view is drawn anew.
+    assertEquals(three, three.edited(""))
+  }
+
+  @Test
+  fun `Esc removes the suggestion, and after a take empties the prompt and ends the suggestions for this turn`() {
+    val (gone, took) = three.escape("")
+    assertTrue(took.taken)
+    assertFalse(took.clears)
+    assertNull(gone.offered(""))
+    val (one, first) = three.tab("")
+    val (ended, after) = one.escape(first!!)
+    assertTrue(after.taken && after.clears)
+    assertNull(ended.offered(""))
+    assertEquals(ended to null, ended.tab(""))
+    // Esc is not taken where there is nothing of a suggestion: with text of the user's, after an edit, with none.
+    assertEquals(three to EscapeDid(taken = false, clears = false), three.escape("x"))
+    val edited = one.edited("mine")
+    assertEquals(edited to EscapeDid(taken = false, clears = false), edited.escape("mine"))
+    assertEquals(false, Suggesting(emptyList()).escape("").second.taken)
+  }
+
+  @Test
+  fun `the right arrow takes at an empty prompt, as Tab does, and is the arrow everywhere else`() {
+    val (one, first) = three.right("")
+    assertEquals("Go ahead with the plan", first)
+    // After the take the arrow moves the caret: it does not swap.
+    assertEquals(one to null, one.right(first!!))
+    assertEquals(three to null, three.right("x"))
+    assertEquals(three to null, three.right("", menu = true))
+  }
+
+  @Test
+  fun `suggestions that are read a moment later take the place of the offered ones, and never bring back what went`() {
+    val one = Suggesting(listOf("Go ahead with the plan"))
+    assertEquals(Suggesting(listOf("Go ahead with the plan", "Commit these changes")), one.withAll(listOf("Go ahead with the plan", "Commit these changes")))
+    val (took, _) = one.tab("")
+    assertEquals(took, took.withAll(listOf("Go ahead with the plan", "Commit these changes")))
+    val gone = one.escape("").first
+    assertEquals(gone, gone.withAll(listOf("Commit these changes")))
+    assertNull(gone.withAll(listOf("Commit these changes")).offered(""))
+  }
+
+  @Test
+  fun `every colour of a suggestion is readable on the box, in both themes`() {
+    for (dark in listOf(true, false)) for (ink in suggestionInks(dark)) assertTrue(ink.readable, ink.line())
+    assertEquals("Tab takes the suggestion. Esc removes it.", suggestionMarkTip(taken = false))
+    assertEquals("Tab again swaps this text for the next suggestion, until you edit it", suggestionMarkTip(taken = true))
+  }
+
+  // --- from the thread ------------------------------------------------------------------------------------------------
+
+  private fun thread(outcome: j3.threads.TurnOutcome? = j3.threads.TurnOutcome.DONE, mode: j3.permissions.PermissionMode = j3.permissions.PermissionMode.SUPERVISED) =
+    j3.threads.J3Thread(id = "t", title = "T", projectPath = "/repo", agentId = "replay", modelId = null, state = j3.threads.ThreadState.IDLE, sessionId = "s", createdAt = 0, updatedAt = 0)
+      .copy(outcome = outcome, permissionMode = mode, finishedAt = 5)
+
+  private val user = j3.threads.TranscriptItem.UserMessage("u1", "go")
+  private fun said(text: String) = j3.threads.TranscriptItem.AgentMessage("a1", text)
+  private fun ran(command: String, status: j3.agents.ToolStatus, key: String = "c1") = j3.threads.TranscriptItem.ToolCall(key, command, "execute", status)
+  private fun review(chosen: String?, resolved: Boolean) = listOf(
+    j3.threads.TranscriptItem.ToolCall("tool-1", "Ready to code?", "switch_mode", j3.agents.ToolStatus.PENDING, output = "1. One"),
+    j3.threads.TranscriptItem.Permission("r1", "tool-1", "Ready to code?", listOf(j3.agents.PermissionChoice("yes", "Yes", allows = true, once = true), j3.agents.PermissionChoice("no", "No", allows = false, once = true)),
+                                         chosen, resolved, kind = "switch_mode"),
+  )
+
+  @Test
+  fun `what a suggestion is made from is read from the thread as it stands when its turn has ended`() {
+    // A turn that ended well, with nothing to say about it.
+    assertEquals(SuggestionInput(turnEnded = true, waits = false, lastMessage = "Done."), suggestionInput(thread(), listOf(user, said("Done.")), running = false, requests = 0, uncommitted = null))
+    // Running, never run, something waits.
+    assertFalse(suggestionInput(thread(), listOf(user), running = true, requests = 0, uncommitted = null).turnEnded)
+    assertFalse(suggestionInput(thread(outcome = null), emptyList(), running = false, requests = 0, uncommitted = null).turnEnded)
+    assertTrue(suggestionInput(thread(), listOf(user), running = false, requests = 1, uncommitted = null).waits)
+    // How the turn ended.
+    assertTrue(suggestionInput(thread(j3.threads.TurnOutcome.STOPPED), listOf(user), false, 0, null).stopped)
+    assertTrue(suggestionInput(thread(j3.threads.TurnOutcome.FAILED), listOf(user), false, 0, null).failed)
+    // What git said: only a yes is a yes.
+    assertTrue(suggestionInput(thread(), listOf(user), false, 0, true).uncommitted)
+    assertFalse(suggestionInput(thread(), listOf(user), false, 0, false).uncommitted)
+    assertFalse(suggestionInput(thread(), listOf(user), false, 0, null).uncommitted)
+    // The last run of a test command of this turn failed; one that passed after it, or failed in a turn before, does not count.
+    assertTrue(suggestionInput(thread(), listOf(user, ran("npm test", j3.agents.ToolStatus.FAILED)), false, 0, null).testsFailed)
+    assertFalse(suggestionInput(thread(), listOf(user, ran("npm test", j3.agents.ToolStatus.FAILED), ran("npm test", j3.agents.ToolStatus.DONE, "c2")), false, 0, null).testsFailed)
+    assertFalse(suggestionInput(thread(), listOf(user, ran("npm test", j3.agents.ToolStatus.FAILED), j3.threads.TranscriptItem.UserMessage("u2", "again"), ran("ls", j3.agents.ToolStatus.FAILED, "c2")), false, 0, null).testsFailed)
+    assertFalse(suggestionInput(thread(), listOf(user, ran("git status", j3.agents.ToolStatus.FAILED)), false, 0, null).testsFailed)
+    // A plan that was sent back or dismissed waits; an approved one does not; steps alone are a plan only while the thread plans.
+    assertTrue(suggestionInput(thread(), listOf(user) + review("no", true), false, 0, null).planWaits)
+    assertTrue(suggestionInput(thread(), listOf(user) + review(null, true), false, 0, null).planWaits)
+    assertFalse(suggestionInput(thread(), listOf(user) + review("yes", true), false, 0, null).planWaits)
+    val steps = j3.threads.TranscriptItem.Plan("p1", listOf(j3.agents.PlanEntry("One", false)))
+    assertTrue(suggestionInput(thread(mode = j3.permissions.PermissionMode.PLAN), listOf(user, steps), false, 0, null).planWaits)
+    assertFalse(suggestionInput(thread(), listOf(user, steps), false, 0, null).planWaits)
+  }
+}

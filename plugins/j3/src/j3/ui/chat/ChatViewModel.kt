@@ -127,6 +127,10 @@ data class ChatState(
   val startProblem: String? = null,
   /** The question that `Answer and build` did not answer, with the line for its card. */
   val buildRefused: j3.sessions.BuildRefused? = null,
+  /** The suggested next messages, in order, for the empty prompt of a thread whose turn has ended ([suggestionsFor]); empty for none. */
+  val suggestions: List<String> = emptyList(),
+  /** The end of the turn the suggestions are for: with another turn ended, they are other suggestions. */
+  val suggestionsOf: Long? = null,
   /** What is selected in a file of the thread and goes with its next message; null for none. */
   val selection: j3.ui.files.LiveSelection? = null,
   /** The selections the user pinned for the next message, oldest first. */
@@ -243,7 +247,34 @@ class ChatViewModel(
   private val readSkills: ((agentId: String, folder: String) -> List<j3.setup.SetupSkill>)? = null,
   /** The terminals a card "Run this yourself" runs its command in; null for a view that has none: then a press runs nothing. */
   private val runTerminal: RunTerminal? = null,
+  /**
+   * Says whether the folder a thread works in holds changes nothing committed, null when that is not known; null
+   * for a view that does not ask. Asked once after each turn that ended, off the UI thread, for the suggested next message.
+   */
+  private val uncommitted: ((workDir: String) -> Boolean?)? = null,
 ) {
+  /** What [uncommitted] said for the turn that ended at the moment and in the folder of its key; null before it said anything. */
+  @Volatile private var uncommittedSaid: Pair<String, Boolean?>? = null
+  @Volatile private var uncommittedAsked: String? = null
+
+  /** What [uncommitted] said of [thread] after its last turn; null while it is not known. Asks, once for a turn, when it was not asked. */
+  private fun uncommittedAfterTurn(thread: J3Thread, running: Boolean): Boolean? {
+    val reader = uncommitted ?: return null
+    if (running || thread.outcome == null) return null
+    val key = "${thread.finishedAt}:${thread.workDir}"
+    uncommittedSaid?.takeIf { it.first == key }?.let { return it.second }
+    if (uncommittedAsked != key) {
+      uncommittedAsked = key
+      scope.launch(Dispatchers.IO) {
+        val said = runCatching { reader(thread.workDir) }.getOrNull()
+        uncommittedSaid = key to said
+        // Only a yes changes what is shown.
+        if (said == true) refresh()
+      }
+    }
+    return null
+  }
+
   private val runCards = j3.threads.RunYourselfCards.of(store)
   private fun runItem(key: String): TranscriptItem.RunYourself? = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.RunYourself
 
@@ -1844,6 +1875,10 @@ class ChatViewModel(
       notStarted = notStarted,
       startProblem = session.startProblem.value,
       buildRefused = session.buildRefused.value,
+      // Made from what is known of the thread, by fixed rules: no model is asked, and nothing is sent.
+      suggestions = if (thread == null || missing != null || first != null) emptyList()
+                    else suggestionsFor(suggestionInput(thread, items, running, requests.count, uncommittedAfterTurn(thread, running))),
+      suggestionsOf = thread?.finishedAt,
     )
   }
 

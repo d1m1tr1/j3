@@ -1,6 +1,10 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.background
+import org.jetbrains.jewel.ui.component.Tooltip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -227,6 +231,20 @@ fun Composer(
 ) {
   val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
+  // The suggested next message of the turn that ended: view state, and gone with the next turn. Nothing of it is stored.
+  var suggesting by remember { mutableStateOf(Suggesting(emptyList(), over = true)) }
+  var suggestingOf by remember { mutableStateOf<Long?>(null) }
+  val pressed = remember { MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST) }
+  LaunchedEffect(state.suggestionsOf, state.suggestions) {
+    if (suggestingOf != state.suggestionsOf) {
+      suggestingOf = state.suggestionsOf
+      // With something in the prompt when the turn ends, the user is writing their own: nothing is suggested for this turn.
+      suggesting = Suggesting(state.suggestions).edited(input.text.toString())
+    }
+    else suggesting = suggesting.withAll(state.suggestions)
+  }
+  // Every change of the prompt that is no take of a suggestion is the user's: typing, a paste, a prompt called back.
+  LaunchedEffect(Unit) { snapshotFlow { input.text.toString() }.collect { suggesting = suggesting.edited(it) } }
   // While a clone makes the folder there is nothing to attach from it and no place to start in.
   val clone = state.firstSteps?.clone
   // When the box was last touched, for Enter on a request: see below, where the keys are read.
@@ -252,6 +270,8 @@ fun Composer(
   /** Attaches files the user picked, pasted or dropped. The ones that cannot be attached are refused with the reason. */
   fun attach(files: List<Path>) {
     if (files.isEmpty()) return
+    // Something is attached: the suggested message goes for this turn.
+    suggesting = suggesting.attached()
     scope.launch {
       // One at a time: each is checked against everything attached before it, so two that overlap cannot both
       // take the last free place.
@@ -445,6 +465,7 @@ fun Composer(
   LaunchedEffect(model.threadId) {
     suspend fun take(request: ComposerRequest) {
       request.text?.let { show(it) }
+      request.key?.let { pressed.tryEmit(it) }
       request.sent?.let { sent ->
         // Asked here, where the box changes: what was typed while the message left is in the box by now.
         if (attachments == sent.attachments) boxAfterSent(input.text.toString(), sent.text)?.let {
@@ -557,6 +578,36 @@ fun Composer(
     }
     return true
   }
+  /**
+   * What [key] (`tab`, `right`, `escape`) does to the suggested message; false when the key is not for it. With
+   * [press] the step is taken; without, only asked, for the release of the key. Tab and the arrow put the suggestion
+   * in the prompt as ordinary text, the caret at its end. Nothing is sent: only Enter sends.
+   */
+  fun suggestionKey(key: String, press: Boolean): Boolean {
+    val now = input.text.toString()
+    if (key == "escape") {
+      val (next, did) = suggesting.escape(now)
+      if (!did.taken) return false
+      if (press) {
+        suggesting = next
+        if (did.clears) input.edit { replace(0, length, "") }
+      }
+      return true
+    }
+    val (next, take) = if (key == "right") suggesting.right(now, menu) else suggesting.tab(now, menu)
+    if (take == null) return false
+    if (press) {
+      suggesting = next
+      input.edit {
+        replace(0, length, take)
+        selection = TextRange(take.length)
+      }
+      touched()
+    }
+    return true
+  }
+  val onPressed by rememberUpdatedState<(String) -> Unit> { suggestionKey(it, press = true) }
+  LaunchedEffect(Unit) { pressed.collect { onPressed(it) } }
   /** Takes a waiting message out of the queue and into the box, behind what is there. */
   fun editQueued(id: String) {
     // A message that went out in this very moment is simply not there to take. Not while a message is on its way
@@ -666,12 +717,19 @@ fun Composer(
     }
     if (menu && !skillTrigger) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
     val withSelection = state.selection != null || state.pinned.isNotEmpty()
+    // The suggested message stands in the place of the placeholder, in its ink, with the mark of its key at the right.
+    val offered = suggesting.offered(text)
+    val mark = suggesting.mark(text)
+    Box {
     TextArea(
       state = input,
       // A thread whose agent is gone takes nothing: not a message, and not a draft.
       enabled = state.missingAgent == null,
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
-      placeholder = { Text(if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection, state.skillsReader) else boxPlaceholder(state, withSelection), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+      placeholder = {
+        if (offered != null) SuggestedMessage(offered, colors.text.info)
+        else Text(if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection, state.skillsReader) else boxPlaceholder(state, withSelection), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+      },
       undecorated = true,
       // Before everything that takes the focus, so that it is asked while the caret is in the box.
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
@@ -686,6 +744,21 @@ fun Composer(
         // Any other key is a touch of the box, at once: Enter just after it was not meant for a request.
         if (event.key != Key.Enter) quietSince = monotonicMs()
         if (menuKey(event)) return@onPreviewKeyEvent true
+        // A suggested message: Tab takes it, and swaps it while it stands untouched; the right arrow takes it at an
+        // empty prompt; Esc removes it. Each only where a suggestion shows: everywhere else the key is what it always is.
+        if (!event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed) {
+          val word = when (event.key) {
+            Key.Tab -> "tab"
+            Key.DirectionRight -> "right"
+            Key.Escape -> "escape"
+            else -> null
+          }
+          if (word != null && suggestionKey(word, press = event.type == KeyEventType.KeyDown)) {
+            // Once for a press: a key that is held down does not go round the suggestions.
+            if (event.type == KeyEventType.KeyDown) heldKey.take(event.key)
+            return@onPreviewKeyEvent true
+          }
+        }
         // ⇧Tab presses the switch between Normal and Plan. With a menu open Tab picks, which was taken above.
         if (event.key == Key.Tab && event.isShiftPressed && shiftTabToggles(menu, switch)) {
           // Once for a press: a key that is held down must not go in and out of plan mode.
@@ -737,6 +810,8 @@ fun Composer(
         }
       },
     )
+    if (mark != null) Box(Modifier.align(Alignment.TopEnd)) { SuggestionMark(mark, taken = offered == null) }
+    }
     val controls = composerControls(state.running, text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty(), state.canSend, state.canSteer, state.missingAgent != null)
     // One row, which never wraps. In a very narrow box the switch is one word. The pictures, the switch and the main button keep their width. The two names
     // share what is left, the mode the larger part: in a narrow box the name of the model is cut first, with `…`.
@@ -924,6 +999,8 @@ class ComposerRequest(
   val threadId: String, val text: String? = null, val openPicker: Boolean = false, val attach: List<Path> = emptyList(), val focus: Boolean = false,
   /** Put into the box at the caret; what is in the box stays. */
   val insert: String? = null,
+  /** A key pressed in the box, for a dev command that looks at a suggestion: `tab`, `right` or `escape`. */
+  val key: String? = null,
   /** What left by itself as a message: the box is emptied only if it still holds exactly this ([boxAfterSent]). */
   val sent: Draft? = null,
   /** A prompt used before: the text of an empty box, or put in at the caret of a box that holds something. */
@@ -933,6 +1010,34 @@ class ComposerRequest(
   /** The view whose box [back] is for; null when that view is closed: then any box of the thread takes it. */
   val owner: Any? = null,
 )
+
+/**
+ * A suggested next message in the empty prompt: one line in the ink of the placeholder, cut when it is long, with
+ * the whole of it under the pointer. Plain text: nothing of it is a link or a mark of Markdown. Room is left at the
+ * right for the mark of its key.
+ */
+@Composable
+private fun SuggestedMessage(text: String, ink: Color) {
+  val drawn = suggestionDrawn(text)
+  val words: @Composable () -> Unit = {
+    Text(drawn, color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+         modifier = Modifier.padding(end = SUGGESTION_MARK_ROOM.dp).semantics { contentDescription = suggestionSpoken(text) })
+  }
+  if (drawn == text) words() else Tooltip(tooltip = { Text(text) }) { words() }
+}
+
+/** The room the mark of a suggestion takes at the right of the prompt. */
+private const val SUGGESTION_MARK_ROOM = 112
+
+/** The mark of the key of a suggestion, as its board draws it: `Tab · 1 of 3` in a thin outline, 11 px. */
+@Composable
+private fun SuggestionMark(mark: String, taken: Boolean) {
+  val shape = RoundedCornerShape(4.dp)
+  Tooltip(tooltip = { Text(suggestionMarkTip(taken)) }) {
+    Text(mark, color = j3.ui.shadeColor(j3.ui.J3Palette.boxDim), fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false,
+         modifier = Modifier.padding(top = 5.dp, end = 2.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape).padding(horizontal = 6.dp))
+  }
+}
 
 private const val REFUSAL_SHOWN_MS = 6_000L
 
@@ -966,6 +1071,11 @@ object ComposerRequests {
   /** [sent] left as a message without a press of Send: the box is emptied if it still holds it, and left alone if the user typed on. */
   fun clearSent(threadId: String, sent: Draft) {
     _requests.tryEmit(ComposerRequest(threadId, sent = sent))
+  }
+
+  /** Presses [key] in the box as the keyboard would, for what it means to a suggested message: `tab`, `right` or `escape`. Nothing is sent. */
+  fun press(threadId: String, key: String) {
+    _requests.tryEmit(ComposerRequest(threadId, key = key))
   }
 
   /** Puts [text] into the box at the caret and keeps what is there. Nothing is sent. */
