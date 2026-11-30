@@ -185,7 +185,7 @@ class TsParserTest {
     assertEquals("{}", file.one("api").type)
     assertEquals(listOf("count" to SymbolKind.FIELD, "save" to SymbolKind.METHOD, "load" to SymbolKind.METHOD, "nested" to SymbolKind.FIELD, "total" to SymbolKind.METHOD),
                  file.decls.filter { it.owner == "api" }.map { it.name to it.kind })
-    assertEquals(listOf("repo" to null, "made" to "Thing", "extra" to null), file.decls.filter { it.owner == "C" && it.name != "constructor" }.map { it.name to it.type })
+    assertEquals(listOf("repo" to null, "made" to "new Thing", "extra" to null), file.decls.filter { it.owner == "C" && it.name != "constructor" }.map { it.name to it.type })
     assertEquals(listOf("api", "api", "C", null), file.decls.filter { it.name == "this" }.map { it.type }, "each method of the object has the object as its this, a function a this of its own")
     assertEquals(listOf("one" to SymbolKind.FUNCTION, "three" to SymbolKind.VARIABLE, "six" to SymbolKind.VARIABLE, "seven" to SymbolKind.FUNCTION),
                  file.decls.filter { it.scope == null && it.owner == null && it.name !in setOf("api", "C") }.map { it.name to it.kind })

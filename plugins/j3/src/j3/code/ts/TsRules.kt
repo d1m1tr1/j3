@@ -262,7 +262,15 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     // Where a type is asked for, a type of that name comes before a value of it.
     val local = (if (type) resolveLocal(file.symbols, Use(name, at, null, false, SymbolKind.TYPE)) else null) ?: resolveLocal(file.symbols, Use(name, at, null, false))
     // An interface is no value: where a value is asked for (`new A`), the value of that name is another declaration, not followed here.
-    if (local != null && value && local.kind == SymbolKind.INTERFACE) return unknown()
+    if (local != null && value) {
+      // Several things of one name (a value beside a type's other name): which of them the value is, is not followed here.
+      var sameName = 0
+      for (decl in file.symbols.decls) {
+        val scope = decl.scope
+        if (decl.name == name && decl.owner == null && (scope == null || at in scope)) sameName++
+      }
+      if (local.kind == SymbolKind.INTERFACE || sameName > 1) return unknown()
+    }
     if (local != null) return valueOf(Found(file.view, file.path, file.symbols, local), call)
     val brought = binding(file.symbols, name)
     if (brought != null) {
@@ -277,6 +285,8 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   /** The types a written type's name (`Repo`, `ns.Repo`) stands for, written at [at] of [file]. */
   private fun types(written: String, file: Place, at: Int, value: Boolean = false): List<Ref> {
     if (++followed > FOLLOWED_MAX) return unknown()
+    // A value kept from `new X` is of what the value X makes, not of a type of that name.
+    if (written.startsWith("new ")) return types(written.substring(4), file, at, value = true)
     val parts = written.split('.')
     var refs = named(parts[0], file, at, false, type = parts.size == 1 && !value, value = value && parts.size == 1)
     for (part in parts.drop(1).take(CHAIN_STEPS)) refs = follow(refs, part)

@@ -113,25 +113,30 @@ fun tsConfigFor(file: String, configs: Map<String, TsPaths>): TsPaths? {
   return TsPaths(base, paths, null)
 }
 
-private val CONDITIONS = listOf("types", "import", "default", "require", "node", "browser", "module")
+/** The conditions that hold for an `import`, and for a CommonJS `require`. As Node has it, the first of an object's conditions that holds is taken, in the order they are written. */
+private val CONDITIONS = setOf("types", "import", "module", "browser", "node", "default")
+private val REQUIRE_CONDITIONS = setOf("types", "require", "node", "default")
 
-/** What a `require` takes: its own condition before the general one, and what is said for `import` only when nothing else is there. */
-private val REQUIRE_CONDITIONS = listOf("types", "require", "default", "node", "browser", "module", "import")
-
-private fun condition(value: Any?, depth: Int, order: List<String>): String? = when {
-  depth > 8 -> null
-  value is String -> value
-  value is List<*> -> value.take(TARGETS_MAX).firstNotNullOfOrNull { condition(it, depth + 1, order) }
-  value is Map<*, *> -> order.firstNotNullOfOrNull { name -> if (name in value) condition(value[name], depth + 1, order) else null }
-  else -> null
+private fun condition(value: Any?, depth: Int, holds: Set<String>): String? {
+  if (depth > 8) return null
+  if (value is String) return value
+  if (value is List<*>) return value.take(TARGETS_MAX).firstNotNullOfOrNull { condition(it, depth + 1, holds) }
+  if (value is Map<*, *>) {
+    var looked = 0
+    for ((name, inner) in value) {
+      if (looked++ > PATHS_MAX) break
+      if (name in holds) condition(inner, depth + 1, holds)?.let { return it }
+    }
+  }
+  return null
 }
 
 /**
  * The file a `package.json` gives for [subpath] (`.` for the package itself, `./feature/x` for a path into it), as
  * written there: through `exports` (a string, the subpaths, one `*`, the conditions `types`, `import`, `default`
  * and their like), else `types`, `module`, `main`. With `exports`, a subpath that is not exported is null; without,
- * a path into the package is that path. For a CommonJS `require` ([require]) the condition `require` comes before
- * `default`, and `import` last; the fields outside `exports` are then `types`, `main`, `module`.
+ * a path into the package is that path. For a CommonJS `require` ([require]) the condition `require` holds and
+ * `import` does not, so what is exported for `import` alone is null; the fields outside `exports` are then `types`, `main`, `module`.
  */
 fun packageEntry(packageJson: String, subpath: String, require: Boolean = false): String? {
   val root = jsonObject(packageJson) ?: return null

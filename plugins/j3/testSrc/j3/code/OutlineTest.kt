@@ -61,6 +61,12 @@ class OutlineTest {
   }
 
   @Test
+  fun `a result written in braces is part of the function's line, its body is not`() {
+    val rows = outline(TsParser.parse("function f(): { x: number } { return { x: 1 } }\nfunction g(a: { b: string }): void {}\n", "a.ts"))
+    assertEquals(listOf("func f(): { x: number } 1", "func g(a: { b: string }): void 2"), shape(rows))
+  }
+
+  @Test
   fun `filtered as typed, a member keeps its owner above it`() {
     val text = "package store\n\ntype Store struct{ links int }\n\nfunc (s *Store) Resolve(id string) {}\n\nfunc (s *Store) expire() {}\n\nvar ErrExpired = 1\n\nfunc New(path string) *Store { return nil }\n"
     val rows = outline(GoParser.parse(text, "store.go"))

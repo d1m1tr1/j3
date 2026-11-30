@@ -371,4 +371,36 @@ class PhpRulesTest {
     assertTrue(found is Resolution.Candidates, "found $found")
     assertEquals(setOf(2, 3), (found as Resolution.Candidates).targets.map { it.decl.line }.toSet())
   }
+
+  @Test
+  fun `two classes of one file that differ only in case are a list, and an arrow function's parameter given another value loses its type`() {
+    val twice = mapOf("a.php" to "<?php\nif (${d}flag) { class Foo {} } else { class foo {} }\nnew Foo(1);\nnew foo(2);\nfunction Go() {}\nif (${d}flag) { function go() {} }\nGo(3);\n")
+    assertEquals(2, (click(twice, "a.php", "Foo(1)", "Foo") as Resolution.Candidates).total)
+    assertEquals(2, (click(twice, "a.php", "foo(2)", "foo") as Resolution.Candidates).total)
+    assertEquals(2, (click(twice, "a.php", "Go(3)", "Go") as Resolution.Candidates).total)
+    val arrow = mapOf("a.php" to "<?php\nclass A { function m() {} }\nclass B { function m() {} }\n${d}f = fn(B ${d}x) => [${d}x = new A, ${d}x->m(1)];\n")
+    val found = click(arrow, "a.php", "m(1)", "m")
+    assertTrue(found is Resolution.Candidates, "found $found")
+  }
+
+  @Test
+  fun `many namespaces in one file take time in proportion`() {
+    fun measure(count: Int): Long {
+      val body = StringBuilder("<?php\n")
+      for (i in 0 until count) body.append("namespace N").append(i).append(" { class Foo {} }\n")
+      val files = mapOf("many.php" to body.toString(), "a.php" to "<?php\nnew \\N7\\Foo(1);\n")
+      val view = indexOfTexts("/p", files) { PhpParser }
+      val text = files.getValue("a.php")
+      val symbols = PhpParser.parse(text, "a.php")
+      val started = System.nanoTime()
+      val found = resolve(listOf(view), "a.php", symbols, offsetOf(text, "Foo(1)", "Foo"), PhpRules, IndexLimits())
+      assertEquals(2, (found as Resolution.Exact).target.decl.line - 7, "found $found")
+      return (System.nanoTime() - started) / 1_000_000
+    }
+    measure(500)
+    val small = measure(3_000)
+    val large = measure(12_000)
+    println("j3 nav php namespaces: a click among 12,000 namespaces of one file in $large ms (among 3,000: $small ms)")
+    assertTrue(large <= maxOf(400, small * 12), "took $large ms against $small ms")
+  }
 }

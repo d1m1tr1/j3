@@ -241,4 +241,20 @@ class TsRulesTest {
     // The returned object has no name, so its own `m` is no member the index holds: the list is the class's, and it is a list.
     assertEquals(setOf(2), (inner as Resolution.Candidates).targets.map { it.decl.line }.toSet())
   }
+
+  @Test
+  fun `a type's other name is no value after new, a value kept from new is that value, a number as a stated result`() {
+    val alias = mapOf("a.ts" to "class B { m() {} }\nclass C { m() {} }\nconst A = C\ntype A = B\nnew A().m(1)\n")
+    val found = click(alias, "a.ts", "m(1)", "m")
+    assertTrue(found is Resolution.Candidates, "found $found")
+    val kept = mapOf("a.ts" to "class B { m() {} }\nconst A = B\ninterface A { m(): void }\nconst a = new A()\na.m(2)\n")
+    val later = click(kept, "a.ts", "m(2)", "m")
+    assertTrue(later is Resolution.Candidates, "found $later")
+    val plain = mapOf("a.ts" to "class B { m() {} }\nconst b = new B()\nb.m(3)\nclass K { f = new B()\n  g() { this.f.m(4) } }\n")
+    assertEquals("a.ts:1", place(click(plain, "a.ts", "m(3)", "m")), "a class that is the only thing of its name is followed as before")
+    assertEquals("a.ts:1", place(click(plain, "a.ts", "m(4)", "m")))
+    val number = mapOf("a.ts" to "class Outer {\n  m() {}\n  f() {\n    return {\n      m() {},\n      if(): 0 { this.m(5); return 0 }\n    }\n  }\n}\n")
+    val inner = click(number, "a.ts", "this.m(5)", "m")
+    assertTrue(inner is Resolution.Candidates, "found $inner")
+  }
 }

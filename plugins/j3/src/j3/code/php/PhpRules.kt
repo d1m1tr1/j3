@@ -263,6 +263,29 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
   /** Whether a vendored package claims the namespace of the class last looked for. */
   private var vendorHolds = false
 
+  /** The namespace statements of the files looked into, read once each: where they start and what they name. */
+  private val namespaces = java.util.IdentityHashMap<FileSymbols, Pair<IntArray, List<String>>>()
+
+  /** As [namespaceAt], for a file whose many declarations are asked for one after another. */
+  private fun namespaceOf(file: FileSymbols, offset: Int): String {
+    val (starts, names) = namespaces.getOrPut(file) {
+      val marks = file.imports.filter { it.alias == PHP_NAMESPACE }.sortedBy { it.start }
+      IntArray(marks.size) { marks[it].start } to marks.map { it.target }
+    }
+    var low = 0
+    var high = starts.size - 1
+    var found = -1
+    while (low <= high) {
+      val middle = (low + high) ushr 1
+      if (starts[middle] <= offset) {
+        found = middle
+        low = middle + 1
+      }
+      else high = middle - 1
+    }
+    return if (found < 0) "" else names[found]
+  }
+
   private fun target(found: Found): Target = Target(found.view.root, found.path, found.decl)
   private fun key(found: Found): Triple<String, String, Int> = Triple(found.view.root, found.path, found.decl.start)
 
@@ -282,7 +305,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
       for (target in view.namedAnyCase(name)) {
         if (langOf(target.relative) != Lang.PHP || !wanted(target.decl.kind) || !sameName(target.decl.kind, target.decl.name, name)) continue
         val file = view.file(target.relative) ?: continue
-        if (topLevel(file, target.decl) && (namespace == null || sameAsciiCase(namespaceAt(file, target.decl.start), namespace))) out += Found(view, target.relative, file, target.decl)
+        if (topLevel(file, target.decl) && (namespace == null || sameAsciiCase(namespaceOf(file, target.decl.start), namespace))) out += Found(view, target.relative, file, target.decl)
       }
     }
     return out
@@ -318,7 +341,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
         for (path in paths) {
           val file = view.vendored(path) ?: continue
           for (decl in file.decls) {
-            if (sameAsciiCase(decl.name, name) && isType(decl.kind) && topLevel(file, decl) && sameAsciiCase(namespaceAt(file, decl.start), namespace)) out += Found(view, path, file, decl)
+            if (sameAsciiCase(decl.name, name) && isType(decl.kind) && topLevel(file, decl) && sameAsciiCase(namespaceOf(file, decl.start), namespace)) out += Found(view, path, file, decl)
           }
         }
       }

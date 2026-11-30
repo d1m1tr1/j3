@@ -324,7 +324,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       if (p(k, '<')) depth++
       else if (p(k, '>')) depth = maxOf(0, depth - 1)
       else if (depth == 0 && (p(k, ',') || p(k, '='))) break
-      else if (p(k, '{') && k > from && (ident(k - 1) || p(k - 1, '>') || p(k - 1, ']') || p(k - 1, '}') || p(k - 1, ')') || string(k - 1))) break
+      else if (p(k, '{') && k > from && (ident(k - 1) || p(k - 1, '>') || p(k - 1, ']') || p(k - 1, '}') || p(k - 1, ')') || string(k - 1) || t[k - 1].kind == TokKind.NUMBER)) break
       k = if (opener(k)) after(k) else k + 1
     }
     return minOf(k, stop)
@@ -811,7 +811,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       else -> SymbolKind.VARIABLE
     }
     if (kind == SymbolKind.TYPE) classNames[value] = name to start
-    add(name, start, kind, null, null, if (kw(value, "new") && name(value + 1)) w(value + 1) else null, true)
+    add(name, start, kind, null, null, if (kw(value, "new") && name(value + 1)) "new " + w(value + 1) else null, true)
   }
 
   // ---- declarations
@@ -1067,7 +1067,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
           type = typeName(j + 1)
           j = typeEnd(j + 1, stop)
         }
-        else if (p(j, '=') && kw(j + 1, "new") && name(j + 2)) type = w(j + 2)
+        else if (p(j, '=') && kw(j + 1, "new") && name(j + 2)) type = "new " + w(j + 2)
         if (kw(k, "this")) declared[k] = true
         else {
           declare(k, SymbolKind.PARAMETER, null, scope, type)
@@ -1172,7 +1172,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
             objectOf(value, w(single), t[single].start)
           }
           !stated && kw(value, "new") && name(value + 1) -> {
-            type = if (dot(value + 2) && ident(value + 3)) w(value + 1) + "." + w(value + 3) else w(value + 1)
+            type = "new " + (if (dot(value + 2) && ident(value + 3)) w(value + 1) + "." + w(value + 3) else w(value + 1))
             read = true
           }
         }
@@ -1209,7 +1209,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
     val owner = thisOwners.lastOrNull() ?: return
     if (owner.kind != CLASS || owner.members?.add(w(i + 2)) != true) return
     val value = i + 4
-    add(w(i + 2), t[i + 2].start, SymbolKind.FIELD, owner.owner, null, if (kw(value, "new") && name(value + 1)) w(value + 1) else null, true)
+    add(w(i + 2), t[i + 2].start, SymbolKind.FIELD, owner.owner, null, if (kw(value, "new") && name(value + 1)) "new " + w(value + 1) else null, true)
   }
 
   private fun memberDecl(frame: Frame, at: Int, kind: SymbolKind, type: String?) {
@@ -1297,7 +1297,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
     var kind = SymbolKind.FIELD
     if (p(e, '=')) {
       if (functionAt(e + 1)) kind = SymbolKind.METHOD
-      else if (type == null && !p(k, ':') && kw(e + 1, "new") && name(e + 2)) type = w(e + 2)
+      else if (type == null && !p(k, ':') && kw(e + 1, "new") && name(e + 2)) type = "new " + w(e + 2)
     }
     val field = p(k, ':') || p(k, '=') || semi(k) || p(k, ',') || k >= frame.close
     if (nameAt >= 0 && field) memberDecl(frame, nameAt, kind, type)
@@ -1334,7 +1334,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
         else valueDecl(w(i), t[i].start, value)
       }
       else if (top.owner != null) {
-        add(w(i), t[i].start, if (functionAt(value)) SymbolKind.METHOD else SymbolKind.FIELD, top.owner, null, if (kw(value, "new") && name(value + 1)) w(value + 1) else null, true)
+        add(w(i), t[i].start, if (functionAt(value)) SymbolKind.METHOD else SymbolKind.FIELD, top.owner, null, if (kw(value, "new") && name(value + 1)) "new " + w(value + 1) else null, true)
       }
       return true
     }

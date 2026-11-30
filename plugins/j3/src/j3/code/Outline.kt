@@ -44,6 +44,7 @@ private fun closeOf(head: String, open: Int): Int {
     '(' -> ')'
     '[' -> ']'
     '<' -> '>'
+    '{' -> '}'
     else -> return -1
   }
   var depth = 0
@@ -77,9 +78,22 @@ private fun signatureRange(decl: Decl, lang: Lang?): IntRange? {
   if (k >= head.length || head[k] != '(') return null
   val close = closeOf(head, k)
   if (close < 0) return from until head.length
+  // A result written in braces (`): { x: number } {`) is no body.
+  var search = close + 1
+  var colon = search
+  while (colon < head.length && head[colon] == ' ') colon++
+  if (colon < head.length && head[colon] == ':') {
+    var brace = colon + 1
+    while (brace < head.length && head[brace] == ' ') brace++
+    if (brace < head.length && head[brace] == '{') {
+      val end = closeOf(head, brace)
+      if (end < 0) return from until head.length
+      search = end + 1
+    }
+  }
   var stop = head.length
   for (marker in BODY_MARKS) {
-    val found = head.indexOf(marker, close + 1)
+    val found = head.indexOf(marker, search)
     if (found in 0 until stop) stop = found
   }
   return from until stop

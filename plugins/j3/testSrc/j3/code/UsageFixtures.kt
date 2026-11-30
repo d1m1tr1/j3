@@ -23,7 +23,7 @@ internal fun offsetAt(text: String, line: Int, column: Int): Int {
 internal fun runUsages(lang: String, views: List<IndexView>, rows: List<U>, texts: Map<String, Map<String, String>>, parser: LanguageParser, rules: CrossFile) {
   val home = views.first()
   val wide = IndexLimits(maxCandidates = 100_000)
-  fun same(a: Target, b: Target) = a.root == b.root && a.relative == b.relative && a.decl.start == b.decl.start
+  fun same(a: Target, b: Target) = a.root == b.root && a.relative == b.relative && a.decl == b.decl
   fun viewsFrom(root: String) = listOf(views.first { it.root == root }) + views.filter { it.root != root }
   val parsed = HashMap<Pair<String, String>, FileSymbols>()
   fun symbolsOf(root: String, path: String) = parsed.getOrPut(root to path) { parser.parse(texts.getValue(root).getValue(path), path) }
@@ -39,8 +39,12 @@ internal fun runUsages(lang: String, views: List<IndexView>, rows: List<U>, text
       problems += "row $index (${row.file} '${row.at}' on '${row.on}') does not click to one declaration: ${describe(found)}"
       continue
     }
-    val target = found.target
-    val result = usages(views, target, { rules })
+    val clicked = found.target
+    val result = usages(views, clicked, { rules })
+    // A click on `this` lands on the mark at its class's start: what is searched then is the class.
+    val inside = clicked.decl.kind == SymbolKind.PARAMETER && clicked.decl.name in INSIDE_WORDS
+    val target = if (!inside) clicked
+    else Target(clicked.root, clicked.relative, symbolsOf(clicked.root, clicked.relative).decls.first { it.start == clicked.decl.start && it.kind != SymbolKind.PARAMETER && it.kind != SymbolKind.IMPORT })
     val seen = HashSet<Triple<String, String, Int>>()
     for (group in result.groups) for (hit in group.hits) {
       val body = texts.getValue(hit.root).getValue(hit.relative)

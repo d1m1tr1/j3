@@ -62,7 +62,11 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (use.member) return null
   var best: Decl? = null
   var ofFile = 0
+  // PHP meets a class or a function in any case: two of the file that differ only in that are either of them.
+  val anyCase = symbols.lang == Lang.PHP && (use.role == SymbolKind.TYPE || use.role == SymbolKind.INTERFACE || use.role == SymbolKind.FUNCTION)
+  var inAnyCase = 0
   for (decl in symbols.decls) {
+    if (anyCase && decl.scope == null && decl.owner == null && fitsRole(decl.kind, use.role) && sameAsciiCase(decl.name, use.name)) inAnyCase++
     if (decl.name != use.name || decl.owner != null || !fitsRole(decl.kind, use.role)) continue
     val scope = decl.scope
     if (scope != null && use.start !in scope) continue
@@ -71,6 +75,7 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   }
   // A function or class the file declares twice (under a condition) is either of them: the language's rules list both.
   if (best != null && best.scope == null && ofFile > 1 && use.role != null) return null
+  if (best != null && best.scope == null && inAnyCase > 1) return null
   return best
 }
 

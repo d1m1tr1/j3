@@ -229,4 +229,54 @@ class UsagesTest {
     assertTrue(large <= 20_000, "took $large ms")
     assertTrue(large <= maxOf(400, small * 12), "four times the files took $large ms against $small ms")
   }
+
+  @Test
+  fun `a property made by a constructor's parameter and that parameter are two declarations`() {
+    val files = mapOf("a.ts" to "class C {\n  constructor(public x: number) { console.log(x) }\n}\nconst c = new C(1)\nc.x\n")
+    val view = indexOfTexts("/p", files) { TsParser }
+    val decls = view.file("a.ts")!!.decls.filter { it.name == "x" }
+    val field = decls.single { it.kind == SymbolKind.FIELD }
+    val parameter = decls.single { it.kind == SymbolKind.PARAMETER }
+    assertEquals(listOf("a.ts:5"), places(usages(listOf(view), Target("/p", "a.ts", field)), true))
+    assertEquals(listOf("a.ts:2"), places(usages(listOf(view), Target("/p", "a.ts", parameter)), true))
+  }
+
+  @Test
+  fun `more other names than are followed is said, and an import met by its package's own name is found`() {
+    val files = HashMap<String, String>()
+    files["m.ts"] = "export function f() {}\n"
+    for (i in 1..230) files["a$i.ts"] = "import { f as alias$i } from './m'\nalias$i()\n"
+    val view = indexOfTexts("/p", files) { TsParser }
+    val result = usages(listOf(view), Target("/p", "m.ts", view.named("f").single().decl))
+    assertTrue(result.partial, "some of the names it goes under were not followed: the counts are not the whole")
+    assertTrue(result.certain >= 300, "found ${result.certain}")
+
+    val go = mapOf(
+      "go.mod" to "module example.com/p\n",
+      "lib/lib.go" to "package special\n\nfunc F() {}\n",
+      "main.go" to "package main\n\nimport \"example.com/p/lib\"\n\nfunc main() {\n\tspecial.F()\n\tspecial.F()\n}\n",
+    )
+    val goView = indexOfTexts("/p", go) { GoParser }
+    val import = target(goView, go, "main.go", "special.F()", "special", GoParser, GoRules)
+    assertEquals(SymbolKind.IMPORT, import.decl.kind)
+    assertEquals(listOf("main.go:6", "main.go:7"), places(usages(listOf(goView), import), true))
+  }
+
+  @Test
+  fun `what can no longer be read is not counted, and what can fills the list`() {
+    val files = HashMap<String, String>()
+    files["a/def.go"] = "package a\n\nfunc used() {}\n"
+    for (i in 1..3) files["a/f$i.go"] = "package a\n\nfunc f$i() {\n" + "\tused()\n".repeat(300) + "}\n"
+    val view = indexOfTexts("/p", files) { GoParser }
+    val used = Target("/p", "a/def.go", view.named("used").single().decl)
+    val none = usages(listOf(view), used, textOf = { _, _ -> null })
+    assertEquals(0, none.total)
+    assertEquals(0, none.shown)
+    assertFalse(none.cut)
+    val some = usages(listOf(view), used, textOf = { _, path -> if (path == "a/f1.go") null else files[path] })
+    assertEquals(500, some.shown, "the files that can be read fill the list")
+    assertEquals(600, some.total)
+    assertTrue(some.cut)
+    assertEquals(listOf("a/f2.go", "a/f3.go"), some.groups.map { it.relative })
+  }
 }

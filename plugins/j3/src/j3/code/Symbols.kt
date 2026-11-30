@@ -33,6 +33,7 @@ enum class SymbolKind { FUNCTION, METHOD, TYPE, INTERFACE, CONSTANT, VARIABLE, F
  * method, field or class constant belongs to. [scope] is the range of offsets in which a local name is seen; null for
  * a name of the file level. [head] is the declaring line, trimmed, at most 200 characters. [type] is the name of the
  * value's type where the file states it (`Store`, `store.Store`), without pointers and type arguments; else null.
+ * In TypeScript and JavaScript a value kept from `new X` has `new X` there: X is then a value, not a type's name.
  * For a function it is the type of its result where stated, for a type the one it is made of or extends. What else
  * a type takes its members from (interfaces, traits) are declarations of kind IMPORT owned by it, their [type] the
  * name as written; they are never among the names an index gives.

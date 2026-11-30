@@ -160,12 +160,14 @@ fun usages(
   val folds = foldsCase(lang, decl.kind)
   val names = HashSet<String>()
   names += decl.name
-  if (!local && !memberOfType(decl)) otherNames(seen, lang, names, folds)
+  var partial = false
+  if (!local && !memberOfType(decl)) partial = !otherNames(seen, lang, names, folds)
+  // A Go import is met by its package's own name where that is not the last part of its path: every plain name of the file is asked.
+  val anyName = decl.kind == SymbolKind.IMPORT && lang == Lang.GO
   val folded = if (folds) names.mapTo(HashSet()) { asciiLower(it) } else null
 
   val raw = ArrayList<Raw>()
   var looked = 0
-  var partial = false
   search@ for ((index, view) in seen.withIndex()) {
     if (local && view.root != wanted.root) continue
     val paths = if (local) listOf(wanted.relative) else view.paths().sorted()
@@ -177,7 +179,8 @@ fun usages(
       val home = view.root == wanted.root && path == wanted.relative
       for (use in symbols.uses) {
         val name = written(use)
-        if (!(name in names || (folded != null && asciiLower(name) in folded)) || (home && use.start == decl.start)) continue
+        val fits = name in names || (folded != null && asciiLower(name) in folded) || (anyName && !use.member)
+        if (!fits || (home && use.start == decl.start)) continue
         if (looked++ >= examined) {
           partial = true
           break@search
@@ -197,7 +200,9 @@ fun usages(
  */
 private fun means(views: List<IndexView>, path: String, symbols: FileSymbols, use: Use, rules: CrossFile?, wanted: Target): Boolean? {
   val decl = wanted.decl
-  fun same(target: Target): Boolean = target.root == wanted.root && target.relative == wanted.relative && target.decl.start == decl.start && target.decl.name == decl.name
+  // Two declarations may stand at one place (a constructor's parameter and the property it makes): the kind and the owner tell them apart.
+  fun same(target: Target): Boolean = target.root == wanted.root && target.relative == wanted.relative && target.decl.start == decl.start &&
+                                      target.decl.name == decl.name && target.decl.kind == decl.kind && target.decl.owner == decl.owner
   resolveLocal(symbols, use)?.let { return if (same(Target(views[0].root, path, it))) true else null }
   return when (val ruled = rules?.targets(views, path, symbols, use)) {
     // What `resolve` lists here is every declaration of the use's own name in the language, a member only for a use after a dot.
@@ -216,8 +221,9 @@ private fun means(views: List<IndexView>, path: String, symbols: FileSymbols, us
  * Adds to [names] the other names the declaration goes under: what an import or a passing-on calls it (`import
  * { make as create }`, `export { inner as outer }`, a default import, PHP's `use Repo as R`), followed as far as
  * re-exports are. Whether a use under such a name really means the declaration is still for the rules to say.
+ * False when there are more such names than are followed: then some usages are not found.
  */
-private fun otherNames(views: List<IndexView>, lang: Lang?, names: HashSet<String>, folds: Boolean) {
+private fun otherNames(views: List<IndexView>, lang: Lang?, names: HashSet<String>, folds: Boolean): Boolean {
   val have = if (folds) names.mapTo(HashSet()) { asciiLower(it) } else names
   repeat(ALIAS_ROUNDS) {
     var grew = false
@@ -226,65 +232,79 @@ private fun otherNames(views: List<IndexView>, lang: Lang?, names: HashSet<Strin
       val symbols = view.file(path) ?: continue
       for (import in symbols.imports) {
         for ((given, imported) in import.names) {
-          if (names.size >= ALIAS_NAMES) return
           val part = imported.substringAfterLast('\\')
           if (given in names || !(if (folds) asciiLower(part) in have else part in have)) continue
+          if (names.size >= ALIAS_NAMES) return false
           names += given
           if (folds) have += asciiLower(given)
           grew = true
         }
       }
     }
-    if (!grew) return
+    if (!grew) return true
   }
+  return true
 }
 
-/** The result as it is shown: the certain ones first, cut at [limit], each with its line read from the file as it is now. */
+/**
+ * The result as it is shown: the certain ones first, cut at [limit], each with its line read from the file as it is
+ * now. A use that no longer stands where the index has it is left out and not counted, and the next ones take its
+ * place; files are read only until the list is full, so what lies beyond it is counted as the index has it.
+ */
 private fun shown(views: List<SearchView>, raw: List<Raw>, name: String, owner: String?, textOf: ((String, String) -> String?)?, limit: Int, partial: Boolean): UsageResult {
   val ordered = raw.filter { it.certain } + raw.filter { !it.certain }
-  val kept = ordered.take(maxOf(0, limit))
-  // The lines of the shown ones, a file at a time; what no longer stands there is left out and not counted.
+  val ofFile = HashMap<Pair<Int, String>, ArrayList<Raw>>()
+  for (one in raw) ofFile.getOrPut(one.view to one.path) { ArrayList() } += one
+  val checked = HashMap<Pair<Int, String>, Map<Raw, UsageHit>>()
   val gone = HashSet<Raw>()
-  val hits = HashMap<Raw, UsageHit>()
-  val byFile = LinkedHashMap<Pair<Int, String>, ArrayList<Raw>>()
-  for (one in kept) byFile.getOrPut(one.view to one.path) { ArrayList() } += one
-  for ((key, ofFile) in byFile) {
-    val view = views[key.first]
-    val text = if (textOf != null) textOf(view.root, key.second) else view.inner.read(key.second)
-    if (text == null) {
-      gone += ofFile
-      continue
+  val perFile = LinkedHashMap<Triple<Int, String, Boolean>, ArrayList<UsageHit>>()
+  var listed = 0
+  for (one in ordered) {
+    val key = one.view to one.path
+    var hits = checked[key]
+    if (hits == null && listed < limit) {
+      hits = lines(views[one.view], one.path, ofFile.getValue(key), textOf)
+      checked[key] = hits
     }
-    var line = 1
-    var lineStart = 0
-    var at = 0
-    for (one in ofFile.sortedBy { it.use.start }) {
-      val start = one.use.start
-      if (start < at || start > text.length || !text.startsWith(one.use.name, start)) {
-        gone += one
-        continue
-      }
-      while (at < start) {
-        if (text[at] == '\n') {
-          line++
-          lineStart = at + 1
-        }
-        at++
-      }
-      hits[one] = hit(view.root, key.second, text, one, line, lineStart)
+    if (hits == null) continue
+    val hit = hits[one]
+    if (hit == null) gone += one
+    else if (listed < limit) {
+      perFile.getOrPut(Triple(one.view, one.path, one.certain)) { ArrayList() } += hit
+      listed++
     }
   }
   val counted = ordered.filter { it !in gone }
   val counts = HashMap<Triple<Int, String, Boolean>, Int>()
   for (one in counted) counts.merge(Triple(one.view, one.path, one.certain), 1, Int::plus)
-  val perFile = LinkedHashMap<Triple<Int, String, Boolean>, ArrayList<UsageHit>>()
-  for (one in kept) hits[one]?.let { perFile.getOrPut(Triple(one.view, one.path, one.certain)) { ArrayList() } += it }
-  val groups = perFile.map { (key, ofFile) ->
-    UsageFile(views[key.first].root, key.second, key.third, ofFile.sortedWith(compareBy({ it.line }, { it.column })), counts[key] ?: ofFile.size)
+  val groups = perFile.map { (key, hits) ->
+    UsageFile(views[key.first].root, key.second, key.third, hits.sortedWith(compareBy({ it.line }, { it.column })), counts[key] ?: hits.size)
   }
   val certain = counted.count { it.certain }
   val files = counted.mapTo(HashSet()) { it.view to it.path }.size
-  return UsageResult(name, owner, groups, certain, counted.size - certain, files, counted.size > groups.sumOf { it.hits.size }, partial)
+  return UsageResult(name, owner, groups, certain, counted.size - certain, files, counted.size > listed, partial)
+}
+
+/** The uses of one file that still stand where the index has them, each with its line; none when the file cannot be read. */
+private fun lines(view: SearchView, path: String, uses: List<Raw>, textOf: ((String, String) -> String?)?): Map<Raw, UsageHit> {
+  val text = (if (textOf != null) textOf(view.root, path) else view.inner.read(path)) ?: return emptyMap()
+  val out = HashMap<Raw, UsageHit>()
+  var line = 1
+  var lineStart = 0
+  var at = 0
+  for (one in uses.sortedBy { it.use.start }) {
+    val start = one.use.start
+    if (start < at || start > text.length || !text.startsWith(one.use.name, start)) continue
+    while (at < start) {
+      if (text[at] == '\n') {
+        line++
+        lineStart = at + 1
+      }
+      at++
+    }
+    out[one] = hit(view.root, path, text, one, line, lineStart)
+  }
+  return out
 }
 
 private fun hit(root: String, relative: String, text: String, one: Raw, line: Int, lineStart: Int): UsageHit {
