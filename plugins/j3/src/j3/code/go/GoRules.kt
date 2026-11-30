@@ -199,6 +199,14 @@ private class GoContext(private val views: List<IndexView>, private val from: St
   private val dir = from.substringBeforeLast('/', "")
   private val unit = symbols.unit ?: ""
 
+  /** Set when a reading of what stands before the dot was lost: a declaration that states no type, or more readings than are followed. Then nothing is exact. */
+  private var unsure = false
+
+  private fun followed(refs: List<Ref>): List<Ref> {
+    if (refs.size > REFS_MAX) unsure = true
+    return refs.take(REFS_MAX)
+  }
+
   private val modules: Map<String, GoModule> by lazy {
     val found = ArrayList<Pair<String, GoModule>>()
     for (view in views) {
@@ -274,7 +282,7 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     val key = written.endsWith("{}")
     val parts = written.removeSuffix("{}").split('.')
     var refs: List<Ref> = head(parts[0], use.start)
-    for (k in 1 until parts.size) refs = refs.flatMap { step(it, parts[k]) }.take(REFS_MAX)
+    for (k in 1 until parts.size) refs = followed(refs.flatMap { step(it, parts[k]) })
     if (refs.isEmpty()) return everyMember(use.name)
     val found = ArrayList<Member>()
     var certain = true
@@ -301,7 +309,7 @@ private class GoContext(private val views: List<IndexView>, private val from: St
         else -> everyMember(use.name)
       }
     }
-    return answer(use.name, distinct, certain && outside == null)
+    return answer(use.name, distinct, certain && outside == null && !unsure)
   }
 
   private fun declared(type: TypeRef): Boolean = files(type.view, type.dir, type.unit).any { file ->
@@ -347,15 +355,22 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     return topLevel(ownPackage(), name).flatMap {
       if (it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE) listOf(TypeRef(home, dir, name, unit))
       else typeRefs(it.decl.type, home, dir, it.file.symbols, unit)
-    }.take(REFS_MAX)
+    }.let { followed(it) }
   }
 
   /** The type a name like `Store` or `store.Store` means, written in a [file] of the package [unit] in [folder] of [view]. */
   private fun typeRefs(type: String?, view: IndexView, folder: String, file: FileSymbols, unit: String?): List<Ref> {
-    if (type == null) return emptyList()
+    if (type == null) {
+      unsure = true
+      return emptyList()
+    }
     val dot = type.indexOf('.')
     if (dot < 0) return listOf(TypeRef(view, folder, type, unit))
-    val import = importNamed(file, type.substring(0, dot)) ?: return emptyList()
+    val import = importNamed(file, type.substring(0, dot))
+    if (import == null) {
+      unsure = true
+      return emptyList()
+    }
     return when (val ref = imported(import)) {
       is PackageRef -> listOf(TypeRef(ref.view, ref.dir, type.substring(dot + 1), null))
       else -> listOf(ref)

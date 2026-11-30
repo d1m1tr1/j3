@@ -48,7 +48,12 @@ private const val CHAIN_MAX = 8
 private const val ELSE_SEARCH = 2_000
 
 /** One open bracket while walking: where it ends, and for a block the end of its scope and the names declared in it. */
-private class Frame(val kind: Int, val close: Int, val scopeEnd: Int, val litType: String?, val elemType: String?, var names: HashSet<String>?)
+private class Frame(val kind: Int, val close: Int, val scopeEnd: Int, val litType: String?, val elemType: String?, var names: HashSet<String>?) {
+  /** For the body of a function literal: the header that was open around it, taken up again when the body ends. */
+  var outer: HeaderState? = null
+}
+
+private class HeaderState(val depth: Int, val decls: List<Int>, val names: HashSet<String>?)
 
 private class GoFile(private val text: String) {
   private val lexed = goLex(text)
@@ -210,6 +215,12 @@ private class GoFile(private val text: String) {
       while (stack.isNotEmpty() && stack.last().close <= i) {
         val gone = stack.removeLast()
         if (gone.kind == BLOCK) blocks.removeLast()
+        gone.outer?.let {
+          header = it.depth
+          headerDecls.clear()
+          headerDecls += it.decls
+          headerNames = it.names
+        }
         lastClosed = gone.close
         lastClosedKind = gone.kind
       }
@@ -260,9 +271,18 @@ private class GoFile(private val text: String) {
           val nested = top != null && top.kind == LITERAL && (p(i - 1, '{') || p(i - 1, ',') || p(i - 1, ':'))
           val looksLiteral = name(i - 1) || p(i - 1, ']') || afterType
           // In a header Go itself reads `x {` and `T {` as the body; only a literal of a slice, array or map type can stand there bare.
-          val bracketed = p(i - 1, ']') || afterType || (name(i - 1) && bracketBefore(i - 1))
+          val bracketed = afterType || (name(i - 1) && bracketBefore(i - 1))
           when {
-            registered == FUNC_BODY -> Frame(BLOCK, end[i], endOffset(i), null, null, bodyNames[i] ?: HashSet()).let { stack += it; blocks += it }
+            registered == FUNC_BODY -> Frame(BLOCK, end[i], endOffset(i), null, null, bodyNames[i] ?: HashSet()).let {
+              if (header >= 0) {
+                it.outer = HeaderState(header, ArrayList(headerDecls), headerNames)
+                header = -1
+                headerDecls.clear()
+                headerNames = null
+              }
+              stack += it
+              blocks += it
+            }
             registered == TYPE_DONE -> stack += Frame(TYPE_BODY, end[i], 0, null, null, null)
             kw(i - 1, "struct") -> {
               structFields(i, null)
@@ -327,7 +347,7 @@ private class GoFile(private val text: String) {
     while (guard++ < 64 && closed[e] && kw(end[e] + 1, "else")) {
       var j = end[e] + 2
       val stop = minOf(n, j + ELSE_SEARCH)
-      while (j < stop && !(p(j, '{') && !(t[j - 1].end == t[j].start && (name(j - 1) || p(j - 1, ']'))))) j = if (opener(j)) after(j) else j + 1
+      while (j < stop && !(p(j, '{') && !(t[j - 1].end == t[j].start && name(j - 1) && bracketBefore(j - 1)))) j = if (opener(j)) after(j) else j + 1
       if (j >= stop || !p(j, '{')) break
       e = j
     }

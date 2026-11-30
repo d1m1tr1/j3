@@ -159,8 +159,8 @@ fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Targ
     val home = enclosing(old, was)
     found = found.filter { candidate ->
       val now = enclosing(fresh, candidate)
-      if (home == null || now == null) home == null && now == null
-      else home.name == now.name && home.kind == now.kind && home.owner == now.owner
+      // Two locals of nameless functions cannot be told to be in the same one: then it is not found again.
+      home != null && now != null && home.name == now.name && home.kind == now.kind && home.owner == now.owner
     }
   }
   val nearest = found.minByOrNull { abs(it.line - was.line) } ?: return null

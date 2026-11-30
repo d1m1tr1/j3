@@ -150,4 +150,24 @@ class GoRulesTest {
     val files = mapOf("a.go" to "package p\n\nvar L int\n\nfunc f() {\nL:\n\tfor {\n\t\tbreak L\n\t}\n}\n")
     assertEquals(Resolution.Nothing, click(files, "a.go", "break L", "L"))
   }
+
+  @Test
+  fun `a body after an index, after a tight else if, and a header around a function literal`() {
+    val indexed = mapOf("a.go" to "package p\n\nvar x int\n\nfunc f(flags []bool) {\n\tif flags[0]{ x := 1; _ = x }\n\tuse(x)\n}\n")
+    assertEquals("var x int", exactHead(click(indexed, "a.go", "use(x)", "x")))
+    val chained = mapOf("a.go" to "package p\n\nvar x int\n\nfunc f() {\n\tif x := 1; false {} else if true{ use(x) }\n}\n")
+    assertEquals("if x := 1; false {} else if true{ use(x) }", exactHead(click(chained, "a.go", "use(x)", "x")))
+    val literal = mapOf("a.go" to "package p\n\nvar x int\n\nfunc f() {\n\tif x := func() int { if true {} ; return 1 }(); x > 0 {\n\t\t_ = x\n\t}\n\tuse(x)\n}\n")
+    assertEquals("var x int", exactHead(click(literal, "a.go", "use(x)", "x")))
+  }
+
+  @Test
+  fun `a value whose other declaration states no type is not certain`() {
+    val files = mapOf(
+      "common.go" to "package p\n\ntype A struct{ F int }\n\ntype B struct{ F int }\n\nfunc makeB() B { return B{} }\n\nfunc use() { _ = v.F }\n",
+      "v_linux.go" to "package p\n\nvar v A\n",
+      "v_windows.go" to "package p\n\nvar v = makeB()\n",
+    )
+    assertTrue(click(files, "common.go", "_ = v.F", "F") is Resolution.Candidates)
+  }
 }

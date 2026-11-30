@@ -182,4 +182,11 @@ class ResolveTest {
     assertEquals(5, relocate(target, shifted, old)?.decl?.line)
     assertNull(relocate(target, symbols(decl("renamed", start = 20, line = 4), local(40, 5)), old))
   }
+
+  @Test
+  fun `a local of a nameless function is not found again by guessing`() {
+    fun local(start: Int, line: Int) = Decl("x", SymbolKind.VARIABLE, null, start, line, start..start + 30, false, "x := 1")
+    val old = symbols(local(30, 3), local(120, 8))
+    assertNull(relocate(Target("/p", "a.go", old.decls[0]), symbols(local(120, 8)), old))
+  }
 }
