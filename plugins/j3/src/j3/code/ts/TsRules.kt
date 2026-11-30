@@ -268,10 +268,10 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   }
 
   /** The types a written type's name (`Repo`, `ns.Repo`) stands for, written at [at] of [file]. */
-  private fun types(written: String, file: Place, at: Int): List<Ref> {
+  private fun types(written: String, file: Place, at: Int, value: Boolean = false): List<Ref> {
     if (++followed > FOLLOWED_MAX) return unknown()
     val parts = written.split('.')
-    var refs = named(parts[0], file, at, false, type = parts.size == 1)
+    var refs = named(parts[0], file, at, false, type = parts.size == 1 && !value)
     for (part in parts.drop(1).take(CHAIN_STEPS)) refs = follow(refs, part)
     return refs
   }
@@ -360,7 +360,8 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   }
 
   private fun head(written: String, at: Int): List<Ref> {
-    if (written.startsWith("new ")) return types(written.substring(4), here, at)
+    // After `new` stands a value: a class, or a variable that holds one, which is not followed.
+    if (written.startsWith("new ")) return types(written.substring(4), here, at, value = true)
     val call = written.endsWith("()")
     val name = written.removeSuffix("()")
     if (name == "this" || name == "super") {
@@ -378,11 +379,16 @@ private class TsContext(private val views: List<IndexView>, private val from: St
 
   /** A name after a dot, a name inside an import's braces, an attribute of a JSX component. */
   fun member(use: Use): Resolution {
+    if (use.name == "this" && use.qualifier == null) {
+      // `this` itself: the class or object it is, where that is known.
+      val owner = head("this", use.start).singleOrNull() as? TypeRef ?: return Resolution.Nothing
+      return Resolution.Exact(target(owner.found))
+    }
     val before = use.qualifier ?: return every(use.name)
     if (before.startsWith("import(") && before.endsWith(")")) {
       val specifier = before.substring(7, before.length - 1)
       val module = moduleOf(here, specifier) ?: return missing(specifier)
-      return answer(use.name, exports(module, use.name), !lost)
+      return exported(use.name, exports(module, use.name))
     }
     var refs: List<Ref>
     val steps: List<String>
@@ -429,6 +435,12 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     }
   }
 
+  /** The answer for a name a module exports: what was found, or the module outside the roots it is passed on from. */
+  private fun exported(name: String, found: List<Found>): Resolution {
+    val beyond = passedFrom
+    return if (found.isEmpty() && beyond != null) Resolution.Outside(beyond) else answer(name, found, !lost)
+  }
+
   /** Every member of that name in every root: what is shown when the type before the dot is not known. */
   private fun every(name: String): Resolution {
     val found = ArrayList<Found>()
@@ -449,9 +461,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     val brought = binding(symbols, use.name)
     if (brought != null) {
       val module = moduleOf(here, brought.first) ?: return missing(brought.first)
-      val found = exports(module, brought.second)
-      val beyond = passedFrom
-      return if (found.isEmpty() && beyond != null) Resolution.Outside(beyond) else answer(use.name, found, !lost)
+      return exported(use.name, exports(module, brought.second))
     }
     return if (use.name in GLOBALS) Resolution.Outside(use.name) else null
   }

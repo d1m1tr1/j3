@@ -304,4 +304,20 @@ class PhpRulesTest {
     files["other/vendor/w/q/src/C.php"] = "<?php\nnamespace P;\nclass C {}\n"
     assertTrue(click(files, "a.php", "C();", "C") !is Resolution.Exact)
   }
+
+  @Test
+  fun `a reference to a function's own parameter inside an arrow function, and parent beside too many folders`() {
+    val classes = "class A { function m() {} }\nclass B { function m() {} }\n"
+    val files = mapOf("a.php" to "<?php\n$classes${d}factory = fn(${d}x) => function (B ${d}x) {\n    ${d}change = function () use (&${d}x) { ${d}x = new A; };\n    ${d}change();\n    ${d}x->m();\n};\n")
+    assertTrue(click(files, "a.php", "${d}change();\n    ${d}x->m()", "m") !is Resolution.Exact)
+    val many = HashMap<String, String>()
+    many["composer.json"] = "{}"
+    many["a.php"] = "<?php\nclass D extends \\P\\C {\n    function make() { return new parent(); }\n}\n"
+    many["vendor/v/p/composer.json"] = "{\"autoload\":{\"psr-4\":{\"P\\\\\":[" + (1..9).joinToString(",") { "\"s$it/\"" } + "]}}}"
+    for (i in 1..9) many["vendor/v/p/s$i/C.php"] = "<?php\nnamespace P;\nclass C {}\n"
+    many["other/composer.json"] = "{}"
+    many["other/vendor/w/q/composer.json"] = "{\"autoload\":{\"psr-4\":{\"P\\\\\":\"src/\"}}}"
+    many["other/vendor/w/q/src/C.php"] = "<?php\nnamespace P;\nclass C {}\n"
+    assertTrue(click(many, "a.php", "new parent()", "parent") !is Resolution.Exact)
+  }
 }

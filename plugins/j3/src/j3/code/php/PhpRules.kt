@@ -586,7 +586,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
       "parent" -> {
         val of = self(at) ?: return Resolution.Nothing
         val found = parents(of)
-        if (found.isNotEmpty()) return answer(written, found)
+        if (found.isNotEmpty()) return answer(written, found, !lost)
         val known = outside ?: return Resolution.Nothing
         return if (known in BUILTIN_CLASSES || !(vendorHolds || own(known, at))) Resolution.Outside(known) else Resolution.Nothing
       }

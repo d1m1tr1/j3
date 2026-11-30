@@ -194,4 +194,17 @@ class TsRulesTest {
     assertTrue(found is Resolution.Candidates)
     assertTrue(took <= 3_000) { "took $took ms" }
   }
+
+  @Test
+  fun `a value after new, a method named by a reserved word, a key named case, a click inside the import`() {
+    val alias = mapOf("a.ts" to "interface A { m(): void }\nclass B { m() {} }\nconst A = B\nnew A().m()\n")
+    assertTrue(click(alias, "a.ts", "new A().m()", "m") !is Resolution.Exact)
+    val reserved = mapOf("a.ts" to "class Outer {\n  m() {}\n  f() {\n    const obj = {\n      m() {},\n      delete() { return this.m() },\n    }\n    return {\n      case: {\n        m() { return this.m() }\n      },\n      default: { if() { return this.m() } },\n    }\n  }\n}\n")
+    assertEquals("a.ts:5", place(click(reserved, "a.ts", "delete() { return this.m() }", "m")))
+    assertTrue(click(reserved, "a.ts", "m() { return this.m() }\n", "this.m") !is Resolution.Exact)
+    assertTrue(click(reserved, "a.ts", "m() { return this.m() }\n", "m() }") !is Resolution.Exact)
+    assertTrue(click(reserved, "a.ts", "if() { return this.m() }", "m") !is Resolution.Exact)
+    val barrel = mapOf("barrel.ts" to "export { x } from 'external-package'\n", "use.ts" to "import { x } from './barrel'\nx\n")
+    assertEquals(Resolution.Outside("external-package"), click(barrel, "use.ts", "{ x }", "x"))
+  }
 }

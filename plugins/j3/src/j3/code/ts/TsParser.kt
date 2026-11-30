@@ -79,6 +79,9 @@ private val STATEMENT_WORDS = setOf(
   "const", "let", "var", "function", "class", "import", "export", "return", "if", "for", "while", "do", "switch", "try", "throw", "break", "continue", "interface", "enum",
 )
 
+/** Words that stand before parentheses and a block in a statement. */
+private val STATEMENT_HEADS = setOf("if", "for", "while", "switch", "catch", "with", "function")
+
 private const val GROUP = 0
 private const val BLOCK = 1
 private const val FUNC = 2
@@ -509,7 +512,9 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
     var k = colon - 1
     var steps = 0
     while (k >= 0 && steps++ < 16) {
-      if (kw(k, "case") || kw(k, "default")) return !dot(k - 1)
+      // `case x:` has something between; `case:` alone, and `default:` among an object's keys, are keys.
+      if (kw(k, "case")) return k < colon - 1 && !dot(k - 1)
+      if (kw(k, "default")) return k == colon - 1 && stack.lastOrNull()?.kind != OBJECT
       if (semi(k) || p(k, '{') || p(k, '}') || p(k, '?') || p(k, ',') || p(k, '(')) return false
       k--
     }
@@ -1335,8 +1340,19 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
     }
     var params = k
     if (p(k, '<')) angleClose(k).let { if (it > 0) params = it }
-    // A method written short. No reserved word is taken for one: `if (x) {` in a block that was read as an object is a statement.
-    if (!reserved(i) && p(params, '(') && closed[params] && (p(after(params), '{') || p(after(params), ':'))) {
+    val short = p(params, '(') && closed[params] && (p(after(params), '{') || p(after(params), ':'))
+    if (short && t[i].end - t[i].start <= 8 && w(i) in STATEMENT_HEADS) {
+      // `if (x) {` in a block that was read as an object is a statement, not a method called `if`: its condition declares nothing.
+      // Were it a method after all, its `this` would be its object: no other one is let into it.
+      val body = after(params)
+      if (p(body, '{') && thisOwners.isNotEmpty()) {
+        val start = t[i].start
+        braces[body] = Brace(BLOCK, noThis = true)
+        decls += Decl("this", SymbolKind.PARAMETER, null, start, lines.lineOf(start), start..maxOf(start, endOffset(body)), false, lines.head(start), null)
+      }
+      return false
+    }
+    if (short) {
       declared[i] = true
       consumed[params] = true
       var j = after(params)
@@ -1403,7 +1419,8 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       }
       if (word.length <= 10) {
         if (word in RESERVED) {
-          if (word == "this") out += Use(word, tok.start, null, false)
+          // `this` is left to the rules (a member of nothing): the scopes alone would open the `this` of no type that hides a class's.
+          if (word == "this") out += Use(word, tok.start, null, true)
           continue
         }
         if (word in CONTEXTUAL) {
