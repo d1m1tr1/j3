@@ -189,12 +189,15 @@ private class GoFileAt(val view: IndexView, val path: String, val symbols: FileS
 private sealed interface Ref
 private class PackageRef(val view: IndexView, val dir: String) : Ref
 private class OutsideRef(val path: String) : Ref
-private class TypeRef(val view: IndexView, val dir: String, val name: String) : Ref
+
+/** A type by its package and name. [unit] is the package clause it is looked for under; null takes the package as an importer sees it. */
+private class TypeRef(val view: IndexView, val dir: String, val name: String, val unit: String?) : Ref
 private class Member(val file: GoFileAt, val decl: Decl)
 
 private class GoContext(private val views: List<IndexView>, private val from: String, private val symbols: FileSymbols) {
   private val home = views[0]
   private val dir = from.substringBeforeLast('/', "")
+  private val unit = symbols.unit ?: ""
 
   private val modules: Map<String, GoModule> by lazy {
     val found = ArrayList<Pair<String, GoModule>>()
@@ -232,20 +235,17 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     return goFilesIn(view, folder).isNotEmpty() || vendoredFilesIn(view, folder).isNotEmpty()
   }
 
-  /** The files of a folder. [unit] picks one package clause; null takes the package as an importer sees it, without its tests. */
-  private fun files(view: IndexView, folder: String, unit: String?, all: Boolean = false): List<GoFileAt> {
+  /** The files of one package of a folder. [unit] picks a package clause; null takes the package as an importer sees it, without its tests. */
+  private fun files(view: IndexView, folder: String, unit: String?): List<GoFileAt> {
     val indexed = goFilesIn(view, folder).mapNotNull { path -> view.file(path)?.let { GoFileAt(view, path, it) } }
     val found = indexed.ifEmpty { vendoredFilesIn(view, folder).mapNotNull { path -> view.vendored(path)?.let { GoFileAt(view, path, it) } } }
-    return when {
-      all -> found
-      unit != null -> found.filter { it.symbols.unit == unit }
-      else -> found.filter { !it.path.endsWith("_test.go") && it.symbols.unit?.endsWith("_test") != true }
-    }
+    return if (unit != null) found.filter { it.symbols.unit == unit }
+    else found.filter { !it.path.endsWith("_test.go") && it.symbols.unit?.endsWith("_test") != true }
   }
 
   private fun target(file: GoFileAt, decl: Decl): Target = Target(file.view.root, file.path, decl)
 
-  private fun ownPackage(): List<GoFileAt> = files(home, dir, symbols.unit ?: "").filter { it.path != from }
+  private fun ownPackage(): List<GoFileAt> = files(home, dir, unit).filter { it.path != from }
 
   private fun topLevel(files: List<GoFileAt>, name: String): List<Member> {
     val out = ArrayList<Member>()
@@ -255,26 +255,63 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     return out
   }
 
-  private fun answer(name: String, found: List<Member>): Resolution? = when (found.size) {
-    0 -> null
-    1 -> Resolution.Exact(target(found[0].file, found[0].decl))
+  private fun answer(name: String, found: List<Member>, certain: Boolean = true): Resolution? = when {
+    found.isEmpty() -> null
+    found.size == 1 && certain -> Resolution.Exact(target(found[0].file, found[0].decl))
     else -> found.map { target(it.file, it.decl) }.let { Resolution.Candidates(name, ordered(it), it.size) }
   }
 
   fun plain(use: Use): Resolution? =
     answer(use.name, topLevel(ownPackage(), use.name)) ?: if (use.name in PREDECLARED) Resolution.Outside(use.name) else null
 
+  /**
+   * A name after a dot, or a key of a literal (`T{}` as its qualifier). Every reading of what stands before it is
+   * followed (one name can be declared twice under build constraints); only when all of them lead to one and the
+   * same declaration is the answer exact.
+   */
   fun member(use: Use): Resolution? {
-    val qualifier = use.qualifier ?: return everyMember(use.name)
-    val parts = qualifier.split('.')
-    var at: Ref? = head(parts[0], use.start)
-    for (k in 1 until parts.size) at = at?.let { step(it, parts[k]) }
-    return when (val ref = at) {
-      null -> everyMember(use.name)
-      is OutsideRef -> Resolution.Outside(ref.path)
-      is PackageRef -> answer(use.name, topLevel(files(ref.view, ref.dir, null), use.name)) ?: Resolution.Nothing
-      is TypeRef -> answer(use.name, members(ref, use.name, 0)) ?: everyMember(use.name)
+    val written = use.qualifier ?: return everyMember(use.name)
+    val key = written.endsWith("{}")
+    val parts = written.removeSuffix("{}").split('.')
+    var refs: List<Ref> = head(parts[0], use.start)
+    for (k in 1 until parts.size) refs = refs.flatMap { step(it, parts[k]) }.take(REFS_MAX)
+    if (refs.isEmpty()) return everyMember(use.name)
+    val found = ArrayList<Member>()
+    var certain = true
+    var outside: String? = null
+    for (ref in refs) {
+      val here = when (ref) {
+        is OutsideRef -> {
+          outside = ref.path
+          continue
+        }
+        is PackageRef -> topLevel(files(ref.view, ref.dir, null), use.name)
+        is TypeRef -> members(ref, use.name, 0).let { all -> if (key) all.filter { it.decl.kind == SymbolKind.FIELD } else all }
+      }
+      if (here.isEmpty()) certain = false
+      found += here
     }
+    val distinct = found.distinctBy { Triple(it.file.view.root, it.file.path, it.decl.start) }
+    if (distinct.isEmpty()) {
+      return when {
+        refs.all { it is OutsideRef } -> Resolution.Outside(outside ?: use.name)
+        // A literal of a known type that has no such field is a map's or an array's: its key is a plain name.
+        key && refs.all { it is TypeRef && declared(it) } -> keyAsName(use) ?: everyMember(use.name)
+        refs.all { it is PackageRef } -> Resolution.Nothing
+        else -> everyMember(use.name)
+      }
+    }
+    return answer(use.name, distinct, certain && outside == null)
+  }
+
+  private fun declared(type: TypeRef): Boolean = files(type.view, type.dir, type.unit).any { file ->
+    file.symbols.decls.any { it.name == type.name && it.scope == null && it.owner == null && (it.kind == SymbolKind.TYPE || it.kind == SymbolKind.INTERFACE) }
+  }
+
+  private fun keyAsName(use: Use): Resolution? {
+    val plainUse = Use(use.name, use.start, null, false)
+    resolveLocal(symbols, plainUse)?.let { return Resolution.Exact(Target(home.root, from, it)) }
+    return plain(plainUse)
   }
 
   private fun importNamed(file: FileSymbols, name: String): Import? =
@@ -286,53 +323,61 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     return PackageRef(view, relative)
   }
 
-  /** What the first name of a chain is: a local value, an import, or a name of the package. */
-  private fun head(name: String, at: Int): Ref? {
+  /** What the first name of a chain can be: a local value's type, an import, or a name of the package (each of its declarations). */
+  private fun head(name: String, at: Int): List<Ref> {
     val local = resolveLocal(symbols, Use(name, at, null, false))
     if (local != null) {
       return when (local.kind) {
-        SymbolKind.IMPORT -> importNamed(symbols, name)?.let { imported(it) }
-        SymbolKind.TYPE, SymbolKind.INTERFACE -> TypeRef(home, dir, name)
-        else -> typeRef(local.type, home, dir, symbols)
+        SymbolKind.IMPORT -> listOfNotNull(importNamed(symbols, name)?.let { imported(it) })
+        // A type declared inside a function: its members are not indexed, and it is not the package's type of that name.
+        SymbolKind.TYPE, SymbolKind.INTERFACE -> if (local.scope != null) emptyList() else listOf(TypeRef(home, dir, name, unit))
+        else -> {
+          val type = local.type
+          if (type != null && '.' !in type && resolveLocal(symbols, Use(type, at, null, false))?.scope != null) emptyList()
+          else typeRefs(type, home, dir, symbols, unit)
+        }
       }
     }
     // A package whose name is not the last element of its path is known by the package clause of its files.
     for (import in symbols.imports) {
       if (import.alias != null) continue
       val ref = imported(import) as? PackageRef ?: continue
-      if (files(ref.view, ref.dir, null).firstOrNull()?.symbols?.unit == name) return ref
+      if (files(ref.view, ref.dir, null).firstOrNull()?.symbols?.unit == name) return listOf(ref)
     }
-    val found = topLevel(ownPackage(), name).firstOrNull() ?: return null
-    return when (found.decl.kind) {
-      SymbolKind.TYPE, SymbolKind.INTERFACE -> TypeRef(home, dir, name)
-      else -> typeRef(found.decl.type, home, dir, found.file.symbols)
-    }
+    return topLevel(ownPackage(), name).flatMap {
+      if (it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE) listOf(TypeRef(home, dir, name, unit))
+      else typeRefs(it.decl.type, home, dir, it.file.symbols, unit)
+    }.take(REFS_MAX)
   }
 
-  /** The type a name like `Store` or `store.Store` means, written in a file of [folder] of [view]. */
-  private fun typeRef(type: String?, view: IndexView, folder: String, file: FileSymbols): Ref? {
-    if (type == null) return null
+  /** The type a name like `Store` or `store.Store` means, written in a [file] of the package [unit] in [folder] of [view]. */
+  private fun typeRefs(type: String?, view: IndexView, folder: String, file: FileSymbols, unit: String?): List<Ref> {
+    if (type == null) return emptyList()
     val dot = type.indexOf('.')
-    if (dot < 0) return TypeRef(view, folder, type)
-    val import = importNamed(file, type.substring(0, dot)) ?: return null
+    if (dot < 0) return listOf(TypeRef(view, folder, type, unit))
+    val import = importNamed(file, type.substring(0, dot)) ?: return emptyList()
     return when (val ref = imported(import)) {
-      is PackageRef -> TypeRef(ref.view, ref.dir, type.substring(dot + 1))
-      else -> ref
+      is PackageRef -> listOf(TypeRef(ref.view, ref.dir, type.substring(dot + 1), null))
+      else -> listOf(ref)
     }
   }
 
-  private fun step(ref: Ref, name: String): Ref? = when (ref) {
-    is OutsideRef -> ref
-    is PackageRef -> topLevel(files(ref.view, ref.dir, null), name).firstOrNull()?.let {
-      if (it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE) TypeRef(ref.view, ref.dir, name)
-      else typeRef(it.decl.type, ref.view, ref.dir, it.file.symbols)
+  private fun step(ref: Ref, name: String): List<Ref> = when (ref) {
+    is OutsideRef -> listOf(ref)
+    is PackageRef -> topLevel(files(ref.view, ref.dir, null), name).flatMap {
+      if (it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE) listOf(TypeRef(ref.view, ref.dir, name, null))
+      else typeRefs(it.decl.type, ref.view, ref.dir, it.file.symbols, null)
     }
-    is TypeRef -> members(ref, name, 0).firstOrNull()?.let { typeRef(it.decl.type, it.file.view, it.file.path.substringBeforeLast('/', ""), it.file.symbols) }
+    is TypeRef -> members(ref, name, 0).flatMap { typeRefs(it.decl.type, it.file.view, it.file.path.substringBeforeLast('/', ""), it.file.symbols, unitOf(it.file, ref)) }
   }
+
+  /** The package clause to go on with from a member's file: the type's own while it stays in the type's package. */
+  private fun unitOf(file: GoFileAt, type: TypeRef): String? =
+    if (file.view === type.view && file.path.substringBeforeLast('/', "") == type.dir) type.unit else null
 
   /** The fields and methods called [name] of a type: its own, else those of the types it embeds or is an alias of. */
   private fun members(type: TypeRef, name: String, depth: Int): List<Member> {
-    val all = files(type.view, type.dir, null, all = true)
+    val all = files(type.view, type.dir, type.unit)
     val own = ArrayList<Member>()
     for (file in all) for (decl in file.symbols.decls) if (decl.owner == type.name && decl.name == name && decl.scope == null) own += Member(file, decl)
     if (own.isNotEmpty() || depth >= EMBED_DEPTH) return own
@@ -342,9 +387,10 @@ private class GoContext(private val views: List<IndexView>, private val from: St
       val embedded = decl.owner == type.name && decl.kind == SymbolKind.FIELD && inner.substringAfterLast('.') == decl.name
       val alias = decl.owner == null && decl.scope == null && decl.kind == SymbolKind.TYPE && decl.name == type.name
       if (!embedded && !alias) continue
-      val next = typeRef(inner, file.view, type.dir, file.symbols) as? TypeRef ?: continue
-      if (next.name == type.name && next.dir == type.dir && next.view === type.view) continue
-      through += members(next, name, depth + 1)
+      for (next in typeRefs(inner, file.view, type.dir, file.symbols, type.unit)) {
+        if (next !is TypeRef || (next.name == type.name && next.dir == type.dir && next.view === type.view)) continue
+        through += members(next, name, depth + 1)
+      }
     }
     return through
   }
@@ -373,5 +419,6 @@ private class GoContext(private val views: List<IndexView>, private val from: St
   private companion object {
     const val MODULES_MAX = 200
     const val IMPORTS_MAX = 100
+    const val REFS_MAX = 8
   }
 }

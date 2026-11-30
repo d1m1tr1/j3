@@ -58,6 +58,9 @@ private class GoFile(private val text: String) {
   /** For an opening bracket: the index of its closer, or of the token at which it was cut off (then [closed] is false). */
   private val end = IntArray(n) { -1 }
   private val closed = BooleanArray(n)
+
+  /** For every token: the index of the end of statement that follows it at its own depth (groups are stepped over), or [n]. */
+  private val stmtEnd = IntArray(n + 1)
   private var broken = lexed.open
   private val lines = Lines(text)
   private val decls = ArrayList<Decl>()
@@ -148,6 +151,8 @@ private class GoFile(private val text: String) {
     }
     if (top > 0) broken = true
     while (top > 0) end[stack[--top]] = n
+    stmtEnd[n] = n
+    for (i in n - 1 downTo 0) stmtEnd[i] = if (semi(i)) i else if (opener(i)) stmtEnd[minOf(n, after(i))] else stmtEnd[i + 1]
   }
 
   private fun declare(i: Int, kind: SymbolKind, owner: String?, scope: IntRange?, type: String?) {
@@ -183,11 +188,10 @@ private class GoFile(private val text: String) {
   }
 
   /** The index after the statement or spec that holds [from]: past its end of statement, never beyond [stop]. */
-  private fun skipSpec(from: Int, stop: Int): Int {
-    var k = from
-    while (k < stop && !semi(k)) k = if (opener(k)) after(k) else k + 1
-    return minOf(stop, k) + 1
-  }
+  private fun skipSpec(from: Int, stop: Int): Int = minOf(stop, stmtEnd[minOf(from, n)]) + 1
+
+  /** The offset at which the statement that holds token [i] ends: from there on a name it declares is seen. */
+  private fun stmtOffset(i: Int): Int = stmtEnd[minOf(maxOf(i, 0), n)].let { if (it < n) t[it].start else text.length }
 
   // ---- the walk: declarations are found and marked; uses are read off afterwards.
 
@@ -231,8 +235,12 @@ private class GoFile(private val text: String) {
           else -> {
             val top = stack.lastOrNull()
             if (top != null && top.kind == LITERAL && top.close > i && p(i + 1, ':') && (p(i - 1, '{') || p(i - 1, ',')) && name(i)) {
-              if (top.litType != null) keyOf[i] = top.litType
+              // Whether the type is a struct is not known here: the rules look, and `T{}` tells them it is a key.
+              if (top.litType != null) keyOf[i] = top.litType + "{}"
               else if (top.elemType == null) keyOf[i] = ""
+            }
+            else if (top != null && top.kind == BLOCK && p(i + 1, ':') && name(i) && (i == 0 || semi(i - 1) || p(i - 1, '{') || p(i - 1, '}'))) {
+              declared[i] = true  // a label: its own kind of name, never a use of a value
             }
           }
         }
@@ -251,6 +259,8 @@ private class GoFile(private val text: String) {
           val afterType = lastClosed == i - 1 && lastClosedKind == TYPE_BODY
           val nested = top != null && top.kind == LITERAL && (p(i - 1, '{') || p(i - 1, ',') || p(i - 1, ':'))
           val looksLiteral = name(i - 1) || p(i - 1, ']') || afterType
+          // In a header Go itself reads `x {` and `T {` as the body; only a literal of a slice, array or map type can stand there bare.
+          val bracketed = p(i - 1, ']') || afterType || (name(i - 1) && bracketBefore(i - 1))
           when {
             registered == FUNC_BODY -> Frame(BLOCK, end[i], endOffset(i), null, null, bodyNames[i] ?: HashSet()).let { stack += it; blocks += it }
             registered == TYPE_DONE -> stack += Frame(TYPE_BODY, end[i], 0, null, null, null)
@@ -263,11 +273,14 @@ private class GoFile(private val text: String) {
               stack += Frame(TYPE_BODY, end[i], 0, null, null, null)
             }
             nested -> stack += Frame(LITERAL, end[i], 0, top?.elemType, null, null)
-            header == stack.size && !(tight && looksLiteral) -> {
+            header == stack.size && !(tight && bracketed) -> {
               val scopeEnd = chainEnd(i)
-              for (index in headerDecls) decls[index] = decls[index].let { it.copy(scope = it.start..maxOf(it.start, scopeEnd)) }
+              for (index in headerDecls) decls[index] = decls[index].let {
+                val first = minOf(it.scope?.first ?: it.start, tok.start)
+                it.copy(scope = first..maxOf(first, scopeEnd))
+              }
               headerDecls.clear()
-              Frame(BLOCK, end[i], endOffset(i), null, null, headerNames ?: HashSet()).let { stack += it; blocks += it }
+              Frame(BLOCK, end[i], endOffset(i), null, null, HashSet()).let { stack += it; blocks += it }
               headerNames = null
               header = -1
             }
@@ -278,6 +291,13 @@ private class GoFile(private val text: String) {
       }
       i++
     }
+  }
+
+  /** Whether the type name at [i] (`T` or `pkg.T`, a `*` before it) follows a closing bracket: `[]T`, `map[K]T`. */
+  private fun bracketBefore(i: Int): Boolean {
+    var before = if (p(i - 1, '.') && name(i - 2)) i - 3 else i - 1
+    if (p(before, '*')) before--
+    return p(before, ']')
   }
 
   /** The frame of the composite literal whose brace is at [i]: the type its keys are fields of, or the type of its elements. */
@@ -330,6 +350,8 @@ private class GoFile(private val text: String) {
     val names = headerNames ?: block?.names ?: return
     val scopeEnd = block?.scopeEnd ?: text.length
     val type = if (found.size == 1) valueType(at + 1) else null
+    // Seen from the end of its statement on, so the right side still means what the name meant before.
+    val seenFrom = minOf(stmtOffset(at), maxOf(scopeEnd, t[at].end))
     for (index in found.asReversed()) {
       val name = w(index)
       if (name == "_") {
@@ -337,7 +359,7 @@ private class GoFile(private val text: String) {
         continue
       }
       if (!names.add(name)) continue
-      declare(index, SymbolKind.VARIABLE, null, t[index].start..maxOf(t[index].start, scopeEnd), type)
+      declare(index, SymbolKind.VARIABLE, null, seenFrom..maxOf(seenFrom, scopeEnd), type)
       headerDecls?.add(decls.size - 1)
     }
   }
@@ -406,8 +428,9 @@ private class GoFile(private val text: String) {
       p(k, '=') -> if (names.size == 1) valueType(k + 1) else null
       else -> typeName(k)
     }
+    val seenFrom = stmtOffset(k)
     for (index in names) {
-      declare(index, kind, null, scopeFrom(index, block), type)
+      declare(index, kind, null, if (block == null) null else minOf(seenFrom, block.scopeEnd).let { it..maxOf(it, block.scopeEnd) }, type)
       block?.names?.add(w(index))
     }
     return skipSpec(k, stop)
@@ -631,6 +654,7 @@ private class GoFile(private val text: String) {
       if (tok.kind != TokKind.IDENT || declared[i]) continue
       val name = w(i)
       if (name == "_" || goKeyword(name)) continue
+      if (kw(i - 1, "break") || kw(i - 1, "continue") || kw(i - 1, "goto")) continue
       val key = keyOf[i]
       out += when {
         key != null -> Use(name, tok.start, key.ifEmpty { null }, true)

@@ -150,11 +150,11 @@ class GoParserTest {
     assertEquals(null to true, use("Save").qualifier to use("Save").member)
     assertEquals(null to true, use("Name").qualifier to use("Name").member)
     assertEquals("pkg" to true, use("Max").qualifier to use("Max").member)
-    assertEquals("Store" to true, use("db", 1).qualifier to use("db", 1).member, "a key of a struct literal is a member of its type")
-    assertEquals("Store" to true, use("hits").qualifier to use("hits").member)
+    assertEquals("Store{}" to true, use("db", 1).qualifier to use("db", 1).member, "a key of a literal says which type's literal")
+    assertEquals("Store{}" to true, use("hits").qualifier to use("hits").member)
     assertEquals(null to false, use("h").qualifier to use("h").member)
     assertEquals(null to false, use("key").qualifier to use("key").member, "a key of a map literal is a plain name")
-    assertEquals("pkg.Item" to true, use("Name", 1).qualifier to use("Name", 1).member)
+    assertEquals("pkg.Item{}" to true, use("Name", 1).qualifier to use("Name", 1).member)
     assertEquals(null to false, use("n").qualifier to use("n").member)
   }
 
@@ -247,6 +247,7 @@ class GoParserTest {
     "func ", "func (s *Store) Save(", "type ", "struct {", "interface {", "var (", "const ", "import (", " := ", "if x := f(); x {", "for i := range ", "switch v := x.(type) {",
     "case ", "} else {", "map[string]", "[]T{", "&Store{", "a.b.c", "x, y", "\"str", "`raw", "'r", "/* c", "// c\n", "\n", "{", "}", "(", ")", "[", "]", ",", ";", ".", ":", "...", "<-", "*", "é", "\u0000",
     "package p\n", "return ", "go func() {", "defer ", "chan ", "T[int]", "0x1F", "1.5e+3", "\\", "_", "name: value,",
+    "var x ", "type x[T any] ", "if x {} else ", "x := ", "const c = ", "L: ", "func f(a int) ", "import \"a\" ", "struct { a int } ",
   )
 
   @Test
@@ -272,5 +273,38 @@ class GoParserTest {
     val seconds = (System.nanoTime() - started) / 1e9
     println("j3 nav speed go: ${files.size} files, ${bytes / 1_000} kB, ${"%.0f".format(files.size / seconds)} files/s, ${"%.1f".format(bytes / 1e6 / seconds)} MB/s, $names declarations")
     assertTrue(bytes / 1e6 / seconds > 1.0, "slower than 1 MB/s")
+  }
+
+  @Test
+  fun `a name is not seen in the value it is declared with`() {
+    val text = "package p\n\nvar x = 1\n\nfunc f() {\n\tx := x + 1\n\t_ = x\n\tvar y = y0(x)\n\tif z := x; z > 0 {\n\t\t_ = z\n\t}\n\tfor i, v := range list {\n\t\t_ = i + v\n\t}\n}\n"
+    val file = parse(text)
+    val local = file.decls.single { it.name == "x" && it.scope != null }
+    assertFalse(text.indexOf("x + 1") in local.scope!!, "the right side still means the outer x")
+    assertTrue(text.indexOf("_ = x") + 4 in local.scope!!)
+    assertFalse(text.indexOf("y0(x)") in file.one("y").scope!!)
+    val z = file.one("z")
+    assertTrue(text.indexOf("z > 0") in z.scope!!)
+    assertTrue(text.indexOf("_ = z") + 4 in z.scope!!)
+    assertTrue(text.indexOf("_ = i + v") + 4 in file.one("i").scope!!)
+    assertTrue(text.indexOf("_ = i + v") + 8 in file.one("v").scope!!)
+  }
+
+  @Test
+  fun `a header's name and a body's name of the same spelling are two`() {
+    val text = "package p\n\nfunc f(ok bool) {\n\tif x := 1; x > 0 {\n\t\tx, y := 2, 3\n\t\t_, _ = x, y\n\t}\n\tq := 1\n\tif ok{ q := 2; _ = q }\n\t_ = q\n}\n"
+    val file = parse(text)
+    assertEquals(2, file.decls.count { it.name == "x" })
+    val inner = file.decls.filter { it.name == "x" }.minByOrNull { it.scope!!.last - it.scope!!.first }!!
+    assertEquals(text.indexOf("x, y := 2"), inner.start)
+    assertEquals(2, file.decls.count { it.name == "q" }, "a brace right after a plain name in a header opens the body")
+  }
+
+  @Test
+  fun `a label is no use of a name, and a literal's key says that it is one`() {
+    val file = parse("package p\n\nvar L int\n\nfunc f() {\nL:\n\tfor {\n\t\tbreak L\n\t}\n\tgoto L\n\t_ = L\n\t_ = M{K: 1}\n}\n")
+    assertEquals(1, file.uses.count { it.name == "L" }, "only the plain use is one")
+    val key = file.uses.single { it.name == "K" }
+    assertEquals("M{}" to true, key.qualifier to key.member)
   }
 }

@@ -101,4 +101,53 @@ class GoRulesTest {
     val found = click(files, "b/b.go", "yaml.Load()", "Load")
     assertEquals("go-yaml/y.go", (found as Resolution.Exact).target.relative)
   }
+
+  private fun exactHead(found: Resolution): String? = (found as? Resolution.Exact)?.target?.decl?.head
+
+  @Test
+  fun `the right side of a short declaration still means the outer name`() {
+    val files = mapOf("a.go" to "package p\n\nvar x = 1\n\nfunc f() {\n\tx := x + 1\n\t_ = x\n}\n")
+    assertEquals("var x = 1", exactHead(click(files, "a.go", "x + 1", "x")))
+    assertEquals("x := x + 1", exactHead(click(files, "a.go", "_ = x", "x")))
+  }
+
+  @Test
+  fun `a key of a named map's literal is the constant, of a struct's the field`() {
+    val files = mapOf("a.go" to "package p\n\ntype M map[string]int\n\nconst K = \"key\"\n\nfunc (M) K() {}\n\ntype S struct{ K int }\n\nvar value = M{K: 1}\n\nvar other = S{K: 2}\n")
+    assertEquals("const K = \"key\"", exactHead(click(files, "a.go", "M{K: 1}", "K")))
+    assertEquals("type S struct{ K int }", exactHead(click(files, "a.go", "S{K: 2}", "K")))
+  }
+
+  @Test
+  fun `a type of the outside test package is not the package's type of that name`() {
+    val files = mapOf(
+      "a.go" to "package p\n\ntype Inner struct{}\n\nfunc (Inner) M() {}\n\ntype T struct{ Inner }\n\nfunc f(t T) { t.M() }\n",
+      "external_test.go" to "package p_test\n\ntype T struct{}\n\nfunc (T) M() {}\n",
+    )
+    val found = click(files, "a.go", "t.M()", "M") as Resolution.Exact
+    assertEquals("a.go", found.target.relative)
+  }
+
+  @Test
+  fun `a type declared inside a function is not taken for the package's`() {
+    val files = mapOf("a.go" to "package p\n\ntype T struct{ X int }\n\nfunc f() {\n\ttype T struct{ X string }\n\tvar t T\n\t_ = t.X\n}\n")
+    assertTrue(click(files, "a.go", "_ = t.X", "X") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `a value declared twice under build constraints gives both its types' members`() {
+    val files = mapOf(
+      "types.go" to "package p\n\ntype A struct{}\n\ntype B struct{}\n\nfunc (A) Save() {}\n\nfunc (B) Save() {}\n\nfunc f() { current.Save() }\n",
+      "current_linux.go" to "package p\n\nvar current A\n",
+      "current_windows.go" to "package p\n\nvar current B\n",
+    )
+    val found = click(files, "types.go", "current.Save()", "Save") as Resolution.Candidates
+    assertEquals(2, found.total)
+  }
+
+  @Test
+  fun `a label does not lead to a variable of its name`() {
+    val files = mapOf("a.go" to "package p\n\nvar L int\n\nfunc f() {\nL:\n\tfor {\n\t\tbreak L\n\t}\n}\n")
+    assertEquals(Resolution.Nothing, click(files, "a.go", "break L", "L"))
+  }
 }
