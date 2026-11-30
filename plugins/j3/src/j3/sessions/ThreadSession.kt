@@ -1703,7 +1703,7 @@ class ThreadSession(
    * [answerQuestion], when [allowed] says yes under the gate answers are given under: asked there, so that what it
    * looks at is as it is when the answer goes. A no leaves the question open. True when the agent was given the answer.
    */
-  private suspend fun answerQuestionIf(key: String, answers: Map<String, List<String>>?, allowed: () -> Boolean): Boolean = answerGate.withLock {
+  private suspend fun answerQuestionIf(key: String, answers: Map<String, List<String>>?, allowed: suspend () -> Boolean): Boolean = answerGate.withLock {
     if (!allowed()) return@withLock false
     val requestId = openQuestions.remove(key) ?: return@withLock false
     val connection = connection
@@ -1752,8 +1752,11 @@ class ThreadSession(
     val told = modeTold
     // Asked once more where the answer goes: the thread shows the mode, the agent took it, nothing told it another
     // mode since, and no Stop came. Else the question stays open, and the thread says what the agent did not take.
+    // Nor was the mode written again since the agent took it: a mode that the user picks meanwhile, also one that is
+    // picked and taken back, makes this answer one of an older mode, and it does not go.
     answerQuestionIf(key, answers) {
-      !stopRequested && store.get(threadId)?.permissionMode == after && told != null && told.mode == after && told.taken && modeTold === told
+      !stopRequested && store.get(threadId)?.permissionMode == after && told != null && told.mode == after && told.taken && modeTold === told &&
+      modeLock.withLock { modeRevision == told.revision }
     }
   }
 
@@ -1789,8 +1792,8 @@ class ThreadSession(
 
   private suspend fun switchAgentMode(connection: AgentConnection, atStart: Boolean): Boolean = agentModeOrder.withLock { tellAgentTheMode(connection, atStart) }
 
-  /** The last time the agent was told a mode: which mode of the thread, and whether the agent took it. */
-  private class ModeTold(val mode: PermissionMode, val taken: Boolean)
+  /** The last time the agent was told a mode: which mode of the thread, as which writing of it ([revision]), and whether the agent took it. */
+  private class ModeTold(val mode: PermissionMode, val taken: Boolean, val revision: Long)
   @Volatile private var modeTold: ModeTold? = null
 
   /** Call under [agentModeOrder]. False when the agent did not take the mode at the start, or the thread is gone. */
@@ -1801,7 +1804,7 @@ class ThreadSession(
       val (mode, revision) = modeLock.withLock { store.get(threadId)?.let { it.permissionMode to modeRevision } } ?: return false
       val agentMode = modeIdsNow()[mode] ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else {
         // This agent has no mode of its own for it: there is nothing to tell, and nothing it could refuse.
-        modeTold = ModeTold(mode, taken = true)
+        modeTold = ModeTold(mode, taken = true, revision = revision)
         true
       }
       val before = switchStarts(agentMode)
@@ -1817,7 +1820,7 @@ class ThreadSession(
       }
       // Noted also for a switch that was overtaken: the agent is where the switch left it, whatever the thread wants now.
       if (switched) agentIsIn(agentMode) else switchEnded(before)
-      modeTold = ModeTold(mode, switched)
+      modeTold = ModeTold(mode, switched, revision)
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
       if (modeLock.withLock { modeRevision != revision }) continue
       // Not for Supervised itself: there is no stricter mode to fall back to, and the notice below says what holds.

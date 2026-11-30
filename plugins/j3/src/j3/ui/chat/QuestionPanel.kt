@@ -144,7 +144,7 @@ fun questionHead(message: String, field: QuestionField?): QuestionHead {
   val label = field?.title?.takeIf { it !== asked && it.isNotBlank() && oneLine(it) && plainLine(it) != line }?.let { plainLine(it) }
   // Shown whole under the line: every text that the line and the label do not say in full.
   val more = listOfNotNull(message, field?.description, field?.title).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    .filter { text -> !oneLine(text) || (plainLine(text) != line && plainLine(text) != label) || (text != line && plainLine(text) == line && text != asked.trim()) }
+    .filter { text -> !oneLine(text) || (plainLine(text) != line && plainLine(text) != label) }
   return QuestionHead(line, label, more)
 }
 

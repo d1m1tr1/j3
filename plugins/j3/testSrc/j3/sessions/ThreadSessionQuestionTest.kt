@@ -196,6 +196,36 @@ class ThreadSessionQuestionTest {
   }
 
   @Test
+  fun `Answer and build does not answer when the mode is written again while the agent is told it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val (turn, open) = planning(f, PermissionMode.AUTO_ACCEPT_EDITS)
+      // The agent takes its time over the switch. Meanwhile the user goes back to Plan.
+      val probe = ReplayAgent.ModeProbe()
+      ReplayAgent.modeProbes[f.thread().sessionId!!] = probe
+      val build = launch { f.session.answerAndBuild(open.key, mapOf("question_0" to listOf("refuse"))) }
+      try {
+        withTimeout(10_000) { probe.reached.await() }
+        val back = launch { f.session.selectPermissionMode(PermissionMode.PLAN) }
+        withTimeout(10_000) { while (f.thread().permissionMode != PermissionMode.PLAN) delay(10) }
+        probe.release.complete(Unit)
+        build.join()
+        back.join()
+      }
+      finally {
+        probe.release.complete(Unit)
+        ReplayAgent.modeProbes.remove(f.thread().sessionId!!)
+      }
+      // The thread plans, and the question was not answered for a mode it no longer shows.
+      assertEquals(PermissionMode.PLAN, f.thread().permissionMode)
+      assertFalse(f.questions().single().resolved)
+      assertTrue(f.session.answerQuestion(open.key, mapOf("question_0" to listOf("refuse"))))
+      turn.join()
+      assertEquals("plan", f.modeAtAnswer())
+    }
+  }
+
+  @Test
   fun `Answer and build in a thread that is not in Plan mode changes nothing and answers nothing`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)
