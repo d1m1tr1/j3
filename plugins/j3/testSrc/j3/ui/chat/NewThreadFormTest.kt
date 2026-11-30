@@ -91,11 +91,12 @@ class NewThreadFormTest {
     assertEquals(false to "Check out a branch first: this checkout is on no branch", worktreeHalf(asked))
     assertEquals(true to "The agent works in a worktree of its own, on a new branch", worktreeHalf(choices(thread())))
     assertEquals(THIS_CHECKOUT, lockedRowText(asked).split(" · ")[1])
-    // On no branch: a repository that was read and names none. A git that was not read, and a folder that is no repository, are not that.
-    assertTrue(isDetached(isRepository = true, unread = false, current = null))
-    assertFalse(isDetached(isRepository = true, unread = false, current = "main"))
-    assertFalse(isDetached(isRepository = true, unread = true, current = null))
-    assertFalse(isDetached(isRepository = false, unread = false, current = null))
+    // On no branch: a repository that was read, of which git said so. A git that was not read, one that could not say, and a folder that is no repository, are not that.
+    assertTrue(isDetached(isRepository = true, unread = false, onNoBranch = true))
+    assertFalse(isDetached(isRepository = true, unread = false, onNoBranch = false))
+    assertFalse(isDetached(isRepository = true, unread = false, onNoBranch = null))
+    assertFalse(isDetached(isRepository = true, unread = true, onNoBranch = true))
+    assertFalse(isDetached(isRepository = false, unread = false, onNoBranch = true))
   }
 
   @Test

@@ -99,6 +99,19 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `a checkout is on no branch only when git says so, and a read that failed says neither`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    assertEquals(false, manager.detached(repo.toString()))
+    // Git cannot be read: nobody knows.
+    manager.beforeGit = { _, _ -> j3.git.GitRun(false, ByteArray(0), "fatal: no answer") }
+    assertNull(manager.detached(repo.toString()))
+    manager.beforeGit = null
+    git(repo, "checkout", "-q", "--detach")
+    assertEquals(true, manager.detached(repo.toString()))
+    assertNull(manager.detached(home.resolve("no-such-folder").toString()))
+  }
+
+  @Test
   fun `a second thread with the same title gets a numbered worktree`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     manager.create(repo.toString(), "Add share links")

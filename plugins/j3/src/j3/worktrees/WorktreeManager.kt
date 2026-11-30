@@ -183,6 +183,19 @@ class WorktreeManager(
   }
 
   /**
+   * Whether the checkout of [folder] is on no branch: true when git says so itself, false when it is on one, and
+   * null when git could not say. A read that failed is not "on no branch".
+   */
+  fun detached(folder: String): Boolean? = try {
+    if (!isRepository(folder)) null
+    // Git names the branch, or says `HEAD` for a checkout on none. No answer is no answer.
+    else read(folder, "rev-parse", "--abbrev-ref", "HEAD").takeIf { it.ok }?.let { it.output.trim() == "HEAD" }
+  }
+  catch (_: Exception) {
+    null
+  }
+
+  /**
    * The commit at the tip of the local branch called exactly [name]; null when there is no such branch. The name is
    * looked up as a ref and never read as an expression: `main~1`, a tag or `HEAD` is not a branch.
    */

@@ -266,7 +266,9 @@ class ChatViewModel(
       // The terminal was closed and the process may still run: the card stops, and offers nothing until the process is gone.
       afterDrop { runCards.apply(threadId, key, j3.threads.RunEvent.Closing) }
     }) { exit, output ->
-      afterDrop { runCards.apply(threadId, key, j3.threads.RunEvent.Finished(exit, j3.threads.runTail(output))) }
+      // The output is cut and cleaned on the thread that brings it: the work the cards share stays short.
+      val tail = j3.threads.runTail(output)
+      afterDrop { runCards.apply(threadId, key, j3.threads.RunEvent.Finished(exit, tail)) }
     }
   }
 
@@ -347,8 +349,10 @@ class ChatViewModel(
   /** What the row above an empty thread needs to know about the thread's folder; asked of the file system and git, off the UI thread. */
   private class RowFacts(
     val path: String, val scratch: Boolean, val isRepository: Boolean, val branches: List<String>, val current: String? = null,
-    /** Git could not be read: whether the folder is a repository is not known. */
+    /** Git could not be read: whether the folder is a repository, or whether its checkout is on a branch, is not known. */
     val unread: Boolean = false,
+    /** Git said that the checkout is on no branch. */
+    val detached: Boolean = false,
   )
   @Volatile private var rowFacts: RowFacts? = null
 
@@ -1204,8 +1208,11 @@ class ChatViewModel(
     val read = if (scratch) j3.worktrees.RepositoryRead.NONE
                else try { worktrees.repositoryRead(path) } catch (_: Exception) { j3.worktrees.RepositoryRead.UNREAD }
     val repository = read == j3.worktrees.RepositoryRead.REPOSITORY
-    rowFacts = RowFacts(path, scratch, repository, if (repository) runCatching { worktrees.branches(path) }.getOrDefault(emptyList()) else emptyList(),
-                        if (repository) runCatching { worktrees.currentBranch(path) }.getOrNull() else null, unread = read == j3.worktrees.RepositoryRead.UNREAD)
+    val current = if (repository) runCatching { worktrees.currentBranch(path) }.getOrNull() else null
+    // No branch named: git is asked whether the checkout is on none. No answer is not "on none": then nothing is known, and no place is offered.
+    val onNoBranch = if (repository && current == null) worktrees.detached(path) else false
+    rowFacts = RowFacts(path, scratch, repository, if (repository) runCatching { worktrees.branches(path) }.getOrDefault(emptyList()) else emptyList(), current,
+                        unread = read == j3.worktrees.RepositoryRead.UNREAD || onNoBranch == null, detached = onNoBranch == true)
   }
 
   /** True once the thread has a message, or is about to: from then on where it works and who answers stay as they are. */
@@ -1287,7 +1294,7 @@ class ChatViewModel(
     applyRowChange(reload = false) { thread ->
       if (thread.projectPath != facts.path) return@applyRowChange null
       // A checkout on no branch gives no worktree: a thread that asked for one, as the last thread did, works in the checkout.
-      val worktree = thread.wantsWorktree && facts.isRepository && !isDetached(facts.isRepository, facts.unread, facts.current)
+      val worktree = thread.wantsWorktree && facts.isRepository && !isDetached(facts.isRepository, facts.unread, facts.detached)
       val branch = thread.baseBranch?.takeIf { worktree && it in facts.branches }
       if (worktree == thread.wantsWorktree && branch == thread.baseBranch) null
       else RowChange({ it.copy(wantsWorktree = worktree, baseBranch = branch) })
@@ -1328,7 +1335,7 @@ class ChatViewModel(
   /** Whether the thread works in a worktree of its own. Only a repository can give one. */
   fun setWorktree(wanted: Boolean) = changeRow { thread ->
     // Asked of git again, off the UI thread: only a repository whose checkout is on a branch gives a worktree.
-    if (wanted && (Scratch.isScratch(thread.projectPath) || !worktrees.isRepository(thread.projectPath) || worktrees.currentBranch(thread.projectPath) == null)) null
+    if (wanted && (Scratch.isScratch(thread.projectPath) || !worktrees.isRepository(thread.projectPath) || worktrees.detached(thread.projectPath) != false)) null
     else RowChange({ it.copy(wantsWorktree = wanted, baseBranch = if (wanted) it.baseBranch else null) })
   }
 
@@ -1748,7 +1755,7 @@ class ChatViewModel(
     val row = if (thread == null || facts == null) null else newThreadChoices(
       thread, hasMessages(thread, all), projects(), facts.isRepository, facts.branches, facts.scratch,
       if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
-      detached = isDetached(facts.isRepository, facts.unread, facts.current),
+      detached = isDetached(facts.isRepository, facts.unread, facts.detached),
     ).copy(checkoutBranch = facts.current, gitUnread = facts.unread)
     val first = thread?.let { firstStepsOf(it, all) }
     // Under the box of a thread that has no message, once its project has a thread to start from.

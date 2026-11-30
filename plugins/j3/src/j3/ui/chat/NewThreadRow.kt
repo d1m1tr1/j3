@@ -37,8 +37,11 @@ const val WORKTREE_TIP = "The agent works in a worktree of its own, on a new bra
 /** Whether `New worktree` can be pressed in [row], and what its tooltip says. */
 fun worktreeHalf(row: NewThreadChoices): Pair<Boolean, String> = if (row.detached) false to DETACHED_TIP else true to WORKTREE_TIP
 
-/** Whether the checkout of a folder is on no branch: a repository that was read ([unread] is false) and names no [current] branch. */
-fun isDetached(isRepository: Boolean, unread: Boolean, current: String?): Boolean = isRepository && !unread && current == null
+/**
+ * Whether the checkout of a folder is on no branch: a repository that was read ([unread] is false), of which git
+ * itself said so ([onNoBranch], null when it could not say). A read that failed is not "on no branch".
+ */
+fun isDetached(isRepository: Boolean, unread: Boolean, onNoBranch: Boolean?): Boolean = isRepository && !unread && onNoBranch == true
 
 /** What the place part of the row is: nothing (no project), the words `this folder`, the two fixed choices, a wait for a clone, or a git that could not be read. */
 enum class PlaceKind { NONE, THIS_FOLDER, CHOICE, CLONING, UNREAD }
