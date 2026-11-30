@@ -23,9 +23,10 @@ import j3.code.langOf
  *   and an IMPORT declaration of that name. What a file exports beyond its declarations is an [Import] of alias
  *   `export` (exported name to local name, with a target when it is re-exported from there; `*` is the whole
  *   module) or `export*`. A default export that has no name is a declaration called `default`.
- * - Every class body has a PARAMETER `this` over it, placed at the class's name, its type the class; an object
- *   literal a variable is declared with has one too, and that variable's type is `{}`: its members are declared
- *   under its own name. A function of the `function` keyword inside either has a `this` of no type.
+ * - Every class body has a PARAMETER `this` over it, placed at the class's name, its type the class. A variable
+ *   declared with an object literal has the type `{}`: its members are declared under its own name, and each method
+ *   written short in it has such a `this` over its body. A function of the `function` keyword, and a method of an
+ *   object that has no name, have a `this` of no type where another would reach in.
  * - What a class extends and implements are declarations of kind IMPORT owned by it. A name declared in a
  *   namespace is declared twice: as a member of the namespace, and as a local of its body.
  * - A member (`a.b`) has before it the chain as written, a step that is a call ending in `()`; `new K().m` has
@@ -94,7 +95,7 @@ private const val TYPE_MAX = 400
 private const val PATTERN_MAX = 500
 
 /** What a handler knows of a brace before the walk reaches it. */
-private class Brace(val kind: Int, val owner: String? = null, val scopeEnd: Int = 0, val cjs: Boolean = false, val noThis: Boolean = false)
+private class Brace(val kind: Int, val owner: String? = null, val scopeEnd: Int = 0, val cjs: Boolean = false, val noThis: Boolean = false, val ownerStart: Int = 0)
 
 /** One open bracket while walking. */
 private class Frame(val kind: Int, val open: Int, val close: Int, val owner: String?, val scopeEnd: Int) {
@@ -106,6 +107,7 @@ private class Frame(val kind: Int, val open: Int, val close: Int, val owner: Str
   var forHeader = false
   var ownsThis = false
   var noThis = false
+  var ownerStart = 0
 }
 
 private class TsFile(private val text: String, private val lang: Lang, jsx: Boolean) {
@@ -153,7 +155,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
   private val declaredNames = HashSet<String>()
 
   /** A `let` or `var` whose type was read off its value: by name, the index of its declaration. A later value takes the type away. */
-  private val inferred = HashMap<String, Int>()
+  private val inferred = HashMap<String, ArrayList<Int>>()
 
   private fun p(i: Int, c: Char): Boolean = i in 0 until n && t[i].kind == TokKind.PUNCT && t[i].end - t[i].start == 1 && text[t[i].start] == c && m[i] != MARK_IN_TAG
   private fun ps(i: Int, s: String): Boolean = i in 0 until n && t[i].kind == TokKind.PUNCT && t[i].end - t[i].start == s.length && text.startsWith(s, t[i].start)
@@ -475,7 +477,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
     val known = braces[i]
     val kind = known?.kind ?: when {
       i == 0 -> BLOCK
-      t[i - 1].kind == TokKind.PUNCT -> if (p(i - 1, ')') || p(i - 1, ']') || p(i - 1, '}') || p(i - 1, '{') || p(i - 1, '>') || ps(i - 1, "=>") || m[i - 1] == MARK_BRACE || (p(i - 1, ':') && kw(i - 2, "default"))) BLOCK else OBJECT
+      t[i - 1].kind == TokKind.PUNCT -> if (p(i - 1, ')') || p(i - 1, ']') || p(i - 1, '}') || p(i - 1, '{') || p(i - 1, '>') || ps(i - 1, "=>") || m[i - 1] == MARK_BRACE || (p(i - 1, ':') && caseBefore(i - 1))) BLOCK else OBJECT
       t[i - 1].kind == TokKind.IDENT -> if (!dot(i - 2) && w(i - 1) in OBJECT_BEFORE) OBJECT else BLOCK
       else -> BLOCK
     }
@@ -497,12 +499,21 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       }
       OBJECT -> {
         frame.cjs = known?.cjs == true
-        if (frame.owner != null) {
-          frame.ownsThis = true
-          thisOwners += frame
-        }
+        frame.ownerStart = known?.ownerStart ?: 0
       }
     }
+  }
+
+  /** Whether the colon at [colon] ends a `case …:` or `default:`: looked for a few tokens back, to the start of the statement. */
+  private fun caseBefore(colon: Int): Boolean {
+    var k = colon - 1
+    var steps = 0
+    while (k >= 0 && steps++ < 16) {
+      if (kw(k, "case") || kw(k, "default")) return !dot(k - 1)
+      if (semi(k) || p(k, '{') || p(k, '}') || p(k, '?') || p(k, ',') || p(k, '(')) return false
+      k--
+    }
+    return false
   }
 
   private fun keyword(i: Int) {
@@ -557,7 +568,8 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       declared[i] = true
       return
     }
-    if (p(i + 1, '=')) inferred.remove(w(i))?.let { decls[it] = decls[it].copy(type = null) }
+    // Given another value: every variable of that name whose type was read off its value loses it, whichever of them is meant.
+    if (p(i + 1, '=')) inferred.remove(w(i))?.let { for (index in it) decls[index] = decls[index].copy(type = null) }
     if (statementStart(i) && p(i + 1, '.') && kw(i + 2, "prototype") && p(i + 3, '.') && ident(i + 4) && p(i + 5, '=')) {
       declared[i + 2] = true
       declare(i + 4, SymbolKind.METHOD, w(i), null, null, true)
@@ -747,9 +759,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
 
   /** The object literal at [brace] is what the name [owner], declared at [start], is: its members are that name's. */
   private fun objectOf(brace: Int, owner: String, start: Int) {
-    braces[brace] = Brace(OBJECT, owner)
-    val from = t[brace].start
-    decls += Decl("this", SymbolKind.PARAMETER, null, start, lines.lineOf(start), from..maxOf(from, endOffset(brace)), false, lines.head(start), owner)
+    braces[brace] = Brace(OBJECT, owner, ownerStart = start)
   }
 
   /** `exports.a = …`, `module.exports.a = …`, `module.exports = …` at the file's level. */
@@ -854,8 +864,8 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
     parameters(params, scope, null)
     if (body >= 0) {
       // Inside a class or an object that has a `this`, a function of this keyword has its own, of no known type.
-      val hides = thisOwners.isNotEmpty() && thisOwners.last() != null
-      braces[body] = Brace(FUNC, scopeEnd = scopeEnd, noThis = thisOwners.isNotEmpty())
+      val hides = thisOwners.isNotEmpty()
+      braces[body] = Brace(FUNC, scopeEnd = scopeEnd, noThis = hides)
       if (hides) decls += Decl("this", SymbolKind.PARAMETER, null, start, lines.lineOf(start), scope, false, lines.head(start), null)
     }
   }
@@ -1151,8 +1161,9 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
             classNames[value] = w(single) to t[single].start
           }
           !stated && functionAt(value) -> kind = SymbolKind.FUNCTION
-          p(value, '{') -> {
-            if (!stated) type = TS_OBJECT
+          // With a stated type the members are that type's; without, the literal's own, under the variable's name.
+          p(value, '{') -> if (!stated) {
+            type = TS_OBJECT
             objectOf(value, w(single), t[single].start)
           }
           !stated && kw(value, "new") && name(value + 1) -> {
@@ -1165,9 +1176,9 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
         for (k in found) {
           val start = t[k].start
           val one = if (k == single) type else null
-          if (header) declare(k, kind, null, start..maxOf(start, headerEnd), one)
+          if (header && !function) declare(k, kind, null, start..maxOf(start, headerEnd), one)
           else declareHere(k, if (k == single) kind else SymbolKind.VARIABLE, one, exports, hoisted = function, ofFunction = function)
-          if (read && !constant && k == single) inferred[w(k)] = decls.size - 1 else inferred.remove(w(k))
+          if (read && !constant && k == single) inferred.getOrPut(w(k)) { ArrayList(1) } += decls.size - 1
         }
       }
       if (value >= 0) {
@@ -1324,7 +1335,8 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
     }
     var params = k
     if (p(k, '<')) angleClose(k).let { if (it > 0) params = it }
-    if (p(params, '(') && closed[params] && (p(after(params), '{') || p(after(params), ':'))) {
+    // A method written short. No reserved word is taken for one: `if (x) {` in a block that was read as an object is a statement.
+    if (!reserved(i) && p(params, '(') && closed[params] && (p(after(params), '{') || p(after(params), ':'))) {
       declared[i] = true
       consumed[params] = true
       var j = after(params)
@@ -1342,10 +1354,12 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
       if (params != k) typeParameters(k, scope)
       parameters(params, scope, null)
       if (body >= 0) {
-        // A method of an object that has no name of its own: its `this` is that object, not the class around it.
-        val hides = top.owner == null && thisOwners.isNotEmpty() && thisOwners.last() != null
-        braces[body] = Brace(FUNC, scopeEnd = scopeEnd, noThis = hides)
-        if (hides) decls += Decl("this", SymbolKind.PARAMETER, null, start, lines.lineOf(start), scope, false, lines.head(start), null)
+        // A method's `this` is its object: the named one it is a member of, else one that is not known, never the class around it.
+        val own = top.owner != null && !top.cjs
+        val hides = !own && thisOwners.isNotEmpty()
+        braces[body] = Brace(FUNC, scopeEnd = scopeEnd, noThis = own || hides)
+        if (own) decls += Decl("this", SymbolKind.PARAMETER, null, top.ownerStart, lines.lineOf(top.ownerStart), scope, false, lines.head(top.ownerStart), top.owner)
+        else if (hides) decls += Decl("this", SymbolKind.PARAMETER, null, start, lines.lineOf(start), scope, false, lines.head(start), null)
       }
       return true
     }

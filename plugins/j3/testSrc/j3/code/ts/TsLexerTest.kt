@@ -66,4 +66,12 @@ class TsLexerTest {
     assertEquals(listOf("a", "data-id", "aria-label"), of(TokKind.IDENT, "<a data-id={1} aria-label='x' />", jsx = true))
     assertEquals(listOf("frag"), of(TokKind.TEXT, "x = <>frag</>", jsx = true))
   }
+
+  @Test
+  fun `a regular expression longer than is looked for is not read as code`() {
+    val text = "const x = 0; const re = /" + "a".repeat(600) + ";var y=1;/; x;\nconst after = 2\n"
+    val names = of(TokKind.IDENT, text)
+    assertTrue("y" !in names, "what stands in it is no code")
+    assertTrue("after" in names, "and the next line is")
+  }
 }

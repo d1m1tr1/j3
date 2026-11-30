@@ -186,7 +186,7 @@ class TsParserTest {
     assertEquals(listOf("count" to SymbolKind.FIELD, "save" to SymbolKind.METHOD, "load" to SymbolKind.METHOD, "nested" to SymbolKind.FIELD, "total" to SymbolKind.METHOD),
                  file.decls.filter { it.owner == "api" }.map { it.name to it.kind })
     assertEquals(listOf("repo" to null, "made" to "Thing", "extra" to null), file.decls.filter { it.owner == "C" && it.name != "constructor" }.map { it.name to it.type })
-    assertEquals(listOf("api", null, "C", null), file.decls.filter { it.name == "this" }.map { it.type }, "a method of a nameless object inside, and a function, have a this of their own")
+    assertEquals(listOf("api", "api", "C", null), file.decls.filter { it.name == "this" }.map { it.type }, "each method of the object has the object as its this, a function a this of its own")
     assertEquals(listOf("one" to SymbolKind.FUNCTION, "three" to SymbolKind.VARIABLE, "six" to SymbolKind.VARIABLE, "seven" to SymbolKind.FUNCTION),
                  file.decls.filter { it.scope == null && it.owner == null && it.name !in setOf("api", "C") }.map { it.name to it.kind })
     assertEquals(listOf(mapOf("two" to "two"), mapOf("four" to "four"), mapOf("five" to "local")), file.imports.filter { it.alias == "export" }.map { it.names })
@@ -320,5 +320,27 @@ class TsParserTest {
     println("j3 nav speed ts: ${files.size} files, ${bytes / 1_000} kB, ${"%.0f".format(files.size / seconds)} files/s, ${"%.1f".format(bytes / 1e6 / seconds)} MB/s, $names declarations")
     assertTrue(names > files.size * 20, "the corpus is parsed, not passed over")
     assertTrue(bytes / 1e6 / seconds > 1.0, "slower than 1 MB/s")
+  }
+
+  @Test
+  fun `shapes that invite a scan to the end take time in proportion`() {
+    val inputs = listOf(
+      "nested patterns" to "let [".repeat(60_000) + "]".repeat(60_000),
+      "types without end" to "const x: ".repeat(100_000),
+      "values without end" to "const x = ".repeat(100_000),
+      "imports without end" to "import { ".repeat(100_000),
+      "arrows in arrows" to "a => ".repeat(150_000),
+      "members without end" to "class A { " + "m(): T ".repeat(100_000),
+      "angles" to "f<a, ".repeat(150_000),
+      "regular expressions that are none" to "/[".repeat(300_000),
+      "tags" to "x = " + "<a b={".repeat(100_000),
+    )
+    parse("const a = 1\n", "a.tsx")
+    for ((name, text) in inputs) {
+      val started = System.nanoTime()
+      parse(text, "a.tsx")
+      val took = (System.nanoTime() - started) / 1_000_000
+      assertTrue(took <= 2_000) { "$name took $took ms" }
+    }
   }
 }

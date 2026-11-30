@@ -318,9 +318,13 @@ internal fun tsLex(text: String, jsx: Boolean): TsLexed {
         val limit = minOf(n, i + REGEX_MAX)
         var inClass = false
         var found = false
+        var ended = false
         while (j < limit) {
           val d = text[j]
-          if (d == '\n') break
+          if (d == '\n') {
+            ended = true
+            break
+          }
           if (d == '\\') {
             j += 2
             continue
@@ -336,6 +340,12 @@ internal fun tsLex(text: String, jsx: Boolean): TsLexed {
         if (found) {
           i = j + 1
           while (i < n && text[i] in 'a'..'z') i++
+          code(TokKind.REGEX, start, i)
+        }
+        else if (!ended && j < n) {
+          // Longer than is looked for: whether it ends is not known, so the rest of its line is not read as code.
+          i = j
+          while (i < n && text[i] != '\n') i++
           code(TokKind.REGEX, start, i)
         }
         else {

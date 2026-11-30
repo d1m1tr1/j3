@@ -76,6 +76,12 @@ private class TsContext(private val views: List<IndexView>, private val from: St
 
   /** What a type takes members from and lies outside the roots. */
   private var outsideSuper: String? = null
+
+  /** How many names have been followed for this click: a type that names itself, or two that name each other, end here. */
+  private var followed = 0
+
+  /** A module outside the roots that a module on the way passes a name on from. */
+  private var passedFrom: String? = null
   private val configs = HashMap<String, Map<String, TsPaths>>()
   private val packages = HashMap<String, Map<String, String>>()
 
@@ -174,22 +180,34 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     }
     if (!seen.add(module.view.root + "\u0000" + module.path + "\u0000" + name)) return emptyList()
     val out = ArrayList<Found>()
+    // Said by name it is that export and no other: where the module it comes from is not in the roots, nothing else is looked at.
+    var said = false
     for (import in module.symbols.imports) {
       if (import.alias != TS_EXPORT) continue
       val local = import.names[name] ?: continue
-      if (import.target.isNotEmpty()) {
-        if (local != "*") moduleOf(module, import.target)?.let { out += exports(it, local, depth + 1, seen) }
-        continue
-      }
-      val own = level(module, local)
-      if (own.isNotEmpty()) out += own
-      else {
+      var specifier = import.target
+      var imported = local
+      if (specifier.isEmpty()) {
+        val own = level(module, local)
+        if (own.isNotEmpty()) {
+          out += own
+          continue
+        }
         // A name the module itself brought in and passes on.
         val brought = binding(module.symbols, local) ?: continue
-        moduleOf(module, brought.first)?.let { out += exports(it, brought.second, depth + 1, seen) }
+        specifier = brought.first
+        imported = brought.second
+      }
+      said = true
+      if (imported == "*") continue
+      val next = moduleOf(module, specifier)
+      if (next != null) out += exports(next, imported, depth + 1, seen)
+      else {
+        lost = true
+        if (!relative(specifier) && passedFrom == null) passedFrom = specifier
       }
     }
-    if (out.isNotEmpty()) return out
+    if (out.isNotEmpty() || said) return out
     for (found in level(module, name)) if (found.decl.exported || name == TS_DEFAULT) out += found
     if (out.isNotEmpty() || name == TS_DEFAULT) return out
     for (import in module.symbols.imports) {
@@ -235,8 +253,9 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   }
 
   /** What the name [name], written at [at] of [file], is: by the file's scopes, then what it imports, then what the language brings. */
-  private fun named(name: String, file: Place, at: Int, call: Boolean): List<Ref> {
-    val local = resolveLocal(file.symbols, Use(name, at, null, false))
+  private fun named(name: String, file: Place, at: Int, call: Boolean, type: Boolean = false): List<Ref> {
+    // Where a type is asked for, a type of that name comes before a value of it.
+    val local = (if (type) resolveLocal(file.symbols, Use(name, at, null, false, SymbolKind.TYPE)) else null) ?: resolveLocal(file.symbols, Use(name, at, null, false))
     if (local != null) return valueOf(Found(file.view, file.path, file.symbols, local), call)
     val brought = binding(file.symbols, name)
     if (brought != null) {
@@ -250,8 +269,9 @@ private class TsContext(private val views: List<IndexView>, private val from: St
 
   /** The types a written type's name (`Repo`, `ns.Repo`) stands for, written at [at] of [file]. */
   private fun types(written: String, file: Place, at: Int): List<Ref> {
+    if (++followed > FOLLOWED_MAX) return unknown()
     val parts = written.split('.')
-    var refs = named(parts[0], file, at, false)
+    var refs = named(parts[0], file, at, false, type = parts.size == 1)
     for (part in parts.drop(1).take(CHAIN_STEPS)) refs = follow(refs, part)
     return refs
   }
@@ -274,7 +294,13 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     if (!seen.add(key(of))) return emptyList()
     val file = of.symbols
     val owner = of.decl.name
-    val sameName = file.decls.filter { it.name == owner && it.kind != SymbolKind.IMPORT && it.kind != SymbolKind.PARAMETER && it.owner == null && (isType(it.kind) || it.type == TS_OBJECT) }
+    var sameName = file.decls.filter { it.name == owner && it.kind != SymbolKind.IMPORT && it.kind != SymbolKind.PARAMETER && it.owner == null && (isType(it.kind) || it.type == TS_OBJECT) }
+    // Declarations of the file level merge into one: then every member under that name is its member, and none needs to be told apart.
+    if (of.decl.scope == null && sameName.all { it.scope == null }) sameName = emptyList()
+    else if (sameName.size > SAME_MAX) {
+      lost = true
+      sameName = emptyList()
+    }
     val own = ArrayList<Found>()
     val supers = ArrayList<Decl>()
     for (decl in file.decls) {
@@ -423,7 +449,9 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     val brought = binding(symbols, use.name)
     if (brought != null) {
       val module = moduleOf(here, brought.first) ?: return missing(brought.first)
-      return answer(use.name, exports(module, brought.second), !lost)
+      val found = exports(module, brought.second)
+      val beyond = passedFrom
+      return if (found.isEmpty() && beyond != null) Resolution.Outside(beyond) else answer(use.name, found, !lost)
     }
     return if (use.name in GLOBALS) Resolution.Outside(use.name) else null
   }
@@ -436,5 +464,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     const val SUPERS_MAX = 50
     const val REFS_MAX = 8
     const val CHAIN_STEPS = 16
+    const val FOLLOWED_MAX = 200
+    const val SAME_MAX = 64
   }
 }

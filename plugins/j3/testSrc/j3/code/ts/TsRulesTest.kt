@@ -138,4 +138,60 @@ class TsRulesTest {
     assertEquals(Resolution.Outside("window"), click(files, "a.ts", "window.title", "title"))
     assertEquals(Resolution.Nothing, click(files, "a.ts", "nowhere()", "nowhere"))
   }
+
+  @Test
+  fun `a block after a case is a block, and what stands in its conditions is no parameter`() {
+    val files = mapOf("a.ts" to "const user = 1\nfunction f(k: number) {\n  switch (k) {\n    case 1: {\n      if (user) { go(user) }\n      for (const u of [user]) { go(u) }\n      break\n    }\n    default: {\n      while (user) { go(user) }\n    }\n  }\n}\n")
+    assertEquals("a.ts:1", place(click(files, "a.ts", "if (user)", "user")))
+    assertEquals("a.ts:1", place(click(files, "a.ts", "[user])", "user")))
+    assertEquals("a.ts:1", place(click(files, "a.ts", "while (user)", "user")))
+    assertEquals("a.ts:6", place(click(files, "a.ts", "go(u) }", "u)")))
+  }
+
+  @Test
+  fun `a value whose type is its own name does not send the rules round in circles`() {
+    val files = mapOf("a.ts" to "let Foo: Foo = make()\nFoo.bar()\nlet a: b.T = 1\nlet b: a.T = 2\na.x.y\ntype R = R\nfunction f(r: R) { r.z }\n")
+    assertTrue(click(files, "a.ts", "Foo.bar()", "bar") !is Resolution.Exact)
+    assertTrue(click(files, "a.ts", "a.x.y", "y") !is Resolution.Exact)
+    assertTrue(click(files, "a.ts", "{ r.z }", "z") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `a type and a value of one name, var in a for header, a shadowed name given another value`() {
+    val both = mapOf("a.ts" to "interface A { x: number }\nconst A: A = { x: 1 }\nA.x\n")
+    assertEquals("a.ts:1", place(click(both, "a.ts", "A.x\n", "x")))
+    val header = mapOf("a.ts" to "const x = 99\nfunction f() {\n  for (var x = 0; x < 1; x++) {}\n  return x\n}\n")
+    assertEquals("a.ts:3", place(click(header, "a.ts", "return x", "x")))
+    val shadowed = mapOf("a.ts" to "class A { m() {} }\nclass B { m() {} }\nlet x = new A()\n{ let x = 0 }\nx = new B()\nx.m()\n")
+    assertTrue(click(shadowed, "a.ts", "x.m()", "m") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `this in an arrow function of an object is the class's around it, in its method the object`() {
+    val files = mapOf("a.ts" to "class Outer {\n  m() {}\n  f() {\n    const obj = {\n      m() {},\n      run: () => this.m(),\n      own() { return this.m() },\n    }\n  }\n}\n")
+    assertEquals("a.ts:2", place(click(files, "a.ts", "() => this.m()", "m")))
+    assertEquals("a.ts:5", place(click(files, "a.ts", "return this.m()", "m")))
+  }
+
+  @Test
+  fun `a name a module passes on from outside the roots is not looked for in what else it passes on`() {
+    val files = mapOf(
+      "barrel.ts" to "export { x } from 'external-package'\nexport * from './local'\n",
+      "local.ts" to "export const x = 1\nexport const y = 2\n",
+      "use.ts" to "import { x, y } from './barrel'\nx; y\n",
+    )
+    assertEquals(Resolution.Outside("external-package"), click(files, "use.ts", "x; y", "x"))
+    assertEquals("local.ts:2", place(click(files, "use.ts", "x; y", "y")))
+  }
+
+  @Test
+  fun `many declarations of one interface take time in proportion`() {
+    val text = "interface I { x: number }\n".repeat(20_000) + "function f(v: I) { return v.x }\n"
+    val files = mapOf("a.ts" to text)
+    val started = System.nanoTime()
+    val found = click(files, "a.ts", "return v.x", "x")
+    val took = (System.nanoTime() - started) / 1_000_000
+    assertTrue(found is Resolution.Candidates)
+    assertTrue(took <= 3_000) { "took $took ms" }
+  }
 }
