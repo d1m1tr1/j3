@@ -64,12 +64,36 @@ class DocumentsTest {
   }
 
   @Test
-  fun `the card of a turn lists up to five documents, and counts more`() {
+  fun `the card of a turn lists up to three documents, and counts more in one line that names two folders`() {
     fun docs(n: Int) = (1..n).map { TurnDocument("/w/docs/$it.md", "Doc $it", 1) }
     assertNull(documentCard(emptyList()))
-    assertEquals(DocumentCard(docs(5), null), documentCard(docs(5)))
-    // A formatter over a folder: one line.
-    assertEquals(DocumentCard(emptyList(), "12 documents changed"), documentCard(docs(12)))
+    assertEquals(DocumentCard(docs(1), null), documentCard(docs(1)))
+    assertEquals(DocumentCard(docs(3), null), documentCard(docs(3)))
+    // A formatter over a folder: one line. The documents stay known, for Changes.
+    assertEquals(DocumentCard(emptyList(), "4 documents changed", docs(4)), documentCard(docs(4)))
+    assertEquals(DocumentCard(emptyList(), "12 documents changed", docs(12)), documentCard(docs(12)))
+    assertEquals(docs(2), documentCard(docs(2))!!.all)
+  }
+
+  @Test
+  fun `the folders of a card are those with the most documents, two at most, from the top of the thread's folder`() {
+    val docs = listOf("/w/docs/specs/a.md", "/w/docs/plans/b.md", "/w/docs/specs/c.md", "/w/README.md", "notes/d.md", "/w/docs/plans/e.md", "/w/docs/specs/f.md").map { TurnDocument(it, "T", 4) }
+    assertEquals("docs/specs, docs/plans", cardFolders(docs, "/w"))
+    assertEquals("docs/specs, docs/plans", cardFolders(docs, "/w/"))
+    // Without the folder of the thread a path is said as the agent gave it.
+    assertEquals("/w/docs/specs, /w/docs/plans", cardFolders(docs, null))
+    // Files at the top are in no folder to name.
+    assertEquals("", cardFolders(listOf(TurnDocument("/w/a.md", "A", 1), TurnDocument("b.md", "B", 1)), "/w"))
+    // A name of the agent's is one plain line, cut.
+    assertEquals(true, cardFolders(listOf(TurnDocument("/w/" + "d".repeat(300) + "/a.md", "A", 1)), "/w").length <= 61)
+    assertEquals("a?b", cardFolders(listOf(TurnDocument("/w/a\nb/a.md", "A", 1)), "/w").replace(Regex("[^ab]"), "?"))
+  }
+
+  @Test
+  fun `the documents of a turn as paths from the top of the thread's folder, for the filter of Changes`() {
+    val docs = listOf("/w/docs/a.md", "docs/b.md", "./docs/c.md", "/w/docs/./d.md", "/w/docs/x/../e.md", "/elsewhere/f.md", "../g.md", "/w", "").map { TurnDocument(it, "T", 4) }
+    assertEquals(setOf("docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md", "docs/e.md"), documentPaths(docs, "/w"))
+    assertEquals(setOf("docs/a.md"), documentPaths(listOf(TurnDocument("/w/docs/a.md", "T", 1)), "/w/"))
   }
 
   @Test

@@ -18,7 +18,7 @@ private const val TITLE_SHOWN = 80
 private const val PATH_MAX = 4_096
 
 /** The documents of a turn that are listed one by one. With more, the card of the turn is one line that counts them. */
-const val DOCUMENTS_IN_CARD = 5
+const val DOCUMENTS_IN_CARD = 3
 
 /** How many documents the Details window lists for a thread. */
 const val DOCUMENTS_LISTED = 50
@@ -85,14 +85,66 @@ fun documentsOf(items: List<TranscriptItem>): List<TurnDocument> {
   return out
 }
 
-/** The documents of one turn as its card: the [rows], or for more than [DOCUMENTS_IN_CARD] one [line] that counts them. */
-data class DocumentCard(val rows: List<TurnDocument>, val line: String?)
+/**
+ * The documents of one turn as its card: the [rows], or for more than [DOCUMENTS_IN_CARD] one [line] that counts
+ * them. [all] are the documents the card is about, also when it is one line: Changes is filtered to them.
+ */
+data class DocumentCard(val rows: List<TurnDocument>, val line: String?, val all: List<TurnDocument> = rows)
 
 /** The card for the [documents] of one turn; null for none. */
 fun documentCard(documents: List<TurnDocument>): DocumentCard? = when {
   documents.isEmpty() -> null
-  documents.size > DOCUMENTS_IN_CARD -> DocumentCard(emptyList(), "${documents.size} documents changed")
+  documents.size > DOCUMENTS_IN_CARD -> DocumentCard(emptyList(), "${documents.size} documents changed", documents)
   else -> DocumentCard(documents, null)
+}
+
+private const val FOLDER_SHOWN = 60
+private const val FOLDERS_SHOWN = 2
+
+/** [path] as the agent gave it, from the top of [workDir] when it begins there: text only, the disk is not asked. */
+private fun fromTop(path: String, workDir: String?): String {
+  val top = workDir?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return path
+  return if (path.startsWith("$top/")) path.removePrefix("$top/") else path
+}
+
+/**
+ * The folders the [documents] of a one-line card are in, for its dim end: `docs/specs, docs/plans`. Those with the
+ * most documents, [FOLDERS_SHOWN] at most, from the top of the thread's folder [workDir]. A document at the top is
+ * in no folder to name. A name is the agent's text: one plain line, cut, and never used as a path.
+ */
+fun cardFolders(documents: List<TurnDocument>, workDir: String?): String {
+  val counts = LinkedHashMap<String, Int>()
+  for (document in documents) {
+    val folder = fromTop(document.path, workDir).substringBeforeLast('/', "").removePrefix("./")
+    if (folder.isNotEmpty()) counts[folder] = (counts[folder] ?: 0) + 1
+  }
+  return counts.entries.sortedByDescending { it.value }.take(FOLDERS_SHOWN).joinToString(", ") { j3.ui.chat.plain(it.key, FOLDER_SHOWN, oneLine = true) }
+}
+
+/**
+ * The [documents] as paths from the top of the thread's folder [workDir], as git names a changed file: for the
+ * filter of Changes. A path that is not below the folder, by its text, is left out. Text only: the disk is not asked.
+ */
+fun documentPaths(documents: List<TurnDocument>, workDir: String): Set<String> {
+  val top = workDir.trimEnd('/')
+  val out = LinkedHashSet<String>()
+  for (document in documents) {
+    val path = document.path
+    if (path.isEmpty() || path.length > PATH_MAX) continue
+    val below = if (path.startsWith("/")) (if (path.startsWith("$top/")) path.removePrefix("$top/") else continue) else path
+    val names = ArrayList<String>()
+    var inside = true
+    for (name in below.split('/')) {
+      when (name) {
+        "", "." -> {}
+        ".." -> if (names.isEmpty()) inside = false else names.removeAt(names.size - 1)
+        else -> names += name
+      }
+      if (!inside) break
+    }
+    if (inside && names.isNotEmpty()) out += names.joinToString("/")
+  }
+  return out
 }
 
 /** How many documents of a thread are looked at on the disk for the Details window: several names can be one file. */

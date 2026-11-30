@@ -7,6 +7,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -716,8 +717,6 @@ private const val DOCUMENT_LOOK_MS = 5_000L
 
 @Composable
 private fun DocumentsCardView(block: ChatBlock.Documents, workDir: String?, tab: ThreadTabActions) {
-  val colors = JewelTheme.globalColors
-  val shape = RoundedCornerShape(8.dp)
   var again by remember(block.key) { mutableStateOf(0) }
   // With the folder they were made in: a look in the folder the thread had before opens nothing in this one.
   val looked by androidx.compose.runtime.produceState<Pair<String?, Map<String, j3.threads.DocLook>>>(null to emptyMap(), block.card, workDir, again) {
@@ -728,30 +727,56 @@ private fun DocumentsCardView(block: ChatBlock.Documents, workDir: String?, tab:
     }
   }
   val looks = if (workDir != null && j3.ui.details.mayOpenDocument(looked.first, workDir)) looked.second else emptyMap()
+  DocumentsCard(block.card, block.turn, workDir, looks, tab) { again++ }
+}
+
+/**
+ * The card of the documents of turn [turn], as its board draws it: 10 by 12 around, a line of 1 px with corners of
+ * 8, a hairline between two rows. A row is the title over the path, with `Open` and `Open source` at the right
+ * while [looks] says the file is there. A file that is gone says `removed`, dimmer, and has no link. More than
+ * three documents are one line that counts them and names two of their folders, with `Show in Changes`.
+ */
+@Composable
+internal fun DocumentsCard(card: j3.threads.DocumentCard, turn: Int, workDir: String?, looks: Map<String, j3.threads.DocLook>, tab: ThreadTabActions, lookAgain: () -> Unit = {}) {
+  val shape = RoundedCornerShape(8.dp)
+  val line = j3.ui.shadeColor(j3.ui.J3Palette.line)
+  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
+  val quiet = j3.ui.shadeColor(j3.ui.J3Palette.quiet)
+  val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
   DisableSelection {
-    Column(Modifier.fillMaxWidth().border(1.dp, colors.borders.normal, shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      block.card.line?.let { line ->
+    Column(Modifier.fillMaxWidth().border(1.dp, line, shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      card.line?.let { counted ->
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-          Text(line, modifier = Modifier.weight(1f, fill = false), maxLines = 1)
-          Text("Show in Changes", color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.showChanges() })
+          val folders = j3.threads.cardFolders(card.all, workDir)
+          Text(buildAnnotatedString {
+            append(counted)
+            if (folders.isNotEmpty()) withStyle(SpanStyle(color = dim)) { append(" · $folders") }
+          }, modifier = Modifier.weight(1f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+          Text("Show in Changes", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable {
+            // The documents as git names them, from the top of the folder the thread works in now.
+            if (workDir == null) tab.showChanges() else tab.showDocumentsInChanges(turn, j3.threads.documentPaths(card.all, workDir))
+          })
         }
       }
-      for (document in block.card.rows) {
+      card.rows.forEachIndexed { index, document ->
+        if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(line))
         val look = looks[document.path]
+        val removed = look?.state == j3.threads.DocState.REMOVED
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {
-            Text(document.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            val state = when (look?.state) {
-              j3.threads.DocState.REMOVED -> " · removed"
-              else -> ""
+            if (removed) {
+              Text(buildAnnotatedString {
+                append(document.title)
+                withStyle(SpanStyle(color = quiet)) { append(" · removed") }
+              }, color = dim, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
-            Text((look?.relative ?: plain(document.path, 200, oneLine = true)) + state, color = colors.text.info, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
+            else Text(document.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(look?.relative ?: plain(document.path, 200, oneLine = true), color = if (removed) quiet else dim, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1,
                  overflow = androidx.compose.ui.text.style.TextOverflow.StartEllipsis)
           }
           if (look?.state == j3.threads.DocState.THERE) {
-            val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
-            Text("Open", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, false) { again++ } })
-            Text("Open source", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, true) { again++ } })
+            Text("Open", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, false, lookAgain) })
+            Text("Open source", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, true, lookAgain) })
           }
         }
       }

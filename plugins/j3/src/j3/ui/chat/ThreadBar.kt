@@ -129,6 +129,8 @@ class ThreadTabActions(
   val openDocument: (String, String?, Boolean, () -> Unit) -> Unit = { _, _, _, _ -> },
   /** Brings the Changes window up: it lists what the thread in front changed. */
   val showChanges: () -> Unit = {},
+  /** Brings the Changes window up with the documents that this turn wrote and nothing else: their paths from the top of the thread's folder. */
+  val showDocumentsInChanges: (turn: Int, paths: Set<String>) -> Unit = { _, _ -> },
   /** Brings the tab forward in which the selection that goes with the next message was made, at its lines. */
   val showSelection: () -> Unit = {},
   /** Opens the file of a selection that went with a message, at its lines. */
