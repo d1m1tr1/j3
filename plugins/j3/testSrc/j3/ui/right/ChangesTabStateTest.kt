@@ -216,6 +216,12 @@ class ChangesTabStateTest {
   fun `with the filter of a turn on, the line counts the files that are listed among all`() {
     val listed = (1..4).map { change("docs/d$it.md", 3, 1) }
     assertEquals(ChangesSummary("4 of 6 files", "+12", "−4", null), filteredSummary(listed, 6, counted = true))
+    // Each file once: `web/app.js` is listed by the project folder and by the repository `web` beside it. The list
+    // shows it under `web`, so the folder counts 3 shown files and not 4, and `web` counts its 2.
+    assertEquals(5, filteredTotal(shown = 3, notListed = 0, unnamed = 0, beside = 2))
+    // What a reading did not list or could not name changed too.
+    assertEquals(8, filteredTotal(shown = 3, notListed = 2, unnamed = 1, beside = 2))
+    assertEquals("5 of 8 files", filteredSummary(listed + listed.first(), filteredTotal(3, 2, 1, 2), counted = false).files)
     // Lines that could not all be counted are not said, and one file is one file.
     assertEquals(ChangesSummary("1 of 1 file", null, null, null), filteredSummary(listed.take(1), 1, counted = false))
     assertEquals(ChangesSummary("0 of 6 files", null, null, null), filteredSummary(emptyList(), 6, counted = true))

@@ -204,4 +204,33 @@ class RunGuardTest {
     ending().apply { closed(); gone(null, "") }
     assertEquals(listOf("stopping", "ended null ''"), said)
   }
+
+  @Test
+  fun `the file of a command is taken once, at the close or at the end, and says whether the guard had left it`(@TempDir temp: Path) {
+    // The terminal is closed before its process came: the file goes then, and the end of the run still knows that it was there.
+    val file = writeRunFile(temp.resolve("run"), "touch marker")
+    val closed = RunFileOnce(file)
+    assertTrue(closed.take())
+    assertFalse(Files.exists(file))
+    assertTrue(closed.take())
+    // The guard took it before the command: nothing is left to take, however often it is asked.
+    val ran = writeRunFile(temp.resolve("run"), "echo j3")
+    Files.delete(ran)
+    val after = RunFileOnce(ran)
+    assertFalse(after.take())
+    assertFalse(after.take())
+    // A start that was given up before a file was written leaves none.
+    assertFalse(RunFileOnce(null).take())
+    // A folder of commands in which nothing is left after each of them.
+    assertEquals(0L, Files.list(temp.resolve("run")).use { it.count() })
+  }
+
+  @Test
+  fun `a terminal had no process only when none is known at the timer and none when it is asked again`() {
+    assertTrue(processNeverCame(atTimer = false, askedAgain = false))
+    // One that arrived between the two looks is waited for.
+    assertFalse(processNeverCame(atTimer = false, askedAgain = true))
+    assertFalse(processNeverCame(atTimer = true, askedAgain = true))
+    assertFalse(processNeverCame(atTimer = true, askedAgain = false))
+  }
 }

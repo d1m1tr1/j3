@@ -139,3 +139,23 @@ class RunEnding(private val stopping: () -> Unit, private val ended: (exit: Int?
     if (say) ended(exit, text)
   }
 }
+
+/**
+ * Takes the file of a command away once, however often and from wherever it is asked: when the terminal is closed,
+ * when the start is given up, and at the end of the run. The answer is whether the file was still there the first
+ * time: the guard takes it before the command, so a file that was left says that the command did not run. Not for
+ * the UI thread.
+ */
+class RunFileOnce(private val file: Path?) {
+  private var left: Boolean? = null
+
+  @Synchronized
+  fun take(): Boolean = left ?: (file != null && runCatching { Files.deleteIfExists(file) }.getOrDefault(false)).also { left = it }
+}
+
+/**
+ * Whether a terminal that was started for a command never had a process: none was known when the time a start may
+ * take was over ([atTimer]), and none when that was asked once more where a process arrives ([askedAgain]). A
+ * process that came in between is waited for, and says its own end.
+ */
+fun processNeverCame(atTimer: Boolean, askedAgain: Boolean): Boolean = !atTimer && !askedAgain

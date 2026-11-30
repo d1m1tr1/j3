@@ -85,6 +85,12 @@ const val RUN_COLUMN = "Run in a new worktree before the agent starts"
 /** What the header row says over the column [column]: its name, and for the long one of the tick a short one. The whole name is its tip. */
 fun headerWords(column: String): String = if (column == RUN_COLUMN) "In a new worktree" else column
 
+/** A cell of the header row of the table of commands: its [words], and the whole name of the column as its [tip]. */
+data class HeaderCell(val words: String, val tip: String)
+
+/** The header cell over a column whose name is [value]; a column without a name has an empty cell. */
+fun headerCell(value: Any?): HeaderCell = (value?.toString().orEmpty()).let { HeaderCell(headerWords(it), it) }
+
 /**
  * The rows the dialog opens with: the scripts of the file. With no file: for a thread's worktree the scripts of the
  * main checkout's file ([main]), and else what the repository's own files suggest, each ticked.
@@ -323,11 +329,12 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
     // The header row, as the board draws it: the name of each column, dim, over its cells.
     table.tableHeader.reorderingAllowed = false
     table.tableHeader.defaultRenderer = javax.swing.table.TableCellRenderer { _, value, _, _, _, _ ->
-      com.intellij.ui.components.JBLabel(headerWords(value?.toString().orEmpty())).apply {
+      val cell = headerCell(value)
+      com.intellij.ui.components.JBLabel(cell.words).apply {
         font = com.intellij.util.ui.JBUI.Fonts.label(12f)
         foreground = j3.ui.J3Colors.dim
         border = com.intellij.util.ui.JBUI.Borders.empty(4, 4)
-        toolTipText = value?.toString()
+        toolTipText = cell.tip.ifEmpty { null }
       }
     }
     table.addMouseListener(object : java.awt.event.MouseAdapter() {

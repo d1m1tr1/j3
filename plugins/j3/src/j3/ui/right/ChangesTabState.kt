@@ -269,6 +269,13 @@ fun changesActionRuns(view: ActionView?, byName: Boolean, focusInChanges: Boolea
 fun filterChanges(all: List<FileChange>, paths: Set<String>): List<FileChange> = all.filter { it.path in paths }
 
 /**
+ * How many files changed in all while the filter of a turn is on, each once: the files the list shows without the
+ * filter ([shown], where a file that a repository beside lists too is left out), those the reading did not list or
+ * could not name, and those of the repositories beside ([beside]), where the shadowed file is counted.
+ */
+fun filteredTotal(shown: Int, notListed: Int, unnamed: Int, beside: Int): Int = shown + notListed + unnamed + beside
+
+/**
  * The line under the header while the filter of a turn is on: the [listed] files among [all] that changed, `4 of 6
  * files`, and the lines of the listed ones when they are [counted].
  */

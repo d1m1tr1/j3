@@ -181,12 +181,11 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     scope.launch {
       var file: Path? = null
       var handed = false
-      /** Takes the file of the command away, off the UI thread, also when the project closes meanwhile: true when it was still there. */
+      var once: RunFileOnce? = null
+      /** Takes the file of the command away, once, off the UI thread, also when the project closes meanwhile: [then] gets whether it was still there. */
       fun takeFile(then: (Boolean) -> Unit = {}) {
-        val taken = file
-        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-          then(taken != null && runCatching { Files.deleteIfExists(taken) }.getOrDefault(false))
-        }
+        val taker = synchronized(runs) { once ?: RunFileOnce(file).also { once = it } }
+        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread { then(taker.take()) }
       }
       try {
       val (start, inode) = withContext(Dispatchers.IO) {
@@ -222,12 +221,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         // As for every terminal: a process that is not where it was started, because the folder went in that moment, is ended.
         watchStart(threadId, entry, start.folder)
         started(null)
-        // The file of the command is taken once: when the terminal is closed, so that a guard that comes later finds
-        // no command, or at the end. A file that was still there then was not taken by the guard: the command did not run.
-        var taken: java.util.concurrent.CompletableFuture<Boolean>? = null
-        fun fileTaken(): java.util.concurrent.CompletableFuture<Boolean> = synchronized(runs) {
-          taken ?: java.util.concurrent.CompletableFuture<Boolean>().also { future -> taken = future; takeFile { future.complete(it) } }
-        }
+        // The file of the command is taken once ([RunFileOnce]): when the terminal is closed, so that a guard that comes
+        // later finds no command, or at the end. A file that was still there then was not taken by the guard: the command did not run.
+        fun fileTaken(): java.util.concurrent.CompletableFuture<Boolean> = java.util.concurrent.CompletableFuture<Boolean>().also { future -> takeFile { future.complete(it) } }
         // The end is said once, when the process is gone. A terminal closed before that says only that the command stops.
         val ending = RunEnding(stopping = { fileTaken(); stopping() }) { exit, text ->
           // Never on the thread that said the end, which can be the UI thread: the folder is looked at here.
@@ -249,7 +245,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
           // arrives its end is waited for below. When none arrives in the time a start may take, there is none.
           if (entry.widget.widget.ttyConnector == null) {
             com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
-              if (entry.widget.widget.ttyConnector == null) {
+              if (processNeverCame(atTimer = false, askedAgain = entry.widget.widget.ttyConnector != null)) {
                 processGone()
                 ending.gone(null, "")
               }
@@ -260,8 +256,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
           kotlinx.coroutines.delay(2 * SHELL_START_WAIT_MS)
           // No process came: the terminal is closed, so that none comes later and runs the command after its end was said.
           // Asked again on the UI thread, where a process arrives: one that came in this moment is waited for, and its end is its own to say.
-          if (entry.widget.widget.ttyConnector == null) withContext(Dispatchers.EDT) {
-            if (entry.widget.widget.ttyConnector != null) return@withContext
+          val atTimer = entry.widget.widget.ttyConnector != null
+          if (!atTimer) withContext(Dispatchers.EDT) {
+            if (!processNeverCame(atTimer, askedAgain = entry.widget.widget.ttyConnector != null)) return@withContext
             book.close(threadId, entry.id)
             ending.gone(null, "")
           }

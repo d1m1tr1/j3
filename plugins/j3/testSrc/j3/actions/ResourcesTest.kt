@@ -259,6 +259,10 @@ class ResourcesTest {
     assertEquals("The command ▶ dev-app starts by itself when it is free. j3 never takes it from the other thread.", waitingNote("dev-app"))
     // The header row of the table of commands.
     assertEquals(listOf("Name", "Command", "Needs", "In a new worktree"), listOf("Name", "Command", "Needs", RUN_COLUMN).map(::headerWords))
+    // What the renderer of the header row draws for a column: the short words, and the whole name as the tip.
+    assertEquals(HeaderCell("In a new worktree", RUN_COLUMN), headerCell(RUN_COLUMN))
+    assertEquals(HeaderCell("Needs", "Needs"), headerCell("Needs"))
+    assertEquals(HeaderCell("", ""), headerCell(null))
     val layout = needsLayout(listOf("dev-app", "port")) { it.length * 7 }
     assertEquals(listOf("dev-app", "port"), layout.chips.map { it.name })
     assertEquals(NeedsHit.Remove("dev-app"), needsHit(layout, layout.chips[0].crossX + 2))
