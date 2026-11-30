@@ -112,6 +112,33 @@ fun insertedOrders(actual: Map<String, Int>, new: String, after: String?, fallba
   return mapOf(new to at) + actual.filter { it.key != new && it.value >= at }.mapValues { it.value + 1 }
 }
 
+/** Where a window stands: its stripe, and its number in the row as the platform counts it. */
+data class Standing(val anchor: Anchor, val secondary: Boolean, val order: Int)
+
+/** The place of a window that came after the layout was applied: its stripe, and the numbers in the row of that stripe that change, its own among them. */
+data class LaterPlace(val anchor: Anchor, val secondary: Boolean, val orders: Map<String, Int>)
+
+/**
+ * Where [window] goes when it comes after the layout was applied. [standing] is where the windows that were placed
+ * before it stand now, as the user has them. It stands beside the window the boards draw before it
+ * ([J3Window.drawnAfter]), on whatever stripe the user put that one: right behind it, and what stands behind moves
+ * one on ([insertedOrders]). In a bottom group the platform counts from the bottom up, so there it takes the number
+ * of that window, which moves on with the rest. With no such window standing anywhere, it goes to its own stripe
+ * and its number of the boards. A window of a bottom group of its own has its number of the boards, and moves nothing.
+ */
+fun laterPlace(window: J3Window, standing: Map<String, Standing>): LaterPlace {
+  val beside = window.drawnAfter?.id?.takeIf { it != window.id }
+  val its = beside?.let { standing[it] }
+  val anchor = its?.anchor ?: window.anchor
+  val secondary = its?.secondary ?: window.secondary
+  if (its == null && window.anchor == Anchor.BOTTOM) return LaterPlace(anchor, secondary, mapOf(window.id to platformOrder(window)))
+  val row = standing.filter { it.key != window.id && it.value.anchor == anchor && it.value.secondary == secondary }.mapValues { it.value.order }
+  if (its != null && anchor == Anchor.BOTTOM) {
+    return LaterPlace(anchor, secondary, mapOf(window.id to its.order) + row.filter { it.value >= its.order }.mapValues { it.value + 1 })
+  }
+  return LaterPlace(anchor, secondary, insertedOrders(row, window.id, beside.takeIf { its != null }, window.order))
+}
+
 /**
  * Whether placing windows says how wide the windows of a stripe are: when the layout saved under [saved] is applied
  * for the first time, or anew. A window that comes later is placed alone and leaves the width the user set.

@@ -92,11 +92,7 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
     for ((id, placement) in layoutFor(now)) {
       val info = infos[id] ?: continue
       if (placement == null) continue
-      info.anchor = when (placement.anchor) {
-        Anchor.LEFT -> ToolWindowAnchor.LEFT
-        Anchor.RIGHT -> ToolWindowAnchor.RIGHT
-        Anchor.BOTTOM -> ToolWindowAnchor.BOTTOM
-      }
+      info.anchor = platformAnchor(placement.anchor)
       info.isSplit = placement.secondary
       info.order = J3Window.of(id)?.let(::platformOrder) ?: placement.order
       info.weight = placement.weight
@@ -104,12 +100,18 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
       info.isShowStripeButton = true
       info.type = ToolWindowType.DOCKED
       if (setsStripeWidth(saved)) layout.setUnifiedAnchorWeight(info.anchor, placement.weight)
-      // A window that comes after the layout was applied stands behind the window the boards draw before it, where
-      // the user has that one now; the others keep the order the user gave them, and move one on where they must.
+      // A window that comes after the layout was applied stands beside the window the boards draw before it, on the
+      // stripe where the user has that one now; the others keep the order the user gave them, and move one on where they must.
       val known = J3Window.of(id)
-      if (!needsLayout(saved) && known != null && known.anchor != Anchor.BOTTOM) {
-        val stripe = infos.filter { (other, its) -> other != id && other !in now && its.anchor == info.anchor && its.isSplit == info.isSplit }.mapValues { it.value.order }
-        for ((other, order) in insertedOrders(stripe, id, known.drawnAfter?.id, placement.order)) infos[other]?.order = order
+      if (!needsLayout(saved) && known != null) {
+        val standing = infos.filter { (other, _) -> other != id && other !in now }.mapNotNull { (other, its) -> standingOf(its)?.let { other to it } }.toMap()
+        val later = laterPlace(known, standing)
+        val beside = known.drawnAfter?.id?.takeIf { it in standing }?.let { infos[it] }
+        info.anchor = platformAnchor(later.anchor)
+        info.isSplit = later.secondary
+        // On the stripe of the window it stands beside, it is as wide as that one.
+        if (beside != null) info.weight = beside.weight
+        for ((other, order) in later.orders) infos[other]?.order = order
       }
     }
     // A window that came after the layout was applied stands in its place among those that were there: they move on in the row.
@@ -119,4 +121,21 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
     properties.setList(PLACED_KEY, ((if (needsLayout(saved)) emptySet() else placed) + now).sorted())
     LOG.info("j3 layout: placed $now (version $LAYOUT_VERSION)")
   }
+}
+
+private fun platformAnchor(anchor: Anchor): ToolWindowAnchor = when (anchor) {
+  Anchor.LEFT -> ToolWindowAnchor.LEFT
+  Anchor.RIGHT -> ToolWindowAnchor.RIGHT
+  Anchor.BOTTOM -> ToolWindowAnchor.BOTTOM
+}
+
+/** Where the platform has a window, in j3's words; null on a side the j3 window has no stripe for. */
+private fun standingOf(info: WindowInfoImpl): Standing? {
+  val anchor = when (info.anchor) {
+    ToolWindowAnchor.LEFT -> Anchor.LEFT
+    ToolWindowAnchor.RIGHT -> Anchor.RIGHT
+    ToolWindowAnchor.BOTTOM -> Anchor.BOTTOM
+    else -> return null
+  }
+  return Standing(anchor, info.isSplit, info.order)
 }

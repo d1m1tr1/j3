@@ -279,4 +279,35 @@ class WindowLayoutTest {
     assertTrue(setsStripeWidth(null) && setsStripeWidth(LAYOUT_VERSION - 1))
     assertFalse(setsStripeWidth(LAYOUT_VERSION))
   }
+
+  @Test
+  fun `a window that comes later stands beside the window the boards draw before it, on the stripe where the user has that one`() {
+    fun right(order: Int) = Standing(Anchor.RIGHT, false, order)
+    fun left(order: Int) = Standing(Anchor.LEFT, false, order)
+    // As the boards have it: behind Changes on the right, and Details moves one on.
+    assertEquals(LaterPlace(Anchor.RIGHT, false, mapOf("Plan" to 1, "Details" to 2)),
+                 laterPlace(J3Window.PLAN, mapOf("Changes" to right(0), "Details" to right(1), "Threads" to left(0), "Files" to left(1))))
+    // The user's own order on the stripe is kept: Details before Changes stays before it.
+    assertEquals(LaterPlace(Anchor.RIGHT, false, mapOf("Plan" to 2)), laterPlace(J3Window.PLAN, mapOf("Details" to right(0), "Changes" to right(1))))
+    // Changes was moved to the left stripe, behind Files: the Plan window goes there, behind it, and the right stripe is left as it is.
+    assertEquals(LaterPlace(Anchor.LEFT, false, mapOf("Plan" to 3)),
+                 laterPlace(J3Window.PLAN, mapOf("Changes" to left(2), "Details" to right(1), "Threads" to left(0), "Files" to left(1))))
+    // Moved to the front of the left stripe: what stands behind it there moves one on, each keeping its order.
+    assertEquals(LaterPlace(Anchor.LEFT, false, mapOf("Plan" to 1, "Threads" to 2, "Files" to 3)),
+                 laterPlace(J3Window.PLAN, mapOf("Changes" to left(0), "Threads" to left(1), "Files" to left(2), "Details" to right(1))))
+    // Moved to the other group of its stripe: the window follows it there.
+    assertEquals(LaterPlace(Anchor.RIGHT, true, mapOf("Plan" to 1)), laterPlace(J3Window.PLAN, mapOf("Changes" to Standing(Anchor.RIGHT, true, 0), "Details" to right(1))))
+    // Moved to a bottom group, which the platform counts from the bottom up: drawn behind Changes is the number of Changes, and Changes and what is above move on.
+    assertEquals(LaterPlace(Anchor.BOTTOM, false, mapOf("Plan" to 1, "Changes" to 2, "Version Control" to 3)),
+                 laterPlace(J3Window.PLAN, mapOf("Changes" to Standing(Anchor.BOTTOM, false, 1), "j3.Terminal" to Standing(Anchor.BOTTOM, false, 0), "Version Control" to Standing(Anchor.BOTTOM, false, 2),
+                                                 "Notifications" to Standing(Anchor.BOTTOM, true, 0), "Details" to right(1))))
+    // Changes stands nowhere the j3 window has a stripe: the window takes its own stripe and its number of the boards.
+    assertEquals(LaterPlace(Anchor.RIGHT, false, mapOf("Plan" to 1, "Details" to 2)), laterPlace(J3Window.PLAN, mapOf("Details" to right(1), "Threads" to left(0))))
+    assertEquals(LaterPlace(Anchor.RIGHT, false, mapOf("Plan" to 1)), laterPlace(J3Window.PLAN, emptyMap()))
+    // The first window of a stripe has none before it: its own stripe, its number of the boards, and the others move on.
+    assertEquals(LaterPlace(Anchor.RIGHT, false, mapOf("Changes" to 0, "Details" to 2)), laterPlace(J3Window.CHANGES, mapOf("Details" to right(1), "Threads" to left(0))))
+    // A window of a bottom group: its number as the platform counts it, and nothing else moves.
+    assertEquals(LaterPlace(Anchor.BOTTOM, false, mapOf("j3.Terminal" to platformOrder(J3Window.TERMINAL))),
+                 laterPlace(J3Window.TERMINAL, mapOf("Version Control" to Standing(Anchor.BOTTOM, false, 0), "Changes" to right(0))))
+  }
 }
