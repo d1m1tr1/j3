@@ -13,6 +13,16 @@ const val RUN_UNREAD_EXIT = 98
 /** What the card and the terminal say for [RUN_GONE_EXIT]. */
 const val RUN_GONE = "The folder is gone; nothing was run"
 
+/** What is said for a folder the guard could not compare by its name ([guardCannotCheck]). */
+const val RUN_FOLDER_NAME = "The name of the folder ends in a line break, so j3 cannot check it; nothing was run"
+
+/**
+ * Why the guard cannot check [realFolder], or null: it asks its shell where it is, and a shell drops the line breaks
+ * at the end of what it is told. A folder with such a name is refused before anything is started, and is never
+ * compared with a name that lost its end.
+ */
+fun guardCannotCheck(realFolder: String): String? = if (realFolder.endsWith("\n") || realFolder.endsWith("\r")) RUN_FOLDER_NAME else null
+
 const val RUN_FOLDER_ENV = "J3_RUN_FOLDER"
 const val RUN_INODE_ENV = "J3_RUN_INODE"
 const val RUN_FILE_ENV = "J3_RUN_FILE"

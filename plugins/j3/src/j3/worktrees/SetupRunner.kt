@@ -28,7 +28,7 @@ const val SETUP_NOT_STARTED = "the command could not be started"
 
 /** What the thread says of a setup command that did not run ([SetupResult.ran] is false): the folder was replaced, or the other reason the [result] gives. */
 fun setupNotRun(command: String, result: SetupResult): String =
-  "Setup: $command — not run: " + if (result.tail in setOf(SETUP_NOT_HANDED, SETUP_NOT_CHECKED, SETUP_NOT_STARTED)) result.tail else "the worktree folder was replaced"
+  "Setup: $command — not run: " + if (result.tail in setOf(SETUP_NOT_HANDED, SETUP_NOT_CHECKED, SETUP_NOT_STARTED, j3.ui.panel.RUN_FOLDER_NAME)) result.tail else "the worktree folder was replaced"
 
 /**
  * Runs a project's setup script in a new worktree and waits for it, within a time limit: an agent should not start in
@@ -64,6 +64,7 @@ class SetupRunner(
   fun run(command: String, dir: String, identity: String?, started: (Process) -> Unit = {}, cancelled: () -> Boolean = { false }): SetupResult {
     val began = System.nanoTime()
     if (identity == null) return SetupResult(false, 0, SETUP_NOT_CHECKED, ran = false)
+    j3.ui.panel.guardCannotCheck(dir)?.let { return SetupResult(false, 0, it, ran = false) }
     val file = try {
       j3.ui.panel.sweepRunFiles(runDir(), System.currentTimeMillis())
       j3.ui.panel.writeRunFile(runDir(), command)

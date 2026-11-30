@@ -148,4 +148,14 @@ class SetupRunnerTest {
     assertFalse(Files.exists(marker), "the prompt of the trace was run")
     assertEquals(Triple(true, "j3-said", true), Triple(result.ok, result.tail, result.ran))
   }
+
+  @Test
+  fun `a worktree whose name ends in a line break runs nothing, and the reason says so`() {
+    val odd = Files.createDirectory(Path.of(dir).resolve("odd\n")).toRealPath()
+    val result = runner().run("touch setup-ran", odd.toString(), j3.ui.panel.folderIdentity(odd))
+    assertEquals(SetupResult(false, 0, j3.ui.panel.RUN_FOLDER_NAME, ran = false), result)
+    assertFalse(Files.exists(odd.resolve("setup-ran")))
+    assertEquals(emptyList<String>(), runFiles())
+    assertEquals("Setup: make deps — not run: The name of the folder ends in a line break, so j3 cannot check it; nothing was run", setupNotRun("make deps", result))
+  }
 }

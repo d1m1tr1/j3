@@ -60,7 +60,8 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
         return
       }
       val entry = Entry(known.models.map { Choice(it.id, it.label) }, known.efforts.map { Choice(it.id, it.label) })
-      if (kept.agents[agentId] == entry) return
+      // Unchanged: nothing to write, but a file that others could read is the user's alone from here on, as above.
+      if (kept.agents[agentId] == entry) return ownerOnly(file)
       write(kept.copy(agents = kept.agents + (agentId to entry)))
     }
   }

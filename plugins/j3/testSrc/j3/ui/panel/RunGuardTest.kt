@@ -325,4 +325,16 @@ class RunGuardTest {
     assertEquals("[/elsewhere][unset]one\ntwo\n\nquiet\nplain\n0\nhello from a function\n", printed)
     assertEquals(0, process.exitValue())
   }
+
+  @Test
+  fun `a folder whose name ends in a line break is refused before the start, in plain words`() {
+    // The guard asks the shell where it is, and a shell drops line breaks at the end of what it is told: such a name cannot be compared.
+    assertEquals("The name of the folder ends in a line break, so j3 cannot check it; nothing was run", guardCannotCheck("/w/repo\n"))
+    assertEquals(RUN_FOLDER_NAME, guardCannotCheck("/w/repo\n\n"))
+    assertEquals(RUN_FOLDER_NAME, guardCannotCheck("/w/repo\r\n"))
+    assertEquals(null, guardCannotCheck("/w/repo"))
+    // A line break in the middle of a name is compared as it is.
+    assertEquals(null, guardCannotCheck("/w/re\npo"))
+    assertEquals(null, guardCannotCheck("/w/repo "))
+  }
 }

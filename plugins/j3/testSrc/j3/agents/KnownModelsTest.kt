@@ -56,6 +56,11 @@ class KnownModelsTest {
     Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"))
     KnownModels(file).put("custom-1", command, models, efforts)
     assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+    // The same for the unchanged list of a built-in agent.
+    KnownModels(file).put("built-in", null, efforts, emptyList())
+    Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"))
+    KnownModels(file).put("built-in", null, efforts, emptyList())
+    assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
     // No word of the command is in the file: only which command it was, as a number nobody reads the command from.
     val text = Files.readString(file)
     assertFalse("/opt/agent" in text || "work-profile-name" in text || "--profile" in text)

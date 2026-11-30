@@ -189,7 +189,8 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
       }
       try {
       val (start, inode) = withContext(Dispatchers.IO) {
-        val looked = proven(threadId, folder)
+        // A folder the guard could not compare by name is refused here, in plain words, before anything is written or started.
+        val looked = proven(threadId, folder).let { found -> (found as? StartFolder.Start)?.let { guardCannotCheck(it.folder) }?.let { StartFolder.Refused(it) } ?: found }
         // Which folder it is, and not only what it is called: the guard asks for the same one. Then the name is looked at once more.
         val inode = (looked as? StartFolder.Start)?.let { folderIdentity(Path.of(it.folder)) }
         val start = if (looked !is StartFolder.Start || (inode != null && stillProven(runCatching { Path.of(looked.folder).toRealPath().toString() }.getOrNull(), looked.folder))) looked
