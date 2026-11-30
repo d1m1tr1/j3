@@ -55,6 +55,20 @@ class DetailsModelTest {
   }
 
   @Test
+  fun `a file that the agent named in two ways is one document, as its latest turn wrote it`() = inFolder { root ->
+    val project = Files.createDirectories(root.resolve("project"))
+    Files.createDirectories(project.resolve("docs"))
+    Files.writeString(project.resolve("docs/plan.md"), "# Plan\n")
+    val shown = thread("a", project)
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", project.resolve("docs/plan.md").toString()), wrote("t1-b", "docs/gone.md"),
+      TranscriptItem.UserMessage("t2-u", "again"), wrote("t2-a", "docs/plan.md"), wrote("t2-b", "./docs/gone.md"),
+    )
+    val facts = model(listOf(shown), mapOf("a" to items)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null))
+    assertEquals(listOf(Triple("docs/gone.md", 2, DocState.REMOVED), Triple("docs/plan.md", 2, DocState.THERE)), facts.documents.map { Triple(it.path, it.turn, it.state) })
+  }
+
+  @Test
   fun `no facts are made while the folder of the thread and the folder the panel shows are not the same`() = inFolder { root ->
     val project = Files.createDirectories(root.resolve("project"))
     val worktree = Files.createDirectories(root.resolve("worktree"))

@@ -91,6 +91,8 @@ internal class DetailsModel(
       val look = lookAt(folder, document.path)
       DocumentRow(document.title, look.relative, document.turn, look.state)
     }
+      // A file the agent named in two ways is one file: the newest row of it stays.
+      .distinctBy { it.path }
     val agentId = j3.setup.devSetup?.takeIf { !System.getProperty("j3.home").isNullOrBlank() }?.first ?: shown.agentId
     val agent = AgentDefinitions.byId(shown.agentId)
     val worktree = shown.worktreePath
