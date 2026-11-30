@@ -173,8 +173,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
    * file of the j3 home that only the user reads and that the guard removes. [started] gets null once the
    * terminal is there, or why none was started. [ended] gets the exit code and the text the terminal holds then:
    * [RUN_GONE_EXIT] and [RUN_GONE] when the folder was gone and nothing ran. Neither the command nor that text is logged.
+   * [gone] runs once for a terminal that was started, when its process is no more: it ended, or none ever came. A
+   * terminal that is closed while its process runs has ended for the card, but [gone] waits for the process.
    */
-  fun runCommand(threadId: String, key: String, folder: String, command: String, started: (String?) -> Unit, ended: (Int?, String) -> Unit) {
+  fun runCommand(threadId: String, key: String, folder: String, command: String, started: (String?) -> Unit, gone: () -> Unit = {}, ended: (Int?, String) -> Unit) {
     scope.launch {
       var file: Path? = null
       var handed = false
@@ -231,7 +233,15 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         // From here the end takes the file. A terminal that is closed gives its command up at once, also while its process is still awaited.
         handed = true
         entry.widget.closing = { end(null, "") }
-        Disposer.register(entry.widget.disposable) { end(null, "") }
+        val goneSaid = java.util.concurrent.atomic.AtomicBoolean()
+        fun processGone() {
+          if (goneSaid.compareAndSet(false, true)) gone()
+        }
+        Disposer.register(entry.widget.disposable) {
+          end(null, "")
+          // No process came to this terminal, and one that comes now is closed where it arrives, with no command to read.
+          if (entry.widget.widget.ttyConnector == null) processGone()
+        }
         scope.launch {
           kotlinx.coroutines.delay(2 * SHELL_START_WAIT_MS)
           // No process came: the terminal is closed, so that none comes later and runs the command after its end was said.
@@ -242,8 +252,12 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         }
         entry.widget.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
           val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process
-          if (process == null) end(null, "")
+          if (process == null) {
+            end(null, "")
+            processGone()
+          }
           else process.onExit().whenComplete { done, _ ->
+            processGone()
             scope.launch {
               // The last of the output is drawn a moment after the process is gone.
               kotlinx.coroutines.delay(RUN_OUTPUT_SETTLES_MS)

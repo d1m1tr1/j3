@@ -96,8 +96,51 @@ class ResourcesTest {
     assertEquals(emptyList<WaitRow>(), holders.view("c").waits)
     assertEquals(Asked.Waiting("dev-app", "b"), ask("c", "dev", "dev-app"))
     holders.retainThreads { it != "b" }
+    // The command of b is stopped, and its name is free when its process is gone.
+    assertEquals(listOf("a:dev", "b:dev"), stopped)
+    assertEquals(listOf("a:dev", "d:db", "b:dev"), started)
+    holders.ended("/p", "b", "dev")
     assertEquals(listOf("a:dev", "d:db", "b:dev", "c:dev"), started)
     assertEquals(listOf("dev-app"), holders.view("c").holds.map { it.name })
+  }
+
+  @Test
+  fun `a resource is free only when the process that held it is gone`() {
+    var now = 0L
+    val holders = ResourceHolders { now }
+    val started = ArrayList<String>()
+    val stopped = ArrayList<String>()
+    fun ask(thread: String) = holders.ask("/p", thread, "dev", listOf("dev-app"), start = { started += thread }, stop = { stopped += thread })
+    assertEquals(Asked.Started, ask("a"))
+    assertEquals(Asked.Waiting("dev-app", "a"), ask("b"))
+    assertEquals(HoldState.HELD, holders.stateOf("/p", "dev-app"))
+    // The holder settles, or is deleted: its command is told to stop, once, and the name is being released, not free.
+    now = 1_000
+    holders.retainThreads { it != "a" }
+    holders.retainThreads { it != "a" }
+    assertEquals(listOf("a"), stopped)
+    assertEquals(HoldState.RELEASING, holders.stateOf("/p", "dev-app"))
+    assertEquals(listOf("a"), started)
+    assertFalse(holders.isEmpty())
+    // Who asks now waits behind it too, and nobody is told the name is theirs.
+    assertEquals(Asked.Waiting("dev-app", "a"), ask("c"))
+    assertEquals(listOf(WaitRow("dev-app", "a", "dev", 1_000, "dev", "/p")), holders.view("b").waits)
+    // Ten seconds on the process is still there: the line of the waiter says so, and it keeps waiting.
+    now = 1_000 + RELEASE_LIMIT_MS - 1
+    assertFalse(holders.view("b").waits.single().stopping)
+    now = 1_000 + RELEASE_LIMIT_MS
+    assertTrue(holders.view("b").waits.single().stopping)
+    assertEquals(listOf("a"), started)
+    assertEquals("Waiting for " to " · still stopping in “Fix paste”", stoppingWords("Fix paste"))
+    // The process is gone: the name is free, and the first who asked has it.
+    holders.ended("/p", "a", "dev")
+    assertEquals(listOf("a", "b"), started)
+    assertEquals(HoldState.HELD, holders.stateOf("/p", "dev-app"))
+    assertFalse(holders.view("c").waits.single().stopping)
+    holders.ended("/p", "b", "dev")
+    holders.ended("/p", "c", "dev")
+    assertEquals(null, holders.stateOf("/p", "dev-app"))
+    assertTrue(holders.isEmpty())
   }
 
   @Test

@@ -73,7 +73,8 @@ fun ResourceCards(view: ThreadResources, titleOf: (String) -> String, actions: R
       for (wait in view.waits) {
         Column(Modifier.fillMaxWidth().border(1.dp, shadeColor(WAIT_LINE), shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val (before, after) = waitingWords(plain(titleOf(wait.holder), 40, oneLine = true), wait.sinceMs)
+            val holder = plain(titleOf(wait.holder), 40, oneLine = true)
+            val (before, after) = if (wait.stopping) j3.actions.stoppingWords(holder) else waitingWords(holder, wait.sinceMs)
             words(before, wait.name, after, Modifier.weight(1f))
             LineButton("Ask it to release") { actions.askRelease(wait) }
             LineButton("Cancel") { actions.cancel(wait) }
@@ -102,7 +103,7 @@ fun ResourceLines(threadId: String, titleOf: (String) -> String) {
   val revision by holders.revision.collectAsState()
   val tick by produceState(0, revision) {
     while (true) {
-      kotlinx.coroutines.delay(15_000)
+      kotlinx.coroutines.delay(5_000)
       value++
     }
   }

@@ -57,8 +57,23 @@ sealed interface Asked {
 /** A resource the thread holds: its [name], the [command] that holds it, and for how long. */
 data class HoldRow(val name: String, val command: String, val sinceMs: Long, val project: String = "")
 
-/** A [command] of the thread that waits for [name], which [holder] has for [sinceMs] with its [holderCommand]. */
-data class WaitRow(val name: String, val holder: String, val holderCommand: String, val sinceMs: Long, val command: String, val project: String = "")
+/**
+ * A [command] of the thread that waits for [name], which [holder] has for [sinceMs] with its [holderCommand].
+ * [stopping] when the holder is gone and its command is still not, [RELEASE_LIMIT_MS] after it was told to stop.
+ */
+data class WaitRow(val name: String, val holder: String, val holderCommand: String, val sinceMs: Long, val command: String, val project: String = "", val stopping: Boolean = false)
+
+/**
+ * What a resource that is not free is: held by a command that runs, or being released, when the thread of that
+ * command settled or was deleted and its process is not gone yet. It is free when the process is gone.
+ */
+enum class HoldState { HELD, RELEASING }
+
+/** After this long of a release the line of who waits says that the command is still stopping. It keeps waiting. */
+const val RELEASE_LIMIT_MS = 10_000L
+
+/** The line of a thread that waits for what is released for longer than [RELEASE_LIMIT_MS], around the name of the resource. */
+fun stoppingWords(holderTitle: String): Pair<String, String> = "Waiting for " to " · still stopping in “$holderTitle”"
 
 /** The thread [waiter] asked this thread to release [name], which the [command] of this thread holds for [sinceMs]. */
 data class AskedRow(val name: String, val waiter: String, val command: String, val sinceMs: Long, val project: String = "")
@@ -86,12 +101,16 @@ fun waitingNote(command: String): String = "The command ▶ $command starts by i
 
 /**
  * Who holds the resources of each project, in the memory of this app and nowhere else: when the app quits nothing
- * is held. A resource is held from the start of a command that needs it to the end of that command's process, or
- * until its thread settles or is deleted. j3 only ever asks: [stop] is the press of the holder's own user.
+ * is held. A resource is held from the start of a command that needs it to the end of that command's process. When
+ * its thread settles or is deleted the command is told to stop, and the resource is free when the process is gone
+ * ([ended]): until then nobody else is given it. j3 only ever asks: [stop] is the press of the holder's own user.
  * Waiters are served in the order they asked. Safe to use from several threads at once.
  */
 class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
-  private class Run(val thread: String, val command: String, val wanted: List<String>, val since: Long, val stop: () -> Unit)
+  private class Run(val thread: String, val command: String, val wanted: List<String>, val since: Long, val stop: () -> Unit) {
+    /** When the thread of the command went and the command was told to stop; null while it is held as ever. */
+    var releasingSince: Long? = null
+  }
   private class Waiter(val thread: String, val command: String, val wanted: List<String>, val start: () -> Unit, val stop: () -> Unit)
 
   /** A command that was given its resources and is to be started, outside the lock. */
@@ -217,17 +236,21 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     synchronized(lock) { projects[project]?.runs?.firstOrNull { it.thread == thread && it.command == command } }?.stop?.invoke()
   }
 
-  /** The threads that [alive] says no to are gone: settled or deleted. Their commands are stopped, what they held is free, and they wait for nothing. */
+  /**
+   * The threads that [alive] says no to are gone: settled or deleted. They wait for nothing. Their commands are told
+   * to stop, once, and what they hold is being released: it is free when [ended] says that the process is gone.
+   */
   fun retainThreads(alive: (String) -> Boolean) {
     val stops = ArrayList<() -> Unit>()
     var gone = false
     val starts = synchronized(lock) {
       projects.entries.flatMap { (project, of) ->
-        val dead = of.runs.filter { !alive(it.thread) }
+        val dead = of.runs.filter { it.releasingSince == null && !alive(it.thread) }
         val waited = of.waiters.removeAll { !alive(it.thread) }
         if (dead.isEmpty() && !waited) return@flatMap emptyList()
         gone = true
-        of.runs -= dead.toSet()
+        val at = now()
+        dead.forEach { it.releasingSince = at }
         stops += dead.map { it.stop }
         of.asked.values.removeAll { !alive(it) }
         serve(project, of)
@@ -237,6 +260,11 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     _revision.update { it + 1 }
     stops.forEach { runCatching { it() } }
     run(starts)
+  }
+
+  /** What the resource [name] of [project] is: held, being released, or null for free. */
+  fun stateOf(project: String, name: String): HoldState? = synchronized(lock) {
+    projects[project]?.let { holderOf(it, name) }?.let { if (it.releasingSince == null) HoldState.HELD else HoldState.RELEASING }
   }
 
   /** Whether anything is held or waited for at all. */
@@ -257,7 +285,8 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
         if (waiter.thread != thread) return@forEachIndexed
         val block = blocked(of, thread, waiter.wanted, index) ?: return@forEachIndexed
         val holder = holderOf(of, block.first)
-        waits += WaitRow(block.first, holder?.thread ?: block.second, holder?.command.orEmpty(), holder?.let { at - it.since } ?: 0, waiter.command, project)
+        val stopping = holder?.releasingSince?.let { at - it >= RELEASE_LIMIT_MS } == true
+        waits += WaitRow(block.first, holder?.thread ?: block.second, holder?.command.orEmpty(), holder?.let { at - it.since } ?: 0, waiter.command, project, stopping)
       }
     }
     ThreadResources(holds, waits, asked)

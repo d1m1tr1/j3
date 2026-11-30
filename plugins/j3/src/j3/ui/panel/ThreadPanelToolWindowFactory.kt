@@ -511,7 +511,7 @@ internal class ThreadPanelController(private val project: Project, private val s
   val runTerminal = j3.ui.chat.RunTerminal(
     run = { threadId, key, command, folder, started, ended ->
       showToolWindow(J3Window.TERMINAL.id)
-      project.service<ThreadTerminals>().runCommand(threadId, key, folder, command, started, ended)
+      project.service<ThreadTerminals>().runCommand(threadId, key, folder, command, started, ended = ended)
     },
     show = { threadId, key ->
       showToolWindow(J3Window.TERMINAL.id)
@@ -554,8 +554,7 @@ internal class ThreadPanelController(private val project: Project, private val s
               holders.ended(owner, threadId, name)
               scope.launch(Dispatchers.IO) { say("$name was not run: $refused.") }
             }
-          }) { exit, text ->
-            holders.ended(owner, threadId, name)
+          }, gone = { holders.ended(owner, threadId, name) }) { exit, text ->
             if (saysNothingRan(exit, text)) say("$name: $RUN_GONE.")
           }
         }
@@ -587,8 +586,7 @@ internal class ThreadPanelController(private val project: Project, private val s
             holders.ended(owner, asker, name)
             terminals.say(asker, "$name was not run: $refused")
           }
-        }) { exit, text ->
-          holders.ended(owner, asker, name)
+        }, gone = { holders.ended(owner, asker, name) }) { exit, text ->
           if (saysNothingRan(exit, text)) terminals.say(asker, "$name: $RUN_GONE")
         }
       }, stop = { terminals.closeRun(asker, key) }, wait = false)
@@ -600,7 +598,7 @@ internal class ThreadPanelController(private val project: Project, private val s
   }
 
   init {
-    // A thread that settled or was deleted holds nothing and waits for nothing.
+    // A thread that settled or was deleted waits for nothing, and its commands are told to stop: what they hold is free when their processes are gone.
     scope.launch {
       @OptIn(kotlinx.coroutines.FlowPreview::class)
       sessions.store.revision.sample(500).collect {
