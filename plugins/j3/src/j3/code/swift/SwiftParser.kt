@@ -47,8 +47,11 @@ internal const val SWIFT_IMPLICIT = "?"
 /** The alias of an import written `@testable import`. */
 internal const val SWIFT_TESTABLE = "testable"
 
-/** The mark on the labels of a declaration that stands under a build condition. */
+/** The marks before the labels of a declaration: it stands under a build condition; it overrides what its type inherits; it stands in an extension that holds under a condition only (`where`). */
 internal const val SWIFT_CONDITIONAL = '#'
+internal const val SWIFT_OVERRIDE = '^'
+internal const val SWIFT_CONSTRAINED = '~'
+internal const val SWIFT_MARKS = "#^~"
 
 private val RESERVED = setOf(
   "associatedtype", "class", "deinit", "enum", "extension", "func", "import", "init", "inout", "let", "operator", "precedencegroup", "protocol", "struct", "subscript",
@@ -95,6 +98,7 @@ private class Frame(
   val exported: Boolean = false,
   val inherit: Boolean = false,
   val subject: String? = null,
+  val constrained: Boolean = false,
 ) {
   /** For a switch: where the case that is being walked ends. */
   var caseEnd = -1
@@ -242,9 +246,15 @@ private class SwiftFile(private val text: String) {
     for (i in n - 1 downTo 0) stmtEnd[i] = if (semi(i) || closer(i)) i else if (opener(i)) stmtEnd[minOf(n, after(i))] else stmtEnd[i + 1]
   }
 
-  private fun add(name: String, start: Int, at: Int, kind: SymbolKind, owner: String?, scope: IntRange?, type: String?, exported: Boolean = false, labels: String? = null) {
+  private fun add(name: String, start: Int, at: Int, kind: SymbolKind, owner: String?, scope: IntRange?, type: String?, exported: Boolean = false, labels: String? = null, word: Int = -1) {
     if (name.isEmpty() || name == "_") return
-    val marked = if (at in 0 until n && conditional[at] && scope == null) SWIFT_CONDITIONAL + (labels ?: "") else labels
+    var marks = ""
+    if (scope == null) {
+      if (at in 0 until n && conditional[at]) marks += SWIFT_CONDITIONAL
+      if (word >= 0 && overrides(word)) marks += SWIFT_OVERRIDE
+      if (owner != null && types.lastOrNull()?.constrained == true) marks += SWIFT_CONSTRAINED
+    }
+    val marked = if (marks.isEmpty()) labels else marks + (labels ?: "")
     decls += Decl(name, kind, owner, start, lines.lineOf(start), scope, exported, headOf(start), type, marked)
   }
 
@@ -261,9 +271,9 @@ private class SwiftFile(private val text: String) {
     return headText
   }
 
-  private fun declare(i: Int, kind: SymbolKind, owner: String?, scope: IntRange?, type: String?, exported: Boolean = false, labels: String? = null) {
+  private fun declare(i: Int, kind: SymbolKind, owner: String?, scope: IntRange?, type: String?, exported: Boolean = false, labels: String? = null, word: Int = -1) {
     declared[i] = true
-    add(w(i), t[i].start, i, kind, owner, scope, type, exported, labels)
+    add(w(i), t[i].start, i, kind, owner, scope, type, exported, labels, word)
   }
 
   /** The index of the `>` that closes the `<` at [open] where the two hold types, or -1. */
@@ -381,14 +391,19 @@ private class SwiftFile(private val text: String) {
   private fun valueType(from: Int, stop: Int = -1): String? {
     var k = from
     var steps = 0
+    // `try?` gives an optional of what follows it.
+    var tried = false
     while ((kw(k, "try") || kw(k, "await")) && steps++ < 4) {
       k++
-      if ((p(k, '?') || p(k, '!')) && adjacent(k)) k++
+      if ((p(k, '?') || p(k, '!')) && adjacent(k)) {
+        if (p(k, '?')) tried = true
+        k++
+      }
     }
     val (chain, e) = chainFrom(k) ?: return null
-    if (e == stop || semi(e) || p(e, ',') || closer(e) || kw(e, "else")) return "=$chain"
+    if (e == stop || semi(e) || p(e, ',') || closer(e) || kw(e, "else")) return if (tried) "=$chain?" else "=$chain"
     if (kw(e, "as")) {
-      val maybe = p(e + 1, '?')
+      val maybe = p(e + 1, '?') || tried
       return typeName(if (maybe || p(e + 1, '!')) e + 2 else e + 1)?.let { if (maybe && !it.endsWith("?")) "$it?" else it }
     }
     return null
@@ -484,7 +499,7 @@ private class SwiftFile(private val text: String) {
 
   private fun brace(i: Int) {
     val known = braces[i]
-    val frame = if (known != null) Frame(known.kind, i, end[i], endOffset(i), known.owner, known.enum, known.exported, known.inherit, known.subject)
+    val frame = if (known != null) Frame(known.kind, i, end[i], endOffset(i), known.owner, known.enum, known.exported, known.inherit, known.subject, known.constrained)
     else {
       closure(i)
       Frame(BLOCK, i, end[i], endOffset(i))
@@ -534,6 +549,7 @@ private class SwiftFile(private val text: String) {
       "for" -> forHead(i)
       "switch" -> switchHead(i)
       "case" -> if (!handled[i]) caseAt(i)
+      "default" -> stack.lastOrNull()?.let { if (it.kind == SWITCH && p(i + 1, ':')) it.caseEnd = caseEnd(it, i + 2) }
       "catch" -> catchAt(i)
       "some", "any" -> if (ident(i + 1)) declared[i] = true
       "async" -> if (p(i - 1, ')') || kw(i + 1, "let") || kw(i + 1, "throws") || ps(i + 1, "->") || kw(i + 1, "in")) declared[i] = true
@@ -585,6 +601,18 @@ private class SwiftFile(private val text: String) {
       j--
     }
     return found
+  }
+
+  /** Whether `override` stands among the modifiers before the declaration at [i]. */
+  private fun overrides(i: Int): Boolean {
+    var j = i - 1
+    var steps = 0
+    while (j >= 0 && steps++ < 10 && ident(j) && !escaped(j)) {
+      if (kw(j, "override")) return true
+      if (!wordIn(j, MODIFIERS)) return false
+      j--
+    }
+    return false
   }
 
   private fun memberExported(top: Frame, at: Int): Boolean {
@@ -682,7 +710,9 @@ private class SwiftFile(private val text: String) {
     if (generics >= 0) k = typeParameters(generics, t[j].start..maxOf(t[j].start, bodyEnd))
     if (p(k, ':')) supers(k + 1, if (body >= 0) body else n, path)
     if (body >= 0) {
-      braces[body] = Frame(TYPE_BODY, body, 0, 0, path, kw(i, "enum"), public, kw(i, "protocol") || (extension && public))
+      var constrained = false
+      if (extension) for (m in k until minOf(body, k + HEAD_MAX)) if (kw(m, "where")) constrained = true
+      braces[body] = Frame(TYPE_BODY, body, 0, 0, path, kw(i, "enum"), public, kw(i, "protocol") || (extension && public), constrained = constrained)
       val from = t[body].start
       decls += Decl("self", SymbolKind.PARAMETER, null, t[j].start, lines.lineOf(t[j].start), from..maxOf(from, bodyEnd), false, headOf(t[j].start), path)
     }
@@ -814,7 +844,7 @@ private class SwiftFile(private val text: String) {
     if (named >= 0) {
       when {
         top == null -> declare(named, SymbolKind.FUNCTION, null, null, result, access(i) > 0, said)
-        top.kind == TYPE_BODY -> declare(named, SymbolKind.METHOD, top.owner, null, if (named == i && kw(i, "init")) top.owner else result, memberExported(top, i), said)
+        top.kind == TYPE_BODY -> declare(named, SymbolKind.METHOD, top.owner, null, if (named == i && kw(i, "init")) top.owner else result, memberExported(top, i), said, i)
         else -> declare(named, SymbolKind.FUNCTION, null, start..maxOf(start, blockEnd() ?: scopeEnd), result, false, said)
       }
     }
@@ -835,17 +865,14 @@ private class SwiftFile(private val text: String) {
     val top = stack.lastOrNull()
     if (top != null && top.kind == GROUP) return
     val constant = kw(i, "let")
-    val seenFrom = offsetAt(stmtEnd[minOf(n, i + 1)])
+    val whole = offsetAt(stmtEnd[minOf(n, i + 1)])
     var j = i + 1
     var count = 0
     while (count++ < 64) {
       var nameAt = -1
+      var tuple = -1
       if (p(j, '(')) {
-        // A tuple taken apart: each name in it.
-        val stop = minOf(n, end[j], j + 1 + ANGLE_MAX)
-        for (k in j + 1 until stop) {
-          if (name(k) && !p(k + 1, ':') && !p(k - 1, '.') && !p(k - 1, ':')) one(k, top, constant, null, i, seenFrom)
-        }
+        tuple = j
         j = after(j)
       }
       else if (name(j)) {
@@ -870,7 +897,16 @@ private class SwiftFile(private val text: String) {
         // What it is worked out by, or what watches it.
         braces[j] = Frame(BLOCK, j, 0, 0)
       }
+      // Seen from where its own value ends: the next name of the same statement may be given it.
+      val seenFrom = if (p(j, ',')) t[j].start else whole
       if (nameAt >= 0) one(nameAt, top, constant, type, i, seenFrom)
+      if (tuple >= 0) {
+        // A tuple taken apart: each name in it.
+        val stop = minOf(n, end[tuple], tuple + 1 + ANGLE_MAX)
+        for (k in tuple + 1 until stop) {
+          if (name(k) && !p(k + 1, ':') && !p(k - 1, '.') && !p(k - 1, ':')) one(k, top, constant, null, i, seenFrom)
+        }
+      }
       if (p(j, ',') && (name(j + 1) || p(j + 1, '('))) j++ else return
     }
   }
@@ -878,7 +914,7 @@ private class SwiftFile(private val text: String) {
   private fun one(at: Int, top: Frame?, constant: Boolean, type: String?, word: Int, seenFrom: Int) {
     when {
       top == null -> declare(at, if (constant) SymbolKind.CONSTANT else SymbolKind.VARIABLE, null, null, type, access(word) > 0)
-      top.kind == TYPE_BODY -> declare(at, SymbolKind.FIELD, top.owner, null, type, memberExported(top, word))
+      top.kind == TYPE_BODY -> declare(at, SymbolKind.FIELD, top.owner, null, type, memberExported(top, word), null, word)
       else -> declare(at, SymbolKind.VARIABLE, null, localScope(seenFrom), type)
     }
   }
@@ -1024,6 +1060,16 @@ private class SwiftFile(private val text: String) {
     braces[body] = Frame(SWITCH, body, 0, 0, subject = subject)
   }
 
+  /** Where the case of the switch [top] whose statements start at [from] ends: before the next case of that switch, or with the switch. */
+  private fun caseEnd(top: Frame, from: Int): Int {
+    var e = from
+    while (e < top.close && e < n) {
+      if ((kw(e, "case") || kw(e, "default")) && (semi(e - 1) || p(e - 1, ':') || p(e - 1, '}') || kw(e - 1, "unknown"))) break
+      e = if (opener(e)) after(e) else e + 1
+    }
+    return minOf(top.scopeEnd, maxOf(0, offsetAt(minOf(e, top.close)) - 1))
+  }
+
   private fun caseAt(i: Int) {
     val top = stack.lastOrNull() ?: return
     if (top.kind == SWITCH) {
@@ -1040,13 +1086,7 @@ private class SwiftFile(private val text: String) {
         m = if (opener(m)) after(m) else m + 1
       }
       if (colon < 0) return
-      // Seen until the next case of this switch.
-      var e = colon + 1
-      while (e < top.close && e < n) {
-        if ((kw(e, "case") || kw(e, "default")) && (semi(e - 1) || p(e - 1, ':') || p(e - 1, '}') || kw(e - 1, "unknown"))) break
-        e = if (opener(e)) after(e) else e + 1
-      }
-      val last = minOf(top.scopeEnd, maxOf(0, offsetAt(minOf(e, top.close)) - 1))
+      val last = caseEnd(top, colon + 1)
       top.caseEnd = last
       val scope = scopeBetween(t[if (where >= 0) where else colon].start, last)
       val stop = if (where >= 0) where else colon
@@ -1083,7 +1123,12 @@ private class SwiftFile(private val text: String) {
   private fun catchAt(i: Int) {
     val body = bodyAfter(i + 1)
     if (body < 0) return
-    val scope = scopeBetween(t[body].start, endOffset(body))
+    var from = body
+    for (m in i + 1 until minOf(body, i + 1 + HEAD_MAX)) if (kw(m, "where")) {
+      from = m
+      break
+    }
+    val scope = scopeBetween(t[from].start, endOffset(body))
     if (body == i + 1) {
       // A catch that names nothing binds `error`.
       val at = t[i].start
@@ -1216,7 +1261,14 @@ private class SwiftFile(private val text: String) {
       if (out.isNotEmpty()) out.append(' ')
       out.append(if (ident(a) && p(a + 1, ':')) w(a) else "_")
       var b = a
-      while (b < stop && !p(b, ',')) b = if (opener(b)) after(b) else b + 1
+      while (b < stop && !p(b, ',')) {
+        b = when {
+          opener(b) -> after(b)
+          // The commas between the arguments of a generic type part no arguments of the call.
+          p(b, '<') && adjacent(b) && ident(b - 1) -> angleClose(b).let { if (it in (b + 1) until stop) it + 1 else b + 1 }
+          else -> b + 1
+        }
+      }
       a = b + 1
     }
     if (p(stop + 1, '{')) out.append(if (out.isEmpty()) "+" else " +")
@@ -1254,11 +1306,13 @@ private class SwiftFile(private val text: String) {
         if (!escaped(i) && (name == "self" || name == "Type" || name == "Protocol")) continue
         val hangs = !valueEnds(i - 2)
         val qualifier = if (!hangs) chainEndingAt(i - 2)
-        else (implicitOf[i] ?: run {
-          // Compared with something, or given to it: a case of what that is.
+        else implicitOf[i]?.let { ".$it" } ?: run {
+          // Given to something it is a case of what that is; compared with something it most often is (`.?`: an operator may compare two types).
           val before = i - 2
-          if (ps(before, "==") || ps(before, "!=") || p(before, '=')) chainEndingAt(before - 1) else null
-        })?.let { ".$it" }
+          if (p(before, '=')) chainEndingAt(before - 1)?.let { ".$it" }
+          else if (ps(before, "==") || ps(before, "!=")) chainEndingAt(before - 1)?.let { ".?$it" }
+          else null
+        }
         out += Use(name, start, qualifier, true, null, labelsAfter(i))
         continue
       }

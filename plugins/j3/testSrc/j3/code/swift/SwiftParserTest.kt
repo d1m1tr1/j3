@@ -91,7 +91,7 @@ class SwiftParserTest {
     assertEquals("Array", file.one("sum").owner)
     assertEquals(setOf("Shape", "Kind", "Counter", "Box", "Box.Inner", "Array"), file.decls.filter { it.name == "self" }.map { it.type }.toSet())
     val round = file.uses.single { it.name == "round" }
-    assertEquals(".self" to true, round.qualifier to round.member)
+    assertEquals(".?self" to true, round.qualifier to round.member, "compared with: most often a case of what that is")
   }
 
   @Test

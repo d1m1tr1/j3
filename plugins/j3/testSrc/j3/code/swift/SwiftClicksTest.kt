@@ -139,7 +139,7 @@ class SwiftClicksTest {
     Click(main, "found?.summary", "summary", E(note, "public var summary")),
     Click(main, "byTitle?.title", "title", E(note, "public var title")),
     Click(main, "let status: Status = .open", "open", E(status, "case open, done")),
-    Click(main, "if status == .done", "done", E(status, "case open, done")),
+    Click(main, "if status == .done", "done", C(1, status)),
     Click(main, "print(status.label)", "label", E(status, "public var label")),
     Click(main, "case .added(let added):", "added", E(status, "case added(Note)")),
     Click(main, "return added.title", "added", E(main, "case .added(let added):")),

@@ -171,6 +171,13 @@ private class Member(val file: SwiftFileAt, val decl: Decl)
 
 private fun isType(kind: SymbolKind): Boolean = kind == SymbolKind.TYPE || kind == SymbolKind.INTERFACE
 
+private fun isFunction(decl: Decl): Boolean = decl.kind == SymbolKind.FUNCTION || decl.kind == SymbolKind.METHOD
+
+private val MARKS = SWIFT_MARKS.toCharArray()
+
+/** The marks the parser put before a declaration's labels. */
+private fun marks(decl: Decl): String = decl.labels?.takeWhile { it in SWIFT_MARKS } ?: ""
+
 /** The names of some files by what they are asked for: those of the file level, the members by their owner's path, and what each owner inherits. */
 private class Names {
   val top = HashMap<String, ArrayList<Member>>()
@@ -286,6 +293,9 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
   /** Set when something that could hold the name is not known. Then nothing is exact. */
   private var lost = false
 
+  /** The members found in protocols and their extensions: what a type has under the same name stands for them. */
+  private val fromProtocol = java.util.IdentityHashMap<Member, Boolean>()
+
   /** How many names have been followed for this click: a type that names itself, or two that name each other, end here. */
   private var followed = 0
 
@@ -293,6 +303,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
   fun ask(use: Use): Resolution? {
     lost = false
     followed = 0
+    fromProtocol.clear()
     return when {
       use.member && use.qualifier == SWIFT_IMPLICIT -> implicit(use)
       use.member -> member(use)
@@ -405,7 +416,9 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     }
     if (!seen.add(type.path + "\u0000" + System.identityHashCode(type.module))) return
     while (out.size <= depth) out.add(ArrayList())
-    out[depth].addAll(owned(type, name))
+    val own = owned(type, name)
+    out[depth].addAll(own)
+    if (type.decls.any { it.decl.kind == SymbolKind.INTERFACE }) for (member in own) fromProtocol[member] = true
     if (type.module == null) outsideSupers?.add(if (depth == 0) ITSELF + type.path else type.path)
     val written = ArrayList<Pair<String, Member>>()
     val full = type.module?.name?.let { it + "." + type.path }
@@ -435,7 +448,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     val written = use.labels ?: return true
     if (decl.kind != SymbolKind.FUNCTION && decl.kind != SymbolKind.METHOD) return true
     val declared = decl.labels ?: return true
-    return swiftLabelsFit(written, declared.trimStart(SWIFT_CONDITIONAL))
+    return swiftLabelsFit(written, declared.trimStart(*MARKS))
   }
 
   /** Those of [found] the call's labels fit; where none does, all of them, and the answer is not certain. */
@@ -446,15 +459,39 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
   }
 
   /** The members a use means among the [levels] of a type: the nearest whose labels fit the call; where no labels are written or none fits, the nearest there are. */
-  private fun picked(levels: List<List<Member>>, use: Use): Pair<List<Member>, Boolean> {
+  private fun picked(levels: List<List<Member>>, use: Use, itself: Boolean = false): Pair<List<Member>, Boolean> {
+    var index = -1
+    var fitting: List<Member> = emptyList()
     if (use.labels != null) {
-      for (level in levels) {
-        val fitting = level.filter { fits(use, it.decl) }
-        if (fitting.isNotEmpty()) return fitting to true
+      for ((at, level) in levels.withIndex()) {
+        val here = level.filter { fits(use, it.decl) }
+        if (here.isNotEmpty()) {
+          index = at
+          fitting = here
+          break
+        }
       }
     }
-    val nearest = levels.firstOrNull { it.isNotEmpty() } ?: return emptyList<Member>() to true
-    return nearest to (use.labels == null)
+    if (index < 0) {
+      index = levels.indexOfFirst { it.isNotEmpty() }
+      if (index < 0) return emptyList<Member>() to true
+      if (use.labels != null) return levels[index] to false
+      fitting = levels[index]
+    }
+    var sure = true
+    val functions = fitting.filter { isFunction(it.decl) }
+    // In an extension that holds under a condition only, it may not be there at all: what stands further up may be the one.
+    val conditional = fitting.any { SWIFT_CONSTRAINED in marks(it.decl) }
+    // A function that overrides nothing beside one of the same labels further up a class differs from it by the types of its arguments, which are not read.
+    val overloads = use.labels != null && functions.any { SWIFT_OVERRIDE !in marks(it.decl) }
+    if (conditional || overloads) {
+      val further = levels.drop(index + 1).flatten().filter { fits(use, it.decl) && (conditional || (isFunction(it.decl) && !fromProtocol.containsKey(it))) }
+      if (further.isNotEmpty()) fitting = fitting + further
+      if (conditional) sure = false
+    }
+    // A type from outside has functions of its own that are not seen: one the roots add under the same name may not be the one.
+    if (itself && index == 0 && functions.isNotEmpty()) sure = false
+    return fitting to sure
   }
 
   private fun target(member: Member): Target = Target(member.file.view.root, member.file.path, member.decl)
@@ -464,9 +501,9 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     if (distinct.isEmpty()) return Resolution.Nothing
     if (distinct.size == 1 && certain && !lost) return Resolution.Exact(target(distinct[0]))
     val first = distinct[0].decl
-    val variants = distinct.size > 1 && distinct.any { it.decl.labels?.startsWith(SWIFT_CONDITIONAL) == true } && distinct.all {
+    val variants = distinct.size > 1 && distinct.any { SWIFT_CONDITIONAL in marks(it.decl) } && distinct.all {
       it.decl.name == first.name && it.decl.kind == first.kind && it.decl.owner == first.owner &&
-      it.decl.labels?.trimStart(SWIFT_CONDITIONAL).orEmpty() == first.labels?.trimStart(SWIFT_CONDITIONAL).orEmpty()
+      it.decl.labels?.trimStart(*MARKS).orEmpty() == first.labels?.trimStart(*MARKS).orEmpty()
     }
     return Resolution.Candidates(name, nearestFirst(from, distinct.map { target(it) }, home.root), distinct.size, byName = false, variants = variants)
   }
@@ -629,11 +666,11 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     var refs: List<Ref> = emptyList()
     var chained = false
     for ((index, part) in parts.take(CHAIN_STEPS).withIndex()) {
-      val unwraps = part.endsWith("?") || part.endsWith("!")
-      val clean = if (unwraps) part.substring(0, part.length - 1) else part
+      val clean = part.trimEnd('?', '!')
+      val unwraps = clean.length < part.length
       refs = if (index == 0) head(clean, ctx, at) else follow(refs, clean)
       if (unwraps) refs = optional(refs, false)
-      if (part.endsWith("?")) chained = true
+      if (part.indexOf('?', clean.length) >= 0) chained = true
     }
     // Standing before a dot it is asked as it is; as a value it is optional once a `?` chained it, unless its end unwraps it.
     return if (chained && !before && !written.endsWith("!")) optional(refs, true) else refs
@@ -646,7 +683,8 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     var before = use.qualifier ?: return every(use.name)
     // After a leading dot the type is what the place gives, which the parser read off what stands beside it: it may be another.
     val guessed = before.startsWith(".")
-    if (guessed) before = before.substring(1)
+    val unsure = before.startsWith(".?")
+    if (guessed) before = before.substring(if (unsure) 2 else 1)
     val refs = chain(before, hereCtx, use.start, before = true)
     if (refs.isEmpty()) return every(use.name)
     val found = ArrayList<Member>()
@@ -669,7 +707,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
           found += fitting
         }
         is TypeRef -> {
-          val (fitting, sure) = picked(gather(ref, use.name, outsideSupers), use)
+          val (fitting, sure) = picked(gather(ref, use.name, outsideSupers), use, ref.module == null)
           if (fitting.isEmpty()) gaps = true
           if (!sure) certain = false
           found += fitting
@@ -677,7 +715,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
       }
     }
     if (refs.size > REFS_MAX) lost = true
-    if (found.isNotEmpty()) return answer(use.name, found, certain && !gaps && outside == null)
+    if (found.isNotEmpty()) return answer(use.name, found, certain && !gaps && outside == null && !unsure)
     if (outside != null && !gaps) return Resolution.Outside(outside)
     val further = outsideSupers.firstOrNull { mayHold(it, use.name) }
     return when {
@@ -704,7 +742,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
       val outsideSupers = ArrayList<String>()
       val levels = gather(type, use.name, outsideSupers)
       if (levels.any { it.isNotEmpty() }) {
-        val (fitting, sure) = picked(levels, use)
+        val (fitting, sure) = picked(levels, use, type.module == null)
         return answer(use.name, fitting, sure)
       }
       genericOf(type, use.name)?.let { return answer(use.name, listOf(it), true) }
@@ -720,7 +758,13 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
    */
   private fun named(use: Use, shadow: String?): Resolution? {
     val name = use.name
-    val found = topVisible(hereCtx, name)
+    var found = topVisible(hereCtx, name)
+    // A function of the file's own module does not hide one an imported module makes public under other types of arguments.
+    if (use.labels != null && found.isNotEmpty() && found.all { isFunction(it.decl) && moduleOf(it.file) === hereCtx.module }) {
+      val beside = ArrayList<Member>()
+      for ((other, all) in hereCtx.imported) for (member in top(other, name)) if (isFunction(member.decl) && (all || member.decl.exported)) beside += member
+      if (beside.isNotEmpty()) found = found + beside
+    }
     if (found.isNotEmpty()) {
       val (fitting, sure) = byLabels(use, found)
       // A type from outside that the name stands in itself may hold a type of that name too; one only taken after, in practice, a function or a value.

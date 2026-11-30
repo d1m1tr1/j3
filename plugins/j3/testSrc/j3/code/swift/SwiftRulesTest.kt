@@ -107,7 +107,7 @@ class SwiftRulesTest {
     assertEquals("a.swift:4", place(click(files, "b.swift", "helper()\n        encode", "helper")), "Equatable and Codable hold no helper")
     assertEquals(Resolution.Outside("Codable"), click(files, "b.swift", "encode(1)", "encode"))
     assertTrue(click(files, "b.swift", "{ helper(); return", "helper") is Resolution.Candidates, "String itself may hold any name")
-    assertEquals("b.swift:19", place(click(files, "b.swift", "s.shout()", "shout")), "a member the roots add to a type from outside")
+    assertTrue(click(files, "b.swift", "s.shout()", "shout").let { it is Resolution.Candidates && !it.byName && it.total == 1 }, "a function the roots add to a type from outside is offered: the type may have one of that name")
     assertEquals(Resolution.Outside("String"), click(files, "b.swift", "s.count", "count"))
   }
 
@@ -178,5 +178,44 @@ class SwiftRulesTest {
     assertEquals("b.swift:2", place(click(files, "b.swift", "{ other.map() }", "map")))
     assertEquals(Resolution.Outside("Optional"), click(files, "b.swift", "n.map()", "map"), "what a chain through `?` gives is optional")
     assertEquals(Resolution.Outside("Optional"), click(files, "b.swift", "c.map()", "map"))
+  }
+  @Test
+  fun `what the default of a switch declares is seen there, and nowhere else`() {
+    val files = mapOf("a.swift" to "struct S {\n    var size = 0\n    func f(k: Int) -> Int {\n        switch k {\n        case 1:\n            let size = 1\n            return size\n        default:\n            let other = 2\n            return other + size\n        }\n    }\n}\n")
+    assertEquals("a.swift:6", place(click(files, "a.swift", "return size", "size")))
+    assertEquals("a.swift:9", place(click(files, "a.swift", "return other + size", "other")))
+    assertEquals("a.swift:2", place(click(files, "a.swift", "return other + size", "size")), "the first case's local is not seen in the default")
+  }
+  @Test
+  fun `where only the types of the arguments could tell, nothing is opened`() {
+    val generic = mapOf("a.swift" to "struct Pair<A, B> {}\nfunc f(_ p: Pair<Int, String>) {}\nfunc f(_ x: Int, _ y: Int) {}\nfunc demo() { f(Pair<Int, String>()) }\n")
+    assertEquals("a.swift:2", place(click(generic, "a.swift", "f(Pair<Int, String>())", "f")), "the commas of a generic type part no arguments")
+    val up = mapOf("a.swift" to "class Base { func f(_ s: String) {}\n  func g() {}\n  var v = 1 }\nclass Child: Base { func f(_ n: Int) {}\n  override func g() {} }\nprotocol P { func h() }\nextension P { func h() {} }\nstruct S: P { func h() {} }\n" +
+                                "func demo(_ c: Child, _ s: S) { c.f(\"hello\"); c.g(); s.h() }\n")
+    assertEquals(2, (click(up, "a.swift", "c.f(\"hello\")", "f") as Resolution.Candidates).total, "the parent's of the same labels may be the one")
+    assertEquals("a.swift:5", place(click(up, "a.swift", "c.g()", "g")), "what overrides is the one")
+    assertEquals("a.swift:8", place(click(up, "a.swift", "s.h()", "h")), "what a protocol asks for is what the type has")
+    val outside = mapOf("a.swift" to "extension String { func hasPrefix(_ n: Int) -> Bool { false }\n  var shout: String { self } }\nfunc demo(_ s: String) { _ = s.hasPrefix(\"a\"); _ = s.shout }\n")
+    assertTrue(click(outside, "a.swift", "s.hasPrefix(\"a\")", "hasPrefix") is Resolution.Candidates, "the type's own function of that name is not seen")
+    assertEquals("a.swift:2", place(click(outside, "a.swift", "s.shout", "shout")))
+    val constrained = mapOf("a.swift" to "protocol P { func f() }\nextension P { func f() {} }\nstruct S<T>: P {}\nextension S where T == Int { func f() {}\n  func only() {} }\nfunc demo(_ s: S<String>) { s.f(); s.only() }\n")
+    assertTrue(click(constrained, "a.swift", "s.f()", "f").let { it is Resolution.Candidates && it.total == 3 }, "an extension under a condition may not apply")
+    assertTrue(click(constrained, "a.swift", "s.only()", "only") is Resolution.Candidates)
+    val compared = mapOf("a.swift" to "enum A { case pick }\nfunc demo(_ a: A) { _ = a == .pick; let b: A = .pick; switch a { case .pick: break } }\n")
+    assertTrue(click(compared, "a.swift", "a == .pick", "pick") is Resolution.Candidates, "what an operator compares with may be of another type")
+    assertEquals("a.swift:1", place(click(compared, "a.swift", "let b: A = .pick", "pick")))
+    assertEquals("a.swift:1", place(click(compared, "a.swift", "case .pick:", "pick")))
+    val listed = mapOf("a.swift" to "let x = 0\nlet err = 0\nenum E: Error { case bad }\nfunc demo() {\n    let x = 1, y = x\n    print(y)\n    do { throw E.bad } catch let err where err is E {} catch {}\n}\n")
+    assertEquals("a.swift:5", place(click(listed, "a.swift", "y = x", "x")), "the name before it in the same statement")
+    assertEquals("a.swift:7", place(click(listed, "a.swift", "where err is E", "err")), "what a catch binds is seen in its condition")
+    val tried = mapOf("a.swift" to "struct S { func map(_ n: Int) {} }\nfunc make() throws -> S { S() }\nfunc demo() {\n    let v = try? make()\n    v.map(1)\n    if let w = try? make() { w.map(2) }\n}\n")
+    assertEquals(Resolution.Outside("Optional"), click(tried, "a.swift", "v.map(1)", "map"))
+    assertEquals("a.swift:1", place(click(tried, "a.swift", "w.map(2)", "map")))
+    val modules = mapOf(
+      "Package.swift" to "let package = Package(name: \"P\", targets: [.target(name: \"Core\"), .target(name: \"App\")])\n",
+      "Sources/Core/c.swift" to "public func show(_ s: String) {}\n",
+      "Sources/App/a.swift" to "import Core\n\nfunc show(_ n: Int) {}\nfunc demo() { show(\"x\") }\n",
+    )
+    assertEquals(2, (click(modules, "Sources/App/a.swift", "show(\"x\")", "show") as Resolution.Candidates).total, "an imported function of the same labels may be the one")
   }
 }
