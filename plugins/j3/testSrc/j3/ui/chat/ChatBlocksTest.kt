@@ -274,4 +274,17 @@ class ChatBlocksTest {
     assertEquals(1, cards.single().turn)
     assertEquals("t2-m", blocks.last().key)
   }
+
+  // --- Codex on Ask another thread ---------------------------------------------------------------------------------
+
+  @Test
+  fun `what another thread writes into this one while it works does not end the work that runs`() {
+    val offer = TranscriptItem.AnswerOffer("offer-q", "b", "Tidy routes", 9, "fine", "Fix paste")
+    val sent = TranscriptItem.Notice("sent-q", "Sent to “Tidy routes” · turn 1 → its turn 9", isError = false, link = "b")
+    val blocks = chatBlocks(listOf(user(1), tool("a"), offer, sent, tool("b")), turnRunning = true)
+    assertEquals(listOf("UserMessage", "Activity(2)", "AnswerOffer", "Notice"), kinds(blocks))
+    assertTrue((blocks[1] as ChatBlock.Activity).running)
+    // They stand at the end of the turn they came in, before the next message.
+    assertEquals(listOf("UserMessage", "Activity(1)", "AnswerOffer", "UserMessage", "Activity(1)"), kinds(chatBlocks(listOf(user(1), tool("a"), offer, user(2), tool("b")), turnRunning = false)))
+  }
 }

@@ -121,11 +121,23 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
     for (item in said) blocks += ChatBlock.Single(item)
     said.clear()
   }
+  // What another thread wrote into this one while a turn ran: it is no part of the turn's work and does not end it.
+  // It stands after the work of the turn it came in.
+  val aside = ArrayList<TranscriptItem>()
+  fun closeAside() {
+    for (item in aside) blocks += ChatBlock.Single(item)
+    aside.clear()
+  }
   for (item in items) {
+    if (fromAnotherThread(item)) {
+      aside += item
+      continue
+    }
     if (item is TranscriptItem.UserMessage) {
       closeRun()
       // A steered message is part of the turn it went into; that turn's duration is on the message that started it.
       if (!item.steer) {
+        closeAside()
         closeTurn()
         turnSeconds = item.seconds
         turn++
@@ -148,6 +160,7 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
     }
   }
   closeRun()
+  closeAside()
   if (!turnRunning) closeTurn()
   if (planMode) {
     // The step list of a thread that plans and has no review of a plan: one card, after the work that holds the newest list.
@@ -163,12 +176,18 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   if (turnRunning) {
     // The last activity runs for as long as nothing follows it but what the agent is saying.
     val last = blocks.indexOfLast { it is ChatBlock.Activity }
-    if (last >= 0 && (last + 1 until blocks.size).all { (blocks[it] as? ChatBlock.Single)?.item is TranscriptItem.AgentMessage }) {
+    if (last >= 0 && (last + 1 until blocks.size).all { (blocks[it] as? ChatBlock.Single)?.item.let { item -> item is TranscriptItem.AgentMessage || (item != null && fromAnotherThread(item)) } }) {
       blocks[last] = (blocks[last] as ChatBlock.Activity).copy(running = true)
     }
   }
   return blocks
 }
+
+/**
+ * Whether [item] was written into this thread by what another thread did, at whatever moment that was: the offer of
+ * an answer, and the line that a piece of this thread was sent on.
+ */
+fun fromAnotherThread(item: TranscriptItem): Boolean = item is TranscriptItem.AnswerOffer || (item is TranscriptItem.Notice && item.link != null && item.key.startsWith("sent-"))
 
 /** The steps of a plan as the card of a step list draws them: numbered, the first line of each. */
 fun planStepsMarkdown(steps: List<j3.agents.PlanEntry>): String =

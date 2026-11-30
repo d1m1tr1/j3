@@ -8,32 +8,26 @@ const val OFFER_USED = "used"
 const val OFFER_DISMISSED = "dismissed"
 
 /**
- * What the agent answered in turn [turn] of [items]: the last thing it said in that turn that is not blank, as it
- * wrote it. Null when it said nothing: then there is no answer to offer.
+ * What the agent answered in turn [turn] of [items] (the turn of the message `t<turn>-u`): the last thing it said
+ * in that turn that is not blank, as it wrote it. Null when it said nothing: then there is no answer to offer.
  */
-fun answerOfTurn(items: List<TranscriptItem>, turn: Int): String? {
-  var at = 0
-  var answer: String? = null
-  for (item in items) {
-    if (item is TranscriptItem.UserMessage && !item.steer) at++
-    if (at == turn && item is TranscriptItem.AgentMessage && item.text.isNotBlank()) answer = item.text
-    if (at > turn) break
-  }
-  return answer
+fun answerOfTurn(items: List<TranscriptItem>, turn: Int): String? = ofTurn(items, turn).lastOrNull { it is TranscriptItem.AgentMessage && it.text.isNotBlank() }?.let { (it as TranscriptItem.AgentMessage).text }
+
+/**
+ * The items of the turn whose message has the key `t<turn>-u`, that message first, up to the message that starts
+ * the next turn. A turn is found by the key of its message and not by counting: after a turn was cut away, the
+ * number a turn has is no longer its place among the turns that are shown. Empty when the message is not there.
+ */
+private fun ofTurn(items: List<TranscriptItem>, turn: Int): List<TranscriptItem> {
+  val from = items.indexOfFirst { it.key == "t$turn-u" && it is TranscriptItem.UserMessage }
+  if (from < 0) return emptyList()
+  val next = (from + 1 until items.size).firstOrNull { (items[it] as? TranscriptItem.UserMessage)?.steer == false } ?: items.size
+  return items.subList(from, next)
 }
 
 /** The questions of other threads that went with the messages of turn [turn] of [items]: the quoted blocks that asked for an answer. */
-fun asksOfTurn(items: List<TranscriptItem>, turn: Int): List<QuoteRef> {
-  var at = 0
-  val asks = ArrayList<QuoteRef>()
-  for (item in items) {
-    if (item !is TranscriptItem.UserMessage) continue
-    if (!item.steer) at++
-    if (at == turn) asks += item.quotes.filter { it.ask }
-    if (at > turn) break
-  }
-  return asks.distinctBy { it.id }
-}
+fun asksOfTurn(items: List<TranscriptItem>, turn: Int): List<QuoteRef> =
+  ofTurn(items, turn).filterIsInstance<TranscriptItem.UserMessage>().flatMap { message -> message.quotes.filter { it.ask } }.distinctBy { it.id }
 
 /** The key of the offer for the question [quoteId]: one question has one offer, whatever is done with it. */
 fun offerKey(quoteId: String): String = "offer-$quoteId"
@@ -44,7 +38,7 @@ fun offerKey(quoteId: String): String = "offer-$quoteId"
  * `ask.title`. The answer is kept bounded ([QUOTE_MAX_CHARS]).
  */
 fun answerOffer(ask: QuoteRef, answeredBy: String, answeredTitle: String, turn: Int, answer: String): TranscriptItem.AnswerOffer =
-  TranscriptItem.AnswerOffer(offerKey(ask.id), answeredBy, answeredTitle, turn, if (answer.length <= QUOTE_MAX_CHARS) answer else answer.take(QUOTE_MAX_CHARS - 1) + "…", ask.title)
+  TranscriptItem.AnswerOffer(offerKey(ask.id), answeredBy, answeredTitle, turn, if (answer.length <= QUOTE_MAX_CHARS) answer else answer.take(QUOTE_MAX_CHARS - 1).dropLastWhile { it.isHighSurrogate() } + "…", ask.title)
 
 /** The line of an offer, as the board `SendToThread` draws it: `“Tidy routes” answered your question from “Fix paste”`, and dim after it ` · turn 9`. */
 fun offerWords(offer: TranscriptItem.AnswerOffer): Pair<String, String> =
@@ -81,6 +75,16 @@ fun settleOffer(store: j3.threads.ThreadStore, quotes: ThreadQuotes, threadId: S
   if (offer.state != OFFER_OFFERED) return false
   // The block first: an offer is not called used while its answer is in no box.
   if (used && !quotes.add(threadId, answerQuote(offer))) return false
-  store.append(threadId, offer.copy(state = if (used) OFFER_USED else OFFER_DISMISSED))
+  try {
+    store.append(threadId, offer.copy(state = if (used) OFFER_USED else OFFER_DISMISSED))
+    // On the disk now: an offer that was settled is not open again after the app went down.
+    store.flush(threadId)
+  }
+  catch (e: kotlinx.coroutines.CancellationException) { throw e }
+  catch (_: Exception) {
+    // Not written: the offer is open as it was, and its answer is in no box.
+    if (used) quotes.remove(threadId, answerQuote(offer).id)
+    return false
+  }
   true
 }

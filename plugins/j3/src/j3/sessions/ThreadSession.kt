@@ -1072,11 +1072,16 @@ class ThreadSession(
       val asks = asksOfTurn(items, turn)
       if (asks.isEmpty()) return
       val answer = answerOfTurn(items, turn) ?: return
-      val title = store.get(threadId)?.title.orEmpty()
+      val here = store.get(threadId) ?: return
       for (ask in asks) {
-        if (ask.fromThread == threadId || store.get(ask.fromThread) == null) continue
+        val asker = store.get(ask.fromThread)
+        // Asked again now: the two threads may have been of one project when the question was put, and not be any more.
+        if (ask.fromThread == threadId || asker == null || !mayReceive(here, asker)) continue
         if (store.transcript(ask.fromThread).any { it.key == offerKey(ask.id) }) continue
-        store.append(ask.fromThread, answerOffer(ask, threadId, title, turn, answer))
+        // The turn as the thread shows it: its number among the turns that are still there.
+        store.append(ask.fromThread, answerOffer(ask, threadId, here.title, turnOfItem(items, "t$turn-u"), answer))
+        // On the disk now: nobody would make the offer again after the app went down.
+        store.flush(ask.fromThread)
       }
     }
     catch (e: CancellationException) { throw e }

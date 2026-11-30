@@ -87,4 +87,26 @@ class ThreadSessionAskTest {
       assertEquals(j3.threads.ThreadState.IDLE, store.get(other.id)?.state)
     }
   }
+
+  // --- Codex on Ask another thread ---------------------------------------------------------------------------------
+
+  @Test
+  fun `an answer goes back only to a thread of the same project, and an offer is on the disk when it is made and when it is settled`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val asker = side(store, background, "Fix paste")
+      val other = side(store, background, "Tidy routes")
+      asker.session.send("markdown")
+      // The thread that answers was given another project after the question was put into its box.
+      store.update(other.id) { it.copy(projectPath = "/tmp/elsewhere") }
+      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q1", asker.id, "Fix paste", 1, "a question", ask = true))))
+      assertEquals(emptyList<TranscriptItem.AnswerOffer>(), offers(store, asker.id))
+      // In the same project: offered, and read back by a store that starts anew, as after a crash.
+      store.update(other.id) { it.copy(projectPath = "/tmp/p") }
+      other.session.send(Message("markdown", quotes = listOf(ThreadQuote("q2", asker.id, "Fix paste", 1, "a question", ask = true))))
+      assertEquals(listOf(OFFER_OFFERED), ThreadStore().transcript(asker.id).filterIsInstance<TranscriptItem.AnswerOffer>().map { it.state })
+      assertTrue(settleOffer(store, ThreadQuotes(), asker.id, "offer-q2", used = false))
+      assertEquals(listOf(OFFER_DISMISSED), ThreadStore().transcript(asker.id).filterIsInstance<TranscriptItem.AnswerOffer>().map { it.state })
+    }
+  }
 }

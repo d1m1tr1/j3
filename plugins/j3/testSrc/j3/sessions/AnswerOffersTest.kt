@@ -45,4 +45,25 @@ class AnswerOffersTest {
     // An answer of any length is kept bounded.
     assertEquals(QUOTE_MAX_CHARS, answerOffer(ask, "a", "T", 1, "x".repeat(QUOTE_MAX_CHARS + 10)).answer.length)
   }
+
+  // --- Codex on Ask another thread ---------------------------------------------------------------------------------
+
+  @Test
+  fun `a turn is found by the key of its message, also after a turn before it was cut away`() {
+    // Turn 2 was cut: the next turn is the third the thread ever had, and the second it shows.
+    val shown = listOf<TranscriptItem>(
+      TranscriptItem.UserMessage("t1-u", "first"), TranscriptItem.AgentMessage("t1-m1", "one"),
+      TranscriptItem.UserMessage("t3-u", "asked", quotes = listOf(ask)), TranscriptItem.AgentMessage("t3-m1", "the answer"),
+    )
+    assertEquals(listOf("q1"), asksOfTurn(shown, 3).map { it.id })
+    assertEquals("the answer", answerOfTurn(shown, 3))
+    assertEquals(emptyList<QuoteRef>(), asksOfTurn(shown, 2))
+    assertNull(answerOfTurn(shown, 2))
+  }
+
+  @Test
+  fun `an answer is never cut through a character`() {
+    val cut = answerOffer(ask, "a", "T", 1, "x".repeat(QUOTE_MAX_CHARS - 2) + "😀" + "x").answer
+    assertEquals("x".repeat(QUOTE_MAX_CHARS - 2) + "…", cut)
+  }
 }
