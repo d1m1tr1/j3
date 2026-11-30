@@ -105,6 +105,33 @@ class ResourcesTest {
   }
 
   @Test
+  fun `a command that runs when a worktree is made keeps its needs, and a waiter is told when it is cancelled`() {
+    val file = ProjectActions.parse("""{"resources": {"dev-app": {"exclusive": true}}, "scripts": [
+      {"name": "Setup", "command": "npm install", "runOnWorktreeCreate": true, "needs": ["dev-app"]},
+      {"name": "Odd", "command": "make odd", "runOnWorktreeCreate": true, "needs": ["nobody"]},
+      {"name": "Plain", "command": "make plain", "runOnWorktreeCreate": true},
+      {"name": "Dev", "command": "make dev", "needs": ["dev-app"]}]}""")
+    assertEquals(null, file.problem)
+    assertEquals(listOf("npm install", "make odd", "make plain"), file.setupCommands)
+    assertEquals(mapOf("npm install" to SetupNeed("Setup", listOf("dev-app"), null),
+                       "make odd" to SetupNeed("Odd", listOf("nobody"), "Odd needs \"nobody\", which \"resources\" does not declare. The command does not run.")), file.setupNeeds)
+    assertEquals("Setup: npm install — skipped: it waited for dev-app, and Cancel was pressed.", setupSkipped("npm install", "dev-app"))
+    val holders = ResourceHolders { 0 }
+    val said = ArrayList<String>()
+    holders.ask("/p", "a", "dev", listOf("dev-app"), {}, {})
+    holders.ask("/p", "b", "Setup", listOf("dev-app"), start = { said += "b started" }, cancelled = { said += "b cancelled" })
+    holders.ask("/p", "c", "Setup", listOf("dev-app"), start = { said += "c started" }, cancelled = { said += "c cancelled" })
+    holders.cancel("/p", "b", "Setup")
+    holders.cancel("/p", "b", "Setup")
+    assertEquals(listOf("b cancelled"), said)
+    // A thread that is gone waits no longer either. A command that was started is not cancelled by `Cancel`.
+    holders.retainThreads { it != "c" }
+    assertEquals(listOf("b cancelled", "c cancelled"), said)
+    holders.cancel("/p", "a", "dev")
+    assertEquals(HoldState.HELD, holders.stateOf("/p", "dev-app"))
+  }
+
+  @Test
   fun `a resource is free only when the process that held it is gone`() {
     var now = 0L
     val holders = ResourceHolders { now }

@@ -15,6 +15,18 @@ const val RESOURCE_NAME_RULE = "letters, digits, _ . and -, 64 at most"
 fun needsProblem(script: ProjectScript, declared: List<String>): String? =
   script.needs.firstOrNull { it !in declared }?.let { "${script.name} needs \"$it\", which \"resources\" does not declare. The command does not run." }
 
+/**
+ * What a command that runs by itself when a worktree is made needs: the [name] of its script, the resources it
+ * [needs], and the [problem] of a name that the file does not declare, with which it does not run.
+ */
+data class SetupNeed(val name: String, val needs: List<String>, val problem: String?)
+
+/** What a command of a new worktree is called where the holders are named, apart from the same script run by the user. */
+fun setupCommandName(script: String): String = "$script (new worktree)"
+
+/** What the thread says of a command of a new worktree whose wait for [name] the user ended with `Cancel`. */
+fun setupSkipped(command: String, name: String): String = "Setup: $command — skipped: it waited for $name, and Cancel was pressed."
+
 /** What came of asking for resources. */
 sealed interface Grant {
   /** The thread has all it wanted: [held] says who holds what now. */
@@ -111,7 +123,7 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     /** When the thread of the command went and the command was told to stop; null while it is held as ever. */
     var releasingSince: Long? = null
   }
-  private class Waiter(val thread: String, val command: String, val wanted: List<String>, val start: () -> Unit, val stop: () -> Unit)
+  private class Waiter(val thread: String, val command: String, val wanted: List<String>, val start: () -> Unit, val stop: () -> Unit, val cancelled: () -> Unit)
 
   /** A command that was given its resources and is to be started, outside the lock. */
   private class Start(val project: String, val thread: String, val command: String, val start: () -> Unit)
@@ -156,8 +168,9 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
    * runs when its turn comes. [stop] stops the command once it runs: only [stop] of this class calls it, and
    * [retainThreads] for a thread that is gone. The same command of the same thread asked again is the one asked before.
    * Without [wait] a command that cannot start is not put in the line: it is only told what stands in its way.
+   * [cancelled] runs when the command is taken out of the line before its turn: by [cancel], or because its thread is gone.
    */
-  fun ask(project: String, thread: String, command: String, wanted: List<String>, start: () -> Unit, stop: () -> Unit = {}, wait: Boolean = true): Asked {
+  fun ask(project: String, thread: String, command: String, wanted: List<String>, start: () -> Unit, stop: () -> Unit = {}, wait: Boolean = true, cancelled: () -> Unit = {}): Asked {
     val answer: Asked
     synchronized(lock) {
       val of = projects.getOrPut(project) { Project() }
@@ -168,7 +181,7 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
       if (waiting >= 0) return block?.let { Asked.Waiting(it.first, it.second) } ?: Asked.Waiting(names.firstOrNull().orEmpty(), thread)
       if (block != null) {
         if (!wait) return Asked.Waiting(block.first, block.second)
-        of.waiters += Waiter(thread, command, names, start, stop)
+        of.waiters += Waiter(thread, command, names, start, stop, cancelled)
         answer = Asked.Waiting(block.first, block.second)
       }
       else {
@@ -212,10 +225,15 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     serve(project, of)
   }
 
-  /** `Cancel`: the [command] of [thread] waits no longer. */
-  fun cancel(project: String, thread: String, command: String) = change(project) { of ->
-    of.waiters.removeAll { it.thread == thread && it.command == command }
-    serve(project, of)
+  /** `Cancel`: the [command] of [thread] waits no longer, and is told so. A command that runs is not one that waits. */
+  fun cancel(project: String, thread: String, command: String) {
+    val gone = ArrayList<Waiter>()
+    change(project) { of ->
+      gone += of.waiters.filter { it.thread == thread && it.command == command }
+      of.waiters.removeAll(gone.toSet())
+      serve(project, of)
+    }
+    gone.forEach { runCatching { it.cancelled() } }
   }
 
   /** `Ask it to release`: the holder of what the [command] of [thread] waits for is told so. Nothing is stopped. */
@@ -242,12 +260,15 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
    */
   fun retainThreads(alive: (String) -> Boolean) {
     val stops = ArrayList<() -> Unit>()
+    val cancels = ArrayList<() -> Unit>()
     var gone = false
     val starts = synchronized(lock) {
       projects.entries.flatMap { (project, of) ->
         val dead = of.runs.filter { it.releasingSince == null && !alive(it.thread) }
-        val waited = of.waiters.removeAll { !alive(it.thread) }
-        if (dead.isEmpty() && !waited) return@flatMap emptyList()
+        val waited = of.waiters.filter { !alive(it.thread) }
+        if (dead.isEmpty() && waited.isEmpty()) return@flatMap emptyList()
+        of.waiters.removeAll(waited.toSet())
+        cancels += waited.map { it.cancelled }
         gone = true
         val at = now()
         dead.forEach { it.releasingSince = at }
@@ -259,6 +280,7 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     if (!gone) return
     _revision.update { it + 1 }
     stops.forEach { runCatching { it() } }
+    cancels.forEach { runCatching { it() } }
     run(starts)
   }
 

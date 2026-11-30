@@ -32,6 +32,7 @@ class ThreadSessionWorktreeTest {
   private fun fixture(
     background: CoroutineScope, home: Path, wantsWorktree: Boolean, repository: Boolean = true,
     mode: PermissionMode? = null, setup: List<String> = emptyList(),
+    needs: Map<String, j3.actions.SetupNeed> = emptyMap(), holders: j3.actions.ResourceHolders = j3.actions.ResourceHolders(),
   ): Fixture {
     val real = home.toRealPath()
     val project = real.resolve("src").resolve("postplan")
@@ -40,7 +41,7 @@ class ThreadSessionWorktreeTest {
     val id = store.create(project.toString(), "replay", null, "New thread", wantsWorktree).id
     if (mode != null) store.update(id) { it.copy(permissionMode = mode) }
     val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setupScripts = { setup },
-                                setupApprovals = SetupApprovals(real.resolve("approved-setup.json")))
+                                setupApprovals = SetupApprovals(real.resolve("approved-setup.json")), setupNeeds = { needs }, holders = holders)
     return Fixture(store, id, session, project, real)
   }
 
@@ -57,6 +58,57 @@ class ThreadSessionWorktreeTest {
       assertEquals(expected, f.answer())
       assertEquals(listOf("Working in a new worktree on branch j3/pwd."), f.notices().map { it.text })
       assertEquals("j3/pwd", git(Path.of(expected), "branch", "--show-current"))
+    }
+  }
+
+  @Test
+  fun `a setup command that needs what another thread holds waits, and the first turn does not start before it ran`() = withTempHome { home ->
+    agentTest { background ->
+      val holders = j3.actions.ResourceHolders()
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setup = listOf("touch setup-ran", "touch odd-ran"), holders = holders,
+                      needs = mapOf("touch setup-ran" to j3.actions.SetupNeed("Setup", listOf("dev-app"), null), "touch odd-ran" to j3.actions.SetupNeed("Odd", listOf("nobody"), "Odd needs \"nobody\", which \"resources\" does not declare. The command does not run.")))
+      val owner = f.repo.toRealPath().toString()
+      holders.ask(owner, "other", "dev", listOf("dev-app"), {}, {})
+      val turn = launch { f.session.send("pwd") }
+      kotlinx.coroutines.withTimeoutOrNull(5_000) { while (holders.view(f.id).waits.isEmpty()) delay(10) }
+      delay(300)
+      // The thread waits, and says so by its line: nothing ran in the new folder, and the agent was not asked.
+      assertEquals(listOf(j3.actions.WaitRow("dev-app", "other", "dev", 0, "Setup (new worktree)", owner)), holders.view(f.id).waits.map { it.copy(sinceMs = 0) })
+      val worktree = Path.of(f.thread().worktreePath!!)
+      assertFalse(worktree.resolve("setup-ran").exists())
+      assertTrue(f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage })
+      holders.ended(owner, "other", "dev")
+      turn.join()
+      assertTrue(worktree.resolve("setup-ran").exists())
+      assertEquals(worktree.toString(), f.answer())
+      // A command that needs a name nobody declared does not run, and the thread says why.
+      assertFalse(worktree.resolve("odd-ran").exists())
+      assertEquals(listOf("Setup: touch setup-ran — done.", "Odd needs \"nobody\", which \"resources\" does not declare. The command does not run."), f.notices().map { it.text }.drop(1))
+      // What the command held is free when it has ended.
+      assertTrue(holders.isEmpty())
+    }
+  }
+
+  @Test
+  fun `Cancel on a setup command that waits skips that command and says so, and the turn goes on`() = withTempHome { home ->
+    agentTest { background ->
+      val holders = j3.actions.ResourceHolders()
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setup = listOf("touch setup-ran", "touch second-ran"), holders = holders,
+                      needs = mapOf("touch setup-ran" to j3.actions.SetupNeed("Setup", listOf("dev-app"), null)))
+      val owner = f.repo.toRealPath().toString()
+      holders.ask(owner, "other", "dev", listOf("dev-app"), {}, {})
+      val turn = launch { f.session.send("pwd") }
+      kotlinx.coroutines.withTimeoutOrNull(5_000) { while (holders.view(f.id).waits.isEmpty()) delay(10) }
+      assertEquals(1, holders.view(f.id).waits.size)
+      holders.cancel(owner, f.id, "Setup (new worktree)")
+      turn.join()
+      val worktree = Path.of(f.thread().worktreePath!!)
+      assertFalse(worktree.resolve("setup-ran").exists())
+      assertTrue(worktree.resolve("second-ran").exists())
+      assertEquals(listOf("Setup: touch setup-ran — skipped: it waited for dev-app, and Cancel was pressed.", "Setup: touch second-ran — done."), f.notices().map { it.text }.drop(1))
+      assertEquals(worktree.toString(), f.answer())
+      // The other thread holds what it held.
+      assertEquals(j3.actions.HoldState.HELD, holders.stateOf(owner, "dev-app"))
     }
   }
 

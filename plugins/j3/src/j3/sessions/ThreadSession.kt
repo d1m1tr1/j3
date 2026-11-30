@@ -83,6 +83,10 @@ class ThreadSession(
   /** The commands to run in a new worktree before the agent starts, given the thread's repository. */
   private val setupScripts: (repository: String) -> List<String> = { emptyList() },
   private val setupRunner: SetupRunner = SetupRunner(),
+  /** What the commands of [setupScripts] need of the things only one thread may hold, by command. Reads a file. */
+  private val setupNeeds: (repository: String) -> Map<String, j3.actions.SetupNeed> = { emptyMap() },
+  /** Who holds those things. */
+  private val holders: j3.actions.ResourceHolders = j3.actions.ResourceHolders.shared,
   /** The files to copy into a new worktree before anything runs in it, given the thread's repository: paths from its top. Reads a file. */
   private val copyPaths: (repository: String) -> List<String> = { emptyList() },
   private val setupApprovals: SetupApprovals = SetupApprovals(),
@@ -2200,10 +2204,43 @@ class ThreadSession(
     if (stopRequested) return true
     val commands = setupScripts(thread.projectPath)
     if (commands.isEmpty() || !mayRunSetup(thread.projectPath, commands, turn, reducer)) return true
+    // What the commands need of the things only one thread may hold, under the project folder as it really is: as for a command the user runs.
+    val (needs, owner) = withContext(Dispatchers.IO) {
+      runCatching { setupNeeds(thread.projectPath) }.getOrDefault(emptyMap()) to runCatching { Path.of(thread.projectPath).toRealPath().toString() }.getOrDefault(thread.projectPath)
+    }
     // Each script is run even if an earlier one failed, so the user sees the state of all of them at once.
     for (command in commands) {
       if (stopRequested) return true
-      val result = withContext(Dispatchers.IO) { setupRunner.run(command, worktree.path) { stopRequested } }
+      val need = needs[command]
+      if (need?.problem != null) {
+        store.append(threadId, reducer.notice(need.problem, isError = true))
+        continue
+      }
+      // `Stop <command>` in this thread, or the thread going: the holders stop the command through here. j3 stops it for nobody else.
+      val stopThis = java.util.concurrent.atomic.AtomicBoolean()
+      // Under a name of its own: the same script that the user runs from the thread is another command.
+      val held = need?.let { j3.actions.setupCommandName(it.name) }
+      if (need != null) {
+        // The command waits its turn here: the thread shows the line of who waits, and the turn does not start.
+        val turnCame = CompletableDeferred<Boolean>()
+        val asked = holders.ask(owner, threadId, held!!, need.needs, start = { turnCame.complete(true) }, stop = { stopThis.set(true) }, cancelled = { turnCame.complete(false) })
+        while (!turnCame.isCompleted) {
+          if (stopRequested) holders.cancel(owner, threadId, held)
+          kotlinx.coroutines.withTimeoutOrNull(100) { turnCame.await() }
+        }
+        if (!turnCame.await()) {
+          if (stopRequested) return true
+          store.append(threadId, reducer.notice(j3.actions.setupSkipped(command, (asked as? j3.actions.Asked.Waiting)?.on ?: need.needs.first()), isError = false))
+          continue
+        }
+      }
+      val result = try {
+        withContext(Dispatchers.IO) { setupRunner.run(command, worktree.path) { stopRequested || stopThis.get() } }
+      }
+      finally {
+        // The process is gone: what the command held is free.
+        if (held != null) holders.ended(owner, threadId, held)
+      }
       if (stopRequested) return true
       val notice = if (result.ok) reducer.notice("Setup: $command — done.", isError = false)
                    else reducer.notice("Setup: $command — failed.\n${result.tail}".trimEnd(), isError = true)

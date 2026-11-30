@@ -32,6 +32,13 @@ data class ProjectActions(
   /** What to run in a new worktree before the agent starts, in file order. */
   val setupCommands: List<String> get() = scripts.filter { it.runOnWorktreeCreate }.map { it.command }
 
+  /**
+   * What the commands of [setupCommands] need, by command: only those that need a resource. A command that needs
+   * a name the file does not declare has a problem, and does not run.
+   */
+  val setupNeeds: Map<String, SetupNeed> get() =
+    scripts.filter { it.runOnWorktreeCreate && it.needs.isNotEmpty() }.associate { it.command to SetupNeed(it.name, it.needs, needsProblem(it, resources)) }
+
   companion object {
     const val FILE_NAME = "j3.json"
 
