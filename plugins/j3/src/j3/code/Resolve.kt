@@ -1,0 +1,194 @@
+package j3.code
+
+import kotlin.math.abs
+
+/**
+ * A language's rules across files: packages, imports, members of a known type. [views] are the roots the file may
+ * resolve into, the first being the one that holds [from] (the file's path in it). Null means the rules have nothing
+ * to say and the name is looked for by name; any other answer is final.
+ */
+fun interface CrossFile {
+  fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution?
+
+  /**
+   * The same rules for one search that asks about many uses, file after file: what they work out of the roots
+   * (modules, configuration files, the files of a package) may be kept from one use to the next. It answers each
+   * use exactly as the rules themselves do. It is for one thread, and only for as long as the views it is asked
+   * with do not change; it must be thrown away with the search.
+   */
+  fun session(): CrossFile = this
+}
+
+private const val WORD_MAX = 200
+
+/** The range of the name at [offset] (or ending just before it), or null when there is none. */
+fun wordAt(text: String, offset: Int): IntRange? {
+  if (offset < 0 || offset > text.length) return null
+  val at = when {
+    offset < text.length && namePart(text[offset]) -> offset
+    offset > 0 && namePart(text[offset - 1]) -> offset - 1
+    else -> return null
+  }
+  var first = at
+  while (first > 0 && at - first < WORD_MAX && namePart(text[first - 1])) first--
+  var last = at
+  while (last + 1 < text.length && last - at < WORD_MAX && namePart(text[last + 1])) last++
+  // A name longer than the bound is not a name worth looking for, and a part of it is another name.
+  if ((first > 0 && namePart(text[first - 1])) || (last + 1 < text.length && namePart(text[last + 1]))) return null
+  return first..last
+}
+
+/** The use whose name holds [offset] (its end counts as inside), or null. */
+fun useAt(symbols: FileSymbols, offset: Int): Use? {
+  val uses = symbols.uses
+  var low = 0
+  var high = uses.size - 1
+  var found = -1
+  while (low <= high) {
+    val middle = (low + high) ushr 1
+    if (uses[middle].start <= offset) {
+      found = middle
+      low = middle + 1
+    }
+    else high = middle - 1
+  }
+  if (found < 0) return null
+  val use = uses[found]
+  return if (offset <= use.start + use.name.length) use else null
+}
+
+/** The declaration whose name holds [offset], or null. */
+fun declAt(symbols: FileSymbols, offset: Int): Decl? =
+  symbols.decls.firstOrNull { offset >= it.start && offset <= it.start + it.name.length }
+
+/**
+ * What a plain name means by the file's own scopes: the declaration of the innermost scope that holds the use; of
+ * several in one scope the last one before the use. A member (`x.name`) and a name that belongs to a type are never
+ * found here.
+ */
+fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
+  if (use.member) return null
+  var best: Decl? = null
+  var ofFile = 0
+  // PHP meets a class or a function in any case: two of the file that differ only in that are either of them.
+  val anyCase = symbols.lang == Lang.PHP && (use.role == SymbolKind.TYPE || use.role == SymbolKind.INTERFACE || use.role == SymbolKind.FUNCTION)
+  var inAnyCase = 0
+  for (decl in symbols.decls) {
+    if (anyCase && decl.scope == null && decl.owner == null && fitsRole(decl.kind, use.role) && sameAsciiCase(decl.name, use.name)) inAnyCase++
+    if (decl.name != use.name || decl.owner != null || !fitsRole(decl.kind, use.role)) continue
+    val scope = decl.scope
+    if (scope != null && use.start !in scope) continue
+    if (scope == null) ofFile++
+    if (best == null || closer(decl, best, use.start)) best = decl
+  }
+  // A function or class the file declares twice (under a condition) is either of them: the language's rules list both.
+  if (best != null && best.scope == null && ofFile > 1 && use.role != null) return null
+  if (best != null && best.scope == null && inAnyCase > 1) return null
+  return best
+}
+
+private fun width(scope: IntRange?): Long = if (scope == null) Long.MAX_VALUE else scope.last.toLong() - scope.first
+
+private fun closer(candidate: Decl, best: Decl, at: Int): Boolean {
+  val a = width(candidate.scope)
+  val b = width(best.scope)
+  if (a != b) return a < b
+  val candidateBefore = candidate.start <= at
+  val bestBefore = best.start <= at
+  if (candidateBefore != bestBefore) return candidateBefore
+  return if (candidateBefore) candidate.start > best.start else candidate.start < best.start
+}
+
+/**
+ * The answer to a click at [offset] in the file [from] of the first of [views]: the file's own scopes, then the
+ * language's [rules] (whose list keeps their order), then every declaration of that name in the language, nearest
+ * first. One certain target is [Resolution.Exact];
+ * whatever is found by name alone is a list, even of one, and never opened as if it were certain.
+ */
+fun resolve(views: List<IndexView>, from: String, symbols: FileSymbols, offset: Int, rules: CrossFile, limits: IndexLimits): Resolution {
+  val own = views.firstOrNull()?.root ?: ""
+  val use = useAt(symbols, offset)
+  if (use == null) {
+    val decl = declAt(symbols, offset) ?: return Resolution.Nothing
+    return Resolution.Exact(Target(own, from, decl))
+  }
+  resolveLocal(symbols, use)?.let { return Resolution.Exact(Target(own, from, it)) }
+  return when (val ruled = rules.targets(views, from, symbols, use)) {
+    null -> {
+      val found = views.flatMap { it.named(use.name) }
+        .filter { sameFamily(langOf(it.relative), symbols.lang) && (use.member || it.decl.owner == null) }
+      listed(use.name, found, found.size, from, own, limits, sort = true, byName = true)
+    }
+    is Resolution.Candidates -> listed(ruled.name, ruled.targets, ruled.total, from, own, limits, sort = false, byName = ruled.byName)
+    else -> ruled
+  }
+}
+
+/** A list as it is shown: each place once, cut at the cap, counted whole. A language's rules order their own list; names found by name alone are ordered here. */
+private fun listed(name: String, targets: List<Target>, total: Int, from: String, own: String, limits: IndexLimits, sort: Boolean, byName: Boolean): Resolution {
+  val distinct = targets.distinctBy { Triple(it.root, it.relative, it.decl.start) }
+  if (distinct.isEmpty()) return Resolution.Nothing
+  val count = maxOf(distinct.size, total - (targets.size - distinct.size))
+  val ordered = if (sort) nearestFirst(from, distinct, own) else distinct
+  return Resolution.Candidates(name, ordered.take(limits.maxCandidates), count, byName)
+}
+
+private fun folders(relative: String): List<String> = relative.split('/').dropLast(1)
+
+/**
+ * [targets] with the nearest package first: those of [fromRoot] before any other root, then those that share the
+ * most leading folders with [from], then the ones fewer folders further down, then by path.
+ */
+fun nearestFirst(from: String, targets: List<Target>, fromRoot: String? = null): List<Target> {
+  val mine = folders(from)
+  fun shared(target: Target): Int {
+    if (fromRoot != null && target.root != fromRoot) return 0
+    val theirs = folders(target.relative)
+    var same = 0
+    while (same < mine.size && same < theirs.size && mine[same] == theirs[same]) same++
+    return same
+  }
+  return targets.sortedWith(
+    compareBy<Target>({ if (fromRoot != null && it.root != fromRoot) 1 else 0 }, { -shared(it) }, { folders(it.relative).size - shared(it) },
+                      { it.root }, { it.relative }, { it.decl.start })
+  )
+}
+
+/** The title of a list of candidates: `2 possible definitions of Save`, `120 possible definitions of Get · first 50`. */
+fun candidatesTitle(found: Resolution.Candidates): String {
+  val base = if (found.total == 1) "1 possible definition of ${found.name}" else "${found.total} possible definitions of ${found.name}"
+  return if (found.total > found.targets.size) "$base · first ${found.targets.size}" else base
+}
+
+/**
+ * Where [target] is now, given the [fresh] symbols of its file read just before it is opened (ruling 8): the
+ * declaration of the same name, kind and owner, the nearest to the old line when there are several; null when the
+ * file no longer declares it. A local name is the same one only when its declaring line reads the same and, given the
+ * symbols the target came from ([old]), when it stands in the same function; so another function's local of that
+ * name is not taken for it. A caller that opens a local should pass [old].
+ */
+fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Target? {
+  val was = target.decl
+  var found = fresh.decls
+    .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) }
+    .filter { was.scope == null || it.head == was.head }
+  if (was.scope != null && old != null) {
+    val home = enclosing(old, was)
+    found = found.filter { candidate ->
+      val now = enclosing(fresh, candidate)
+      // Two locals of nameless functions cannot be told to be in the same one: then it is not found again.
+      home != null && now != null && home.name == now.name && home.kind == now.kind && home.owner == now.owner
+    }
+  }
+  val nearest = found.minByOrNull { abs(it.line - was.line) } ?: return null
+  return Target(target.root, target.relative, nearest)
+}
+
+/**
+ * The function or method a local name stands in: the last name of the file level that starts before it, when that is
+ * one. A local that follows a value of the file level stands in a nameless function, which cannot be told from another.
+ */
+private fun enclosing(symbols: FileSymbols, local: Decl): Decl? = symbols.decls
+  .filter { it.scope == null && it.kind != SymbolKind.IMPORT && it.start <= local.start }
+  .maxByOrNull { it.start }
+  ?.takeIf { it.kind == SymbolKind.FUNCTION || it.kind == SymbolKind.METHOD }
