@@ -108,9 +108,10 @@ fun ResourceLines(threadId: String, titleOf: (String) -> String) {
   }
   val view = androidx.compose.runtime.remember(revision, tick, threadId) { holders.view(threadId) }
   ResourceCards(view, titleOf, ResourceActions(
-    askRelease = { wait -> holders.projectOf(threadId, wait.command)?.let { holders.askRelease(it, threadId, wait.command) } },
-    cancel = { wait -> holders.projectOf(threadId, wait.command)?.let { holders.cancel(it, threadId, wait.command) } },
-    stop = { asked -> holders.projectOf(threadId, asked.command)?.let { holders.stop(it, threadId, asked.command) } },
-    notNow = { asked -> holders.projectOf(threadId, asked.command)?.let { holders.notNow(it, threadId, asked.name) } },
+    // Each line is of one project: the same name of a command in another project is another command.
+    askRelease = { wait -> holders.askRelease(wait.project, threadId, wait.command) },
+    cancel = { wait -> holders.cancel(wait.project, threadId, wait.command) },
+    stop = { asked -> holders.stop(asked.project, threadId, asked.command) },
+    notNow = { asked -> holders.notNow(asked.project, threadId, asked.name) },
   ))
 }

@@ -193,7 +193,11 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         Disposer.register(entry.widget.disposable) { end(null, "") }
         scope.launch {
           kotlinx.coroutines.delay(2 * SHELL_START_WAIT_MS)
-          if (entry.widget.widget.ttyConnector == null) end(null, "")
+          // No process came: the terminal is closed, so that none comes later and runs the command after its end was said.
+          if (entry.widget.widget.ttyConnector == null) withContext(Dispatchers.EDT) {
+            book.close(threadId, entry.id)
+            end(null, "")
+          }
         }
         entry.widget.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
           val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process
@@ -209,6 +213,11 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         }
       }
     }
+  }
+
+  /** Says for [owner] why a command was not run, where the Terminal window says why a terminal did not start. */
+  fun say(owner: String, reason: String) {
+    _problem.value = owner to reason
   }
 
   /** Closes the terminal that [runCommand] started for [key] of [threadId]: its process ends with it. */

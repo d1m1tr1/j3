@@ -33,6 +33,21 @@ fun grant(held: Map<String, String>, wanted: List<String>, thread: String): Gran
   return Grant.Granted(held + wanted.distinct().associateWith { thread })
 }
 
+/**
+ * The command [name] with [command] as the files say it now, with the resources its file declares: of the first of
+ * [files] that can be read and names it so. [files] are the `j3.json` of the thread's folder and then of the main
+ * checkout, null for a file that is not there. A file with a problem ends the search: nothing is run on a guess.
+ * Null when no file names the command so: the file changed under the button that was pressed.
+ */
+fun scriptNow(files: List<ProjectActions?>, name: String, command: String): Pair<ProjectScript, List<String>>? {
+  for (file in files) {
+    if (file == null) continue
+    if (file.problem != null) return null
+    file.scripts.firstOrNull { it.name == name && it.command == command }?.let { return it to file.resources }
+  }
+  return null
+}
+
 /** What [ResourceHolders.ask] says: the command was started, or it waits for [on], which the thread [holder] has. */
 sealed interface Asked {
   data object Started : Asked
@@ -40,13 +55,13 @@ sealed interface Asked {
 }
 
 /** A resource the thread holds: its [name], the [command] that holds it, and for how long. */
-data class HoldRow(val name: String, val command: String, val sinceMs: Long)
+data class HoldRow(val name: String, val command: String, val sinceMs: Long, val project: String = "")
 
 /** A [command] of the thread that waits for [name], which [holder] has for [sinceMs] with its [holderCommand]. */
-data class WaitRow(val name: String, val holder: String, val holderCommand: String, val sinceMs: Long, val command: String)
+data class WaitRow(val name: String, val holder: String, val holderCommand: String, val sinceMs: Long, val command: String, val project: String = "")
 
 /** The thread [waiter] asked this thread to release [name], which the [command] of this thread holds for [sinceMs]. */
-data class AskedRow(val name: String, val waiter: String, val command: String, val sinceMs: Long)
+data class AskedRow(val name: String, val waiter: String, val command: String, val sinceMs: Long, val project: String = "")
 
 /** What a thread has to do with the resources of its project. */
 data class ThreadResources(val holds: List<HoldRow> = emptyList(), val waits: List<WaitRow> = emptyList(), val asked: List<AskedRow> = emptyList())
@@ -78,6 +93,21 @@ fun waitingNote(command: String): String = "The command ▶ $command starts by i
 class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
   private class Run(val thread: String, val command: String, val wanted: List<String>, val since: Long, val stop: () -> Unit)
   private class Waiter(val thread: String, val command: String, val wanted: List<String>, val start: () -> Unit, val stop: () -> Unit)
+
+  /** A command that was given its resources and is to be started, outside the lock. */
+  private class Start(val project: String, val thread: String, val command: String, val start: () -> Unit)
+
+  /** Starts what was granted. A command that cannot start gives back what it was given, and the next in line is served. */
+  private fun run(starts: List<Start>) {
+    for (one in starts) {
+      try {
+        one.start()
+      }
+      catch (_: Exception) {
+        ended(one.project, one.thread, one.command)
+      }
+    }
+  }
   private class Project {
     val runs = ArrayList<Run>()
     val waiters = ArrayList<Waiter>()
@@ -106,8 +136,9 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
    * When all of it is free, [start] runs and the thread holds it until [ended]. Else the command waits, and [start]
    * runs when its turn comes. [stop] stops the command once it runs: only [stop] of this class calls it, and
    * [retainThreads] for a thread that is gone. The same command of the same thread asked again is the one asked before.
+   * Without [wait] a command that cannot start is not put in the line: it is only told what stands in its way.
    */
-  fun ask(project: String, thread: String, command: String, wanted: List<String>, start: () -> Unit, stop: () -> Unit): Asked {
+  fun ask(project: String, thread: String, command: String, wanted: List<String>, start: () -> Unit, stop: () -> Unit = {}, wait: Boolean = true): Asked {
     val answer: Asked
     synchronized(lock) {
       val of = projects.getOrPut(project) { Project() }
@@ -117,6 +148,7 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
       val block = blocked(of, thread, names, if (waiting < 0) of.waiters.size else waiting)
       if (waiting >= 0) return block?.let { Asked.Waiting(it.first, it.second) } ?: Asked.Waiting(names.firstOrNull().orEmpty(), thread)
       if (block != null) {
+        if (!wait) return Asked.Waiting(block.first, block.second)
         of.waiters += Waiter(thread, command, names, start, stop)
         answer = Asked.Waiting(block.first, block.second)
       }
@@ -126,20 +158,20 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
       }
     }
     _revision.update { it + 1 }
-    if (answer == Asked.Started) start()
+    if (answer == Asked.Started) run(listOf(Start(project, thread, command, start)))
     return answer
   }
 
   /** Serves the waiters of [of] whose turn it is, in the order they asked. Under the lock. What is returned is started outside it. */
-  private fun serve(of: Project): List<() -> Unit> {
-    val starts = ArrayList<() -> Unit>()
+  private fun serve(project: String, of: Project): List<Start> {
+    val starts = ArrayList<Start>()
     var index = 0
     while (index < of.waiters.size) {
       val waiter = of.waiters[index]
       if (blocked(of, waiter.thread, waiter.wanted, index) == null) {
         of.waiters.removeAt(index)
         of.runs += Run(waiter.thread, waiter.command, waiter.wanted, now(), waiter.stop)
-        starts += waiter.start
+        starts += Start(project, waiter.thread, waiter.command, waiter.start)
       }
       else index++
     }
@@ -147,10 +179,10 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     return starts
   }
 
-  private fun change(project: String?, how: (Project) -> List<() -> Unit>) {
-    val after = synchronized(lock) { (if (project == null) projects.values.toList() else listOfNotNull(projects[project])).flatMap { how(it) } }
+  private fun change(project: String, how: (Project) -> List<Start>) {
+    val after = synchronized(lock) { projects[project]?.let { how(it) }.orEmpty() }
     _revision.update { it + 1 }
-    after.forEach { it() }
+    run(after)
   }
 
   /** The process of [command] of [thread] ended: what it held is free, and who waited for it is served. */
@@ -158,13 +190,13 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     val run = of.runs.firstOrNull { it.thread == thread && it.command == command } ?: return@change emptyList()
     of.runs -= run
     run.wanted.forEach { of.asked.remove(it) }
-    serve(of)
+    serve(project, of)
   }
 
   /** `Cancel`: the [command] of [thread] waits no longer. */
   fun cancel(project: String, thread: String, command: String) = change(project) { of ->
     of.waiters.removeAll { it.thread == thread && it.command == command }
-    serve(of)
+    serve(project, of)
   }
 
   /** `Ask it to release`: the holder of what the [command] of [thread] waits for is told so. Nothing is stopped. */
@@ -190,7 +222,7 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     val stops = ArrayList<() -> Unit>()
     var gone = false
     val starts = synchronized(lock) {
-      projects.values.flatMap { of ->
+      projects.entries.flatMap { (project, of) ->
         val dead = of.runs.filter { !alive(it.thread) }
         val waited = of.waiters.removeAll { !alive(it.thread) }
         if (dead.isEmpty() && !waited) return@flatMap emptyList()
@@ -198,13 +230,13 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
         of.runs -= dead.toSet()
         stops += dead.map { it.stop }
         of.asked.values.removeAll { !alive(it) }
-        serve(of)
+        serve(project, of)
       }
     }
     if (!gone) return
     _revision.update { it + 1 }
     stops.forEach { runCatching { it() } }
-    starts.forEach { it() }
+    run(starts)
   }
 
   /** Whether anything is held or waited for at all. */
@@ -216,24 +248,19 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     val holds = ArrayList<HoldRow>()
     val waits = ArrayList<WaitRow>()
     val asked = ArrayList<AskedRow>()
-    for (of in projects.values) {
+    for ((project, of) in projects) {
       for (run in of.runs) if (run.thread == thread) for (name in run.wanted) {
-        holds += HoldRow(name, run.command, at - run.since)
-        of.asked[name]?.let { asked += AskedRow(name, it, run.command, at - run.since) }
+        holds += HoldRow(name, run.command, at - run.since, project)
+        of.asked[name]?.let { asked += AskedRow(name, it, run.command, at - run.since, project) }
       }
       of.waiters.forEachIndexed { index, waiter ->
         if (waiter.thread != thread) return@forEachIndexed
         val block = blocked(of, thread, waiter.wanted, index) ?: return@forEachIndexed
         val holder = holderOf(of, block.first)
-        waits += WaitRow(block.first, holder?.thread ?: block.second, holder?.command.orEmpty(), holder?.let { at - it.since } ?: 0, waiter.command)
+        waits += WaitRow(block.first, holder?.thread ?: block.second, holder?.command.orEmpty(), holder?.let { at - it.since } ?: 0, waiter.command, project)
       }
     }
     ThreadResources(holds, waits, asked)
-  }
-
-  /** The project and the command of what [thread] waits for with [command]; for the presses of its line. */
-  fun projectOf(thread: String, command: String): String? = synchronized(lock) {
-    projects.entries.firstOrNull { (_, of) -> of.waiters.any { it.thread == thread && it.command == command } || of.runs.any { it.thread == thread && it.command == command } }?.key
   }
 
   companion object {

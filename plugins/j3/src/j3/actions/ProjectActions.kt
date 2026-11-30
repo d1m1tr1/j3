@@ -83,8 +83,9 @@ data class ProjectActions(
       val resources = when (val declared = root[RESOURCES_KEY]) {
         null -> emptyList()
         is JsonObject -> declared.entries.map { (name, about) ->
-          val exclusive = ((about as? JsonObject ?: return broken(RESOURCES_PROBLEM))["exclusive"] as? JsonPrimitive)?.content
-          if (!resourceName(name) || (exclusive != null && exclusive != "true")) return broken(RESOURCES_PROBLEM)
+          // Left out, or the word true and nothing else: not a text, a list or an object.
+          val exclusive = (about as? JsonObject ?: return broken(RESOURCES_PROBLEM))["exclusive"]
+          if (!resourceName(name) || (exclusive != null && ((exclusive as? JsonPrimitive)?.takeIf { !it.isString }?.content != "true"))) return broken(RESOURCES_PROBLEM)
           name
         }
         else -> return broken(RESOURCES_PROBLEM)

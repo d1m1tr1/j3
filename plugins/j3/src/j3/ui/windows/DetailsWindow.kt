@@ -101,10 +101,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         runCommand = { row ->
           val path = facts.project?.path
           if (threadId != null) controller.runScript(threadId, row.name, row.command)
-          else if (path != null) {
-            controller.showTerminalWindow()
-            terminals.runIn(projectOwner(path), path, row.name, row.command)
-          }
+          else if (path != null) controller.runProjectScript(path, row.name, row.command)
         },
         stopCommand = { row -> if (owner != null && row.terminal != null) terminals.close(owner, row.terminal) },
         setUpCommands = {

@@ -30,7 +30,7 @@ class ResourcesTest {
     assertEquals(listOf(null, null, "odd needs \"nobody\", which \"resources\" does not declare. The command does not run."), actions.scripts.map { needsProblem(it, actions.resources) })
     // A name is letters, digits, `_`, `.` and `-`, 64 at most. Anything else is a file that is not read.
     for (bad in listOf("""{"resources": {"dev app": {"exclusive": true}}}""", """{"resources": {"${"x".repeat(65)}": {}}}""", """{"resources": ["dev-app"]}""",
-                       """{"resources": {"a": {"exclusive": false}}}""", """{"scripts": [{"name": "a", "command": "b", "needs": "dev-app"}]}""",
+                       """{"resources": {"a": {"exclusive": false}}}""", """{"resources": {"a": {"exclusive": []}}}""", """{"resources": {"a": {"exclusive": "true"}}}""", """{"scripts": [{"name": "a", "command": "b", "needs": "dev-app"}]}""",
                        """{"scripts": [{"name": "a", "command": "b", "needs": ["dev app"]}]}""")) {
       val broken = ProjectActions.parse(bad)
       assertTrue(broken.problem != null && broken.scripts.isEmpty(), bad)
@@ -71,13 +71,13 @@ class ResourcesTest {
     assertEquals(Asked.Started, ask("a", "dev", "dev-app"))
     assertEquals(listOf("a:dev", "d:db"), started)
     now = 180_000
-    assertEquals(ThreadResources(holds = listOf(HoldRow("dev-app", "dev", 180_000)), waits = emptyList(), asked = emptyList()), holders.view("a"))
-    assertEquals(listOf(WaitRow("dev-app", "a", "dev", 180_000, "dev")), holders.view("b").waits)
+    assertEquals(ThreadResources(holds = listOf(HoldRow("dev-app", "dev", 180_000, "/p")), waits = emptyList(), asked = emptyList()), holders.view("a"))
+    assertEquals(listOf(WaitRow("dev-app", "a", "dev", 180_000, "dev", "/p")), holders.view("b").waits)
     // Another project is another set of names.
     assertEquals(Asked.Started, holders.ask("/q", "z", "dev", listOf("dev-app"), {}, {}))
     // `Ask it to release` is said in the holder, and nothing is stopped by it.
     holders.askRelease("/p", "b", "dev")
-    assertEquals(listOf(AskedRow("dev-app", "b", "dev", 180_000)), holders.view("a").asked)
+    assertEquals(listOf(AskedRow("dev-app", "b", "dev", 180_000, "/p")), holders.view("a").asked)
     assertEquals(emptyList<String>(), stopped)
     holders.notNow("/p", "a", "dev-app")
     assertEquals(emptyList<AskedRow>(), holders.view("a").asked)
@@ -89,7 +89,7 @@ class ResourcesTest {
     holders.ended("/p", "a", "dev")
     // b asked before c: b is served. c waits for b now.
     assertEquals(listOf("a:dev", "d:db", "b:dev"), started)
-    assertEquals(listOf(WaitRow("dev-app", "b", "dev", 0, "dev")), holders.view("c").waits.map { it.copy(sinceMs = 0) })
+    assertEquals(listOf(WaitRow("dev-app", "b", "dev", 0, "dev", "/p")), holders.view("c").waits.map { it.copy(sinceMs = 0) })
     assertEquals(emptyList<AskedRow>(), holders.view("b").asked)
     // `Cancel` of a waiter, and a thread that settles or is deleted: gone, with what they held.
     holders.cancel("/p", "c", "dev")
@@ -98,6 +98,44 @@ class ResourcesTest {
     holders.retainThreads { it != "b" }
     assertEquals(listOf("a:dev", "d:db", "b:dev", "c:dev"), started)
     assertEquals(listOf("dev-app"), holders.view("c").holds.map { it.name })
+  }
+
+  @Test
+  fun `a command that cannot start gives back what it was given, and one that only asks does not wait`() {
+    val holders = ResourceHolders { 0 }
+    val started = ArrayList<String>()
+    assertEquals(Asked.Started, holders.ask("/p", "a", "both", listOf("x", "y"), { started += "a" }, {}))
+    assertEquals(Asked.Waiting("x", "a"), holders.ask("/p", "b", "one", listOf("x"), { throw IllegalStateException("no terminal") }, {}))
+    assertEquals(Asked.Waiting("y", "a"), holders.ask("/p", "c", "two", listOf("y"), { started += "c" }, {}))
+    assertEquals(Asked.Waiting("x", "a"), holders.ask("/p", "d", "one", listOf("x"), { started += "d" }, {}))
+    holders.ended("/p", "a", "both")
+    // b could not start: what it was given is free again, and d, who asked after it, has it. c started all the same.
+    assertEquals(setOf("a", "c", "d"), started.toSet())
+    assertEquals(emptyList<HoldRow>(), holders.view("b").holds)
+    assertEquals(listOf("x"), holders.view("d").holds.map { it.name })
+    // A start that fails at once holds nothing either.
+    assertEquals(Asked.Started, holders.ask("/q", "e", "one", listOf("z"), start = { throw IllegalStateException("no") }))
+    assertEquals(emptyList<HoldRow>(), holders.view("e").holds)
+    // Asked without waiting: what is held is said, and nothing is queued.
+    assertEquals(Asked.Waiting("x", "d"), holders.ask("/p", "f", "one", listOf("x"), { started += "f" }, {}, wait = false))
+    holders.ended("/p", "d", "one")
+    assertFalse("f" in started)
+    // The same name of a command in two projects is two commands: each line knows its project.
+    assertEquals(Asked.Started, holders.ask("/q", "d", "one", listOf("x"), {}, {}))
+    assertEquals(listOf("/q"), holders.view("d").holds.map { it.project })
+  }
+
+  @Test
+  fun `the command that runs is the one the file names now - of the worktree, else of the main checkout - and none when no file names it`() {
+    val own = ProjectActions(listOf(ProjectScript("dev", "make dev", needs = listOf("dev-app"))), null, resources = listOf("dev-app"))
+    val main = ProjectActions(listOf(ProjectScript("dev", "make dev"), ProjectScript("test", "make test", needs = listOf("db"))), null, resources = listOf("db"))
+    assertEquals(own.scripts[0] to own.resources, scriptNow(listOf(own, main), "dev", "make dev"))
+    assertEquals(main.scripts[1] to main.resources, scriptNow(listOf(own, main), "test", "make test"))
+    assertEquals(main.scripts[0] to main.resources, scriptNow(listOf(null, main), "dev", "make dev"))
+    // The file changed under a button, or cannot be read: nothing is run on a guess.
+    assertNull(scriptNow(listOf(own, main), "dev", "make other"))
+    assertNull(scriptNow(listOf(ProjectActions(emptyList(), "broken"), main), "dev", "make dev"))
+    assertNull(scriptNow(listOf(null, null), "dev", "make dev"))
   }
 
   @Test
