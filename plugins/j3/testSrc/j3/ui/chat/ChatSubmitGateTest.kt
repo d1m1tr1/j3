@@ -149,6 +149,46 @@ class ChatSubmitGateTest {
   }
 
   @Test
+  fun `a box that goes away with the words that left by themselves does not write them back`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      assertTrue(f.model.startWith(revision, read!!))
+      assertNull(f.model.closeDraft("count"))
+      // Nor after a press on the same writing, which sends nothing more.
+      assertTrue(f.model.send("count"))
+      assertNull(f.model.closeDraft("count"))
+      f.userMessages()
+    }
+  }
+
+  @Test
+  fun `the same words in a box that was read anew after a message left are a draft to write`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      assertTrue(kotlinx.coroutines.runBlocking { f.model.sendFromBox("count") })
+      f.userMessages()
+      DraftWrites.await(f.id)
+      // Another box of the thread reads the draft, which is empty, and the same words are typed in it.
+      f.model.fullDraft()
+      assertTrue(f.model.closeDraft("count") != null)
+    }
+  }
+
+  @Test
+  fun `the prompt as the view knows it is the one of the press that never reached the gate, with its own revision`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("cou").join()
+      f.model.takeComments = { throw java.util.concurrent.CancellationException("the tab closed") }
+      runCatching { kotlinx.coroutines.runBlocking { f.model.sendFromBox("count") } }
+      val (_, known) = f.model.draftNow()
+      assertEquals("count", known?.text)
+    }
+  }
+
+  @Test
   fun `a press with an attachment that is gone sends nothing and says why`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home)

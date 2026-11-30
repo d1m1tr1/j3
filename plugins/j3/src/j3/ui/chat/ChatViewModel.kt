@@ -545,14 +545,11 @@ class ChatViewModel(
 
   private fun pressed(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long = boxWriting(Draft(text, attachments))): Boolean =
     when (deliver(text, attachments, steer, seen, byItself = false)) {
-      Passed.SENT -> {
-        // A box that goes away before it was emptied still holds this: it is not a draft again ([closeDraft]).
-        synchronized(draftLock) { leftBox = Draft(text, attachments) }
-        true
-      }
+      Passed.SENT -> true
       Passed.ALREADY_SENT -> {
-        // The caller empties the box: what is typed next is a new writing, also the same words.
-        boxEmptied()
+        // The caller empties the box: what is typed next is a new writing, also the same words. Until it does, the box
+        // still holds what left ([leftBox] stays).
+        synchronized(draftLock) { boxSeen = null }
         true
       }
       Passed.NOT_CURRENT -> {
@@ -613,6 +610,9 @@ class ChatViewModel(
         else {
           handed = true
           handOver(text, attachments, taken, seen, byItself) { afterwards += it }
+        }.also { sent ->
+          // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
+          if (sent) synchronized(draftLock) { leftBox = Draft(text, attachments) }
         }
       }
     }
@@ -695,6 +695,8 @@ class ChatViewModel(
     synchronized(draftLock) {
       draftSeen = draft
       boxSeen = draftNumber to draft
+      // A box that reads the draft holds what it read, not what left another box.
+      leftBox = null
       // The box shows nothing for a draft that cannot be read. A start by itself must not take that for an empty prompt.
       draftUnread = if (read == null) draftNumber else NO_WRITING
     }
@@ -736,6 +738,7 @@ class ChatViewModel(
     val number = synchronized(draftLock) {
       unsavedDraft = null
       draftSeen = draft
+      leftBox = null
       (++draftNumber).also { boxSeen = it to draft }
     }
     wroteOn()
@@ -1068,7 +1071,10 @@ class ChatViewModel(
   }
 
   /** Takes a waiting message back for editing; null when it is no longer waiting. */
-  fun editQueued(id: String): QueuedMessage? = if (!_state.value.takesAnswers) null else session.takeQueued(id)
+  fun editQueued(id: String): QueuedMessage? = if (!_state.value.takesAnswers) null else session.takeQueued(id)?.also {
+    // The box gets the message back: what it holds from here on is a draft, also the words that left.
+    synchronized(draftLock) { leftBox = null }
+  }
 
   fun removeQueued(id: String) {
     session.removeQueued(id)
@@ -1258,7 +1264,10 @@ class ChatViewModel(
   }
 
   /** The prompt as this view knows it now, and which writing of it that is: one reading. Null when this view has seen none. */
-  internal fun draftNow(): Pair<Long, Draft?> = synchronized(draftLock) { draftNumber to (unsavedDraft?.second ?: draftSeen) }
+  internal fun draftNow(): Pair<Long, Draft?> = synchronized(draftLock) {
+    // The newest writing may be one a press named and no write carries: it is the box's, on the disk or not.
+    draftNumber to (unsavedDraft?.second ?: boxSeen?.takeIf { it.first == draftNumber }?.second ?: draftSeen)
+  }
 
   /**
    * Sends [draft], which was read as the writing [revision], as the message that starts the thread by itself. Only
