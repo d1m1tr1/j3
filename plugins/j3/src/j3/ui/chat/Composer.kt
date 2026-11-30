@@ -646,7 +646,8 @@ fun Composer(
     val controls = composerControls(state.running, text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty(), state.canSend, state.canSteer, state.missingAgent != null)
     // One row, which never wraps. In a very narrow box the switch is one word. The pictures, the switch and the main button keep their width. The two names
     // share what is left, the mode the larger part: in a narrow box the name of the model is cut first, with `…`.
-    val startable = canStart(text, attachments.size, state.canSend) && state.missingAgent == null
+    // A review comment that waits is something to send, as a chip is.
+    val startable = canStart(text, attachments.size + state.comments.size, state.canSend) && state.missingAgent == null
     if (form) {
       // For a dev run: what the form draws now.
       val heading = formHeading(state.firstSteps?.name ?: projectNameOf(state.newThread))

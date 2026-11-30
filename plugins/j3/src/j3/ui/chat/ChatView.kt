@@ -148,7 +148,9 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   // The scripts of the folder may have changed while the user was in another window.
   val inFront = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
   LaunchedEffect(inFront) { if (inFront) model.reloadQuick() }
-  val shows = tabShows(state.newThread, state.firstSteps != null, state.items.size, state.readProblem != null)
+  var shownBefore by remember { mutableStateOf<TabShows?>(null) }
+  val shows = tabShows(state.newThread, state.firstSteps != null, state.items.size, state.readProblem != null, shownBefore)
+  androidx.compose.runtime.SideEffect { shownBefore = shows }
   // Not known yet whether the thread has a message: the empty ground, as while it is read.
   if (shows == TabShows.NOTHING) {
     Box(Modifier.fillMaxSize())

@@ -127,6 +127,15 @@ class NewThreadFormTest {
   }
 
   @Test
+  fun `a form whose row is being worked out again stays the form, with its box`() {
+    // The thread moved to another project: its row is not known for a moment.
+    assertEquals(TabShows.FORM, tabShows(row = null, firstSteps = false, items = 0, before = TabShows.FORM))
+    assertEquals(TabShows.NOTHING, tabShows(row = null, firstSteps = false, items = 0, before = TabShows.NOTHING))
+    assertEquals(TabShows.NOTHING, tabShows(row = null, firstSteps = false, items = 0, before = null))
+    assertEquals(TabShows.CONVERSATION, tabShows(row = null, firstSteps = false, items = 2, before = TabShows.FORM))
+  }
+
+  @Test
   fun `the tooltip of the agent button says the shortcut of its action when it has one`() {
     assertEquals("Agent, model and effort (⇧⌘M)", pickerTip("⇧⌘M"))
     assertEquals("Agent, model and effort", pickerTip(null))

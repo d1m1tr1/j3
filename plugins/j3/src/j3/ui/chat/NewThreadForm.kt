@@ -132,11 +132,14 @@ enum class TabShows { NOTHING, FORM, CONVERSATION }
 /**
  * The tab is the form while the thread has no message ([row] is there and not locked), and while the first steps of
  * its project or a clone are drawn ([firstSteps]). Until the row is known, a tab with no line ([items]) and no
- * [problem] to say draws nothing: not a conversation that gives way to the form a moment later.
+ * [problem] to say draws nothing: not a conversation that gives way to the form a moment later. A tab that was the
+ * form [before] stays it meanwhile.
  */
-fun tabShows(row: NewThreadChoices?, firstSteps: Boolean, items: Int, problem: Boolean = false): TabShows = when {
+fun tabShows(row: NewThreadChoices?, firstSteps: Boolean, items: Int, problem: Boolean = false, before: TabShows? = null): TabShows = when {
   firstSteps -> TabShows.FORM
   row?.locked == false -> TabShows.FORM
+  // A form whose thread moved to another project: its row is worked out again, and its box stays.
+  row == null && items == 0 && !problem && before == TabShows.FORM -> TabShows.FORM
   row == null && items == 0 && !problem -> TabShows.NOTHING
   else -> TabShows.CONVERSATION
 }
