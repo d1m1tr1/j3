@@ -34,6 +34,8 @@ fun cloneProgress(errors: String): CloneProgress? {
  */
 data class CloneTabState(
   val folder: String, val url: String, val progress: CloneProgress? = null, val problem: String? = null, val startAfter: Boolean = false, val done: Boolean = false,
+  /** The thread whose tab pressed `Start after clone`: only that thread starts. */
+  val startBy: String? = null,
 )
 
 /** What `Cancel` in the tab leaves: the prompt stays, and the line says so with Try again. */
@@ -65,15 +67,15 @@ class CloneTabs {
   fun failed(folder: String, reason: String) = change(folder) { it.copy(problem = safeLine(reason), startAfter = false, progress = null) }
 
   /** Presses or releases `Start after clone`. Only while the clone runs: after it is done or failed there is nothing to wait for. */
-  fun setStartAfter(folder: String, on: Boolean) = change(folder) { if (it.problem == null && !it.done) it.copy(startAfter = on) else it }
+  fun setStartAfter(folder: String, on: Boolean, by: String? = null) = change(folder) { if (it.problem == null && !it.done) it.copy(startAfter = on, startBy = if (on) by else null) else it }
 
   /**
    * Whether the thread of the finished clone into [folder] is to start now: true once, for the first tab that asks,
    * when the clone is done and `Start after clone` was on. A second tab of the same folder gets false.
    */
-  fun claimStart(folder: String): Boolean = synchronized(lock) {
+  fun claimStart(folder: String, threadId: String): Boolean = synchronized(lock) {
     val now = _state.value[folder] ?: return false
-    if (!now.done || !now.startAfter) return false
+    if (!now.done || !now.startAfter || now.startBy != threadId) return false
     _state.value += folder to now.copy(startAfter = false)
     true
   }

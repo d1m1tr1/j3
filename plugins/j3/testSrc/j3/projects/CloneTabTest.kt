@@ -64,11 +64,11 @@ class CloneTabTest {
   fun `the thread of a finished clone starts once, whatever number of tabs ask`() {
     val tabs = CloneTabs()
     tabs.begin("/p/a", "file:///a")
-    tabs.setStartAfter("/p/a", true)
-    assertFalse(tabs.claimStart("/p/a"))
+    tabs.setStartAfter("/p/a", true, by = "t-a")
+    assertFalse(tabs.claimStart("/p/a", "t-a"))
     tabs.done("/p/a")
-    assertTrue(tabs.claimStart("/p/a"))
-    assertFalse(tabs.claimStart("/p/a"))
+    assertTrue(tabs.claimStart("/p/a", "t-a"))
+    assertFalse(tabs.claimStart("/p/a", "t-a"))
   }
 
   @Test
@@ -76,5 +76,16 @@ class CloneTabTest {
     assertEquals("unable to access 'https://…@example.com/acme/x.git/': 403", safeLine("unable to access 'https://bob:hunter2@example.com/acme/x.git/': 403"))
     assertEquals("Authentication failed for token …", safeLine("Authentication failed for token ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"))
     assertEquals("repository not found", safeLine("repository not found"))
+  }
+
+  @Test
+  fun `only the thread whose tab pressed Start after clone starts`() {
+    val tabs = CloneTabs()
+    tabs.begin("/p/a", "file:///a")
+    tabs.setStartAfter("/p/a", true, by = "t-a")
+    tabs.done("/p/a")
+    assertFalse(tabs.claimStart("/p/a", "t-b"))
+    assertTrue(tabs.claimStart("/p/a", "t-a"))
+    assertFalse(tabs.claimStart("/p/a", "t-a"))
   }
 }

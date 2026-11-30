@@ -267,7 +267,10 @@ internal class ThreadsController(private val project: Project, private val scope
       // A project that has had no thread opens its new-thread tab; any other brings its thread forward.
       if (chosen != j3.repos.NO_PROJECT_FILTER && firstSteps.hasNoThreadYet(chosen, sessions.store.list())) {
         // Asked again on the UI thread just before the tab opens: a newer pick wins.
-        if (chooser.seen().revision == seen.revision) firstTab.show(chosen) { withContext(Dispatchers.EDT) { chooser.seen().revision == seen.revision } }
+        // Still the newest pick, and no tab came to the front since: asked again in the step that opens the tab.
+        val panel = project.service<ThreadPanelController>()
+        val still = { chooser.seen().revision == seen.revision && panel.tabChanges() == tabs }
+        if (still()) firstTab.show(chosen, still)
       }
       else bringForward(chosen, seen, front, tabs)
     }
@@ -349,10 +352,13 @@ internal class ThreadsController(private val project: Project, private val scope
     threadOf = { sessions.store.get(it) },
     isEmpty = { id -> sessions.store.get(id)?.let { !j3.projects.threadStarted(it) } == true && sessions.store.peekTranscript(id).none { it is j3.threads.TranscriptItem.UserMessage } },
     create = { folder -> createThreadIn(folder).id },
-    open = { id ->
-      withContext(Dispatchers.EDT) { if (!project.isDisposed) open(id) }
+    open = { id, wanted ->
+      val opened = withContext(Dispatchers.EDT) {
+        if (project.isDisposed || !wanted()) false else { open(id); true }
+      }
       // The caret in the prompt, also when the box is drawn only after this.
-      j3.ui.chat.ComposerRequests.insertWhenShown(id, "")
+      if (opened) j3.ui.chat.ComposerRequests.insertWhenShown(id, "")
+      opened
     },
   )
 
@@ -369,7 +375,7 @@ internal class ThreadsController(private val project: Project, private val scope
   }
 
   /** `Start after clone`, pressed or released in the tab of the clone into [folder]. */
-  fun setStartAfterClone(folder: String, on: Boolean) = cloneTabs.setStartAfter(folder, on)
+  fun setStartAfterClone(folder: String, on: Boolean, by: String? = null) = cloneTabs.setStartAfter(folder, on, by)
 
   /** Try again, in the tab of a clone into [folder] that failed or was cancelled. */
   fun retryClone(folder: String) {

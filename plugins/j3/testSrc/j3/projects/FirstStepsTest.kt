@@ -90,7 +90,7 @@ class FirstStepsTest {
         release.await()
         thread("t${made.size + 1}", project).also { made += it.id; threads += it }.id
       },
-      open = { opened += it },
+      open = { id, wanted -> if (wanted()) { opened += id; true } else false },
     )
     val first = async { tabs.show("/p/a") }
     creating.await()
@@ -109,7 +109,7 @@ class FirstStepsTest {
     val opened = ArrayList<String>()
     val tabs = FirstTab(
       openTabs = { threads.map { it.id } }, threadOf = { id -> threads.firstOrNull { it.id == id } }, isEmpty = { id -> id != "t1" },
-      create = { project -> thread("t3", project).also { threads += it }.id }, open = { opened += it },
+      create = { project -> thread("t3", project).also { threads += it }.id }, open = { id, wanted -> if (wanted()) { opened += id; true } else false },
     )
     tabs.show("/p/a")
     assertEquals(listOf("t3"), opened)
@@ -123,7 +123,7 @@ class FirstStepsTest {
     val threads = arrayListOf(thread("t1", "/p/a"))
     val opened = ArrayList<String>()
     val tabs = FirstTab(openTabs = { threads.map { it.id } }, threadOf = { id -> threads.firstOrNull { it.id == id } }, isEmpty = { true },
-                        create = { error("not made") }, open = { opened += it })
+                        create = { error("not made") }, open = { id, wanted -> if (wanted()) { opened += id; true } else false })
     assertNull(tabs.show("/p/a") { false })
     assertTrue(opened.isEmpty())
     assertEquals("t1", tabs.show("/p/a") { true })

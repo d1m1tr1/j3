@@ -369,7 +369,7 @@ class ProjectCloner(private val scope: kotlinx.coroutines.CoroutineScope) {
             say(null)
           }
           is CloneOutcome.Failed -> {
-            say(CloneNotice(name, outcome.reason))
+            say(CloneNotice(name, safeLine(outcome.reason)))
             onFailed(outcome.reason)
           }
         }
@@ -381,7 +381,7 @@ class ProjectCloner(private val scope: kotlinx.coroutines.CoroutineScope) {
         throw e
       }
       catch (e: Exception) {
-        say(CloneNotice(name, e.message ?: e.javaClass.simpleName))
+        say(CloneNotice(name, safeLine(e.message ?: e.javaClass.simpleName)))
         onFailed(e.message ?: e.javaClass.simpleName)
       }
     }

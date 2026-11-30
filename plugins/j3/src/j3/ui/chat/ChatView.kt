@@ -113,7 +113,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       ),
       cancelClone = { project.service<j3.ui.ThreadsController>().cancelClone() },
       retryClone = { folder -> project.service<j3.ui.ThreadsController>().retryClone(folder) },
-      startAfterClone = { folder, on -> project.service<j3.ui.ThreadsController>().setStartAfterClone(folder, on) },
+      startAfterClone = { folder, on, id -> project.service<j3.ui.ThreadsController>().setStartAfterClone(folder, on, id) },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
@@ -717,7 +717,7 @@ private fun FirstStepsTab(state: ChatState, first: FirstStepsState, model: ChatV
     Column(Modifier.widthIn(max = 760.dp).fillMaxSize().padding(start = 32.dp, end = 32.dp, top = 28.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
       FirstStepsHead(first)
       first.clone?.let { clone -> CloneCard(clone, cancel = tab.cancelClone, retry = { tab.retryClone(clone.folder) }) }
-      Composer(state, model, chooseFiles, startAfterClone = { on -> first.clone?.let { tab.startAfterClone(it.folder, on) } })
+      Composer(state, model, chooseFiles, startAfterClone = { on -> first.clone?.let { tab.startAfterClone(it.folder, on, model.threadId) } })
       FirstStepsBlock(first, { model.initGit() }, tab.firstSteps)
       Spacer(Modifier.weight(1f))
       FirstStepsFoot(first)

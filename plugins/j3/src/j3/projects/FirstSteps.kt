@@ -104,18 +104,17 @@ class FirstTab(
   private val threadOf: (String) -> J3Thread?,
   private val isEmpty: (String) -> Boolean,
   private val create: suspend (project: String) -> String,
-  private val open: suspend (String) -> Unit,
+  /** Opens the tab of the thread when the check given is still true in that same step; returns whether it opened. */
+  private val open: suspend (String, () -> Boolean) -> Boolean,
 ) {
   private val one = Mutex()
 
   /** Brings forward or makes the tab of [project] (a folder) and opens it. Returns the id of its thread. */
-  suspend fun show(project: String, stillWanted: suspend () -> Boolean = { true }): String? = one.withLock {
+  suspend fun show(project: String, wanted: () -> Boolean = { true }): String? = one.withLock {
     val key = project.trimEnd('/').ifEmpty { "/" }
     val found = openTabs().firstOrNull { id -> threadOf(id)?.let { it.projectPath.trimEnd('/').ifEmpty { "/" } == key && it.worktreePath == null } == true && isEmpty(id) }
     val id = found ?: create(key)
-    // Asked last, just before the tab opens: a pick made meanwhile wins.
-    if (!stillWanted()) return@withLock null
-    open(id)
-    id
+    // [wanted] is asked in the step that opens the tab: a pick or a change of tab made meanwhile wins.
+    if (open(id, wanted)) id else null
   }
 }

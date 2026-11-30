@@ -140,7 +140,7 @@ class ThreadTabActions(
   /** Cancel, Try again and `Start after clone` for the clone into the folder given. */
   val cancelClone: () -> Unit = {},
   val retryClone: (String) -> Unit = {},
-  val startAfterClone: (String, Boolean) -> Unit = { _, _ -> },
+  val startAfterClone: (folder: String, on: Boolean, threadId: String) -> Unit = { _, _, _ -> },
 )
 
 /**

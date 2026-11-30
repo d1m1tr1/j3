@@ -441,4 +441,23 @@ class CloneProjectTest {
     assertEquals("Cloning postplan…" to "Cancel", CloneNotice("postplan").let { it.text to it.button })
     assertEquals("postplan was not cloned: repository not found" to "Dismiss", CloneNotice("postplan", "repository not found").let { it.text to it.button })
   }
+
+  @Test
+  fun `the line at the foot of the list shows no credentials and no token of what git said`() = blocking {
+    val background = kotlinx.coroutines.CoroutineScope(Dispatchers.Default + kotlinx.coroutines.SupervisorJob())
+    try {
+      val cloner = ProjectCloner(background)
+      cloner.start(target, clone = { CloneOutcome.Failed("unable to access 'https://bob:hunter2@example.com/x.git/': 403") }, onDone = {})
+      cloner.awaitNotice { it?.problem != null }
+      assertFalse(cloner.notice.value!!.text.contains("hunter2"), cloner.notice.value!!.text)
+      cloner.cancel()
+      cloner.awaitNotice { it == null }
+      cloner.start(target, clone = { throw IllegalStateException("token ghp_abcdefghijklmnopqrstuvwxyz0123456789AB refused") }, onDone = {})
+      cloner.awaitNotice { it?.problem != null }
+      assertFalse(cloner.notice.value!!.text.contains("ghp_"), cloner.notice.value!!.text)
+    }
+    finally {
+      background.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+  }
 }

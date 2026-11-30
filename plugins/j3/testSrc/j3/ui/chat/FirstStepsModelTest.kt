@@ -155,8 +155,9 @@ class FirstStepsModelTest {
   fun `with Start after clone pressed the thread starts by itself in this checkout when the clone is done`() = withTempHome { home ->
     agentTest { background ->
       val target = home.toRealPath().resolve("cloned")
-      val clone = CloneTabs().apply { begin(target.toString(), "file:///source"); setStartAfter(target.toString(), true) }
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source") }
       val f = fixture(background, home, target, clone)
+      clone.setStartAfter(target.toString(), true, by = f.id)
       f.model.await { it.firstSteps?.clone != null }
       f.model.flushDraft("count").join()
       gitRepo(target)
@@ -187,8 +188,9 @@ class FirstStepsModelTest {
   fun `what was typed last goes when the clone is done, also when it was not written to the disk yet`() = withTempHome { home ->
     agentTest { background ->
       val target = home.toRealPath().resolve("cloned")
-      val clone = CloneTabs().apply { begin(target.toString(), "file:///source"); setStartAfter(target.toString(), true) }
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source") }
       val f = fixture(background, home, target, clone)
+      clone.setStartAfter(target.toString(), true, by = f.id)
       f.model.await { it.firstSteps?.clone != null }
       f.model.flushDraft("pwd").join()
       // Typed a moment before the end: in the view model, not yet on the disk.
@@ -204,10 +206,12 @@ class FirstStepsModelTest {
   fun `two tabs of the folder of a clone start one thread, not two`() = withTempHome { home ->
     agentTest { background ->
       val target = home.toRealPath().resolve("cloned")
-      val clone = CloneTabs().apply { begin(target.toString(), "file:///source"); setStartAfter(target.toString(), true) }
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source") }
       val store = ThreadStore()
       val a = fixture(background, home, target, clone, store)
       val b = fixture(background, home, target, clone, store)
+      // Pressed in the tab of a: b, whose box holds words too, does not start.
+      clone.setStartAfter(target.toString(), true, by = a.id)
       a.model.await { it.firstSteps?.clone != null }
       b.model.await { it.firstSteps?.clone != null }
       a.model.flushDraft("count").join()
@@ -219,7 +223,7 @@ class FirstStepsModelTest {
       a.model.await { it.firstSteps?.clone == null }
       b.model.await { it.firstSteps?.clone == null }
       kotlinx.coroutines.delay(1500)
-      assertEquals(1, listOf(a.id, b.id).count { id -> store.transcript(id).any { it is TranscriptItem.UserMessage } })
+      assertEquals(listOf(a.id), listOf(a.id, b.id).filter { id -> store.transcript(id).any { it is TranscriptItem.UserMessage } })
       for (f in listOf(a, b)) f.model.await { !it.running }
     }
   }
@@ -265,6 +269,30 @@ class FirstStepsModelTest {
       f.model.setProject(notes.toString())
       val moved = f.model.await { it.firstSteps?.name == "notes" && it.firstSteps?.look?.worktrees == Found.Value(false) }
       assertEquals("notes", moved.firstSteps!!.name)
+    }
+  }
+
+  @Test
+  fun `Initialise git runs no git that lies in the folder`() = withTempHome { home ->
+    agentTest { background ->
+      val notes = home.toRealPath().resolve("notes")
+      Files.createDirectories(notes.resolve("bin"))
+      val planted = notes.resolve("bin/git")
+      val ran = home.resolve("ran")
+      Files.writeString(planted, "#!/bin/sh\ntouch '$ran'\nexit 0\n")
+      planted.toFile().setExecutable(true)
+      val f = fixture(background, home, notes)
+      f.model.await { it.firstSteps?.look?.worktrees == Found.Value(false) }
+      val before = j3.git.searchPathForGit
+      j3.git.searchPathForGit = "${notes.resolve("bin")}:${System.getenv("PATH")}"
+      try {
+        f.model.initGit().join()
+      }
+      finally {
+        j3.git.searchPathForGit = before
+      }
+      assertFalse(Files.exists(ran))
+      assertTrue(Files.isDirectory(notes.resolve(".git")))
     }
   }
 }

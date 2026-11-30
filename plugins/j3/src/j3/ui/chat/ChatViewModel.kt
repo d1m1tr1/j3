@@ -962,7 +962,9 @@ class ChatViewModel(
       return@launch
     }
     val run = try {
-      j3.git.runProcess(thread.projectPath, listOf("git", "init", "--quiet", "--template="), 30, mapOf("GIT_TERMINAL_PROMPT" to "0"))
+      // The git of the search path that is not a file of the folder ([j3.git.displayGit]): nothing of the folder is run.
+      val git = j3.git.displayGit(thread.projectPath).path ?: throw j3.git.GitUnavailable()
+      j3.git.runProcess(thread.projectPath, listOf(git, "init", "--quiet", "--template="), 30, mapOf("GIT_TERMINAL_PROMPT" to "0"))
     }
     catch (_: j3.git.GitUnavailable) {
       null
@@ -1020,7 +1022,7 @@ class ChatViewModel(
     decideFirstSteps()
     refresh()
     // Once for the clone, whatever number of tabs of the folder are open.
-    if (!cloneTabs.claimStart(clone.folder)) return
+    if (!cloneTabs.claimStart(clone.folder, threadId)) return
     // In this checkout, with what the box holds.
     applyRowChange(reload = false) { now -> if (now.wantsWorktree) RowChange({ it.copy(wantsWorktree = false, baseBranch = null) }) else null }
     // What the box holds now: the newest the view was told, written to the disk or not yet.

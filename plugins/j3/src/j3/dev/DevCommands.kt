@@ -2132,7 +2132,7 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     j3.ui.chat.ComposerRequests.type(cloneId, "Bring the staging compose file in line with production and list what differs")
     delay(700)
-    controller.setStartAfterClone(target.folder.toString(), true)
+    controller.setStartAfterClone(target.folder.toString(), true, cloneId)
     delay(1500)
     val running = controller.cloneTabs.of(target.folder.toString())
     said += ("j3 dev added clone: started=$started tabs=${tabsOf(target.folder)} progress='${running?.progress?.text}' startAfter=${running?.startAfter} foot='${controller.clone.value?.text}'")
@@ -2150,7 +2150,7 @@ internal class DevCommands : ProjectActivity {
     controller.startClone(broken, listOf("/bin/sh", "-c", "sleep 2; echo 'fatal: repository not found' >&2; exit 128"))
     delay(500)
     j3.ui.chat.ComposerRequests.type(brokenId, "keep this prompt")
-    controller.setStartAfterClone(broken.folder.toString(), true)
+    controller.setStartAfterClone(broken.folder.toString(), true, brokenId)
     withTimeoutOrNull(20_000) { while (controller.cloneTabs.of(broken.folder.toString())?.problem == null) delay(200) }
     delay(1500)
     val failed = controller.cloneTabs.of(broken.folder.toString())
