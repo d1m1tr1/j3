@@ -13,6 +13,7 @@ internal object J3Icons {
   val GitLog: Icon = icon("gitLog")
   val Changes: Icon = icon("changes")
   val Details: Icon = icon("details")
+  val Plan: Icon = icon("plan")
   val Notifications: Icon = icon("notifications")
   val AddToMessage: Icon = icon("addToMessage")
   val Locate: Icon = icon("locate")
@@ -57,6 +58,7 @@ internal object J3Icons {
     J3Window.TERMINAL -> Terminal
     J3Window.GIT_LOG -> GitLog
     J3Window.CHANGES -> Changes
+    J3Window.PLAN -> Plan
     J3Window.DETAILS -> Details
     J3Window.NOTIFICATIONS -> Notifications
   }

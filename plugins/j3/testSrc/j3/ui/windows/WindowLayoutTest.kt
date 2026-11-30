@@ -17,7 +17,8 @@ class WindowLayoutTest {
     assertEquals(Placement(Anchor.BOTTOM, secondary = false, order = 0, visible = false, weight = 0.33f), layout["j3.Terminal"])
     assertEquals(Placement(Anchor.BOTTOM, secondary = false, order = 1, visible = false, weight = 0.33f), layout["Version Control"])
     assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 0, visible = true, weight = 0.25f), layout["Changes"])
-    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 1, visible = false, weight = 0.25f), layout["Details"])
+    // After the Plan window, which stands between the two.
+    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 2, visible = false, weight = 0.25f), layout["Details"])
     // The bottom group of the right stripe.
     assertEquals(Placement(Anchor.BOTTOM, secondary = true, order = 0, visible = false, weight = 0.33f), layout["Notifications"])
   }
@@ -41,7 +42,7 @@ class WindowLayoutTest {
 
   @Test
   fun `the windows have the titles of the boards`() {
-    assertEquals(listOf("Threads", "Files", "Terminal", "Git log", "Changes", "Details", "Notifications"), J3Window.entries.map { it.title })
+    assertEquals(listOf("Threads", "Files", "Terminal", "Git log", "Changes", "Plan", "Details", "Notifications"), J3Window.entries.map { it.title })
     assertEquals("j3.Terminal", J3Window.TERMINAL.id)
     assertEquals(J3Window.GIT_LOG, J3Window.of("Version Control"))
     assertNull(J3Window.of("Project"))
@@ -50,7 +51,7 @@ class WindowLayoutTest {
   @Test
   fun `the bottom group of a stripe is numbered from the bottom up for the platform`() {
     assertEquals(listOf(0, 1), listOf(J3Window.THREADS, J3Window.FILES).map(::platformOrder))
-    assertEquals(listOf(0, 1), listOf(J3Window.CHANGES, J3Window.DETAILS).map(::platformOrder))
+    assertEquals(listOf(0, 1, 2), listOf(J3Window.CHANGES, J3Window.PLAN, J3Window.DETAILS).map(::platformOrder))
     // Terminal is drawn above Git log.
     assertEquals(listOf(1, 0), listOf(J3Window.TERMINAL, J3Window.GIT_LOG).map(::platformOrder))
     assertEquals(0, platformOrder(J3Window.NOTIFICATIONS))
@@ -248,5 +249,24 @@ class WindowLayoutTest {
     assertFalse(selectionGoesTo(owner = projectOwner("/p/s"), front = "t1"))
     assertFalse(selectionGoesTo(owner = null, front = "t1"))
     assertFalse(selectionGoesTo(owner = "t1", front = null))
+  }
+
+  @Test
+  fun `the Plan window stands between Changes and Details, hidden, and is placed when it comes without the others being placed again`() {
+    val layout = layoutFor(listOf("Changes", "Plan", "Details"))
+    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 0, visible = true, weight = 0.25f), layout["Changes"])
+    // It never opens by itself.
+    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 1, visible = false, weight = 0.25f), layout["Plan"])
+    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 2, visible = false, weight = 0.25f), layout["Details"])
+    assertEquals(WindowRule.PLACED, windowRule("Plan"))
+    assertEquals("Plan", J3Window.PLAN.title)
+    // A layout that was applied before the window existed: it alone is placed, once. The user's places of the others are kept.
+    val before = setOf("Threads", "Files", "j3.Terminal", "Version Control", "Changes", "Details", "Notifications")
+    assertEquals(listOf("Plan"), toPlace(LAYOUT_VERSION, before, (before + "Plan").toList()))
+    assertEquals(emptyList<String>(), toPlace(LAYOUT_VERSION, before + "Plan", (before + "Plan").toList()))
+    // Its neighbours on the stripe get their number in the row again, and nothing else of theirs changes: Details comes after it.
+    assertEquals(mapOf("Changes" to 0, "Details" to 2), ordersBeside(listOf("Plan"), listOf("Threads", "Changes", "Plan", "Details", "Notifications")))
+    assertEquals(emptyMap<String, Int>(), ordersBeside(emptyList(), listOf("Changes", "Plan", "Details")))
+    assertEquals(emptyMap<String, Int>(), ordersBeside(listOf("Plan"), listOf("Plan", "Threads")))
   }
 }

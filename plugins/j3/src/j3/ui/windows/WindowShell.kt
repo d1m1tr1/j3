@@ -59,6 +59,8 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
     val ids = manager.toolWindowIds.toList()
     for (id in ids) {
       val window = manager.getToolWindow(id) ?: continue
+      // The Plan window is on its stripe only while the thread in front has a plan, also when the platform brought it back.
+      if (id == J3Window.PLAN.id) project.getService(PlanWindowFollow::class.java).showOnStripe()
       when (windowRule(id)) {
         WindowRule.UNAVAILABLE -> if (window.isAvailable) window.setAvailable(false)
         WindowRule.OFF_STRIPE -> {}
@@ -103,6 +105,8 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
       info.type = ToolWindowType.DOCKED
       layout.setUnifiedAnchorWeight(info.anchor, placement.weight)
     }
+    // A window that came after the layout was applied stands in its place among those that were there: they move on in the row.
+    for ((id, order) in ordersBeside(now, ids)) infos[id]?.order = order
     manager.setLayout(layout)
     if (now.isEmpty()) return
     properties.setValue(VERSION_KEY, maxOf(LAYOUT_VERSION, saved ?: 0), 0)

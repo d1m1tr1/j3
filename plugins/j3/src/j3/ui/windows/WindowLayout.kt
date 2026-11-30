@@ -29,7 +29,10 @@ enum class J3Window(val id: String, val title: String, val anchor: Anchor, val s
   /** The platform's Version Control window. */
   GIT_LOG("Version Control", "Git log", Anchor.BOTTOM, false, 1),
   CHANGES("Changes", "Changes", Anchor.RIGHT, false, 0, visible = true),
-  DETAILS("Details", "Details", Anchor.RIGHT, false, 1),
+
+  /** The plan of the thread in front. On its stripe only while that thread has a plan, and never opened by j3. */
+  PLAN("Plan", "Plan", Anchor.RIGHT, false, 1),
+  DETAILS("Details", "Details", Anchor.RIGHT, false, 2),
 
   /** The platform's Notifications window. */
   NOTIFICATIONS("Notifications", "Notifications", Anchor.BOTTOM, true, 0);
@@ -92,6 +95,16 @@ fun needsLayout(saved: Int?): Boolean = saved == null || saved < LAYOUT_VERSION
 fun toPlace(saved: Int?, placed: Set<String>, registered: List<String>): List<String> {
   val done = if (needsLayout(saved)) emptySet() else placed
   return registered.filter { J3Window.of(it) != null && it !in done }
+}
+
+/**
+ * The number in its row for each window among [registered] that shares a stripe with one that gets its place now
+ * ([placedNow]) and is not placed itself: a window that comes later stands where the boards draw it, and what stood
+ * there moves on. Nothing else of those windows changes: where the user put them, and whether they are open.
+ */
+fun ordersBeside(placedNow: List<String>, registered: List<String>): Map<String, Int> {
+  val stripes = placedNow.mapNotNull { J3Window.of(it) }.map { it.anchor to it.secondary }.toSet()
+  return registered.filter { it !in placedNow }.mapNotNull { J3Window.of(it) }.filter { (it.anchor to it.secondary) in stripes }.associate { it.id to platformOrder(it) }
 }
 
 /** What is read from git and the disk about the folder of the thread in front. */

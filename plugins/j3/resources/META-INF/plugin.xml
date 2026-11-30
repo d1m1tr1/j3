@@ -88,6 +88,7 @@
     <toolWindow id="j3.Terminal" anchor="bottom" secondary="false" icon="/icons/j3/terminal.svg" canCloseContents="true"
                 factoryClass="j3.ui.windows.TerminalWindowFactory"/>
     <toolWindow id="Changes" anchor="right" secondary="false" icon="/icons/j3/changes.svg" factoryClass="j3.ui.windows.ChangesWindowFactory"/>
+    <toolWindow id="Plan" anchor="right" secondary="false" icon="/icons/j3/plan.svg" factoryClass="j3.ui.windows.PlanWindowFactory"/>
     <toolWindow id="Details" anchor="right" secondary="false" icon="/icons/j3/details.svg" factoryClass="j3.ui.windows.DetailsWindowFactory"/>
   </extensions>
 

@@ -116,5 +116,6 @@ internal class J3WorkspaceOpenedMarker : ProjectActivity {
     project.service<j3.attention.AttentionService>()
     // The tool windows get their places once; after that the user's layout is kept.
     project.service<j3.ui.windows.J3WindowShell>().start()
+    project.service<j3.ui.windows.PlanWindowFollow>().start()
   }
 }
