@@ -49,10 +49,11 @@ internal fun loadDiff(key: DiffKey, beforeKnown: Boolean, beforeText: String?): 
   if (change.kind == ChangeKind.DELETED) return LoadedDiff(key, before, "", null)
   // The path is git's: a link is shown as the place it names, and a file only when it is inside the thread's folder.
   // Read from the folder of the thread down, with no link followed: also the folder of the repository is no link then.
+  // What the disk knows the file by, before and after the reading: a file that was changed for another in between gives no record.
+  val from = j3.ui.files.fileIdentity(change.path, key.workDir)
   val now = changedText(Path.of(key.workDir), change.path) ?: return problem("${change.path} is not inside the thread's folder, so it is not shown.")
   return when (now) {
-    // Asked after the reading: a file that was changed for another one in between gives no record that holds later.
-    is FileText.Text -> LoadedDiff(key, before, now.text, null, j3.ui.files.fileIdentity(change.path, key.workDir))
+    is FileText.Text -> LoadedDiff(key, before, now.text, null, from?.takeIf { it == j3.ui.files.fileIdentity(change.path, key.workDir) })
     FileText.TooLarge -> problem("$name is too large to show as a text diff.")
     FileText.Binary -> problem("$name is a binary file, so it cannot be shown as a text diff.")
     FileText.Missing -> problem("$name can no longer be found.")

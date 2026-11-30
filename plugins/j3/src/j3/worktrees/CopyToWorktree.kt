@@ -8,7 +8,6 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
 
 /** The largest file that is copied into a worktree, and the most paths of one list that are looked at. */
@@ -105,15 +104,15 @@ const val NOT_COPIED = "could not be copied"
  * the way, in the project or in the worktree, is refused and never followed. A file the worktree has is never
  * written over, whatever it is. A file the project does not have is skipped without a word. The bytes go from one
  * file to the other and nowhere else: nothing is kept, shown, logged or run. A new file has the permissions of its
- * source, and is nobody else's to read while it is written.
+ * source from the moment it is made.
  *
  * Every step is looked at without following a link, and looked at again where it counts: the source is opened
  * without following a link and must then be the file that was looked at, in its place; the new file is made empty
  * and must then be where it was meant to be, in the worktree as it really is, before a byte goes into it. A link
  * put in a folder's place in between therefore gets an empty file at most. Bytes go to the file that was opened and
  * to no name. A file that was begun and not finished is emptied through the open file and left, and it is said:
- * its name can lead to another file by then, so nothing is deleted by it. The permissions are set without
- * following a link, after a look that the name still leads to the file that was written.
+ * its name can lead to another file by then, so nothing is deleted by it. The new file is made with the
+ * permissions of its source, less what the process leaves out of every new file: no permission is set by a name.
  *
  * What this does not hold against is a program with the user's rights that swaps files in the very moment
  * between two of these looks and swaps them back: the platform gives j3 no way to hold a folder open and work
@@ -292,8 +291,6 @@ enum class FolderStep { BEFORE_LOOK, BEFORE_MAKE }
 
 private enum class Copied { DONE, THERE, CHANGED, TOO_LARGE }
 
-private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
-
 /**
  * Copies the file that was [looked] at to [target], which must not be there. The source is opened without
  * following a link and must still be the file that was looked at; at most [maxBytes] are taken. Bytes go to the
@@ -311,7 +308,9 @@ private fun copyOne(
     if (!now.isRegularFile || now.fileKey() != looked.attributes.fileKey() || !isAt(looked.path, from, names)) return Copied.CHANGED
     val output = try {
       // Made new or not at all: a file, a folder or a link that is there is never written to or through.
-      if (posix != null) Files.newByteChannel(target, setOf(StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW, LinkOption.NOFOLLOW_LINKS), OWNER_ONLY)
+      // With the permissions of its source from the moment it is made: the file that is opened gets them, and no
+      // name is asked a second time, which could lead to another file by then.
+      if (posix != null) Files.newByteChannel(target, setOf(StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW, LinkOption.NOFOLLOW_LINKS), PosixFilePermissions.asFileAttribute(posix))
       else Files.newByteChannel(target, setOf(StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW, LinkOption.NOFOLLOW_LINKS))
     }
     catch (_: FileAlreadyExistsException) {
@@ -320,7 +319,7 @@ private fun copyOne(
     output.use { out ->
       var result: Copied? = null
       try {
-        result = writeOne(input, out, posix, to, names, target, maxBytes, beforeFinish)
+        result = writeOne(input, out, to, names, target, maxBytes, beforeFinish)
         return result
       }
       finally {
@@ -333,7 +332,7 @@ private fun copyOne(
 
 /** The bytes of [input] to [out], the file that was made as [target], and its permissions: see [copyOne]. */
 private fun writeOne(
-  input: java.nio.channels.SeekableByteChannel, out: java.nio.channels.SeekableByteChannel, posix: Set<PosixFilePermission>?, to: Top, names: List<String>,
+  input: java.nio.channels.SeekableByteChannel, out: java.nio.channels.SeekableByteChannel, to: Top, names: List<String>,
   target: Path, maxBytes: Long, beforeFinish: () -> Unit,
 ): Copied {
   // Made, and still empty: it must be where it was meant to be, in the worktree as it really is. A folder on
@@ -359,13 +358,9 @@ private fun writeOne(
     java.util.Arrays.fill(buffer.array(), 0)
   }
   beforeFinish()
-  if (posix != null) {
-    // Still the file that was written, in its place: looked at without following a link, and set the same way.
-    val now = Files.readAttributes(target, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-    if (made == null || !now.isRegularFile || now.fileKey() != made || !isAt(target, to, names)) return Copied.CHANGED
-    val view = Files.getFileAttributeView(target, java.nio.file.attribute.PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return Copied.CHANGED
-    view.setPermissions(posix)
-  }
+  // Still the file that was written, in its place. One that was moved away meanwhile is not a copy at that place.
+  val now = Files.readAttributes(target, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  if (made == null || !now.isRegularFile || now.fileKey() != made || !isAt(target, to, names)) return Copied.CHANGED
   return Copied.DONE
 }
 

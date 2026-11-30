@@ -215,6 +215,43 @@ catch (_: Exception) {
  */
 fun textAllowed(loaded: Any?, now: Any?): Boolean = loaded != null && now != null && loaded == now
 
+/**
+ * What is recorded for a text that was compared with the file at its path: the identity the file had [before] the
+ * comparison, when it was the same [after] it and the file held the text of the editor ([sameText]). Null otherwise:
+ * a file that was put in its place meanwhile, or that holds another text, is not the file the text is of.
+ */
+fun checkedIdentity(before: Any?, after: Any?, sameText: Boolean): Any? = before?.takeIf { it == after && sameText }
+
+/** The largest file whose text is compared for a record. A larger file has none: its lines go without text. */
+private const val RECORD_MAX_BYTES = 8L * 1024 * 1024
+
+/**
+ * What the disk knows the file at [path] by, when that file holds [text] now ([checkedIdentity]); null otherwise.
+ * [decode] makes the text of the bytes as the editor does. The bytes are compared and dropped: nothing of them is
+ * kept or logged. Reads the file: not for the UI thread.
+ */
+fun identityHolding(path: String, text: CharSequence, decode: (ByteArray) -> CharSequence?): FileIdentity? = try {
+  val before = identityAt(path)
+  val same = before != null && run {
+    val real = java.nio.file.Path.of(before.real)
+    if (java.nio.file.Files.size(real) > RECORD_MAX_BYTES) false
+    else java.nio.file.Files.newInputStream(real, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.readAllBytes() }.let { bytes -> decode(bytes)?.let { decoded -> com.intellij.openapi.util.text.StringUtil.equals(decoded, text) } == true }
+  }
+  checkedIdentity(before, identityAt(path), same) as FileIdentity?
+}
+catch (_: Exception) {
+  null
+}
+
+/**
+ * The text an editor holds for a file of these [bytes]: without the byte order mark [bom], read in [charset], with
+ * every line break as one line feed.
+ */
+fun editorText(bytes: ByteArray, bom: ByteArray?, charset: java.nio.charset.Charset): CharSequence {
+  val skip = if (bom != null && bom.isNotEmpty() && bytes.size >= bom.size && bom.indices.all { bytes[it] == bom[it] }) bom.size else 0
+  return com.intellij.openapi.util.text.StringUtil.convertLineSeparators(String(bytes, skip, bytes.size - skip, charset))
+}
+
 /** The record of a document after a save found the file [now] at its path: a save of j3 ([ours]) replaces the [record], any other keeps it. */
 fun recordAfterSave(record: Any?, ours: Boolean, now: Any?): Any? = if (ours) now else record
 
@@ -252,9 +289,16 @@ class LoadedFrom {
     entries[document]?.takeIf { it.ticket == ticket }?.identity = identity
   }
 
-  /** A save found the file [now] at the path of [document]: see [recordAfterSave]. A document with no load on record stays without. */
-  @Synchronized fun saved(document: Any, ours: Boolean, now: Any?) {
-    entries[document]?.let { it.identity = recordAfterSave(it.identity, ours, now) }
+  /** The ticket of the last load of [document]; null for a document with no load on record. */
+  @Synchronized fun ticketOf(document: Any): Long? = entries[document]?.ticket
+
+  /**
+   * A save found the file [now] at the path of [document]: see [recordAfterSave]. [ticket] is the load the document
+   * had when it was saved ([ticketOf]): the answer for a save before a later reload is dropped, and a document with
+   * no load on record stays without.
+   */
+  @Synchronized fun saved(document: Any, ticket: Long?, ours: Boolean, now: Any?) {
+    entries[document]?.takeIf { ticket != null && it.ticket == ticket }?.let { it.identity = recordAfterSave(it.identity, ours, now) }
   }
 
   /** The record of [document]; null for none. */
@@ -736,8 +780,14 @@ internal class LoadedFromListener : com.intellij.openapi.fileEditor.FileDocument
     if (!file.isInLocalFileSystem) return
     val ticket = LoadedFrom.shared.loading(document)
     val path = file.path
-    com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { LoadedFrom.shared.loaded(document, ticket, identityAt(path)) }
+    // The text as it was loaded. The record is made only of a file that holds this very text: one that was put at
+    // the path between the load and this look holds another, and gives no record.
+    val text = document.immutableCharSequence
+    com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { LoadedFrom.shared.loaded(document, ticket, holding(file, path, text)) }
   }
+
+  private fun holding(file: VirtualFile, path: String, text: CharSequence): FileIdentity? =
+    identityHolding(path, text) { bytes -> editorText(bytes, file.bom, file.charset) }
 
   override fun fileContentLoaded(file: VirtualFile, document: com.intellij.openapi.editor.Document) = record(file, document)
 
@@ -749,7 +799,9 @@ internal class LoadedFromListener : com.intellij.openapi.fileEditor.FileDocument
       val file = event.file.takeIf { it.isInLocalFileSystem } ?: continue
       val document = FileDocumentManager.getInstance().getCachedDocument(file) ?: continue
       val path = file.path
-      com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { LoadedFrom.shared.saved(document, ours = true, now = identityAt(path)) }
+      val ticket = LoadedFrom.shared.ticketOf(document)
+      val text = document.immutableCharSequence
+      com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { LoadedFrom.shared.saved(document, ticket, ours = true, now = holding(file, path, text)) }
     }
   }
 }

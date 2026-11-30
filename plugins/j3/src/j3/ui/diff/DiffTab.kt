@@ -723,12 +723,19 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     val current = shown
     // The same two texts of the same comparison: the diff stays as it is, with its scroll position and its selection.
     if (current != null && current.threadId == key.threadId && current.path == key.change.path && current.scope == key.scope && current.base == key.base && current.root == key.root &&
-        current.before == read.before && current.after == read.after) return
+        current.before == read.before && current.after == read.after) {
+      // The same text, read again: the file may be another one under its name by now, and the record follows it.
+      nowDocument?.let { document -> j3.ui.files.LoadedFrom.shared.run { loaded(document, loading(document), read.afterFrom) } }
+      return
+    }
     closeComment()
     shown = ShownDiff(key.threadId, key.workDir, key.change.path, read.before, read.after, key.scope, key.base, key.root)
     loaded = read
     request(read)
   }
+
+  /** The document of the side that shows the file as it is now, of the diff that is shown. */
+  private var nowDocument: com.intellij.openapi.editor.Document? = null
 
   /** Gives the two texts of [read] to the panel of the platform. */
   private fun request(read: LoadedDiff) {
@@ -747,6 +754,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     // The side that shows the file as it is now: what is selected there can go with the next message.
     val request = SimpleDiffRequest(key.change.path, side(read.before), side(read.after).also {
       it.document.putUserData(j3.ui.files.J3_DIFF_NOW, true)
+      nowDocument = it.document
       // The text of this side was read from that file: what is selected gives its text only while the file is that one.
       j3.ui.files.LoadedFrom.shared.run { loaded(it.document, loading(it.document), read.afterFrom) }
     }, null, null)

@@ -813,9 +813,9 @@ class LiveSelectionTest {
     val third = records.loading(doc)
     assertNull(records.of(doc))
     records.loaded(doc, third, "y")
-    records.saved(doc, ours = false, now = "z")
+    records.saved(doc, records.ticketOf(doc), ours = false, now = "z")
     assertEquals("y", records.of(doc))
-    records.saved(doc, ours = true, now = "z")
+    records.saved(doc, records.ticketOf(doc), ours = true, now = "z")
     assertEquals("z", records.of(doc))
   }
 
@@ -834,5 +834,47 @@ class LiveSelectionTest {
     assertEquals(TextGoes.LINES, whatGoes("y", "x"))
     assertEquals(TextGoes.LINES, whatGoes("y", null))
     assertEquals(TextGoes.TEXT, whatGoes("y", "y"))
+  }
+
+  @Test
+  fun `a record is made only of a file that was the same before and after its text was compared, and that holds the text of the editor`() {
+    assertEquals("x", checkedIdentity(before = "x", after = "x", sameText = true))
+    // Another file stands at the path by the time the text was read: the text that was compared is of neither for sure.
+    assertNull(checkedIdentity(before = "x", after = "y", sameText = true))
+    // The file at the path holds another text than the editor: the editor was loaded from another file.
+    assertNull(checkedIdentity(before = "x", after = "x", sameText = false))
+    assertNull(checkedIdentity(before = null, after = null, sameText = true))
+  }
+
+  @Test
+  fun `the file at a path gives a record only while it holds the text of the editor`() {
+    val file = Files.writeString(temp.resolve("a.kt"), "one\r\ntwo\n")
+    val decode: (ByteArray) -> CharSequence? = { editorText(it, null, Charsets.UTF_8) }
+    assertEquals(identityAt(file.toString()), identityHolding(file.toString(), "one\ntwo\n", decode))
+    assertTrue(identityAt(file.toString()) != null)
+    // The editor holds the text of another file: the link led elsewhere when it was loaded.
+    assertNull(identityHolding(file.toString(), "outside text", decode))
+    assertNull(identityHolding(temp.resolve("gone.kt").toString(), "", decode))
+    // A byte order mark is no text.
+    assertEquals("a", editorText(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 'a'.code.toByte()), byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()), Charsets.UTF_8).toString())
+  }
+
+  @Test
+  fun `a save that was asked about before a reload does not give its file to the text of the reload`() {
+    val records = LoadedFrom()
+    val doc = Any()
+    records.loaded(doc, records.loading(doc), "a")
+    val atSave = records.ticketOf(doc)
+    // Reloaded meanwhile, from another file.
+    records.loaded(doc, records.loading(doc), "b")
+    records.saved(doc, atSave, ours = true, now = "a")
+    assertEquals("b", records.of(doc))
+    records.saved(doc, records.ticketOf(doc), ours = true, now = "c")
+    assertEquals("c", records.of(doc))
+    // A document that was never loaded has no ticket, and gets no record from a save.
+    val other = Any()
+    assertNull(records.ticketOf(other))
+    records.saved(other, null, ours = true, now = "c")
+    assertNull(records.of(other))
   }
 }
