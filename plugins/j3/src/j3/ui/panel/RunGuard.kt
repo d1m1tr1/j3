@@ -64,6 +64,14 @@ fun guardedRun(shell: String?, realFolder: String, inode: String, commandFile: S
 }
 
 /**
+ * What a setup command of a new worktree is started with: `/bin/sh` with the guard ([RUN_GUARD]) and nothing else.
+ * The command is in [commandFile] only. The environment of the login shell is given to the process by its caller,
+ * so no login shell is started, and the command runs in `/bin/sh` as a setup command always did.
+ */
+fun guardedSetup(realFolder: String, inode: String, commandFile: String): GuardedRun =
+  GuardedRun(listOf("/bin/sh", "-c", RUN_GUARD), mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to "/bin/sh"))
+
+/**
  * Whether a run that is over ran nothing because its folder was gone. [fileLeft] says the file of the command was
  * still there: the guard takes it before the command. So with the guard's own [exit], or with no process to ask and
  * the folder not the one that was looked at ([folderProven]).

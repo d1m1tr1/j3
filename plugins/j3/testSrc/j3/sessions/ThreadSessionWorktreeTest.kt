@@ -90,6 +90,34 @@ class ThreadSessionWorktreeTest {
   }
 
   @Test
+  fun `a setup command does not run in a folder that was put in the place of the worktree while it waited`() = withTempHome { home ->
+    agentTest { background ->
+      val holders = j3.actions.ResourceHolders()
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setup = listOf("touch setup-ran", "touch plain-ran"), holders = holders,
+                      needs = mapOf("touch setup-ran" to j3.actions.SetupNeed("Setup", listOf("dev-app"), null)))
+      val owner = f.repo.toRealPath().toString()
+      holders.ask(owner, "other", "dev", listOf("dev-app"), {}, {})
+      val turn = launch { f.session.send("pwd") }
+      kotlinx.coroutines.withTimeoutOrNull(5_000) { while (holders.view(f.id).waits.isEmpty()) delay(10) }
+      val worktree = Path.of(f.thread().worktreePath!!)
+      val moved = worktree.resolveSibling("moved-away")
+      Files.move(worktree, moved)
+      Files.createDirectory(worktree)
+      holders.ended(owner, "other", "dev")
+      turn.join()
+      // Neither the command that waited nor the one after it ran: not in the new folder, and not in the old one.
+      for (folder in listOf(worktree, moved)) for (name in listOf("setup-ran", "plain-ran")) assertFalse(folder.resolve(name).exists(), "$folder/$name")
+      assertEquals(listOf("Setup: touch setup-ran — not run: the worktree folder was replaced", "Setup: touch plain-ran — not run: the worktree folder was replaced"),
+                   f.notices().filter { it.text.startsWith("Setup") }.map { it.text })
+      assertTrue(f.notices().filter { it.text.startsWith("Setup") }.all { it.isError })
+      assertTrue(holders.isEmpty())
+      // No command is left in the folder of commands.
+      val run = j3.J3Paths.run()
+      assertTrue(!Files.isDirectory(run) || Files.list(run).use { it.count() } == 0L)
+    }
+  }
+
+  @Test
   fun `Cancel on a setup command that waits skips that command and says so, and the turn goes on`() = withTempHome { home ->
     agentTest { background ->
       val holders = j3.actions.ResourceHolders()

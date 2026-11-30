@@ -5,20 +5,69 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
+import java.nio.file.Path
 
 class SetupRunnerTest {
   private val dir = Files.createTempDirectory("j3-setup").toRealPath().toString()
+  private val id = j3.ui.panel.folderIdentity(Path.of(dir))
+  private val runDir = Files.createTempDirectory("j3-setup-run").toRealPath().resolve("run")
+
+  private fun runner(timeoutSeconds: Long = 600, environment: Map<String, String> = emptyMap()) = SetupRunner(timeoutSeconds, environment) { runDir }
+
+  private fun runFiles(): List<String> = if (Files.isDirectory(runDir)) Files.list(runDir).use { all -> all.map { it.fileName.toString() }.toList() } else emptyList()
+
+  @Test
+  fun `a folder that was put in the place of the worktree runs nothing`() {
+    val folder = Path.of(dir)
+    val moved = folder.resolveSibling(folder.fileName.toString() + "-moved")
+    Files.move(folder, moved)
+    Files.createDirectory(folder)
+    val result = runner().run("touch setup-ran", dir, id)
+    assertFalse(result.ran)
+    assertFalse(result.ok)
+    assertFalse(Files.exists(folder.resolve("setup-ran")))
+    assertFalse(Files.exists(moved.resolve("setup-ran")))
+    // The command is left nowhere.
+    assertEquals(emptyList<String>(), runFiles())
+  }
+
+  @Test
+  fun `a folder that is gone, or one that nobody looked at, runs nothing`() {
+    val marker = Files.createTempDirectory("j3-setup-marker").resolve("ran")
+    assertFalse(runner().run("touch $marker", dir, null).ran)
+    Files.delete(Path.of(dir))
+    val result = runner().run("touch $marker", dir, id)
+    assertFalse(result.ran)
+    assertFalse(Files.exists(marker))
+    assertEquals(emptyList<String>(), runFiles())
+  }
+
+  @Test
+  fun `the command of a run that ended, was stopped or ran is not left in its file`() {
+    assertTrue(runner().run("echo one", dir, id).ran)
+    val stopAt = System.currentTimeMillis() + 300
+    runner().run("sleep 30", dir, id) { System.currentTimeMillis() > stopAt }
+    assertEquals(emptyList<String>(), runFiles())
+  }
+
+  @Test
+  fun `the words of the process of a setup command hold no command, only j3's guard`() {
+    val run = j3.ui.panel.guardedSetup("/w/repo", "1:41", "/home/run/abc")
+    assertEquals(listOf("/bin/sh", "-c", j3.ui.panel.RUN_GUARD), run.argv)
+    assertEquals(mapOf(j3.ui.panel.RUN_FOLDER_ENV to "/w/repo", j3.ui.panel.RUN_INODE_ENV to "1:41", j3.ui.panel.RUN_FILE_ENV to "/home/run/abc", j3.ui.panel.RUN_SHELL_ENV to "/bin/sh"), run.env)
+    assertEquals("Setup: make deps — not run: the worktree folder was replaced", setupNotRun("make deps"))
+  }
 
   @Test
   fun `a script that succeeds`() {
-    val result = SetupRunner().run("echo one; echo two", dir)
+    val result = runner().run("echo one; echo two", dir, id)
     assertTrue(result.ok)
     assertEquals("one\ntwo", result.tail)
   }
 
   @Test
   fun `a script that fails keeps its last lines`() {
-    val result = SetupRunner().run("seq 1 30; exit 3", dir)
+    val result = runner().run("seq 1 30; exit 3", dir, id)
     assertFalse(result.ok)
     assertEquals((11..30).joinToString("\n"), result.tail)
   }
@@ -26,7 +75,7 @@ class SetupRunnerTest {
   @Test
   fun `a script that hangs is stopped`() {
     val started = System.currentTimeMillis()
-    val result = SetupRunner(timeoutSeconds = 1).run("echo before; sleep 30", dir)
+    val result = runner(timeoutSeconds = 1).run("echo before; sleep 30", dir, id)
     assertTrue(System.currentTimeMillis() - started < 6_000)
     assertFalse(result.ok)
     assertEquals("before\nStopped after 1 s.", result.tail)
@@ -34,12 +83,12 @@ class SetupRunnerTest {
 
   @Test
   fun `the script runs in the given folder`() {
-    assertEquals(dir, SetupRunner().run("pwd -P", dir).tail)
+    assertEquals(dir, runner().run("pwd -P", dir, id).tail)
   }
 
   @Test
   fun `the script gets the environment it is given`() {
-    val result = SetupRunner(environment = mapOf("J3_SETUP_TEST" to "from-j3")).run("echo ${'$'}J3_SETUP_TEST", dir)
+    val result = runner(environment = mapOf("J3_SETUP_TEST" to "from-j3")).run("echo ${'$'}J3_SETUP_TEST", dir, id)
     assertEquals("from-j3", result.tail)
   }
 
@@ -47,7 +96,7 @@ class SetupRunnerTest {
   fun `a script is stopped when asked to`() {
     val started = System.currentTimeMillis()
     val stopAt = started + 300
-    val result = SetupRunner().run("echo before; sleep 30", dir) { System.currentTimeMillis() > stopAt }
+    val result = runner().run("echo before; sleep 30", dir, id) { System.currentTimeMillis() > stopAt }
     assertTrue(System.currentTimeMillis() - started < 5_000)
     assertFalse(result.ok)
     assertEquals("before\nStopped.", result.tail)
@@ -55,13 +104,13 @@ class SetupRunnerTest {
 
   @Test
   fun `one endless line does not grow without limit`() {
-    val result = SetupRunner().run("head -c 300000 /dev/zero | tr '\\0' 'x'", dir)
+    val result = runner().run("head -c 300000 /dev/zero | tr '\\0' 'x'", dir, id)
     assertTrue(result.tail.length < 5_000, "tail is ${result.tail.length} characters")
   }
 
   @Test
   fun `errors are part of the output`() {
-    val result = SetupRunner().run("echo oops 1>&2; exit 1", dir)
+    val result = runner().run("echo oops 1>&2; exit 1", dir, id)
     assertFalse(result.ok)
     assertEquals("oops", result.tail)
   }
