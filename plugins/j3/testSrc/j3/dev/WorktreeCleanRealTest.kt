@@ -27,4 +27,20 @@ class WorktreeCleanRealTest {
     Files.createSymbolicLink(dir.resolve(".j3-dev"), live)
     assertEquals("the j3 home is the user's .j3", devHomeProblem(dir.resolve(".j3-dev").toString(), dir.toString()))
   }
+
+  private fun thread(id: String, project: String, session: String? = null) =
+    j3.threads.J3Thread(id, "New thread", project, "replay", null, j3.threads.ThreadState.IDLE, session, 1, 1)
+
+  @Test
+  fun `a thread the app made for a dev folder and nobody started is the dev run's to remove, in the dev home only`() {
+    val threads = listOf(
+      thread("recorded", "/dev/many"), thread("stray", "/dev/many"), thread("started", "/dev/many", session = "s"),
+      thread("said", "/dev/many"), thread("elsewhere", "/Users/u/code"),
+    )
+    val inHome: (String) -> Boolean = { it.startsWith("/dev/") }
+    val said: (String) -> Boolean = { it == "said" }
+    assertEquals(listOf("stray"), strayDevThreads(threads, setOf("recorded"), inDevHome = true, inHome, said).map { it.id })
+    // Outside the dev home nothing is ever taken for a stray.
+    assertEquals(emptyList<String>(), strayDevThreads(threads, setOf("recorded"), inDevHome = false, inHome, said).map { it.id })
+  }
 }

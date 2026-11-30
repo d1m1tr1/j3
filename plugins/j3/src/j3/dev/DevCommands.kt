@@ -2401,7 +2401,13 @@ internal class DevCommands : ProjectActivity {
   private suspend fun devClean(project: Project) {
     val sessions = ThreadSessions.getInstance()
     val ids = if (Files.exists(devThreadsFile())) Files.readAllLines(devThreadsFile()).filter { it.isNotBlank() }.toSet() else emptySet()
-    val mine = sessions.store.list().filter { it.id in ids }
+    // In the dev home, also the new-thread tabs the app itself opened for a dev folder (the chooser does, for a
+    // project that has had no thread) and nobody started: no dev command recorded those.
+    val devHome = devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null
+    val strays = withContext(Dispatchers.IO) {
+      strayDevThreads(sessions.store.list(), ids, devHome, { liesIn(it, J3Paths.home().toString()) }) { id -> sessions.store.peekTranscript(id).any { it is TranscriptItem.UserMessage } }
+    }
+    val mine = sessions.store.list().filter { it.id in ids } + strays
     for (thread in mine) {
       withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
       sessions.close(thread.id)
@@ -2457,7 +2463,7 @@ internal class DevCommands : ProjectActivity {
     if (removedAdded) LOG.info("j3 dev dev-clean: the folders of added are removed")
     Files.deleteIfExists(devThreadsFile())
     if (removedMany) LOG.info("j3 dev dev-clean: the folder many of dev-many is removed")
-    LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads, ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
+    LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads (${strays.size} of them opened by the app and never started), ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
   }
 
   /** Adds a review comment to the newest dev thread, the way the "Comment for Agent…" action would, and selects its tab. */

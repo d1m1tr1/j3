@@ -39,6 +39,18 @@ internal fun devHomeProblem(homeProperty: String?, userHome: String, real: (Stri
 /** Whether [path] is [folder] or lies in it, under whatever name the two are reached. */
 internal fun liesIn(path: String, folder: String): Boolean = realFolder(path).let { it == realFolder(folder) || it.startsWith(realFolder(folder) + "/") }
 
+/**
+ * The threads a dev run left that no dev command recorded: the app itself makes the new-thread tab of a project that
+ * has had no thread, as it does for the user. Such a thread is the run's to remove when this is the dev home
+ * ([inDevHome]), its project is a folder in that home ([inHome]), it never started, and nothing was [said] in it.
+ * Anywhere else, and for any other thread, nothing is named.
+ */
+internal fun strayDevThreads(
+  threads: List<j3.threads.J3Thread>, recorded: Set<String>, inDevHome: Boolean, inHome: (String) -> Boolean, said: (String) -> Boolean,
+): List<j3.threads.J3Thread> =
+  if (!inDevHome) emptyList()
+  else threads.filter { it.id !in recorded && !j3.projects.threadStarted(it) && it.worktreePath == null && inHome(it.projectPath) && !said(it.id) }
+
 /** One of the three worktrees of the command. [label] is `a`, `b` or `c`. */
 private class Made(val label: String, val threadId: String, val path: String, val branch: String)
 
