@@ -80,9 +80,10 @@ private fun plainName(name: String): Boolean =
  * from the one above it, never through a link, a missing one is made in the folder that is open, and the file is
  * made in the last. A link put on the way after the look is therefore refused, or leads nowhere: what is open stays
  * what it was. Before a byte is written the folder that is open is compared, by what the disk calls it (device and
- * file number), with the one its names lead to from the thread's folder with no link on the way: another one, and
- * nothing is written. What is left open is the moment after that comparison: something on this machine that moves
- * the open folder away in those milliseconds gets the file where it moved the folder to. That is accepted. It is
+ * file number), with the one its names lead to from the thread's folder with no link on the way, step by step and
+ * twice over: another one, and nothing is written. Names are looked at one after the other, so this is no proof:
+ * what is left open is something on this machine that moves an open folder away after its name was looked at for
+ * the last time, in those microseconds, and gets the file where it moved the folder to. That is accepted. It is
  * looked for once more after the writing: a file that then does not lie where its path says is taken away again
  * and nothing is said to be saved, and when it could not be taken away the reason names it. A file that could not
  * be written whole is taken away too. Where the system gives no way to make a file in a folder held open, nothing
@@ -104,6 +105,8 @@ internal class PlanSeams(
   val afterLook: (() -> Unit)? = null,
   val beforeWrite: (() -> Unit)? = null,
   val afterCheck: (() -> Unit)? = null,
+  /** Runs in the first look at the names, after the step it is given was found to be the folder held open. */
+  val duringCheck: ((String) -> Unit)? = null,
   val write: (java.io.OutputStream, ByteArray) -> Unit = { out, bytes -> out.write(bytes); out.flush() },
   val delete: (SecureDirectoryStream<Path>, Path) -> Unit = { folder, file -> folder.deleteFile(file) },
   /** Opens the thread's folder: a system may give a folder that nothing can be made in while it is held open. */
@@ -137,6 +140,9 @@ internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams
     opened += top
     // The folder that is open is the one that was looked at: one put in its place meanwhile, by a link above it, is not written in.
     if (rootKey == null || keyOf(top) != rootKey) return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
+    // The system's own calls for a folder that is held open: where they are not to be had, also on a system that
+    // should have them, nothing is written in another way.
+    if (!NativeFolders.supported || NativeFolders.notLoaded) return PlanSaved.NotSaved(PLAN_NOT_HERE)
     val ops = NativeFolders.open(root, rootKey) ?: return PlanSaved.NotSaved(PLAN_NOT_HERE)
     ops.use {
       var current = top
@@ -158,8 +164,15 @@ internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams
       beforeWrite?.invoke()
       // Before a byte is written: the folder that is open is the one its names lead to from the thread's folder, no
       // step of them a link, and that folder is still the one that was looked at. Else nothing is made.
-      val reached = try { if (Files.readAttributes(root, BasicFileAttributes::class.java).fileKey() == rootKey) keyByNames(root, steps) else null } catch (_: IOException) { null }
-      if (reached == null || reached != keyOf(current)) return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
+      // Each step is the very folder that is held open for it, and the names are looked at twice: a step that was
+      // a folder at the first look and is moved away with a link put in its place for the steps after it is a link
+      // at the second.
+      val held = opened.drop(1).map { keyOf(it) }
+      val reached = try {
+        Files.readAttributes(root, BasicFileAttributes::class.java).fileKey() == rootKey && namesLeadTo(root, steps, held, seams.duringCheck)
+        && namesLeadTo(root, steps, held, null)
+      } catch (_: IOException) { false }
+      if (!reached) return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
       seams.afterCheck?.invoke()
       val file = Path.of(name)
       // A new file only, in the folder that is open, and never through a link at its name.
@@ -221,17 +234,21 @@ internal fun savePlan(folder: Path, name: String, text: String, seams: PlanSeams
 private fun keyOf(stream: SecureDirectoryStream<Path>): Any? = stream.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey()
 
 /**
- * The file key of the folder that the names [steps] lead to from [root], each step looked at as itself: null when a
- * step is a link, is no folder, or is gone.
+ * Whether the names [steps] lead from [root] to the folders that are [held] open, by what the disk calls each
+ * (device and file number), each step looked at as itself: false when a step is a link, is no folder, is gone, or
+ * is another folder than the one held open for it. [afterStep] is a seam for tests.
  */
-private fun keyByNames(root: Path, steps: List<String>): Any? {
+private fun namesLeadTo(root: Path, steps: List<String>, held: List<Any?>, afterStep: ((String) -> Unit)?): Boolean {
+  if (held.size != steps.size) return false
   var at = root
-  for (step in steps) {
+  for ((index, step) in steps.withIndex()) {
     at = at.resolve(step)
-    val attributes = try { Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: IOException) { return null }
-    if (!attributes.isDirectory) return null
+    val attributes = try { Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: IOException) { return false }
+    val key = attributes.fileKey()
+    if (!attributes.isDirectory || key == null || key != held[index]) return false
+    afterStep?.invoke(step)
   }
-  return try { Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() } catch (_: IOException) { null }
+  return true
 }
 
 /** [reason], and when the file that was to be taken away again is still there ([gone] is false), that it is, by its [name]. */

@@ -248,4 +248,40 @@ class PlanFileTest {
     assertEquals(emptyList<Path>(), Files.list(folder).use { it.toList() })
     assertEquals(emptyList<Path>(), Files.list(tmp.resolve("work-moved")).use { it.toList() })
   }
+
+  // --- Codex on Task Y ------------------------------------------------------------------------------------------
+
+  @Test
+  fun `a step moved out with a link put in its place while the names are looked at gets no file`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    val outside = Files.createDirectories(tmp.resolve("outside"))
+    val deleted = ArrayList<String>()
+    val saved = savePlan(folder, "2026-11-28-links.md", "# Links\n", PlanSeams(
+      // `docs` was found to be the folder held open; now it goes outside, and a link to where it went stands in its place.
+      duringCheck = { step ->
+        if (step == "docs") {
+          Files.move(folder.resolve("docs"), outside.resolve("docs"))
+          Files.createSymbolicLink(folder.resolve("docs"), outside.resolve("docs"))
+        }
+      },
+      delete = { open, file -> deleted += file.toString(); open.deleteFile(file) },
+    ))
+    assertEquals(PlanSaved.NotSaved(PLAN_LEAVES_FOLDER), saved)
+    // Not made and taken away again: never made.
+    assertEquals(emptyList<String>(), deleted)
+    assertEquals(emptyList<Path>(), Files.list(outside.resolve("docs/plans")).use { it.toList() })
+  }
+
+  @Test
+  fun `a system whose own calls for an open folder do not load says the plan could not be saved here`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    j3.checkpoints.NativeFolders.notLoaded = true
+    try {
+      assertEquals(PlanSaved.NotSaved(PLAN_NOT_HERE), savePlan(folder, "2026-11-28-links.md", "# Links\n"))
+    }
+    finally {
+      j3.checkpoints.NativeFolders.notLoaded = false
+    }
+    assertEquals(emptyList<Path>(), Files.list(folder).use { it.toList() })
+  }
 }

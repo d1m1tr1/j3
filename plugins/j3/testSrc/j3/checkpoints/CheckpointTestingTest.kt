@@ -186,6 +186,23 @@ class CheckpointTestingTest {
   }
 
   @Test
+  fun `a path that goes up from a link is where the link leads, not where its letters say`(@TempDir tmp: Path) {
+    val outer = gitRepo(tmp.toRealPath().resolve("outer"))
+    val own = gitRepo(tmp.toRealPath().resolve("own"))
+    Files.createDirectories(outer.resolve("src"))
+    val safe = Files.createDirectories(tmp.toRealPath().resolve("safe"))
+    Files.createSymbolicLink(safe.resolve("link"), outer.resolve("src"))
+    val around = outer.resolve(".git")
+    val pinned = listOf("git", "--git-dir=${own.resolve(".git")}")
+    // By its letters `safe/j3-index`; git writes `outer/j3-index`.
+    assertTrue(straysInto(around, own, pinned + "write-tree", mapOf("GIT_INDEX_FILE" to "$safe/link/../j3-index"), null))
+    assertTrue(straysInto(around, own, pinned + listOf("hash-object", "-w", "--stdin"), mapOf("GIT_OBJECT_DIRECTORY" to "$safe/link/../objects"), null))
+    assertTrue(straysInto(around, own, pinned + "status", mapOf("GIT_COMMON_DIR" to "$safe/link/.."), null))
+    // And a path that really stays outside does.
+    assertFalse(straysInto(around, own, pinned + "write-tree", mapOf("GIT_INDEX_FILE" to "$safe/sub/../j3-index"), null))
+  }
+
+  @Test
   fun `a listing that names the file it reads is still a listing`() {
     assertTrue(asksOnly(listOf("git", "config", "--file", ".git/config", "--list")))
     assertTrue(asksOnly(listOf("git", "config", "-f", ".git/config", "--name-only", "-l")))

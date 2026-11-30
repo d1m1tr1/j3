@@ -140,10 +140,11 @@ internal fun straysInto(around: Path, dir: Path, command: List<String>, environm
   // A path of the environment is read from the folder the command runs in after its `-C`.
   // By its real folders as far as they exist: an index that is yet to be made lies where its folder really is.
   fun at(path: String): Path {
-    val asked = start.from.resolve(path).toAbsolutePath().normalize()
+    // Not made shorter before its links are followed: `link/..` is the folder above what the link leads to.
+    val asked = start.from.resolve(path).toAbsolutePath()
     var existing: Path? = asked
     while (existing != null && !Files.exists(existing)) existing = existing.parent
-    return if (existing == null || existing == asked) real(asked) else real(existing).resolve(existing.relativize(asked))
+    return if (existing == null || existing == asked) real(asked) else real(existing).resolve(existing.relativize(asked)).normalize()
   }
   fun inRepository(path: Path) = path.startsWith(around)
   // Files are those of the checkout around when the nearest repository above them is that one: a repository of the

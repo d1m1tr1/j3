@@ -55,6 +55,10 @@ internal class J3StatusWidgetFactory : StatusBarWidgetFactory {
 
 private val SHOWN = com.intellij.openapi.util.Key.create<String>("j3.status.shown")
 
+/** How often, and how far apart, the bar asks again for the commit of a Git log diff that is still being read: for half a minute. */
+private const val LOG_DIFF_LOOKS = 60
+private const val LOG_DIFF_LOOK_MS = 500L
+
 /** What is in front, from the tab in front and what the windows know about their thread. Reads only what is kept in memory. */
 internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?, owner: j3.ui.files.Owner? = null, /** What the tab of a page that is no file is called in j3's words, when it has such words. */ tabTitle: String? = null): Front? = when {
   file == null -> null
@@ -229,18 +233,29 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
 
   /** The diff of the Git log that was last said, and how: so that it is asked again only when its words are new. On the UI thread. */
   private var lastLogDiff: Pair<VirtualFile, String>? = null
+  private var logDiffLook: kotlinx.coroutines.Job? = null
+  private var lastThread: ThreadPanelState? = null
+  private var lastThreads: ThreadsPanelState? = null
 
   private fun show(file: VirtualFile?, thread: ThreadPanelState?, threads: ThreadsPanelState) {
     val local = file != null && file.isInLocalFileSystem && !file.isDirectory
-    // A diff the Git log opened is said as its tab says it. Its commit is known only when the diff was read: asked again then.
+    // What the bar was last told of the threads: a look that comes later by itself says these, not what it was started with.
+    lastThread = thread
+    lastThreads = threads
+    // A diff the Git log opened is said as its tab says it. Its commit is known only when the diff was read: asked
+    // again until then, for the tab and the words that were said, by one asker at a time.
     val logDiff = file?.takeIf { !local }?.let { j3.ui.diff.logDiffTitleOf(project, it) }
-    if (file != null && logDiff != null && logDiff != lastLogDiff?.second) {
+    if (file != null && logDiff != null && lastLogDiff != (file to logDiff)) {
       lastLogDiff = file to logDiff
-      own.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
-        repeat(8) {
-          kotlinx.coroutines.delay(400)
+      logDiffLook?.cancel()
+      logDiffLook = own.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+        repeat(LOG_DIFF_LOOKS) {
+          kotlinx.coroutines.delay(LOG_DIFF_LOOK_MS)
           if (disposed || this@J3StatusWidget.front.value !== file) return@launch
-          if (j3.ui.diff.logDiffTitleOf(project, file) != logDiff) { show(file, thread, threads); return@launch }
+          if (j3.ui.diff.logDiffTitleOf(project, file) != logDiff) {
+            lastThreads?.let { show(file, lastThread, it) }
+            return@launch
+          }
         }
       }
     }
