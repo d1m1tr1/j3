@@ -320,6 +320,8 @@ class LiveSelections {
   private data class Held(
     val live: Map<String, Live> = emptyMap(), val hidden: Map<String, Pair<Long, Long>> = emptyMap(), val pinned: Map<String, List<Pinned>> = emptyMap(),
     val away: Map<Any, Away> = emptyMap(),
+    /** By editor: the thread whose selection a change of its file took away, until the editor is looked at again. */
+    val waiting: Map<Any, String> = emptyMap(),
   )
 
   private val lock = Any()
@@ -391,7 +393,7 @@ class LiveSelections {
         pinned -> now.hidden + (sel.threadId to (live.id to BY_USER))
         else -> now.hidden - sel.threadId
       }
-      now.copy(live = others + (sel.threadId to live), hidden = hidden, away = now.away - source)
+      now.copy(live = others + (sel.threadId to live), hidden = hidden, away = now.away - source, waiting = now.waiting - source)
     }
     if (kept) try { release() } catch (_: Exception) {}
   }
@@ -404,20 +406,24 @@ class LiveSelections {
     // Nothing held: a hidden one that an earlier change took away is remembered still.
     val (thread, live) = now.live.entries.firstOrNull { it.value.source == source }?.toPair() ?: return@changed now
     val by = now.hidden[thread]?.takeIf { it.first == live.id }?.second
-    now.copy(live = now.live - thread, away = if (by == null) now.away - source else now.away + (source to Away(live.id, live.sel, live.folder, by)))
+    now.copy(live = now.live - thread, away = if (by == null) now.away - source else now.away + (source to Away(live.id, live.sel, live.folder, by)),
+             waiting = now.waiting + (source to thread))
   }
 
-  /** The thread whose live selection the editor [source] holds now, shown or hidden; null when it holds none. */
-  fun threadOf(source: Any): String? = synchronized(lock) { held.live.entries.firstOrNull { it.value.source == source }?.key }
+  /**
+   * The thread whose live selection the editor [source] holds now, shown or hidden; null when it holds none. An
+   * editor whose selection a change of its file took away holds its thread until it is looked at again.
+   */
+  fun threadOf(source: Any): String? = synchronized(lock) { held.live.entries.firstOrNull { it.value.source == source }?.key ?: held.waiting[source] }
 
   /** The editors that hold a live selection now. */
   fun sources(): List<Any> = synchronized(lock) { held.live.values.map { it.source } }
 
   /** The editor [source] has no selection any more, or is closed. */
-  fun clear(source: Any) = changed { now -> now.copy(live = now.live.filterValues { it.source != source }, away = now.away - source) }
+  fun clear(source: Any) = changed { now -> now.copy(live = now.live.filterValues { it.source != source }, away = now.away - source, waiting = now.waiting - source) }
 
   /** Every live selection ends: the setting was turned off. What is pinned stays. */
-  fun clearLive() = changed { it.copy(live = emptyMap(), away = emptyMap()) }
+  fun clearLive() = changed { it.copy(live = emptyMap(), away = emptyMap(), waiting = emptyMap()) }
 
   private fun shownLive(now: Held, threadId: String, folder: String?): Live? =
     now.live[threadId]?.takeIf { now.hidden[threadId]?.first != it.id && (folder == null || same(it.folder, folder)) }
@@ -542,7 +548,7 @@ class LiveSelections {
   fun threads(): Set<String> = synchronized(lock) { held.live.keys + held.pinned.filterValues { it.isNotEmpty() }.keys }
 
   /** Nothing of [threadId] is kept: the thread is gone. */
-  fun forget(threadId: String) = changed { now -> now.copy(live = now.live - threadId, pinned = now.pinned - threadId, away = now.away.filterValues { it.sel.threadId != threadId }) }
+  fun forget(threadId: String) = changed { now -> now.copy(live = now.live - threadId, pinned = now.pinned - threadId, away = now.away.filterValues { it.sel.threadId != threadId }, waiting = now.waiting.filterValues { it != threadId }) }
 
   companion object {
     /** The selections of this run of j3. */

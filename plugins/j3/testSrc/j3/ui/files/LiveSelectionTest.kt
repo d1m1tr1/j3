@@ -614,6 +614,19 @@ class LiveSelectionTest {
     look("A")
     while (ui.isNotEmpty()) ui.removeFirst()()
     assertNull(held.shown("t1"))
+    // A change of the newer editor's file takes its selection away until it is looked at again: it is that editor's thread still,
+    // and an answer about the older one that comes in that moment does not put the older one there.
+    held.edited("B")
+    assertEquals("t1", held.threadOf("B"))
+    look("A")
+    while (ui.isNotEmpty()) ui.removeFirst()()
+    assertNull(held.threadOf("A"))
+    assertNull(held.shown("t1"))
+    // The newer editor has no selection any more: the thread is nobody's, and the older one can have it.
+    held.clear("B")
+    assertNull(held.threadOf("B"))
+    look("A")
+    assertEquals("A.kt", held.shown("t1")?.path)
     // The other way round: the answer about the older one first, then the newer one takes its place.
     val other = LiveSelections()
     other.set("A", LiveSelection("t1", "A.kt", 1, 2)) { "A" }
