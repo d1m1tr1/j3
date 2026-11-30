@@ -42,6 +42,9 @@ data class ProjectActions(
       SetupNeed(same.first().name, same.flatMap { it.needs }.distinct(), same.firstNotNullOfOrNull { needsProblem(it, resources) })
     }
 
+  /** [setupCommands] and [setupNeeds] of this one reading of the file. */
+  val setup: SetupRead get() = SetupRead(setupCommands, setupNeeds)
+
   companion object {
     const val FILE_NAME = "j3.json"
 

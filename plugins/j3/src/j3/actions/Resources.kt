@@ -21,6 +21,9 @@ fun needsProblem(script: ProjectScript, declared: List<String>): String? =
  */
 data class SetupNeed(val name: String, val needs: List<String>, val problem: String?)
 
+/** What a `j3.json` says is run in a new worktree, from one reading of the file: the [commands] in file order, and what each needs ([needs], by command). */
+data class SetupRead(val commands: List<String> = emptyList(), val needs: Map<String, SetupNeed> = emptyMap())
+
 /** What a command of a new worktree is called where the holders are named, apart from the same script run by the user. */
 fun setupCommandName(script: String): String = "$script (new worktree)"
 

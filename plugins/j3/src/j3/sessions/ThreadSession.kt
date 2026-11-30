@@ -82,11 +82,12 @@ class ThreadSession(
   agent: AgentDefinition,
   private val scope: CoroutineScope,
   private val worktrees: WorktreeManager = WorktreeManager(),
-  /** The commands to run in a new worktree before the agent starts, given the thread's repository. */
-  private val setupScripts: (repository: String) -> List<String> = { emptyList() },
+  /**
+   * The commands to run in a new worktree before the agent starts, given the thread's repository, with what each
+   * needs of the things only one thread may hold. Reads a file: asked once for a worktree, before the user is asked.
+   */
+  private val setup: (repository: String) -> j3.actions.SetupRead = { j3.actions.SetupRead() },
   private val setupRunner: SetupRunner = SetupRunner(),
-  /** What the commands of [setupScripts] need of the things only one thread may hold, by command. Reads a file. */
-  private val setupNeeds: (repository: String) -> Map<String, j3.actions.SetupNeed> = { emptyMap() },
   /** Who holds those things. */
   private val holders: j3.actions.ResourceHolders = j3.actions.ResourceHolders.shared,
   /** The files to copy into a new worktree before anything runs in it, given the thread's repository: paths from its top. Reads a file. */
@@ -2206,12 +2207,19 @@ class ThreadSession(
     }
 
     if (stopRequested) return true
-    val commands = setupScripts(thread.projectPath)
-    if (commands.isEmpty() || !mayRunSetup(thread.projectPath, commands, turn, reducer)) return true
-    // What the commands need of the things only one thread may hold, under the project folder as it really is: as for a command the user runs.
-    val (needs, owner) = withContext(Dispatchers.IO) {
-      runCatching { setupNeeds(thread.projectPath) }.getOrDefault(emptyMap()) to runCatching { Path.of(thread.projectPath).toRealPath().toString() }.getOrDefault(thread.projectPath)
+    // One reading of the file, before the user is asked: the commands that are shown, with what they need, are what runs.
+    // The file is not read again after the answer. A file that cannot be read runs nothing.
+    val (read, owner) = withContext(Dispatchers.IO) {
+      (try { setup(thread.projectPath) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) to
+        runCatching { Path.of(thread.projectPath).toRealPath().toString() }.getOrDefault(thread.projectPath)
     }
+    if (read == null) {
+      store.append(threadId, reducer.notice("The setup commands of this repository could not be read, so none was run.", isError = true))
+      return true
+    }
+    val commands = read.commands
+    val needs = read.needs
+    if (commands.isEmpty() || !mayRunSetup(thread.projectPath, commands, turn, reducer)) return true
     // Each script is run even if an earlier one failed, so the user sees the state of all of them at once.
     for (command in commands) {
       if (stopRequested) return true

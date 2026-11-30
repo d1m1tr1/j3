@@ -33,6 +33,7 @@ class ThreadSessionWorktreeTest {
     background: CoroutineScope, home: Path, wantsWorktree: Boolean, repository: Boolean = true,
     mode: PermissionMode? = null, setup: List<String> = emptyList(),
     needs: Map<String, j3.actions.SetupNeed> = emptyMap(), holders: j3.actions.ResourceHolders = j3.actions.ResourceHolders(),
+    setupRead: ((String) -> j3.actions.SetupRead)? = null,
   ): Fixture {
     val real = home.toRealPath()
     val project = real.resolve("src").resolve("postplan")
@@ -40,8 +41,8 @@ class ThreadSessionWorktreeTest {
     val store = ThreadStore()
     val id = store.create(project.toString(), "replay", null, "New thread", wantsWorktree).id
     if (mode != null) store.update(id) { it.copy(permissionMode = mode) }
-    val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setupScripts = { setup },
-                                setupApprovals = SetupApprovals(real.resolve("approved-setup.json")), setupNeeds = { needs }, holders = holders)
+    val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setup = setupRead ?: { j3.actions.SetupRead(setup, needs) },
+                                setupApprovals = SetupApprovals(real.resolve("approved-setup.json")), holders = holders)
     return Fixture(store, id, session, project, real)
   }
 
@@ -114,6 +115,44 @@ class ThreadSessionWorktreeTest {
       // No command is left in the folder of commands.
       val run = j3.J3Paths.run()
       assertTrue(!Files.isDirectory(run) || Files.list(run).use { it.count() } == 0L)
+    }
+  }
+
+  @Test
+  fun `the setup commands and what they need are one reading of the file, made before the user is asked, and that is what runs`() = withTempHome { home ->
+    agentTest { background ->
+      val holders = j3.actions.ResourceHolders()
+      val reads = java.util.concurrent.atomic.AtomicInteger()
+      // The file as it was when the user was asked, and as somebody wrote it afterwards: another command, and no need.
+      val asked = j3.actions.SetupRead(listOf("touch asked-ran"), mapOf("touch asked-ran" to j3.actions.SetupNeed("Setup", listOf("dev-app"), null)))
+      val later = j3.actions.SetupRead(listOf("touch later-ran"))
+      val f = fixture(background, home, wantsWorktree = true, holders = holders, setupRead = { if (reads.incrementAndGet() == 1) asked else later })
+      val owner = f.repo.toRealPath().toString()
+      holders.ask(owner, "other", "dev", listOf("dev-app"), {}, {})
+      val turn = launch { f.session.send("pwd") }
+      val ask = f.awaitOpenPermission()
+      assertEquals("Run this repository's setup scripts in the new worktree?\n`touch asked-ran`", ask.title)
+      f.session.answer(ask.key, ask.choices.first { it.allows }.id)
+      // The command the user said yes to still needs what it needed then: it waits.
+      kotlinx.coroutines.withTimeoutOrNull(5_000) { while (holders.view(f.id).waits.isEmpty() && turn.isActive) delay(10) }
+      assertEquals(listOf("dev-app"), holders.view(f.id).waits.map { it.name })
+      val worktree = Path.of(f.thread().worktreePath!!)
+      assertFalse(worktree.resolve("asked-ran").exists())
+      holders.ended(owner, "other", "dev")
+      turn.join()
+      assertTrue(worktree.resolve("asked-ran").exists())
+      assertFalse(worktree.resolve("later-ran").exists())
+      assertEquals(1, reads.get())
+    }
+  }
+
+  @Test
+  fun `a file of setup commands that cannot be read runs nothing, and the thread says so`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setupRead = { throw java.io.IOException("no") })
+      f.session.send("pwd")
+      assertEquals(listOf("The setup commands of this repository could not be read, so none was run."), f.notices().map { it.text }.drop(1))
+      assertEquals(f.thread().worktreePath, f.answer())
     }
   }
 
@@ -292,7 +331,7 @@ class ThreadSessionWorktreeTest {
       val store = ThreadStore()
       fun session(setup: List<String>): Pair<String, ThreadSession> {
         val id = store.create(repo.toString(), "replay", null, "New thread", true).id
-        return id to ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setupScripts = { setup }, setupApprovals = approvals)
+        return id to ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setup = { j3.actions.SetupRead(setup) }, setupApprovals = approvals)
       }
       suspend fun openAsk(id: String): TranscriptItem.Permission? {
         repeat(40) {
@@ -471,7 +510,7 @@ class ThreadSessionWorktreeTest {
       // A checkout that is on no branch: the worktree starts at its commit, and there is no branch to name.
       git(f.repo, "checkout", "-q", "--detach")
       val other = f.store.create(f.repo.toString(), "replay", null, "New thread", true).id
-      val session = ThreadSession(other, f.store, AgentDefinitions.replay, background, WorktreeManager(f.home.resolve("worktrees")), setupScripts = { emptyList() },
+      val session = ThreadSession(other, f.store, AgentDefinitions.replay, background, WorktreeManager(f.home.resolve("worktrees")), setup = { j3.actions.SetupRead() },
                                   setupApprovals = SetupApprovals(f.home.resolve("approved-setup.json")))
       // The same words again: the folder gets a number.
       session.send("pwd")
