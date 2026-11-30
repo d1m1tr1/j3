@@ -75,7 +75,7 @@ class SetupRunnerTest {
   @Test
   fun `the words of the process of a setup command hold no command, only j3's guard`() {
     val run = j3.ui.panel.guardedSetup("/w/repo", "1:41", "/home/run/abc")
-    assertEquals(listOf("/bin/sh", "-c", j3.ui.panel.RUN_GUARD), run.argv)
+    assertEquals(listOf("/bin/sh", "-p", "-c", j3.ui.panel.RUN_GUARD), run.argv)
     assertEquals(mapOf(j3.ui.panel.RUN_FOLDER_ENV to "/w/repo", j3.ui.panel.RUN_INODE_ENV to "1:41", j3.ui.panel.RUN_FILE_ENV to "/home/run/abc", j3.ui.panel.RUN_SHELL_ENV to "/bin/sh", j3.ui.panel.RUN_KEPT_COUNT_ENV to "0"), run.env)
     assertEquals("Setup: make deps — not run: the worktree folder was replaced", setupNotRun("make deps", SetupResult(false, 0, j3.ui.panel.RUN_GONE, ran = false)))
     // Another reason is said as it is, and not as a folder that was replaced.

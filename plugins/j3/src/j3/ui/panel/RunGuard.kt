@@ -60,8 +60,8 @@ class GuardEnvironment(val clean: Map<String, String>, val removed: Set<String>)
 
 fun guardEnvironment(environment: Map<String, String>): GuardEnvironment {
   val own = environment.filterKeys { !it.startsWith(RUN_KEPT_ENV) }
-  val removed = own.keys.filter(::guardRemoves).toSortedSet()
-  val kept = removed.filter { it !in GUARD_NEVER_RESTORED && '=' !in it && it.isNotEmpty() }
+  val removed = (own.keys.filter(::guardRemoves) + environment.keys.filter { it.startsWith(RUN_KEPT_ENV) }).toSortedSet()
+  val kept = removed.filter { it in own && it !in GUARD_NEVER_RESTORED && '=' !in it && it.isNotEmpty() }
   val clean = LinkedHashMap(own.filterKeys { it !in removed })
   clean[RUN_KEPT_COUNT_ENV] = kept.size.toString()
   kept.forEachIndexed { index, name -> clean["$RUN_KEPT_ENV${index + 1}"] = "$name=${own.getValue(name)}" }
@@ -88,7 +88,7 @@ const val RUN_GUARD = "set +x; unset -f cd pwd stat cat rm command test echo pri
                       "cd -- \"${'$'}$RUN_FOLDER_ENV\" 2>/dev/null && test \"${'$'}(pwd -P)\" = \"${'$'}$RUN_FOLDER_ENV\" && test \"${'$'}(/usr/bin/stat -c %d:%i . 2>/dev/null || /usr/bin/stat -f %d:%i . 2>/dev/null)\" = \"${'$'}$RUN_INODE_ENV\" || { echo \"$RUN_GONE\"; exit $RUN_GONE_EXIT; }; " +
                       "c=${'$'}(/bin/cat -- \"${'$'}$RUN_FILE_ENV\") || exit $RUN_UNREAD_EXIT; /bin/rm -f -- \"${'$'}$RUN_FILE_ENV\"; test -e \"${'$'}$RUN_FILE_ENV\" && exit $RUN_UNREAD_EXIT; " +
                       "PATH=${'$'}p; unset p; s=${'$'}$RUN_SHELL_ENV; set --; " +
-                      "i=0; while test \"${'$'}i\" -lt \"${'$'}{$RUN_KEPT_COUNT_ENV:-0}\"; do i=${'$'}((i+1)); set -- \"${'$'}@\" -u \"$RUN_KEPT_ENV${'$'}i\"; done; " +
+                      "i=0; while test \"${'$'}i\" -lt \"${'$'}{$RUN_KEPT_COUNT_ENV:-0}\"; do i=${'$'}((i+1)); set -- \"${'$'}@\" -u \"$RUN_KEPT_ENV${'$'}i\"; done; set -- \"${'$'}@\" --; " +
                       "i=0; while test \"${'$'}i\" -lt \"${'$'}{$RUN_KEPT_COUNT_ENV:-0}\"; do i=${'$'}((i+1)); v=${'$'}(/usr/bin/printenv \"$RUN_KEPT_ENV${'$'}i\" && echo x) && set -- \"${'$'}@\" \"${'$'}{v%?x}\"; done; " +
                       "unset $RUN_FOLDER_ENV $RUN_INODE_ENV $RUN_FILE_ENV $RUN_SHELL_ENV $RUN_KEPT_COUNT_ENV BASH_ENV ENV i v; " +
                       "case \"${'$'}{s##*/}\" in zsh) exec /usr/bin/env \"${'$'}@\" \"${'$'}s\" -f -c \"${'$'}c\";; bash|sh|dash|ksh) exec /usr/bin/env \"${'$'}@\" \"${'$'}s\" -c \"${'$'}c\";; fish) exec /usr/bin/env \"${'$'}@\" \"${'$'}s\" --no-config -c \"${'$'}c\";; *) exec /usr/bin/env \"${'$'}@\" /bin/sh -c \"${'$'}c\";; esac"
@@ -121,20 +121,25 @@ fun guardedRun(shell: String?, realFolder: String, inode: String, commandFile: S
   val sh = shell?.takeIf { it.startsWith("/") && it.none(Char::isWhitespace) && '=' !in it } ?: "/bin/sh"
   val guard = guardEnvironment(environment)
   val names = (GUARD_NEVER_RESTORED + GUARD_PUT_ASIDE + guard.removed).filter { it.isNotEmpty() && '=' !in it }
-  val login = "exec /usr/bin/env ${GUARD_NEVER_RESTORED.joinToString(" ") { "-u $it" }} /bin/sh -c '$RUN_GUARD'"
-  return GuardedRun(listOf("/usr/bin/env") + names.flatMap { listOf("-u", it) } + listOf(sh, "-l", "-c", login),
-                    mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to sh) + guard.clean.filterKeys { it.startsWith(RUN_KEPT_ENV) })
+  // What is given back to the command, under j3's own names: said here, after the `--` that ends the options, and
+  // not added to the environment by the terminal, where a variable of the same name that came in would be taken out with it.
+  val kept = guard.clean.filterKeys { it.startsWith(RUN_KEPT_ENV) }.map { "${it.key}=${it.value}" }
+  // The files of the login shell may set all of it again: taken out once more, and the guard's shell is started
+  // with `-p`, which makes a shell of the bash family take no option, no start-up file and no function from its environment.
+  val login = "exec /usr/bin/env ${(GUARD_NEVER_RESTORED + GUARD_PUT_ASIDE).joinToString(" ") { "-u $it" }} /bin/sh -p -c '$RUN_GUARD'"
+  return GuardedRun(listOf("/usr/bin/env") + names.flatMap { listOf("-u", it) } + "--" + kept + listOf(sh, "-l", "-c", login),
+                    mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to sh))
 }
 
 /**
- * What a setup command of a new worktree is started with: `/bin/sh` with the guard ([RUN_GUARD]) and nothing else.
+ * What a setup command of a new worktree is started with: `/bin/sh -p` with the guard ([RUN_GUARD]) and nothing else.
  * The command is in [commandFile] only. [env] is the whole environment of the process, not an addition: what the
  * process would have had ([environment]: j3's own with that of the login shell, given by the caller) without what
  * the guard may not see ([guardEnvironment]). So no login shell is started, and the command runs in `/bin/sh` as a
  * setup command always did.
  */
 fun guardedSetup(realFolder: String, inode: String, commandFile: String, environment: Map<String, String> = emptyMap()): GuardedRun =
-  GuardedRun(listOf("/bin/sh", "-c", RUN_GUARD),
+  GuardedRun(listOf("/bin/sh", "-p", "-c", RUN_GUARD),
              guardEnvironment(environment).clean + mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to "/bin/sh"))
 
 /**
