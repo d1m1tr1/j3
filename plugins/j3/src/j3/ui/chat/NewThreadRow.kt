@@ -27,7 +27,18 @@ data class NewThreadChoices(
   val checkoutBranch: String? = null,
   /** Git could not be read in the folder: whether it is a repository is not known, and no place is on offer until it is. */
   val gitUnread: Boolean = false,
+  /** The checkout of a repository is on no branch: no worktree is offered from it, and no branch is promised. */
+  val detached: Boolean = false,
 )
+
+const val DETACHED_TIP = "Check out a branch first: this checkout is on no branch"
+const val WORKTREE_TIP = "The agent works in a worktree of its own, on a new branch"
+
+/** Whether `New worktree` can be pressed in [row], and what its tooltip says. */
+fun worktreeHalf(row: NewThreadChoices): Pair<Boolean, String> = if (row.detached) false to DETACHED_TIP else true to WORKTREE_TIP
+
+/** Whether the checkout of a folder is on no branch: a repository that was read ([unread] is false) and names no [current] branch. */
+fun isDetached(isRepository: Boolean, unread: Boolean, current: String?): Boolean = isRepository && !unread && current == null
 
 /** What the place part of the row is: nothing (no project), the words `this folder`, the two fixed choices, a wait for a clone, or a git that could not be read. */
 enum class PlaceKind { NONE, THIS_FOLDER, CHOICE, CLONING, UNREAD }
@@ -58,13 +69,15 @@ fun newThreadChoices(
   thread: J3Thread, hasMessages: Boolean, projects: List<ProjectChoice>, isRepository: Boolean, branches: List<String>,
   scratch: Boolean = Scratch.isScratch(thread.projectPath),
   agents: List<Pair<String, String>> = AgentDefinitions.all().map { it.id to it.name },
+  detached: Boolean = false,
 ): NewThreadChoices {
   val own = thread.projectPath.trimEnd('/').ifEmpty { "/" }
   val listed = projects.filter { it.path != null && it.path != SCRATCH_PROJECT }
   val withOwn = if (scratch || listed.any { it.path == own }) listed
                 else (listed + ProjectChoice(own, own.substringAfterLast('/').ifEmpty { own }, 0)).sortedBy { it.name.lowercase() }
   val canWorktree = !scratch && isRepository
-  val worktree = canWorktree && thread.wantsWorktree
+  // From a checkout that is on no branch no worktree is made: the row is This checkout, whatever the thread asked for.
+  val worktree = canWorktree && !detached && thread.wantsWorktree
   return NewThreadChoices(
     projects = withOwn + ProjectChoice(SCRATCH_PROJECT, NO_PROJECT, projects.firstOrNull { it.path == SCRATCH_PROJECT }?.threads ?: 0),
     project = if (scratch) SCRATCH_PROJECT else own,
@@ -75,6 +88,7 @@ fun newThreadChoices(
     agents = agents,
     agentId = thread.agentId,
     locked = hasMessages,
+    detached = canWorktree && detached,
   )
 }
 

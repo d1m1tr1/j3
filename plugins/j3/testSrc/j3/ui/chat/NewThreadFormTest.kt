@@ -79,9 +79,23 @@ class NewThreadFormTest {
   }
 
   @Test
-  fun `a detached checkout has no branch to say, and a worktree starts where it is`() {
-    assertEquals(WhereRow("app", place = THIS_CHECKOUT, from = null, branch = null), whereRow(choices(thread()), null, "Fix"))
-    assertEquals(WhereRow("app", place = NEW_WORKTREE, from = "where the checkout is", branch = "j3/fix"), whereRow(choices(thread(worktree = true)), null, "Fix"))
+  fun `a detached checkout offers no worktree and no branch preview`() {
+    fun detached(thread: J3Thread) = newThreadChoices(thread, false, switcher, true, listOf("main", "release"), false, listOf("claude" to "Claude Code"), detached = true)
+    assertEquals(WhereRow("app", place = THIS_CHECKOUT, from = null, branch = null), whereRow(detached(thread()), null, "Fix"))
+    // A thread that asked for a worktree, as the last thread did: the row is This checkout, with no base and no branch.
+    val asked = detached(thread(worktree = true, base = "release"))
+    assertEquals(false to null, asked.worktree to asked.baseBranch)
+    assertEquals(WhereRow("app", place = THIS_CHECKOUT, from = null, branch = null), whereRow(asked, null, "Fix"))
+    // The switch is still there, with `New worktree` not to be pressed, and it says why.
+    assertEquals(PlaceParts(PlaceKind.CHOICE), placeParts(asked, cloning = false))
+    assertEquals(false to "Check out a branch first: this checkout is on no branch", worktreeHalf(asked))
+    assertEquals(true to "The agent works in a worktree of its own, on a new branch", worktreeHalf(choices(thread())))
+    assertEquals(THIS_CHECKOUT, lockedRowText(asked).split(" · ")[1])
+    // On no branch: a repository that was read and names none. A git that was not read, and a folder that is no repository, are not that.
+    assertTrue(isDetached(isRepository = true, unread = false, current = null))
+    assertFalse(isDetached(isRepository = true, unread = false, current = "main"))
+    assertFalse(isDetached(isRepository = true, unread = true, current = null))
+    assertFalse(isDetached(isRepository = false, unread = false, current = null))
   }
 
   @Test

@@ -240,7 +240,8 @@ internal fun WhereLine(
       PlaceKind.CHOICE -> {
         word("in")
         // Two fixed choices: a segmented control ([j3.ui.choiceControl] gives pills for them).
-        Box(Modifier.align(Alignment.CenterVertically)) { PlaceSwitch(row.worktree) { wanted -> if (wanted != row.worktree) onWorktree(wanted) } }
+        val (offered, tip) = worktreeHalf(row)
+        Box(Modifier.align(Alignment.CenterVertically)) { PlaceSwitch(row.worktree, offered, tip) { wanted -> if (wanted != row.worktree) onWorktree(wanted) } }
         where.from?.let { from ->
           word("from")
           val branches = listOf<String?>(null) + row.baseBranches
@@ -269,20 +270,22 @@ internal fun WhereLine(
 
 /** `This checkout | New worktree`: two halves in one outline, the chosen one filled. */
 @Composable
-internal fun PlaceSwitch(worktree: Boolean, onChoose: (Boolean) -> Unit) {
+internal fun PlaceSwitch(worktree: Boolean, worktreeOffered: Boolean = true, worktreeTip: String = WORKTREE_TIP, onChoose: (Boolean) -> Unit) {
   val line = shadeColor(J3Palette.strongLine)
   val shape = RoundedCornerShape(6.dp)
-  @Composable fun half(label: String, on: Boolean, tip: String, choose: Boolean) {
+  @Composable fun half(label: String, on: Boolean, tip: String, choose: Boolean, offered: Boolean = true) {
     Tooltip(tooltip = { Text(tip) }) {
-      Text(label, maxLines = 1, softWrap = false, fontSize = 12.5.sp, color = if (on) JewelTheme.globalColors.text.normal else shadeColor(J3Palette.soft),
+      // A half that cannot be pressed is dim, and its tooltip says why.
+      Text(label, maxLines = 1, softWrap = false, fontSize = 12.5.sp,
+           color = if (!offered) shadeColor(J3Palette.quiet) else if (on) JewelTheme.globalColors.text.normal else shadeColor(J3Palette.soft),
            modifier = Modifier.background(if (on) j3.ui.themeColor(j3.ui.ThemeKeys.SELECTION, J3Palette.selection) else Color.Transparent)
-             .clickable(enabled = !on) { onChoose(choose) }.padding(horizontal = 10.dp, vertical = 2.dp))
+             .clickable(enabled = !on && offered) { onChoose(choose) }.padding(horizontal = 10.dp, vertical = 2.dp))
     }
   }
   Row(Modifier.clip(shape).border(1.dp, line, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
     half(THIS_CHECKOUT, !worktree, "The agent works in the project folder itself", choose = false)
     Box(Modifier.width(1.dp).fillMaxHeight().background(line))
-    half(NEW_WORKTREE, worktree, "The agent works in a worktree of its own, on a new branch", choose = true)
+    half(NEW_WORKTREE, worktree, worktreeTip, choose = true, offered = worktreeOffered)
   }
 }
 

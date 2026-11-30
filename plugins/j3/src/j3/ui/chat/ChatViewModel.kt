@@ -1281,7 +1281,8 @@ class ChatViewModel(
     if (facts.unread) return
     applyRowChange(reload = false) { thread ->
       if (thread.projectPath != facts.path) return@applyRowChange null
-      val worktree = thread.wantsWorktree && facts.isRepository
+      // A checkout on no branch gives no worktree: a thread that asked for one, as the last thread did, works in the checkout.
+      val worktree = thread.wantsWorktree && facts.isRepository && !isDetached(facts.isRepository, facts.unread, facts.current)
       val branch = thread.baseBranch?.takeIf { worktree && it in facts.branches }
       if (worktree == thread.wantsWorktree && branch == thread.baseBranch) null
       else RowChange({ it.copy(wantsWorktree = worktree, baseBranch = branch) })
@@ -1321,7 +1322,8 @@ class ChatViewModel(
 
   /** Whether the thread works in a worktree of its own. Only a repository can give one. */
   fun setWorktree(wanted: Boolean) = changeRow { thread ->
-    if (wanted && (Scratch.isScratch(thread.projectPath) || !worktrees.isRepository(thread.projectPath))) null
+    // Asked of git again, off the UI thread: only a repository whose checkout is on a branch gives a worktree.
+    if (wanted && (Scratch.isScratch(thread.projectPath) || !worktrees.isRepository(thread.projectPath) || worktrees.currentBranch(thread.projectPath) == null)) null
     else RowChange({ it.copy(wantsWorktree = wanted, baseBranch = if (wanted) it.baseBranch else null) })
   }
 
@@ -1741,6 +1743,7 @@ class ChatViewModel(
     val row = if (thread == null || facts == null) null else newThreadChoices(
       thread, hasMessages(thread, all), projects(), facts.isRepository, facts.branches, facts.scratch,
       if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
+      detached = isDetached(facts.isRepository, facts.unread, facts.current),
     ).copy(checkoutBranch = facts.current, gitUnread = facts.unread)
     val first = thread?.let { firstStepsOf(it, all) }
     // Under the box of a thread that has no message, once its project has a thread to start from.
