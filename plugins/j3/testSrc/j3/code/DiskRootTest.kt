@@ -250,4 +250,56 @@ class DiskRootTest {
     assertEquals(listOf("a.go"), parsed)
     assertEquals(emptyList<Target>(), state.index.named("B"))
   }
+
+  @Test
+  fun `a folder that cannot be listed is not taken for emptied`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    write(root, "sub/a.go", "def A\n", 1_000)
+    write(root, "b.go", "def B\n", 1_000)
+    val first = refreshDisk(root, null, parserOf, limits, now = 1)
+    val sub = root.resolve("sub").toFile()
+    assumeTrue(sub.setReadable(false) && sub.setExecutable(false) && !Files.isReadable(root.resolve("sub")))
+    val second = try {
+      assertFalse(listDisk(root).complete)
+      refreshDisk(root, first, parserOf, limits, now = 2)
+    }
+    finally {
+      sub.setReadable(true)
+      sub.setExecutable(true)
+    }
+    assertEquals(1, second.index.named("A").size)
+    assertTrue(second.index.capped)
+  }
+
+  @Test
+  fun `a cut listing does not grow the index past its cap`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    write(root, "a.go", "def A\n", 1_000)
+    write(root, "b.go", "def B\n", 1_000)
+    val one = IndexLimits(maxFiles = 1)
+    val all = listDisk(root).files
+    val first = refreshListed(root, all.filter { it.relative == "a.go" }, null, parserOf, one, now = 1)
+    val second = refreshListed(root, all.filter { it.relative == "b.go" }, first, parserOf, one, now = 2, complete = false)
+    assertEquals(listOf("a.go"), second.index.paths().toList(), "the kept file holds the one place")
+    assertTrue(second.index.capped)
+  }
+
+  @Test
+  fun `a file that cannot be read takes no place from one that can`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    write(root, "b.go", "def B\n", 1_000)
+    val one = IndexLimits(maxFiles = 1)
+    val first = refreshDisk(root, null, parserOf, one, now = 1)
+    write(root, "a.go", "def A\n", 1_000)
+    val file = root.resolve("a.go").toFile()
+    assumeTrue(file.setReadable(false) && !Files.isReadable(root.resolve("a.go")))
+    val second = try {
+      refreshDisk(root, first, parserOf, one, now = 2)
+    }
+    finally {
+      file.setReadable(true)
+    }
+    assertEquals(listOf("b.go"), second.index.paths().toList())
+    assertEquals(1, second.index.named("B").size)
+  }
 }

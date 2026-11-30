@@ -96,10 +96,19 @@ fun vendoredPath(relative: String): Boolean {
  * [heads] gives the beginning of a file and is asked only for files that are new or changed. The first
  * [IndexLimits.maxFiles] indexable files in the order of their paths are kept; the rest is left out and [IndexPlan.capped] set.
  */
-fun indexPlan(listed: List<Listed>, known: Map<String, FileStamp>, heads: (String) -> String, limits: IndexLimits): IndexPlan {
+fun indexPlan(listed: List<Listed>, known: Map<String, FileStamp>, heads: (String) -> String, limits: IndexLimits): IndexPlan =
+  indexPlanReading(listed, known, { heads(it) }, limits, 0)
+
+/**
+ * As [indexPlan], for a caller that reads the disk: [heads] gives null for a file that cannot be read just now, which
+ * then keeps its place if the index knows it and takes none if it does not, and is neither parsed nor dropped.
+ * [reserved] places are held back for files the index keeps although this listing lacks them.
+ */
+fun indexPlanReading(listed: List<Listed>, known: Map<String, FileStamp>, heads: (String) -> String?, limits: IndexLimits, reserved: Int): IndexPlan {
   val parse = ArrayList<String>()
   val kept = HashSet<String>()
   val skipped = LinkedHashMap<String, Skip>()
+  val room = limits.maxFiles - maxOf(0, reserved)
   var capped = false
   for (file in listed.sortedBy { it.relative }) {
     val unread = skipUnread(file, limits)
@@ -107,7 +116,7 @@ fun indexPlan(listed: List<Listed>, known: Map<String, FileStamp>, heads: (Strin
       if (unread != Skip.NOT_A_LANGUAGE) skipped[file.relative] = unread
       continue
     }
-    if (kept.size + parse.size >= limits.maxFiles) {
+    if (kept.size + parse.size >= room) {
       capped = true
       break
     }
@@ -116,6 +125,10 @@ fun indexPlan(listed: List<Listed>, known: Map<String, FileStamp>, heads: (Strin
       continue
     }
     val head = heads(file.relative)
+    if (head == null) {
+      if (file.relative in known) kept += file.relative
+      continue
+    }
     val reason = if (longLine(head, limits.maxLine)) Skip.LONG_LINE else if (generatedByHead(head)) Skip.GENERATED else null
     if (reason != null) skipped[file.relative] = reason else parse += file.relative
   }

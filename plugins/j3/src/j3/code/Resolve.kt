@@ -146,14 +146,28 @@ fun candidatesTitle(found: Resolution.Candidates): String {
 /**
  * Where [target] is now, given the [fresh] symbols of its file read just before it is opened (ruling 8): the
  * declaration of the same name, kind and owner, the nearest to the old line when there are several; null when the
- * file no longer declares it. A local name is the same one only when its declaring line reads the same, so another
- * function's local of that name is not taken for it.
+ * file no longer declares it. A local name is the same one only when its declaring line reads the same and, given the
+ * symbols the target came from ([old]), when it stands in the same function; so another function's local of that
+ * name is not taken for it. A caller that opens a local should pass [old].
  */
-fun relocate(target: Target, fresh: FileSymbols): Target? {
-  val old = target.decl
-  val found = fresh.decls
-    .filter { it.name == old.name && it.kind == old.kind && it.owner == old.owner && (it.scope == null) == (old.scope == null) }
-    .filter { old.scope == null || it.head == old.head }
-    .minByOrNull { abs(it.line - old.line) } ?: return null
-  return Target(target.root, target.relative, found)
+fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Target? {
+  val was = target.decl
+  var found = fresh.decls
+    .filter { it.name == was.name && it.kind == was.kind && it.owner == was.owner && (it.scope == null) == (was.scope == null) }
+    .filter { was.scope == null || it.head == was.head }
+  if (was.scope != null && old != null) {
+    val home = enclosing(old, was)
+    found = found.filter { candidate ->
+      val now = enclosing(fresh, candidate)
+      if (home == null || now == null) home == null && now == null
+      else home.name == now.name && home.kind == now.kind && home.owner == now.owner
+    }
+  }
+  val nearest = found.minByOrNull { abs(it.line - was.line) } ?: return null
+  return Target(target.root, target.relative, nearest)
 }
+
+/** The function or method a local name stands in: the last one of the file level that starts before it. */
+private fun enclosing(symbols: FileSymbols, local: Decl): Decl? = symbols.decls
+  .filter { it.scope == null && (it.kind == SymbolKind.FUNCTION || it.kind == SymbolKind.METHOD) && it.start <= local.start }
+  .maxByOrNull { it.start }

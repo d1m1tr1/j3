@@ -168,4 +168,18 @@ class ResolveTest {
     val none = CrossFile { _, _, _, _ -> Resolution.Candidates("Get", emptyList(), 0) }
     assertEquals(Resolution.Nothing, resolve(listOf(view), "a/b/c.go", main, 10, none, limits))
   }
+
+  @Test
+  fun `a local is the same one only inside the same function`() {
+    fun local(start: Int, line: Int) = Decl("x", SymbolKind.VARIABLE, null, start, line, start..start + 30, false, "x := load()")
+    val f = decl("f", start = 10, line = 2)
+    val g = decl("g", start = 100, line = 9)
+    val old = symbols(f, local(30, 3), g, local(120, 10))
+    val target = Target("/p", "a.go", old.decls[1])
+    // f lost its x; g's x reads the same and is still not it.
+    assertNull(relocate(target, symbols(f, g, local(120, 10)), old))
+    val shifted = symbols(decl("f", start = 20, line = 4), local(40, 5), decl("g", start = 110, line = 11), local(130, 12))
+    assertEquals(5, relocate(target, shifted, old)?.decl?.line)
+    assertNull(relocate(target, symbols(decl("renamed", start = 20, line = 4), local(40, 5)), old))
+  }
 }

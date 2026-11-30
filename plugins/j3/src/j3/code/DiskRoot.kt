@@ -51,7 +51,11 @@ fun listDisk(root: Path, limit: Int = 200_000): DiskListing {
         return FileVisitResult.CONTINUE
       }
 
-      override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
+      // What could not be looked at may still be there: the listing is then not the whole truth.
+      override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+        complete = false
+        return FileVisitResult.CONTINUE
+      }
     })
   }
   catch (_: IOException) {
@@ -85,6 +89,14 @@ private fun inside(root: Path, relative: String, file: Boolean): Path? {
  * the size cap. [listed] are the root's files as its listing gave them; [find] answers from them without a walk.
  */
 class DiskReader(private val root: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits()) : RootReader {
+  /** The root's real path as it was when this reader was made; null when the root is a link or is not there. */
+  private val realRoot: Path? = try {
+    if (Files.isSymbolicLink(root)) null else root.toRealPath()
+  }
+  catch (_: IOException) {
+    null
+  }
+
   override fun read(relative: String): String? {
     if (relative.isEmpty()) return null
     val file = inside(root, relative, file = true) ?: return null
@@ -101,11 +113,12 @@ class DiskReader(private val root: Path, private val listed: List<String>, priva
 
   /**
    * Whether [file] is still the plain path it was checked to be: a folder on the way that was swapped for a link
-   * between the check and the read shows as another real path, and what was read is thrown away.
+   * between the check and the read shows as another real path, and what was read is thrown away. The root is held
+   * to the real path it had at the start, so a root swapped for a link is seen too.
    */
   private fun stillInside(file: Path, relative: String): Boolean = try {
-    val real = root.toRealPath()
-    file.toRealPath() == (if (relative.isEmpty()) real else real.resolve(relative))
+    val real = realRoot
+    real != null && !Files.isSymbolicLink(root) && file.toRealPath() == (if (relative.isEmpty()) real else real.resolve(relative))
   }
   catch (_: IOException) {
     false
@@ -172,7 +185,10 @@ fun refreshListed(
   val parsable = listed.filter { it.link || langOf(it.relative) == null || parserOf(it.relative) != null }
   val stamps = parsable.associateBy({ it.relative }, { FileStamp(it.size, it.modified, it.blob) })
   val parsed = ArrayList<FileEntry>()
-  val plan = indexPlan(parsable, known, { path ->
+  val listedPaths = if (complete) null else listed.mapTo(HashSet()) { it.relative }
+  // In a cut listing the files it lacks stay in the index, and their places are not given away.
+  val reserved = if (listedPaths == null) 0 else known.keys.count { it !in listedPaths }
+  val plan = indexPlanReading(parsable, known, { path ->
     val text = reader.read(path)
     val parser = parserOf(path)
     val stamp = stamps[path]
@@ -181,9 +197,8 @@ fun refreshListed(
       if (!fresh.symbols.broken) seen[path] = now
       parsed += mergeBroken(old?.entry(path), fresh, now, seen[path])
     }
-    text ?: ""
-  }, limits)
-  val listedPaths = if (complete) null else listed.mapTo(HashSet()) { it.relative }
+    text
+  }, limits, reserved)
   // What the plan wanted parsed but could not be read stays as it was; what a cut listing lacks is not dropped.
   val dropped = plan.drop.filter { listedPaths == null || it in listedPaths }
   for (path in dropped) seen.remove(path)

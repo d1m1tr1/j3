@@ -58,6 +58,14 @@ class TextDefinitionsTest {
   }
 
   @Test
+  fun `a Kotlin extension on a type with arguments`() {
+    assertTrue(matches("run", "a.kt", "fun Map<String, Int>.run() {}"))
+    assertTrue(matches("run", "a.kt", "private fun <T> List<T>.run(): T ="))
+    assertTrue(matches("run", "a.kt", "fun run() {}"))
+    assertFalse(matches("run", "a.kt", "fun other() { x.run() }"))
+  }
+
+  @Test
   fun `a line over the cap is not searched`() {
     val patterns = definitionPatterns("run", "a.js")
     assertTrue(definesOn("function run() {", patterns))

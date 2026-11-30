@@ -34,7 +34,7 @@ fun definitionPatterns(word: String, fileName: String): List<Regex> {
       raw("""$NO_NAME_BEFORE(?:public|private|protected|static|final|abstract|synchronized|native|default)\s[^=;(]*?${NO_NAME_BEFORE}NAME\s*[(=;]"""),
     )
     Lang.KOTLIN -> listOf(
-      raw("""${NO_NAME_BEFORE}fun\s+(?:<[^>]*>\s*)?(?:[\w.<>?,]+\.)?NAME"""), after("class|interface|object|typealias|val|var"),
+      raw("""${NO_NAME_BEFORE}fun\s+(?:<[^>]*>\s*)?(?:[\w(][\w.<>?, ()]*\.)?NAME"""), after("class|interface|object|typealias|val|var"),
     )
     Lang.RUST -> listOf(after("fn|struct|enum|trait|type|mod|const|static|union"), raw("""${NO_NAME_BEFORE}let\s+(?:mut\s+)?NAME"""), after("macro_rules!"))
     Lang.SWIFT -> listOf(after("func|class|struct|enum|protocol|extension|typealias|actor|let|var|case"))
