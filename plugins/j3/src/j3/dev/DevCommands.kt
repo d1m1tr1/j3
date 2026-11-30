@@ -316,6 +316,7 @@ internal class DevCommands : ProjectActivity {
           "attach" -> attach(project)
           "paste-picture" -> pastePicture(project)
           "new-form" -> newForm(project)
+          "picker" -> picker(project)
           "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
           "steer" -> steer(project)
@@ -2998,6 +2999,41 @@ internal class DevCommands : ProjectActivity {
     frameTab(project, "form-worktree", say = false)
     val untouched = listOf(checkout, worktree).all { sessions.store.get(it)?.sessionId == null && sessions.store.transcript(it).isEmpty() }
     LOG.info("j3 dev new-form: checkout[$first] worktree[$empty] typed[$typed] nothingSent=$untouched")
+  }
+
+  /**
+   * The agent picker: a new Replay thread with its picker open before its agent has started, the same after one
+   * Replay turn, and a second new thread, whose picker has what Replay listed in the first (`agent-models.json` of
+   * the dev home, written by the session). The line says the three sections each time. The second thread is left in
+   * front with its picker open, for `frame`. Opening the picker asks each agent with a handshake: no prompt is sent.
+   */
+  private suspend fun picker(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
+    suspend fun open(): String {
+      val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+      rememberDevThread(thread.id)
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      delay(2500)
+      return thread.id
+    }
+    suspend fun sections(id: String): String {
+      j3.ui.chat.ComposerRequests.openPicker(id)
+      delay(1500)
+      return j3.ui.chat.PickerSeen.at[id]?.let { "agents=${it.agents} models=${it.models} kept='${it.kept ?: ""}' efforts=${it.efforts} note='${it.note ?: ""}'" } ?: "no picker drawn"
+    }
+    val first = open()
+    val before = sections(first)
+    withContext(Dispatchers.EDT) { com.intellij.openapi.wm.IdeFocusManager.getInstance(project).focusOwner?.let { java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().clearGlobalFocusOwner() } }
+    sessions.get(first).send("count")
+    delay(1500)
+    val after = sections(first)
+    val second = open()
+    val fresh = sections(second)
+    val sent = sessions.store.get(second)?.sessionId == null && sessions.store.transcript(second).isEmpty()
+    LOG.info("j3 dev picker: before[$before] after one turn[$after] new thread[$fresh] nothingSentInTheNew=$sent")
   }
 
   /**

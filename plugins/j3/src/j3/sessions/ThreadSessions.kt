@@ -26,6 +26,9 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The changed files marked as viewed, for all threads. */
   val viewed: j3.review.ViewedMarks = j3.review.ViewedMarks()
 
+  /** What each agent listed the last time it ran, for the picker of a thread that has not started. */
+  val knownModels = j3.agents.KnownModels()
+
   private val ending = EndingAgents()
 
   /** The folders in which agents are being started. A clean-up takes a folder from here before it removes it. */
@@ -42,6 +45,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       setupRunner = SetupRunner(environment = EnvironmentUtil.getEnvironmentMap()),
       ending = ending,
       folders = folders,
+      knownModels = knownModels,
     )
   }
 

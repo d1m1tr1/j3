@@ -115,6 +115,12 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       retryClone = { folder -> project.service<j3.ui.ThreadsController>().retryClone(folder) },
       startAfterClone = { folder, on, id -> project.service<j3.ui.ThreadsController>().setStartAfterClone(folder, on, id) },
       addProject = { way -> project.service<j3.ui.ThreadsController>().addProjectBy(way) },
+      // The sign-in of each agent as j3 last found it out, asked again when the picker opens: a handshake, no prompt.
+      agents = AgentPickerActions(
+        checks = j3.settings.AgentStatesService.getInstance().states.checks,
+        refresh = { j3.settings.AgentStatesService.getInstance().states.refresh() },
+        setUp = { j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS) },
+      ),
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
@@ -159,7 +165,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   // One box for the form and for the conversation: what it holds, and a message on its way out of it, stay when the
   // form gives way with the first message.
   val box = remember(model) {
-    androidx.compose.runtime.movableContentOf<BoxArgs> { args -> Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject) }
+    androidx.compose.runtime.movableContentOf<BoxArgs> { args -> Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents) }
   }
   // A thread with no message: the form. Also for a project that has had no thread yet, and one whose folder a clone makes.
   if (shows == TabShows.FORM) {

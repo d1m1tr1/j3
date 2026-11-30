@@ -220,6 +220,8 @@ fun Composer(
   form: Boolean = false,
   /** Adds a project in a way of [j3.projects.ADD_PROJECT_WAYS], from the project chooser of the form. */
   addProject: (String) -> Unit = {},
+  /** What the picker knows of the agents and how it asks. */
+  agents: AgentPickerActions = AgentPickerActions(),
 ) {
   val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
@@ -686,7 +688,7 @@ fun Composer(
         if (chooseFiles != null) IconBox("Attach", onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null && clone == null) { ink -> plusGlyph(ink) }
         if (switch != null) PlanSwitch(switch, compact) { model.togglePlan() }
         // While a clone runs the row ends with its toggle, as the board `Clone` draws it.
-        if (clone == null || clone.problem != null) Box(Modifier.weight(1f, fill = false)) { ModelPicker(state, model, pickerOpen, form = true) { pickerOpen = it } }
+        if (clone == null || clone.problem != null) Box(Modifier.weight(1f, fill = false)) { ModelPicker(state, model, pickerOpen, form = true, actions = agents) { pickerOpen = it } }
         // In plan mode the agent changes nothing: there is no permission to choose.
         if (switch != true) PermissionsButton(state, model, outlined = true)
       }
@@ -696,7 +698,7 @@ fun Composer(
       // In plan mode the agent changes nothing: there is no permission to choose.
       Box(Modifier.weight(3f), contentAlignment = Alignment.CenterStart) { if (switch != true) PermissionsButton(state, model) }
       // While a clone runs the row ends with its toggle, as the board `Clone` draws it.
-      if (clone == null || clone.problem != null) Box(Modifier.weight(2f), contentAlignment = Alignment.CenterEnd) { ModelPicker(state, model, pickerOpen) { pickerOpen = it } }
+      if (clone == null || clone.problem != null) Box(Modifier.weight(2f), contentAlignment = Alignment.CenterEnd) { ModelPicker(state, model, pickerOpen, actions = agents) { pickerOpen = it } }
       }
       if (controls.stop) IconBox("Stop the turn (⌘.)", onClick = { model.stop() }, ink = j3.ui.shadeColor(j3.ui.J3Palette.red)) { ink -> stopGlyph(ink) }
       controls.steer?.let { enabled ->

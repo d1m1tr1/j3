@@ -32,7 +32,7 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
                               projects = { project.service<j3.ui.ThreadsController>().projectChoices() },
                               projectChanged = { project.service<j3.projects.RootAttacher>().sync() },
                               firstSteps = project.service<j3.ui.ThreadsController>().firstSteps,
-                              cloneTabs = project.service<j3.ui.ThreadsController>().cloneTabs)
+                              cloneTabs = project.service<j3.ui.ThreadsController>().cloneTabs, known = sessions.knownModels)
     component = chatPanel(model, project, threadFile.threadId)
   }
 

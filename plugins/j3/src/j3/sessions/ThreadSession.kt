@@ -98,6 +98,8 @@ class ThreadSession(
   private val ending: EndingAgents = EndingAgents(),
   /** Where the session notes the folder in which it is about to start an agent. The same one as the clean-up has. */
   private val folders: j3.worktrees.AgentFolders = j3.worktrees.AgentFolders(),
+  /** Where what the agent lists at its start is kept, for the picker of a thread that has not started. */
+  private val knownModels: j3.agents.KnownModels? = null,
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -2201,6 +2203,8 @@ class ThreadSession(
       // What a session cost and how full its context was belongs to that session. Account limits do not.
       if (!info.resumed) store.update(threadId) { it.copy(usage = it.usage?.let { old -> if (old.limits.isEmpty()) null else j3.usage.ThreadUsage(0, 0, limits = old.limits) }) }
       _models.value = info.models
+      // Kept for the picker of a thread of this agent that has not started. Ids and names only.
+      knownModels?.let { known -> try { known.put(agent.id, agent.custom?.command, info.models, info.efforts) } catch (_: Exception) {} }
       _promptCapabilities.value = info.prompt
       _canSteer.value = info.canSteer
       // An agent the user added is known by the modes this session offers. They are kept with the session.

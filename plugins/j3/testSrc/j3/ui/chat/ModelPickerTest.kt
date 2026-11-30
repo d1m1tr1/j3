@@ -58,4 +58,43 @@ class ModelPickerTest {
     assertEquals(700 to 0, pickerPosition(anchorLeft = 900, anchorTop = 150, anchorBottom = 180, popupWidth = 300, popupHeight = 700, windowWidth = 1000, windowHeight = 800))
     assertEquals(0 to 0, pickerPosition(anchorLeft = 10, anchorTop = 150, anchorBottom = 180, popupWidth = 3000, popupHeight = 700, windowWidth = 1000, windowHeight = 800))
   }
+
+  private fun known(found: Boolean, signedIn: Boolean?) = j3.settings.AgentCheck.Known(j3.agents.AgentState(found, null, signedIn, ""))
+
+  @Test
+  fun `the right of an agent's row says what j3 knows of its sign-in, and nothing it did not check`() {
+    assertEquals("signed in", signInText(known(found = true, signedIn = true)))
+    assertEquals("set up…", signInText(known(found = false, signedIn = null)))
+    assertEquals("set up…", signInText(known(found = false, signedIn = true)))
+    assertEquals("set up…", signInText(known(found = true, signedIn = false)))
+    assertEquals("checking…", signInText(null))
+    assertEquals("checking…", signInText(j3.settings.AgentCheck.Checking))
+    // Found, and the sign-in was not found out: j3 does not claim what it did not check.
+    assertEquals(null, signInText(known(found = true, signedIn = null)))
+    assertEquals(SET_UP, signInText(known(found = false, signedIn = null)))
+  }
+
+  @Test
+  fun `the chosen agent has a tick after what its row says, or alone`() {
+    assertEquals("signed in ✓", agentRowRight("signed in", chosen = true))
+    assertEquals("signed in", agentRowRight("signed in", chosen = false))
+    assertEquals("✓", agentRowRight(null, chosen = true))
+    assertEquals("", agentRowRight(null, chosen = false))
+    assertEquals("set up… ✓", agentRowRight("set up…", chosen = true))
+  }
+
+  @Test
+  fun `a section shows the session's own list, and without one the list that was kept, said to be kept`() {
+    assertEquals(listOf(opus) to false, shownChoices(listOf(opus), listOf(sonnet)))
+    assertEquals(listOf(sonnet) to true, shownChoices(emptyList(), listOf(sonnet)))
+    assertEquals(emptyList<ModelChoice>() to false, shownChoices(emptyList(), null))
+    assertEquals(emptyList<ModelChoice>() to false, shownChoices(emptyList(), emptyList()))
+  }
+
+  @Test
+  fun `a kept list says whose it is and that it is from last time, and a list of more than eight is searched`() {
+    assertEquals("As Claude Code listed them last time.", keptLine("Claude Code"))
+    assertEquals(false, modelsSearched(8))
+    assertEquals(true, modelsSearched(9))
+  }
 }

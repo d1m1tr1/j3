@@ -123,6 +123,8 @@ data class ChatState(
   val notStarted: String? = null,
   /** Why a press of Start did not start the thread; null when there is nothing to say. The prompt is back in the box. */
   val startProblem: String? = null,
+  /** [models] and [efforts] are what the agent listed the last time it ran: its session has not started and listed none. */
+  val modelsKept: Boolean = false,
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -208,6 +210,8 @@ class ChatViewModel(
   private val firstSteps: j3.projects.FirstSteps? = null,
   /** The clone that a tab may be about. */
   private val cloneTabs: j3.projects.CloneTabs = j3.projects.CloneTabs(),
+  /** What each agent listed the last time it ran; null for a view that shows none of it. */
+  private val known: j3.agents.KnownModels? = null,
 ) {
   /** What `j3.json` declares for the thread, read for the folder [workDir] the thread worked in then. Off the UI thread. */
   private class Quick(val workDir: String, val scratch: Boolean, val actions: j3.actions.ProjectActions?, val stamp: String?)
@@ -224,6 +228,9 @@ class ChatViewModel(
     val unread: Boolean = false,
   )
   @Volatile private var rowFacts: RowFacts? = null
+
+  /** What the agent with this id listed the last time it ran, as far as it was read: off the UI thread ([loadKnown]). */
+  @Volatile private var knownNow: Pair<String, j3.agents.Known?>? = null
 
   // The first steps of a project that has had no thread yet. Declared before the listeners below, which read them.
   /** Whether the block is drawn: decided off the UI thread with [rowFacts]. */
@@ -323,6 +330,7 @@ class ChatViewModel(
       }
     }
     scope.launch(rowQueue) {
+      loadKnown()
       loadRowFacts()
       tidyRow()
       decideFirstSteps()
@@ -1040,6 +1048,8 @@ class ChatViewModel(
     // Where the thread works or who answers changed: what was said about a start that failed is about another place.
     session.forgetStartProblem()
     if (!reload) return
+    // Another agent has a list of its own.
+    loadKnown()
     loadRowFacts()
     tidyRow()
     // Another project or another agent: the block is decided and looked at again.
@@ -1148,6 +1158,20 @@ class ChatViewModel(
 
   /** A seam for tests: removes one review comment from its file. */
   internal var removeOne: (String) -> Unit = { comments.remove(threadId, it) }
+
+  /** Reads what the thread's agent listed the last time it ran. It reads a small file: on [rowQueue]. */
+  private fun loadKnown() {
+    val kept = known ?: return
+    val thread = store.get(threadId) ?: return
+    val command = allAgents().firstOrNull { it.id == thread.agentId }?.custom?.command
+    knownNow = thread.agentId to try { kept.of(thread.agentId, command) } catch (_: Exception) { null }
+  }
+
+  /** The picker opened: what the agent listed last may be newer than what this view read. Off the caller's thread. */
+  fun pickerOpened(): Job = scope.launch(rowQueue) {
+    loadKnown()
+    refresh()
+  }
 
   /** Reads again what the row needs to know about the folder: `Try again`, after git could not be read. */
   fun readRowAgain(): Job = scope.launch(rowQueue) {
@@ -1437,6 +1461,10 @@ class ChatViewModel(
     val scratch = facts?.scratch ?: scripts?.scratch
     val question = openQuestion(items, running)
     val requests = openRequests(items, running, question != null, thread?.permissionMode ?: PermissionMode.SUPERVISED)
+    // Until the agent has started, what it listed the last time it ran. Never another agent's list.
+    val kept = knownNow?.takeIf { thread != null && it.first == thread.agentId && session.promptCapabilities.value == null }?.second
+    val (models, modelsKept) = shownChoices(session.models.value, kept?.models)
+    val (efforts, effortsKept) = shownChoices(session.efforts.value, kept?.efforts.takeIf { session.models.value.isEmpty() })
     return ChatState(
       gone = gone,
       settled = thread?.state == ThreadState.SETTLED,
@@ -1454,13 +1482,14 @@ class ChatViewModel(
       running = running,
       canSend = thread != null && !running && missing == null,
       missingAgent = missing,
-      models = session.models.value,
+      models = models,
+      modelsKept = modelsKept || effortsKept,
       modelId = thread?.modelId,
       agentName = agent?.name ?: if (missing != null) thread!!.agentId else agentName,
       permissionMode = thread?.permissionMode ?: PermissionMode.SUPERVISED,
       permissionModes = agent?.modes ?: modes,
       shownModes = j3.sessions.shownModes(agent, modes, session.reportedModes.value, thread?.permissionMode ?: PermissionMode.SUPERVISED),
-      efforts = session.efforts.value,
+      efforts = efforts,
       effortId = thread?.effortId,
       comments = if (thread == null) emptyList() else comments.pending(threadId),
       cuts = items.filterIsInstance<TranscriptItem.Cut>().associate { it.key to cutLine(all, it, running) },

@@ -143,6 +143,8 @@ class ThreadTabActions(
   val startAfterClone: (folder: String, on: Boolean, threadId: String) -> Unit = { _, _, _ -> },
   /** Adds a project in one of the ways of [j3.projects.ADD_PROJECT_WAYS], as the thread list does. */
   val addProject: (way: String) -> Unit = {},
+  /** What the agent picker knows of the agents, and how it asks. */
+  val agents: AgentPickerActions = AgentPickerActions(),
 )
 
 /**

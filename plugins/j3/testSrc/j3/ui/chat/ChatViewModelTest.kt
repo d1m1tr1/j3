@@ -765,6 +765,39 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `before its agent has started a thread shows what that agent listed last time, and after a change of agent the list of the other one`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      kept.put("replay", null, listOf(j3.agents.ModelChoice("m1", "Model One")), listOf(j3.agents.ModelChoice("e1", "Low")))
+      kept.put("fake", null, listOf(j3.agents.ModelChoice("f1", "Fake One")), emptyList())
+      val fake = AgentDefinition("fake", "Fake") { error("never started") }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, knownModels = kept)
+      val model = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background, agents = listOf(AgentDefinitions.replay, fake), known = kept)
+      val before = model.await { it.modelsKept && it.models.isNotEmpty() && it.newThread != null }
+      assertEquals(listOf("Model One") to listOf("Low"), before.models.map { it.label } to before.efforts.map { it.label })
+      // A choice from the kept list is the thread's, and the button says it.
+      model.selectModel("m1")
+      model.selectEffort("e1")
+      val picked = model.await { it.modelId == "m1" && it.effortId == "e1" }
+      assertEquals("Replay · Model One · Low", pickerLabel(picked.agentName, chosen(picked.models, picked.modelId), chosen(picked.efforts, picked.effortId)))
+      // Another agent: its own kept list, and nothing of the choice made for the first.
+      model.setAgent("fake")
+      val other = model.await { it.agentName == "Fake" && it.models.map { m -> m.id } == listOf("f1") }
+      assertEquals(listOf(null, null, true, emptyList<j3.agents.ModelChoice>()), listOf(other.modelId, other.effortId, other.modelsKept, other.efforts))
+      // Back, and started: the session's own list, which is not said to be kept, and is the one kept from now on.
+      model.setAgent("replay")
+      model.await { it.agentName == "Replay" && it.models.map { m -> m.id } == listOf("m1") }
+      model.send("count")
+      val started = model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } && !s.modelsKept }
+      assertEquals(session.models.value, started.models)
+      assertTrue(started.models.isNotEmpty() && started.models.none { it.id == "m1" })
+      assertEquals(session.models.value, kept.of("replay", null)?.models)
+    }
+  }
+
+  @Test
   fun `a worktree choice or base branch that no longer fits the folder is cleared when the empty thread is shown, not kept unseen`() = withTempHome { home ->
     agentTest { background ->
       val real = home.toRealPath()
