@@ -193,6 +193,37 @@ class ThreadSessionWorktreeTest {
   }
 
   @Test
+  fun `a setup run that fails while its process lives gives nothing on before the process is gone`() = withTempHome { home ->
+    agentTest { background ->
+      val holders = j3.actions.ResourceHolders()
+      val told = java.util.concurrent.atomic.AtomicReference<Process?>()
+      // The stop itself fails: the runner ends with an exception, and its process runs on.
+      val failing = j3.worktrees.SetupRunner(runDir = { j3.J3Paths.run() }, killWaitMs = 200, kill = { told.set(it); throw IllegalStateException("no") })
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setup = listOf("sleep 30"), holders = holders, runner = failing,
+                      needs = mapOf("sleep 30" to j3.actions.SetupNeed("Setup", listOf("dev-app"), null)))
+      val owner = f.repo.toRealPath().toString()
+      val turn = launch { f.session.send("pwd") }
+      kotlinx.coroutines.withTimeoutOrNull(5_000) { while (holders.view(f.id).holds.isEmpty()) delay(10) }
+      var served = 0
+      holders.ask(owner, "other", "dev", listOf("dev-app"), { served++ })
+      holders.stop(owner, f.id, "Setup (new worktree)")
+      turn.join()
+      try {
+        assertEquals(0, served)
+        assertEquals(j3.actions.HoldState.RELEASING, holders.stateOf(owner, "dev-app"))
+        assertEquals(listOf("Setup: sleep 30 — failed."), f.notices().filter { it.text.startsWith("Setup") }.map { it.text.trim() })
+        assertEquals(f.thread().worktreePath, f.answer())
+      }
+      finally {
+        told.get()?.let { process -> process.descendants().forEach { it.destroyForcibly() }; process.destroyForcibly() }
+      }
+      kotlinx.coroutines.withTimeout(10_000) { while (served == 0) delay(20) }
+      // The reader of the output ends with the process.
+      delay(300)
+    }
+  }
+
+  @Test
   fun `Cancel on a setup command that waits skips that command and says so, and the turn goes on`() = withTempHome { home ->
     agentTest { background ->
       val holders = j3.actions.ResourceHolders()

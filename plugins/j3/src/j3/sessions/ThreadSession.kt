@@ -2252,20 +2252,30 @@ class ThreadSession(
           continue
         }
       }
-      var seen: j3.worktrees.SetupResult? = null
+      // What the command holds is free when its process is gone, and the process says so itself: not the result of
+      // the run, which a cancellation or a failure of the run can take away while the process lives.
+      val process = java.util.concurrent.atomic.AtomicReference<Process?>()
       val result = try {
         // In the folder that j3 made, by what it was noted as then, not in whatever has its name now: the guard of the process looks itself.
-        withContext(Dispatchers.IO) { setupRunner.run(command, worktree.real ?: worktree.path, worktree.real?.let { worktree.identity }) { stopRequested || stopThis.get() } }.also { seen = it }
+        withContext(Dispatchers.IO) {
+          setupRunner.run(command, worktree.real ?: worktree.path, worktree.real?.let { worktree.identity }, started = { process.set(it) }) { stopRequested || stopThis.get() }
+        }
+      }
+      catch (e: CancellationException) {
+        throw e
+      }
+      catch (_: Exception) {
+        j3.worktrees.SetupResult(false, 0, "")
       }
       finally {
         if (held != null) {
-          val still = seen?.takeIf { !it.exited }?.gone
-          // The process is gone: what the command held is free. One that was told to stop and was not seen to end
-          // keeps it: nobody is given it before the process has ended, and who waits is told that it still stops.
-          if (still == null) holders.ended(owner, threadId, held)
+          val ran = process.get()
+          // No process, or one that has ended: free. One that still runs keeps what it holds: nobody is given it
+          // before the process has ended, and who waits is told that it still stops.
+          if (ran == null || !ran.isAlive) holders.ended(owner, threadId, held)
           else {
             holders.releasing(owner, threadId, held, overdue = true)
-            still.whenComplete { _, _ -> holders.ended(owner, threadId, held) }
+            ran.onExit().whenComplete { _, _ -> holders.ended(owner, threadId, held) }
           }
         }
       }

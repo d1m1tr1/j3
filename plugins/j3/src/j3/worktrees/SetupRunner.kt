@@ -57,10 +57,12 @@ class SetupRunner(
    * ([j3.ui.panel.folderIdentity], taken when the folder was made). The process is j3's guard, which looks at the
    * folder itself right before the command, and the command reaches it in a file that only the user reads. Another
    * folder under the name, or none: nothing runs, and the result says so ([SetupResult.ran]).
+   * [started] gets the process the moment there is one: who holds something for the command knows by it when the
+   * process is gone, also when this run ends with an exception.
    * [cancelled] is asked a few times a second; once it says yes the script and everything it started are killed.
    */
-  fun run(command: String, dir: String, identity: String?, cancelled: () -> Boolean = { false }): SetupResult {
-    val started = System.nanoTime()
+  fun run(command: String, dir: String, identity: String?, started: (Process) -> Unit = {}, cancelled: () -> Boolean = { false }): SetupResult {
+    val began = System.nanoTime()
     if (identity == null) return SetupResult(false, 0, SETUP_NOT_CHECKED, ran = false)
     val file = try {
       j3.ui.panel.sweepRunFiles(runDir(), System.currentTimeMillis())
@@ -70,14 +72,14 @@ class SetupRunner(
       return SetupResult(false, 0, SETUP_NOT_HANDED, ran = false)
     }
     try {
-      return guarded(file, dir, identity, started, cancelled)
+      return guarded(file, dir, identity, began, started, cancelled)
     }
     finally {
       runCatching { Files.deleteIfExists(file) }
     }
   }
 
-  private fun guarded(file: Path, dir: String, identity: String, started: Long, cancelled: () -> Boolean): SetupResult {
+  private fun guarded(file: Path, dir: String, identity: String, started: Long, onProcess: (Process) -> Unit, cancelled: () -> Boolean): SetupResult {
     val guard = j3.ui.panel.guardedSetup(dir, identity, file.toString())
     // The process is not started in the folder by the platform: a folder that is gone is the guard's to find.
     val builder = ProcessBuilder(guard.argv).redirectErrorStream(true)
@@ -89,6 +91,7 @@ class SetupRunner(
     catch (_: java.io.IOException) {
       return SetupResult(false, 0, SETUP_NOT_STARTED, ran = false)
     }
+    onProcess(process)
     process.outputStream.close()
     val lines = ArrayDeque<String>()
     // Read on the side so a script that never ends cannot hold the reader, and this thread, for ever.
