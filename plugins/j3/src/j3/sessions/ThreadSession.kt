@@ -1930,15 +1930,18 @@ class ThreadSession(
   }
 
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */
-  suspend fun selectModel(modelId: String) {
-    store.update(threadId) { it.copy(modelId = modelId) }
-    connection?.selectModel(modelId)
+  suspend fun selectModel(modelId: String, forAgent: String? = null) {
+    // A pick made for the agent the thread had before ([forAgent]) is not the pick of the agent it has now.
+    var taken = false
+    store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId).also { taken = true } }
+    if (taken) connection?.selectModel(modelId)
   }
 
   /** Remembers the reasoning effort on the thread and, if the agent is already running, switches it now. */
-  suspend fun selectEffort(effortId: String) {
-    store.update(threadId) { it.copy(effortId = effortId) }
-    connection?.selectEffort(effortId)
+  suspend fun selectEffort(effortId: String, forAgent: String? = null) {
+    var taken = false
+    store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(effortId = effortId).also { taken = true } }
+    if (taken) connection?.selectEffort(effortId)
   }
 
   suspend fun stop() {
@@ -2015,7 +2018,12 @@ class ThreadSession(
     if (!thread.wantsWorktree || thread.worktreePath != null) return null
     return try {
       withContext(Dispatchers.IO) {
-        if (!worktrees.isRepository(thread.projectPath)) WorktreeMade() else WorktreeMade(worktrees.create(thread.projectPath, text, thread.baseBranch))
+        when (worktrees.repositoryRead(thread.projectPath)) {
+          j3.worktrees.RepositoryRead.REPOSITORY -> WorktreeMade(worktrees.create(thread.projectPath, text, thread.baseBranch))
+          j3.worktrees.RepositoryRead.NONE -> WorktreeMade()
+          // Nobody knows whether the folder is a repository: the agent is not let into the folder itself.
+          j3.worktrees.RepositoryRead.UNREAD -> WorktreeMade(problem = "The worktree could not be created: git could not be read in ${thread.projectPath}. Nothing was sent to the agent.")
+        }
       }
     }
     catch (e: CancellationException) {
@@ -2217,10 +2225,27 @@ class ThreadSession(
       _efforts.value = info.efforts
       val wantedEffort = thread.effortId?.takeIf { id -> info.efforts.any { it.id == id } }
       if (wantedEffort != null && wantedEffort != info.currentEffortId) fresh.selectEffort(wantedEffort)
-      store.update(threadId) { it.copy(sessionId = info.sessionId, modelId = model, effortId = wantedEffort ?: info.currentEffortId) }
+      val effort = wantedEffort ?: info.currentEffortId
+      // A model or an effort picked while the agent started is kept: it is newer than what the start read.
+      store.update(threadId) {
+        it.copy(sessionId = info.sessionId, modelId = if (it.modelId == thread.modelId) model else it.modelId, effortId = if (it.effortId == thread.effortId) effort else it.effortId)
+      }
       // Published before the mode is applied, so a mode picked from now on reaches this connection too.
       connectionFolder = thread.workDir
       connection = fresh
+      // What was picked before the connection was there to tell is told now. A pick the agent does not list gives way to the agent's own.
+      store.get(threadId)?.let { now ->
+        val pickedModel = now.modelId
+        if (pickedModel != model) {
+          if (pickedModel != null && info.models.any { it.id == pickedModel }) fresh.selectModel(pickedModel)
+          else store.update(threadId) { if (it.modelId == pickedModel) it.copy(modelId = model) else it }
+        }
+        val pickedEffort = now.effortId
+        if (pickedEffort != effort) {
+          if (pickedEffort != null && info.efforts.any { it.id == pickedEffort }) fresh.selectEffort(pickedEffort)
+          else store.update(threadId) { if (it.effortId == pickedEffort) it.copy(effortId = effort) else it }
+        }
+      }
       if (!applyMode(fresh, atStart = true)) {
         // Nothing has been sent yet, so this can still be refused cleanly: an agent left in the mode it started in
         // could act without asking while the thread shows a stricter one.

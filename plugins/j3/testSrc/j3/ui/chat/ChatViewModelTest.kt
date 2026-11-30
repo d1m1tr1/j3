@@ -691,7 +691,10 @@ class ChatViewModelTest {
       val shown = model.await { it.startProblem != null && it.newThread?.locked == false }
       assertTrue(shown.startProblem!!.startsWith("The worktree could not be created:"), shown.startProblem)
       assertTrue(shown.items.isEmpty(), "${shown.items}")
-      assertEquals(Draft("pwd"), withTimeout(10_000) { back.await() }.back)
+      val request = withTimeout(10_000) { back.await() }
+      assertEquals(Draft("pwd"), request.back)
+      // For the box of this view, and no other of the thread.
+      assertTrue(request.owner === model)
       listener.cancel()
       DraftWrites.await(id)
       assertEquals("pwd", Drafts().readDraft(id).text)
@@ -702,6 +705,120 @@ class ChatViewModelTest {
       val started = model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
       assertEquals(null, started.startProblem)
       assertEquals(1, started.items.count { it is TranscriptItem.UserMessage })
+    }
+  }
+
+  /** A repository in which no `j3/…` branch can be made, a thread of it that asks for a worktree, and a git that waits at `worktree add` until it is let go. */
+  private class Stuck(val store: ThreadStore, val id: String, val model: ChatViewModel, val comments: j3.review.ReviewComments, val entered: java.util.concurrent.CountDownLatch, val letGo: java.util.concurrent.CountDownLatch)
+
+  private fun stuck(background: CoroutineScope, home: java.nio.file.Path): Stuck {
+    val real = home.toRealPath()
+    val repo = j3.worktrees.gitRepo(real.resolve("code").resolve("app"))
+    j3.worktrees.git(repo, "branch", "j3")
+    val store = ThreadStore()
+    val id = store.create(repo.toString(), "replay", null, "New thread", true).id
+    val manager = j3.worktrees.WorktreeManager(real.resolve("worktrees"))
+    val entered = java.util.concurrent.CountDownLatch(1)
+    val letGo = java.util.concurrent.CountDownLatch(1)
+    val comments = j3.review.ReviewComments()
+    val session = ThreadSession(id, store, AgentDefinitions.replay, background, manager)
+    val model = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background, comments, worktrees = manager).loaded()
+    kotlinx.coroutines.runBlocking { model.await { it.newThread?.worktree == true } }
+    manager.beforeGit = { _, args ->
+      if (args.take(2) == listOf("worktree", "add")) {
+        entered.countDown()
+        letGo.await()
+      }
+      null
+    }
+    return Stuck(store, id, model, comments, entered, letGo)
+  }
+
+  @Test
+  fun `a first message that waited with review comments in it comes back with them`() = withTempHome { home ->
+    agentTest { background ->
+      val f = stuck(background, home)
+      val backs = kotlinx.coroutines.channels.Channel<ComposerRequest>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+      val listening = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val listener = background.launch {
+        ComposerRequests.requests.onSubscription { listening.complete(Unit) }.collect { if (it.threadId == f.id && it.back != null) backs.send(it) }
+      }
+      listening.await()
+      assertTrue(f.model.send("first"))
+      f.model.boxEmptied()
+      f.entered.await()
+      // While the worktree of the first is made: a second message, with a review comment, waits behind it.
+      f.comments.add(f.id, "a.txt", 3, 3, "x", "rename this")
+      f.model.await { it.comments.isNotEmpty() }
+      val whole = j3.review.formatReview(f.comments.list(f.id), "second")
+      assertTrue(f.model.send("second"))
+      f.model.boxEmptied()
+      val waiting = f.model.await { it.queued.isNotEmpty() && it.comments.isEmpty() }.queued.single()
+      f.letGo.countDown()
+      assertEquals(Draft("first"), withTimeout(10_000) { backs.receive() }.back)
+      // Sent now, it does not start the thread either: it comes back with the comments that are in it and nowhere else.
+      assertTrue(f.model.sendNow(waiting.id))
+      assertEquals(Draft(whole), withTimeout(10_000) { backs.receive() }.back)
+      listener.cancel()
+      DraftWrites.await(f.id)
+      val draft = Drafts().readDraft(f.id).text
+      assertTrue("rename this" in draft && "first" in draft && "second" in draft, draft)
+      assertTrue(f.store.transcript(f.id).isEmpty())
+    }
+  }
+
+  @Test
+  fun `a first message that comes back after its tab closed is put in front of the draft that is on the disk then`() = withTempHome { home ->
+    agentTest { background ->
+      val f = stuck(background, home)
+      val back = kotlinx.coroutines.CompletableDeferred<ComposerRequest>()
+      val listening = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val listener = background.launch {
+        ComposerRequests.requests.onSubscription { listening.complete(Unit) }.collect { if (it.threadId == f.id && it.back != null) back.complete(it) }
+      }
+      listening.await()
+      assertTrue(f.model.send("pwd"))
+      f.model.boxEmptied()
+      f.entered.await()
+      // The tab closes while the worktree is made. Another tab of the thread writes a newer draft.
+      f.model.closed()
+      DraftWrites.await(f.id)
+      Drafts().write(f.id, "newer words")
+      f.letGo.countDown()
+      val request = withTimeout(10_000) { back.await() }
+      listener.cancel()
+      // For any box of the thread: the one it left is gone.
+      assertEquals(Draft("pwd") to null, request.back to request.owner)
+      DraftWrites.await(f.id)
+      assertEquals("pwd\n\nnewer words", Drafts().readDraft(f.id).text)
+    }
+  }
+
+  @Test
+  fun `a message does not take a review comment that is being removed`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val order = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val removing = java.util.concurrent.CountDownLatch(1)
+      val letGo = java.util.concurrent.CountDownLatch(1)
+      f.model.removeOne = {
+        removing.countDown()
+        letGo.await()
+        order += "removed"
+      }
+      val real = f.model.takeComments
+      f.model.takeComments = { order += "taken"; real() }
+      f.model.removeComment("c1")
+      removing.await()
+      val send = Thread { f.model.send("count") }
+      send.start()
+      // The press waits for the removal: it has not read the comments, and does not go on by itself.
+      while (send.isAlive && send.state != Thread.State.WAITING && send.state != Thread.State.TIMED_WAITING) Thread.onSpinWait()
+      assertTrue(send.isAlive, "the message went on while the comment was being removed: $order")
+      assertEquals(emptyList<String>(), order.toList())
+      letGo.countDown()
+      send.join()
+      assertEquals(listOf("removed", "taken"), order.toList())
     }
   }
 
@@ -794,6 +911,46 @@ class ChatViewModelTest {
       assertEquals(session.models.value, started.models)
       assertTrue(started.models.isNotEmpty() && started.models.none { it.id == "m1" })
       assertEquals(session.models.value, kept.of("replay", null)?.models)
+    }
+  }
+
+  @Test
+  fun `a kept list is of the command it was listed with - an agent set up anew under the same id has none`() = withTempHome { home ->
+    agentTest { background ->
+      val kept = j3.agents.KnownModels(home.resolve("agent-models.json"))
+      fun custom(command: List<String>) = AgentDefinition("mine", "Mine", custom = j3.settings.CustomAgent("mine", "Mine", command)) { error("never started") }
+      kept.put("mine", listOf("agent-a"), listOf(j3.agents.ModelChoice("a1", "A One")), emptyList())
+      val now = java.util.concurrent.atomic.AtomicReference(listOf(custom(listOf("agent-a"))))
+      val store = ThreadStore()
+      val id = store.create("/tmp", "mine", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, now.get().single(), background), "Mine", emptyList(), background, allAgents = { now.get() }, known = kept)
+      model.await { it.modelsKept && it.models.map { m -> m.id } == listOf("a1") }
+      // The settings give the id another command. Whatever makes the view read next, the old list is not shown.
+      now.set(listOf(custom(listOf("agent-b"))))
+      store.update(id) { it.copy(title = "read again") }
+      val after = model.await { it.title == "read again" }
+      assertEquals(emptyList<j3.agents.ModelChoice>() to false, after.models to after.modelsKept)
+    }
+  }
+
+  @Test
+  fun `a model or an effort picked for the agent the thread had before is not written to the thread of another agent`() = withTempHome { home ->
+    agentTest { background ->
+      val fake = AgentDefinition("fake", "Fake") { error("never started") }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "replay", null, "New thread").id
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+      val model = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background, agents = listOf(AgentDefinitions.replay, fake))
+      model.await { it.newThread != null }
+      model.setAgent("fake")
+      model.await { it.agentName == "Fake" }
+      // Presses that were made while the thread still had Replay arrive now.
+      model.selectModel("m1", forAgent = "replay").join()
+      model.selectEffort("e1", forAgent = "replay").join()
+      assertEquals(null to null, store.get(id)!!.let { it.modelId to it.effortId })
+      // A press for the agent the thread has is taken.
+      model.selectModel("f1").join()
+      assertEquals("f1", store.get(id)!!.modelId)
     }
   }
 

@@ -303,6 +303,28 @@ class ThreadSessionWorktreeTest {
   }
 
   @Test
+  fun `a first message for a worktree does not start in the checkout when git could not be read`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val project = gitRepo(real.resolve("src").resolve("postplan"))
+      val store = ThreadStore()
+      val id = store.create(project.toString(), "replay", null, "New thread", true).id
+      val manager = WorktreeManager(real.resolve("worktrees"))
+      // git does not answer: nobody knows whether the folder is a repository.
+      manager.beforeGit = { _, _ -> j3.git.GitRun(false, ByteArray(0), "", exit = null) }
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, manager, setupApprovals = SetupApprovals(real.resolve("approved-setup.json")))
+      val over = kotlinx.coroutines.CompletableDeferred<Unit>()
+      session.submit(j3.agents.Message("pwd"), onDropped = { over.complete(Unit) })
+      over.await()
+      assertTrue(store.transcript(id).isEmpty(), "${store.transcript(id)}")
+      assertTrue(store.get(id)!!.wantsWorktree)
+      assertEquals("The worktree could not be created: git could not be read in $project. Nothing was sent to the agent.", session.startProblem.value)
+      // A folder that is no repository, as git says itself, is worked in as before.
+      manager.beforeGit = null
+    }
+  }
+
+  @Test
   fun `a later message whose worktree cannot be made is recorded, with the reason under it`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home, wantsWorktree = false, mode = PermissionMode.FULL_ACCESS)

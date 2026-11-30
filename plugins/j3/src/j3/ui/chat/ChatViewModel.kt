@@ -230,7 +230,10 @@ class ChatViewModel(
   @Volatile private var rowFacts: RowFacts? = null
 
   /** What the agent with this id listed the last time it ran, as far as it was read: off the UI thread ([loadKnown]). */
-  @Volatile private var knownNow: Pair<String, j3.agents.Known?>? = null
+  @Volatile private var knownNow: KnownOf? = null
+
+  /** What was kept for the agent [agentId] as it was set up with [command] (null for a built-in agent). */
+  private class KnownOf(val agentId: String, val command: List<String>?, val known: j3.agents.Known?)
 
   // The first steps of a project that has had no thread yet. Declared before the listeners below, which read them.
   /** Whether the block is drawn: decided off the UI thread with [rowFacts]. */
@@ -282,6 +285,15 @@ class ChatViewModel(
    * [draftLock] is held. Declared before the listeners below: the clone's uses it.
    */
   private val gate = SubmitGate { synchronized(draftLock) { draftNumber } }
+  // Declared before the listeners below: a start by itself goes through them.
+  /** The removals of review comments that are not over. A message waits for them before it takes the comments. */
+  private val removals = java.util.concurrent.CopyOnWriteArrayList<Job>()
+  /** The tab of this view closed ([closed]). */
+  @Volatile private var isClosed = false
+
+  /** First messages that came back and that no box has taken yet. */
+  private val backs = java.util.concurrent.CopyOnWriteArrayList<Draft>()
+
   /** The folder of the clone this view was last told of for its thread: where a press of `Start after clone` is kept. */
   @Volatile private var cloneFolder: String? = null
   private val cloneFolderLock = Any()
@@ -321,7 +333,16 @@ class ChatViewModel(
     scope.launch { session.promptCapabilities.collect { refresh() } }
     scope.launch { session.canSteer.collect { refresh() } }
     scope.launch { session.startProblem.collect { refresh() } }
-    if (agentsChanged != null) scope.launch { agentsChanged.collect { refresh() } }
+    if (agentsChanged != null) scope.launch {
+      agentsChanged.collect {
+        refresh()
+        // An agent that was set up anew has a list of its own, or none.
+        launch(rowQueue) {
+          loadKnown()
+          refresh()
+        }
+      }
+    }
     // "resets in…" moves with the clock, and the note goes when the limit has reset.
     scope.launch {
       while (true) {
@@ -604,6 +625,8 @@ class ChatViewModel(
     if (store.get(threadId)?.let { cloneOf(it.projectPath) } != null) return Passed.NOTHING
     // A settled or deleted thread takes none either: the caller keeps what was typed, and nothing is cleared.
     if (store.get(threadId).let { it == null || it.state == ThreadState.SETTLED }) return Passed.NOTHING
+    // A comment the user took out a moment ago is not taken: its removal is over first. Never on the UI thread.
+    removals.toList().let { waiting -> if (waiting.isNotEmpty()) kotlinx.coroutines.runBlocking { waiting.forEach { it.join() } } }
     // The comments that wait go with the message. Their file is read here, before the gate, for a steered message too.
     val taken = takeComments()
     var handed = false
@@ -689,7 +712,7 @@ class ChatViewModel(
     // A first message whose worktree cannot be made comes back: to the draft, and to the box when there is one.
     // Asked before the message is handed over: it can come back at any moment after that.
     val firstOfProject = noThreadYet
-    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, notStarted = { cameBack(Draft(text, attachments), firstOfProject) })
+    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, notStarted = { _, whole -> cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
     // itself, only the writing that was sent is cleared: words typed while it left stay.
     if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) { if (byItself) clearDraftIf(seen) else clearDraft() }
@@ -703,15 +726,31 @@ class ChatViewModel(
     return sent != j3.review.Sent.NOTHING
   }
 
-  /** First messages that came back and that no box has taken yet. */
-  private val backs = java.util.concurrent.CopyOnWriteArrayList<Draft>()
 
   /**
    * The first message [back] did not start the thread. It is the draft again, in front of what was typed since, on
    * the disk before this returns: a tab that is closed finds it when it opens. A box that is drawn takes it too.
    * [firstStepsWent]: the first steps of the project went with the press, and are decided again.
    */
+  @OptIn(DelicateCoroutinesApi::class)
   private fun cameBack(back: Draft, firstStepsWent: Boolean) {
+    // The project has no thread that started after all. One that did start meanwhile is found and noted again.
+    // Not in the scope of the tab: it is over when the tab closed.
+    if (firstStepsWent && firstSteps != null) GlobalScope.launch(Dispatchers.IO) {
+      store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }?.let { firstSteps.forgetStarted(it) }
+    }
+    if (isClosed) {
+      // The tab of this view is gone, and what it knew of the draft is old: the message goes in front of the draft
+      // that is on the disk now, and to any box of the thread that is drawn.
+      synchronized(draftWriteLock) {
+        store.ifExists(threadId) {
+          val merged = backInBox(drafts.readChecked(threadId) ?: Draft(), back)
+          drafts.write(threadId, merged.text, merged.attachments)
+        }
+      }
+      ComposerRequests.back(threadId, back)
+      return
+    }
     val (number, merged) = synchronized(draftLock) {
       val now = unsavedDraft?.second ?: boxSeen?.takeIf { it.first == draftNumber }?.second ?: draftSeen ?: Draft()
       val merged = backInBox(now, back)
@@ -723,10 +762,8 @@ class ChatViewModel(
     }
     backs += back
     writeDraft(number, merged)
-    ComposerRequests.back(threadId, back)
+    ComposerRequests.back(threadId, back, owner = this)
     if (firstStepsWent && firstSteps != null) scope.launch(rowQueue) {
-      // The project has no thread that started after all. One that did start meanwhile is found and noted again.
-      store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }?.let { firstSteps.forgetStarted(it) }
       decideFirstSteps()
       refresh()
     }
@@ -1153,8 +1190,14 @@ class ChatViewModel(
 
   /** Removes the review comment [id]. It writes a file: off the caller's thread. */
   fun removeComment(id: String) {
-    scope.launch(Dispatchers.IO) { removeOne(id) }
+    val removal = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) { removeOne(id) }
+    // Known before this returns: a press made next waits for it, and does not take the comment.
+    removals += removal
+    removal.invokeOnCompletion { removals.remove(removal) }
+    removal.start()
   }
+
+
 
   /** A seam for tests: removes one review comment from its file. */
   internal var removeOne: (String) -> Unit = { comments.remove(threadId, it) }
@@ -1164,7 +1207,7 @@ class ChatViewModel(
     val kept = known ?: return
     val thread = store.get(threadId) ?: return
     val command = allAgents().firstOrNull { it.id == thread.agentId }?.custom?.command
-    knownNow = thread.agentId to try { kept.of(thread.agentId, command) } catch (_: Exception) { null }
+    knownNow = KnownOf(thread.agentId, command, try { kept.of(thread.agentId, command) } catch (_: Exception) { null })
   }
 
   /** The picker opened: what the agent listed last may be newer than what this view read. Off the caller's thread. */
@@ -1356,6 +1399,7 @@ class ChatViewModel(
    * nobody looks at, and the prompt stays a draft. Its press of `Start after clone` is taken back.
    */
   fun closed() {
+    isClosed = true
     gate.close()
     cloneFolder?.let { cloneTabs.revokeStart(it, threadId) }
   }
@@ -1397,9 +1441,10 @@ class ChatViewModel(
     return true
   }
 
-  fun selectModel(id: String) {
-    scope.launch { session.selectModel(id) }
-  }
+  /** Picks the model [id] for the agent the thread has at the press ([forAgent]): a pick made for another agent is dropped. */
+  fun selectModel(id: String, forAgent: String? = store.get(threadId)?.agentId): Job =
+    // In the order of the presses, with a change of the agent among them.
+    scope.launch(rowQueue) { session.selectModel(id, forAgent) }
 
   /** Presses the switch `Normal | Plan`: see [modeAfterToggle]. Nothing happens for an agent with no plan mode. */
   fun togglePlan() {
@@ -1433,9 +1478,8 @@ class ChatViewModel(
   /** Takes the cut [cutKey] back, while it still can be. */
   fun undoRewind(cutKey: String): Job = scope.launch(Dispatchers.IO) { session.undoRewind(cutKey) }
 
-  fun selectEffort(id: String) {
-    scope.launch { session.selectEffort(id) }
-  }
+  /** Picks the effort [id] for the agent the thread has at the press, as [selectModel] does. */
+  fun selectEffort(id: String, forAgent: String? = store.get(threadId)?.agentId): Job = scope.launch(rowQueue) { session.selectEffort(id, forAgent) }
 
   private companion object {
     /** No writing of the prompt: the numbers of writings begin at 0. */
@@ -1462,7 +1506,8 @@ class ChatViewModel(
     val question = openQuestion(items, running)
     val requests = openRequests(items, running, question != null, thread?.permissionMode ?: PermissionMode.SUPERVISED)
     // Until the agent has started, what it listed the last time it ran. Never another agent's list.
-    val kept = knownNow?.takeIf { thread != null && it.first == thread.agentId && session.promptCapabilities.value == null }?.second
+    // Nor the list of the same id as it was set up before: an agent the user added is its command.
+    val kept = knownNow?.takeIf { thread != null && it.agentId == thread.agentId && it.command == agent?.custom?.command && session.promptCapabilities.value == null }?.known
     val (models, modelsKept) = shownChoices(session.models.value, kept?.models)
     val (efforts, effortsKept) = shownChoices(session.efforts.value, kept?.efforts.takeIf { session.models.value.isEmpty() })
     return ChatState(

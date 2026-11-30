@@ -261,13 +261,15 @@ internal fun PickerSections(
     val kept = if (state.modelsKept && state.models.isNotEmpty()) keptLine(state.agentName) else null
     if (state.models.isEmpty()) Text(MODELS_LATER, color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
     else {
-      val search = rememberTextFieldState()
-      if (modelsSearched(state.models.size)) {
+      // The search is of this agent's list: another agent starts with none.
+      val search = androidx.compose.runtime.key(state.agentName) { rememberTextFieldState() }
+      val searched = modelsSearched(state.models.size)
+      if (searched) {
         val focus = remember { FocusRequester() }
         LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
         TextField(state = search, placeholder = { Text("Search models", color = dim) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp).focusRequester(focus))
       }
-      val found = filterModels(state.models, search.text.toString())
+      val found = if (searched) filterModels(state.models, search.text.toString()) else state.models
       if (found.isEmpty()) Text("No model matches.", color = dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
       Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
         for (choice in found) {

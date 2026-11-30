@@ -66,8 +66,12 @@ fun sendPending(
 fun sendTaken(
   session: ThreadSession, comments: ReviewComments, threadId: String, taken: TakenComments, text: String, attachments: List<Attachment> = emptyList(),
   steer: Boolean = false, later: ((() -> Unit) -> Unit)? = null,
-  /** Called with the reason when the message was to start the thread and the thread did not start. */
-  notStarted: (String) -> Unit = {},
+  /**
+   * Called with the reason when the message was to start the thread and the thread did not start. `whole` is the
+   * message with its comments in it, when they are part of it by then and kept nowhere else; null while the
+   * comments wait beside it again.
+   */
+  notStarted: (reason: String, whole: String?) -> Unit = { _, _ -> },
 ): Sent {
   val pending = taken.pending
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return Sent.NOTHING
@@ -75,7 +79,11 @@ fun sendTaken(
   val message = Message(formatReview(pending, text), attachments)
   // The session says whether the message is waiting or going out. Whatever happens to the file, the promise ends
   // there: a comment that could not be deleted shows up again instead of staying hidden for good.
-  val gone = { try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) } }
+  val inText = java.util.concurrent.atomic.AtomicBoolean(false)
+  val gone = {
+    inText.set(pending.isNotEmpty())
+    try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) }
+  }
   val back = { comments.release(ids) }
   if (steer) {
     // It reaches the agent now, or is queued; it does not come back.
@@ -84,7 +92,7 @@ fun sendTaken(
   }
   // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
   // are in its text, as for any waiting message, and are not kept beside it.
-  val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = notStarted)
+  val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = { reason -> notStarted(reason, message.text.takeIf { inText.get() }) })
   if (submitted == null) {
     comments.release(ids)
     return Sent.NOTHING

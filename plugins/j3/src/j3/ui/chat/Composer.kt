@@ -435,7 +435,7 @@ fun Composer(
           selection = TextRange(caret)
         }
       }
-      request.back?.let { back ->
+      request.back?.takeIf { request.owner == null || request.owner === model }?.let { back ->
         draftShown.await()
         // After the press that sent it is over: the box is emptied for that press first, and holds the message after.
         snapshotFlow { sending }.first { !it }
@@ -861,6 +861,8 @@ class ComposerRequest(
   val sent: Draft? = null,
   /** A first message that did not start the thread: it goes back into the box ([backInBox]). */
   val back: Draft? = null,
+  /** The view whose box [back] is for; null when that view is closed: then any box of the thread takes it. */
+  val owner: Any? = null,
 )
 
 private const val REFUSAL_SHOWN_MS = 6_000L
@@ -923,8 +925,8 @@ object ComposerRequests {
     left.remove(threadId)?.takeIf { (_, at) -> nowMs - at in 0..LEFT_FOR_MS }?.first
 
   /** A first message [back] did not start its thread: the box takes it back ([backInBox]). */
-  fun back(threadId: String, back: Draft) {
-    _requests.tryEmit(ComposerRequest(threadId, back = back))
+  fun back(threadId: String, back: Draft, owner: Any? = null) {
+    _requests.tryEmit(ComposerRequest(threadId, back = back, owner = owner))
   }
 
   /** Attaches [files] as if the user had picked them. */
