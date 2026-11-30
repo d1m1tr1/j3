@@ -201,7 +201,11 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boo
       },
     ) {
       val checks by actions.checks.collectAsState()
-      PickerSections(state, checks, onAgent = { model.setAgent(it) }, onModel = { model.selectModel(it) }, onEffort = { model.selectEffort(it) },
+      // A pick is of the agent whose list is drawn: one made on a list that a change of agent has not redrawn yet is dropped.
+      val shownAgent = state.newThread?.agentId
+      PickerSections(state, checks, onAgent = { model.setAgent(it) },
+                     onModel = { if (shownAgent != null) model.selectModel(it, forAgent = shownAgent) else model.selectModel(it) },
+                     onEffort = { if (shownAgent != null) model.selectEffort(it, forAgent = shownAgent) else model.selectEffort(it) },
                      onSetUp = {
                        close()
                        actions.setUp()

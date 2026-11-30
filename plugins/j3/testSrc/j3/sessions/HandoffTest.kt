@@ -50,4 +50,29 @@ class HandoffTest {
     // Under the cap nothing is said about a cut.
     assertFalse("left out" in handoffText(items.take(2))!!)
   }
+
+  @Test
+  fun `the conversation of another thread is handed over under a head that names it, and its branch when the folder started from it`() {
+    assertEquals(
+      "You are in a new session. This is the conversation of another j3 thread, “Fix paste into composer”, given to you as text. " +
+      "The files of the folder may have changed since: read them before you rely on what is said here.",
+      continueHead("Fix paste into composer", null),
+    )
+    assertEquals(
+      "You are in a new session. This is the conversation of another j3 thread, “Fix paste into composer”, given to you as text. " +
+      "Its work is on the branch j3/paste-fix, which this folder was started from. " +
+      "The files of the folder may have changed since: read them before you rely on what is said here.",
+      continueHead("Fix paste into composer", "j3/paste-fix"),
+    )
+    val text = handoffText(listOf(user(1, "Add the column"), agent(1, "Done.")), head = continueHead("Columns", null))!!
+    assertEquals(listOf(HANDOFF_START, continueHead("Columns", null), "User: Add the column", "Agent: Done.", HANDOFF_END).joinToString("\n\n"), text)
+    // The head of a thread's own handoff is as it was.
+    assertTrue(handoffText(listOf(user(1, "x")))!!.contains("You are in a new session and have not seen this conversation. j3 gives it to you as text."))
+  }
+
+  @Test
+  fun `the thread says that a conversation went with the message, and that nothing was sent when its thread is gone`() {
+    assertEquals("The agent was given the conversation of “Fix paste” as text.", continuedNotice("Fix paste"))
+    assertEquals("“Fix paste” is no longer there, so nothing was handed over. Nothing was sent to the agent.", continueGone("Fix paste"))
+  }
 }

@@ -105,6 +105,13 @@ data class J3Thread(
    */
   val handoffDue: Boolean = false,
   /**
+   * The id of the thread whose conversation goes with the first message of this one, as text. Null for none.
+   * Cleared when it went, and when that thread is found gone.
+   */
+  val continues: String? = null,
+  /** The title the thread of [continues] had when it was chosen: said when it is gone at Start. */
+  val continuesTitle: String? = null,
+  /**
    * The subagents of the running turn. They stay after the turn when one of them failed, until the next turn starts.
    * Empty otherwise: then [subagentsRan] says how many the last turn had.
    */

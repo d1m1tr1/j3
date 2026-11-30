@@ -955,6 +955,40 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `the card of another thread of the project is pressed for its conversation and its branch, and pressed again takes the conversation back`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val repo = j3.worktrees.gitRepo(real.resolve("code").resolve("app"))
+      j3.worktrees.git(repo, "branch", "j3/paste-fix")
+      val store = ThreadStore()
+      val source = store.create(repo.toString(), "replay", null, "Fix paste into composer").id
+      store.update(source) { it.copy(branch = "j3/paste-fix", sessionId = "s", finishedAt = 5) }
+      // A thread of the project that never began is not one to continue.
+      store.create(repo.toString(), "replay", null, "Empty")
+      val id = store.create(repo.toString(), "replay", null, "New thread").id
+      val manager = j3.worktrees.WorktreeManager(real.resolve("worktrees"))
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background, manager), "Replay", AgentDefinitions.replay.modes, background, worktrees = manager)
+      val offered = model.await { it.continueCard != null }.continueCard
+      assertEquals(StartCard("Continue “Fix paste into composer”", "Hands over the conversation and the branch j3/paste-fix", chosen = false), offered)
+      model.toggleContinue()
+      val chosen = model.await { it.continueCard?.chosen == true && it.newThread?.baseBranch == "j3/paste-fix" }
+      assertEquals(true, chosen.newThread!!.worktree)
+      assertEquals(listOf(source, "Fix paste into composer", true, "j3/paste-fix"), store.get(id)!!.let { listOf(it.continues, it.continuesTitle, it.wantsWorktree, it.baseBranch) })
+      // Nothing was sent, and nothing is recorded.
+      assertTrue(store.transcript(id).isEmpty() && store.get(id)!!.sessionId == null)
+      model.toggleContinue()
+      model.await { it.continueCard?.chosen == false }
+      assertEquals(listOf(null, null, true, "j3/paste-fix"), store.get(id)!!.let { listOf(it.continues, it.continuesTitle, it.wantsWorktree, it.baseBranch) })
+      // Another project: the thread of this one is not continued there.
+      model.toggleContinue()
+      model.await { it.continueCard?.chosen == true }
+      model.setProject(j3.ui.SCRATCH_PROJECT)
+      val moved = model.await { it.newThread?.project == j3.ui.SCRATCH_PROJECT }
+      assertEquals(null to null, moved.continueCard to store.get(id)!!.continues)
+    }
+  }
+
+  @Test
   fun `a worktree choice or base branch that no longer fits the folder is cleared when the empty thread is shown, not kept unseen`() = withTempHome { home ->
     agentTest { background ->
       val real = home.toRealPath()

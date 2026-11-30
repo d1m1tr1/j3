@@ -302,6 +302,39 @@ internal fun StartButton(enabled: Boolean, onClick: () -> Unit) {
   }
 }
 
+/** For a dev run: the cards under the box of a thread, by its thread. */
+internal object StartFromSeen {
+  val at = java.util.concurrent.ConcurrentHashMap<String, List<StartCard>>()
+}
+
+/**
+ * `Start from`, under the box: the ways to start from something, as cards. A press changes the form and nothing
+ * else: nothing is sent to an agent before Start. With no card the heading is not drawn.
+ */
+@Composable
+internal fun StartFrom(state: ChatState, model: ChatViewModel) {
+  val cards = listOfNotNull(state.continueCard?.let { it to { model.toggleContinue(); Unit } })
+  androidx.compose.runtime.SideEffect { StartFromSeen.at[model.threadId] = cards.map { it.first } }
+  if (cards.isEmpty()) return
+  StartFromCards(cards)
+}
+
+/** The heading and the cards of `Start from`, as board 4 draws them. */
+@Composable
+internal fun StartFromCards(cards: List<Pair<StartCard, () -> Unit>>) {
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text("START FROM", color = shadeColor(J3Palette.boxDim), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.44.sp)
+    for ((card, press) in cards) {
+      val shape = RoundedCornerShape(8.dp)
+      Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, shadeColor(if (card.chosen) J3Palette.accent else J3Palette.line), shape).clickable(onClick = press)
+               .padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Text(card.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(card.line, color = shadeColor(J3Palette.boxDim), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+    }
+  }
+}
+
 /**
  * The tab of a thread that has no message: the question, the [box] with where the thread works, the prompt and who
  * answers, and under it the ways to start from something. For a project that has had no thread yet the first steps
@@ -323,6 +356,7 @@ internal fun NewThreadForm(state: ChatState, model: ChatViewModel, tab: ThreadTa
       state.readProblem?.let { Text(it, color = JewelTheme.globalColors.text.warning) }
       state.gone?.let { gone -> GoneFolderBar(gone, model, tab.settle) }
       box()
+      if (first == null) StartFrom(state, model)
       if (first != null) {
         FirstStepsBlock(first, { model.initGit() }, tab.firstSteps)
         Spacer(Modifier.weight(1f))

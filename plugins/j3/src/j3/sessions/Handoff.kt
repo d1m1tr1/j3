@@ -9,6 +9,25 @@ const val HANDOFF_END = "[j3: end of the conversation so far]"
 /** What the thread says where its agent starts a new session with the conversation handed over. */
 const val NEW_SESSION_NOTICE = "The agent starts a new session from here; it is given the conversation above as text."
 
+/** What a handoff says before the conversation of the thread itself. */
+const val HANDOFF_HEAD = "You are in a new session and have not seen this conversation. j3 gives it to you as text. " +
+                         "The files of the folder may have changed since: read them before you rely on what is said here."
+
+/**
+ * What a handoff says before the conversation of another thread, called [title]. [branch] is the branch of that
+ * thread, when the folder of this one was started from it.
+ */
+fun continueHead(title: String, branch: String?): String =
+  "You are in a new session. This is the conversation of another j3 thread, “$title”, given to you as text." +
+  (if (branch == null) "" else " Its work is on the branch $branch, which this folder was started from.") +
+  " The files of the folder may have changed since: read them before you rely on what is said here."
+
+/** What the thread says under the message that the conversation of the thread called [title] went with. */
+fun continuedNotice(title: String): String = "The agent was given the conversation of “$title” as text."
+
+/** What is said when the thread called [title], whose conversation was to be handed over, is gone at Start. */
+fun continueGone(title: String): String = "“$title” is no longer there, so nothing was handed over. Nothing was sent to the agent."
+
 /** The most characters of conversation a handoff carries. */
 const val HANDOFF_MAX_CHARS = 20_000
 
@@ -19,7 +38,7 @@ const val HANDOFF_MAX_CHARS = 20_000
  *
  * [shown] is the transcript as the thread shows it: without what a cut hides.
  */
-fun handoffText(shown: List<TranscriptItem>, maxChars: Int = HANDOFF_MAX_CHARS): String? {
+fun handoffText(shown: List<TranscriptItem>, maxChars: Int = HANDOFF_MAX_CHARS, head: String = HANDOFF_HEAD): String? {
   val said = shown.mapNotNull { item ->
     when (item) {
       is TranscriptItem.UserMessage -> if (item.text.isBlank()) null else "User: ${item.text.trim()}"
@@ -44,8 +63,6 @@ fun handoffText(shown: List<TranscriptItem>, maxChars: Int = HANDOFF_MAX_CHARS):
     if (kept.isEmpty() && room > 0) kept.addFirst("…" + entry.takeLast(room))
     break
   }
-  val head = "You are in a new session and have not seen this conversation. j3 gives it to you as text. " +
-             "The files of the folder may have changed since: read them before you rely on what is said here."
   return (listOf(HANDOFF_START, head) + (if (cut) listOf("(The start of the conversation is left out.)") else emptyList()) + kept + HANDOFF_END).joinToString("\n\n")
 }
 

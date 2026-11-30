@@ -317,6 +317,7 @@ internal class DevCommands : ProjectActivity {
           "paste-picture" -> pastePicture(project)
           "new-form" -> newForm(project)
           "picker" -> picker(project)
+          "continue" -> continueThread(project)
           "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
           "steer" -> steer(project)
@@ -2999,6 +3000,40 @@ internal class DevCommands : ProjectActivity {
     frameTab(project, "form-worktree", say = false)
     val untouched = listOf(checkout, worktree).all { sessions.store.get(it)?.sessionId == null && sessions.store.transcript(it).isEmpty() }
     LOG.info("j3 dev new-form: checkout[$first] worktree[$empty] typed[$typed] nothingSent=$untouched")
+  }
+
+  /**
+   * Start from another thread: a Replay thread with a worktree plays one turn, and `Continue in New Thread` makes
+   * a second one from it. `dev-tab-continue.png` is its form with the card chosen. Then the second is sent `pwd`,
+   * as Start does. The line says the card, the row, and the exact text the Replay agent of the second was sent.
+   */
+  private suspend fun continueThread(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
+    val first = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(first.id)
+    sessions.get(first.id).send("count")
+    val before = sessions.store.list().map { it.id }.toSet()
+    project.service<j3.ui.ThreadsController>().continueInNew(first.id)
+    var second: String? = null
+    withTimeoutOrNull(10_000) { while (second == null) { second = sessions.store.list().firstOrNull { it.id !in before && it.continues == first.id }?.id; delay(50) } }
+    val id = second ?: return LOG.info("j3 dev continue: no second thread was made")
+    rememberDevThread(id)
+    delay(2500)
+    val cards = j3.ui.chat.StartFromSeen.at[id]
+    val row = sessions.store.get(id)?.let { "worktree=${it.wantsWorktree} base=${it.baseBranch}" }
+    frameTab(project, "continue", say = false)
+    val nothingYet = sessions.store.get(id)?.sessionId == null && sessions.store.transcript(id).isEmpty()
+    var sent: String? = null
+    val session = sessions.get(id)
+    session.sentToAgent = { sent = it }
+    session.send("pwd")
+    session.sentToAgent = null
+    val after = sessions.store.get(id)
+    LOG.info("j3 dev continue: cards=$cards row[$row] nothingSentBeforeStart=$nothingYet branch=${after?.branch} continues=${after?.continues} " +
+             "notices=${sessions.store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }} sent=${sent?.replace("\n", "\\n")}")
   }
 
   /**

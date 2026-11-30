@@ -123,6 +123,8 @@ data class ChatState(
   val notStarted: String? = null,
   /** Why a press of Start did not start the thread; null when there is nothing to say. The prompt is back in the box. */
   val startProblem: String? = null,
+  /** The card that hands over the conversation of another thread of the project; null when there is none to offer. */
+  val continueCard: StartCard? = null,
   /** [models] and [efforts] are what the agent listed the last time it ran: its session has not started and listed none. */
   val modelsKept: Boolean = false,
 ) {
@@ -741,7 +743,10 @@ class ChatViewModel(
     }
     if (isClosed) {
       // The tab of this view is gone, and what it knew of the draft is old: the message goes in front of the draft
-      // that is on the disk now, and to any box of the thread that is drawn.
+      // that is on the disk now, and to any box of the thread that is drawn. A write of the draft that is on its way
+      // is waited for: it would replace what is written here. A box that goes away later keeps the message ([closeDraft]).
+      backs += back
+      kotlinx.coroutines.runBlocking { DraftWrites.await(threadId) }
       synchronized(draftWriteLock) {
         store.ifExists(threadId) {
           val merged = backInBox(drafts.readChecked(threadId) ?: Draft(), back)
@@ -1137,7 +1142,8 @@ class ChatViewModel(
         }
         // The worktree choice was made for the folder the thread leaves. A scratch folder it leaves stays on disk:
         // nothing here can prove that nobody else put something in it or works in it.
-        it.copy(projectPath = target, wantsWorktree = false, baseBranch = null)
+        // So was the thread to continue: it is of the project the thread leaves.
+        it.copy(projectPath = target, wantsWorktree = false, baseBranch = null, continues = null, continuesTitle = null)
       },
       // Made a moment ago for this change and given to nobody: it goes again if the change does not happen.
       undo = { made?.let { folder -> try { Files.delete(folder) } catch (_: java.io.IOException) {} } },
@@ -1154,6 +1160,26 @@ class ChatViewModel(
   fun setBaseBranch(branch: String?) = changeRow { thread ->
     if (!thread.wantsWorktree || (branch != null && branch !in worktrees.branches(thread.projectPath))) null
     else RowChange({ if (it.wantsWorktree) it.copy(baseBranch = branch) else null })
+  }
+
+  /** A thread has a message when it has ever begun to work: asked of the store's memory only. */
+  private fun hasBegun(id: String): Boolean = store.get(id)?.let { j3.projects.threadStarted(it) } == true
+
+  /**
+   * A press of the card `Continue …`. It sets the thread to start from the conversation of the thread the card
+   * names, in a new worktree from that thread's branch while the repository has it. A press of the chosen card takes
+   * the conversation back and leaves the row as it is. Nothing is sent to an agent.
+   */
+  fun toggleContinue() = changeRow { thread ->
+    if (thread.continues != null) RowChange({ it.copy(continues = null, continuesTitle = null) })
+    else {
+      val source = continueCandidate(store.list(), thread, ::hasBegun) ?: return@changeRow null
+      val branch = source.branch?.takeIf { runCatching { worktrees.branchExists(thread.projectPath, it) }.getOrDefault(false) }
+      RowChange({
+        val continued = it.copy(continues = source.id, continuesTitle = source.title)
+        if (branch == null) continued else continued.copy(wantsWorktree = true, baseBranch = branch)
+      })
+    }
   }
 
   /** Who answers in an empty thread. The model and effort picked for the agent before do not carry over. */
@@ -1510,6 +1536,15 @@ class ChatViewModel(
     val kept = knownNow?.takeIf { thread != null && it.agentId == thread.agentId && it.command == agent?.custom?.command && session.promptCapabilities.value == null }?.known
     val (models, modelsKept) = shownChoices(session.models.value, kept?.models)
     val (efforts, effortsKept) = shownChoices(session.efforts.value, kept?.efforts.takeIf { session.models.value.isEmpty() })
+    val row = if (thread == null || facts == null) null else newThreadChoices(
+      thread, hasMessages(thread, all), projects(), facts.isRepository, facts.branches, facts.scratch,
+      if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
+    ).copy(checkoutBranch = facts.current, gitUnread = facts.unread)
+    val first = thread?.let { firstStepsOf(it, all) }
+    // Under the box of a thread that has no message, once its project has a thread to start from.
+    val source = if (thread == null || facts == null || row?.locked != false || first != null) null
+                 else if (thread.continues != null) store.get(thread.continues)
+                 else continueCandidate(store.list(), thread, ::hasBegun, scratch = facts.scratch)
     return ChatState(
       gone = gone,
       settled = thread?.state == ThreadState.SETTLED,
@@ -1548,14 +1583,12 @@ class ChatViewModel(
       limit = thread?.let { limitBanner(it, agent?.name ?: agentName, now()) },
       continueLabel = thread?.let { continueLabel(it) },
       agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
-      newThread = if (thread == null || facts == null) null else newThreadChoices(
-        thread, hasMessages(thread, all), projects(), facts.isRepository, facts.branches, facts.scratch,
-        if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
-      ).copy(checkoutBranch = facts.current, gitUnread = facts.unread),
+      newThread = row,
+      continueCard = source?.let { continueCard(it, it.branch != null && facts?.branches?.contains(it.branch) == true, chosen = thread?.continues == it.id) },
       takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },
-      firstSteps = thread?.let { firstStepsOf(it, all) },
+      firstSteps = first,
       notStarted = notStarted,
       startProblem = session.startProblem.value,
     )

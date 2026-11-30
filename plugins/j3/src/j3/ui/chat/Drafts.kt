@@ -86,7 +86,9 @@ internal object DraftWrites {
   /** Returns when every write scheduled for [threadId] so far is over. */
   suspend fun await(threadId: String) {
     while (true) {
-      val writes = waiting[threadId]?.toList().orEmpty()
+      // Copied by walking it: toList() asks for the size first and then for the elements, which fails when a write
+      // that ended takes itself out in between.
+      val writes = ArrayList<kotlinx.coroutines.Job>().also { copy -> waiting[threadId]?.let { set -> for (write in set) copy += write } }
       if (writes.isEmpty()) return
       writes.forEach { it.join() }
     }

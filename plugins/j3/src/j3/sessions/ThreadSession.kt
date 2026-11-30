@@ -313,6 +313,9 @@ class ThreadSession(
   /** A seam for tests: runs in an answer after it took its request, and before it writes a mode or calls the agent. */
   internal var afterClaim: (suspend () -> Unit)? = null
 
+  /** A seam for tests and dev runs: told the text of each message as it goes to the agent. */
+  internal var sentToAgent: ((String) -> Unit)? = null
+
   /** A seam for tests: runs in the worker after a turn is completely over and before the next message is picked. */
   internal var betweenTurns: (suspend () -> Unit)? = null
 
@@ -759,10 +762,16 @@ class ThreadSession(
         store.flush(threadId)
         return false
       }
+      // The conversation of another thread that goes with this message is read now, before anything is made or
+      // recorded: what is handed over is what that thread said at Start.
+      val handsOverNow = !text.trimStart().startsWith("/")
+      val other = if (handsOverNow) readContinued() else null
       // The worktree is made before the message is recorded. A first message whose worktree cannot be made leaves
       // no trace: the thread is not started, and the sender has the message back with the reason.
-      val made = makeWorktree(text)
-      val problem = made?.problem
+      val made = if (other?.gone == true) null else makeWorktree(text)
+      val problem = if (other?.gone == true) continueGone(other.title) else made?.problem
+      // The thread that was to be continued is gone: said once, and the next press starts this thread by itself.
+      if (other?.gone == true) store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
       if (problem != null && first) {
         notStarted = true
         was?.let { old ->
@@ -780,6 +789,11 @@ class ThreadSession(
       }
       subagentTurn = "t$turn-"
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
+      if (other?.gone == true) {
+        // A thread that has messages keeps this one, with the reason under it.
+        store.append(threadId, reducer.notice(continueGone(other.title), isError = true))
+        return false
+      }
       if (!prepareWorkspace(turn, first, reducer, made)) return false
       snapshots = true
       // The folder as it is before the agent hears of the message. The message is on show already and is written
@@ -811,7 +825,19 @@ class ThreadSession(
         store.append(threadId, reducer.notice("The agent was restarted and does not remember the earlier messages in this thread.", isError = false))
       }
       // What the agent is sent. The message is kept and shown as the user wrote it.
-      val outgoing = Message(if (handsOver) withHandoff(handoffText(visibleItems(before)), text) else text, message.attachments)
+      // The conversation of another thread, under a head that names it. Its branch is named when this folder started from it.
+      val continued = other?.takeIf { !it.gone }?.let { from ->
+        val now = store.get(threadId)
+        handoffText(from.shown, head = continueHead(from.title, from.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }))
+      }
+      val outgoing = Message(
+        when {
+          continued != null -> withHandoff(continued, text)
+          handsOver -> withHandoff(handoffText(visibleItems(before)), text)
+          else -> text
+        },
+        message.attachments,
+      )
       // Only now is it known what this agent takes: the first message of a thread is written before the agent starts.
       // And only now are the files read: what is read here is what is sent, so nothing can change in between.
       val refusal = when {
@@ -831,8 +857,14 @@ class ThreadSession(
       // Not earlier: a turn that ends before this point (no worktree, agent would not start, stopped) delivered nothing.
       onAccepted()
       if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
+      if (other != null && !other.gone) {
+        // It went, or there was nothing in it to go: either way it is not due any more.
+        store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
+        if (continued != null) store.append(threadId, reducer.notice(continuedNotice(other.title), isError = false))
+      }
       val number = synchronized(gate) { turnNumber }
       var stopRepeated = false
+      sentToAgent?.invoke(outgoing.text)
       connection.prompt(outgoing).collect { event ->
         // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
         // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
@@ -1932,16 +1964,24 @@ class ThreadSession(
   /** Remembers the model on the thread and, if the agent is already running, switches it now. */
   suspend fun selectModel(modelId: String, forAgent: String? = null) {
     // A pick made for the agent the thread had before ([forAgent]) is not the pick of the agent it has now.
-    var taken = false
-    store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId).also { taken = true } }
-    if (taken) connection?.selectModel(modelId)
+    // One at a time with the start of the agent, which tells it what was picked before: the last pick is the last told.
+    pickOrder.withLock {
+      var taken = false
+      store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(modelId = modelId).also { taken = true } }
+      if (taken) connection?.selectModel(modelId)
+    }
   }
+
+  /** Held while the agent is told a model or an effort, by a pick or by its start. */
+  private val pickOrder = Mutex()
 
   /** Remembers the reasoning effort on the thread and, if the agent is already running, switches it now. */
   suspend fun selectEffort(effortId: String, forAgent: String? = null) {
-    var taken = false
-    store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(effortId = effortId).also { taken = true } }
-    if (taken) connection?.selectEffort(effortId)
+    pickOrder.withLock {
+      var taken = false
+      store.update(threadId) { if (forAgent != null && it.agentId != forAgent) it else it.copy(effortId = effortId).also { taken = true } }
+      if (taken) connection?.selectEffort(effortId)
+    }
   }
 
   suspend fun stop() {
@@ -2003,6 +2043,25 @@ class ThreadSession(
     }
     finally {
       if (held) answerGate.unlock()
+    }
+  }
+
+  /** The thread whose conversation goes with a message: its [id] and [title], what it [shown] said and its [branch]; or that it is [gone]. */
+  private class Continued(val id: String, val title: String, val shown: List<TranscriptItem>, val branch: String?, val gone: Boolean)
+
+  /** Reads the thread this one continues; null when it continues none. Reads a transcript: off the UI thread. */
+  private suspend fun readContinued(): Continued? {
+    val thread = store.get(threadId) ?: return null
+    val id = thread.continues ?: return null
+    return withContext(Dispatchers.IO) {
+      val source = store.get(id)
+      if (source == null) Continued(id, thread.continuesTitle ?: "The other thread", emptyList(), null, gone = true)
+      else {
+        // Read once; a thread deleted in this moment is gone.
+        val shown = try { visibleItems(store.peekTranscript(id)) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        if (shown == null || store.get(id) == null) Continued(id, source.title, emptyList(), null, gone = true)
+        else Continued(id, source.title, shown, source.branch, gone = false)
+      }
     }
   }
 
@@ -2231,9 +2290,11 @@ class ThreadSession(
         it.copy(sessionId = info.sessionId, modelId = if (it.modelId == thread.modelId) model else it.modelId, effortId = if (it.effortId == thread.effortId) effort else it.effortId)
       }
       // Published before the mode is applied, so a mode picked from now on reaches this connection too.
+      // What was picked before the connection was there to tell is told now, in one step with publishing it: a pick
+      // made from here on waits, and is told after. A pick the agent does not list gives way to the agent's own.
+      pickOrder.withLock {
       connectionFolder = thread.workDir
       connection = fresh
-      // What was picked before the connection was there to tell is told now. A pick the agent does not list gives way to the agent's own.
       store.get(threadId)?.let { now ->
         val pickedModel = now.modelId
         if (pickedModel != model) {
@@ -2245,6 +2306,7 @@ class ThreadSession(
           if (pickedEffort != null && info.efforts.any { it.id == pickedEffort }) fresh.selectEffort(pickedEffort)
           else store.update(threadId) { if (it.effortId == pickedEffort) it.copy(effortId = effort) else it }
         }
+      }
       }
       if (!applyMode(fresh, atStart = true)) {
         // Nothing has been sent yet, so this can still be refused cleanly: an agent left in the mode it started in

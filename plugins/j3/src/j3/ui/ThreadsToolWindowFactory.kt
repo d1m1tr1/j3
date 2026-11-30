@@ -542,6 +542,8 @@ internal class ThreadsController(private val project: Project, private val scope
     }
     item("Copy Path") { j3.ui.chat.copyToClipboard(thread.workDir) }
     thread.branch?.let { branch -> item("Copy Branch Name") { j3.ui.chat.copyToClipboard(branch) } }
+    // Any thread of a project that has a conversation can be continued, not only the one updated last. By the path alone: no file system here.
+    if (j3.projects.threadStarted(thread) && !java.nio.file.Path.of(thread.projectPath).startsWith(j3.J3Paths.scratch())) item("Continue in New Thread") { continueInNew(threadId) }
     group.addSeparator()
     if (thread.state == ThreadState.SETTLED) item("Reopen") { settle(threadId, false) }
     else if (thread.state == ThreadState.IDLE) item("Settle") { settle(threadId, true) }
@@ -651,6 +653,28 @@ internal class ThreadsController(private val project: Project, private val scope
   /** A turn of the thread is stopped as the Stop button stops it. */
   fun stop(threadId: String) {
     scope.launch { if (sessions.store.get(threadId) != null) sessions.get(threadId).stop() }
+  }
+
+  /**
+   * A new thread in the project of the thread [sourceId], set to start from that thread's conversation: its card
+   * is chosen in the form, and the worktree starts from its branch while the repository has it. Nothing is sent to
+   * an agent: the user writes the first message and presses Start.
+   */
+  fun continueInNew(sourceId: String) {
+    scope.launch(Dispatchers.IO) {
+      val source = sessions.store.get(sourceId) ?: return@launch
+      val folder = source.projectPath.trimEnd('/').ifEmpty { "/" }
+      if (Scratch.isScratch(folder) || !java.nio.file.Files.isDirectory(java.nio.file.Path.of(folder))) return@launch
+      val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
+      val defaults = newThreadDefaults(sessions.store.list(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
+      val branch = source.branch?.takeIf { runCatching { WorktreeManager().branchExists(folder, it) }.getOrDefault(false) }
+      val created = sessions.store.create(
+        folder, defaults.agentId, defaults.modelId, "New thread", wantsWorktree = branch != null,
+        effortId = defaults.effortId, permissionMode = defaults.permissionMode, baseBranch = branch,
+      )
+      sessions.store.update(created.id) { it.copy(continues = source.id, continuesTitle = source.title) }
+      withContext(Dispatchers.EDT) { open(created.id) }
+    }
   }
 
   /** [newThread] in the project with this folder; null is "where the last thread was". */

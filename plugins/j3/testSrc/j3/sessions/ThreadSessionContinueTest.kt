@@ -1,0 +1,124 @@
+package j3.sessions
+
+import j3.agents.AgentConnection
+import j3.agents.AgentDefinition
+import j3.agents.AgentEvent
+import j3.agents.SessionInfo
+import j3.agents.agentTest
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withTempHome
+import j3.worktrees.WorktreeManager
+import j3.worktrees.git
+import j3.worktrees.gitRepo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.flow
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** A thread that starts from the conversation of another thread. */
+class ThreadSessionContinueTest {
+  private class Fixture(val store: ThreadStore, val source: String, val id: String, val session: ThreadSession, val prompts: List<String>) {
+    fun thread() = store.get(id)!!
+    fun users() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
+    fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+  }
+
+  private fun fixture(background: CoroutineScope, project: String = "/tmp", manager: WorktreeManager = WorktreeManager(), worktreeFrom: String? = null): Fixture {
+    val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val fake = AgentDefinition("fake", "Fake") {
+      object : AgentConnection {
+        override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+        override fun prompt(text: String) = flow { prompts += text; emit(AgentEvent.TurnEnded("end_turn")) }
+        override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+        override suspend fun selectModel(modelId: String) {}
+        override suspend fun selectEffort(effortId: String) {}
+        override suspend fun selectMode(modeId: String) = true
+        override suspend fun cancel() {}
+        override fun close() {}
+      }
+    }
+    val store = ThreadStore()
+    val source = store.create(project, "fake", null, "Fix paste into composer").id
+    store.append(source, TranscriptItem.UserMessage("t1-u", "fix the paste"))
+    store.append(source, TranscriptItem.Thought("t1-th", "a thought of the agent"))
+    store.append(source, TranscriptItem.AgentMessage("t1-m0", "done"))
+    store.append(source, TranscriptItem.Notice("t1-n", "Stopped.", false))
+    store.flush(source)
+    if (worktreeFrom != null) store.update(source) { it.copy(branch = worktreeFrom) }
+    val id = store.create(project, "fake", null, "New thread", wantsWorktree = worktreeFrom != null, baseBranch = worktreeFrom).id
+    store.update(id) { it.copy(continues = source, continuesTitle = "Fix paste into composer") }
+    return Fixture(store, source, id, ThreadSession(id, store, fake, background, manager), prompts)
+  }
+
+  private fun handed(branch: String? = null) = listOf(
+    HANDOFF_START, continueHead("Fix paste into composer", branch), "User: fix the paste", "Agent: done", HANDOFF_END,
+  ).joinToString("\n\n")
+
+  @Test
+  fun `the first message goes to the agent behind the conversation of the other thread, is recorded as typed, and the next one carries nothing`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("now add drag and drop")
+      assertEquals(listOf(handed() + "\n\nnow add drag and drop"), f.prompts.toList())
+      assertTrue("a thought" !in f.prompts.single() && "Stopped." !in f.prompts.single())
+      assertEquals(listOf("now add drag and drop"), f.users())
+      assertEquals(listOf("The agent was given the conversation of “Fix paste into composer” as text."), f.notices())
+      assertEquals(null to null, f.thread().continues to f.thread().continuesTitle)
+      f.session.send("and files")
+      assertEquals("and files", f.prompts.last())
+      assertEquals(1, f.notices().size)
+    }
+  }
+
+  @Test
+  fun `a first message that is a command of the agent goes alone, and the conversation goes with the message after it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.session.send("/usage")
+      assertEquals(listOf("/usage"), f.prompts.toList())
+      assertEquals(f.source, f.thread().continues)
+      assertTrue(f.notices().none { "was given the conversation" in it })
+      f.session.send("now add drag and drop")
+      assertEquals(handed() + "\n\nnow add drag and drop", f.prompts.last())
+      assertNull(f.thread().continues)
+    }
+  }
+
+  @Test
+  fun `the other thread is gone at Start - nothing is sent or recorded, the sender has the message back, and the thread says why`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.store.delete(f.source)
+      val told = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val over = kotlinx.coroutines.CompletableDeferred<Unit>()
+      f.session.submit(j3.agents.Message("now add drag and drop"), onDropped = { over.complete(Unit) }, onNotStarted = { told += it })
+      over.await()
+      val said = "“Fix paste into composer” is no longer there, so nothing was handed over. Nothing was sent to the agent."
+      assertEquals(listOf(said), told.toList())
+      assertEquals(said, f.session.startProblem.value)
+      assertTrue(f.prompts.isEmpty() && f.store.transcript(f.id).isEmpty())
+      assertEquals(null to null, f.thread().continues to f.thread().continuesTitle)
+      assertEquals("New thread", f.thread().title)
+      // Pressed again, the message starts the thread by itself.
+      f.session.send("now add drag and drop")
+      assertEquals(listOf("now add drag and drop"), f.prompts.toList())
+    }
+  }
+
+  @Test
+  fun `the worktree is named from what was typed and starts from the branch of the other thread, which the agent is told`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val repo = gitRepo(real.resolve("code").resolve("app"))
+      git(repo, "branch", "j3/paste-fix")
+      val f = fixture(background, repo.toString(), WorktreeManager(real.resolve("worktrees")), worktreeFrom = "j3/paste-fix")
+      f.session.send("Add drag and drop")
+      assertEquals("j3/add-drag-and-drop", f.thread().branch)
+      assertEquals(handed("j3/paste-fix") + "\n\nAdd drag and drop", f.prompts.single())
+      assertEquals("Add drag and drop", f.thread().title)
+    }
+  }
+}
