@@ -117,6 +117,8 @@ data class ChatState(
   val loading: Boolean = false,
   /** Why the thread could not be read; null when it was. The tab says it in place of the conversation. */
   val readProblem: String? = null,
+  /** The head and block of a project that has had no thread yet; null otherwise. */
+  val firstSteps: FirstStepsState? = null,
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -192,6 +194,10 @@ class ChatViewModel(
   private val worktrees: WorktreeManager = WorktreeManager(),
   /** Called after the thread moved to another project folder, off the UI thread. */
   private val projectChanged: () -> Unit = {},
+  /** What j3 keeps about first steps; null for a view that draws none. */
+  private val firstSteps: j3.projects.FirstSteps? = null,
+  /** The clone that a tab may be about. */
+  private val cloneTab: kotlinx.coroutines.flow.StateFlow<j3.projects.CloneTabState?> = MutableStateFlow(null),
 ) {
   /** What `j3.json` declares for the thread, read for the folder [workDir] the thread worked in then. Off the UI thread. */
   private class Quick(val workDir: String, val scratch: Boolean, val actions: j3.actions.ProjectActions?, val stamp: String?)
@@ -202,8 +208,20 @@ class ChatViewModel(
   private val quickQueue = Dispatchers.IO.limitedParallelism(1)
 
   /** What the row above an empty thread needs to know about the thread's folder; asked of the file system and git, off the UI thread. */
-  private class RowFacts(val path: String, val scratch: Boolean, val isRepository: Boolean, val branches: List<String>)
+  private class RowFacts(val path: String, val scratch: Boolean, val isRepository: Boolean, val branches: List<String>, val current: String? = null)
   @Volatile private var rowFacts: RowFacts? = null
+
+  // The first steps of a project that has had no thread yet. Declared before the listeners below, which read them.
+  /** Whether the block is drawn: decided off the UI thread with [rowFacts]. */
+  @Volatile private var noThreadYet = false
+  /** What j3 found in the folder [lookFor], as far as it has looked. */
+  @Volatile private var look: j3.projects.FirstLook? = null
+  @Volatile private var lookFor: String? = null
+  @Volatile private var addedAt: Long? = null
+  @Volatile private var initProblem: String? = null
+  private var lookJob: Job? = null
+  /** The folder whose finished clone this view has taken: its thread was read again, and started if that was asked. */
+  @Volatile private var cloneTaken: String? = null
   /** Changes made in the row happen one at a time, in the order they were asked for. */
   private val rowQueue = Dispatchers.IO.limitedParallelism(1)
 
@@ -275,7 +293,15 @@ class ChatViewModel(
     scope.launch(rowQueue) {
       loadRowFacts()
       tidyRow()
+      decideFirstSteps()
       refresh()
+    }
+    // The clone of the folder: drawn as it goes, and taken when it is done.
+    scope.launch {
+      cloneTab.collect { clone ->
+        refresh()
+        if (clone?.done == true) launch(rowQueue) { afterClone(clone) }
+      }
     }
     reloadQuick()
     // The thread gets its worktree with its first message: the scripts are then the ones of that folder.
@@ -300,6 +326,11 @@ class ChatViewModel(
    */
   private fun checkFolder() {
     val thread = store.get(threadId) ?: return
+    // A folder that a clone is making, or failed to make, is not one that went: the tab says what the clone does.
+    if (cloneOf(thread.projectPath) != null) {
+      if (gone != null) { gone = null; refresh() }
+      return
+    }
     val found = runCatching {
       val exists = Files.isDirectory(Path.of(thread.workDir))
       val branch = thread.branch
@@ -465,6 +496,8 @@ class ChatViewModel(
     if (_state.value.readProblem != null) return false
     // A thread whose agent is gone takes no message: nobody would answer.
     if (missingAgentNow()) return false
+    // A thread whose folder a clone is still making takes none: there is no folder to start the agent in.
+    if (store.get(threadId)?.let { cloneOf(it.projectPath) } != null) return false
     // A settled or deleted thread takes none either: the caller keeps what was typed, and nothing is cleared.
     if (store.get(threadId).let { it == null || it.state == ThreadState.SETTLED }) return false
     if (steer) {
@@ -489,6 +522,13 @@ class ChatViewModel(
     val sent = j3.review.sendPending(session, comments, threadId, text, attachments, steer)
     // The session has the message from here on; what was typed is no longer a draft.
     if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) flushDraft("")
+    // The project has its first thread: the first steps go, for good.
+    if (sent != j3.review.Sent.NOTHING && noThreadYet) {
+      noThreadYet = false
+      lookJob?.cancel()
+      val key = store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }
+      if (key != null && firstSteps != null) scope.launch(Dispatchers.IO) { firstSteps.markStarted(key) }
+    }
     return sent != j3.review.Sent.NOTHING
   }
 
@@ -703,7 +743,8 @@ class ChatViewModel(
     val path = thread.projectPath
     val scratch = Scratch.isScratch(path)
     val repository = !scratch && runCatching { worktrees.isRepository(path) }.getOrDefault(false)
-    rowFacts = RowFacts(path, scratch, repository, if (repository) runCatching { worktrees.branches(path) }.getOrDefault(emptyList()) else emptyList())
+    rowFacts = RowFacts(path, scratch, repository, if (repository) runCatching { worktrees.branches(path) }.getOrDefault(emptyList()) else emptyList(),
+                        if (repository) runCatching { worktrees.currentBranch(path) }.getOrNull() else null)
   }
 
   /** True once the thread has a message, or is about to: from then on where it works and who answers stay as they are. */
@@ -888,6 +929,88 @@ class ChatViewModel(
 
   private fun now() = System.currentTimeMillis() / 1000
 
+  /**
+   * "Get a tour": puts [TOUR_PROMPT] in the box and sets Plan mode. Nothing is sent and no agent is started: the
+   * user presses Start.
+   */
+  fun takeTour() {
+    ComposerRequests.type(threadId, TOUR_PROMPT)
+    selectPermissionMode(PermissionMode.PLAN)
+  }
+
+  /**
+   * "Initialise git…", after the user said yes: `git init` in the project folder and nothing else (no commit, no
+   * template copied), then the block is read again. Why it failed is said in the block.
+   */
+  fun initGit(): Job = scope.launch(rowQueue) {
+    val thread = store.get(threadId) ?: return@launch
+    initProblem = null
+    val run = try {
+      j3.git.runProcess(thread.projectPath, listOf("git", "init", "--quiet", "--template="), 30, mapOf("GIT_TERMINAL_PROMPT" to "0"))
+    }
+    catch (_: j3.git.GitUnavailable) {
+      null
+    }
+    if (run == null || !run.ok) {
+      initProblem = "git init failed: " + (run?.let { j3.projects.cloneFailure(it.errors) ?: it.reason() } ?: "git was not found.")
+      refresh()
+      return@launch
+    }
+    loadRowFacts()
+    tidyRow()
+    decideFirstSteps()
+    refresh()
+    try { projectChanged() } catch (_: Exception) {}
+  }
+
+  /** Looks at the folder again, after something the user did there (`j3.json` written). */
+  fun lookAgain(): Job = scope.launch(rowQueue) {
+    decideFirstSteps()
+    refresh()
+  }
+
+  /** Whether a clone into [path] is under way or failed: the folder is the clone's, not one that went. */
+  private fun cloneOf(path: String): j3.projects.CloneTabState? = cloneTab.value?.takeIf { it.folder == path.trimEnd('/') && !(it.done && cloneTaken == it.folder) }
+
+  /**
+   * Decides whether the block is drawn, and starts the look at the folder when it is. Reads files: on [rowQueue],
+   * after [loadRowFacts].
+   */
+  private fun decideFirstSteps() {
+    val steps = firstSteps ?: return
+    val thread = store.get(threadId) ?: return
+    val facts = rowFacts
+    val key = thread.projectPath.trimEnd('/').ifEmpty { "/" }
+    val shown = facts != null && facts.path == thread.projectPath && !facts.scratch && !hasMessages(thread, store.transcript(threadId)) &&
+                steps.hasNoThreadYet(key, store.list())
+    noThreadYet = shown
+    addedAt = if (shown) steps.addedAt(key) else null
+    lookJob?.cancel()
+    look = null
+    lookFor = null
+    // While a clone runs the folder is not there to look at.
+    if (!shown || cloneOf(thread.projectPath)?.done == false) return
+    lookFor = thread.projectPath
+    lookJob = scope.launch { j3.projects.firstLook(Path.of(thread.projectPath), thread.agentId).collect { look = it; refresh() } }
+  }
+
+  /** The clone into this thread's folder is done: the folder is read as any project's, and the thread starts when that was asked. On [rowQueue]. */
+  private fun afterClone(clone: j3.projects.CloneTabState) {
+    val thread = store.get(threadId) ?: return
+    if (thread.projectPath.trimEnd('/') != clone.folder || cloneTaken == clone.folder) return
+    cloneTaken = clone.folder
+    loadRowFacts()
+    tidyRow()
+    decideFirstSteps()
+    refresh()
+    if (!clone.startAfter) return
+    // In this checkout, with what the box holds.
+    applyRowChange(reload = false) { now -> if (now.wantsWorktree) RowChange({ it.copy(wantsWorktree = false, baseBranch = null) }) else null }
+    val draft = fullDraft()
+    if (draft.text.isBlank() && draft.attachments.isEmpty()) return
+    if (send(draft.text, draft.attachments)) ComposerRequests.type(threadId, "")
+  }
+
   /** Answers the agent's open question. Null [answers] dismiss it without an answer. */
   fun answerQuestion(key: String, answers: Map<String, List<String>>?): Boolean {
     // Not while the thread could not be read: the question shown may not be the one that waits.
@@ -998,10 +1121,24 @@ class ChatViewModel(
       newThread = if (thread == null || facts == null) null else newThreadChoices(
         thread, hasMessages(thread, all), projects(), facts.isRepository, facts.branches, facts.scratch,
         if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
-      ),
+      ).copy(checkoutBranch = facts.current),
       takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },
+      firstSteps = thread?.let { firstStepsOf(it, all) },
+    )
+  }
+
+  /** The head and block of [thread], while its project has had no thread, or while a clone makes its folder. */
+  private fun firstStepsOf(thread: J3Thread, all: List<TranscriptItem>): FirstStepsState? {
+    val clone = cloneOf(thread.projectPath)
+    if (!noThreadYet && clone == null) return null
+    if (hasMessages(thread, all)) return null
+    val path = thread.projectPath.trimEnd('/')
+    return FirstStepsState(
+      name = path.substringAfterLast('/').ifEmpty { path }, folder = j3.projects.homeAsTilde(path),
+      added = addedAt?.let { j3.projects.addedWhen(it, System.currentTimeMillis()) },
+      look = look?.takeIf { lookFor == thread.projectPath && clone == null }, clone = clone, initProblem = initProblem,
     )
   }
 }

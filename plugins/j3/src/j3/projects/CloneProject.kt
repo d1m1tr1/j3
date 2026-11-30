@@ -91,7 +91,8 @@ fun cloneCommand(target: CloneTarget.Ok, credentialHelpers: List<String> = empty
   listOf("-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false") +
   // An empty value first empties the list, so only the helpers named here are asked.
   (if (credentialHelpers.isEmpty()) emptyList() else (listOf("") + credentialHelpers).flatMap { listOf("-c", "credential.helper=$it") }) +
-  listOf("clone", "--template=", "--no-checkout", "--no-recurse-submodules", "--", target.url, target.folder.toString())
+  // `--progress`: git says how far it is even with no terminal, on its error stream ([cloneProgress]).
+  listOf("clone", "--template=", "--no-checkout", "--no-recurse-submodules", "--progress", "--", target.url, target.folder.toString())
 
 /**
  * What every git command of a clone runs with: no question on a terminal, no transport but those of the accepted
@@ -210,10 +211,12 @@ suspend fun cloneProject(
   listConfig: List<String> = LIST_CONFIG,
   /** Gives the user's credential helpers, asked in the folder given. It is never handed [environment]. */
   helpers: (dir: String) -> List<String> = { credentialHelpers(it) },
+  /** Told how far the clone is, from what git writes ([cloneProgress]), on the thread that reads it. */
+  progress: (CloneProgress) -> Unit = {},
 ): CloneOutcome {
   val folders = CloneFolders()
   try {
-    return runInterruptible(Dispatchers.IO) { cloneBlocking(target, environment, command, timeoutSeconds, folders, listConfig, helpers).also { folders.outcome = it } }
+    return runInterruptible(Dispatchers.IO) { cloneBlocking(target, environment, command, timeoutSeconds, folders, listConfig, helpers, progress).also { folders.outcome = it } }
   }
   catch (e: kotlinx.coroutines.CancellationException) {
     // Cancelled in the moment the clone was done: nobody will get the folder, so it goes like any cancelled clone's.
@@ -228,7 +231,7 @@ private val LIST_CONFIG = listOf("git", "config", "--name-only", "--list")
 /** [given] is the environment of the caller. The clone's own settings come after it and win: nothing in [given] can undo them. */
 private fun cloneBlocking(
   target: CloneTarget.Ok, given: Map<String, String>, command: List<String>?, timeoutSeconds: Long, folders: CloneFolders, listConfig: List<String>,
-  helpers: (String) -> List<String>,
+  helpers: (String) -> List<String>, progress: (CloneProgress) -> Unit,
 ): CloneOutcome {
   val environment = given + CLONE_ENVIRONMENT
   val root = target.folder.parent
@@ -252,8 +255,15 @@ private fun cloneBlocking(
     val folder = target.folder.toString()
     // The helpers are read from the user's own configuration, by a command of its own; the clone does not see that
     // configuration, and what the caller passed has no say in where it is.
+    // The newest few hundred characters of git's error stream are enough for its last progress line.
+    val heard = StringBuilder()
     val clone = runProcess(
       root.toString(), command ?: (listOf("git") + cloneCommand(target, helpers(root.toString()))), timeoutSeconds, environment, unset = CLONE_UNSET,
+      onErrors = { bytes, count ->
+        heard.append(String(bytes, 0, count, Charsets.UTF_8))
+        if (heard.length > 2_000) heard.delete(0, heard.length - 1_000)
+        cloneProgress(heard.toString())?.let(progress)
+      },
     )
     if (!clone.ok) return failed(clone)
     // A stand-in command (tests, the dev command) has made no repository to check out.
@@ -338,7 +348,12 @@ class ProjectCloner(private val scope: kotlinx.coroutines.CoroutineScope) {
    * Starts [clone] for [target] with its line on show. When it is done, [onDone] makes the folder a project; a
    * cancel that comes after that point is too late. False, and nothing starts, while another clone is not over.
    */
-  fun start(target: CloneTarget.Ok, clone: suspend () -> CloneOutcome = { cloneProject(target) }, onDone: suspend (Path) -> Unit): Boolean = synchronized(lock) {
+  fun start(
+    target: CloneTarget.Ok, clone: suspend () -> CloneOutcome = { cloneProject(target) },
+    /** Told why the clone failed, or that it was cancelled ([CLONE_CANCELLED]). */
+    onFailed: (String) -> Unit = {},
+    onDone: suspend (Path) -> Unit,
+  ): Boolean = synchronized(lock) {
     if (job?.isCompleted == false) return false
     val mine = ++number
     val name = target.folder.fileName.toString()
@@ -353,16 +368,21 @@ class ProjectCloner(private val scope: kotlinx.coroutines.CoroutineScope) {
             onDone(outcome.folder)
             say(null)
           }
-          is CloneOutcome.Failed -> say(CloneNotice(name, outcome.reason))
+          is CloneOutcome.Failed -> {
+            say(CloneNotice(name, outcome.reason))
+            onFailed(outcome.reason)
+          }
         }
       }
       catch (e: kotlinx.coroutines.CancellationException) {
         // Cancelled: git was stopped and the folder removed before this.
         say(null)
+        onFailed(CLONE_CANCELLED)
         throw e
       }
       catch (e: Exception) {
         say(CloneNotice(name, e.message ?: e.javaClass.simpleName))
+        onFailed(e.message ?: e.javaClass.simpleName)
       }
     }
     true

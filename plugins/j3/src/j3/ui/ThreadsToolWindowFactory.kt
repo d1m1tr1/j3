@@ -263,7 +263,13 @@ internal class ThreadsController(private val project: Project, private val scope
     val seen = chooser.pick(chosen, front = front)
     refresh()
     scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
-    if (bring && chosen != null) scope.launch(Dispatchers.IO) { bringForward(chosen, seen, front, tabs) }
+    if (bring && chosen != null) scope.launch(Dispatchers.IO) {
+      // A project that has had no thread opens its new-thread tab; any other brings its thread forward.
+      if (chosen != j3.repos.NO_PROJECT_FILTER && firstSteps.hasNoThreadYet(chosen, sessions.store.list())) {
+        if (chooser.seen().revision == seen.revision) firstTab.show(chosen)
+      }
+      else bringForward(chosen, seen, front, tabs)
+    }
   }
 
   /** Whether the thread with this folder as its project has no project, as the file system said once. */
@@ -322,6 +328,54 @@ internal class ThreadsController(private val project: Project, private val scope
 
   private val cloner = j3.projects.ProjectCloner(scope)
 
+  /** The clone a new-thread tab is about: drawn in that tab while it runs. */
+  val cloneTabs = j3.projects.CloneTabs()
+
+  /** When each project was added and which have had their first thread. */
+  val firstSteps = j3.projects.FirstSteps()
+
+  /** The command a clone of the dev command ran with, for Try again. */
+  @Volatile private var cloneCommandUsed: List<String>? = null
+
+  /** The new-thread tab of a project: brought forward when one is open, made otherwise; one at a time. */
+  private val firstTab = j3.projects.FirstTab(
+    openTabs = {
+      withContext(Dispatchers.EDT) {
+        if (project.isDisposed) emptyList()
+        else FileEditorManager.getInstance(project).let { manager -> (manager.selectedFiles.toList() + manager.openFiles).distinct() }.mapNotNull { (it as? ThreadVirtualFile)?.threadId }
+      }
+    },
+    threadOf = { sessions.store.get(it) },
+    isEmpty = { id -> sessions.store.get(id)?.let { !j3.projects.threadStarted(it) } == true && sessions.store.peekTranscript(id).none { it is j3.threads.TranscriptItem.UserMessage } },
+    create = { folder -> createThreadIn(folder).id },
+    open = { id ->
+      withContext(Dispatchers.EDT) { if (!project.isDisposed) open(id) }
+      // The caret in the prompt, also when the box is drawn only after this.
+      j3.ui.chat.ComposerRequests.insertWhenShown(id, "")
+    },
+  )
+
+  /** An empty thread in [folder] with what a new thread starts with; in this checkout. Not on the UI thread. */
+  private suspend fun createThreadIn(folder: String): j3.threads.J3Thread {
+    val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
+    val defaults = newThreadDefaults(sessions.store.list(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
+    return sessions.store.create(folder, defaults.agentId, defaults.modelId, "New thread", effortId = defaults.effortId, permissionMode = defaults.permissionMode)
+  }
+
+  /** Opens the new-thread tab of the project [folder], or brings it forward. Off the UI thread. */
+  fun showFirstTab(folder: String) {
+    scope.launch(Dispatchers.IO) { firstTab.show(folder) }
+  }
+
+  /** `Start after clone`, pressed or released in the tab of the clone into [folder]. */
+  fun setStartAfterClone(folder: String, on: Boolean) = cloneTabs.setStartAfter(folder, on)
+
+  /** Try again, in the tab of a clone into [folder] that failed or was cancelled. */
+  fun retryClone(folder: String) {
+    val url = cloneTabs.state.value?.takeIf { it.folder == folder }?.url ?: return
+    startClone(CloneTarget.Ok(url, java.nio.file.Path.of(folder)), cloneCommandUsed)
+  }
+
   /** The clone that is running, or the one that failed last; shown at the foot of the list. */
   val clone: StateFlow<CloneNotice?> = cloner.notice
 
@@ -370,12 +424,34 @@ internal class ThreadsController(private val project: Project, private val scope
    * Clones [target] on the side, with a line at the foot of the list while it runs. When it is done the folder is a
    * project and the one in front. One clone at a time: false when one is running. [command] is for the dev command.
    */
-  fun startClone(target: CloneTarget.Ok, command: List<String>? = null): Boolean =
-    cloner.start(target, clone = { cloneProject(target, command = command) }) { folder ->
-      J3Projects().add(folder.toString())
+  fun startClone(target: CloneTarget.Ok, command: List<String>? = null): Boolean {
+    // One clone at a time: the tab of the one that runs is not taken over.
+    if (cloner.notice.value?.let { it.problem == null } == true) return false
+    val folder = target.folder.toString()
+    cloneCommandUsed = command
+    // Said before the clone can say anything; taken back when it does not start.
+    cloneTabs.begin(folder, target.url)
+    val started = cloner.start(
+      target, clone = { cloneProject(target, command = command, progress = { cloneTabs.progress(folder, it) }) },
+      onFailed = { cloneTabs.failed(folder, it) },
+    ) { done ->
+      J3Projects().add(done.toString())
       project.service<RootAttacher>().sync()
-      showProject(folder.toString())
+      cloneTabs.done(folder)
+      showProject(done.toString(), bring = false)
     }
+    if (!started) {
+      cloneTabs.failed(folder, "Another repository is being cloned.")
+      return false
+    }
+    // The tab opens at once: the prompt can be written while the clone runs.
+    scope.launch(Dispatchers.IO) {
+      firstSteps.added(folder)
+      withContext(Dispatchers.EDT) { showProject(folder, bring = false) }
+      firstTab.show(folder)
+    }
+    return true
+  }
 
   /** Stops the clone that is running, or takes away the line about one that failed. */
   fun cancelClone() = cloner.cancel()
@@ -383,11 +459,22 @@ internal class ThreadsController(private val project: Project, private val scope
   /** A folder picked here becomes the project in front; its first thread is one click on New away. */
   private fun chooseFolder() {
     val folder = FileChooser.chooseFile(FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Add Project"), project, null) ?: return
-    // The chooser is the UI's; the project list is a file, and the roots ask the file system.
+    addFolder(folder.path)
+  }
+
+  /**
+   * Makes [folder] a project and opens its new-thread tab, the chooser and every window on it. The chooser is the
+   * UI's; the project list is a file, and the roots ask the file system: this is done off the UI thread.
+   */
+  fun addFolder(folder: String) {
     scope.launch(Dispatchers.IO) {
-      J3Projects().add(folder.path)
+      J3Projects().add(folder)
       project.service<RootAttacher>().sync()
-      showProject(folder.path.trimEnd('/'))
+      val path = J3Projects.normalise(folder)
+      firstSteps.added(path)
+      withContext(Dispatchers.EDT) { showProject(path, bring = false) }
+      // The new-thread tab of the project, with the caret in the prompt.
+      firstTab.show(path)
     }
   }
 

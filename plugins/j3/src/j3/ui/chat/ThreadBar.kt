@@ -135,6 +135,12 @@ class ThreadTabActions(
   val initSubmodules: () -> Unit = {},
   /** Stops that command. */
   val stopSubmodules: () -> Unit = {},
+  /** What the first steps of a project just added do. */
+  val firstSteps: FirstStepsActions = FirstStepsActions(),
+  /** Cancel, Try again and `Start after clone` for the clone into the folder given. */
+  val cancelClone: () -> Unit = {},
+  val retryClone: (String) -> Unit = {},
+  val startAfterClone: (String, Boolean) -> Unit = { _, _ -> },
 )
 
 /**

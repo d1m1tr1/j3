@@ -149,3 +149,27 @@ fun firstStepRows(look: FirstLook): List<StepRow> {
   rows += StepRow(Step.FILES, "Look around in Files", listOf(StepSpan(files)), "Opens the Files window on this $where")
   return rows
 }
+
+/**
+ * The head and the block of a new-thread tab of a project that has had no thread yet. [name] is the project's,
+ * [folder] its folder with the home as `~`, [added] when it was added (`Added just now`; null when not known),
+ * [look] what j3 found (null while a clone runs), [clone] the clone of the folder while there is one to say, and
+ * [initProblem] why `Initialise git…` failed.
+ */
+data class FirstStepsState(
+  val name: String, val folder: String, val added: String?, val look: FirstLook?, val clone: j3.projects.CloneTabState? = null, val initProblem: String? = null,
+)
+
+/** Every colour of words of the first steps on its ground, in the theme [dark]: for the states sheet and its test. */
+fun firstStepsInks(dark: Boolean): List<j3.ui.Ink> {
+  fun of(shade: j3.ui.Shade) = if (dark) shade.dark else shade.light
+  val panel = of(j3.ui.J3Palette.panel)
+  return listOf(
+    j3.ui.Ink("heading", of(j3.ui.J3Palette.text), panel), j3.ui.Ink("added line", of(j3.ui.J3Palette.dim), panel),
+    j3.ui.Ink("folder", of(j3.ui.J3Palette.soft), panel), j3.ui.Ink("link of What j3 found", of(j3.ui.J3Palette.link), panel),
+    j3.ui.Ink("second line of a step", of(j3.ui.J3Palette.dim), panel), j3.ui.Ink("step under the pointer", of(j3.ui.J3Palette.text), of(j3.ui.J3Palette.hover)),
+    j3.ui.Ink("last line", of(j3.ui.J3Palette.disabledText), panel), j3.ui.Ink("line of a folder without git", of(j3.ui.J3Palette.text), of(j3.ui.J3Palette.warnGround)),
+    j3.ui.Ink("Start after clone pressed", of(j3.ui.J3Palette.text), of(j3.ui.J3Palette.selection)),
+    j3.ui.Ink("box words", of(j3.ui.J3Palette.boxDim), of(j3.ui.J3Palette.hover)),
+  )
+}

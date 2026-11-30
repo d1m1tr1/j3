@@ -56,6 +56,14 @@ object J3Palette {
   /** The ground of the mark of a thread that needs the user; its text is [amber]. */
   val amberGround = Shade(0xFBEFD0, 0x4A3D1C)
 
+  /** The line about a folder without git: its outline, its ground, its mark (the board `Plain`). */
+  val warnLine = Shade(0xE0C46C, 0x5E4D2A)
+  val warnGround = Shade(0xFDF6E3, 0x2D2718)
+  val warnMark = Shade(0x9A6700, 0xE0A84E)
+
+  /** Dim words in the box of the composer (`in`, `on`, `· no git…`): [dim] is too light on the box's ground in the light theme. */
+  val boxDim = Shade(0x5E6270, 0x9DA0A8)
+
   /** The colours of the dots of the projects. A project has one of them, by its name: see [projectColor]. */
   val projects = listOf(
     Shade(0x2E7D32, 0x7EC482), Shade(0x9A6700, 0xF2C55C), Shade(0x2F5BD3, 0xA8C4FF), Shade(0xC62828, 0xF08C8C),

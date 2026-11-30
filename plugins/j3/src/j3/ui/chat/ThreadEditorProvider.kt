@@ -29,7 +29,9 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
                               agentNames = AgentDefinitions.all().map { it.name }, agents = AgentDefinitions.all(), allAgents = AgentDefinitions::all, agentsChanged = AgentDefinitions.revision,
                               // The switcher's own list, kept by the thread list's controller: no file system here.
                               projects = { project.service<j3.ui.ThreadsController>().projectChoices() },
-                              projectChanged = { project.service<j3.projects.RootAttacher>().sync() })
+                              projectChanged = { project.service<j3.projects.RootAttacher>().sync() },
+                              firstSteps = project.service<j3.ui.ThreadsController>().firstSteps,
+                              cloneTab = project.service<j3.ui.ThreadsController>().cloneTabs.state)
     component = chatPanel(model, project, threadFile.threadId)
   }
 

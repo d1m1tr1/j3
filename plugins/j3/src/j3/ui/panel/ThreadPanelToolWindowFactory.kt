@@ -459,6 +459,9 @@ internal class ThreadPanelController(private val project: Project, private val s
   fun selectedThreadId(): String? =
     placeSelection.actionThread(tabThread.value, project.service<j3.ui.ThreadsController>().projectFilter.value)
 
+  /** Brings [window] up. */
+  fun showWindow(window: j3.ui.windows.J3Window) = showToolWindow(window.id)
+
   private fun showToolWindow(id: String) {
     val manager = ToolWindowManager.getInstance(project)
     manager.invokeLater { manager.getToolWindow(id)?.show() }

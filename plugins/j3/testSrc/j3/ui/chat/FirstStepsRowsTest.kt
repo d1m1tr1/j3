@@ -101,4 +101,9 @@ class FirstStepsRowsTest {
     assertTrue(TOUR_PROMPT.contains("do not change anything"))
     assertFalse(TOUR_PROMPT.contains("\n"))
   }
+
+  @Test
+  fun `every colour of words of the first steps is readable on its ground in both themes`() {
+    for (dark in listOf(true, false)) for (ink in firstStepsInks(dark)) assertTrue(ink.readable, ink.line())
+  }
 }

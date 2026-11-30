@@ -200,9 +200,13 @@ fun Composer(
   state: ChatState, model: ChatViewModel, chooseFiles: (() -> List<Path>)? = null,
   /** Since when the card of the request Enter is for has been seen, as [System.nanoTime] in milliseconds; null while it is not seen. */
   approvalSeenSince: () -> Long? = { null },
+  /** Presses or releases `Start after clone` in the tab of a clone. */
+  startAfterClone: (Boolean) -> Unit = {},
 ) {
   val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
+  // While a clone makes the folder there is nothing to attach from it and no place to start in.
+  val clone = state.firstSteps?.clone
   // When the box was last touched, for Enter on a request: see below, where the keys are read.
   var quietSince by remember { mutableStateOf(monotonicMs()) }
   fun touched() {
@@ -305,6 +309,8 @@ fun Composer(
     touched()
     // Nobody would answer: what was typed stays in the box.
     if (state.missingAgent != null) return
+    // The folder is still being cloned: the thread starts when it is there, by itself when that was pressed.
+    if (clone != null) return
     // No agent is started where there is no folder: what was typed stays in the box.
     if (state.gone != null) {
       refusal = "Not sent: this thread's folder is gone."
@@ -493,7 +499,7 @@ fun Composer(
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     // Where the thread works and who answers can be chosen until its first message. After that the tab's info line says it.
-    state.newThread?.takeIf { !it.locked }?.let { NewThreadRow(it, model) }
+    state.newThread?.takeIf { !it.locked }?.let { NewThreadRow(it, model, cloning = clone != null) }
     if (state.comments.isNotEmpty()) {
       // Review comments made in diffs and editors; they go out with the next message.
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -602,18 +608,30 @@ fun Composer(
     // One row, which never wraps. In a very narrow box the switch is one word. The pictures, the switch and the main button keep their width. The two names
     // share what is left, the mode the larger part: in a narrow box the name of the model is cut first, with `…`.
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-      if (chooseFiles != null) IconBox("Attach a file or picture", onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null) { ink -> clipGlyph(ink) }
+      if (chooseFiles != null) IconBox("Attach a file or picture", onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null && clone == null) { ink -> clipGlyph(ink) }
       if (switch != null) PlanSwitch(switch, compact) { model.togglePlan() }
       // In plan mode the agent changes nothing: there is no permission to choose.
       Box(Modifier.weight(3f), contentAlignment = Alignment.CenterStart) { if (switch != true) PermissionsButton(state, model) }
-      Box(Modifier.weight(2f), contentAlignment = Alignment.CenterEnd) { ModelPicker(state, model, pickerOpen) { pickerOpen = it } }
+      // While a clone runs the row ends with its toggle, as the board `Clone` draws it.
+      if (clone == null || clone.problem != null) Box(Modifier.weight(2f), contentAlignment = Alignment.CenterEnd) { ModelPicker(state, model, pickerOpen) { pickerOpen = it } }
       if (controls.stop) IconBox("Stop the turn (⌘.)", onClick = { model.stop() }, ink = j3.ui.shadeColor(j3.ui.J3Palette.red)) { ink -> stopGlyph(ink) }
       controls.steer?.let { enabled ->
         QuietButton("Send now and redirect the running turn (⌘⏎)", onClick = { send(steer = true) }, enabled = enabled) {
           Text("Steer", maxLines = 1, softWrap = false, color = if (enabled) colors.text.normal else colors.text.disabled)
         }
       }
-      when (controls.main) {
+      if (clone != null) {
+        // The thread can start only when the folder is there: by itself then, when that was asked.
+        if (clone.problem == null) {
+          if (clone.startAfter) Text("Starts when the clone is done", color = j3.ui.shadeColor(j3.ui.J3Palette.boxDim), fontSize = 12.sp, maxLines = 1, softWrap = false)
+          SmallButton("Start after clone", "Start this thread by itself when the clone is done", pressed = clone.startAfter) {
+            // What is in the box is what starts: it is written now, not half a second later.
+            model.flushDraft(input.text.toString(), attachments)
+            startAfterClone(!clone.startAfter)
+          }
+        }
+      }
+      else when (controls.main) {
         MainButton.SEND -> RoundButton("Send (⏎)", controls.mainEnabled, onClick = { send() }) { ink -> sendGlyph(ink) }
         MainButton.QUEUE -> RoundButton("Queue: send when the turn ends (⏎)", controls.mainEnabled, onClick = { send() }) { ink -> queueGlyph(ink) }
       }

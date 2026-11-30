@@ -29,6 +29,8 @@ import j3.threads.ThreadState
 import j3.sessions.ThreadSessions
 import j3.threads.TranscriptItem
 import j3.ui.chat.ThreadFiles
+import j3.ui.chat.ThreadVirtualFile
+import kotlinx.coroutines.flow.last
 import j3.ui.chat.openDiff
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.CoroutineScope
@@ -347,6 +349,7 @@ internal class DevCommands : ProjectActivity {
                      found.groups.joinToString("; ") { group -> "${group.title}=" + group.rows.map { "${it.title} | ${it.subtitle}" } })
           }
           "clone" -> clone(project)
+          "added" -> added(project)
           "pin" -> {
             // Three Replay threads: one pinned and idle, one pinned and settled, one plain. The list shows the first
             // under Pinned, and the settled one keeps a pin mark.
@@ -2033,6 +2036,131 @@ internal class DevCommands : ProjectActivity {
            "files=${state?.branchScope?.problem ?: state?.branchScope?.files?.map { it.path }} tab=[${tab?.substringBefore(" push=")}]"
   }
 
+  private fun devAddedMarker() = J3Paths.home().resolve("dev-added.marker")
+  private fun devAdded() = J3Paths.home().resolve("added")
+
+  /** git for the fixtures of `added`: an identity of its own, no signing, no hooks. */
+  private fun addedGit(folder: java.nio.file.Path, vararg args: String): Boolean = devGitOk(folder, "-c", "core.hooksPath=/dev/null", *args)
+
+  /**
+   * After adding a project (the boards of `docs/design/2026-11-30-project-added/`): a git folder and a plain folder
+   * are added as the user adds them, a clone runs with a stand-in for git that says how far it is and then clones a
+   * local folder (no network), and a clone that fails. Each tab is drawn (`dev-tab-added-main`, `-plain`, `-clone`).
+   * The threads are Replay threads, opened before the folder is added, so the tab that adding opens is that one:
+   * one tab, not two. Nothing is sent to any agent; `Start after clone` is pressed and released before the clone ends.
+   */
+  private suspend fun added(project: Project) {
+    val controller = project.service<j3.ui.ThreadsController>()
+    val sessions = ThreadSessions.getInstance()
+    val root = devAdded()
+    val made = withContext(Dispatchers.IO) {
+      if (Files.exists(root) && !Files.exists(devAddedMarker())) return@withContext null
+      Files.createDirectories(root)
+      Files.writeString(devAddedMarker(), "made by the dev command added\n")
+      val app = root.resolve("sintick")
+      if (!Files.exists(app)) {
+        Files.createDirectories(app)
+        Files.writeString(app.resolve("README.md"), "sintick\n")
+        Files.writeString(app.resolve("Makefile"), "dev:\n\techo dev\ntest:\n\techo test\n")
+        Files.writeString(app.resolve("CLAUDE.md"), "Instructions of the fixture.\n")
+        addedGit(app, "init", "-q", "-b", "main") && addedGit(app, "add", "-A") && addedGit(app, "commit", "-q", "-m", "initial")
+        Files.writeString(app.resolve("README.md"), "sintick, changed\n")
+        Files.writeString(app.resolve("notes.txt"), "new\n")
+      }
+      val notes = root.resolve("notes")
+      if (!Files.exists(notes)) {
+        Files.createDirectories(notes)
+        for (i in 1..40) Files.writeString(notes.resolve("note-$i.md"), "# Note $i\n")
+        Files.writeString(notes.resolve("todo.txt"), "x\n")
+      }
+      val source = root.resolve("sources/deploy")
+      if (!Files.exists(source)) {
+        Files.createDirectories(source)
+        Files.writeString(source.resolve("compose.yaml"), "services: {}\n")
+        addedGit(source, "init", "-q", "-b", "main") && addedGit(source, "add", "-A") && addedGit(source, "commit", "-q", "-m", "initial")
+      }
+      Triple(app, notes, source)
+    }
+    if (made == null) {
+      LOG.info("j3 dev added: ${root} is there and was not made by this command; nothing done")
+      return
+    }
+    val (app, notes, source) = made
+    // Said at the end, together: the runner of dev commands takes the first line of a command as its end.
+    val said = ArrayList<String>()
+    /** A Replay thread on [folder], open in front: the tab that adding the folder brings forward. */
+    suspend fun replayTab(folder: java.nio.file.Path): String {
+      val thread = sessions.store.create(folder.toString(), AgentDefinitions.replay.id, null, "New thread")
+      rememberDevThread(thread.id)
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      return thread.id
+    }
+    suspend fun tabsOf(folder: java.nio.file.Path) = withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFiles.mapNotNull { (it as? ThreadVirtualFile)?.threadId }.count { sessions.store.get(it)?.projectPath == folder.toString() }
+    }
+    suspend fun lookLine(folder: java.nio.file.Path): String {
+      val look = j3.projects.firstLook(folder, AgentDefinitions.replay.id).last()
+      return "found=${j3.ui.chat.foundRows(look, "~/.j3/worktrees").map { "${it.label}: ${it.text}${it.detail?.let { d -> " $d" } ?: ""}" }} " +
+             "steps=${j3.ui.chat.firstStepRows(look).map { row -> row.title + " | " + row.line.joinToString("") { it.text } }} noGit=${j3.ui.chat.knownWithoutGit(look)}"
+    }
+    for ((folder, picture) in listOf(app to "added-main", notes to "added-plain")) {
+      val id = replayTab(folder)
+      controller.addFolder(folder.toString())
+      delay(4000)
+      val front = withContext(Dispatchers.EDT) { (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId }
+      said += ("j3 dev added ${folder.fileName}: tabs=${tabsOf(folder)} front=${front == id} chooser='${controller.currentProjectName()}' " +
+               "noThreadYet=${controller.firstSteps.hasNoThreadYet(folder.toString(), sessions.store.list())} ${lookLine(folder)}")
+      frameTab(project, picture, say = false)
+      if (folder == app) {
+        // Get a tour, as the click does: the prompt and Plan mode; nothing starts.
+        j3.ui.chat.ComposerRequests.type(id, j3.ui.chat.TOUR_PROMPT)
+        sessions.get(id).selectPermissionMode(j3.permissions.PermissionMode.PLAN)
+        delay(1000)
+        val thread = sessions.store.get(id)
+        said += ("j3 dev added tour: mode=${thread?.permissionMode} session=${thread?.sessionId} connection=${sessions.get(id).connectionFolder} items=${sessions.store.transcript(id).size}")
+        frameTab(project, "added-tour", say = false)
+        sessions.get(id).selectPermissionMode(j3.permissions.PermissionMode.SUPERVISED)
+      }
+    }
+    // A clone that runs: a stand-in for git says how far it is, waits, and clones the local folder.
+    val clones = root.resolve("clones")
+    val target = j3.projects.CloneTarget.Ok("file://$source", clones.resolve("sintick-deploy"))
+    val cloneId = replayTab(target.folder)
+    val command = listOf("/bin/sh", "-c", "printf 'Receiving objects:  62%% (31/50), 18.00 MiB | 2.00 MiB/s\\r' >&2; sleep 8; " +
+                                          "git -c core.hooksPath=/dev/null clone -q --template= 'file://$source' '${target.folder}'")
+    val started = controller.startClone(target, command)
+    delay(1500)
+    j3.ui.chat.ComposerRequests.type(cloneId, "Bring the staging compose file in line with production and list what differs")
+    delay(700)
+    controller.setStartAfterClone(target.folder.toString(), true)
+    delay(1500)
+    val running = controller.cloneTabs.state.value
+    said += ("j3 dev added clone: started=$started tabs=${tabsOf(target.folder)} progress='${running?.progress?.text}' startAfter=${running?.startAfter} foot='${controller.clone.value?.text}'")
+    frameTab(project, "added-clone", say = false)
+    // Released before the end: nothing starts.
+    controller.setStartAfterClone(target.folder.toString(), false)
+    withTimeoutOrNull(30_000) { while (controller.cloneTabs.state.value?.done != true) delay(200) }
+    delay(4000)
+    said += ("j3 dev added clone-done: done=${controller.cloneTabs.state.value?.done} readme=${Files.exists(target.folder.resolve("compose.yaml"))} " +
+             "project=${target.folder.toString() in J3Projects().list()} items=${sessions.store.transcript(cloneId).size} session=${sessions.store.get(cloneId)?.sessionId}")
+    frameTab(project, "added-cloned", say = false)
+    // A clone that fails: the toggle goes off, the prompt stays, the line says why.
+    val broken = j3.projects.CloneTarget.Ok("file://${root.resolve("sources/missing")}", clones.resolve("broken"))
+    val brokenId = replayTab(broken.folder)
+    controller.startClone(broken, listOf("/bin/sh", "-c", "sleep 2; echo 'fatal: repository not found' >&2; exit 128"))
+    delay(500)
+    j3.ui.chat.ComposerRequests.type(brokenId, "keep this prompt")
+    controller.setStartAfterClone(broken.folder.toString(), true)
+    withTimeoutOrNull(20_000) { while (controller.cloneTabs.state.value?.problem == null) delay(200) }
+    delay(1500)
+    val failed = controller.cloneTabs.state.value
+    said += ("j3 dev added clone-failed: problem='${failed?.problem}' startAfter=${failed?.startAfter} items=${sessions.store.transcript(brokenId).size} " +
+             "draft='${j3.ui.chat.Drafts().readDraft(brokenId).text}'")
+    frameTab(project, "added-failed", say = false)
+    for (line in said) LOG.info(line)
+    LOG.info("j3 dev added: done, pictures dev-tab-added-{main,plain,tour,clone,cloned,failed}.png")
+  }
+
   /**
    * Add Project's three ways and a clone, all inside one temporary folder that is removed at the end. The chooser
    * and the dialogs are windows of their own, which `frame` does not draw: what they offer is logged. A stand-in for
@@ -2316,6 +2444,17 @@ internal class DevCommands : ProjectActivity {
       j3.repos.RepoService.getInstance().ensure(J3Projects().list())
       removedMany = true
     }
+    // The folders of `added`, in the dev home only, and the projects they became.
+    var removedAdded = false
+    if (inDevHome && Files.exists(devAddedMarker())) {
+      val added = devAdded()
+      for (path in J3Projects().list()) if (liesIn(path, added.toString())) J3Projects().remove(path)
+      withContext(Dispatchers.IO) { if (!Files.isSymbolicLink(added) && liesIn(added.toString(), home)) added.toFile().deleteRecursively() }
+      Files.deleteIfExists(devAddedMarker())
+      j3.repos.RepoService.getInstance().ensure(J3Projects().list())
+      removedAdded = true
+    }
+    if (removedAdded) LOG.info("j3 dev dev-clean: the folders of added are removed")
     Files.deleteIfExists(devThreadsFile())
     if (removedMany) LOG.info("j3 dev dev-clean: the folder many of dev-many is removed")
     LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads, ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
@@ -3449,8 +3588,9 @@ internal class DevCommands : ProjectActivity {
       "buttons" -> { dark -> j3.ui.diff.buttonInks(dark) }
       "details" -> { dark -> j3.ui.details.detailsInks(dark) }
       "selects" -> { dark -> j3.ui.selectInks(dark) }
+      "added" -> { dark -> j3.ui.chat.firstStepsInks(dark) }
       else -> {
-        LOG.info("j3 dev states: no family '$family'; the families are buttons, details, selects")
+        LOG.info("j3 dev states: no family '$family'; the families are buttons, details, selects, added")
         return
       }
     }
@@ -3459,6 +3599,7 @@ internal class DevCommands : ProjectActivity {
         when (family) {
           "buttons" -> buttonStates(width)
           "selects" -> selectStates(width)
+          "added" -> addedStates(width)
           else -> StatesSheet.stack(detailsSamples().map { sample -> StatesSheet.compose(width, sample.height, whole = true) { j3.ui.details.DetailsView(sample.facts, sample.folded) } }, detailsSamples().map { "${it.name} · $width" })
         }
       }
@@ -3474,6 +3615,40 @@ internal class DevCommands : ProjectActivity {
       for (line in lines) if (line.startsWith("ERROR")) LOG.warn("j3 states $family: $line") else LOG.info("j3 states $family: $line")
     }
     LOG.info("j3 dev states $family: wrote dev-states-$family.png $size widths=${StatesSheet.WIDTHS} inks=${inks(true).size} underLimit=$under")
+  }
+
+  /** The head and block of a project just added in its three states (`Main`, `Plain`, `Clone`), in a panel [width] wide. On the UI thread only. */
+  private fun addedStates(width: Int): BufferedImage {
+    val main = j3.projects.FirstLook(
+      repos = j3.projects.Found.Value(listOf("backend", "web", "libs/proto")), notReady = j3.projects.Found.Value(listOf("libs/later")),
+      changed = j3.projects.Found.Value(j3.projects.Changed(2, listOf("web"))),
+      setup = j3.projects.Found.Value(mapOf(j3.setup.SetupGroup.INSTRUCTIONS to 3, j3.setup.SetupGroup.SKILLS to 12, j3.setup.SetupGroup.MCP to 2)),
+      commands = j3.projects.Found.Value(j3.projects.Commands(false, listOf("make dev", "make test"), listOf("Makefile"))), worktrees = j3.projects.Found.Value(true),
+      files = j3.projects.Found.Value(j3.projects.FileCount(120, false, "Go")),
+    )
+    val plain = j3.projects.FirstLook(
+      repos = j3.projects.Found.Value(emptyList()), notReady = j3.projects.Found.Value(emptyList()), changed = j3.projects.Found.Value(j3.projects.Changed(0, emptyList())),
+      setup = j3.projects.Found.Value(emptyMap()), commands = j3.projects.Found.Value(j3.projects.Commands(false, emptyList(), emptyList())),
+      worktrees = j3.projects.Found.Value(false), files = j3.projects.Found.Value(j3.projects.FileCount(41, false, "Markdown")),
+    )
+    val samples = listOf(
+      "main" to j3.ui.chat.FirstStepsState("sintick", "~/GolandProjects/sintick", "Added just now", main),
+      "plain" to j3.ui.chat.FirstStepsState("notes", "~/Documents/notes", "Added just now", plain),
+      "looking" to j3.ui.chat.FirstStepsState("sintick", "~/GolandProjects/sintick", "Added just now", j3.projects.FirstLook()),
+      "clone" to j3.ui.chat.FirstStepsState("sintick-deploy", "~/j3/sintick-deploy", null, null,
+                                             j3.projects.CloneTabState("/x", "file:///s", j3.projects.CloneProgress("Receiving objects", 62, "18 MB"), startAfter = true)),
+      "failed" to j3.ui.chat.FirstStepsState("sintick-deploy", "~/j3/sintick-deploy", null, null, j3.projects.CloneTabState("/x", "file:///s", problem = "repository not found")),
+    )
+    return StatesSheet.stack(samples.map { (_, first) ->
+      StatesSheet.compose(width, whole = true) {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
+          j3.ui.chat.FirstStepsHead(first)
+          first.clone?.let { j3.ui.chat.CloneCard(it, cancel = {}, retry = {}) }
+          j3.ui.chat.FirstStepsBlock(first, {}, j3.ui.chat.FirstStepsActions())
+          j3.ui.chat.FirstStepsFoot(first)
+        }
+      }
+    }, samples.map { "${it.first} · $width" })
   }
 
   /**

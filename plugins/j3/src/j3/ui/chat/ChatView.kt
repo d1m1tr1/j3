@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -93,6 +94,26 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       stopSubmodules = { j3.repos.RepoService.getInstance().inits.stop(threadId) },
       openDocument = { path, lookedIn, source, gone -> project.service<j3.ui.panel.ThreadPanelController>().openDocument(threadId, path, lookedIn, source, gone) },
       showChanges = { project.service<j3.ui.panel.ThreadPanelController>().showChangesWindow() },
+      // The first steps of a project just added: each fills the prompt or opens a window, none starts an agent.
+      firstSteps = FirstStepsActions(
+        step = { step ->
+          when (step) {
+            Step.TOUR -> model.takeTour()
+            Step.COMMANDS -> j3.actions.openProjectCommands(project, folder = { j3.sessions.ThreadSessions.getInstance().store.get(model.threadId)?.let { j3.actions.commandsFolders(it) } }) {
+              model.reloadQuick()
+              model.lookAgain()
+            }
+            Step.FILES -> project.service<j3.ui.panel.ThreadPanelController>().showWindow(j3.ui.windows.J3Window.FILES)
+          }
+        },
+        found = { link -> project.service<j3.ui.panel.ThreadPanelController>().showWindow(if (link == FoundLink.CHANGES) j3.ui.windows.J3Window.CHANGES else j3.ui.windows.J3Window.DETAILS) },
+        confirmInitGit = {
+          com.intellij.openapi.ui.Messages.showOkCancelDialog(project, INIT_GIT_QUESTION, "Initialise Git", "Initialise", "Cancel", null) == com.intellij.openapi.ui.Messages.OK
+        },
+      ),
+      cancelClone = { project.service<j3.ui.ThreadsController>().cancelClone() },
+      retryClone = { folder -> project.service<j3.ui.ThreadsController>().retryClone(folder) },
+      startAfterClone = { folder, on -> project.service<j3.ui.ThreadsController>().setStartAfterClone(folder, on) },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
@@ -126,6 +147,11 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   // The scripts of the folder may have changed while the user was in another window.
   val inFront = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
   LaunchedEffect(inFront) { if (inFront) model.reloadQuick() }
+  // A project that has had no thread yet, or whose folder a clone makes: the head, the box and what j3 found.
+  state.firstSteps?.let { first ->
+    FirstStepsTab(state, first, model, chooseFiles, tab)
+    return
+  }
   val sight = remember { ApprovalSight() }
   androidx.compose.runtime.CompositionLocalProvider(LocalApprovalSight provides sight) {
   ProvideChatMarkdown {
@@ -680,6 +706,21 @@ private fun DocumentsCardView(block: ChatBlock.Documents, workDir: String?, tab:
           }
         }
       }
+    }
+  }
+}
+
+/** The new-thread tab of a project just added, as the boards `Main`, `Plain` and `Clone` draw it. */
+@Composable
+private fun FirstStepsTab(state: ChatState, first: FirstStepsState, model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)?, tab: ThreadTabActions) {
+  Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.widthIn(max = 760.dp).fillMaxSize().padding(start = 32.dp, end = 32.dp, top = 28.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+      FirstStepsHead(first)
+      first.clone?.let { clone -> CloneCard(clone, cancel = tab.cancelClone, retry = { tab.retryClone(clone.folder) }) }
+      Composer(state, model, chooseFiles, startAfterClone = { on -> first.clone?.let { tab.startAfterClone(it.folder, on) } })
+      FirstStepsBlock(first, { model.initGit() }, tab.firstSteps)
+      Spacer(Modifier.weight(1f))
+      FirstStepsFoot(first)
     }
   }
 }

@@ -89,7 +89,7 @@ class CloneProjectTest {
     assertEquals(
       listOf(
         "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
-        "clone", "--template=", "--no-checkout", "--no-recurse-submodules", "--", "https://example.com/acme/postplan.git", root.resolve("postplan").toString(),
+        "clone", "--template=", "--no-checkout", "--no-recurse-submodules", "--progress", "--", "https://example.com/acme/postplan.git", root.resolve("postplan").toString(),
       ),
       cloneCommand(target),
     )

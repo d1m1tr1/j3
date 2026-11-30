@@ -172,4 +172,15 @@ class NewThreadRowTest {
     assertEquals(NewThreadStart("/code/site", "claude", true, "release"), started(listOf(last), null, j3.settings.NewThreadDefaults()))
     assertEquals(NewThreadStart("/code/app", "claude", false, null), started(listOf(last), "/code/app", j3.settings.NewThreadDefaults()))
   }
+
+  @Test
+  fun `the place is two fixed choices with git, the words this folder without, and waits for a clone`() {
+    assertEquals(PlaceParts(PlaceKind.CHOICE, on = "main"), placeParts(choices(thread()).copy(checkoutBranch = "main"), cloning = false))
+    // On a branch that cannot be told, the word and the branch are not drawn.
+    assertEquals(PlaceParts(PlaceKind.CHOICE), placeParts(choices(thread()), cloning = false))
+    assertEquals(PlaceParts(PlaceKind.CHOICE, from = true), placeParts(choices(thread(worktree = true)).copy(checkoutBranch = "main"), cloning = false))
+    assertEquals(PlaceParts(PlaceKind.THIS_FOLDER), placeParts(choices(thread(), isRepository = false, branches = emptyList()), cloning = false))
+    assertEquals(PlaceParts(PlaceKind.NONE), placeParts(choices(thread(project = "/s/x"), scratch = true), cloning = false))
+    assertEquals(PlaceParts(PlaceKind.CLONING), placeParts(choices(thread(), isRepository = false, branches = emptyList()), cloning = true))
+  }
 }

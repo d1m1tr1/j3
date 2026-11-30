@@ -455,6 +455,8 @@ internal fun runProcess(
    * killed. A git that writes is asked to end first: it then removes the lock files it holds. Zero kills at once.
    */
   gentleStopMs: Long = 0,
+  /** Told each piece of what the command writes to its error stream as it comes, on the thread that reads it. */
+  onErrors: ((ByteArray, Int) -> Unit)? = null,
 ): GitRun {
   run {
     val limited = alone && ALONE_HERE
@@ -532,6 +534,7 @@ internal fun runProcess(
           if (read < 0) break
           val room = MAX_ERROR_BYTES - keptErrors.size()
           if (room > 0) keptErrors.write(chunk, 0, minOf(read, room))
+          onErrors?.let { told -> try { told(chunk, read) } catch (_: Exception) {} }
         }
       }
       catch (_: IOException) {
