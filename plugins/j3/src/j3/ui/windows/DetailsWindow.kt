@@ -118,6 +118,18 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         openSetupFolder = { facts.setup?.folder?.let { revealFolder(it) } },
         manageSetup = { facts.setup?.cli?.let { cli -> threadId?.let { controller.openTerminal(it, cli, cli) } } },
         readSetupAgain = { again++ },
+        // Each is the user's click, for the thread whose line was drawn. The files are copied off the UI thread; what
+        // is said afterwards names files and counts them, and nothing else.
+        copySetupFiles = { names ->
+          facts.threadId?.let { id ->
+            setupCopy(project, id, names, always = false) { again++ }
+          }
+        },
+        alwaysCopySetupFiles = { names ->
+          facts.threadId?.let { id ->
+            setupCopy(project, id, names, always = true) { again++ }
+          }
+        },
         askUsage = controller.actions.askUsage,
         compareSnapshot = controller.actions.compareSnapshot,
         restoreSnapshot = controller.actions.restoreSnapshot,
@@ -204,6 +216,37 @@ internal fun openSetupText(project: Project, asked: j3.setup.SetupFile, moved: (
       val shown = com.intellij.testFramework.LightVirtualFile(read.name, read.text).apply { isWritable = false }
       shown.putUserData(SETUP_ROW, asked.file)
       manager.openFile(shown, true)
+    }
+  }
+}
+
+/**
+ * The two buttons of the line about setup files, for the thread [threadId] as it is now: `Copy now` copies [names]
+ * from its project folder into its worktree, and with [always] they are listed in the project's `j3.json`. Off the
+ * UI thread; [done] runs on it afterwards. A thread that has no worktree any more gets nothing.
+ */
+private fun setupCopy(project: com.intellij.openapi.project.Project, threadId: String, names: List<String>, always: Boolean, done: () -> Unit) {
+  val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+  application.executeOnPooledThread {
+    val thread = j3.sessions.ThreadSessions.getInstance().store.get(threadId)
+    val worktree = thread?.worktreePath
+    val said: Pair<String, Boolean>? = when {
+      thread == null || worktree == null -> null
+      always -> j3.ui.details.alwaysCopySetupFiles(thread.projectPath, names)?.let { it to true } ?: (j3.ui.details.alwaysSaid(names.count { it in j3.ui.details.SETUP_FILES }) to false)
+      else -> try {
+        j3.ui.details.copyNowProblem(j3.ui.details.copySetupFiles(thread.projectPath, worktree, names))?.let { it to true }
+      }
+      catch (_: Exception) {
+        "The setup files could not be copied." to true
+      }
+    }
+    application.invokeLater {
+      if (project.isDisposed) return@invokeLater
+      if (said != null) {
+        com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("j3.threads")
+          .createNotification(said.first, if (said.second) com.intellij.notification.NotificationType.WARNING else com.intellij.notification.NotificationType.INFORMATION).notify(project)
+      }
+      done()
     }
   }
 }

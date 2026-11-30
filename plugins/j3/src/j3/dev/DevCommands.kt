@@ -320,6 +320,7 @@ internal class DevCommands : ProjectActivity {
           "continue" -> continueThread(project)
           "recent" -> recent(project)
           "selection" -> selection(project)
+          "copy-setup" -> copySetup(project)
           "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
           "steer" -> steer(project)
@@ -3031,6 +3032,40 @@ internal class DevCommands : ProjectActivity {
     val box = j3.ui.chat.FormSeen.at[thread.id]?.prompt
     val untouched = sessions.store.get(thread.id)?.sessionId == null && sessions.store.transcript(thread.id).isEmpty()
     LOG.info("j3 dev recent: cards=${cards.map { it.title + " / " + it.line }} box after the press='$box' cards then=${j3.ui.chat.StartFromSeen.at[thread.id]?.map { it.title }} nothingSent=$untouched")
+  }
+
+  /**
+   * Files for worktrees: the dev repository has two setup files git does not know and lists one of them in its
+   * `j3.json`. A Replay thread with a worktree plays one turn: the line says what the thread said of the copy and
+   * which setup files Details would still call missing. Then the two buttons of that line are pressed the way the
+   * Details window does it, `Copy now` and `Always for this project`: the line says what was copied, by name, and
+   * what the list of the `j3.json` is then. Names and counts only: nothing of a file is read into the log.
+   */
+  private suspend fun copySetup(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    val listed = withContext(Dispatchers.IO) {
+      project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/'))
+      Files.createDirectories(java.nio.file.Path.of(repository, ".claude"))
+      Files.writeString(java.nio.file.Path.of(repository, ".claude", "settings.local.json"), "{}\n")
+      Files.writeString(java.nio.file.Path.of(repository, "CLAUDE.local.md"), "local rules of the dev fixture\n")
+      j3.actions.ProjectActions.addCopyPaths(repository, listOf("CLAUDE.local.md", "../outside.txt"))
+    }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("count")
+    val worktree = sessions.store.get(thread.id)?.worktreePath
+    val notices = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Notice>().filter { "copied" in it.text.lowercase() }.map { "${it.text} [${it.tip}]" }
+    if (worktree == null) return LOG.info("j3 dev copy-setup: no worktree was made; listed=$listed")
+    val (missing, copied, missingAfter, always, list) = withContext(Dispatchers.IO) {
+      val missing = j3.ui.details.missingSetupFiles(j3.ui.details.setupFilesIn(repository), j3.ui.details.setupFilesIn(worktree))
+      val copied = j3.ui.details.copySetupFiles(repository, worktree, missing)
+      val after = j3.ui.details.missingSetupFiles(j3.ui.details.setupFilesIn(repository), j3.ui.details.setupFilesIn(worktree))
+      val always = j3.ui.details.alwaysCopySetupFiles(repository, missing)
+      listOf(missing, "copied=${copied.copied} had=${copied.had} refused=${copied.refused.map { it.first }}", after, always, j3.actions.ProjectActions.load(repository).copyToWorktree)
+    }
+    LOG.info("j3 dev copy-setup: listed=${listed ?: "written"} thread said=$notices missing=$missing copyNow[$copied] missingAfter=$missingAfter always=${always ?: "written"} list=$list")
   }
 
   /**

@@ -79,6 +79,8 @@ class ThreadSession(
   /** The commands to run in a new worktree before the agent starts, given the thread's repository. */
   private val setupScripts: (repository: String) -> List<String> = { emptyList() },
   private val setupRunner: SetupRunner = SetupRunner(),
+  /** The files to copy into a new worktree before anything runs in it, given the thread's repository: paths from its top. Reads a file. */
+  private val copyPaths: (repository: String) -> List<String> = { emptyList() },
   private val setupApprovals: SetupApprovals = SetupApprovals(),
   /**
    * The lines added and removed in a folder since a commit; null when that cannot be told. Runs git: it is called
@@ -2164,6 +2166,20 @@ class ThreadSession(
               baseRecorded = it.baseBranch == null && worktree.baseBranch != null)
     }
     store.append(threadId, reducer.notice("Working in a new worktree on branch ${worktree.branch}.", isError = false))
+
+    // The files the project lists for its worktrees, which git does not carry: copied before anything runs in the
+    // new folder. Only their names are said; nothing of them is read into the thread, logged or run.
+    val copy = withContext(Dispatchers.IO) {
+      try {
+        copyPaths(thread.projectPath).takeIf { it.isNotEmpty() }?.let { j3.worktrees.copyToWorktree(java.nio.file.Path.of(thread.projectPath), java.nio.file.Path.of(worktree.path), it) }
+      }
+      catch (e: CancellationException) { throw e }
+      catch (_: Exception) { j3.worktrees.CopyResult(refused = listOf(j3.actions.ProjectActions.FILE_NAME to j3.worktrees.NOT_COPIED)) }
+    }
+    if (copy != null) {
+      j3.worktrees.copiedNotice(copy)?.let { store.append(threadId, reducer.notice(it, isError = false).copy(tip = copy.copied.joinToString(" · "))) }
+      j3.worktrees.refusedNotice(copy)?.let { store.append(threadId, reducer.notice(it, isError = true)) }
+    }
 
     if (stopRequested) return true
     val commands = setupScripts(thread.projectPath)

@@ -244,7 +244,11 @@ sealed interface TranscriptItem {
   ) : TranscriptItem
 
   @Serializable @SerialName("Notice")
-  data class Notice(override val key: String, val text: String, val isError: Boolean) : TranscriptItem
+  data class Notice(
+    override val key: String, val text: String, val isError: Boolean,
+    /** What the line says under the pointer; null for nothing. Names, never the content of a file. */
+    val tip: String? = null,
+  ) : TranscriptItem
 
   /**
    * Marks where the conversation was cut back: every item from the one with [fromKey] up to this marker is hidden.

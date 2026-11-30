@@ -144,3 +144,27 @@ internal class DetailsModel(
     return DetailsFacts(title = projectTitle(project.name, j3.repos.repoCount(found)), project = project, footer = NONE_FOOTER)
   }
 }
+
+/**
+ * `Copy now`: copies the setup files [names] that the [project] folder has into the [worktree], under the rules of
+ * [j3.worktrees.copyToWorktree]: regular files inside the project, no link followed, nothing written over. Only
+ * names of [SETUP_FILES] are taken, whatever is asked for. Reads and writes files: not for the UI thread.
+ */
+internal fun copySetupFiles(project: String, worktree: String, names: List<String>): j3.worktrees.CopyResult =
+  j3.worktrees.copyToWorktree(Path.of(project), Path.of(worktree), SETUP_FILES.filter { it in names })
+
+/** What is said after `Copy now` when a file was not copied; null when there is nothing to say. Names only. */
+fun copyNowProblem(result: j3.worktrees.CopyResult): String? =
+  j3.worktrees.refusedNotice(result)
+  ?: result.missing.takeIf { it.isNotEmpty() }?.let { gone -> "Not copied: ${gone.joinToString(", ")} ${if (gone.size == 1) "is" else "are"} no longer in the project folder." }
+
+/**
+ * `Always for this project`: writes the setup files [names] into the list of files for worktrees of the `j3.json`
+ * of the [project] folder. Returns why nothing was written, or null. Reads and writes a file: not for the UI thread.
+ */
+internal fun alwaysCopySetupFiles(project: String, names: List<String>): String? =
+  j3.actions.ProjectActions.addCopyPaths(project, SETUP_FILES.filter { it in names })
+
+/** What is said after `Always for this project` wrote [count] names. */
+fun alwaysSaid(count: Int): String =
+  "${j3.actions.ProjectActions.FILE_NAME} now lists $count ${if (count == 1) "file" else "files"} to copy into each new worktree of this project."

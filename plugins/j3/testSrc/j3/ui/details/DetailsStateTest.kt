@@ -357,6 +357,38 @@ class DetailsStateTest {
   }
 
   @Test
+  fun `Copy now copies the setup files that are missing and no other path, and says what it did not copy`() {
+    val root = java.nio.file.Files.createTempDirectory("j3-setup-copy").toRealPath()
+    try {
+      val project = java.nio.file.Files.createDirectories(root.resolve("app"))
+      val worktree = java.nio.file.Files.createDirectories(root.resolve("tree"))
+      java.nio.file.Files.createDirectories(project.resolve(".claude"))
+      java.nio.file.Files.writeString(project.resolve(".claude/settings.local.json"), "{}")
+      java.nio.file.Files.writeString(project.resolve("CLAUDE.local.md"), "local")
+      java.nio.file.Files.writeString(project.resolve("other.txt"), "not a setup file")
+      java.nio.file.Files.writeString(worktree.resolve("CLAUDE.local.md"), "of the worktree")
+      val result = copySetupFiles(project.toString(), worktree.toString(), listOf(".claude/settings.local.json", "CLAUDE.local.md", "other.txt", "../app/other.txt"))
+      assertEquals(listOf(".claude/settings.local.json") to listOf("CLAUDE.local.md"), result.copied to result.had)
+      assertTrue(result.refused.isEmpty() && !java.nio.file.Files.exists(worktree.resolve("other.txt")))
+      assertEquals("of the worktree", java.nio.file.Files.readString(worktree.resolve("CLAUDE.local.md")))
+      assertNull(copyNowProblem(result))
+      assertEquals("1 file was not copied into the worktree: .mcp.json (a link is on the way)",
+                   copyNowProblem(j3.worktrees.CopyResult(refused = listOf(".mcp.json" to j3.worktrees.THROUGH_A_LINK))))
+      // Gone from the project since the line was drawn: said, not passed over.
+      assertEquals("Not copied: .mcp.json is no longer in the project folder.", copyNowProblem(j3.worktrees.CopyResult(missing = listOf(".mcp.json"))))
+      // Always for this project: the names go to the list of the project's j3.json, once.
+      assertNull(alwaysCopySetupFiles(project.toString(), listOf(".claude/settings.local.json", "other.txt")))
+      assertEquals(listOf(".claude/settings.local.json"), j3.actions.ProjectActions.load(project.toString()).copyToWorktree)
+      assertEquals("j3.json now lists 1 file to copy into each new worktree of this project.", alwaysSaid(1))
+      assertEquals("j3.json now lists 2 files to copy into each new worktree of this project.", alwaysSaid(2))
+      assertEquals("j3.json lists these files already.", alwaysCopySetupFiles(project.toString(), listOf(".claude/settings.local.json")))
+    }
+    finally {
+      root.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
   fun `a snapshot is a turn, what it stands before, and its age`() {
     val section = j3.ui.panel.SnapshotsSection(listOf(
       j3.ui.panel.SnapshotRow(3, "Before turn 3", "6m", label = "before turn 3", age = "6m"),

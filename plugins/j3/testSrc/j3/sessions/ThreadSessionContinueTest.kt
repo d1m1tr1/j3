@@ -215,4 +215,50 @@ class ThreadSessionContinueTest {
       assertEquals("Fix the tests", store.get(id)!!.firstPrompt)
     }
   }
+
+  @Test
+  fun `the files the project lists are copied into the new worktree before the agent starts, and the thread says how many - their names and nothing of them`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val repo = gitRepo(real.resolve("code").resolve("app"))
+      java.nio.file.Files.writeString(repo.resolve(".env"), "TOKEN=not-to-be-seen")
+      java.nio.file.Files.writeString(repo.resolve("CLAUDE.local.md"), "local")
+      java.nio.file.Files.createSymbolicLink(repo.resolve("link.txt"), real.resolve("code"))
+      val seen = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+      val store = ThreadStore()
+      val id = store.create(repo.toString(), "fake", null, "New thread", wantsWorktree = true).id
+      lateinit var session: ThreadSession
+      val fake = AgentDefinition("fake", "Fake") {
+        object : AgentConnection {
+          // The agent starts in a folder that has the files already.
+          override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
+            seen += java.nio.file.Files.isRegularFile(cwd.resolve(".env"))
+            return SessionInfo("s", emptyList(), null)
+          }
+          override fun prompt(text: String) = flow { emit(AgentEvent.TurnEnded("end_turn")) }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      session = ThreadSession(id, store, fake, background, WorktreeManager(real.resolve("worktrees")), copyPaths = { listOf(".env", "CLAUDE.local.md", "not-there", "link.txt") })
+      session.send("Add drag and drop")
+      val tree = java.nio.file.Path.of(store.get(id)!!.worktreePath!!)
+      assertEquals(listOf(true), seen.toList())
+      assertEquals("TOKEN=not-to-be-seen" to "local", java.nio.file.Files.readString(tree.resolve(".env")) to java.nio.file.Files.readString(tree.resolve("CLAUDE.local.md")))
+      val notices = store.transcript(id).filterIsInstance<TranscriptItem.Notice>()
+      val copied = notices.single { it.text == "Copied 2 files into the worktree" }
+      assertEquals(".env · CLAUDE.local.md" to false, copied.tip to copied.isError)
+      assertEquals(listOf("1 file was not copied into the worktree: link.txt (a link is on the way)"), notices.filter { it.isError }.map { it.text })
+      // In its order: the worktree, then the files.
+      assertTrue(notices.indexOfFirst { it.text.startsWith("Working in a new worktree") } < notices.indexOf(copied))
+      assertTrue(store.transcript(id).none { "not-to-be-seen" in it.toString() })
+      // A second message copies nothing again.
+      session.send("more")
+      assertEquals(1, store.transcript(id).filterIsInstance<TranscriptItem.Notice>().count { it.text.startsWith("Copied") })
+    }
+  }
 }

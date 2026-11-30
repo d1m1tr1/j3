@@ -172,4 +172,54 @@ class ProjectActionsAddTest {
     assertEquals("""{"scripts":[],"theirs":true}""", Files.readString(file))
     assertEquals(listOf("j3.json"), Files.list(dir).use { files -> files.map { it.fileName.toString() }.toList() })
   }
+
+  @Test
+  fun `the files for worktrees are a list of paths in the file, and anything else there is a problem`() {
+    assertEquals(listOf(".claude/settings.local.json", "CLAUDE.local.md"), ProjectActions.parse("""{"copyToWorktree":[".claude/settings.local.json"," CLAUDE.local.md "]}""").copyToWorktree)
+    assertEquals(emptyList<String>(), ProjectActions.parse("""{"scripts":[]}""").copyToWorktree)
+    for (broken in listOf("""{"copyToWorktree":".env"}""", """{"copyToWorktree":[1]}""", """{"copyToWorktree":[{"path":".env"}]}""", """{"copyToWorktree":[""]}""")) {
+      val read = ProjectActions.parse(broken)
+      assertEquals("j3.json could not be read: \"copyToWorktree\" must be a list of paths." to emptyList<String>(), read.problem to read.copyToWorktree, broken)
+    }
+    // A file with a problem offers nothing at all: no script of it runs, and no file is copied.
+    assertEquals(emptyList<String>(), ProjectActions.parse("""{"scripts":[{"name":""}],"copyToWorktree":[".env"]}""").copyToWorktree)
+    // The scripts of a file that lists files are as they were.
+    assertEquals(listOf(ProjectScript("t", "x")), ProjectActions.parse("""{"scripts":[{"name":"t","command":"x"}],"copyToWorktree":["a"]}""").scripts)
+  }
+
+  @Test
+  fun `paths are added to the list once, the rest of the file stays, and a path that is none or a broken file is refused`() {
+    assertEquals("{\n  \"copyToWorktree\": [\n    \".env\",\n    \"CLAUDE.local.md\"\n  ]\n}\n", ok(withCopyPaths(null, listOf(" .env ", "CLAUDE.local.md", ".env"))))
+    val was = """{"version":2,"copyToWorktree":["a.txt"],"scripts":[{"name":"t","command":"x","runOnWorktreeCreate":true}],"owner":{"team":"a"}}"""
+    val text = ok(withCopyPaths(was, listOf("b/c.txt", "a.txt")))
+    val root = kotlinx.serialization.json.Json.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject
+    assertEquals(listOf("version", "copyToWorktree", "scripts", "owner"), root.keys.toList())
+    assertEquals(listOf("a.txt", "b/c.txt"), ProjectActions.parse(text).copyToWorktree)
+    assertEquals(listOf(ProjectScript("t", "x", true)), ProjectActions.parse(text).scripts)
+    // A file without the list gets it at its end, and no list of scripts it did not have.
+    assertEquals(listOf("version", "copyToWorktree"), (kotlinx.serialization.json.Json.parseToJsonElement(ok(withCopyPaths("""{"version":2}""", listOf("a")))) as kotlinx.serialization.json.JsonObject).keys.toList())
+    assertEquals("Nothing to add: these paths are not files inside the project.", refused(withCopyPaths(null, listOf("../x", "/etc/hosts"))))
+    assertEquals("j3.json could not be read: it is not valid JSON.", refused(withCopyPaths("{", listOf("a"))))
+    assertEquals("j3.json lists these files already.", refused(withCopyPaths(was, listOf("a.txt"))))
+    // Scripts written by the dialog keep the list.
+    assertEquals(listOf("a.txt"), ProjectActions.parse(ok(withScript(was, "dev", "npm run dev"))).copyToWorktree)
+  }
+
+  @Test
+  fun `the list is written to the file of the project folder, and not over a file that changed`() {
+    val folder = Files.createTempDirectory("j3-copy-list")
+    try {
+      assertNull(ProjectActions.addCopyPaths(folder.toString(), listOf(".env")))
+      assertEquals(listOf(".env"), ProjectActions.load(folder.toString()).copyToWorktree)
+      assertNull(ProjectActions.addCopyPaths(folder.toString(), listOf("CLAUDE.local.md")))
+      assertEquals(listOf(".env", "CLAUDE.local.md"), ProjectActions.load(folder.toString()).copyToWorktree)
+      assertEquals("j3.json lists these files already.", ProjectActions.addCopyPaths(folder.toString(), listOf(".env")))
+      // Saved by someone else between the reading and the writing: not written over.
+      assertEquals(ProjectActions.CHANGED_ON_DISK, ProjectActions.addCopyPaths(folder.toString(), listOf("x")) { Files.writeString(folder.resolve("j3.json"), "{}") })
+      assertEquals("{}", Files.readString(folder.resolve("j3.json")))
+    }
+    finally {
+      folder.toFile().deleteRecursively()
+    }
+  }
 }

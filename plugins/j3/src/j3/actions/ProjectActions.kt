@@ -20,7 +20,7 @@ data class ProjectScript(val name: String, val command: String, val runOnWorktre
  * A file with anything wrong in it offers no scripts at all and says what is wrong in [problem]: running half of a
  * broken setup is worse than running none of it. Keys j3 does not know are ignored.
  */
-data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?) {
+data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?, val copyToWorktree: List<String> = emptyList()) {
   /** What to run in a new worktree before the agent starts, in file order. */
   val setupCommands: List<String> get() = scripts.filter { it.runOnWorktreeCreate }.map { it.command }
 
@@ -65,7 +65,13 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
         return broken("$FILE_NAME could not be read: it is not valid JSON.")
       }
       if (root !is JsonObject) return broken("$FILE_NAME could not be read: it must be an object with a \"scripts\" list.")
-      val list = root["scripts"] ?: return ProjectActions(emptyList(), null) to root
+      // The files for worktrees: paths as text, each said once. What they may name is decided where they are copied.
+      val copy = when (val listed = root[COPY_KEY]) {
+        null -> emptyList()
+        is JsonArray -> listed.map { (it as? JsonPrimitive)?.takeIf { path -> path.isString }?.content?.trim()?.takeIf { path -> path.isNotEmpty() } ?: return broken(COPY_PROBLEM) }.distinct()
+        else -> return broken(COPY_PROBLEM)
+      }
+      val list = root["scripts"] ?: return ProjectActions(emptyList(), null, copy) to root
       if (list !is JsonArray) return broken("$FILE_NAME could not be read: \"scripts\" must be a list of scripts.")
       val scripts = ArrayList<ProjectScript>()
       for ((index, entry) in list.withIndex()) {
@@ -77,7 +83,7 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
         val onCreate = (script?.get("runOnWorktreeCreate") as? JsonPrimitive)?.content == "true"
         scripts += ProjectScript(name, command, onCreate)
       }
-      return ProjectActions(scripts, null) to root
+      return ProjectActions(scripts, null, copy) to root
     }
 
     /**
@@ -87,6 +93,25 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
      */
     fun add(repository: String, name: String, command: String, readText: String?, expectedFolder: FolderId? = null): String? =
       write(repository, readText, expectedFolder) { withScript(it, name, command) }
+
+    /**
+     * Adds [paths] to the `copyToWorktree` list of the `j3.json` of [repository], as [withCopyPaths] writes it, under
+     * the rules of [write]: the file is read here and is not written over when it changed since. Returns why nothing
+     * was written, or null. Reads and writes a file: not for the UI thread. [afterRead] is a seam for tests.
+     */
+    fun addCopyPaths(repository: String, paths: List<String>, afterRead: () -> Unit = {}): String? {
+      val file = Path.of(repository, FILE_NAME)
+      val folder = folderId(repository)
+      val was = try {
+        if (Files.isSymbolicLink(file)) return "$FILE_NAME is a link, and j3 does not write through a link."
+        if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) readBounded(file) ?: return TOO_LARGE else null
+      }
+      catch (_: Exception) {
+        return "$FILE_NAME could not be read, so it was not written."
+      }
+      afterRead()
+      return write(repository, was, folder) { withCopyPaths(it, paths) }
+    }
 
     /**
      * Writes the `j3.json` of [repository] as [change] makes it from the file's text. Nothing is written when the
@@ -176,6 +201,10 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
     private fun lockOf(file: Path): Any = locks.computeIfAbsent(file) { Any() }
 
     const val CHANGED_ON_DISK = "$FILE_NAME changed on disk. Try again."
+
+    /** The key of the files that are copied into each new worktree: paths from the top of the repository. */
+    const val COPY_KEY = "copyToWorktree"
+    const val COPY_PROBLEM = "$FILE_NAME could not be read: \"$COPY_KEY\" must be a list of paths."
   }
 }
 
@@ -234,4 +263,25 @@ internal fun indentOf(text: String?): String =
 private fun printer(indent: String) = Json {
   prettyPrint = true
   prettyPrintIndent = indent
+}
+
+/**
+ * The text of a `j3.json` with [paths] in its list of files for worktrees, each once, behind those it has. [json] is
+ * the file's text; null means there is no file. Every other key stays, in its order, and no list of scripts is
+ * written into a file that had none. Only paths that name a file inside the project are added
+ * ([j3.worktrees.copyNames]). A file with a problem is not changed: the problem is the refusal.
+ */
+fun withCopyPaths(json: String?, paths: List<String>): AddScript {
+  val (actions, root) = if (json == null) ProjectActions(emptyList(), null) to null else ProjectActions.read(json)
+  actions.problem?.let { return AddScript.Refused(it) }
+  val wanted = paths.map { it.trim() }.filter { j3.worktrees.copyNames(it) != null }.distinct()
+  if (wanted.isEmpty()) return AddScript.Refused("Nothing to add: these paths are not files inside the project.")
+  val added = wanted.filter { it !in actions.copyToWorktree }
+  if (added.isEmpty()) return AddScript.Refused("${ProjectActions.FILE_NAME} lists these files already.")
+  val list = JsonArray((root?.get(ProjectActions.COPY_KEY) as? JsonArray).orEmpty() + added.map { JsonPrimitive(it) })
+  val keys = LinkedHashMap<String, JsonElement>()
+  for ((key, value) in root.orEmpty()) keys[key] = if (key == ProjectActions.COPY_KEY) list else value
+  if (ProjectActions.COPY_KEY !in keys) keys[ProjectActions.COPY_KEY] = list
+  val text = printer(indentOf(json)).encodeToString(JsonObject.serializer(), JsonObject(keys))
+  return AddScript.Ok(if (json != null && json.isNotEmpty() && !json.endsWith("\n")) text else text + "\n")
 }

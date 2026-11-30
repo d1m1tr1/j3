@@ -447,7 +447,10 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Permission -> PermissionView(item, model)
     is TranscriptItem.Question -> QuestionView(item, model)
     // One quiet line, in its colour. What it says in bold or as code is drawn so; an error is shown as it came.
-    is TranscriptItem.Notice -> if (item.isError) Text(item.text, color = colors.text.error) else Text(styled(item.text), color = colors.text.info)
+    is TranscriptItem.Notice -> if (item.isError) Text(item.text, color = colors.text.error)
+                                // A line that has more to say says it under the pointer: the names of the files it counts.
+                                else if (item.tip != null) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(item.tip) }) { Text(styled(item.text), color = colors.text.info) }
+                                else Text(styled(item.text), color = colors.text.info)
     is TranscriptItem.Cut -> CutView(item, model)
   }
 }

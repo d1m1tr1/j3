@@ -79,6 +79,10 @@ class DetailsActions(
   val openSetupFolder: () -> Unit = {},
   val manageSetup: () -> Unit = {},
   val readSetupAgain: () -> Unit = {},
+  /** `Copy now`: copies these setup files of the project folder into the thread's worktree. */
+  val copySetupFiles: (List<String>) -> Unit = {},
+  /** `Always for this project`: lists these setup files in the project's `j3.json`, to be copied into each new worktree. */
+  val alwaysCopySetupFiles: (List<String>) -> Unit = {},
   val askUsage: () -> Unit = {},
   val compareSnapshot: (Int) -> Unit = {},
   val restoreSnapshot: (Int) -> Unit = {},
@@ -333,6 +337,10 @@ private fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
            verticalArrangement = Arrangement.spacedBy(6.dp)) {
       Text(missingLine(setup.missing.size), color = shadeColor(J3Palette.needText))
       Text(setup.missing.joinToString(" · "), color = shadeColor(J3Palette.needAge), fontSize = 12.sp, fontFamily = MONO)
+      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        LinkText("Copy now") { actions.copySetupFiles(setup.missing) }
+        LinkText("Always for this project") { actions.alwaysCopySetupFiles(setup.missing) }
+      }
     }
   }
   for (group in setup.groups) {
