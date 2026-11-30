@@ -29,6 +29,9 @@ class OverlayIndex(override val root: String, val base: RepoIndex, val own: Repo
 
   override fun namedAnyCase(name: String): List<Target> = merged(own.namedAnyCase(name), base.namedAnyCase(name))
 
+  /** The names of both; one that only a hidden file of the base declares answers with nothing. */
+  override fun names(): Collection<String> = HashSet<String>(own.names()).also { it += base.names() }
+
   private fun merged(ofOwn: List<Target>, ofBase: List<Target>): List<Target> {
     val mine = ofOwn.map { if (it.root == root) it else Target(root, it.relative, it.decl) }
     val theirs = ofBase.filter { fromBase(it.relative) }.map { Target(root, it.relative, it.decl) }

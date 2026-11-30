@@ -96,8 +96,12 @@ data class Target(val root: String, val relative: String, val decl: Decl)
 sealed interface Resolution {
   data class Exact(val target: Target) : Resolution
 
-  /** The [targets] shown, nearest first; [total] counts those found, which may be more. */
-  data class Candidates(val name: String, val targets: List<Target>, val total: Int) : Resolution
+  /**
+   * The [targets] shown, nearest first; [total] counts those found, which may be more. [byName] says they were found
+   * by their name alone, the type of what stands before the name not being known; else they are declarations the
+   * language's rules led to.
+   */
+  data class Candidates(val name: String, val targets: List<Target>, val total: Int, val byName: Boolean = false) : Resolution
 
   /** The name is known to be declared in [what], which lies outside every root. */
   data class Outside(val what: String) : Resolution

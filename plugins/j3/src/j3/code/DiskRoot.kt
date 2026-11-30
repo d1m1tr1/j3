@@ -102,6 +102,14 @@ class DiskReader(private val root: Path, private val listed: List<String>, priva
     null
   }
 
+  /** What the system knows the root folder by, read without following a link; null where it gives no such key. */
+  private val rootKey: Any? = try {
+    if (realRoot == null) null else Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+  }
+  catch (_: IOException) {
+    null
+  }
+
   override fun read(relative: String): String? {
     if (relative.isEmpty()) return null
     val file = inside(root, relative, file = true) ?: return null
@@ -133,6 +141,8 @@ class DiskReader(private val root: Path, private val listed: List<String>, priva
     var opened: DirectoryStream<Path> = Files.newDirectoryStream(root)
     try {
       var at = opened as? SecureDirectoryStream<Path>
+      // The folder that was opened must be the root as it was first seen: a root swapped for a link meanwhile is another folder, and nothing of it is read.
+      if (at != null && rootKey != null && at.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() != rootKey) throw IOException("the root is no longer the folder it was")
       if (at != null && folder.isNotEmpty()) {
         for (part in folder.split('/')) {
           val next = at!!.newDirectoryStream(Path.of(part), LinkOption.NOFOLLOW_LINKS)

@@ -44,6 +44,13 @@ interface IndexView {
    */
   fun namedAnyCase(name: String): List<Target> = named(name)
 
+  /** Every name [named] answers to, each once: what a search by a part of a name goes through. */
+  fun names(): Collection<String> {
+    val out = HashSet<String>()
+    for (path in paths()) file(path)?.decls?.forEach { if (it.scope == null && it.kind != SymbolKind.IMPORT && it.kind != SymbolKind.PARAMETER) out += it.name }
+    return out
+  }
+
   fun paths(): Collection<String>
 
   /** The indexed files that lie directly in [folder] ("" is the root). */
@@ -123,6 +130,8 @@ class RepoIndex private constructor(
   }
 
   override fun namedAnyCase(name: String): List<Target> = byLower[asciiLower(name)] ?: emptyList()
+
+  override fun names(): Collection<String> = byName.keys
 
   override fun paths(): Collection<String> = entries.keys
 

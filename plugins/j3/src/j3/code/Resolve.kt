@@ -104,20 +104,20 @@ fun resolve(views: List<IndexView>, from: String, symbols: FileSymbols, offset: 
     null -> {
       val found = views.flatMap { it.named(use.name) }
         .filter { sameFamily(langOf(it.relative), symbols.lang) && (use.member || it.decl.owner == null) }
-      listed(use.name, found, found.size, from, own, limits, sort = true)
+      listed(use.name, found, found.size, from, own, limits, sort = true, byName = true)
     }
-    is Resolution.Candidates -> listed(ruled.name, ruled.targets, ruled.total, from, own, limits, sort = false)
+    is Resolution.Candidates -> listed(ruled.name, ruled.targets, ruled.total, from, own, limits, sort = false, byName = ruled.byName)
     else -> ruled
   }
 }
 
 /** A list as it is shown: each place once, cut at the cap, counted whole. A language's rules order their own list; names found by name alone are ordered here. */
-private fun listed(name: String, targets: List<Target>, total: Int, from: String, own: String, limits: IndexLimits, sort: Boolean): Resolution {
+private fun listed(name: String, targets: List<Target>, total: Int, from: String, own: String, limits: IndexLimits, sort: Boolean, byName: Boolean): Resolution {
   val distinct = targets.distinctBy { Triple(it.root, it.relative, it.decl.start) }
   if (distinct.isEmpty()) return Resolution.Nothing
   val count = maxOf(distinct.size, total - (targets.size - distinct.size))
   val ordered = if (sort) nearestFirst(from, distinct, own) else distinct
-  return Resolution.Candidates(name, ordered.take(limits.maxCandidates), count)
+  return Resolution.Candidates(name, ordered.take(limits.maxCandidates), count, byName)
 }
 
 private fun folders(relative: String): List<String> = relative.split('/').dropLast(1)

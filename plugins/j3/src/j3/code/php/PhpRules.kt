@@ -266,12 +266,12 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
   private fun target(found: Found): Target = Target(found.view.root, found.path, found.decl)
   private fun key(found: Found): Triple<String, String, Int> = Triple(found.view.root, found.path, found.decl.start)
 
-  private fun answer(name: String, found: List<Found>, certain: Boolean = true): Resolution {
+  private fun answer(name: String, found: List<Found>, certain: Boolean = true, byName: Boolean = false): Resolution {
     val distinct = found.distinctBy { key(it) }
     return when {
       distinct.isEmpty() -> Resolution.Nothing
       distinct.size == 1 && certain -> Resolution.Exact(target(distinct[0]))
-      else -> Resolution.Candidates(name, nearestFirst(from, distinct.map { target(it) }, home.root), distinct.size)
+      else -> Resolution.Candidates(name, nearestFirst(from, distinct.map { target(it) }, home.root), distinct.size, byName)
     }
   }
 
@@ -565,7 +565,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
         if (!topLevel(file, target.decl)) found += Found(view, target.relative, file, target.decl)
       }
     }
-    return answer(name, found, certain = false)
+    return answer(name, found, certain = false, byName = true)
   }
 
   // ---- names of the file level
@@ -598,7 +598,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
           val types = classes(phpFqn(written, namespaceAt(symbols, at), usesAt(symbols, at), SymbolKind.TYPE))
           if (types.isNotEmpty()) return answer(use.name, types, certain = false)
         }
-        if (!bare) Resolution.Nothing else answer(use.name, named(written, null) { it == kind }, certain = false)
+        if (!bare) Resolution.Nothing else answer(use.name, named(written, null) { it == kind }, certain = false, byName = true)
       }
       else -> Resolution.Nothing
     }
@@ -625,7 +625,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     if (!bare) return if (held || own(fqn, at)) Resolution.Nothing else Resolution.Outside(fqn)
     if (builtinClass(written)) return Resolution.Outside(written)
     // Nowhere under its own namespace: every class of that name is listed, none is opened.
-    return answer(written, named(written, null, ::isType), certain = false)
+    return answer(written, named(written, null, ::isType), certain = false, byName = true)
   }
 
   private companion object {

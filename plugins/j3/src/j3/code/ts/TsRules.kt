@@ -88,12 +88,12 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   private fun target(found: Found): Target = Target(found.view.root, found.path, found.decl)
   private fun key(found: Found): Triple<String, String, Int> = Triple(found.view.root, found.path, found.decl.start)
 
-  private fun answer(name: String, found: List<Found>, certain: Boolean): Resolution {
+  private fun answer(name: String, found: List<Found>, certain: Boolean, byName: Boolean = false): Resolution {
     val distinct = found.distinctBy { key(it) }
     return when {
       distinct.isEmpty() -> Resolution.Nothing
       distinct.size == 1 && certain -> Resolution.Exact(target(distinct[0]))
-      else -> Resolution.Candidates(name, nearestFirst(from, distinct.map { target(it) }, home.root), distinct.size)
+      else -> Resolution.Candidates(name, nearestFirst(from, distinct.map { target(it) }, home.root), distinct.size, byName)
     }
   }
 
@@ -459,7 +459,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
         found += Found(view, target.relative, file, target.decl)
       }
     }
-    return answer(name, found, certain = false)
+    return answer(name, found, certain = false, byName = true)
   }
 
   /** A plain name the file's own scopes do not hold: what an import brings, or what the language does; else it is left to be found by name. */

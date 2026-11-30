@@ -1,0 +1,101 @@
+package j3.code
+
+import j3.code.go.GoParser
+import j3.code.php.PhpParser
+import j3.code.ts.TsParser
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class OutlineTest {
+  private val d = "$"
+
+  private fun shape(rows: List<OutlineRow>): List<String> = rows.map { "${"  ".repeat(it.depth)}${it.label} ${it.text} ${it.line}" }
+
+  @Test
+  fun `the outline of the Go file`() {
+    val text = "package store\n\ntype Store struct{ db *DB }\n\nfunc (s *Store) Save(o Order) error { return nil }\n\nfunc New() *Store { return &Store{} }\n\nconst Max = 3\n"
+    val rows = outline(GoParser.parse(text, "store.go"))
+    assertEquals(listOf("Store" to 0, "db" to 1, "Save" to 1, "New" to 0, "Max" to 0), rows.map { it.name to it.depth })
+    assertEquals(listOf(SymbolKind.TYPE, SymbolKind.FIELD, SymbolKind.METHOD, SymbolKind.FUNCTION, SymbolKind.CONSTANT), rows.map { it.kind })
+    assertEquals(
+      listOf("type Store 3", "  field db 3", "  func (s *Store) Save(o Order) error 5", "func New() *Store 7", "const Max 9"),
+      shape(rows),
+    )
+    assertEquals(text.indexOf("Save"), rows[2].start)
+    assertEquals("Structure · store.go", outlineTitle("store/store.go"))
+  }
+
+  @Test
+  fun `no parameters, no locals, no imports, and a method of a type declared elsewhere stands alone`() {
+    val text = "package store\n\nimport \"fmt\"\n\nvar ErrExpired = fmt.Errorf(\"expired\")\n\nfunc (c *Cache) expire(now int) bool {\n\tleft := now - 1\n\treturn left > 0\n}\n\ntype Saver interface {\n\tSave(o Order) error\n}\n"
+    assertEquals(
+      listOf("var ErrExpired 5", "func (c *Cache) expire(now int) bool 7", "interface Saver 12", "  func Save(o Order) error 13"),
+      shape(outline(GoParser.parse(text, "cache.go"))),
+    )
+  }
+
+  @Test
+  fun `a PHP class with a promoted property, without its this and what it extends`() {
+    val text = "<?php\nnamespace App\\Orders;\n\nuse App\\Store\\Repo;\n\nfinal class Service extends Base implements Runs {\n  const LIMIT = 5;\n  public function __construct(private Repo ${d}repo) {}\n" +
+      "  public function place(Order ${d}o): void { ${d}x = 1; ${d}this->repo->save(${d}o); }\n}\n\nfunction helper(): int { return 1; }\n${d}made = new class { function run() {} };\n"
+    val rows = outline(PhpParser.parse(text, "Service.php"))
+    assertEquals(
+      listOf("type Service 6", "  const LIMIT 7", "  func __construct(private Repo ${d}repo) 8", "  field repo 8", "  func place(Order ${d}o): void 9", "func helper(): int 12"),
+      shape(rows),
+      "a variable of a PHP file is a local of the file's own code, and no row",
+    )
+  }
+
+  @Test
+  fun `a TypeScript file - a class, an interface, an object, a default export without a name`() {
+    val text = "import { Repo } from './repo'\nexport interface Order { id: string }\nexport class Service<T extends Order> extends Base {\n  constructor(private repo: Repo) { super() }\n" +
+      "  place = async (o: T) => { await this.repo.save(o) }\n  static boot(): Service<Order> { return new Service(null) }\n}\nexport const api = {\n  load(id: string) { return id },\n}\nexport default function () {}\nconst [a, { b }] = pair\n"
+    val rows = outline(TsParser.parse(text, "service.ts"))
+    val shown = shape(rows)
+    assertEquals(listOf("interface Order 2", "  field id 2", "type Service 3"), shown.take(3))
+    assertTrue("  func place 5" in shown && "  func boot(): Service<Order> 6" in shown && "  field repo 4" in shown, "found $shown")
+    assertTrue("var api 8" in shown && "var a 12" in shown && "var b 12" in shown, "found $shown")
+    assertTrue(rows.none { it.name == "this" || it.name == "{}" || it.kind == SymbolKind.IMPORT || it.kind == SymbolKind.PARAMETER }, "found $shown")
+    assertTrue(rows.none { it.name == "Repo" || it.name == "o" || it.name == "Base" })
+  }
+
+  @Test
+  fun `filtered as typed, a member keeps its owner above it`() {
+    val text = "package store\n\ntype Store struct{ links int }\n\nfunc (s *Store) Resolve(id string) {}\n\nfunc (s *Store) expire() {}\n\nvar ErrExpired = 1\n\nfunc New(path string) *Store { return nil }\n"
+    val rows = outline(GoParser.parse(text, "store.go"))
+    assertEquals(listOf("Store", "expire", "ErrExpired"), outlineFilter(rows, "EXP").map { it.name })
+    assertEquals(listOf("Store", "links", "Resolve", "expire", "New"), outlineFilter(rows, "store").map { it.name })
+    assertEquals(rows, outlineFilter(rows, " "))
+    assertEquals(emptyList<OutlineRow>(), outlineFilter(rows, "zzz"))
+  }
+
+  @Test
+  fun `the kinds as they are shown`() {
+    assertEquals(listOf("func", "func", "type", "interface", "const", "var", "field"),
+                 listOf(SymbolKind.FUNCTION, SymbolKind.METHOD, SymbolKind.TYPE, SymbolKind.INTERFACE, SymbolKind.CONSTANT, SymbolKind.VARIABLE, SymbolKind.FIELD).map { kindWord(it) })
+  }
+
+  @Test
+  fun `the outline of a huge file takes time in proportion`() {
+    fun text(count: Int): String {
+      val out = StringBuilder("package big\n\n")
+      for (i in 0 until count) out.append("type T$i struct{ a$i int }\n\nfunc (t *T$i) M$i(x int) int { return x }\n\n")
+      // Every method of one type far from it, and one name declared again and again.
+      for (i in 0 until count) out.append("func (t *T0) N$i() {}\n\ntype Same struct{ f$i int }\n\n")
+      return out.toString()
+    }
+    fun measure(count: Int): Pair<Long, Int> {
+      val symbols = GoParser.parse(text(count), "big.go")
+      outline(symbols)
+      val started = System.nanoTime()
+      val rows = outline(symbols)
+      return (System.nanoTime() - started) / 1_000_000 to rows.size
+    }
+    val (small, _) = measure(5_000)
+    val (large, rows) = measure(20_000)
+    assertEquals(20_000 * 6, rows)
+    println("j3 nav outline speed: $rows rows in $large ms (a quarter of them: $small ms)")
+    assertTrue(large <= 5_000 && large <= maxOf(300, small * 12), "took $large ms against $small ms")
+  }
+}

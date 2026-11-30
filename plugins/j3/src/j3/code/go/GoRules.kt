@@ -441,7 +441,7 @@ private class GoContext(private val views: List<IndexView>, private val from: St
   /** Every field and method of that name in every root: what is shown when the type before the dot is not known. */
   private fun everyMember(name: String): Resolution? {
     val found = views.flatMap { it.named(name) }.filter { it.decl.owner != null && langOf(it.relative) == Lang.GO }
-    return if (found.isEmpty()) null else Resolution.Candidates(name, ordered(found), found.size)
+    return if (found.isEmpty()) null else Resolution.Candidates(name, ordered(found), found.size, byName = true)
   }
 
   /** Nearest first, and before that: the file's own package, then the packages it imports. */
