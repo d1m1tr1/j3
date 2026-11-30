@@ -21,24 +21,67 @@ const val RUN_SHELL_ENV = "J3_RUN_SHELL"
 /** For how long the file of a command that never started is kept: a start takes seconds. */
 const val RUN_FILE_KEPT_MS = 10 * 60_000L
 
+/** How many things of the environment were put aside for the command ([guardEnvironment]); each is in `J3_KEPT_<n>`, as `NAME=value`. */
+const val RUN_KEPT_COUNT_ENV = "J3_KEPT_N"
+const val RUN_KEPT_ENV = "J3_KEPT_"
+
+/** What a shell acts on before the first word of its script, or in the middle of it: never in the environment of the guard, never given back. */
+val GUARD_NEVER_RESTORED: Set<String> = setOf("SHELLOPTS", "BASHOPTS", "PS4", "ENV", "BASH_ENV")
+
+/** What would change how the guard reads its own words, and is the user's to have in the command: put aside, and given back to the command. */
+val GUARD_PUT_ASIDE: Set<String> = setOf("CDPATH", "IFS")
+
 /**
- * The guard, in the words of `/bin/sh`: j3's own, the same for every command. It goes to the folder that was looked
- * at and asks where it is, with every link resolved, and which folder it is, by the number of its disk and its number on it: anywhere
- * else, or in another folder that was put under the same name, it says so and ends with [RUN_GONE_EXIT], and the
- * file of the command is left. Then it reads the command from its file into a variable that is not exported,
- * removes the file, and becomes the user's shell with that command, started so that it reads no start-up file of
- * the user: such a file could go to another folder after the check. The login shell before the guard has read the
- * user's files already. A shell j3 does not know how to start so is replaced by `/bin/sh`. A command that cannot
- * be read, or whose file stays, is not run. While the guard looks and reads, the programs it calls are those of
- * the system: the path of the user may begin in the folder it has not checked yet, and a function that the
- * environment brings under the name of one of them is put away first. The command gets the user's path back. No single quote and no backslash: it is handed over in single quotes
- * by a shell that may be any.
+ * Whether the variable [name] may not be in the environment of the guard: an option or a start-up file of the
+ * shell, the prompt of its trace (`PS4` is run as a command by a shell that traces), a path or a separator that
+ * changes how words are read, or a function that the environment brings (`BASH_FUNC_name%%`, `name()`, and every
+ * other name with `%%` or `()` in it).
  */
-const val RUN_GUARD = "unset c s p; unset -f command cd pwd echo test stat cat rm; p=${'$'}PATH; PATH=/usr/bin:/bin; " +
-                      "cd -- \"${'$'}$RUN_FOLDER_ENV\" 2>/dev/null && test \"${'$'}(pwd -P)\" = \"${'$'}$RUN_FOLDER_ENV\" && test \"${'$'}(stat -c %d:%i . 2>/dev/null || stat -f %d:%i . 2>/dev/null)\" = \"${'$'}$RUN_INODE_ENV\" || { echo \"$RUN_GONE\"; exit $RUN_GONE_EXIT; }; " +
-                      "c=${'$'}(cat -- \"${'$'}$RUN_FILE_ENV\") || exit $RUN_UNREAD_EXIT; rm -f -- \"${'$'}$RUN_FILE_ENV\"; test -e \"${'$'}$RUN_FILE_ENV\" && exit $RUN_UNREAD_EXIT; " +
-                      "PATH=${'$'}p; unset p; s=${'$'}$RUN_SHELL_ENV; unset $RUN_FOLDER_ENV $RUN_INODE_ENV $RUN_FILE_ENV $RUN_SHELL_ENV BASH_ENV ENV; " +
-                      "case \"${'$'}{s##*/}\" in zsh) exec \"${'$'}s\" -f -c \"${'$'}c\";; bash|sh|dash|ksh) exec \"${'$'}s\" -c \"${'$'}c\";; fish) exec \"${'$'}s\" --no-config -c \"${'$'}c\";; *) exec /bin/sh -c \"${'$'}c\";; esac"
+fun guardRemoves(name: String): Boolean =
+  name in GUARD_NEVER_RESTORED || name in GUARD_PUT_ASIDE || name.startsWith("BASH_FUNC_") || "%%" in name || "()" in name
+
+/**
+ * The environment for the guard, made of [environment]: [clean] has none of the names that [guardRemoves] names, and
+ * has, under j3's own names ([RUN_KEPT_COUNT_ENV], [RUN_KEPT_ENV]), those of them that the command gets back:
+ * all but [GUARD_NEVER_RESTORED]. [removed] are the names taken out. The names j3 uses itself are taken out of what
+ * comes in first: nobody else says what is given back.
+ */
+class GuardEnvironment(val clean: Map<String, String>, val removed: Set<String>)
+
+fun guardEnvironment(environment: Map<String, String>): GuardEnvironment {
+  val own = environment.filterKeys { !it.startsWith(RUN_KEPT_ENV) }
+  val removed = own.keys.filter(::guardRemoves).toSortedSet()
+  val kept = removed.filter { it !in GUARD_NEVER_RESTORED && '=' !in it && it.isNotEmpty() }
+  val clean = LinkedHashMap(own.filterKeys { it !in removed })
+  clean[RUN_KEPT_COUNT_ENV] = kept.size.toString()
+  kept.forEachIndexed { index, name -> clean["$RUN_KEPT_ENV${index + 1}"] = "$name=${own.getValue(name)}" }
+  return GuardEnvironment(clean, removed)
+}
+
+/**
+ * The guard, in the words of `/bin/sh`: j3's own, the same for every command. Its shell is started without the
+ * variables that [guardRemoves] names: j3 takes them out of the environment before the start ([guardEnvironment],
+ * [guardedRun]), because a shell acts on them before it reads the first word. The first words turn a trace off
+ * and put away every function under a name the guard uses, and every program is called by its full path. It goes
+ * to the folder that was looked at and asks where it is, with every link resolved, and which folder it is, by the
+ * number of its disk and its number on it: anywhere else, or in another folder that was put under the same name, it
+ * says so and ends with [RUN_GONE_EXIT], and the file of the command is left. Then it reads the command from its
+ * file into a variable that is not exported, removes the file, and becomes the user's shell with that command,
+ * started so that it reads no start-up file of the user: such a file could go to another folder after the check.
+ * The login shell before the guard has read the user's files already. A shell j3 does not know how to start so is
+ * replaced by `/bin/sh`. A command that cannot be read, or whose file stays, is not run. The command gets the
+ * user's path back, and what j3 put aside of the environment (`J3_KEPT_<n>`, given to `/usr/bin/env` as they are:
+ * no word of them is read by the guard's shell); never a trace or a start-up file. No single quote and no
+ * backslash: it is handed over in single quotes by a shell that may be any.
+ */
+const val RUN_GUARD = "set +x; unset -f cd pwd stat cat rm command test echo printenv env 2>/dev/null; unset c s p i v; p=${'$'}PATH; PATH=/usr/bin:/bin; " +
+                      "cd -- \"${'$'}$RUN_FOLDER_ENV\" 2>/dev/null && test \"${'$'}(pwd -P)\" = \"${'$'}$RUN_FOLDER_ENV\" && test \"${'$'}(/usr/bin/stat -c %d:%i . 2>/dev/null || /usr/bin/stat -f %d:%i . 2>/dev/null)\" = \"${'$'}$RUN_INODE_ENV\" || { echo \"$RUN_GONE\"; exit $RUN_GONE_EXIT; }; " +
+                      "c=${'$'}(/bin/cat -- \"${'$'}$RUN_FILE_ENV\") || exit $RUN_UNREAD_EXIT; /bin/rm -f -- \"${'$'}$RUN_FILE_ENV\"; test -e \"${'$'}$RUN_FILE_ENV\" && exit $RUN_UNREAD_EXIT; " +
+                      "PATH=${'$'}p; unset p; s=${'$'}$RUN_SHELL_ENV; set --; " +
+                      "i=0; while test \"${'$'}i\" -lt \"${'$'}{$RUN_KEPT_COUNT_ENV:-0}\"; do i=${'$'}((i+1)); set -- \"${'$'}@\" -u \"$RUN_KEPT_ENV${'$'}i\"; done; " +
+                      "i=0; while test \"${'$'}i\" -lt \"${'$'}{$RUN_KEPT_COUNT_ENV:-0}\"; do i=${'$'}((i+1)); v=${'$'}(/usr/bin/printenv \"$RUN_KEPT_ENV${'$'}i\" && echo x) && set -- \"${'$'}@\" \"${'$'}{v%?x}\"; done; " +
+                      "unset $RUN_FOLDER_ENV $RUN_INODE_ENV $RUN_FILE_ENV $RUN_SHELL_ENV $RUN_KEPT_COUNT_ENV BASH_ENV ENV i v; " +
+                      "case \"${'$'}{s##*/}\" in zsh) exec /usr/bin/env \"${'$'}@\" \"${'$'}s\" -f -c \"${'$'}c\";; bash|sh|dash|ksh) exec /usr/bin/env \"${'$'}@\" \"${'$'}s\" -c \"${'$'}c\";; fish) exec /usr/bin/env \"${'$'}@\" \"${'$'}s\" --no-config -c \"${'$'}c\";; *) exec /usr/bin/env \"${'$'}@\" /bin/sh -c \"${'$'}c\";; esac"
 
 /** What a terminal is started with to run a command of a card: the words of the process, and what is added to its environment. */
 class GuardedRun(val argv: List<String>, val env: Map<String, String>)
@@ -54,25 +97,35 @@ fun folderIdentity(folder: Path): String? = runCatching {
 
 /**
  * What a terminal is started with to run the command kept in [commandFile] in [realFolder], the folder as it was
- * looked at, with every link resolved, and which folder it was then ([inode], of [folderIdentity]). The user's
- * [shell] is started as a login shell, which has the user's own paths, and at once becomes `/bin/sh` with the guard
- * ([RUN_GUARD]); `/bin/sh` where the user's shell is not known. The platform may start the process in another
- * folder than it is asked to, and it writes the words of the process and its environment into its log: so the
- * check of the folder is made by the process itself, right before the command, and the command is in neither. It
- * is only in the file.
+ * looked at, with every link resolved, and which folder it was then ([inode], of [folderIdentity]). The first
+ * program is `/usr/bin/env`, which takes out of the environment what no shell before the command may see
+ * ([guardRemoves]; the names are those of [environment], the one the process inherits, and the known ones always).
+ * Then the user's [shell] is started as a login shell, which has the user's own paths, and at once becomes
+ * `/bin/sh` with the guard ([RUN_GUARD]), again without the options, the trace prompt and the start-up files that
+ * a file of the user may have set meanwhile; `/bin/sh` where the user's shell is not known. The platform may start
+ * the process in another folder than it is asked to, and it writes the words of the process and its environment
+ * into its log: so the check of the folder is made by the process itself, right before the command, and the
+ * command is in neither. It is only in the file.
  */
-fun guardedRun(shell: String?, realFolder: String, inode: String, commandFile: String): GuardedRun {
-  val sh = shell?.takeIf { it.startsWith("/") && it.none(Char::isWhitespace) } ?: "/bin/sh"
-  return GuardedRun(listOf(sh, "-l", "-c", "exec /bin/sh -c '$RUN_GUARD'"), mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to sh))
+fun guardedRun(shell: String?, realFolder: String, inode: String, commandFile: String, environment: Map<String, String> = System.getenv()): GuardedRun {
+  val sh = shell?.takeIf { it.startsWith("/") && it.none(Char::isWhitespace) && '=' !in it } ?: "/bin/sh"
+  val guard = guardEnvironment(environment)
+  val names = (GUARD_NEVER_RESTORED + GUARD_PUT_ASIDE + guard.removed).filter { it.isNotEmpty() && '=' !in it }
+  val login = "exec /usr/bin/env ${GUARD_NEVER_RESTORED.joinToString(" ") { "-u $it" }} /bin/sh -c '$RUN_GUARD'"
+  return GuardedRun(listOf("/usr/bin/env") + names.flatMap { listOf("-u", it) } + listOf(sh, "-l", "-c", login),
+                    mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to sh) + guard.clean.filterKeys { it.startsWith(RUN_KEPT_ENV) })
 }
 
 /**
  * What a setup command of a new worktree is started with: `/bin/sh` with the guard ([RUN_GUARD]) and nothing else.
- * The command is in [commandFile] only. The environment of the login shell is given to the process by its caller,
- * so no login shell is started, and the command runs in `/bin/sh` as a setup command always did.
+ * The command is in [commandFile] only. [env] is the whole environment of the process, not an addition: what the
+ * process would have had ([environment]: j3's own with that of the login shell, given by the caller) without what
+ * the guard may not see ([guardEnvironment]). So no login shell is started, and the command runs in `/bin/sh` as a
+ * setup command always did.
  */
-fun guardedSetup(realFolder: String, inode: String, commandFile: String): GuardedRun =
-  GuardedRun(listOf("/bin/sh", "-c", RUN_GUARD), mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to "/bin/sh"))
+fun guardedSetup(realFolder: String, inode: String, commandFile: String, environment: Map<String, String> = emptyMap()): GuardedRun =
+  GuardedRun(listOf("/bin/sh", "-c", RUN_GUARD),
+             guardEnvironment(environment).clean + mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to "/bin/sh"))
 
 /**
  * Whether a run that is over ran nothing because its folder was gone. [fileLeft] says the file of the command was

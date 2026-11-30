@@ -25,14 +25,19 @@ class RunGuardTest {
 
   @Test
   fun `the command is not among the words the process is started with, nor in its environment`() {
-    val run = guardedRun("/bin/zsh", "/w/repo", "41", "/home/run/abc")
-    assertEquals(listOf("/bin/zsh", "-l", "-c"), run.argv.take(3))
-    assertEquals(4, run.argv.size)
+    val run = guardedRun("/bin/zsh", "/w/repo", "41", "/home/run/abc", emptyMap())
+    // First the program that takes away what no shell may see, then the login shell of the user.
+    assertEquals("/usr/bin/env", run.argv.first())
+    assertEquals(listOf("/bin/zsh", "-l", "-c"), run.argv.dropLast(1).takeLast(3))
+    assertEquals((GUARD_NEVER_RESTORED + GUARD_PUT_ASIDE).flatMap { listOf("-u", it) }, run.argv.drop(1).dropLast(4))
+    assertTrue(run.argv.last().startsWith("exec /usr/bin/env -u SHELLOPTS -u BASHOPTS -u PS4 -u ENV -u BASH_ENV /bin/sh -c '"), run.argv.last())
     // The guard is j3's own words: the same for every command. Where to go and what to read is in the environment.
-    assertEquals(guardedRun("/bin/zsh", "/other", "42", "/home/run/xyz").argv, run.argv)
-    assertEquals(mapOf(RUN_FOLDER_ENV to "/w/repo", RUN_INODE_ENV to "41", RUN_FILE_ENV to "/home/run/abc", RUN_SHELL_ENV to "/bin/zsh"), run.env)
+    assertEquals(guardedRun("/bin/zsh", "/other", "42", "/home/run/xyz", emptyMap()).argv, run.argv)
+    assertEquals(mapOf(RUN_FOLDER_ENV to "/w/repo", RUN_INODE_ENV to "41", RUN_FILE_ENV to "/home/run/abc", RUN_SHELL_ENV to "/bin/zsh", RUN_KEPT_COUNT_ENV to "0"), run.env)
     // A shell that is not known, or that is more than a path, is not started.
-    assertEquals("/bin/sh", guardedRun(null, "/w", "1", "/f").argv[0])
+    assertEquals("/bin/sh", guardedRun(null, "/w", "1", "/f", emptyMap()).env[RUN_SHELL_ENV])
+    // Nor one whose path the program before it would read as a variable.
+    assertEquals("/bin/sh", guardedRun("/opt/a=b/zsh", "/w", "1", "/f", emptyMap()).env[RUN_SHELL_ENV])
     assertEquals("/bin/sh", guardedRun("zsh -x", "/w", "1", "/f").env[RUN_SHELL_ENV])
     // The guard is given to a shell in single quotes, by a shell that may be any: it holds none, and no backslash.
     assertFalse(RUN_GUARD.contains('\'') || RUN_GUARD.contains('\\'))
@@ -232,5 +237,92 @@ class RunGuardTest {
     assertFalse(processNeverCame(atTimer = false, askedAgain = true))
     assertFalse(processNeverCame(atTimer = true, askedAgain = true))
     assertFalse(processNeverCame(atTimer = true, askedAgain = false))
+  }
+
+  @Test
+  fun `what the guard may not see is taken out of the environment, and what the command gets back is put aside`() {
+    val function = "() { echo forged; }"
+    val given = linkedMapOf(
+      "PATH" to "/usr/bin:/bin", "HOME" to "/Users/u", "SHELLOPTS" to "xtrace", "BASHOPTS" to "extglob", "PS4" to "\$(touch /x)", "ENV" to "/x/env", "BASH_ENV" to "/x/bash-env",
+      "CDPATH" to "/elsewhere", "IFS" to "/", "BASH_FUNC_cd%%" to function, "__BASH_FUNCcat()" to function, "odd%%name" to "v", "odd()" to "w",
+      "J3_KEPT_N" to "9", "J3_KEPT_1" to "PATH=/forged", "PS1" to "> ",
+    )
+    val guard = guardEnvironment(given)
+    assertEquals(sortedSetOf("SHELLOPTS", "BASHOPTS", "PS4", "ENV", "BASH_ENV", "CDPATH", "IFS", "BASH_FUNC_cd%%", "__BASH_FUNCcat()", "odd%%name", "odd()"), guard.removed)
+    // Left as they were: everything else. What came in under j3's own names is not believed.
+    assertEquals(mapOf("PATH" to "/usr/bin:/bin", "HOME" to "/Users/u", "PS1" to "> "), guard.clean.filterKeys { !it.startsWith("J3_KEPT_") })
+    // Given back to the command: the path for `cd`, the separator and the functions. Never an option, a trace prompt or a start-up file.
+    val kept = guard.clean.filterKeys { it.startsWith("J3_KEPT_") }
+    assertEquals("6", kept["J3_KEPT_N"])
+    assertEquals(setOf("BASH_FUNC_cd%%=$function", "CDPATH=/elsewhere", "IFS=/", "__BASH_FUNCcat()=$function", "odd%%name=v", "odd()=w"), (1..6).map { kept.getValue("J3_KEPT_$it") }.toSet())
+    assertEquals(7, kept.size)
+    assertFalse(kept.values.any { value -> GUARD_NEVER_RESTORED.any { value.startsWith("$it=") } })
+    for (name in listOf("SHELLOPTS", "BASHOPTS", "PS4", "ENV", "BASH_ENV", "CDPATH", "IFS", "BASH_FUNC_x%%", "a%%b", "f()")) assertTrue(guardRemoves(name), name)
+    for (name in listOf("PATH", "HOME", "PS1", "BASH", "SHELL", "ENVIRONMENT", "J3_RUN_FILE")) assertFalse(guardRemoves(name), name)
+    // An environment with nothing of it: nothing is put aside, and the count says so.
+    assertEquals(mapOf("PATH" to "/bin", "J3_KEPT_N" to "0"), guardEnvironment(mapOf("PATH" to "/bin")).clean)
+    // The terminal's first program is told every such name it must take out, the known ones also when they are not there.
+    val run = guardedRun("/bin/zsh", "/w", "1", "/f", given)
+    assertEquals(guard.removed, run.argv.drop(1).dropLast(4).filter { it != "-u" }.toSortedSet())
+    assertEquals("6", run.env[RUN_KEPT_COUNT_ENV])
+    assertFalse(run.env.keys.any(::guardRemoves))
+  }
+
+  /** An environment that makes a shell of the bash family trace its words, and run a command for the prompt of every traced line. */
+  private fun hostile(marker: Path) = mapOf("SHELLOPTS" to "xtrace", "PS4" to "\$(/usr/bin/touch $marker)+ ", "BASH_ENV" to "/dev/null", "ENV" to "/dev/null")
+
+  @Test
+  fun `a trace and its prompt in the environment run nothing and show nothing, for a setup command`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val marker = temp.resolve("traced")
+    val file = writeRunFile(temp.resolve("run"), "echo j3-said")
+    val parent = mapOf("PATH" to "/usr/bin:/bin") + hostile(marker)
+    val run = guardedSetup(folder.toString(), folderIdentity(folder)!!, file.toString(), parent)
+    val builder = ProcessBuilder(run.argv).directory(temp.toFile()).redirectErrorStream(true)
+    builder.environment().clear()
+    builder.environment().putAll(run.env)
+    val process = builder.start()
+    val printed = process.inputStream.readAllBytes().decodeToString()
+    assertTrue(process.waitFor(20, TimeUnit.SECONDS))
+    assertFalse(Files.exists(marker), "the prompt of the trace was run")
+    // Not a word of the guard and not the command: only what the command said.
+    assertEquals(0 to "j3-said\n", process.exitValue() to printed)
+  }
+
+  @Test
+  fun `a trace and its prompt in the environment run nothing and show nothing, in a terminal`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val marker = temp.resolve("traced")
+    for (shell in listOf("/bin/sh", "/bin/bash", "/bin/zsh").filter { Files.isExecutable(Path.of(it)) }) {
+      val file = writeRunFile(temp.resolve("run"), "echo j3-said")
+      val dots = Files.createDirectories(temp.resolve("dots"))
+      val parent = hostile(marker) + mapOf("ZDOTDIR" to dots.toString(), "HOME" to dots.toString())
+      // The terminal gives the process the environment j3 has, and adds what the run asks for.
+      val (exit, printed) = start(guardedRun(shell, folder.toString(), folderIdentity(folder)!!, file.toString(), parent), temp, parent)
+      assertFalse(Files.exists(marker), "the prompt of the trace was run with $shell")
+      assertEquals(0 to "j3-said\n", exit to printed, shell)
+    }
+  }
+
+  @Test
+  fun `the command gets back what was put aside, as it was, and no trace`(@TempDir temp: Path) {
+    if (!Files.isExecutable(Path.of("/bin/bash"))) return
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val marker = temp.resolve("traced")
+    // Asked of the shell of the command: the path for `cd`, a variable of several lines with a line break at its end, a function of the user,
+    // and whether it traces. (A shell sets its separator, `IFS`, itself at its start, whatever the environment says: nothing can be asked of it.)
+    val command = "printf '[%s]' \"${'$'}CDPATH\" \"${'$'}{odd_lines:-unset}\"; /usr/bin/printenv 'two%%lines'; case \"${'$'}SHELLOPTS\" in *xtrace*) echo traced;; *) echo quiet;; esac; test \"${'$'}PS4\" = \"+ \" && echo plain; env | /usr/bin/grep -c J3_; greet"
+    val bash3 = "__BASH_FUNC<greet>()"
+    val parent = mapOf("PATH" to "/usr/bin:/bin", "IFS" to ":\n", "CDPATH" to "/elsewhere", "two%%lines" to "one\ntwo\n", "BASH_FUNC_greet%%" to "() { echo hello from a function; }", bash3 to "() { echo hello from a function; }") + hostile(marker)
+    val run = guardedSetup(folder.toString(), folderIdentity(folder)!!, writeRunFile(temp.resolve("run"), command).toString(), parent)
+    val builder = ProcessBuilder(run.argv).directory(temp.toFile()).redirectErrorStream(true)
+    builder.environment().clear()
+    builder.environment().putAll(run.env)
+    val process = builder.start()
+    val printed = process.inputStream.readAllBytes().decodeToString()
+    assertTrue(process.waitFor(20, TimeUnit.SECONDS))
+    assertFalse(Files.exists(marker))
+    assertEquals("[/elsewhere][unset]one\ntwo\n\nquiet\nplain\n0\nhello from a function\n", printed)
+    assertEquals(0, process.exitValue())
   }
 }

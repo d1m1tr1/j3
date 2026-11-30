@@ -76,7 +76,7 @@ class SetupRunnerTest {
   fun `the words of the process of a setup command hold no command, only j3's guard`() {
     val run = j3.ui.panel.guardedSetup("/w/repo", "1:41", "/home/run/abc")
     assertEquals(listOf("/bin/sh", "-c", j3.ui.panel.RUN_GUARD), run.argv)
-    assertEquals(mapOf(j3.ui.panel.RUN_FOLDER_ENV to "/w/repo", j3.ui.panel.RUN_INODE_ENV to "1:41", j3.ui.panel.RUN_FILE_ENV to "/home/run/abc", j3.ui.panel.RUN_SHELL_ENV to "/bin/sh"), run.env)
+    assertEquals(mapOf(j3.ui.panel.RUN_FOLDER_ENV to "/w/repo", j3.ui.panel.RUN_INODE_ENV to "1:41", j3.ui.panel.RUN_FILE_ENV to "/home/run/abc", j3.ui.panel.RUN_SHELL_ENV to "/bin/sh", j3.ui.panel.RUN_KEPT_COUNT_ENV to "0"), run.env)
     assertEquals("Setup: make deps — not run: the worktree folder was replaced", setupNotRun("make deps", SetupResult(false, 0, j3.ui.panel.RUN_GONE, ran = false)))
     // Another reason is said as it is, and not as a folder that was replaced.
     assertEquals("Setup: make deps — not run: the command could not be handed over", setupNotRun("make deps", SetupResult(false, 0, SETUP_NOT_HANDED, ran = false)))
@@ -138,5 +138,14 @@ class SetupRunnerTest {
     val result = runner().run("echo oops 1>&2; exit 1", dir, id)
     assertFalse(result.ok)
     assertEquals("oops", result.tail)
+  }
+
+  @Test
+  fun `a trace and its prompt in the environment of a setup command run nothing and are not in what it said`() {
+    val marker = Path.of(dir).resolveSibling("traced-" + Path.of(dir).fileName)
+    val hostile = mapOf("SHELLOPTS" to "xtrace", "PS4" to "\$(/usr/bin/touch $marker)+ ")
+    val result = runner(environment = hostile).run("echo j3-said", dir, id)
+    assertFalse(Files.exists(marker), "the prompt of the trace was run")
+    assertEquals(Triple(true, "j3-said", true), Triple(result.ok, result.tail, result.ran))
   }
 }

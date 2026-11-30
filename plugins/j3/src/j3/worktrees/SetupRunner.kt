@@ -80,10 +80,11 @@ class SetupRunner(
   }
 
   private fun guarded(file: Path, dir: String, identity: String, started: Long, onProcess: (Process) -> Unit, cancelled: () -> Boolean): SetupResult {
-    val guard = j3.ui.panel.guardedSetup(dir, identity, file.toString())
     // The process is not started in the folder by the platform: a folder that is gone is the guard's to find.
-    val builder = ProcessBuilder(guard.argv).redirectErrorStream(true)
-    builder.environment().putAll(environment)
+    val builder = ProcessBuilder(j3.ui.panel.guardedSetup(dir, identity, file.toString()).argv).redirectErrorStream(true)
+    // The whole environment is the guard's to say: j3's own and the login shell's, without what a shell acts on before its first word.
+    val guard = j3.ui.panel.guardedSetup(dir, identity, file.toString(), HashMap(builder.environment()) + environment)
+    builder.environment().clear()
     builder.environment().putAll(guard.env)
     val process = try {
       builder.start()
