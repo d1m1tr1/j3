@@ -25,6 +25,9 @@ import java.nio.file.Path
 internal class RunningTerminal(val widget: TerminalWidget, val disposable: Disposable) {
   /** Set when the shell of the terminal is asked for: at its start, or when it was first on screen. */
   @Volatile var shownOnce = false
+
+  /** Runs when the terminal is asked to end, before its shell is waited for: a command it was to run is given up then. */
+  @Volatile var closing: (() -> Unit)? = null
 }
 
 /**
@@ -173,34 +176,40 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
    */
   fun runCommand(threadId: String, key: String, folder: String, command: String, started: (String?) -> Unit, ended: (Int?, String) -> Unit) {
     scope.launch {
-      val (start, file) = withContext(Dispatchers.IO) {
-        val start = proven(threadId, folder)
-        val file = if (start !is StartFolder.Start) null else runCatching {
-          sweepRunFiles(j3.J3Paths.run(), System.currentTimeMillis())
-          writeRunFile(j3.J3Paths.run(), command)
-        }.getOrNull()
-        if (start is StartFolder.Start) afterLookForDev?.invoke(start.folder)
-        start to file
-      }
+      var file: Path? = null
+      var handed = false
       /** Takes the file of the command away, off the UI thread, also when the project closes meanwhile: true when it was still there. */
       fun takeFile(then: (Boolean) -> Unit = {}) {
+        val taken = file
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
-          then(file != null && runCatching { Files.deleteIfExists(file) }.getOrDefault(false))
+          then(taken != null && runCatching { Files.deleteIfExists(taken) }.getOrDefault(false))
         }
       }
-      withContext(Dispatchers.EDT) {
-        if (project.isDisposed || !alive(threadId)) {
-          takeFile()
-          return@withContext started("the thread takes no terminal now")
+      try {
+      val (start, inode) = withContext(Dispatchers.IO) {
+        val looked = proven(threadId, folder)
+        // Which folder it is, and not only what it is called: the guard asks for the same one. Then the name is looked at once more.
+        val inode = (looked as? StartFolder.Start)?.let { folderIdentity(Path.of(it.folder)) }
+        val start = if (looked !is StartFolder.Start || (inode != null && stillProven(runCatching { Path.of(looked.folder).toRealPath().toString() }.getOrNull(), looked.folder))) looked
+        else StartFolder.Refused("${j3.repos.folderName(folder)} is gone")
+        if (start is StartFolder.Start) {
+          runCatching {
+            sweepRunFiles(j3.J3Paths.run(), System.currentTimeMillis())
+            file = writeRunFile(j3.J3Paths.run(), command)
+          }
+          afterLookForDev?.invoke(start.folder)
         }
+        start to inode
+      }
+      withContext(Dispatchers.EDT) {
+        if (project.isDisposed || !alive(threadId)) return@withContext started("the thread takes no terminal now")
         if (start !is StartFolder.Start) return@withContext started((start as StartFolder.Refused).reason)
-        if (file == null) return@withContext started("the command could not be handed to a terminal")
+        val written = file ?: return@withContext started("the command could not be handed to a terminal")
         val entry = try {
-          startWith = guardedRun(System.getenv("SHELL"), start.folder, file.toString())
+          startWith = guardedRun(System.getenv("SHELL"), start.folder, inode.orEmpty(), written.toString())
           book.open(threadId, start.folder, runTabName(command))
         }
         catch (e: Exception) {
-          takeFile()
           return@withContext started("the terminal could not be started (${e.javaClass.simpleName})")
         }
         finally {
@@ -219,6 +228,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
             if (nothingRan(exit, left, there)) ended(RUN_GONE_EXIT, RUN_GONE) else ended(exit, text)
           }
         }
+        // From here the end takes the file. A terminal that is closed gives its command up at once, also while its process is still awaited.
+        handed = true
+        entry.widget.closing = { end(null, "") }
         Disposer.register(entry.widget.disposable) { end(null, "") }
         scope.launch {
           kotlinx.coroutines.delay(2 * SHELL_START_WAIT_MS)
@@ -240,6 +252,11 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
             }
           }
         }
+      }
+      }
+      finally {
+        // A start that was given up on its way, or cut off with the project, leaves no command behind.
+        if (!handed) takeFile()
       }
     }
   }
@@ -332,6 +349,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
    * after a wait when none comes. A shell that comes after that is closed where the terminal was started ([start]).
    */
   private fun end(running: RunningTerminal) {
+    running.closing?.invoke()
     if (endsAtOnce(running.widget.ttyConnector != null, running.shownOnce, project.isDisposed)) {
       Disposer.dispose(running.disposable)
       return

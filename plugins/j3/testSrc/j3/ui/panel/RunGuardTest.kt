@@ -13,9 +13,10 @@ import java.util.concurrent.TimeUnit
 /** The guard a command of a card is started with: it runs in the folder that was looked at, or not at all. */
 class RunGuardTest {
   /** Starts [run] as the terminal does, in [startedIn], where the platform put the process. The exit code and what it printed. */
-  private fun start(run: GuardedRun, startedIn: Path): Pair<Int, String> {
+  private fun start(run: GuardedRun, startedIn: Path, more: Map<String, String> = emptyMap()): Pair<Int, String> {
     val builder = ProcessBuilder(run.argv).directory(startedIn.toFile()).redirectErrorStream(true)
     builder.environment().putAll(run.env)
+    builder.environment().putAll(more)
     val process = builder.start()
     val printed = process.inputStream.readAllBytes().decodeToString()
     assertTrue(process.waitFor(20, TimeUnit.SECONDS))
@@ -24,15 +25,15 @@ class RunGuardTest {
 
   @Test
   fun `the command is not among the words the process is started with, nor in its environment`() {
-    val run = guardedRun("/bin/zsh", "/w/repo", "/home/run/abc")
+    val run = guardedRun("/bin/zsh", "/w/repo", "41", "/home/run/abc")
     assertEquals(listOf("/bin/zsh", "-l", "-c"), run.argv.take(3))
     assertEquals(4, run.argv.size)
     // The guard is j3's own words: the same for every command. Where to go and what to read is in the environment.
-    assertEquals(guardedRun("/bin/zsh", "/other", "/home/run/xyz").argv, run.argv)
-    assertEquals(mapOf(RUN_FOLDER_ENV to "/w/repo", RUN_FILE_ENV to "/home/run/abc", RUN_SHELL_ENV to "/bin/zsh"), run.env)
+    assertEquals(guardedRun("/bin/zsh", "/other", "42", "/home/run/xyz").argv, run.argv)
+    assertEquals(mapOf(RUN_FOLDER_ENV to "/w/repo", RUN_INODE_ENV to "41", RUN_FILE_ENV to "/home/run/abc", RUN_SHELL_ENV to "/bin/zsh"), run.env)
     // A shell that is not known, or that is more than a path, is not started.
-    assertEquals("/bin/sh", guardedRun(null, "/w", "/f").argv[0])
-    assertEquals("/bin/sh", guardedRun("zsh -x", "/w", "/f").env[RUN_SHELL_ENV])
+    assertEquals("/bin/sh", guardedRun(null, "/w", "1", "/f").argv[0])
+    assertEquals("/bin/sh", guardedRun("zsh -x", "/w", "1", "/f").env[RUN_SHELL_ENV])
     // The guard is given to a shell in single quotes, by a shell that may be any: it holds none, and no backslash.
     assertFalse(RUN_GUARD.contains('\'') || RUN_GUARD.contains('\\'))
   }
@@ -43,7 +44,7 @@ class RunGuardTest {
     val file = writeRunFile(temp.resolve("run"), "test ! -e \"$temp/run\"/* && pwd -P > here.txt; echo j3-marker; exit 7")
     assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
     assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file.parent)))
-    val run = guardedRun("/bin/sh", folder.toString(), file.toString())
+    val run = guardedRun("/bin/sh", folder.toString(), folderIdentity(folder)!!, file.toString())
     assertFalse(run.argv.any { "j3-marker" in it } || run.env.values.any { "j3-marker" in it })
     // The platform starts the process wherever it likes: the guard goes to the folder itself.
     val (exit, printed) = start(run, temp)
@@ -57,7 +58,7 @@ class RunGuardTest {
   fun `a folder that went before the start runs nothing`(@TempDir temp: Path) {
     val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
     val file = writeRunFile(temp.resolve("run"), "touch marker; touch \"$temp/marker\"")
-    val run = guardedRun("/bin/sh", folder.toString(), file.toString())
+    val run = guardedRun("/bin/sh", folder.toString(), folderIdentity(folder)!!, file.toString())
     Files.delete(folder)
     // The platform starts the process in the folder above, which is there.
     val (exit, printed) = start(run, temp)
@@ -73,7 +74,7 @@ class RunGuardTest {
     val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
     val other = Files.createDirectory(temp.resolve("other"))
     val file = writeRunFile(temp.resolve("run"), "touch marker")
-    val run = guardedRun("/bin/sh", folder.toString(), file.toString())
+    val run = guardedRun("/bin/sh", folder.toString(), folderIdentity(folder)!!, file.toString())
     Files.delete(folder)
     Files.createSymbolicLink(folder, other)
     val (exit, _) = start(run, temp)
@@ -82,10 +83,50 @@ class RunGuardTest {
   }
 
   @Test
+  fun `another folder moved into the place of the folder runs nothing`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val file = writeRunFile(temp.resolve("run"), "touch marker")
+    val run = guardedRun("/bin/sh", folder.toString(), folderIdentity(folder)!!, file.toString())
+    Files.move(folder, temp.resolve("was"))
+    Files.createDirectory(folder)
+    val (exit, _) = start(run, temp)
+    assertEquals(RUN_GONE_EXIT, exit)
+    assertFalse(Files.exists(folder.resolve("marker")) || Files.exists(temp.resolve("was/marker")))
+    assertTrue(Files.exists(file))
+  }
+
+  @Test
+  fun `the start-up files of the shell that runs the command do not take it elsewhere`(@TempDir temp: Path) {
+    if (!Files.isExecutable(Path.of("/bin/zsh"))) return
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val elsewhere = Files.createDirectory(temp.resolve("elsewhere"))
+    val dots = Files.createDirectory(temp.resolve("dots"))
+    Files.writeString(dots.resolve(".zshenv"), "cd \"$elsewhere\"\n")
+    val file = writeRunFile(temp.resolve("run"), "touch marker")
+    val run = guardedRun("/bin/zsh", folder.toString(), folderIdentity(folder)!!, file.toString())
+    val (exit, _) = start(run, temp, mapOf("ZDOTDIR" to dots.toString()))
+    assertEquals(0, exit)
+    assertTrue(Files.exists(folder.resolve("marker")))
+    assertFalse(Files.exists(elsewhere.resolve("marker")))
+  }
+
+  @Test
+  fun `the command is not in the environment of what it runs`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val file = writeRunFile(temp.resolve("run"), "env > env.txt # j3-marker")
+    val run = guardedRun("/bin/sh", folder.toString(), folderIdentity(folder)!!, file.toString())
+    // A variable of the guard's own name that the user exports stays exported when the guard sets it.
+    val (exit, _) = start(run, temp, mapOf("c" to "exported", "s" to "exported"))
+    assertEquals(0, exit)
+    val env = Files.readString(folder.resolve("env.txt"))
+    assertFalse("j3-marker" in env || "J3_RUN" in env)
+  }
+
+  @Test
   fun `a command whose file is gone runs nothing`(@TempDir temp: Path) {
     val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
     val file = writeRunFile(temp.resolve("run"), "touch marker")
-    val run = guardedRun("/bin/sh", folder.toString(), file.toString())
+    val run = guardedRun("/bin/sh", folder.toString(), folderIdentity(folder)!!, file.toString())
     Files.delete(file)
     val (exit, _) = start(run, temp)
     assertEquals(RUN_UNREAD_EXIT, exit)
