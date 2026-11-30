@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test
 
 /** The selection in a file that goes with the next message of its thread. */
 class LiveSelectionTest {
+  @org.junit.jupiter.api.io.TempDir lateinit var temp: java.nio.file.Path
   private val owner = Owner("t1", "/code/app", "/code/app")
   private val folder = "/code/app"
   private val path = "/code/app/src/j3/Composer.kt"
@@ -332,5 +333,105 @@ class LiveSelectionTest {
     assertNull(held.shownWhere({ "/code/b" }) { it == "ed1" })
     assertNull(held.shownWhere({ null }) { it == "ed1" })
     assertNull(held.shownWhere({ "/code/a" }) { it == "ed2" })
+  }
+
+  @Test
+  fun `a file that is reached through a link out of the thread's folder gives no selection, whatever its path says`() {
+    val files = java.nio.file.Files.createDirectories(temp.resolve("code/app")).toRealPath()
+    val top = files.toString()
+    val outside = java.nio.file.Files.createDirectories(temp.resolve("outside"))
+    java.nio.file.Files.writeString(outside.resolve("secret.kt"), "a\nb\nc\n")
+    java.nio.file.Files.writeString(java.nio.file.Files.createDirectories(files.resolve("src")).resolve("a.kt"), "a\nb\n")
+    java.nio.file.Files.createSymbolicLink(files.resolve("link"), outside)
+    java.nio.file.Files.createSymbolicLink(files.resolve("b.kt"), outside.resolve("secret.kt"))
+    java.nio.file.Files.createSymbolicLink(files.resolve("in"), files.resolve("src"))
+    java.nio.file.Files.createSymbolicLink(temp.resolve("alias"), files)
+    val through = "$top/link/secret.kt"
+    val owner = Owner("t1", top, top)
+    // By its spelling it is a file of the folder: that alone is not enough.
+    val sel = liveSelection(owner, through, top, 1, 2, hasSelection = true, enabled = true)
+    assertEquals(LiveSelection("t1", "link/secret.kt", 1, 2), sel)
+    val known = KnownInside()
+    // Not asked yet: not known, and what is not known does not go.
+    assertNull(known.known("ed1", through, top))
+    assertNull(admitted(sel, known.known("ed1", through, top)))
+    known.learn("ed1", through, top, reallyInside(through, top))
+    assertEquals(false, known.known("ed1", through, top))
+    assertNull(admitted(sel, known.known("ed1", through, top)))
+    // A file that really is in the folder goes, also by a path from the top of the folder, as a diff says it.
+    val inside = liveSelection(owner, "$top/src/a.kt", top, 1, 2, hasSelection = true, enabled = true)
+    known.learn("ed2", "$top/src/a.kt", top, reallyInside("$top/src/a.kt", top))
+    assertEquals(inside, admitted(inside, known.known("ed2", "$top/src/a.kt", top)))
+    assertTrue(reallyInside("src/a.kt", top))
+    assertTrue(!reallyInside("link/secret.kt", top))
+    // A link to a file outside, a file that is not there, the folder itself, and a file beside the folder: not inside.
+    for (path in listOf("$top/b.kt", "$top/src/none.kt", top, "$top/../../outside/secret.kt", outside.resolve("secret.kt").toString())) assertTrue(!reallyInside(path, top), path)
+    // A link that leads to a place in the folder, and a folder that is itself reached through a link: inside.
+    assertTrue(reallyInside("$top/in/a.kt", top))
+    assertTrue(reallyInside("${temp.resolve("alias")}/src/a.kt", temp.resolve("alias").toString()))
+    // What is known of an editor is of that file in that folder, and of no other editor; a closed editor leaves nothing.
+    assertNull(known.known("ed2", "$top/src/a.kt", "$top/src"))
+    assertNull(known.known("ed2", through, top))
+    assertNull(known.known("ed3", "$top/src/a.kt", top))
+    known.forget("ed2")
+    assertNull(known.known("ed2", "$top/src/a.kt", top))
+  }
+
+  @Test
+  fun `the lines and the text of a selection are taken together when the message goes`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "src/a.kt", 3, 5)
+    held.setRead("ed1", a) { SelectionNow(4, 6, "moved") }
+    // Shown as it was looked at; sent as the editor holds it at that moment.
+    assertEquals(a, held.shown("t1"))
+    assertEquals(SelectionPayload("src/a.kt", 4, 6, "moved"), held.preview("t1"))
+    assertEquals(listOf(SelectionPayload("src/a.kt", 4, 6, "moved")), held.take("t1").payloads)
+    // The place is gone: the path and the lines as they were shown.
+    held.setRead("ed1", a.copy(endLine = 7)) { null }
+    assertEquals(listOf(SelectionPayload("src/a.kt", 3, 7, null)), held.take("t1").payloads)
+    // Lines that make no sense are not sent: as shown, and no text.
+    held.setRead("ed1", a.copy(endLine = 8)) { SelectionNow(0, 2, "x") }
+    assertEquals(listOf(SelectionPayload("src/a.kt", 3, 8, null)), held.take("t1").payloads)
+  }
+
+  @Test
+  fun `a change under a selection takes it away at once, and what was sent or closed does not come back with the same characters`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "src/a.kt", 3, 5)
+    val released = java.util.concurrent.atomic.AtomicInteger()
+    held.set("ed1", a, block = Block(10, 20), release = { released.incrementAndGet() }) { "a" }
+    // A change under another editor's selection is nothing here.
+    held.edited("ed2")
+    assertEquals(a, held.shown("t1"))
+    held.edited("ed1")
+    assertNull(held.shown("t1"))
+    assertEquals(1, released.get())
+    assertTrue(held.take("t1").payloads.isEmpty())
+    // Looked at again, it is there again: nothing had hidden it.
+    held.set("ed1", a, block = Block(10, 20)) { "a2" }
+    assertEquals(a, held.shown("t1"))
+    val sent = held.take("t1")
+    assertEquals(listOf("a2"), sent.payloads.map { it.text })
+    // Sent, then the file changed elsewhere: the same characters are not offered a second time.
+    held.edited("ed1")
+    held.set("ed1", a, block = Block(10, 20)) { "a3" }
+    assertNull(held.shown("t1"))
+    // The message did not go after all: it is back.
+    held.giveBack("t1", sent)
+    assertEquals(a, held.shown("t1"))
+    // Closed with the cross, then a change: stays closed. Other characters are another selection.
+    held.dismiss("t1")
+    held.edited("ed1")
+    held.set("ed1", a, block = Block(10, 20)) { "a4" }
+    assertNull(held.shown("t1"))
+    held.edited("ed1")
+    held.set("ed1", a, block = Block(11, 20)) { "a5" }
+    assertEquals(a, held.shown("t1"))
+    // The selection itself going away forgets what hid it, as before.
+    held.dismiss("t1")
+    held.edited("ed1")
+    held.clear("ed1")
+    held.set("ed1", a, block = Block(11, 20)) { "a6" }
+    assertEquals(a, held.shown("t1"))
   }
 }

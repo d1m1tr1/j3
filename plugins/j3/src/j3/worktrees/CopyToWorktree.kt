@@ -36,6 +36,8 @@ fun copyNames(path: String): List<String>? {
 data class CopyResult(
   val copied: List<String> = emptyList(), val had: List<String> = emptyList(), val missing: List<String> = emptyList(),
   val refused: List<Pair<String, String>> = emptyList(),
+  /** Of the [refused]: those of which half a file is in the worktree, because it could not be taken away again. */
+  val left: List<String> = emptyList(),
 )
 
 private const val NAME_SHOWN = 80
@@ -70,13 +72,18 @@ fun copiedNotice(result: CopyResult): String? = when (result.copied.size) {
 
 /**
  * What is said of the files that were not copied; null when every one was copied, was there already, or is not in
- * the project. A few are named, each as [shownName] with its reason; the rest is counted.
+ * the project. A few are named, each as [shownName] with its reason; the rest is counted. Every file of which a part is left in the
+ * worktree is named.
  */
 fun refusedNotice(result: CopyResult): String? {
   if (result.refused.isEmpty()) return null
   val head = if (result.refused.size == 1) "1 file was not copied into the worktree: " else "${result.refused.size} files were not copied into the worktree: "
   val more = result.refused.size - NAMES_SHOWN
-  return head + result.refused.take(NAMES_SHOWN).joinToString("; ") { (path, why) -> "${shownName(path)} ($why)" } + if (more > 0) "; and $more more" else ""
+  val named = head + result.refused.take(NAMES_SHOWN).joinToString("; ") { (path, why) -> "${shownName(path)} ($why)" } + if (more > 0) "; and $more more" else ""
+  if (result.left.isEmpty()) return named
+  // Half a file in the worktree is the user's to take away: each is named, however long the list.
+  val parts = if (result.left.size == 1) "Part of a file is" else "Parts of files are"
+  return "$named. $parts left in the worktree and could not be removed: " + result.left.joinToString("; ") { shownName(it) }
 }
 
 const val NOT_A_PATH = "not a path inside the project"
@@ -106,13 +113,18 @@ const val NOT_COPIED = "could not be copied"
  * same files itself.
  *
  * Reads and writes files: not for the UI thread. [beforeOpen] is a seam for tests: it runs after a source was
- * looked at and before it is opened.
+ * looked at and before it is opened. [remove] takes away half a file; one that it cannot take away is in
+ * [CopyResult.left].
  */
-fun copyToWorktree(project: Path, worktree: Path, paths: List<String>, maxBytes: Long = COPY_MAX_BYTES, beforeOpen: (String) -> Unit = {}): CopyResult {
+fun copyToWorktree(
+  project: Path, worktree: Path, paths: List<String>, maxBytes: Long = COPY_MAX_BYTES,
+  remove: (Path) -> Unit = { Files.deleteIfExists(it) }, beforeOpen: (String) -> Unit = {},
+): CopyResult {
   val copied = ArrayList<String>()
   val had = ArrayList<String>()
   val missing = ArrayList<String>()
   val refused = ArrayList<Pair<String, String>>()
+  val left = ArrayList<String>()
   // Both folders as they really are, once: every step below starts from these and passes no link.
   val from = try { project.toRealPath() } catch (_: IOException) { return CopyResult(refused = paths.distinct().map { it to NOT_COPIED }) }
   val to = try { worktree.toRealPath() } catch (_: IOException) { return CopyResult(refused = paths.distinct().map { it to NOT_COPIED }) }
@@ -151,7 +163,10 @@ fun copyToWorktree(project: Path, worktree: Path, paths: List<String>, maxBytes:
             continue
           }
           beforeOpen(path)
-          when (copyOne(source, names.fold(from) { at, name -> at.resolve(name) }, folder.resolve(names.last()), target, maxBytes)) {
+          when (copyOne(source, from, to, names, folder.resolve(names.last()), maxBytes) { place ->
+            // Half a file that stays: it is said by its name. What it holds is not looked at.
+            try { remove(place) } catch (_: IOException) { left += path } catch (_: SecurityException) { left += path }
+          }) {
             Copied.DONE -> copied += path
             Copied.THERE -> had += path
             Copied.CHANGED -> refused += path to NOT_COPIED
@@ -167,7 +182,7 @@ fun copyToWorktree(project: Path, worktree: Path, paths: List<String>, maxBytes:
       refused += path to NOT_COPIED
     }
   }
-  return CopyResult(copied, had, missing, refused)
+  return CopyResult(copied, had, missing, refused, left)
 }
 
 private sealed interface Looked {
@@ -225,14 +240,14 @@ private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(setOf(PosixFilePer
 /**
  * Copies the file that was [looked] at to [target], which must not be there. The source is opened without
  * following a link and must still be the file that was looked at; at most [maxBytes] are taken, and a file that
- * turns out longer leaves nothing behind.
+ * turns out longer leaves nothing behind: what was begun is handed to [remove], which does not throw.
  */
-private fun copyOne(looked: Looked.File, sourcePlace: Path, target: Path, targetPlace: Path, maxBytes: Long): Copied {
+private fun copyOne(looked: Looked.File, from: Path, to: Path, names: List<String>, target: Path, maxBytes: Long, remove: (Path) -> Unit): Copied {
   val posix = try { Files.getPosixFilePermissions(looked.path, LinkOption.NOFOLLOW_LINKS) } catch (_: UnsupportedOperationException) { null }
   Files.newByteChannel(looked.path, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { input ->
     // The file that was opened is the one that was looked at: one put in its place in between is not copied.
     val now = Files.readAttributes(looked.path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-    if (!now.isRegularFile || now.fileKey() != looked.attributes.fileKey() || !isAt(looked.path, sourcePlace)) return Copied.CHANGED
+    if (!now.isRegularFile || now.fileKey() != looked.attributes.fileKey() || !isAt(looked.path, from, names)) return Copied.CHANGED
     val output = try {
       // Made new or not at all: a file, a folder or a link that is there is never written to or through.
       if (posix != null) Files.newByteChannel(target, setOf(StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW, LinkOption.NOFOLLOW_LINKS), OWNER_ONLY)
@@ -246,7 +261,7 @@ private fun copyOne(looked: Looked.File, sourcePlace: Path, target: Path, target
       output.use { out ->
         // Made, and still empty: it must be where it was meant to be, in the worktree as it really is. A folder on
         // the way that became a link in between has led elsewhere: nothing is written there, and the file is taken away.
-        if (!isAt(target, targetPlace)) return Copied.CHANGED
+        if (!isAt(target, to, names)) return Copied.CHANGED
         val buffer = java.nio.ByteBuffer.allocate(64 * 1024)
         var total = 0L
         try {
@@ -270,19 +285,54 @@ private fun copyOne(looked: Looked.File, sourcePlace: Path, target: Path, target
     }
     finally {
       // Half a file is no file: what was begun and not finished is taken away again.
-      if (!whole) try { Files.deleteIfExists(target) } catch (_: IOException) {}
+      if (!whole) remove(target)
     }
   }
   return Copied.DONE
 }
 
+/** What stands at one step of a path, looked at without following a link. */
+enum class StepKind { FOLDER, FILE, LINK, OTHER, NONE }
+
 /**
- * Whether [path] really is at [place], a path without links: no link stands anywhere on the way to it by now. The
- * letters of a name may differ in case and in how an accent is written, as the disk keeps them.
+ * Whether the file at [names] below a folder is in that folder by what the disk says, and not by how a path is
+ * spelled. Every step on the way is a folder and no link, a file stands at the end, and the folder the file really
+ * is in is the folder that was walked to ([sameParent], asked with the names of that folder). [kindOf] says what
+ * stands at the names from the top. Two spellings that differ in case can be two folders: only the disk knows.
  */
-private fun isAt(path: Path, place: Path): Boolean = try {
-  fun plain(text: String) = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC)
-  plain(path.toRealPath().toString()).equals(plain(place.toString()), ignoreCase = true)
+fun isInsideByIdentity(names: List<String>, kindOf: (List<String>) -> StepKind, sameParent: (List<String>) -> Boolean): Boolean {
+  if (names.isEmpty()) return false
+  for (count in 1..names.size) {
+    val wanted = if (count == names.size) StepKind.FILE else StepKind.FOLDER
+    if (kindOf(names.subList(0, count)) != wanted) return false
+  }
+  return sameParent(names.subList(0, names.size - 1))
+}
+
+private fun kindAt(path: Path): StepKind {
+  val attributes = try {
+    Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  }
+  catch (_: NoSuchFileException) {
+    return StepKind.NONE
+  }
+  return when {
+    attributes.isSymbolicLink -> StepKind.LINK
+    attributes.isDirectory -> StepKind.FOLDER
+    attributes.isRegularFile -> StepKind.FILE
+    else -> StepKind.OTHER
+  }
+}
+
+/**
+ * Whether the file that was reached as [path] really is at [names] below [root], a folder without links: see
+ * [isInsideByIdentity]. The folder the file is in is compared as the disk knows it, whatever its letters.
+ */
+private fun isAt(path: Path, root: Path, names: List<String>): Boolean = try {
+  isInsideByIdentity(names, { steps -> kindAt(steps.fold(root) { at, name -> at.resolve(name) }) }) { parent ->
+    val real = path.toRealPath().parent
+    real != null && Files.isSameFile(real, parent.fold(root) { at, name -> at.resolve(name) })
+  }
 }
 catch (_: IOException) {
   false

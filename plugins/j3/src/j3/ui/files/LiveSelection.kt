@@ -101,6 +101,49 @@ fun selectionPayload(sel: LiveSelection, text: String?, maxLines: Int = SELECTIO
 /** [sel] after a message took the selection of the key [sentKey] with it: gone, until the selection is another. */
 fun afterSend(sel: LiveSelection?, sentKey: String?): LiveSelection? = sel?.takeIf { it.key != sentKey }
 
+/**
+ * Whether the file at [path] really is inside [folder]: both as the disk has them, with every link resolved. A
+ * [path] that does not start at the root is taken from the top of the folder. A file or a folder that cannot be
+ * asked is not inside. Asks the disk: not for the UI thread.
+ */
+fun reallyInside(path: String, folder: String): Boolean = try {
+  if (path.isEmpty() || folder.isEmpty()) false
+  else {
+    val top = java.nio.file.Path.of(folder).toRealPath()
+    val file = (if (path.startsWith("/")) java.nio.file.Path.of(path) else java.nio.file.Path.of(folder).resolve(path)).toRealPath()
+    file != top && file.startsWith(top)
+  }
+}
+catch (_: Exception) {
+  false
+}
+
+/**
+ * What was found out about where the files of the editors really are: for an editor, whether its file is inside a
+ * folder ([reallyInside]). Kept for as long as the editor lives. Safe to use from several threads at once.
+ */
+class KnownInside {
+  private class Entry(val path: String, val folder: String, val inside: Boolean)
+  private val entries = java.util.WeakHashMap<Any, Entry>()
+
+  /** Whether the file at [path] of the editor [source] is inside [folder]; null when that was not asked yet. */
+  @Synchronized fun known(source: Any, path: String, folder: String): Boolean? = entries[source]?.takeIf { it.path == path && it.folder == folder }?.inside
+
+  @Synchronized fun learn(source: Any, path: String, folder: String, inside: Boolean) {
+    entries[source] = Entry(path, folder, inside)
+  }
+
+  @Synchronized fun forget(source: Any) {
+    entries.remove(source)
+  }
+}
+
+/** [sel] when its file is known to be [inside] its thread's folder; none while that is not known, and for a file that is elsewhere. */
+fun admitted(sel: LiveSelection?, inside: Boolean?): LiveSelection? = sel?.takeIf { inside == true }
+
+/** A selection as its editor holds it at one moment: the lines, counted from 1, and their [text], null when that is too long to go. */
+class SelectionNow(val startLine: Int, val endLine: Int, val text: String?)
+
 /** A run of selected text in an editor, by its two offsets. */
 data class Block(val start: Int, val end: Int)
 
@@ -148,7 +191,7 @@ class LatestLast<T : Any> {
  */
 class LiveSelections {
   /** One selection as it was made: [id] is its own, and no later selection of the same lines has it. */
-  private class Live(val id: Long, val source: Any, val sel: LiveSelection, val folder: String, val block: Any?, val read: () -> String?, val release: () -> Unit) {
+  private class Live(val id: Long, val source: Any, val sel: LiveSelection, val folder: String, val block: Any?, val read: () -> SelectionNow?, val release: () -> Unit) {
     /** How many messages read its text at this moment, whether it is no longer held, and whether what it holds was let go. Under [lock]. */
     var reading = 0
     var over = false
@@ -156,11 +199,18 @@ class LiveSelections {
   }
   private class Pinned(val payload: SelectionPayload, val folder: String)
 
+  /** A selection that a change of its file took away while it was hidden: its [id], and what hid it ([by]). */
+  private class Away(val id: Long, val sel: LiveSelection, val folder: String, val block: Any?, val by: Long)
+
   /**
    * [hidden] says, by thread, which live selection is not shown and what hid it: the number of the taking of a
-   * message, or [BY_USER] for the cross and for a pin of the same lines.
+   * message, or [BY_USER] for the cross and for a pin of the same lines. [away] says, by editor, the hidden selection
+   * that a change of its file took away: the same characters selected in it stay hidden.
    */
-  private data class Held(val live: Map<String, Live> = emptyMap(), val hidden: Map<String, Pair<Long, Long>> = emptyMap(), val pinned: Map<String, List<Pinned>> = emptyMap())
+  private data class Held(
+    val live: Map<String, Live> = emptyMap(), val hidden: Map<String, Pair<Long, Long>> = emptyMap(), val pinned: Map<String, List<Pinned>> = emptyMap(),
+    val away: Map<Any, Away> = emptyMap(),
+  )
 
   private val lock = Any()
   private var held = Held()
@@ -179,6 +229,7 @@ class LiveSelections {
    */
   private fun changed(how: (Held) -> Held) {
     val gone: List<Live>
+    val moved: Boolean
     synchronized(lock) {
       val before = held
       val after = how(before)
@@ -188,8 +239,10 @@ class LiveSelections {
         old.over = true
         (old.reading == 0 && !old.released).also { if (it) old.released = true }
       }
+      moved = held != before
     }
-    _changes.update { it + 1 }
+    // Nothing changed: nobody looks again. A caret that moves in an editor without a selection says so often.
+    if (moved) _changes.update { it + 1 }
     gone.forEach { try { it.release() } catch (_: Exception) {} }
   }
 
@@ -199,7 +252,14 @@ class LiveSelections {
    * message takes it, and [release] is called once when it is no longer held. The same selection said again
    * changes nothing, and what was made for saying it is let go at once.
    */
-  fun set(source: Any, sel: LiveSelection, folder: String = "", block: Any? = null, release: () -> Unit = {}, read: () -> String?) {
+  fun set(source: Any, sel: LiveSelection, folder: String = "", block: Any? = null, release: () -> Unit = {}, read: () -> String?) =
+    setRead(source, sel, folder, block, release) { SelectionNow(sel.startLine, sel.endLine, read()) }
+
+  /**
+   * As [set], with a reader that says the lines and the text together, as the editor holds them when a message
+   * takes them: [readNow] gives null when the place is gone, and the path and the lines go as they were shown.
+   */
+  fun setRead(source: Any, sel: LiveSelection, folder: String = "", block: Any? = null, release: () -> Unit = {}, readNow: () -> SelectionNow?) {
     var kept = false
     changed { now ->
       val old = now.live[sel.threadId]
@@ -209,19 +269,39 @@ class LiveSelections {
       }
       // An editor has one selection: what it had for another thread is over.
       val others = now.live.filterValues { it.source != source }
-      val live = Live(++made, source, sel, folder, block, read, release)
+      // The same characters as before a change of the file, and they were hidden: it is that selection still.
+      val back = now.away[source]?.takeIf { it.sel == sel && it.block == block && same(it.folder, folder) }
+      val live = Live(back?.id ?: ++made, source, sel, folder, block, readNow, release)
       // Pinned already: not shown a second time.
       val pinned = now.pinned[sel.threadId].orEmpty().any { it.payload.key == sel.key && same(it.folder, folder) }
-      now.copy(live = others + (sel.threadId to live), hidden = if (pinned) now.hidden + (sel.threadId to (live.id to BY_USER)) else now.hidden - sel.threadId)
+      val hidden = when {
+        back != null -> now.hidden + (sel.threadId to (live.id to back.by))
+        pinned -> now.hidden + (sel.threadId to (live.id to BY_USER))
+        else -> now.hidden - sel.threadId
+      }
+      now.copy(live = others + (sel.threadId to live), hidden = hidden, away = now.away - source)
     }
     if (kept) try { release() } catch (_: Exception) {}
   }
 
+  /**
+   * The file of the editor [source] changed: its selection is none from this moment, until the editor is looked at
+   * again. One that was hidden is remembered: the same characters, looked at again, stay hidden.
+   */
+  fun edited(source: Any) = changed { now ->
+    val (thread, live) = now.live.entries.firstOrNull { it.value.source == source }?.toPair() ?: return@changed now
+    val by = now.hidden[thread]?.takeIf { it.first == live.id }?.second
+    now.copy(live = now.live - thread, away = if (by == null) now.away - source else now.away + (source to Away(live.id, live.sel, live.folder, live.block, by)))
+  }
+
+  /** The editors that hold a live selection now. */
+  fun sources(): List<Any> = synchronized(lock) { held.live.values.map { it.source } }
+
   /** The editor [source] has no selection any more, or is closed. */
-  fun clear(source: Any) = changed { now -> now.copy(live = now.live.filterValues { it.source != source }) }
+  fun clear(source: Any) = changed { now -> now.copy(live = now.live.filterValues { it.source != source }, away = now.away - source) }
 
   /** Every live selection ends: the setting was turned off. What is pinned stays. */
-  fun clearLive() = changed { it.copy(live = emptyMap()) }
+  fun clearLive() = changed { it.copy(live = emptyMap(), away = emptyMap()) }
 
   private fun shownLive(now: Held, threadId: String, folder: String?): Live? =
     now.live[threadId]?.takeIf { now.hidden[threadId]?.first != it.id && (folder == null || same(it.folder, folder)) }
@@ -280,8 +360,8 @@ class LiveSelections {
     }
     val taken = live ?: return TakenSelections(pinned.map { it.payload }, pinned.size, null, pinned.map { it.folder })
     // Read outside the lock: the reader asks the editor. One that fails gives the path and the lines.
-    val text = try {
-      if (taken.sel.endLine - taken.sel.startLine + 1 > SELECTION_MAX_LINES) null else try { taken.read() } catch (_: Exception) { null }
+    val payload = try {
+      payloadOf(taken)
     }
     finally {
       // Over meanwhile: what it holds is let go now, by this reader, once.
@@ -291,7 +371,18 @@ class LiveSelections {
       }
       if (last) try { taken.release() } catch (_: Exception) {}
     }
-    return TakenSelections(pinned.map { it.payload } + selectionPayload(taken.sel, text), pinned.size, taken.id to taking, pinned.map { it.folder })
+    return TakenSelections(pinned.map { it.payload } + payload, pinned.size, taken.id to taking, pinned.map { it.folder })
+  }
+
+  /**
+   * [live] as it goes with a message: its lines and its text as the reader says them now, together. A reader that
+   * fails, or says lines that are none, gives the path and the lines as they were shown, without text.
+   */
+  private fun payloadOf(live: Live): SelectionPayload {
+    if (live.sel.endLine - live.sel.startLine + 1 > SELECTION_MAX_LINES) return selectionPayload(live.sel, null)
+    val now = try { live.read() } catch (_: Exception) { null }
+    if (now == null || now.startLine < 1 || now.endLine < now.startLine) return selectionPayload(live.sel, null)
+    return selectionPayload(live.sel.copy(startLine = now.startLine, endLine = now.endLine), now.text)
   }
 
   /**
@@ -302,14 +393,17 @@ class LiveSelections {
     taken.payloads.take(taken.pinned).forEachIndexed { index, payload -> pin(threadId, payload, taken.folders.getOrElse(index) { "" }) }
     val hid = taken.hid ?: return
     // Hidden by this taking, and by nothing later: a cross pressed since, or a later message, keeps it hidden.
-    changed { now -> if (now.live[threadId]?.id == hid.first && now.hidden[threadId] == hid) now.copy(hidden = now.hidden - threadId) else now }
+    changed { now ->
+      val shownAgain = if (now.live[threadId]?.id == hid.first && now.hidden[threadId] == hid) now.copy(hidden = now.hidden - threadId) else now
+      // Taken away by a change of its file meanwhile: it comes back shown.
+      shownAgain.copy(away = shownAgain.away.filterValues { it.id != hid.first || it.by != hid.second })
+    }
   }
 
   /** For the dev commands: what a message of [threadId] would take of the live selection now, and nothing is taken. */
   fun preview(threadId: String): SelectionPayload? {
     val live = synchronized(lock) { shownLive(held, threadId, null) } ?: return null
-    val text = if (live.sel.endLine - live.sel.startLine + 1 > SELECTION_MAX_LINES) null else try { live.read() } catch (_: Exception) { null }
-    return selectionPayload(live.sel, text)
+    return payloadOf(live)
   }
 
   /**
@@ -325,7 +419,7 @@ class LiveSelections {
   fun threads(): Set<String> = synchronized(lock) { held.live.keys + held.pinned.filterValues { it.isNotEmpty() }.keys }
 
   /** Nothing of [threadId] is kept: the thread is gone. */
-  fun forget(threadId: String) = changed { now -> now.copy(live = now.live - threadId, pinned = now.pinned - threadId) }
+  fun forget(threadId: String) = changed { now -> now.copy(live = now.live - threadId, pinned = now.pinned - threadId, away = now.away.filterValues { it.sel.threadId != threadId }) }
 
   companion object {
     /** The selections of this run of j3. */
@@ -339,8 +433,17 @@ class LiveSelections {
 /** The side of a diff tab that shows the file as it is now carries this on its document. */
 internal val J3_DIFF_NOW: Key<Boolean> = Key.create("j3.diff.now")
 
-/** What is selected in [editor], as a selection of a thread, and the run of text it is; null for none that goes with a message. On the UI thread. */
-internal fun selectionIn(editor: Editor, enabled: Boolean): Triple<LiveSelection, Block, String>? {
+/**
+ * A selection as it was found in an editor: the run of text it is, the [folder] its thread works in, and the path of
+ * its [file] as the tab says it. Whether that file really is in the folder is not known from this.
+ */
+internal data class FoundSelection(val sel: LiveSelection, val block: Block, val folder: String, val file: String)
+
+/**
+ * What is selected in [editor], as a selection of a thread; null for none that goes with a message. Only paths are
+ * compared here: [LiveSelectionWatcher] admits it once the file is known to be in the folder. On the UI thread.
+ */
+internal fun selectionIn(editor: Editor, enabled: Boolean): FoundSelection? {
   if (editor.isDisposed) return null
   val document = editor.document
   val diffThread = document.getUserData(J3_DIFF_THREAD)
@@ -364,7 +467,7 @@ internal fun selectionIn(editor: Editor, enabled: Boolean): Triple<LiveSelection
   val endLine = document.getLineNumber(block.end)
   val (first, last) = blockLines(document.getLineNumber(block.start), endLine, block.end == document.getLineStartOffset(endLine))
   val sel = liveSelection(owner, path, owner?.folder.orEmpty(), first, last, hasSelection = true, enabled = enabled) ?: return null
-  return Triple(sel, block, owner?.folder.orEmpty())
+  return FoundSelection(sel, block, owner?.folder.orEmpty(), path)
 }
 
 /** The text of [block] in [editor] as the editor holds it now; null when it is longer than what goes with a message. On the UI thread. */
@@ -382,6 +485,7 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
   private val started = java.util.concurrent.atomic.AtomicBoolean(false)
   private val changed = LatestLast<Editor>()
   private val ticks = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+  private val known = KnownInside()
 
   @OptIn(kotlinx.coroutines.FlowPreview::class)
   fun start() {
@@ -393,8 +497,22 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
     factory.eventMulticaster.addSelectionListener(object : SelectionListener {
       override fun selectionChanged(e: SelectionEvent) {
         if (e.editor.project !== project) return
+        // What was held is no longer what is selected: gone at once. The wait is only for the new one.
+        held.clear(e.editor)
         changed.add(e.editor)
         ticks.tryEmit(Unit)
+      }
+    }, parent)
+    factory.eventMulticaster.addDocumentListener(object : com.intellij.openapi.editor.event.DocumentListener {
+      override fun documentChanged(event: com.intellij.openapi.editor.event.DocumentEvent) {
+        // The text under a held selection is another: gone at once, and looked at again.
+        for (source in held.sources()) {
+          val editor = source as? Editor ?: continue
+          if (editor.document !== event.document || editor.project !== project) continue
+          held.edited(editor)
+          changed.add(editor)
+          ticks.tryEmit(Unit)
+        }
       }
     }, parent)
     factory.addEditorFactoryListener(object : EditorFactoryListener {
@@ -402,6 +520,7 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
         // The tab closed: its selection is none.
         changed.remove(event.editor)
         held.clear(event.editor)
+        known.forget(event.editor)
       }
     }, parent)
     scope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
@@ -419,21 +538,56 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
     }
   }
 
-  /** Looks at [editor] now. On the UI thread. */
+  /**
+   * Looks at [editor] now. A selection is held only when its file is known to be in its thread's folder as the disk
+   * has it: until that was asked, off the UI thread, none is held, and the editor is looked at again then. On the UI thread.
+   */
   fun look(editor: Editor) {
     val held = LiveSelections.shared
     val found = try { selectionIn(editor, J3SettingsService.getInstance().values.value.selectionWithMessage) } catch (_: IndexOutOfBoundsException) { null }
     if (found == null) return held.clear(editor)
-    val sel = found.first
-    val block = found.second
+    val inside = known.known(editor, found.file, found.folder)
+    if (admitted(found.sel, inside) == null) {
+      held.clear(editor)
+      if (inside == null) ask(editor, found) { if (!editor.isDisposed) look(editor) }
+      return
+    }
+    val block = found.block
     val document = editor.document
-    // The text follows what the editor holds; a place that is gone gives the path and the lines alone.
+    // The lines and the text follow what the editor holds; a place that is gone gives the path and the lines as shown.
     val marker = document.createRangeMarker(block.start, block.end)
-    held.set(editor, sel, folder = found.third, block = block, release = { marker.dispose() }) {
-      com.intellij.openapi.application.ReadAction.compute<String?, RuntimeException> {
-        if (!marker.isValid || marker.endOffset - marker.startOffset > SELECTION_MAX_CHARS) null
-        else document.charsSequence.subSequence(marker.startOffset, marker.endOffset).toString()
+    held.setRead(editor, found.sel, folder = found.folder, block = block, release = { marker.dispose() }) {
+      com.intellij.openapi.application.ReadAction.compute<SelectionNow?, RuntimeException> {
+        val start = marker.startOffset
+        val end = marker.endOffset
+        if (!marker.isValid || end <= start || end > document.textLength) null
+        else {
+          val endLine = document.getLineNumber(end)
+          val (first, last) = blockLines(document.getLineNumber(start), endLine, end == document.getLineStartOffset(endLine))
+          SelectionNow(first, last, if (end - start > SELECTION_MAX_CHARS) null else document.charsSequence.subSequence(start, end).toString())
+        }
       }
+    }
+  }
+
+  /** Asks the disk, off the UI thread, whether the file of [found] is in its folder, keeps the answer for [editor], and runs [then] on the UI thread. */
+  private fun ask(editor: Editor, found: FoundSelection, then: (Boolean) -> Unit) {
+    scope.launch(Dispatchers.IO) {
+      val inside = reallyInside(found.file, found.folder)
+      known.learn(editor, found.file, found.folder, inside)
+      kotlinx.coroutines.withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) { then(inside) }
+    }
+  }
+
+  /** Whether the file of [found] in [editor] is in its folder; null when that was not asked yet. */
+  fun inside(editor: Editor, found: FoundSelection): Boolean? = known.known(editor, found.file, found.folder)
+
+  /** Runs [then] on the UI thread when the file of [found] is in its folder: now when that is known, else once the disk was asked. */
+  fun whenInside(editor: Editor, found: FoundSelection, then: () -> Unit) {
+    when (inside(editor, found)) {
+      true -> then()
+      false -> {}
+      null -> ask(editor, found) { if (it) then() }
     }
   }
 
@@ -477,7 +631,7 @@ internal fun showSelection(project: Project, threadId: String) {
 internal class AddSelectionToMessageAction : DumbAwareAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
-  private fun found(e: AnActionEvent): Triple<LiveSelection, Block, String>? {
+  private fun found(e: AnActionEvent): FoundSelection? {
     val project = e.project ?: return null
     if (!J3Workspace.isWorkspace(project)) return null
     val editor = e.getData(CommonDataKeys.EDITOR) ?: return null
@@ -487,19 +641,25 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
   override fun update(e: AnActionEvent) {
     val editor = e.getData(CommonDataKeys.EDITOR)
     e.presentation.isVisible = e.project?.let { J3Workspace.isWorkspace(it) } == true && editor != null
-    e.presentation.isEnabled = found(e) != null
+    // A file that is known to be elsewhere, through a link, is not pinned; one that was not asked yet is asked when the key is pressed.
+    val found = found(e)
+    e.presentation.isEnabled = found != null && editor != null && e.project?.let { LiveSelectionWatcher.of(it).inside(editor, found) } != false
     e.presentation.description = "Pin the selected lines to the next message of this file's thread"
   }
 
   override fun actionPerformed(e: AnActionEvent) {
     val project = e.project ?: return
     val editor = e.getData(CommonDataKeys.EDITOR) ?: return
-    val (sel, block, folder) = found(e) ?: return
-    // No text is read of more lines than go with a message.
+    val found = found(e) ?: return
+    val (sel, block, folder) = found
+    // What the user sees now is what is pinned. No text is read of more lines than go with a message.
     val text = if (sel.endLine - sel.startLine + 1 > SELECTION_MAX_LINES) null else blockText(editor, block)
-    LiveSelections.shared.pin(sel.threadId, selectionPayload(sel, text), folder)
-    // The caret goes into the box, also of a tab that is only on its way to the front.
-    ComposerRequests.focusWhenShown(sel.threadId)
-    project.service<j3.ui.ThreadsController>().actions.open(sel.threadId)
+    LiveSelectionWatcher.of(project).whenInside(editor, found) {
+      if (project.isDisposed) return@whenInside
+      LiveSelections.shared.pin(sel.threadId, selectionPayload(sel, text), folder)
+      // The caret goes into the box, also of a tab that is only on its way to the front.
+      ComposerRequests.focusWhenShown(sel.threadId)
+      project.service<j3.ui.ThreadsController>().actions.open(sel.threadId)
+    }
   }
 }

@@ -167,4 +167,92 @@ class CopyToWorktreeTest {
     val result = copyToWorktree(project, worktree, many)
     assertEquals(COPY_MAX_PATHS to 2, result.missing.size to result.refused.count { it.second == TOO_MANY_PATHS })
   }
+
+  @Test
+  fun `a file is inside a folder by what stands at each step and by the folder it is in, not by how its path is spelled`() {
+    val names = listOf("deep", "more", "b.json")
+    val real = mapOf(listOf("deep") to StepKind.FOLDER, listOf("deep", "more") to StepKind.FOLDER, names to StepKind.FILE)
+    fun inside(disk: Map<List<String>, StepKind> = real, sameParent: Boolean = true): Boolean {
+      val asked = ArrayList<List<String>>()
+      return isInsideByIdentity(names, { disk[it] ?: StepKind.NONE }) { asked += it; sameParent }.also {
+        // The folder the file is in is the one that was walked to, and it is asked for no other.
+        assertTrue(asked.all { it == listOf("deep", "more") }, "$asked")
+      }
+    }
+    assertTrue(inside())
+    // A link on the way, also one that leads to a folder of the same letters in another case: the real parent is then "the same" by spelling only.
+    assertFalse(inside(real + (listOf("deep") to StepKind.LINK)))
+    assertFalse(inside(real + (listOf("deep", "more") to StepKind.LINK)))
+    // The file went into another folder than the one that stands there now.
+    assertFalse(inside(sameParent = false))
+    // What stands at the end is no file, or nothing; a step is no folder.
+    for (other in listOf(StepKind.LINK, StepKind.FOLDER, StepKind.OTHER, StepKind.NONE)) assertFalse(inside(real + (names to other)), "$other")
+    assertFalse(inside(real + (listOf("deep") to StepKind.FILE)))
+    assertFalse(inside(real.filterKeys { it != listOf("deep", "more") }))
+    assertFalse(isInsideByIdentity(emptyList(), { StepKind.FILE }) { true })
+    // One name: the folder it is in is the top itself.
+    assertTrue(isInsideByIdentity(listOf("a"), { StepKind.FILE }) { it.isEmpty() })
+  }
+
+  /** A small disk that tells `Deep` from `deep`, at [mount]; null with the reason in [why] when this machine makes none. */
+  private fun caseSensitiveVolume(mount: Path, why: StringBuilder): Path? {
+    fun run(vararg command: String): Boolean = try {
+      val process = ProcessBuilder(*command).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+      if (!process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly(); false } else process.exitValue() == 0
+    }
+    catch (e: Exception) { false }
+    if (!System.getProperty("os.name").startsWith("Mac")) return null.also { why.append("no hdiutil on this system") }
+    val image = temp.resolve("cs.sparseimage")
+    if (!run("/usr/bin/hdiutil", "create", "-quiet", "-type", "SPARSE", "-size", "16m", "-fs", "Case-sensitive APFS", "-volname", "j3cs", image.toString())) return null.also { why.append("hdiutil could not make a disk image here") }
+    Files.createDirectories(mount)
+    if (!run("/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", mount.toString(), image.toString())) return null.also { why.append("hdiutil could not attach the disk image here") }
+    return mount
+  }
+
+  @Test
+  fun `where names differ by case, a folder that becomes a link to its other spelling is not written through`() {
+    val why = StringBuilder()
+    val mount = temp.resolve("volume")
+    val volume = caseSensitiveVolume(mount, why)
+    org.junit.jupiter.api.Assumptions.assumeTrue(volume != null, "no case-sensitive disk: $why")
+    try {
+      val tree = Files.createDirectories(volume!!.resolve("tree"))
+      // Proof that this disk tells the two apart.
+      Files.createDirectories(tree.resolve("probe"))
+      org.junit.jupiter.api.Assumptions.assumeFalse(Files.exists(tree.resolve("PROBE")), "the disk does not tell cases apart")
+      write(project.resolve("deep/b.json"), "inside")
+      Files.createDirectories(tree.resolve("deep"))
+      val result = copyToWorktree(project, tree, listOf("deep/b.json")) {
+        // After the folder was looked at: it gets another spelling, and a link to it stands under the old one.
+        Files.move(tree.resolve("deep"), tree.resolve("Deep"))
+        Files.createSymbolicLink(tree.resolve("deep"), tree.resolve("Deep"))
+      }
+      assertEquals(emptyList<String>() to listOf("deep/b.json" to NOT_COPIED), result.copied to result.refused)
+      assertFalse(Files.exists(tree.resolve("Deep/b.json")), "nothing is left behind the link")
+    }
+    finally {
+      try { ProcessBuilder("/usr/bin/hdiutil", "detach", "-quiet", "-force", mount.toString()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor(60, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+    }
+  }
+
+  @Test
+  fun `half a file that could not be taken away again is said by its name`() {
+    write(project.resolve("grows.bin"), "x".repeat(10))
+    write(project.resolve("ok.txt"), "ok")
+    val tried = ArrayList<Path>()
+    val result = copyToWorktree(project, worktree, listOf("grows.bin", "ok.txt"), maxBytes = 1_000,
+                                beforeOpen = { path -> if (path == "grows.bin") Files.writeString(project.resolve("grows.bin"), "y".repeat(5_000)) },
+                                remove = { tried.add(it); throw java.nio.file.AccessDeniedException(it.toString()) })
+    assertEquals(listOf("ok.txt"), result.copied)
+    assertEquals(listOf("grows.bin" to TOO_LARGE_TO_COPY), result.refused)
+    assertEquals(listOf("grows.bin"), result.left)
+    assertEquals(listOf(worktree.toRealPath().resolve("grows.bin")), tried)
+    assertEquals("1 file was not copied into the worktree: grows.bin ($TOO_LARGE_TO_COPY). Part of a file is left in the worktree and could not be removed: grows.bin", refusedNotice(result))
+    // Every one that is left is named, also in a long list, and each in one line.
+    val many = CopyResult(refused = (1..9).map { "f$it" to NOT_COPIED }, left = listOf("f8", "bad\nname"))
+    assertTrue(refusedNotice(many)!!.endsWith("; and 4 more. Parts of files are left in the worktree and could not be removed: f8; bad?name"), refusedNotice(many))
+    // Taken away as before: nothing is said of it.
+    val clean = copyToWorktree(project, worktree, listOf("grows.bin"), maxBytes = 1_000)
+    assertEquals(emptyList<String>(), clean.left)
+  }
 }
