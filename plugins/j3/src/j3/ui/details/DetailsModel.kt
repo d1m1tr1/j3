@@ -91,9 +91,11 @@ internal class DetailsModel(
     val started = turns > 0 || !j3.ui.isDraft(shown)
     val folder = Path.of(shown.workDir)
     val documents = threadDocuments(documentsOf(items), j3.threads.DOCUMENTS_LOOKED_AT).map { document ->
-      val look = lookAt(folder, document.path)
-      // A path that is shown cut says too little to tell two files apart: then the path as the agent gave it does.
-      (if (look.relative.length < SHOWN_WHOLE) look.relative else document.path) to DocumentRow(document.title, look.relative, document.turn, look.state)
+      val found = j3.threads.lookAtFile(folder, document.path)
+      val look = found.look
+      // One file is one row, however its path is spelled and however long it is: where it really is says which file it
+      // is. A path that is not inside has no such place: shown cut it says too little, so the path as given does.
+      (found.real ?: if (look.relative.length < SHOWN_WHOLE) look.relative else document.path) to DocumentRow(document.title, look.relative, document.turn, look.state)
     }
       // A file the agent named in two ways is one file: the newest row of it stays. Counted after that.
       .distinctBy { it.first }.take(j3.threads.DOCUMENTS_LISTED).map { it.second }
@@ -115,7 +117,7 @@ internal class DetailsModel(
       now = now(shown, items, nowMs),
       documents = documents,
       setup = setup,
-      usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }),
+      usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns),
       snapshots = snapshots(state.snapshots, messages, worktree != null),
       thread = threadRows(shown, agent?.name ?: shown.agentId, turns, nowMs, java.time.ZoneId.systemDefault(), started),
       started = started,

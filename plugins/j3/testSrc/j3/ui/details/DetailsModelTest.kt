@@ -72,6 +72,13 @@ class DetailsModelTest {
                   (1..60).map { wrote("t2-a$it", "./".repeat(it) + "docs/plan.md") }
     val many = model(listOf(shown), mapOf("a" to spelled)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null))
     assertEquals(listOf("docs/plan.md" to 2, "docs/old.md" to 1), many.documents.map { it.path to it.turn })
+    // An inside path of 200 and more characters, spelled in several ways, is one row: it is one file on the disk.
+    val deep = "d".repeat(120) + "/" + "e".repeat(120)
+    Files.createDirectories(project.resolve(deep))
+    Files.writeString(project.resolve("$deep/long.md"), "# Long\n")
+    val longInside = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "$deep/long.md"), wrote("t1-b", "./$deep/long.md"), wrote("t1-c", project.resolve("$deep/long.md").toString()),
+                            wrote("t1-d", "$deep/../${"e".repeat(120)}/long.md"))
+    assertEquals(listOf("$deep/long.md"), model(listOf(shown), mapOf("a" to longInside)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null)).documents.map { it.path })
     // Two files outside the folder whose long paths are shown cut to the same words are two documents.
     val long = "/elsewhere/" + "d".repeat(300)
     val cut = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "$long/one.md"), wrote("t1-b", "$long/two.md"))

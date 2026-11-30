@@ -135,7 +135,14 @@ private fun Head(block: Block, beside: String?, onToggle: () -> Unit, right: @Co
     if (beside != null && !block.folded) Text(beside, color = quiet(), fontSize = 12.sp, maxLines = 1, softWrap = false)
     // The whole line is under the pointer, for a window too narrow for it.
     if (block.folded) Tooltip(tooltip = { Text(block.summary.ifEmpty { block.id.title }) }, modifier = Modifier.weight(1f)) {
-      Text(block.summary, color = quiet(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
+      // Too wide: whole items go from its end, and no item is cut.
+      val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+      val style = org.jetbrains.jewel.foundation.theme.JewelTheme.defaultTextStyle.copy(fontSize = 12.sp)
+      androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val room = constraints.maxWidth
+        val shown = remember(block.summary, room, style) { summaryThatFits(block.summary, room) { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width } }
+        Text(shown, color = quiet(), fontSize = 12.sp, maxLines = 1, softWrap = false, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
+      }
     }
     else {
       Spacer(Modifier.weight(1f))
@@ -413,8 +420,9 @@ private fun UsageBody(usage: UsageFacts) {
       Bar(usage.percent, fill)
     }
   }
+  if (usage.grid.isNotEmpty()) Facts(usage.grid)
   for (line in usage.lines) Text(line, color = words())
-  if (usage.percent == null && usage.lines.isEmpty()) Text("Reported by the agent once it has answered a message.", color = dim())
+  if (usage.percent == null && usage.lines.isEmpty() && usage.grid.isEmpty()) Text("Reported by the agent once it has answered a message.", color = dim())
 }
 
 @Composable

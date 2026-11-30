@@ -36,6 +36,13 @@ internal fun devHomeProblem(homeProperty: String?, userHome: String, real: (Stri
   return null
 }
 
+/** The dev commands that make threads, folders or pictures of their own: they run in the dev home only. The word before the first space names a command. */
+internal val DEV_HOME_ONLY: Set<String> = setOf("p7k", "p7l")
+
+/** Why the dev [command] does not run in this app ([devHomeProblem]); null when it can, and for a command that is not of [DEV_HOME_ONLY]. */
+internal fun devOnlyProblem(command: String, homeProperty: String?, userHome: String, real: (String) -> String = ::realFolder): String? =
+  if (command.substringBefore(' ') in DEV_HOME_ONLY) devHomeProblem(homeProperty, userHome, real) else null
+
 /** Whether [path] is [folder] or lies in it, under whatever name the two are reached. */
 internal fun liesIn(path: String, folder: String): Boolean = realFolder(path).let { it == realFolder(folder) || it.startsWith(realFolder(folder) + "/") }
 

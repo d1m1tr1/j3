@@ -21,7 +21,8 @@ internal data class DiffKey(
 )
 
 /** The two sides of a diff as read, or why there is none to show. */
-internal class LoadedDiff(val key: DiffKey, val before: String, val after: String, val problem: String?)
+/** [afterFrom] is what the disk knew the file by when [after] was read; null when it is not known. */
+internal class LoadedDiff(val key: DiffKey, val before: String, val after: String, val problem: String?, val afterFrom: Any? = null)
 
 /**
  * Reads both sides of the diff of [key]. [beforeText] is the file as it was when it is [beforeKnown] already. Both
@@ -50,7 +51,8 @@ internal fun loadDiff(key: DiffKey, beforeKnown: Boolean, beforeText: String?): 
   // Read from the folder of the thread down, with no link followed: also the folder of the repository is no link then.
   val now = changedText(Path.of(key.workDir), change.path) ?: return problem("${change.path} is not inside the thread's folder, so it is not shown.")
   return when (now) {
-    is FileText.Text -> LoadedDiff(key, before, now.text, null)
+    // Asked after the reading: a file that was changed for another one in between gives no record that holds later.
+    is FileText.Text -> LoadedDiff(key, before, now.text, null, j3.ui.files.fileIdentity(change.path, key.workDir))
     FileText.TooLarge -> problem("$name is too large to show as a text diff.")
     FileText.Binary -> problem("$name is a binary file, so it cannot be shown as a text diff.")
     FileText.Missing -> problem("$name can no longer be found.")

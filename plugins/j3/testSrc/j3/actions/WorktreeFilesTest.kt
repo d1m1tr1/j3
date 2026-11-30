@@ -230,4 +230,26 @@ class WorktreeFilesTest {
     assertEquals(AddPath.No(ADD_PATH_EMPTY), addPath(tab, " ") { asked++; true })
     assertEquals(1, asked)
   }
+
+  @Test
+  fun `an answer of the disk about a path is of the press that asked for it - an older press adds nothing`() {
+    val asked = ArrayList<Pair<String, (Boolean) -> Unit>>()
+    var changes = 0
+    val panel = WorktreeFilesPanel(FilesTarget(folder = temp.toString()), 520, askInside = { path, then -> asked += path to then }) { changes++ }
+    assertNull(panel.add("first.txt"))
+    assertNull(panel.add("second.txt"))
+    assertEquals(listOf("first.txt", "second.txt"), asked.map { it.first })
+    // The answer for the first press comes late: the press after it is the one that counts.
+    asked[0].second(true)
+    assertEquals(emptyList<String>() to 0, panel.tab.copied.map { it.path } to changes)
+    asked[1].second(true)
+    assertEquals(listOf("second.txt") to 1, panel.tab.copied.map { it.path } to changes)
+    // A no for the press that counts is said, and the answer of an older press does not hide it.
+    panel.add("third.txt")
+    panel.add("fourth.txt")
+    asked[3].second(false)
+    assertEquals(ADD_PATH_REFUSED, panel.refused)
+    asked[2].second(true)
+    assertEquals(ADD_PATH_REFUSED to listOf("second.txt"), panel.refused to panel.tab.copied.map { it.path })
+  }
 }

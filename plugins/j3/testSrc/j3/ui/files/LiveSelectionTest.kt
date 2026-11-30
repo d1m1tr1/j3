@@ -779,4 +779,60 @@ class LiveSelectionTest {
   }
 
   private var asking: String? = null
+
+  @Test
+  fun `the text of an editor goes only when the file it was loaded from is the file the disk shows now`() {
+    val x = FileIdentity("/out/a.kt", "ino=1")
+    val y = FileIdentity("/code/app/a.kt", "ino=2")
+    assertTrue(textAllowed(y, FileIdentity("/code/app/a.kt", "ino=2")))
+    // Loaded through a link that led outside, and the link leads inside now: the buffer holds the outside text.
+    assertTrue(!textAllowed(x, y))
+    // No record, or a file the disk cannot say: no text.
+    assertTrue(!textAllowed(null, y))
+    assertTrue(!textAllowed(y, null))
+    assertTrue(!textAllowed(null, null))
+    // A save of j3 wrote the buffer to the file that is there now: that file is the record. Any other save changes nothing.
+    assertEquals(y, recordAfterSave(x, ours = true, now = y))
+    assertEquals(x, recordAfterSave(x, ours = false, now = y))
+    assertNull(recordAfterSave(x, ours = true, now = null))
+  }
+
+  @Test
+  fun `the record of a document is of its last load, and a save of j3 replaces it`() {
+    val records = LoadedFrom()
+    val doc = Any()
+    assertNull(records.of(doc))
+    val first = records.loading(doc)
+    // A reload began before the first answer came: the first answer is of a text that is gone.
+    val second = records.loading(doc)
+    records.loaded(doc, first, "x")
+    assertNull(records.of(doc))
+    records.loaded(doc, second, "y")
+    assertEquals("y", records.of(doc))
+    // A reload: no record until the disk answered.
+    val third = records.loading(doc)
+    assertNull(records.of(doc))
+    records.loaded(doc, third, "y")
+    records.saved(doc, ours = false, now = "z")
+    assertEquals("y", records.of(doc))
+    records.saved(doc, ours = true, now = "z")
+    assertEquals("z", records.of(doc))
+  }
+
+  @Test
+  fun `a selection whose text is not of the file that is there now goes as its path and lines, without text`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "link/a.kt", 3, 5)
+    var goes = TextGoes.TEXT
+    held.setRead("ed1", a, goes = { goes }) { SelectionNow(3, 5, "text") }
+    assertEquals(SelectionPayload("link/a.kt", 3, 5, "text"), held.preview("t1"))
+    goes = TextGoes.LINES
+    assertEquals(SelectionPayload("link/a.kt", 3, 5, null), held.preview("t1"))
+    goes = TextGoes.NOTHING
+    assertNull(held.preview("t1"))
+    assertEquals(TextGoes.NOTHING, whatGoes(null, "x"))
+    assertEquals(TextGoes.LINES, whatGoes("y", "x"))
+    assertEquals(TextGoes.LINES, whatGoes("y", null))
+    assertEquals(TextGoes.TEXT, whatGoes("y", "y"))
+  }
 }

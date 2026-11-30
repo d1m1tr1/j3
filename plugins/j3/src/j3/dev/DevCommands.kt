@@ -71,6 +71,11 @@ internal class DevCommands : ProjectActivity {
       val command = file.readText().trim()
       Files.delete(file)
       watched(this, command, 60_000, { message, error -> LOG.warn(message, error) }) {
+        // What makes threads and pictures of its own runs in the dev home only: asked here, before anything of it runs.
+        devOnlyProblem(command, System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
+          LOG.info("j3 dev ${command.substringBefore(' ')}: not run: $it")
+          return@watched
+        }
         if (command.startsWith("settings ")) return@watched settings(project, command.removePrefix("settings ").trim())
         // `frame <name>` writes `dev-frame-<name>.png`, so one run can keep several pictures.
         if (command.startsWith("frame ")) return@watched frame(project, command.removePrefix("frame ").trim().filter { it.isLetterOrDigit() || it == '-' })
@@ -3983,10 +3988,6 @@ internal class DevCommands : ProjectActivity {
    * deleted. Nothing of the user's is read; `dev-clean` removes what was made.
    */
   private suspend fun p7k(project: Project) {
-    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
-      LOG.info("j3 dev p7k: not run: $it")
-      return
-    }
     val drawn = withContext(Dispatchers.EDT) {
       detailsSamples().filter { it.name == "main" || it.name == "setup" }.map { sample ->
         sample.name to StatesSheet.compose(360, sample.height, whole = true) { j3.ui.details.DetailsView(sample.facts, sample.folded) }

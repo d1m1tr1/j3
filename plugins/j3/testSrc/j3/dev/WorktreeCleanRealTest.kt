@@ -10,6 +10,21 @@ import java.nio.file.Path
 
 class WorktreeCleanRealTest {
   @Test
+  fun `the commands that make threads and pictures are not run outside the dev home, and the others are`() {
+    val same: (String) -> String = { it }
+    for (command in listOf("p7k", "p7l", "p7l skills")) {
+      assertNull(devOnlyProblem(command, "/Users/u/.j3-dev", "/Users/u", same), command)
+      assertEquals("the j3 home is the user's .j3", devOnlyProblem(command, "/Users/u/.j3", "/Users/u", same), command)
+      assertNotNull(devOnlyProblem(command, null, "/Users/u", same), command)
+      assertNotNull(devOnlyProblem(command, "/Users/u/elsewhere", "/Users/u", same), command)
+    }
+    // A command that only looks is not held back by this.
+    assertNull(devOnlyProblem("wheel", "/Users/u/.j3", "/Users/u", same))
+    // A name that only begins like one of them is another command.
+    assertNull(devOnlyProblem("p7kx", "/Users/u/.j3", "/Users/u", same))
+  }
+
+  @Test
   fun `the command runs in the dev home only`() {
     val same: (String) -> String = { it }
     assertNull(devHomeProblem("/Users/u/.j3-dev", "/Users/u", same))

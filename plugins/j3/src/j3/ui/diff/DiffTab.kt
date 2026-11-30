@@ -745,7 +745,11 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     viewer = null
     // No titles, and no row for them: j3 draws the label over each side itself.
     // The side that shows the file as it is now: what is selected there can go with the next message.
-    val request = SimpleDiffRequest(key.change.path, side(read.before), side(read.after).also { it.document.putUserData(j3.ui.files.J3_DIFF_NOW, true) }, null, null)
+    val request = SimpleDiffRequest(key.change.path, side(read.before), side(read.after).also {
+      it.document.putUserData(j3.ui.files.J3_DIFF_NOW, true)
+      // The text of this side was read from that file: what is selected gives its text only while the file is that one.
+      j3.ui.files.LoadedFrom.shared.run { loaded(it.document, loading(it.document), read.afterFrom) }
+    }, null, null)
     request.putUserData(DiffUserDataKeysEx.EDITORS_HIDE_TITLE, true)
     panel?.setRequest(request)
     cards.show(center, DIFF)

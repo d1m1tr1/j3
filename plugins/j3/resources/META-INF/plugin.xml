@@ -236,5 +236,8 @@
 
   <applicationListeners>
     <listener class="j3.workspace.J3WorkspaceStarter" topic="com.intellij.ide.AppLifecycleListener"/>
+    <!-- Which file the text of each editor was loaded from: a selection gives its text only for that file. -->
+    <listener class="j3.ui.files.LoadedFromListener" topic="com.intellij.openapi.fileEditor.FileDocumentManagerListener"/>
+    <listener class="j3.ui.files.LoadedFromListener" topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>
   </applicationListeners>
 </idea-plugin>

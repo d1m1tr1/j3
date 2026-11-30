@@ -36,8 +36,10 @@ fun copyNames(path: String): List<String>? {
 data class CopyResult(
   val copied: List<String> = emptyList(), val had: List<String> = emptyList(), val missing: List<String> = emptyList(),
   val refused: List<Pair<String, String>> = emptyList(),
-  /** Of the [refused]: those of which half a file is in the worktree, because it could not be taken away again. */
+  /** Of the [refused]: those of which half a file is left, because it could not be emptied. */
   val left: List<String> = emptyList(),
+  /** Of the [refused]: those whose file was begun and is left, empty. It is not deleted by its name, which can lead to another file by then. */
+  val emptied: List<String> = emptyList(),
 )
 
 private const val NAME_SHOWN = 80
@@ -80,10 +82,12 @@ fun refusedNotice(result: CopyResult): String? {
   val head = if (result.refused.size == 1) "1 file was not copied into the worktree: " else "${result.refused.size} files were not copied into the worktree: "
   val more = result.refused.size - NAMES_SHOWN
   val named = head + result.refused.take(NAMES_SHOWN).joinToString("; ") { (path, why) -> "${shownName(path)} ($why)" } + if (more > 0) "; and $more more" else ""
-  if (result.left.isEmpty()) return named
-  // Half a file in the worktree is the user's to take away: each is named, however long the list.
+  // What is left is the user's to take away: each is named, however long the list.
+  val emptied = if (result.emptied.isEmpty()) ""
+  else (if (result.emptied.size == 1) ". An empty file is" else ". Empty files are") + " left in the worktree: " + result.emptied.joinToString("; ") { shownName(it) }
+  if (result.left.isEmpty()) return named + emptied
   val parts = if (result.left.size == 1) "Part of a file is" else "Parts of files are"
-  return "$named. $parts left in the worktree and could not be removed: " + result.left.joinToString("; ") { shownName(it) }
+  return "$named$emptied. $parts left in the worktree and could not be emptied: " + result.left.joinToString("; ") { shownName(it) }
 }
 
 const val NOT_A_PATH = "not a path inside the project"
@@ -106,7 +110,10 @@ const val NOT_COPIED = "could not be copied"
  * Every step is looked at without following a link, and looked at again where it counts: the source is opened
  * without following a link and must then be the file that was looked at, in its place; the new file is made empty
  * and must then be where it was meant to be, in the worktree as it really is, before a byte goes into it. A link
- * put in a folder's place in between therefore gets an empty file at most, which is taken away again.
+ * put in a folder's place in between therefore gets an empty file at most. Bytes go to the file that was opened and
+ * to no name. A file that was begun and not finished is emptied through the open file and left, and it is said:
+ * its name can lead to another file by then, so nothing is deleted by it. The permissions are set without
+ * following a link, after a look that the name still leads to the file that was written.
  *
  * What this does not hold against is a program with the user's rights that swaps files in the very moment
  * between two of these looks and swaps them back: the platform gives j3 no way to hold a folder open and work
@@ -114,13 +121,15 @@ const val NOT_COPIED = "could not be copied"
  * same files itself.
  *
  * Reads and writes files: not for the UI thread. [beforeOpen] is a seam for tests: it runs after a source was
- * looked at and before it is opened. [remove] takes away half a file; one that it cannot take away is in
- * [CopyResult.left].
+ * looked at and before it is opened, and [beforeFinish] after the bytes went, before the permissions are set.
+ * [truncate] empties a file that was begun; one that it cannot empty is in [CopyResult.left].
  */
 fun copyToWorktree(
   project: Path, worktree: Path, paths: List<String>, maxBytes: Long = COPY_MAX_BYTES,
-  remove: (Path) -> Unit = { Files.deleteIfExists(it) }, onFolder: (FolderStep, Path) -> Unit = { _, _ -> }, beforeOpen: (String) -> Unit = {},
+  truncate: (java.nio.channels.SeekableByteChannel) -> Unit = { it.truncate(0) }, onFolder: (FolderStep, Path) -> Unit = { _, _ -> },
+  beforeFinish: (String) -> Unit = {}, beforeOpen: (String) -> Unit = {},
 ): CopyResult {
+  val emptied = ArrayList<String>()
   val copied = ArrayList<String>()
   val had = ArrayList<String>()
   val missing = ArrayList<String>()
@@ -167,9 +176,9 @@ fun copyToWorktree(
             continue
           }
           beforeOpen(path)
-          when (copyOne(looked, source, target, names, folder.resolve(names.last()), maxBytes) { place ->
-            // Half a file that stays: it is said by its name. What it holds is not looked at.
-            try { remove(place) } catch (_: IOException) { left += path } catch (_: SecurityException) { left += path }
+          when (copyOne(looked, source, target, names, folder.resolve(names.last()), maxBytes, { beforeFinish(path) }) { begun ->
+            // What was begun stays, and is said by its name: emptied, or with what it holds when that cannot be done.
+            try { truncate(begun); emptied += path } catch (_: IOException) { left += path } catch (_: SecurityException) { left += path }
           }) {
             Copied.DONE -> copied += path
             Copied.THERE -> had += path
@@ -186,7 +195,7 @@ fun copyToWorktree(
       refused += path to NOT_COPIED
     }
   }
-  return CopyResult(copied, had, missing, refused, left)
+  return CopyResult(copied, had, missing, refused, left, emptied)
 }
 
 private sealed interface Looked {
@@ -287,10 +296,14 @@ private val OWNER_ONLY = PosixFilePermissions.asFileAttribute(setOf(PosixFilePer
 
 /**
  * Copies the file that was [looked] at to [target], which must not be there. The source is opened without
- * following a link and must still be the file that was looked at; at most [maxBytes] are taken, and a file that
- * turns out longer leaves nothing behind: what was begun is handed to [remove], which does not throw.
+ * following a link and must still be the file that was looked at; at most [maxBytes] are taken. Bytes go to the
+ * file that was opened only. A file that was made and not finished is handed to [unfinished] while it is still
+ * open, which does not throw: nothing is deleted by a name.
  */
-private fun copyOne(looked: Looked.File, from: Top, to: Top, names: List<String>, target: Path, maxBytes: Long, remove: (Path) -> Unit): Copied {
+private fun copyOne(
+  looked: Looked.File, from: Top, to: Top, names: List<String>, target: Path, maxBytes: Long, beforeFinish: () -> Unit,
+  unfinished: (java.nio.channels.SeekableByteChannel) -> Unit,
+): Copied {
   val posix = try { Files.getPosixFilePermissions(looked.path, LinkOption.NOFOLLOW_LINKS) } catch (_: UnsupportedOperationException) { null }
   Files.newByteChannel(looked.path, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { input ->
     // The file that was opened is the one that was looked at: one put in its place in between is not copied.
@@ -304,37 +317,54 @@ private fun copyOne(looked: Looked.File, from: Top, to: Top, names: List<String>
     catch (_: FileAlreadyExistsException) {
       return Copied.THERE
     }
-    var whole = false
-    try {
-      output.use { out ->
-        // Made, and still empty: it must be where it was meant to be, in the worktree as it really is. A folder on
-        // the way that became a link in between has led elsewhere: nothing is written there, and the file is taken away.
-        if (!isAt(target, to, names)) return Copied.CHANGED
-        val buffer = java.nio.ByteBuffer.allocate(64 * 1024)
-        var total = 0L
-        try {
-          while (true) {
-            buffer.clear()
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > maxBytes) return Copied.TOO_LARGE
-            buffer.flip()
-            while (buffer.hasRemaining()) out.write(buffer)
-          }
-        }
-        finally {
-          // What held the bytes on their way holds none of them afterwards.
-          java.util.Arrays.fill(buffer.array(), 0)
-        }
+    output.use { out ->
+      var result: Copied? = null
+      try {
+        result = writeOne(input, out, posix, to, names, target, maxBytes, beforeFinish)
+        return result
       }
-      if (posix != null) Files.setPosixFilePermissions(target, posix)
-      whole = true
+      finally {
+        // Half a file is no file: what was begun and not finished is emptied while it is open, and left.
+        if (result != Copied.DONE) unfinished(out)
+      }
     }
-    finally {
-      // Half a file is no file: what was begun and not finished is taken away again.
-      if (!whole) remove(target)
+  }
+}
+
+/** The bytes of [input] to [out], the file that was made as [target], and its permissions: see [copyOne]. */
+private fun writeOne(
+  input: java.nio.channels.SeekableByteChannel, out: java.nio.channels.SeekableByteChannel, posix: Set<PosixFilePermission>?, to: Top, names: List<String>,
+  target: Path, maxBytes: Long, beforeFinish: () -> Unit,
+): Copied {
+  // Made, and still empty: it must be where it was meant to be, in the worktree as it really is. A folder on
+  // the way that became a link in between has led elsewhere: nothing is written there.
+  if (!isAt(target, to, names)) return Copied.CHANGED
+  // What the disk knows the new file by: the permissions go to this file and to no other under its name.
+  val made = Files.readAttributes(target, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+  val buffer = java.nio.ByteBuffer.allocate(64 * 1024)
+  var total = 0L
+  try {
+    while (true) {
+      buffer.clear()
+      val read = input.read(buffer)
+      if (read < 0) break
+      total += read
+      if (total > maxBytes) return Copied.TOO_LARGE
+      buffer.flip()
+      while (buffer.hasRemaining()) out.write(buffer)
     }
+  }
+  finally {
+    // What held the bytes on their way holds none of them afterwards.
+    java.util.Arrays.fill(buffer.array(), 0)
+  }
+  beforeFinish()
+  if (posix != null) {
+    // Still the file that was written, in its place: looked at without following a link, and set the same way.
+    val now = Files.readAttributes(target, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    if (made == null || !now.isRegularFile || now.fileKey() != made || !isAt(target, to, names)) return Copied.CHANGED
+    val view = Files.getFileAttributeView(target, java.nio.file.attribute.PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS) ?: return Copied.CHANGED
+    view.setPermissions(posix)
   }
   return Copied.DONE
 }

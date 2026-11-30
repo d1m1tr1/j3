@@ -67,7 +67,8 @@ internal fun detailsSamples(): List<DetailsSample> {
     documents = listOf(DocumentRow("Paste images from the clipboard: plan", "docs/plans/2026-11-29-paste.md", 2, DocState.THERE),
                        DocumentRow("Paste images: design", "docs/specs/2026-11-29-paste.md", 1, DocState.THERE)),
     setup = setup,
-    usage = UsageFacts(42, "84k", "of 200k", listOf("Cost of this session: $0.42"), "/usage", "context 84k of 200k"),
+    usage = UsageFacts(42, "84k", "of 200k", emptyList(), "/usage", "context 84k of 200k",
+                       listOf(FactRow("This turn", "not reported", style = FactStyle.DIM), FactRow("Thread", "$0.42", "· 3 turns"))),
     snapshots = Snapshots(listOf(SnapRow(3, "Turn 3", "before “add the test”", "6m"), SnapRow(2, "Turn 2", "before “write the plan”", "31m"), SnapRow(1, "Start", "the worktree as made", "1h")), 0, null, null),
     thread = thread, started = true,
   )
@@ -102,7 +103,8 @@ internal fun detailsSamples(): List<DetailsSample> {
     ),
     documents = listOf(DocumentRow(longWords, "docs/$longWords/$longWords.md", 12, DocState.REMOVED), DocumentRow("Plan", "docs/plan.md", 1, DocState.UNKNOWN)),
     snapshots = Snapshots(listOf(SnapRow(3, "Turn 30", "before “$longWords”", "12d")), 4, "Not while a turn runs.", "Not while a turn runs."),
-    usage = UsageFacts(97, "194k", "of 200k", listOf("Weekly limit reached · resets in 3d 4h", "Cost of this session: $12.42"), "/usage", "context 194k of 200k"),
+    usage = UsageFacts(97, "194k", "of 200k", listOf("Weekly limit reached · resets in 3d 4h"), "/usage", "context 194k of 200k",
+                       listOf(FactRow("This turn", "not reported", style = FactStyle.DIM), FactRow("Thread", "$12.42", "· 9 turns"))),
   )
   val all = setOf("WORKSPACE", "NOW", "USAGE", "SNAPSHOTS")
   // The heights of the boards: a foot stands at the bottom of its window.

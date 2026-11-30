@@ -85,7 +85,7 @@ class CopyToWorktreeTest {
   }
 
   @Test
-  fun `a file over the cap is not copied and leaves nothing behind, also one that grows after it was looked at`() {
+  fun `a file over the cap is not copied, and one that grows after it was looked at is emptied through the open file and left, named`() {
     write(project.resolve("big.bin"), "x".repeat(2_000))
     write(project.resolve("at.bin"), "x".repeat(1_000))
     val grows = write(project.resolve("grows.bin"), "x".repeat(10))
@@ -94,7 +94,30 @@ class CopyToWorktreeTest {
     }
     assertEquals(listOf("at.bin"), result.copied)
     assertEquals(listOf("big.bin" to TOO_LARGE_TO_COPY, "grows.bin" to TOO_LARGE_TO_COPY), result.refused)
-    assertFalse(Files.exists(worktree.resolve("big.bin"), LinkOption.NOFOLLOW_LINKS) || Files.exists(worktree.resolve("grows.bin"), LinkOption.NOFOLLOW_LINKS))
+    assertFalse(Files.exists(worktree.resolve("big.bin"), LinkOption.NOFOLLOW_LINKS))
+    // What was begun is not deleted by its name, which can lead to another file by then: it is emptied and said.
+    assertEquals(0L, Files.size(worktree.resolve("grows.bin")))
+    assertEquals(listOf("grows.bin") to emptyList<String>(), result.emptied to result.left)
+    assertEquals("2 files were not copied into the worktree: big.bin ($TOO_LARGE_TO_COPY); grows.bin ($TOO_LARGE_TO_COPY). An empty file is left in the worktree: grows.bin", refusedNotice(result))
+    assertTrue(refusedNotice(CopyResult(refused = listOf("a" to NOT_COPIED, "b" to NOT_COPIED), emptied = listOf("a", "b")))!!.endsWith(". Empty files are left in the worktree: a; b"))
+  }
+
+  @Test
+  fun `the permissions are set on the file that was written - another file under its name by then is not touched`() {
+    org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"))
+    val source = write(project.resolve("run.sh"), "#!/bin/sh")
+    Files.setPosixFilePermissions(source, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"))
+    val result = copyToWorktree(project, worktree, listOf("run.sh"), beforeFinish = {
+      // After the bytes went: the file is moved away, and another one stands under its name.
+      Files.move(worktree.resolve("run.sh"), worktree.resolve("was.sh"))
+      Files.setPosixFilePermissions(Files.writeString(worktree.resolve("run.sh"), "other"), java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+    })
+    assertEquals(emptyList<String>() to listOf("run.sh" to NOT_COPIED), result.copied to result.refused)
+    assertEquals("other", Files.readString(worktree.resolve("run.sh")))
+    assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(worktree.resolve("run.sh"))))
+    // The file that was written is emptied through the open file, wherever it is now.
+    assertEquals(0L, Files.size(worktree.resolve("was.sh")))
+    assertEquals(listOf("run.sh"), result.emptied)
   }
 
   @Test
@@ -138,7 +161,9 @@ class CopyToWorktreeTest {
       Files.move(worktree.resolve("deep"), worktree.resolve("deep-was"))
       Files.createSymbolicLink(worktree.resolve("deep"), elsewhere)
     }
-    assertTrue(Files.list(elsewhere).use { it.count() } == 0L, "nothing was left behind the link: $result")
+    // The file that was made behind the link is not deleted by its name: it is left, empty, and said.
+    assertEquals(listOf("b.json" to 0L), Files.list(elsewhere).use { all -> all.map { it.fileName.toString() to Files.size(it) }.toList() }, "$result")
+    assertEquals(listOf("deep/b.json"), result.emptied)
     assertEquals(emptyList<String>() to listOf("deep/b.json" to NOT_COPIED), result.copied to result.refused)
     assertFalse(Files.exists(worktree.resolve("deep-was/b.json")))
   }
@@ -229,7 +254,7 @@ class CopyToWorktreeTest {
         Files.createSymbolicLink(tree.resolve("deep"), tree.resolve("Deep"))
       }
       assertEquals(emptyList<String>() to listOf("deep/b.json" to NOT_COPIED), result.copied to result.refused)
-      assertFalse(Files.exists(tree.resolve("Deep/b.json")), "nothing is left behind the link")
+      assertEquals(0L, Files.size(tree.resolve("Deep/b.json")), "what was made behind the link is left, empty")
     }
     finally {
       if (Files.exists(temp.resolve("cs.sparseimage"))) {
@@ -247,27 +272,20 @@ class CopyToWorktreeTest {
   }
 
   @Test
-  fun `half a file that could not be taken away again is said by its name`() {
+  fun `half a file that could not be emptied is said by its name`() {
     write(project.resolve("grows.bin"), "x".repeat(10))
     write(project.resolve("ok.txt"), "ok")
-    val tried = ArrayList<Path>()
     val result = copyToWorktree(project, worktree, listOf("grows.bin", "ok.txt"), maxBytes = 1_000,
                                 beforeOpen = { path -> if (path == "grows.bin") Files.writeString(project.resolve("grows.bin"), "y".repeat(5_000)) },
-                                remove = { tried.add(it); throw java.nio.file.AccessDeniedException(it.toString()) })
+                                truncate = { throw java.io.IOException("no") })
     assertEquals(listOf("ok.txt"), result.copied)
     assertEquals(listOf("grows.bin" to TOO_LARGE_TO_COPY), result.refused)
-    assertEquals(listOf("grows.bin"), result.left)
-    assertEquals(listOf(worktree.toRealPath().resolve("grows.bin")), tried)
-    assertEquals("1 file was not copied into the worktree: grows.bin ($TOO_LARGE_TO_COPY). Part of a file is left in the worktree and could not be removed: grows.bin", refusedNotice(result))
+    assertEquals(listOf("grows.bin") to emptyList<String>(), result.left to result.emptied)
+    assertTrue(Files.exists(worktree.resolve("grows.bin")), "it is not deleted by its name")
+    assertEquals("1 file was not copied into the worktree: grows.bin ($TOO_LARGE_TO_COPY). Part of a file is left in the worktree and could not be emptied: grows.bin", refusedNotice(result))
     // Every one that is left is named, also in a long list, and each in one line.
     val many = CopyResult(refused = (1..9).map { "f$it" to NOT_COPIED }, left = listOf("f8", "bad\nname"))
-    assertTrue(refusedNotice(many)!!.endsWith("; and 4 more. Parts of files are left in the worktree and could not be removed: f8; bad?name"), refusedNotice(many))
-    // Taken away as before, of a file that grows after it was looked at: nothing is left, and nothing is said of it.
-    Files.delete(worktree.resolve("grows.bin"))
-    Files.writeString(project.resolve("grows.bin"), "x".repeat(10))
-    val clean = copyToWorktree(project, worktree, listOf("grows.bin"), maxBytes = 1_000) { Files.writeString(project.resolve("grows.bin"), "y".repeat(5_000)) }
-    assertEquals(listOf("grows.bin" to TOO_LARGE_TO_COPY) to emptyList<String>(), clean.refused to clean.left)
-    assertFalse(Files.exists(worktree.resolve("grows.bin"), LinkOption.NOFOLLOW_LINKS))
+    assertTrue(refusedNotice(many)!!.endsWith("; and 4 more. Parts of files are left in the worktree and could not be emptied: f8; bad?name"), refusedNotice(many))
   }
 
   @Test
@@ -286,7 +304,8 @@ class CopyToWorktreeTest {
     }
     // Also for the file after it: no folder is made behind the link for it.
     assertEquals(emptyList<String>() to listOf("a.txt", "deep/d.txt"), linked.copied to linked.refused.map { it.first })
-    assertTrue(Files.list(outside).use { it.count() } == 0L, "nothing was left behind the link")
+    assertEquals(listOf("a.txt" to 0L), Files.list(outside).use { all -> all.map { it.fileName.toString() to Files.size(it) }.toList() }, "what was made behind the link is left, empty")
+    Files.delete(outside.resolve("a.txt"))
     assertFalse(Files.exists(temp.resolve("tree-was/a.txt")))
     Files.delete(tree)
     Files.createDirectories(tree)
@@ -296,7 +315,8 @@ class CopyToWorktreeTest {
       Files.createDirectories(tree)
     }
     assertEquals(emptyList<String>() to listOf("b.txt" to NOT_COPIED), other.copied to other.refused)
-    assertFalse(Files.exists(tree.resolve("b.txt")) || Files.exists(temp.resolve("tree-was-2/b.txt")))
+    assertFalse(Files.exists(temp.resolve("tree-was-2/b.txt")))
+    assertEquals(0L to listOf("b.txt"), Files.size(tree.resolve("b.txt")) to other.emptied)
     // The project the same way: a link under its name leads to no file of it.
     val source = project
     write(outside.resolve("c.txt"), "outside")

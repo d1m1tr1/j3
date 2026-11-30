@@ -414,10 +414,10 @@ class DetailsStateTest {
   @Test
   fun `the facts of the thread`() {
     val rows = threadRows(thread().copy(createdAt = 0), agentName = "Claude", turns = 3, nowMs = 3_600_000, zone = java.time.ZoneOffset.UTC, started = true)
-    assertEquals(listOf(FactRow("Agent", "Claude", "· Opus"), FactRow("Mode", "Supervised", "· Normal"), FactRow("Started", "today 00:00", "· 3 turns")), rows)
+    assertEquals(listOf(FactRow("Agent", "Claude", "· Opus"), FactRow("Mode", "Supervised", "· Normal"), FactRow("Started", "today 00:00", "· 3 turns"), FactRow("Label", "none", style = FactStyle.DIM)), rows)
     val planning = thread().copy(permissionMode = j3.permissions.PermissionMode.PLAN, modeBeforePlan = j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, modelId = null)
     val quiet = threadRows(planning, "Claude", 0, 0, java.time.ZoneOffset.UTC, started = false)
-    assertEquals(listOf(FactRow("Agent", "Claude"), FactRow("Mode", "Auto-accept edits", "· Plan"), FactRow("Started", "not yet", style = FactStyle.DIM)), quiet)
+    assertEquals(listOf(FactRow("Agent", "Claude"), FactRow("Mode", "Auto-accept edits", "· Plan"), FactRow("Started", "not yet", style = FactStyle.DIM), FactRow("Label", "none", style = FactStyle.DIM)), quiet)
   }
 
   @Test
@@ -425,11 +425,36 @@ class DetailsStateTest {
     val usage = usage(j3.usage.ThreadUsage(84_000, 200_000, cost = 0.42), nowSeconds = 0, command = "/usage")!!
     assertEquals(Triple(42, "84k", "of 200k"), Triple(usage.percent, usage.used, usage.size))
     assertEquals("context 84k of 200k", usage.summary)
-    assertEquals(listOf("Cost of this session: $0.42"), usage.lines)
+    // The grid of the board: what the agent reported of this turn and of the thread. No agent reports counts of a turn yet.
+    assertEquals(emptyList<String>(), usage.lines)
+    assertEquals(listOf(FactRow("This turn", "not reported", style = FactStyle.DIM), FactRow("Thread", "$0.42")), usage.grid)
+    assertEquals(FactRow("Thread", "not reported", style = FactStyle.DIM), usage(j3.usage.ThreadUsage(84_000, 200_000), 0, null)!!.grid[1])
     assertEquals("/usage", usage.command)
+    val withTurns = usage(j3.usage.ThreadUsage(84_000, 200_000, cost = 0.42, limits = listOf(j3.usage.UsageLimit("five_hour", null, 40.0, 3_600))), nowSeconds = 0, command = null, turns = 3)!!
+    assertEquals(FactRow("Thread", "$0.42", "· 3 turns"), withTurns.grid[1])
+    assertEquals(listOf("5-hour limit: 40% used · resets in 1h 0m"), withTurns.lines)
+    assertEquals(FactRow("Thread", "1 turn"), usage(j3.usage.ThreadUsage(84_000, 200_000), 0, null, turns = 1)!!.grid[1])
+    // Nothing reported yet: no grid, the sentence stands.
+    assertEquals(emptyList<FactRow>(), usage(null, 0, "/usage", turns = 2)!!.grid)
     // Nothing reported and no command of the agent's: no block. A command alone keeps it, for its link.
     assertNull(usage(null, 0, null))
     assertEquals("", usage(null, 0, "/usage")!!.summary)
+  }
+
+  @Test
+  fun `a folded summary that is too wide loses whole items from its end, never a part of one`() {
+    val whole = "3 instructions · 12 skills · 2 plugins · 2 MCP"
+    fun fit(width: Int) = summaryThatFits(whole, width) { it.length }
+    assertEquals(whole, fit(whole.length))
+    assertEquals("3 instructions · 12 skills · 2 plugins · …", fit(whole.length - 1))
+    assertEquals("3 instructions · 12 skills · …", fit(30))
+    assertEquals("3 instructions · …", fit(18))
+    // Not even the first: the mark alone.
+    assertEquals("…", fit(10))
+    assertEquals("", fit(0))
+    assertEquals("", summaryThatFits("", 100) { it.length })
+    assertEquals("one item", summaryThatFits("one item", 100) { it.length })
+    assertEquals("…", summaryThatFits("one item", 5) { it.length })
   }
 
   @Test

@@ -196,6 +196,76 @@ catch (_: Exception) {
   null
 }
 
+/**
+ * What the disk knows the file at [path] by, wherever it really is; null for what is no regular file, and for a disk
+ * that gives no key. The file is not opened. Asks the disk: not for the UI thread.
+ */
+fun identityAt(path: String): FileIdentity? = try {
+  val real = java.nio.file.Path.of(path).toRealPath()
+  val attributes = java.nio.file.Files.readAttributes(real, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+  identityOf(real.toString(), attributes.isRegularFile, attributes.fileKey())
+}
+catch (_: Exception) {
+  null
+}
+
+/**
+ * Whether the text that an editor holds may go with a message: the file it was [loaded] from at its last load is
+ * the file that the containment check sees [now]. No record, or a file the disk cannot say, gives no text.
+ */
+fun textAllowed(loaded: Any?, now: Any?): Boolean = loaded != null && now != null && loaded == now
+
+/** The record of a document after a save found the file [now] at its path: a save of j3 ([ours]) replaces the [record], any other keeps it. */
+fun recordAfterSave(record: Any?, ours: Boolean, now: Any?): Any? = if (ours) now else record
+
+/** How much of a selection goes with a message. */
+enum class TextGoes { NOTHING, LINES, TEXT }
+
+/**
+ * How much of a selection goes: nothing when its file is not in its folder ([now] is null), the path and the lines
+ * when the text was [loaded] from another file or from none that is known ([textAllowed]), and the text otherwise.
+ */
+fun whatGoes(now: Any?, loaded: Any?): TextGoes = when {
+  now == null -> TextGoes.NOTHING
+  textAllowed(loaded, now) -> TextGoes.TEXT
+  else -> TextGoes.LINES
+}
+
+/**
+ * The file that each document was loaded from, as the disk knew it at the last load. Kept for as long as the
+ * document lives. Safe to use from several threads at once.
+ */
+class LoadedFrom {
+  private class Entry(var ticket: Long, var identity: Any?)
+  private val entries = java.util.WeakHashMap<Any, Entry>()
+  private var tickets = 0L
+
+  /** [document] is loaded or reloaded now: it has no record until [loaded] is called with the ticket given here. */
+  @Synchronized fun loading(document: Any): Long {
+    val ticket = ++tickets
+    entries[document] = Entry(ticket, null)
+    return ticket
+  }
+
+  /** The disk said [identity] for the load with [ticket]. The answer for an older load is dropped. */
+  @Synchronized fun loaded(document: Any, ticket: Long, identity: Any?) {
+    entries[document]?.takeIf { it.ticket == ticket }?.identity = identity
+  }
+
+  /** A save found the file [now] at the path of [document]: see [recordAfterSave]. A document with no load on record stays without. */
+  @Synchronized fun saved(document: Any, ours: Boolean, now: Any?) {
+    entries[document]?.let { it.identity = recordAfterSave(it.identity, ours, now) }
+  }
+
+  /** The record of [document]; null for none. */
+  @Synchronized fun of(document: Any): Any? = entries[document]?.identity
+
+  companion object {
+    /** The records of this run of j3. */
+    val shared = LoadedFrom()
+  }
+}
+
 /** What a thread says of the pins that did not go with a message, by the [paths] of their files; null for none. A few are named. */
 fun pinsDropped(paths: List<String>): String? {
   val names = paths.map { j3.worktrees.shownName(it.substringAfterLast('/')) }.distinct()
@@ -347,7 +417,7 @@ class LatestLast<T : Any> {
 class LiveSelections {
   /** One selection as it was made: [id] is its own, and no later selection of the same lines has it. */
   private class Live(
-    val id: Long, val source: Any, val sel: LiveSelection, val folder: String, val block: Any?, val read: () -> SelectionNow?, val release: () -> Unit, val still: () -> Boolean,
+    val id: Long, val source: Any, val sel: LiveSelection, val folder: String, val block: Any?, val read: () -> SelectionNow?, val release: () -> Unit, val goes: () -> TextGoes,
     val stamp: () -> Long,
   ) {
     /** How many messages read its text at this moment, whether it is no longer held, and whether what it holds was let go. Under [lock]. */
@@ -423,11 +493,12 @@ class LiveSelections {
    * As [set], with a reader that says the lines and the text together, as the editor holds them when a message
    * takes them: [readNow] gives null when the place is gone, and the path and the lines go as they were shown.
    * [still] is asked before that, off the UI thread: whether the file is in its folder still. With a no, or no
-   * answer, nothing of the selection goes, and it is over. [stamp] says which state of the document is there, at
+   * answer, nothing of the selection goes, and it is over. [goes] takes the place of [still] when it is given: it says
+ * also when only the path and the lines go ([whatGoes]). [stamp] says which state of the document is there, at
    * any moment and on any thread: the text goes only when the document is the same before that question and at the
    * reading ([SelectionNow.stamp]).
    */
-  fun setRead(source: Any, sel: LiveSelection, folder: String = "", block: Any? = null, release: () -> Unit = {}, stamp: () -> Long = { 0L }, still: () -> Boolean = { true }, readNow: () -> SelectionNow?) {
+  fun setRead(source: Any, sel: LiveSelection, folder: String = "", block: Any? = null, release: () -> Unit = {}, stamp: () -> Long = { 0L }, still: () -> Boolean = { true }, goes: (() -> TextGoes)? = null, readNow: () -> SelectionNow?) {
     var kept = false
     changed { now ->
       val old = now.live[sel.threadId]
@@ -439,7 +510,7 @@ class LiveSelections {
       val others = now.live.filterValues { it.source != source }
       // Hidden before a change of the file, and no other selection was made since: it is that selection still, wherever the change moved it.
       val back = now.away[source]?.takeIf { it.sel.threadId == sel.threadId && it.sel.path == sel.path && same(it.folder, folder) }
-      val live = Live(back?.id ?: ++made, source, sel, folder, block, readNow, release, still, stamp)
+      val live = Live(back?.id ?: ++made, source, sel, folder, block, readNow, release, goes ?: { if (still()) TextGoes.TEXT else TextGoes.NOTHING }, stamp)
       // Pinned already: not shown a second time.
       val pinned = now.pinned[sel.threadId].orEmpty().any { it.payload.key == sel.key && same(it.folder, folder) }
       val hidden = when {
@@ -574,8 +645,8 @@ class LiveSelections {
     return taken(payload, taken.id to taking)
   }
 
-  /** Whether the file of [live] is in its folder still; a question that fails is a no. Asks the disk: never under the lock. */
-  private fun stillInside(live: Live): Boolean = try { live.still() } catch (_: Exception) { false }
+  /** How much of [live] goes, as the disk says now; a question that fails says nothing goes. Asks the disk: never under the lock. */
+  private fun goesNow(live: Live): TextGoes = try { live.goes() } catch (_: Exception) { TextGoes.NOTHING }
 
   /**
    * [live] as it goes with a message: its lines and its text as the reader says them now, together. A reader that
@@ -595,8 +666,13 @@ class LiveSelections {
    */
   private fun checkedPayload(live: Live): SelectionPayload? {
     repeat(CHECKS) {
-      val before = try { live.stamp() } catch (_: Exception) { return if (stillInside(live)) selectionPayload(live.sel, null) else null }
-      if (!stillInside(live)) return null
+      val before = try { live.stamp() } catch (_: Exception) { return if (goesNow(live) != TextGoes.NOTHING) selectionPayload(live.sel, null) else null }
+      when (goesNow(live)) {
+        TextGoes.NOTHING -> return null
+        // The text is of another file than the one that is there, or of none that is known: the path and the lines only.
+        TextGoes.LINES -> return selectionPayload(live.sel, null)
+        TextGoes.TEXT -> {}
+      }
       val now = try { live.read() } catch (_: Exception) { null }
       if (now == null || now.stamp == before) return payloadOf(live, now)
     }
@@ -648,6 +724,33 @@ class LiveSelections {
 
     /** How often the disk is asked for one message, when the document changes between the look and the reading. */
     private const val CHECKS = 2
+  }
+}
+
+/**
+ * Keeps [LoadedFrom.shared]: the file a document is loaded or reloaded from is asked for off the UI thread, and a
+ * save of j3 records the file that the save wrote.
+ */
+internal class LoadedFromListener : com.intellij.openapi.fileEditor.FileDocumentManagerListener, com.intellij.openapi.vfs.newvfs.BulkFileListener {
+  private fun record(file: VirtualFile, document: com.intellij.openapi.editor.Document) {
+    if (!file.isInLocalFileSystem) return
+    val ticket = LoadedFrom.shared.loading(document)
+    val path = file.path
+    com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { LoadedFrom.shared.loaded(document, ticket, identityAt(path)) }
+  }
+
+  override fun fileContentLoaded(file: VirtualFile, document: com.intellij.openapi.editor.Document) = record(file, document)
+
+  override fun fileContentReloaded(file: VirtualFile, document: com.intellij.openapi.editor.Document) = record(file, document)
+
+  override fun after(events: List<com.intellij.openapi.vfs.newvfs.events.VFileEvent>) {
+    for (event in events) {
+      if (event !is com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent || !event.isFromSave) continue
+      val file = event.file.takeIf { it.isInLocalFileSystem } ?: continue
+      val document = FileDocumentManager.getInstance().getCachedDocument(file) ?: continue
+      val path = file.path
+      com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService().execute { LoadedFrom.shared.saved(document, ours = true, now = identityAt(path)) }
+    }
   }
 }
 
@@ -798,7 +901,7 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
     // The lines and the text follow what the editor holds; a place that is gone gives the path and the lines as shown.
     val marker = document.createRangeMarker(block.start, block.end)
     held.setRead(editor, found.sel, folder = found.folder, block = block, release = { marker.dispose() }, stamp = { document.modificationStamp },
-                 still = { reallyInside(found.file, found.folder) }) {
+                 goes = { whatGoes(fileIdentity(found.file, found.folder), LoadedFrom.shared.of(document)) }) {
       com.intellij.openapi.application.ReadAction.compute<SelectionNow?, RuntimeException> {
         val start = marker.startOffset
         val end = marker.endOffset
@@ -942,7 +1045,8 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
         return@whenInside
       }
       // What the user sees now is what is pinned: of a long selection the start, as on the chip.
-      val text = if (same) blockText(editor, block) else null
+      // Only the text of the file that is there: a buffer that was loaded from another file gives the lines without text.
+      val text = if (same && textAllowed(LoadedFrom.shared.of(editor.document), identity)) blockText(editor, block) else null
       val file = found.file
       LiveSelections.shared.pin(sel.threadId, selectionPayload(sel, text, whole = block.end - block.start), folder) { fileIdentity(file, folder) == identity }
       // The caret goes into the box, also of a tab that is only on its way to the front.

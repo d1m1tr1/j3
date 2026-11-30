@@ -102,7 +102,11 @@ data class Setup(
 )
 
 /** The context as a bar of [percent] with `84k` and `of 200k`; null numbers before the agent has reported any. */
-data class UsageFacts(val percent: Int?, val used: String?, val size: String?, val lines: List<String>, val command: String?, val summary: String)
+data class UsageFacts(
+  val percent: Int?, val used: String?, val size: String?, val lines: List<String>, val command: String?, val summary: String,
+  /** `This turn` and `Thread`, as the board draws them under the bar; none before the agent reported anything. */
+  val grid: List<FactRow> = emptyList(),
+)
 
 /** A snapshot as a row: `Turn 3`, `before “add the test”`, `6m`. */
 data class SnapRow(val index: Int, val turn: String, val what: String, val age: String)
@@ -497,20 +501,50 @@ fun threadRows(thread: J3Thread, agentName: String, turns: Int, nowMs: Long, zon
     FactRow("Mode", mode, if (planning) "· Plan" else "· Normal"),
     if (started) FactRow("Started", since, if (turns > 0) "· $turns ${if (turns == 1) "turn" else "turns"}" else "")
     else FactRow("Started", "not yet", style = FactStyle.DIM),
+    // A thread has no label before labels exist: the row says so, and does nothing.
+    FactRow("Label", "none", style = FactStyle.DIM),
   )
 }
 
 /**
  * What the agent reported of [usage], and its own [command] for the account's limits; null when there is neither.
- * [nowSeconds] is the time, for when a limit resets.
+ * [nowSeconds] is the time, for when a limit resets. The grid says the cost of the session beside the [turns] of the
+ * thread. What a turn took is the agent's to report: j3 counts nothing itself, and says `not reported` until one does.
  */
-fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?): UsageFacts? {
+fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?, turns: Int = 0): UsageFacts? {
   val meter = j3.ui.chat.contextMeter(usage)
-  val lines = j3.usage.usageLines(usage, nowSeconds, context = false)
-  if (meter == null && lines.isEmpty() && command == null) return null
+  // The cost stands in the grid, the limits under it.
+  val lines = j3.usage.usageLines(usage?.copy(cost = null), nowSeconds, context = false)
+  if (meter == null && lines.isEmpty() && command == null && usage?.cost == null) return null
   val used = usage?.takeIf { meter != null }?.let { j3.usage.tokens(it.used.coerceAtLeast(0)) }
   val size = usage?.takeIf { meter != null }?.let { "of ${j3.usage.tokens(it.size)}" }
-  return UsageFacts(meter?.percent, used, size, lines, command, if (used != null) "context $used $size" else lines.firstOrNull().orEmpty())
+  val cost = usage?.let { j3.usage.costText(it) }
+  val turnsSaid = if (turns <= 0) null else "$turns ${if (turns == 1) "turn" else "turns"}"
+  val thread = when {
+    cost != null -> FactRow("Thread", cost, turnsSaid?.let { "· $it" }.orEmpty())
+    turnsSaid != null -> FactRow("Thread", turnsSaid)
+    else -> FactRow("Thread", "not reported", style = FactStyle.DIM)
+  }
+  val grid = if (usage == null || (meter == null && cost == null)) emptyList() else listOf(FactRow("This turn", "not reported", style = FactStyle.DIM), thread)
+  return UsageFacts(meter?.percent, used, size, lines, command, if (used != null) "context $used $size" else cost ?: lines.firstOrNull().orEmpty(), grid)
+}
+
+/** What stands for the items of a folded summary that did not fit. */
+const val SUMMARY_MORE = "…"
+
+/**
+ * [summary], a line of items with ` · ` between them, as it fits in [width] by [measure]: whole, or without items
+ * from its end and [SUMMARY_MORE] in their place. An item is never cut. The mark alone when not even the first
+ * item fits, and nothing when the mark does not.
+ */
+fun summaryThatFits(summary: String, width: Int, measure: (String) -> Int): String {
+  if (summary.isEmpty() || measure(summary) <= width) return summary
+  val items = summary.split(" · ")
+  for (kept in items.size - 1 downTo 1) {
+    val shown = items.take(kept).joinToString(" · ") + " · " + SUMMARY_MORE
+    if (measure(shown) <= width) return shown
+  }
+  return if (measure(SUMMARY_MORE) <= width) SUMMARY_MORE else ""
 }
 
 /** The threads of a project by what they do: `2 working` and, dim after it, `· 1 needs you · 5 done`. A draft counts as none of them. */

@@ -110,6 +110,12 @@ enum class DocState { THERE, REMOVED, UNKNOWN }
 /** What a look at a document found, and its path from the top of the thread's folder; the path as given when it is not inside. */
 data class DocLook(val state: DocState, val relative: String)
 
+/** What [lookAt] found, and where the file really is when the path is inside the folder ([real]): two spellings of one file have one. */
+class DocFound(val look: DocLook, val real: String?)
+
+/** As [lookAtFile], without the place of the file. */
+fun lookAt(folder: Path, path: String): DocLook = lookAtFile(folder, path).look
+
 /**
  * Looks at the document the agent called [path] in the thread's [folder]. It is [DocState.THERE] only when it is a
  * plain file whose real path lies inside the folder's real path: a path that leaves the folder, also through a
@@ -117,14 +123,14 @@ data class DocLook(val state: DocState, val relative: String)
  * look failed ([j3.ui.right.Inside.Failed]), give [DocState.UNKNOWN]: nothing is opened then either, and nothing is
  * called removed. Reads the disk: not for the UI thread.
  */
-fun lookAt(folder: Path, path: String): DocLook {
+fun lookAtFile(folder: Path, path: String): DocFound {
   val shown = j3.ui.chat.plain(path, 200, oneLine = true)
   try {
-    if (!Files.isDirectory(folder)) return DocLook(DocState.UNKNOWN, shown)
+    if (!Files.isDirectory(folder)) return DocFound(DocLook(DocState.UNKNOWN, shown), null)
     val inside = when (val look = j3.ui.right.lookInside(folder, path)) {
       is j3.ui.right.Inside.Found -> look.file
-      j3.ui.right.Inside.Outside -> return DocLook(DocState.REMOVED, shown)
-      j3.ui.right.Inside.Failed -> return DocLook(DocState.UNKNOWN, shown)
+      j3.ui.right.Inside.Outside -> return DocFound(DocLook(DocState.REMOVED, shown), null)
+      j3.ui.right.Inside.Failed -> return DocFound(DocLook(DocState.UNKNOWN, shown), null)
     }
     // Asked so that a failure is told from an absence: a file that cannot be looked at is not called removed.
     val there = try {
@@ -133,15 +139,15 @@ fun lookAt(folder: Path, path: String): DocLook {
     catch (_: java.nio.file.NoSuchFileException) {
       false
     }
-    return DocLook(if (there) DocState.THERE else DocState.REMOVED, inside.relative)
+    return DocFound(DocLook(if (there) DocState.THERE else DocState.REMOVED, inside.relative), inside.file.toString())
   }
   catch (_: IOException) {
-    return DocLook(DocState.UNKNOWN, shown)
+    return DocFound(DocLook(DocState.UNKNOWN, shown), null)
   }
   catch (_: SecurityException) {
-    return DocLook(DocState.UNKNOWN, shown)
+    return DocFound(DocLook(DocState.UNKNOWN, shown), null)
   }
   catch (_: java.nio.file.InvalidPathException) {
-    return DocLook(DocState.REMOVED, shown)
+    return DocFound(DocLook(DocState.REMOVED, shown), null)
   }
 }
