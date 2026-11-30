@@ -2177,7 +2177,7 @@ class ThreadSession(
       catch (_: Exception) { j3.worktrees.CopyResult(refused = listOf(j3.actions.ProjectActions.FILE_NAME to j3.worktrees.NOT_COPIED)) }
     }
     if (copy != null) {
-      j3.worktrees.copiedNotice(copy)?.let { store.append(threadId, reducer.notice(it, isError = false).copy(tip = copy.copied.joinToString(" · "))) }
+      j3.worktrees.copiedNotice(copy)?.let { store.append(threadId, reducer.notice(it, isError = false).copy(tip = j3.worktrees.shownNames(copy.copied))) }
       j3.worktrees.refusedNotice(copy)?.let { store.append(threadId, reducer.notice(it, isError = true)) }
     }
 

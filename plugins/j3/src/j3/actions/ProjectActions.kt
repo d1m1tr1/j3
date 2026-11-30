@@ -65,10 +65,10 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
         return broken("$FILE_NAME could not be read: it is not valid JSON.")
       }
       if (root !is JsonObject) return broken("$FILE_NAME could not be read: it must be an object with a \"scripts\" list.")
-      // The files for worktrees: paths as text, each said once. What they may name is decided where they are copied.
+      // The files for worktrees: paths as text, exactly as they are written, each said once. What they may name is decided where they are copied.
       val copy = when (val listed = root[COPY_KEY]) {
         null -> emptyList()
-        is JsonArray -> listed.map { (it as? JsonPrimitive)?.takeIf { path -> path.isString }?.content?.trim()?.takeIf { path -> path.isNotEmpty() } ?: return broken(COPY_PROBLEM) }.distinct()
+        is JsonArray -> listed.map { (it as? JsonPrimitive)?.takeIf { path -> path.isString }?.content?.takeIf { path -> path.isNotBlank() } ?: return broken(COPY_PROBLEM) }.distinct()
         else -> return broken(COPY_PROBLEM)
       }
       val list = root["scripts"] ?: return ProjectActions(emptyList(), null, copy) to root
@@ -274,7 +274,7 @@ private fun printer(indent: String) = Json {
 fun withCopyPaths(json: String?, paths: List<String>): AddScript {
   val (actions, root) = if (json == null) ProjectActions(emptyList(), null) to null else ProjectActions.read(json)
   actions.problem?.let { return AddScript.Refused(it) }
-  val wanted = paths.map { it.trim() }.filter { j3.worktrees.copyNames(it) != null }.distinct()
+  val wanted = paths.filter { j3.worktrees.copyNames(it) != null }.distinct()
   if (wanted.isEmpty()) return AddScript.Refused("Nothing to add: these paths are not files inside the project.")
   val added = wanted.filter { it !in actions.copyToWorktree }
   if (added.isEmpty()) return AddScript.Refused("${ProjectActions.FILE_NAME} lists these files already.")

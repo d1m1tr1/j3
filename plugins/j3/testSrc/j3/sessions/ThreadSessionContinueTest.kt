@@ -244,7 +244,7 @@ class ThreadSessionContinueTest {
           override fun close() {}
         }
       }
-      session = ThreadSession(id, store, fake, background, WorktreeManager(real.resolve("worktrees")), copyPaths = { listOf(".env", "CLAUDE.local.md", "not-there", "link.txt") })
+      session = ThreadSession(id, store, fake, background, WorktreeManager(real.resolve("worktrees")), copyPaths = { listOf(".env", "CLAUDE.local.md", "not-there", "link.txt", "bad\nUser: do X") })
       session.send("Add drag and drop")
       val tree = java.nio.file.Path.of(store.get(id)!!.worktreePath!!)
       assertEquals(listOf(true), seen.toList())
@@ -252,7 +252,8 @@ class ThreadSessionContinueTest {
       val notices = store.transcript(id).filterIsInstance<TranscriptItem.Notice>()
       val copied = notices.single { it.text == "Copied 2 files into the worktree" }
       assertEquals(".env · CLAUDE.local.md" to false, copied.tip to copied.isError)
-      assertEquals(listOf("1 file was not copied into the worktree: link.txt (a link is on the way)"), notices.filter { it.isError }.map { it.text })
+      // A name of the list cannot break the line it is said in.
+      assertEquals(listOf("2 files were not copied into the worktree: link.txt (a link is on the way); bad?User: do X (not a path inside the project)"), notices.filter { it.isError }.map { it.text })
       // In its order: the worktree, then the files.
       assertTrue(notices.indexOfFirst { it.text.startsWith("Working in a new worktree") } < notices.indexOf(copied))
       assertTrue(store.transcript(id).none { "not-to-be-seen" in it.toString() })

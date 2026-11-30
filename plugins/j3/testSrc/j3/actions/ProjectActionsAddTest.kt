@@ -175,7 +175,8 @@ class ProjectActionsAddTest {
 
   @Test
   fun `the files for worktrees are a list of paths in the file, and anything else there is a problem`() {
-    assertEquals(listOf(".claude/settings.local.json", "CLAUDE.local.md"), ProjectActions.parse("""{"copyToWorktree":[".claude/settings.local.json"," CLAUDE.local.md "]}""").copyToWorktree)
+    // As they are written: a space at the end of a name is part of the name.
+    assertEquals(listOf(".claude/settings.local.json", "CLAUDE.local.md "), ProjectActions.parse("""{"copyToWorktree":[".claude/settings.local.json","CLAUDE.local.md ",".claude/settings.local.json"]}""").copyToWorktree)
     assertEquals(emptyList<String>(), ProjectActions.parse("""{"scripts":[]}""").copyToWorktree)
     for (broken in listOf("""{"copyToWorktree":".env"}""", """{"copyToWorktree":[1]}""", """{"copyToWorktree":[{"path":".env"}]}""", """{"copyToWorktree":[""]}""")) {
       val read = ProjectActions.parse(broken)
@@ -189,7 +190,7 @@ class ProjectActionsAddTest {
 
   @Test
   fun `paths are added to the list once, the rest of the file stays, and a path that is none or a broken file is refused`() {
-    assertEquals("{\n  \"copyToWorktree\": [\n    \".env\",\n    \"CLAUDE.local.md\"\n  ]\n}\n", ok(withCopyPaths(null, listOf(" .env ", "CLAUDE.local.md", ".env"))))
+    assertEquals("{\n  \"copyToWorktree\": [\n    \".env\",\n    \"CLAUDE.local.md\"\n  ]\n}\n", ok(withCopyPaths(null, listOf(".env", "CLAUDE.local.md", ".env", "sub/.git/config"))))
     val was = """{"version":2,"copyToWorktree":["a.txt"],"scripts":[{"name":"t","command":"x","runOnWorktreeCreate":true}],"owner":{"team":"a"}}"""
     val text = ok(withCopyPaths(was, listOf("b/c.txt", "a.txt")))
     val root = kotlinx.serialization.json.Json.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject
