@@ -299,6 +299,11 @@ class RunYourselfTest {
     }
     // The message of the second reached the agent. The first still waits behind a turn: the queue is kept in memory only.
     assertTrue(cards.handedToAgent(id, handed, 1))
+    // Written down at once, not with the next line of the conversation: an app that stops right after does not offer the result again.
+    ThreadStore().let { fromDisk ->
+      RunYourselfCards(fromDisk).settleStale(id)
+      assertEquals(RunYourself.Sent, runState(fromDisk.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().last { it.key == handed }))
+    }
     assertFalse(cards.handedToAgent(id, handed, 1))
     assertFalse(cards.handedToAgent(id, handed, 7))
     // While this run of the app holds the message, the card stays as it is.

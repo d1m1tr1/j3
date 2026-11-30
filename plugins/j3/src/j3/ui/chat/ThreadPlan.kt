@@ -99,6 +99,8 @@ data class PlanBody(val main: String, val closes: String?)
 
 private val FENCE = Regex("^\\s{0,3}(```|~~~)")
 
+private val LINK_DEFINITION = Regex("^\\s{0,3}\\[[^\\]]+]:")
+
 /** A line that a paragraph does not begin with: an item of a list, a heading, a quote, a row of a table, a rule, a fence, indented code. */
 private val NOT_PROSE = Regex("^(\\s{0,3}(\\d{1,9}[.)]\\s|[-*+]\\s|#{1,6}(\\s|$)|>|\\||```|~~~|(-{3,}|\\*{3,}|_{3,}|={3,})\\s*$)|\\s{4,}|\t)")
 
@@ -116,7 +118,8 @@ fun planBody(body: String): PlanBody {
   val tail = lines.subList(blank + 1, lines.size)
   // A fence that is open above: what follows is code.
   if (head.count { FENCE.containsMatchIn(it) } % 2 != 0) return whole
-  if (tail.any { NOT_PROSE.containsMatchIn(it) }) return whole
+  // A line that begins with a blank goes on the item above it. A plan that defines its links apart is one document: its parts would lose them.
+  if (tail.any { NOT_PROSE.containsMatchIn(it) || it.first().isWhitespace() } || lines.any { LINK_DEFINITION.containsMatchIn(it) }) return whole
   // The block before is a list: its last line is an item, or goes on one.
   val block = head.takeLastWhile { it.isNotBlank() }
   if (block.none { LIST_ITEM.containsMatchIn(it) } || !LIST_ITEM.containsMatchIn(block.first())) return whole

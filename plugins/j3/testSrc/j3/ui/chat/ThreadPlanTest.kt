@@ -139,6 +139,10 @@ class ThreadPlanTest {
     for (whole in listOf(list, "Only a paragraph.", "First.\n\nSecond.", "$list\n\n- another list", "$list\n\n## A heading", "$list\n\n> a quote", "$list\n\n| a | b |\n|---|---|", "$list\n\n    indented code", "")) {
       assertEquals(PlanBody(whole.trimEnd(), null), planBody(whole), whole)
     }
+    // What goes on an item of the list after an empty line is the item's, and a plan with links defined apart is one document: both are drawn whole.
+    for (whole in listOf("- First step\n\n  More detail", "- Read [guide][g]\n\n[g]: https://example.com", "- Read [guide][g]\n\nSee it.\n\n[g]: https://example.com", "[g]: https://example.com\n\n- Read [guide][g]\n\nSee it.")) {
+      assertEquals(PlanBody(whole, null), planBody(whole), whole)
+    }
     // A fence that is open, or that the last block is part of, is code: nothing is taken out of it.
     assertEquals(PlanBody("$list\n\n```\ncode\n\nmore code\n```", null), planBody("$list\n\n```\ncode\n\nmore code\n```"))
     assertEquals(PlanBody("$list\n\n```\ncode\n\nstill code", null), planBody("$list\n\n```\ncode\n\nstill code"))

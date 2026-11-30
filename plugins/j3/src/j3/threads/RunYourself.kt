@@ -380,6 +380,8 @@ class RunYourselfCards(private val store: ThreadStore) {
     if (item.phase != QUEUED || item.run != run) return false
     waiting -= "$threadId/$card"
     store.append(threadId, item.copy(phase = SENT))
+    // Written down now, not with the next line of the conversation: an app that stops right after does not offer the result again.
+    store.flush(threadId)
     true
   }
 
