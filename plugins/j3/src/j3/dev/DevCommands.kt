@@ -2,6 +2,7 @@ package j3.dev
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.dp
@@ -109,6 +110,9 @@ internal class DevCommands : ProjectActivity {
           "p8a detached" -> p8aDetached()
           "p8a commands-window" -> p8aCommandsWindow(project)
           "p8a plan" -> p8aPlan()
+          "p8b guard" -> p8bGuard()
+          "p8b build-refused" -> p8bBuildRefused(project)
+          "p8b window" -> p8bWindow(project)
           "plan-question" -> planQuestion(project)
           "wheel" -> wheel(project)
           "welcome" -> {
@@ -2940,6 +2944,193 @@ internal class DevCommands : ProjectActivity {
     val shown = card(boardPlan)
     LOG.info("j3 dev p8a plan: pictures=$pictures chip='${shown.chip}' title='${shown.title}' buttons=${shown.buttons.map { it.label }} answered='${card(boardPlan, "exit-plan-accept-edits").let { it.chip + " " + it.outcome }}' " +
              "questionChip='${j3.ui.chat.questionChip(1, 1)}' plan=${j3.ui.chat.answerButtons(PermissionMode.PLAN, PermissionMode.AUTO_ACCEPT_EDITS, folder, 1)} normal=${j3.ui.chat.answerButtons(PermissionMode.SUPERVISED, null, folder, 1)}")
+  }
+
+  /** The size of the Plan window on its board, less its header. */
+  private fun p8bWindowSize(): androidx.compose.ui.Modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(520.dp)
+
+  private suspend fun p8bPicture(name: String, image: BufferedImage): String {
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("p8b-$name.png").toFile()) }
+    return "$name=${image.width}x${image.height}"
+  }
+
+  /**
+   * `p8b guard`: U.2 with a hostile environment, in the dev repository only. A fixed harmless command (`echo`) is
+   * run through j3's guard, once as a setup command and once as a terminal starts it, with an environment that makes
+   * a shell of the bash family trace its words and run a command for the prompt of each traced line: `SHELLOPTS=xtrace`
+   * and a `PS4` that would `touch` a marker in the dev repository. The line says whether the marker is there and
+   * whether anything but the word of the command was printed. Neither the command nor what it printed is logged.
+   */
+  private suspend fun p8bGuard() {
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p8b guard: not the dev repository, nothing was run")
+      return
+    }
+    val line = withContext(Dispatchers.IO) {
+      val folder = java.nio.file.Path.of(repository).toRealPath()
+      val marker = folder.resolve("p8b-traced.marker")
+      Files.deleteIfExists(marker)
+      val word = listOf("p8b", "said").joinToString("-")
+      val hostile = mapOf("SHELLOPTS" to "xtrace", "PS4" to "\$(/usr/bin/touch $marker)+ ")
+      val runDir = J3Paths.home().resolve("dev-p8b-run")
+      // As a setup command: j3's own runner, with the hostile environment as that of the login shell.
+      val setup = j3.worktrees.SetupRunner(runDir = { runDir }, environment = hostile).run("echo $word", folder.toString(), j3.ui.panel.folderIdentity(folder))
+      val afterSetup = Files.exists(marker)
+      // As a terminal starts it: the words of j3's guarded run, in a process that inherits the hostile environment.
+      val file = j3.ui.panel.writeRunFile(runDir, "echo $word")
+      val parent = System.getenv() + hostile
+      val run = j3.ui.panel.guardedRun("/bin/sh", folder.toString(), j3.ui.panel.folderIdentity(folder).orEmpty(), file.toString(), parent)
+      val builder = ProcessBuilder(run.argv).directory(folder.toFile()).redirectErrorStream(true)
+      builder.environment().putAll(hostile)
+      builder.environment().putAll(run.env)
+      val process = builder.start()
+      process.outputStream.close()
+      val printed = process.inputStream.readAllBytes().decodeToString()
+      val ended = process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
+      val afterTerminal = Files.exists(marker)
+      Files.deleteIfExists(file)
+      Files.deleteIfExists(marker)
+      runCatching { Files.deleteIfExists(runDir) }
+      "setup: ran=${setup.ran} ok=${setup.ok} saidOnlyItsWord=${setup.tail == word} marker=$afterSetup | terminal: ended=$ended exit=${if (ended) process.exitValue() else null} saidOnlyItsWord=${printed == "$word\n"} marker=$afterTerminal " +
+      "removedBeforeStart=${run.argv.drop(1).takeWhile { it != "--" }.filter { it != "-u" }.sorted()}"
+    }
+    LOG.info("j3 dev p8b guard: $line")
+  }
+
+  /**
+   * `p8b build-refused`: U.3. A Replay thread that came from Accept edits plans and waits at the question of
+   * `plan-question`. Replay is told to refuse every switch of its mode, and `Answer and build` is pressed as the
+   * card presses it. The line says the mode before and after, whether the question is still open, and the line its
+   * card shows; the tab is the picture `p8b-build-refused.png`. Then Replay takes modes again and the question is
+   * dismissed. Nothing is sent to an agent but what Replay plays.
+   */
+  private suspend fun p8bBuildRefused(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Answer and build, refused")
+    rememberDevThread(thread.id)
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.AUTO_ACCEPT_EDITS) }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    val session = sessions.get(thread.id)
+    session.start("plan-question")
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20) }
+    delay(1000)
+    val open = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Question>().firstOrNull { !it.resolved }
+    val sessionId = sessions.store.get(thread.id)?.sessionId
+    if (open == null || sessionId == null) {
+      LOG.info("j3 dev p8b build-refused: no question waits (open=${open != null} session=${sessionId != null})")
+      return
+    }
+    val before = sessions.store.get(thread.id)?.let { it.permissionMode to it.modeBeforePlan }
+    val probe = j3.agents.replay.ReplayAgent.ModeProbe().also { it.refusal = "no such mode"; it.release.complete(Unit) }
+    j3.agents.replay.ReplayAgent.modeProbes[sessionId] = probe
+    try {
+      withTimeoutOrNull(20_000) { session.answerAndBuildInSession(open.key, mapOf(open.fields.first().id to listOf(open.fields.first().options.first().value))).join() }
+    }
+    finally {
+      j3.agents.replay.ReplayAgent.modeProbes.remove(sessionId)
+    }
+    delay(800)
+    val after = sessions.store.get(thread.id)?.let { it.permissionMode to it.modeBeforePlan }
+    val still = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Question>().firstOrNull { it.key == open.key }
+    val shown = j3.ui.chat.questionProblem(open.key, session.buildRefused.value)
+    val notices = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Notice>().count { "could not be switched" in it.text }
+    val picture = p7lTab(project, "p8b-build-refused")
+    withContext(Dispatchers.IO) {
+      val from = J3Paths.home().resolve("p7l-p8b-build-refused.png")
+      if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("p8b-build-refused.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    // The question is put away without an answer: nothing is left waiting.
+    session.answerQuestion(open.key, null)
+    LOG.info("j3 dev p8b build-refused: before=$before asked=${probe.asked.toList()} after=$after questionOpen=${still?.resolved == false} line='$shown' notices=$notices picture=${picture != null}")
+  }
+
+  /**
+   * `p8b window`: the Plan window. Its states off screen, 330 wide as its board has it, as `p8b-window-<state>.png`:
+   * a review that waits with the agent's steps, with steps read from the text, with one way only, of an agent that
+   * does not say what its answers allow, with no accepting answer, an approved plan with ticks, and a step list
+   * outside planning. Then live: whether the window is on its stripe with no thread tab in front, with a thread
+   * that has a plan, and with another thread in front; the window is shown beside the thread with the plan and the
+   * frame is `dev-frame-p8b-window.png`.
+   */
+  private suspend fun p8bWindow(project: Project) {
+    val approve = j3.agents.PermissionChoice("exit-plan-default", "Yes, approve edits by hand", allows = true, once = true)
+    val edits = j3.agents.PermissionChoice("exit-plan-accept-edits", "Yes, accept edits", allows = true, once = false)
+    val keep = j3.agents.PermissionChoice("keep-planning", "Keep planning", allows = false, once = true)
+    val text = "# Plan: Drop files onto the composer\n\n1. Add a `TransferHandler` on the composer that accepts files and images.\n2. Send both through `attach()`, the path the paste fix added.\n" +
+               "3. Show a drop outline while dragging over the composer.\n4. Tests: an image, a file, two files, a folder (refused).\n\nTouches 2 files, adds 1 test file. No new dependencies."
+    val board = listOf("TransferHandler on the composer", "Route through attach()", "Drop outline while dragging", "Tests: image, file, two files, folder")
+    val user = TranscriptItem.UserMessage("u1", "plan it")
+    fun steps(done: Int) = TranscriptItem.Plan("t1-plan", board.mapIndexed { index, step -> j3.agents.PlanEntry(step, index < done) })
+    fun review(choices: List<j3.agents.PermissionChoice>, chosen: String? = null): List<TranscriptItem> = listOf(
+      TranscriptItem.ToolCall("tool-1", "Ready to code?", "switch_mode", j3.agents.ToolStatus.PENDING, output = text, startedAt = 1_000),
+      TranscriptItem.Permission("review-1", "tool-1", "Ready to code?", choices, chosen, resolved = chosen != null, kind = "switch_mode"),
+    )
+    val planning = j3.threads.J3Thread(id = "p8b", title = "Drop files", projectPath = "/Users/me/app", agentId = AgentDefinitions.replay.id, modelId = null, state = ThreadState.WAITING, sessionId = null, createdAt = 0, updatedAt = 0)
+      .copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.AUTO_ACCEPT_EDITS)
+    val custom = j3.agents.AgentDefinition("custom:p8b", "Custom") { error("not an agent to start") }
+    val states = listOf(
+      "review" to j3.ui.windows.planFront(planning, listOf(user, steps(0)) + review(listOf(approve, edits, keep)), AgentDefinitions.replay),
+      "review-text-steps" to j3.ui.windows.planFront(planning, listOf(user) + review(listOf(approve, edits, keep)), AgentDefinitions.replay),
+      "review-one-way" to j3.ui.windows.planFront(planning, listOf(user, steps(0)) + review(listOf(approve, keep)), AgentDefinitions.replay),
+      "review-unknown-agent" to j3.ui.windows.planFront(planning, listOf(user, steps(0)) + review(listOf(approve, keep)), custom),
+      "review-card-only" to j3.ui.windows.planFront(planning, listOf(user, steps(0)) + review(listOf(keep)), custom),
+      "approved" to j3.ui.windows.planFront(planning.copy(permissionMode = PermissionMode.AUTO_ACCEPT_EDITS, modeBeforePlan = null), listOf(user, steps(2)) + review(listOf(approve, edits, keep), chosen = "exit-plan-accept-edits"), AgentDefinitions.replay),
+      "steps-only" to j3.ui.windows.planFront(planning.copy(permissionMode = PermissionMode.SUPERVISED, modeBeforePlan = null), listOf(user, steps(1)), AgentDefinitions.replay),
+    )
+    val drawn = withContext(Dispatchers.EDT) {
+      states.mapNotNull { (name, front) ->
+        front?.let { name to StatesSheet.compose(330, 520, whole = true) { androidx.compose.foundation.layout.Box(p8bWindowSize().background(j3.ui.shadeColor(j3.ui.J3Palette.panel))) { j3.ui.windows.PlanWindowView(it) { _, _, _ -> } } } }
+      }
+    }
+    val pictures = drawn.map { (name, image) -> p8bPicture("window-$name", image) }
+    val said = states.joinToString(" | ") { (name, front) -> "$name: header='${front?.header}' foot=${front?.foot?.let { it::class.simpleName }} note='${front?.note}'" }
+    LOG.info("j3 dev p8b window: pictures=$pictures $said")
+
+    // Live: on the stripe only while the thread in front has a plan.
+    val sessions = ThreadSessions.getInstance()
+    val follow = project.service<j3.ui.windows.PlanWindowFollow>()
+    suspend fun onStripe(): String = withContext(Dispatchers.EDT) {
+      val window = ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.PLAN.id)
+      "available=${window?.isAvailable} visible=${window?.isVisible} holds=${follow.front.value?.header}"
+    }
+    val plain = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "No plan here")
+    rememberDevThread(plain.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(plain.id), true) }
+    delay(1200)
+    val without = onStripe()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Plan window")
+    rememberDevThread(thread.id)
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.AUTO_ACCEPT_EDITS) }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    sessions.get(thread.id).start("plan")
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20) }
+    delay(1500)
+    val with = onStripe()
+    // j3 never opens the window: the dev command does, as a click on its stripe button would.
+    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.PLAN.id)?.show() }
+    delay(1500)
+    val shown = onStripe()
+    frame(project, "p8b-window")
+    // Approved from the window, with the way it shows first: what the card gives for the same answer.
+    val front = follow.front.value
+    val foot = front?.foot as? j3.ui.chat.PlanFoot.Choose
+    val review = front?.plan?.review
+    if (foot != null && review != null) {
+      project.service<j3.ui.panel.ThreadPanelController>().answer(thread.id, review.key, foot.chosen.choiceId, review.revision).join()
+      withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state == ThreadState.WAITING) delay(20) }
+      delay(1500)
+    }
+    val approved = onStripe()
+    val mode = sessions.store.get(thread.id)?.let { it.permissionMode to it.modeBeforePlan }
+    frame(project, "p8b-window-approved")
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(plain.id), true) }
+    delay(1200)
+    val other = onStripe()
+    // A word of the body of the plan that Replay plays: in the conversation, and in no line of the log.
+    val word = listOf("expires", "at").joinToString("_")
+    val inPlan = sessions.store.transcript(thread.id).any { (it as? TranscriptItem.ToolCall)?.output?.contains(word) == true }
+    LOG.info("j3 dev p8b window live: noPlan[$without] plan[$with] shown[$shown] way=${foot?.chosen?.mode} approved[$approved] modeAfter=$mode otherThread[$other] planWordInPlan=$inPlan planWordInLog=${linesInLog(word)}")
   }
 
   /** A Replay thread left waiting on two questions, so the open panel can be looked at. `dev-clean` stops and removes it. */

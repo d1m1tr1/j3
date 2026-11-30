@@ -93,3 +93,35 @@ fun planHeader(plan: ThreadPlan): String = listOfNotNull(
   plan.draft?.let { "draft ${it.number}" },
   plan.steps.takeIf { it.isNotEmpty() }?.let { steps -> "${steps.count { it.done }} of ${steps.size}" },
 ).joinToString(" · ")
+
+/** The body of a plan as its card draws it: [main], and the paragraph that [closes] it after a list, which the board draws softer. */
+data class PlanBody(val main: String, val closes: String?)
+
+private val FENCE = Regex("^\\s{0,3}(```|~~~)")
+
+private val LINK_DEFINITION = Regex("^\\s{0,3}\\[[^\\]]+]:")
+
+/** A line that a paragraph does not begin with: an item of a list, a heading, a quote, a row of a table, a rule, a fence, indented code. */
+private val NOT_PROSE = Regex("^(\\s{0,3}(\\d{1,9}[.)]\\s|[-*+]\\s|#{1,6}(\\s|$)|>|\\||```|~~~|(-{3,}|\\*{3,}|_{3,}|={3,})\\s*$)|\\s{4,}|\t)")
+
+/**
+ * [body] as the card draws it. The last block is taken apart when it is a plain paragraph and the block before it
+ * ends a list: `Touches 2 files, adds 1 test file.` under the steps. Anything else is drawn as it is: j3 does not
+ * guess at what the agent wrote. Nothing is taken out of a code block.
+ */
+fun planBody(body: String): PlanBody {
+  val lines = body.trimEnd().lines()
+  val whole = PlanBody(body.trimEnd(), null)
+  val blank = lines.indexOfLast { it.isBlank() }
+  if (blank <= 0 || blank == lines.lastIndex) return whole
+  val head = lines.subList(0, blank).dropLastWhile { it.isBlank() }
+  val tail = lines.subList(blank + 1, lines.size)
+  // A fence that is open above: what follows is code.
+  if (head.count { FENCE.containsMatchIn(it) } % 2 != 0) return whole
+  // A line that begins with a blank goes on the item above it. A plan that defines its links apart is one document: its parts would lose them.
+  if (tail.any { NOT_PROSE.containsMatchIn(it) || it.first().isWhitespace() } || lines.any { LINK_DEFINITION.containsMatchIn(it) }) return whole
+  // The block before is a list: its last line is an item, or goes on one.
+  val block = head.takeLastWhile { it.isNotBlank() }
+  if (block.none { LIST_ITEM.containsMatchIn(it) } || !LIST_ITEM.containsMatchIn(block.first())) return whole
+  return PlanBody(head.joinToString("\n"), tail.joinToString("\n"))
+}

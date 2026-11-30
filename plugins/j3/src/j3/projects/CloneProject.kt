@@ -21,7 +21,7 @@ sealed interface CloneTarget {
 }
 
 /** Where cloned projects go when nothing else is said. */
-fun cloneRoot(): Path = Path.of(System.getProperty("user.home"), "j3-projects")
+fun cloneRoot(): Path = j3.J3Paths.cloned()
 
 private const val FORMS = "Use an address that starts with https:// or ssh://, the form git@host:path, or file:// with a full path."
 private const val NO_CREDENTIALS = "j3 does not take a user name or a password in an address. Sign in with git's own credential helper, or use an SSH address."

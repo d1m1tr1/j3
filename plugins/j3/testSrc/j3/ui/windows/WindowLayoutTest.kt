@@ -17,7 +17,8 @@ class WindowLayoutTest {
     assertEquals(Placement(Anchor.BOTTOM, secondary = false, order = 0, visible = false, weight = 0.33f), layout["j3.Terminal"])
     assertEquals(Placement(Anchor.BOTTOM, secondary = false, order = 1, visible = false, weight = 0.33f), layout["Version Control"])
     assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 0, visible = true, weight = 0.25f), layout["Changes"])
-    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 1, visible = false, weight = 0.25f), layout["Details"])
+    // After the Plan window, which stands between the two.
+    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 2, visible = false, weight = 0.25f), layout["Details"])
     // The bottom group of the right stripe.
     assertEquals(Placement(Anchor.BOTTOM, secondary = true, order = 0, visible = false, weight = 0.33f), layout["Notifications"])
   }
@@ -41,7 +42,7 @@ class WindowLayoutTest {
 
   @Test
   fun `the windows have the titles of the boards`() {
-    assertEquals(listOf("Threads", "Files", "Terminal", "Git log", "Changes", "Details", "Notifications"), J3Window.entries.map { it.title })
+    assertEquals(listOf("Threads", "Files", "Terminal", "Git log", "Changes", "Plan", "Details", "Notifications"), J3Window.entries.map { it.title })
     assertEquals("j3.Terminal", J3Window.TERMINAL.id)
     assertEquals(J3Window.GIT_LOG, J3Window.of("Version Control"))
     assertNull(J3Window.of("Project"))
@@ -50,7 +51,7 @@ class WindowLayoutTest {
   @Test
   fun `the bottom group of a stripe is numbered from the bottom up for the platform`() {
     assertEquals(listOf(0, 1), listOf(J3Window.THREADS, J3Window.FILES).map(::platformOrder))
-    assertEquals(listOf(0, 1), listOf(J3Window.CHANGES, J3Window.DETAILS).map(::platformOrder))
+    assertEquals(listOf(0, 1, 2), listOf(J3Window.CHANGES, J3Window.PLAN, J3Window.DETAILS).map(::platformOrder))
     // Terminal is drawn above Git log.
     assertEquals(listOf(1, 0), listOf(J3Window.TERMINAL, J3Window.GIT_LOG).map(::platformOrder))
     assertEquals(0, platformOrder(J3Window.NOTIFICATIONS))
@@ -248,5 +249,34 @@ class WindowLayoutTest {
     assertFalse(selectionGoesTo(owner = projectOwner("/p/s"), front = "t1"))
     assertFalse(selectionGoesTo(owner = null, front = "t1"))
     assertFalse(selectionGoesTo(owner = "t1", front = null))
+  }
+
+  @Test
+  fun `the Plan window stands between Changes and Details, hidden, and is placed when it comes without the others being placed again`() {
+    val layout = layoutFor(listOf("Changes", "Plan", "Details"))
+    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 0, visible = true, weight = 0.25f), layout["Changes"])
+    // It never opens by itself.
+    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 1, visible = false, weight = 0.25f), layout["Plan"])
+    assertEquals(Placement(Anchor.RIGHT, secondary = false, order = 2, visible = false, weight = 0.25f), layout["Details"])
+    assertEquals(WindowRule.PLACED, windowRule("Plan"))
+    assertEquals("Plan", J3Window.PLAN.title)
+    // A layout that was applied before the window existed: it alone is placed, once. The user's places of the others are kept.
+    val before = setOf("Threads", "Files", "j3.Terminal", "Version Control", "Changes", "Details", "Notifications")
+    assertEquals(listOf("Plan"), toPlace(LAYOUT_VERSION, before, (before + "Plan").toList()))
+    assertEquals(emptyList<String>(), toPlace(LAYOUT_VERSION, before + "Plan", (before + "Plan").toList()))
+    // It goes right after the window the boards draw before it, wherever the user has that one, and what stands behind moves one on.
+    assertEquals("Changes", J3Window.PLAN.drawnAfter?.id)
+    assertNull(J3Window.CHANGES.drawnAfter)
+    assertEquals(mapOf("Plan" to 1, "Details" to 2), insertedOrders(mapOf("Changes" to 0, "Details" to 1), "Plan", "Changes", 1))
+    // The user's own order of the others is kept: Details before Changes stays before it.
+    assertEquals(mapOf("Plan" to 2), insertedOrders(mapOf("Details" to 0, "Changes" to 1), "Plan", "Changes", 1))
+    assertEquals(mapOf("Plan" to 6, "Details" to 8, "Other" to 10), insertedOrders(mapOf("Changes" to 5, "Details" to 7, "Other" to 9, "First" to 1), "Plan", "Changes", 1))
+    // Changes was moved to another stripe: the window takes its number of the boards, and what is there or behind moves on.
+    assertEquals(mapOf("Plan" to 1, "Details" to 2), insertedOrders(mapOf("Details" to 1), "Plan", "Changes", 1))
+    assertEquals(mapOf("Plan" to 1), insertedOrders(mapOf("Details" to 0), "Plan", "Changes", 1))
+    assertEquals(mapOf("Plan" to 1), insertedOrders(emptyMap(), "Plan", null, 1))
+    // Only a layout that is applied for the first time, or anew, says how wide the stripes' windows are: a window that comes later leaves the user's width.
+    assertTrue(setsStripeWidth(null) && setsStripeWidth(LAYOUT_VERSION - 1))
+    assertFalse(setsStripeWidth(LAYOUT_VERSION))
   }
 }

@@ -28,7 +28,7 @@ const val SETUP_NOT_STARTED = "the command could not be started"
 
 /** What the thread says of a setup command that did not run ([SetupResult.ran] is false): the folder was replaced, or the other reason the [result] gives. */
 fun setupNotRun(command: String, result: SetupResult): String =
-  "Setup: $command — not run: " + if (result.tail in setOf(SETUP_NOT_HANDED, SETUP_NOT_CHECKED, SETUP_NOT_STARTED)) result.tail else "the worktree folder was replaced"
+  "Setup: $command — not run: " + if (result.tail in setOf(SETUP_NOT_HANDED, SETUP_NOT_CHECKED, SETUP_NOT_STARTED, j3.ui.panel.RUN_FOLDER_NAME)) result.tail else "the worktree folder was replaced"
 
 /**
  * Runs a project's setup script in a new worktree and waits for it, within a time limit: an agent should not start in
@@ -64,6 +64,7 @@ class SetupRunner(
   fun run(command: String, dir: String, identity: String?, started: (Process) -> Unit = {}, cancelled: () -> Boolean = { false }): SetupResult {
     val began = System.nanoTime()
     if (identity == null) return SetupResult(false, 0, SETUP_NOT_CHECKED, ran = false)
+    j3.ui.panel.guardCannotCheck(dir)?.let { return SetupResult(false, 0, it, ran = false) }
     val file = try {
       j3.ui.panel.sweepRunFiles(runDir(), System.currentTimeMillis())
       j3.ui.panel.writeRunFile(runDir(), command)
@@ -80,10 +81,11 @@ class SetupRunner(
   }
 
   private fun guarded(file: Path, dir: String, identity: String, started: Long, onProcess: (Process) -> Unit, cancelled: () -> Boolean): SetupResult {
-    val guard = j3.ui.panel.guardedSetup(dir, identity, file.toString())
     // The process is not started in the folder by the platform: a folder that is gone is the guard's to find.
-    val builder = ProcessBuilder(guard.argv).redirectErrorStream(true)
-    builder.environment().putAll(environment)
+    val builder = ProcessBuilder(j3.ui.panel.guardedSetup(dir, identity, file.toString()).argv).redirectErrorStream(true)
+    // The whole environment is the guard's to say: j3's own and the login shell's, without what a shell acts on before its first word.
+    val guard = j3.ui.panel.guardedSetup(dir, identity, file.toString(), HashMap(builder.environment()) + environment)
+    builder.environment().clear()
     builder.environment().putAll(guard.env)
     val process = try {
       builder.start()

@@ -100,6 +100,9 @@ private const val CREDENTIAL_NAME = "(?:token|password|passwd|secret|key|authori
 /** Such a name, and the quote its value begins with. */
 private val NAMED_QUOTE = Regex("(?i)$CREDENTIAL_NAME\\s*([\"'])")
 
+/** Such a name and the quote its value begins with, at the end of what is looked at. */
+private val NAMED_OPENING = Regex("(?i)$CREDENTIAL_NAME\\s*[\"']$")
+
 /** Such a name at the end of a line: its value may begin on the next. */
 private val NAME_AT_END = Regex("(?i)$CREDENTIAL_NAME\\s*$")
 private val FIRST_QUOTE = Regex("^\\s*([\"'])")
@@ -125,8 +128,10 @@ private fun closingQuote(line: String, from: Int, quote: Char): Int {
 
 /**
  * [lines] without the values in quotes of what is named like a credential: each is `…` from its opening quote to
- * the quote that closes it, on its line or on a later one. A value that nothing closes anywhere goes on over the
- * lines after it, up to one that reads as a new field ([NEW_FIELD]). The value may begin on the line after its name.
+ * the quote that closes it, on its line or on a later one, whatever stands between them: also the name of another
+ * credential with a value in quotes of the other kind. A value that no quote of its kind closes anywhere after it
+ * goes on over the lines after it, up to one that reads as a new field ([NEW_FIELD]). The value may begin on the
+ * line after its name.
  */
 private fun withoutQuotedValues(lines: List<String>): List<String> {
   var open: Char? = null
@@ -145,13 +150,22 @@ private fun withoutQuotedValues(lines: List<String>): List<String> {
     // A value that nothing closed ends before a line that reads as a new field: one quote without its pair, far
     // above, does not take out all that follows.
     // Only a value that nothing closes: one whose quote closes further on is taken out up to that quote, whatever its lines read like.
-    // A line that names a credential and opens its value is a new field whatever comes later: its opening quote is not the end of the value before.
-    if (open != null && NEW_FIELD.containsMatchIn(line) && (closes[open]?.get(index) != true || NAMED_QUOTE.containsMatchIn(line) || NAME_AT_END.containsMatchIn(line))) open = null
+    // Inside a value nothing but its own closing quote ends it: a credential named in it, in quotes of the other kind, is part of it.
+    if (open != null && NEW_FIELD.containsMatchIn(line) && closes[open]?.get(index) != true) open = null
     val quote = open
     if (quote != null) {
-      val end = closingQuote(line, 0, quote)
+      var end = closingQuote(line, 0, quote)
       out.append('…')
-      if (end < 0) return@mapIndexed out.toString()
+      // The quote that ends it is the one a credential named here begins with: the value before ends and that one
+      // begins, with nothing shown between them. It ends at its own closing quote, on this line or on a later one.
+      // The same for a quote that begins this line when the line before ended with the name of a credential.
+      if (end >= 0 && awaited && line.substring(0, end).isBlank()) end = closingQuote(line, end + 1, quote)
+      while (end >= 0 && NAMED_OPENING.containsMatchIn(line.substring(0, end + 1))) end = closingQuote(line, end + 1, quote)
+      if (end < 0) {
+        // A name of a credential at the end of this line: a quote of this kind that begins the next is its value's, not the end of this one.
+        awaited = NAME_AT_END.containsMatchIn(line)
+        return@mapIndexed out.toString()
+      }
       open = null
       at = end + 1
     }
@@ -251,6 +265,9 @@ private const val RUNNING = "running"
 private const val STOPPING = "stopping"
 private const val ENDED = "ended"
 private const val SENT = "sent"
+
+/** Taken by `Send result` for a message that the agent does not have yet. Shown as sent. */
+private const val QUEUED = "queued"
 private const val DISMISSED = "dismissed"
 
 /** The state of the card [item] as it is kept in the thread's log. */
@@ -258,7 +275,7 @@ fun runState(item: TranscriptItem.RunYourself): RunYourself = when (item.phase) 
   RUNNING -> RunYourself.Running(item.since ?: 0)
   STOPPING -> RunYourself.Stopping(item.since ?: 0)
   ENDED -> RunYourself.Ended(item.exit, item.tail)
-  SENT -> RunYourself.Sent
+  SENT, QUEUED -> RunYourself.Sent
   DISMISSED -> RunYourself.Dismissed
   else -> RunYourself.Offered(item.command, item.folder, item.why)
 }
@@ -283,6 +300,9 @@ class RunYourselfCards(private val store: ThreadStore) {
 
   /** The cards whose command this run of the app started and has not seen end. */
   private val live = HashSet<String>()
+
+  /** The cards whose result this run of the app took for a message that the agent does not have yet. */
+  private val waiting = HashSet<String>()
 
   private fun find(threadId: String, key: String): TranscriptItem.RunYourself? =
     store.get(threadId)?.let { store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.RunYourself }
@@ -316,6 +336,7 @@ class RunYourselfCards(private val store: ThreadStore) {
     if (after == before) return false
     val id = "$threadId/$key"
     if (after is RunYourself.Running || after is RunYourself.Stopping) live += id else live -= id
+    waiting -= id
     store.append(threadId, withState(item, after, now))
     true
   }
@@ -331,7 +352,9 @@ class RunYourselfCards(private val store: ThreadStore) {
     val ended = runState(item) as? RunYourself.Ended ?: return null
     if (item.run != run) return null
     live -= "$threadId/$key"
-    store.append(threadId, withState(item, RunYourself.Sent, 0))
+    // Kept as waiting, not as sent: the message may sit in a queue that is in memory only ([handedToAgent], [settleStale]).
+    waiting += "$threadId/$key"
+    store.append(threadId, item.copy(phase = QUEUED))
     val result = RunResult(item.command, item.folder, ended.exit, ended.tail, item.run)
     result
   }
@@ -348,13 +371,33 @@ class RunYourselfCards(private val store: ThreadStore) {
     apply(threadId, card, RunEvent.NotSent(item.exit, item.tail))
   }
 
-  /** The cards of [threadId] that say they run, and that this run of the app did not start: each has ended, with an exit nobody knows. */
+  /**
+   * The message that carries the result of the run [run] of the card [card] was handed to the agent: from here on
+   * the card is sent for good. Until then it is kept as waiting ([QUEUED]), which is shown as sent. True when it changed.
+   */
+  fun handedToAgent(threadId: String, card: String, run: Int): Boolean = synchronized(lock) {
+    val item = find(threadId, card) ?: return false
+    if (item.phase != QUEUED || item.run != run) return false
+    waiting -= "$threadId/$card"
+    store.append(threadId, item.copy(phase = SENT))
+    // Written down now, not with the next line of the conversation: an app that stops right after does not offer the result again.
+    store.flush(threadId)
+    true
+  }
+
+  /**
+   * The cards of [threadId] that say they run, and that this run of the app did not start: each has ended, with an
+   * exit nobody knows. And those whose result waited to be sent in a run of the app before this one: each has its result again.
+   */
   fun settleStale(threadId: String) = synchronized(lock) {
     if (store.get(threadId) == null) return
     for (item in store.transcript(threadId)) {
       if (item is TranscriptItem.RunYourself && runState(item).let { it is RunYourself.Running || it is RunYourself.Stopping } && "$threadId/${item.key}" !in live) {
         store.append(threadId, withState(item, RunYourself.Ended(null, ""), 0))
       }
+      // A result whose message waited in a queue of a run of the app before this one: the queue is gone, the
+      // message was never sent, and the card has its result again, as it was.
+      if (item is TranscriptItem.RunYourself && item.phase == QUEUED && "$threadId/${item.key}" !in waiting) store.append(threadId, item.copy(phase = ENDED))
     }
   }
 

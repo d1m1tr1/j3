@@ -107,24 +107,27 @@ class SubmitGateTest {
     val inside = CountDownLatch(1)
     val go = CountDownLatch(1)
     val handed = AtomicInteger()
-    val results = CopyOnWriteArrayList<Passed>()
+    // What each of the two was told, kept apart: which of them writes its answer down first after the gate says nothing.
+    val toldFirst = java.util.concurrent.atomic.AtomicReference<Passed>()
+    val toldSecond = java.util.concurrent.atomic.AtomicReference<Passed>()
     val first = thread(isDaemon = true) {
-      results += gate.submit(7) {
+      toldFirst.set(gate.submit(7) {
         inside.countDown()
         go.await()
         handed.incrementAndGet()
         // The box is emptied with the message: a new writing.
         now.set(8)
         true
-      }
+      })
     }
     assertTrue(inside.await(20, TimeUnit.SECONDS))
-    val second = thread(isDaemon = true) { results += gate.submit(7) { handed.incrementAndGet(); true } }
+    val second = thread(isDaemon = true) { toldSecond.set(gate.submit(7) { handed.incrementAndGet(); true }) }
     awaitBlocked(second)
     go.countDown()
     first.join()
     second.join()
     assertEquals(1, handed.get())
-    assertEquals(listOf(Passed.SENT, Passed.ALREADY_SENT), results.toList())
+    // The one that was in the gate first sent it; the one that waited is told so. Never the other way round.
+    assertEquals(Passed.SENT to Passed.ALREADY_SENT, toldFirst.get() to toldSecond.get())
   }
 }

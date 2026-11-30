@@ -98,18 +98,22 @@ object WorktreeRoot {
  * Anything else, and no setting, gives `worktrees` in j3's home. A worktree that exists stays where it is: its
  * thread keeps its path.
  */
-fun worktreesRoot(setting: String?): Path {
+fun worktreesRoot(setting: String?): Path = worktreesRootFor(setting, System.getProperty("user.home"), J3Paths.inTest())
+
+/** [worktreesRoot] for the user whose folder is [userHome]; in a [test] a setting that leads into that user's `.j3` fails, as the home itself does. */
+fun worktreesRootFor(setting: String?, userHome: String, test: Boolean): Path {
   val text = setting?.trim().orEmpty()
   val named = try {
     when {
-      text.startsWith("~/") -> Path.of(System.getProperty("user.home"), text.removePrefix("~/"))
+      text.startsWith("~/") -> Path.of(userHome, text.removePrefix("~/"))
       else -> Path.of(text)
     }
   }
   catch (_: java.nio.file.InvalidPathException) {
     return J3Paths.worktrees()
   }
-  return if (text.isEmpty() || !named.isAbsolute) J3Paths.worktrees() else named.normalize()
+  // Looked at as it is written: two dots after a link lead to the folder above what the link leads to.
+  return if (text.isEmpty() || !named.isAbsolute) J3Paths.worktrees() else J3Paths.checked(named, userHome, test).normalize()
 }
 
 /**

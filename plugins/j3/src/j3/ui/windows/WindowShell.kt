@@ -59,6 +59,8 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
     val ids = manager.toolWindowIds.toList()
     for (id in ids) {
       val window = manager.getToolWindow(id) ?: continue
+      // The Plan window is on its stripe only while the thread in front has a plan, also when the platform brought it back.
+      if (id == J3Window.PLAN.id) project.getService(PlanWindowFollow::class.java).showOnStripe()
       when (windowRule(id)) {
         WindowRule.UNAVAILABLE -> if (window.isAvailable) window.setAvailable(false)
         WindowRule.OFF_STRIPE -> {}
@@ -101,8 +103,16 @@ internal class J3WindowShell(private val project: Project, private val scope: Co
       info.isVisible = placement.visible
       info.isShowStripeButton = true
       info.type = ToolWindowType.DOCKED
-      layout.setUnifiedAnchorWeight(info.anchor, placement.weight)
+      if (setsStripeWidth(saved)) layout.setUnifiedAnchorWeight(info.anchor, placement.weight)
+      // A window that comes after the layout was applied stands behind the window the boards draw before it, where
+      // the user has that one now; the others keep the order the user gave them, and move one on where they must.
+      val known = J3Window.of(id)
+      if (!needsLayout(saved) && known != null && known.anchor != Anchor.BOTTOM) {
+        val stripe = infos.filter { (other, its) -> other != id && other !in now && its.anchor == info.anchor && its.isSplit == info.isSplit }.mapValues { it.value.order }
+        for ((other, order) in insertedOrders(stripe, id, known.drawnAfter?.id, placement.order)) infos[other]?.order = order
+      }
     }
+    // A window that came after the layout was applied stands in its place among those that were there: they move on in the row.
     manager.setLayout(layout)
     if (now.isEmpty()) return
     properties.setValue(VERSION_KEY, maxOf(LAYOUT_VERSION, saved ?: 0), 0)
