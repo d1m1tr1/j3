@@ -868,7 +868,9 @@ class ChatViewModel(
     val firstOfProject = noThreadYet
     // A message that carries the result of a card and never reaches the agent, whoever drops it: the card has its result again.
     // The restore writes the thread's log: never on the thread that dropped the message, which is the UI thread for Edit and Remove.
-    val back = { unpick(); runCard?.let { from -> afterDrop { runCards.leftQueue(threadId, from.card, from.run) } }; Unit }
+    // Once for a message: the session can say twice that it did not go (a first message that did not start, and then the drop).
+    val restored = java.util.concurrent.atomic.AtomicBoolean()
+    val back = { unpick(); runCard?.let { from -> if (restored.compareAndSet(false, true)) afterDrop { runCards.leftQueue(threadId, from.card, from.run) } }; Unit }
     val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard,
                                    notStarted = { _, whole -> back(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
