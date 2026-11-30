@@ -35,6 +35,8 @@ internal fun swiftLex(text: String): Lexed {
   // Whether the last token could end a statement, and where the line ended after it (-1: no line has ended since).
   var ends = false
   var lineEnd = -1
+  // Whether a condition's line goes on after a comment in it: what stands there is the condition's, not code.
+  var condition = false
 
   fun emit(kind: TokKind, start: Int, end: Int, continues: Boolean, endsAfter: Boolean) {
     if (kind != TokKind.COMMENT) {
@@ -102,8 +104,13 @@ internal fun swiftLex(text: String): Lexed {
   while (i < n) {
     val c = text[i]
     val start = i
+    if (condition && c != '\n' && !(c == '/' && i + 1 < n && (text[i + 1] == '/' || text[i + 1] == '*'))) {
+      i++
+      continue
+    }
     when {
       c == '\n' -> {
+        condition = false
         if (ends && lineEnd < 0) lineEnd = i
         i++
       }
@@ -126,6 +133,7 @@ internal fun swiftLex(text: String): Lexed {
             i += 2
           }
           else {
+            if (text[i] == '\n') condition = false
             if (text[i] == '\n' && ends && lineEnd < 0) lineEnd = i
             i++
           }
@@ -153,6 +161,7 @@ internal fun swiftLex(text: String): Lexed {
         if (word == "if" || word == "elseif" || word == "else" || word == "endif") {
           // To the end of the line, or to a comment on it: that one may go on over the lines that follow.
           while (i < n && text[i] != '\n' && !(text[i] == '/' && i + 1 < n && (text[i + 1] == '*' || text[i + 1] == '/'))) i++
+          condition = i < n && text[i] != '\n'
           emit(TokKind.TEXT, start, i, false, false)
           // What follows a condition starts a statement of its own.
           lineEnd = -1

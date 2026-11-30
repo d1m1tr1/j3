@@ -1273,12 +1273,16 @@ private class SwiftFile(private val text: String) {
       out.append(if (ident(a) && p(a + 1, ':')) w(a) else "_")
       var b = a
       while (b < stop && !p(b, ',')) {
-        b = when {
-          opener(b) -> after(b)
-          // The commas between the arguments of a generic type part no arguments of the call.
-          p(b, '<') && adjacent(b) && ident(b - 1) -> genericEnd(b).let { if (it in (b + 1) until stop) it + 1 else b + 1 }
-          else -> b + 1
+        if (p(b, '<') && adjacent(b) && ident(b - 1)) {
+          // The commas between the arguments of a generic type part no arguments of the call; where it may as well be two comparisons, the arguments are not counted.
+          val close = angleClose(b)
+          if (close in (b + 1) until stop) {
+            if (genericEnd(b) < 0) return null
+            b = close + 1
+            continue
+          }
         }
+        b = if (opener(b)) after(b) else b + 1
       }
       a = b + 1
     }

@@ -221,7 +221,11 @@ class SwiftRulesTest {
   @Test
   fun `comparisons in arguments, overloads beside an override, a protocol's extension, references, and what stands under a condition's line`() {
     val compared = mapOf("a.swift" to "func f(_ x: Bool) {}\nfunc f(_ x: Bool, _ y: Bool) {}\nfunc demo(a: Int, b: Int, c: Int, d: Int) { f(a<b,c>d) }\n")
-    assertEquals("a.swift:2", place(click(compared, "a.swift", "f(a<b,c>d)", "f")), "two comparisons are two arguments")
+    assertEquals(2, (click(compared, "a.swift", "f(a<b,c>d)", "f") as Resolution.Candidates).total, "two comparisons or one generic type: not told, so not opened")
+    val asked = mapOf("a.swift" to "struct Pair<A, B> {}\nlet FLAG = true\nfunc f(_ x: Bool) {}\nfunc f(_ x: Bool, _ y: Bool) {}\nfunc demo(_ x: Any) { f(x is Pair<Int, Int> ? true : false) }\n#if /* why */ FLAG\nlet value = 1\n#endif\nlet after = value\n")
+    assertTrue(click(asked, "a.swift", "f(x is Pair", "f") is Resolution.Candidates)
+    assertEquals(Resolution.Nothing, click(asked, "a.swift", "*/ FLAG", "FLAG"), "what stands on a condition's line after a comment is still the condition")
+    assertEquals("a.swift:7", place(click(asked, "a.swift", "let after = value", "value")))
     val over = mapOf("a.swift" to "class Base { func f(_ x: Int) {}\n  func f(_ x: String) {}\n  func g() {} }\nclass Mid: Base { override func g() {} }\nclass Child: Mid { override func f(_ x: Int) {}\n  override func g() {} }\n" +
                                   "func demo(_ c: Child) { c.f(\"s\"); c.g() }\n")
     assertEquals(3, (click(over, "a.swift", "c.f(\"s\")", "f") as Resolution.Candidates).total, "which of the parent's two it overrides is not known")
