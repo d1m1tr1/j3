@@ -705,7 +705,12 @@ class ThreadSession(
             lastEndedNormally = false
             continue
           }
-          lastEndedNormally = runTurn(next.message, onHeld = { hold() }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted) { accepted = true; next.onAccepted() }
+          lastEndedNormally = runTurn(next.message, onHeld = { hold() }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted) {
+            accepted = true
+            // A message that carries the result of a card: the card is sent for good only now, when the agent has it.
+            next.message.runCard?.let { j3.threads.RunYourselfCards.of(store).handedToAgent(threadId, it.card, it.run) }
+            next.onAccepted()
+          }
         }
         finally {
           // The turn ended before the agent got the message: whoever sent it gets back what it was holding for it.

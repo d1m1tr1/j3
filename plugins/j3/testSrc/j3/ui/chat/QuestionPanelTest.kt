@@ -282,4 +282,14 @@ class QuestionPanelTest {
     assertEquals(null, questionProblem("q-2", refused))
     assertEquals(null, questionProblem("q-1", null))
   }
+
+  @Test
+  fun `an open question that is drawn as a card above the message box has no line in the conversation`() {
+    val open = TranscriptItem.Question("k", "Please answer", emptyList())
+    assertEquals(emptyList<String>(), questionLines(open, turnRunning = true, asCard = true))
+    // Without its card, the line points to it as before; and what is answered or dismissed keeps its line.
+    assertEquals(listOf("Please answer → waiting for your answer"), questionLines(open, turnRunning = true, asCard = false))
+    assertEquals(listOf("Please answer → Dismissed"), questionLines(open, turnRunning = false, asCard = true))
+    assertEquals(listOf("Please answer → Answered"), questionLines(open.copy(resolved = true, answers = emptyMap()), turnRunning = true, asCard = true))
+  }
 }

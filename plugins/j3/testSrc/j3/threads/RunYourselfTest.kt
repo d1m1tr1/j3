@@ -281,4 +281,64 @@ class RunYourselfTest {
     assertTrue(j3.ui.chat.runButtonsInHead(RunYourself.Ended(128, "fatal")) && j3.ui.chat.runButtonsInHead(RunYourself.Ended(null, "")))
     assertFalse(j3.ui.chat.runButtonsInHead(RunYourself.Ended(0, "ok")) || j3.ui.chat.runButtonsInHead(offered))
   }
+
+  @Test
+  fun `a result that still waited in the queue when the app stopped is a result again at the next start, and one the agent got stays sent`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    val cards = RunYourselfCards(store)
+    fun item(key: String) = store.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().last { it.key == key }
+    val waiting = cards.offer(id, "echo one", "/repo", "why")!!
+    val handed = cards.offer(id, "echo two", "/repo", "why")!!
+    for (card in listOf(waiting, handed)) {
+      cards.apply(id, card, RunEvent.Run(1_000))
+      cards.apply(id, card, RunEvent.Finished(3, "tail of $card"), now = 5_000)
+      assertEquals(1, cards.takeForSend(id, card, 1)?.run)
+      // Shown as sent from the press on, as before.
+      assertEquals(RunYourself.Sent, runState(item(card)))
+    }
+    // The message of the second reached the agent. The first still waits behind a turn: the queue is kept in memory only.
+    assertTrue(cards.handedToAgent(id, handed, 1))
+    assertFalse(cards.handedToAgent(id, handed, 1))
+    assertFalse(cards.handedToAgent(id, handed, 7))
+    // While this run of the app holds the message, the card stays as it is.
+    cards.settleStale(id)
+    assertEquals(RunYourself.Sent to RunYourself.Sent, runState(item(waiting)) to runState(item(handed)))
+    // The app stops and starts: the message that waited is gone, and its card has its result again, to send or dismiss.
+    RunYourselfCards(store).settleStale(id)
+    assertEquals(RunYourself.Ended(3, "tail of $waiting"), runState(item(waiting)))
+    assertEquals(1 to 4L, item(waiting).run to item(waiting).seconds)
+    assertEquals(RunYourself.Sent, runState(item(handed)))
+    // It can be sent again, once.
+    assertEquals(RunResult("echo one", "/repo", 3, "tail of $waiting", 1), RunYourselfCards(store).takeForSend(id, waiting, 1))
+    // A message that left the queue by the user's hand gives the result back as before, and nothing is settled twice.
+    val third = cards.offer(id, "echo three", "/repo", "why")!!
+    cards.apply(id, third, RunEvent.Run(1))
+    cards.apply(id, third, RunEvent.Finished(0, "t"))
+    cards.takeForSend(id, third, 1)
+    assertTrue(cards.leftQueue(id, third, 1))
+    assertFalse(cards.handedToAgent(id, third, 1))
+    assertEquals(RunYourself.Ended(0, "t"), runState(item(third)))
+  }
+
+  @Test
+  fun `the session marks the card as sent when the message with its result is handed to the agent`() = withTempHome {
+    j3.agents.agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", j3.agents.AgentDefinitions.replay.id, null, "T").id
+      val cards = RunYourselfCards.of(store)
+      val key = cards.offer(id, "echo one", "/tmp", "why")!!
+      cards.apply(id, key, RunEvent.Run(1))
+      cards.apply(id, key, RunEvent.Finished(0, "t"))
+      val result = cards.takeForSend(id, key, 1)!!
+      val session = j3.sessions.ThreadSession(id, store, j3.agents.AgentDefinitions.replay, background)
+      val accepted = kotlinx.coroutines.CompletableDeferred<Unit>()
+      session.submit(j3.agents.Message(runResultMessage(result.command, result.folder, result.exit, result.tail), runCard = RunRef(key, 1)), onAccepted = { accepted.complete(Unit) })
+      kotlinx.coroutines.withTimeout(10_000) { accepted.await() }
+      session.stop()
+      // Another run of the app finds the card sent for good.
+      RunYourselfCards(store).settleStale(id)
+      assertEquals(RunYourself.Sent, runState(store.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().last { it.key == key }))
+    }
+  }
 }

@@ -129,4 +129,18 @@ class ThreadPlanTest {
     assertEquals("2 of 5", planHeader(ThreadPlan(null, null, entries(2, 5), true, null)))
     assertEquals("draft 2", planHeader(ThreadPlan(draft.copy(number = 2), null, emptyList(), false, null)))
   }
+
+  @Test
+  fun `the paragraph that closes a plan after its list is drawn apart, and nothing else is`() {
+    val list = "1. Add a handler.\n2. Send both through `attach()`.\n   over two lines\n3. Tests."
+    assertEquals(PlanBody(list, "Touches 2 files, adds 1 test file. No new dependencies."), planBody("$list\n\nTouches 2 files, adds 1 test file. No new dependencies."))
+    assertEquals(PlanBody("Intro.\n\n- a\n- b", "Two lines\nof one paragraph."), planBody("Intro.\n\n- a\n- b\n\nTwo lines\nof one paragraph.\n"))
+    // No list before it, a list at the end, one block only: the body is drawn as it is.
+    for (whole in listOf(list, "Only a paragraph.", "First.\n\nSecond.", "$list\n\n- another list", "$list\n\n## A heading", "$list\n\n> a quote", "$list\n\n| a | b |\n|---|---|", "$list\n\n    indented code", "")) {
+      assertEquals(PlanBody(whole.trimEnd(), null), planBody(whole), whole)
+    }
+    // A fence that is open, or that the last block is part of, is code: nothing is taken out of it.
+    assertEquals(PlanBody("$list\n\n```\ncode\n\nmore code\n```", null), planBody("$list\n\n```\ncode\n\nmore code\n```"))
+    assertEquals(PlanBody("$list\n\n```\ncode\n\nstill code", null), planBody("$list\n\n```\ncode\n\nstill code"))
+  }
 }

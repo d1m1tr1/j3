@@ -188,11 +188,14 @@ fun answeredLine(field: QuestionField, answers: Map<String, List<String>>?): Str
 }
 
 /**
- * A question as the conversation shows it. Answered: one line per question. Without an answer: one line that says so.
+ * A question as the conversation shows it. Answered: one line per question. Without an answer: one line that says
+ * so, and none while the question is drawn as a card above the message box ([asCard]).
  * A question left open by a turn that is over can no longer be answered, and reads as dismissed.
  */
-fun questionLines(item: TranscriptItem.Question, turnRunning: Boolean): List<String> = when {
+fun questionLines(item: TranscriptItem.Question, turnRunning: Boolean, asCard: Boolean = false): List<String> = when {
   item.dismissed || (!item.resolved && !turnRunning) -> listOf("${plainLine(item.message)} → Dismissed")
+  // The card of the question stands right under the conversation: a line that points to it says nothing.
+  !item.resolved && asCard -> emptyList()
   !item.resolved -> listOf("${plainLine(item.message)} → waiting for your answer")
   item.fields.isEmpty() -> listOf("${plainLine(item.message)} → Answered")
   else -> item.fields.map { answeredLine(it, item.answers) }

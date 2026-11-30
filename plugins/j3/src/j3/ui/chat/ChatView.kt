@@ -494,7 +494,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
 private fun QuestionView(item: TranscriptItem.Question, model: ChatViewModel) {
   val state by model.state.collectAsState()
   Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-    for (line in questionLines(item, inRunningTurn(state.items, item.key, state.running))) Text(line, color = JewelTheme.globalColors.text.info)
+    for (line in questionLines(item, inRunningTurn(state.items, item.key, state.running), asCard = state.question?.key == item.key)) Text(line, color = JewelTheme.globalColors.text.info)
   }
 }
 
@@ -731,7 +731,12 @@ internal fun PlanCardView(card: PlanCard, answerable: Boolean, onAnswer: (String
   PlanShell(card.chip, card.title) {
     // Drawn anew for each text: a plan that changed is never shown as it was while the buttons answer the new one.
     if (card.plan.isBlank()) Text("The agent sent no text for its plan.", color = colors.text.info)
-    else if (card.body.isNotBlank()) androidx.compose.runtime.key(card.body) { MarkdownMessage(card.body) }
+    else if (card.body.isNotBlank()) androidx.compose.runtime.key(card.body) {
+      // As the board: the rows of a list 6 apart, and the paragraph that closes the plan softer than its steps.
+      val body = remember(card.body) { planBody(card.body) }
+      PlanMarkdown(soft = false) { MarkdownMessage(body.main) }
+      body.closes?.let { PlanMarkdown(soft = true) { MarkdownMessage(it) } }
+    }
     if (card.escaped) Text(ESCAPED_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.amber), fontSize = 12.sp)
     if (answerable) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
       for (button in card.buttons) {

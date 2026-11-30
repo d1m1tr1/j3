@@ -265,6 +265,9 @@ private const val RUNNING = "running"
 private const val STOPPING = "stopping"
 private const val ENDED = "ended"
 private const val SENT = "sent"
+
+/** Taken by `Send result` for a message that the agent does not have yet. Shown as sent. */
+private const val QUEUED = "queued"
 private const val DISMISSED = "dismissed"
 
 /** The state of the card [item] as it is kept in the thread's log. */
@@ -272,7 +275,7 @@ fun runState(item: TranscriptItem.RunYourself): RunYourself = when (item.phase) 
   RUNNING -> RunYourself.Running(item.since ?: 0)
   STOPPING -> RunYourself.Stopping(item.since ?: 0)
   ENDED -> RunYourself.Ended(item.exit, item.tail)
-  SENT -> RunYourself.Sent
+  SENT, QUEUED -> RunYourself.Sent
   DISMISSED -> RunYourself.Dismissed
   else -> RunYourself.Offered(item.command, item.folder, item.why)
 }
@@ -297,6 +300,9 @@ class RunYourselfCards(private val store: ThreadStore) {
 
   /** The cards whose command this run of the app started and has not seen end. */
   private val live = HashSet<String>()
+
+  /** The cards whose result this run of the app took for a message that the agent does not have yet. */
+  private val waiting = HashSet<String>()
 
   private fun find(threadId: String, key: String): TranscriptItem.RunYourself? =
     store.get(threadId)?.let { store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.RunYourself }
@@ -330,6 +336,7 @@ class RunYourselfCards(private val store: ThreadStore) {
     if (after == before) return false
     val id = "$threadId/$key"
     if (after is RunYourself.Running || after is RunYourself.Stopping) live += id else live -= id
+    waiting -= id
     store.append(threadId, withState(item, after, now))
     true
   }
@@ -345,7 +352,9 @@ class RunYourselfCards(private val store: ThreadStore) {
     val ended = runState(item) as? RunYourself.Ended ?: return null
     if (item.run != run) return null
     live -= "$threadId/$key"
-    store.append(threadId, withState(item, RunYourself.Sent, 0))
+    // Kept as waiting, not as sent: the message may sit in a queue that is in memory only ([handedToAgent], [settleStale]).
+    waiting += "$threadId/$key"
+    store.append(threadId, item.copy(phase = QUEUED))
     val result = RunResult(item.command, item.folder, ended.exit, ended.tail, item.run)
     result
   }
@@ -362,13 +371,31 @@ class RunYourselfCards(private val store: ThreadStore) {
     apply(threadId, card, RunEvent.NotSent(item.exit, item.tail))
   }
 
-  /** The cards of [threadId] that say they run, and that this run of the app did not start: each has ended, with an exit nobody knows. */
+  /**
+   * The message that carries the result of the run [run] of the card [card] was handed to the agent: from here on
+   * the card is sent for good. Until then it is kept as waiting ([QUEUED]), which is shown as sent. True when it changed.
+   */
+  fun handedToAgent(threadId: String, card: String, run: Int): Boolean = synchronized(lock) {
+    val item = find(threadId, card) ?: return false
+    if (item.phase != QUEUED || item.run != run) return false
+    waiting -= "$threadId/$card"
+    store.append(threadId, item.copy(phase = SENT))
+    true
+  }
+
+  /**
+   * The cards of [threadId] that say they run, and that this run of the app did not start: each has ended, with an
+   * exit nobody knows. And those whose result waited to be sent in a run of the app before this one: each has its result again.
+   */
   fun settleStale(threadId: String) = synchronized(lock) {
     if (store.get(threadId) == null) return
     for (item in store.transcript(threadId)) {
       if (item is TranscriptItem.RunYourself && runState(item).let { it is RunYourself.Running || it is RunYourself.Stopping } && "$threadId/${item.key}" !in live) {
         store.append(threadId, withState(item, RunYourself.Ended(null, ""), 0))
       }
+      // A result whose message waited in a queue of a run of the app before this one: the queue is gone, the
+      // message was never sent, and the card has its result again, as it was.
+      if (item is TranscriptItem.RunYourself && item.phase == QUEUED && "$threadId/${item.key}" !in waiting) store.append(threadId, item.copy(phase = ENDED))
     }
   }
 

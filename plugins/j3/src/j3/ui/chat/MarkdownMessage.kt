@@ -123,7 +123,7 @@ fun ProvideChatMarkdown(content: @Composable () -> Unit) {
   }
   fun renderer(styling: MarkdownStyling) = MarkdownBlockRenderer.create(
     styling,
-    rendererExtensions = listOf(GitHubTableRendererExtension(j3TableStyling(), styling), GitHubStrikethroughRendererExtension),
+    rendererExtensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling)),
   )
   val styling = remember(JewelTheme.instanceUuid, dark, base) { styling(inCard = false) }
   val processor = remember { chatMarkdownProcessor() }
@@ -158,7 +158,7 @@ fun PageMarkdown(look: (Int) -> HeadingLook, content: @Composable () -> Unit) {
       paragraph = MarkdownStyling.Paragraph.create(inlines),
       heading = headings(base, look), blockQuote = card.styling.blockQuote, thematicBreak = card.styling.thematicBreak,
     )
-    val extensions = listOf(GitHubTableRendererExtension(j3TableStyling(), styling), GitHubStrikethroughRendererExtension)
+    val extensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling))
     CardMarkdown(styling, PageBlockRenderer(styling, extensions, org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer.create(extensions), ground))
   }
   androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides page, content = content)
@@ -213,7 +213,7 @@ private fun MarkdownBody(markdown: String, modifier: Modifier) {
     for (part in shown) {
       when (part) {
         // A link is followed only when it is clicked, and then only a web link, in the browser.
-        is MarkdownPart.Blocks -> Markdown(part.blocks, text, onUrlClick = { url -> if (url.startsWith("http://") || url.startsWith("https://")) BrowserUtil.browse(url) })
+        is MarkdownPart.Blocks -> Markdown(part.blocks, text, onUrlClick = { url -> if (opensInBrowser(url)) BrowserUtil.browse(url) })
         is MarkdownPart.Code -> CodeBlock(part)
       }
     }
@@ -318,3 +318,47 @@ private fun codeText(code: String, spans: List<Span>): AnnotatedString {
 /** A table as the boards draw it: the words of its head stand at the left, as the words of its rows do. */
 @OptIn(ExperimentalJewelApi::class)
 private fun j3TableStyling(): GfmTableStyling = GfmTableStyling.create(metrics = GfmTableMetrics.create(headerDefaultCellContentAlignment = Alignment.Start))
+
+/**
+ * What j3 adds to the renderer of markdown, in a message, a card and a page: [table], and struck-through text.
+ * Nothing that draws a picture: the renderer loads one only through an extension made for it, and writes
+ * `![words](address)` without. So drawing what an agent wrote never fetches anything and opens no file.
+ */
+internal fun chatRendererExtensions(table: org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension): List<org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension> =
+  listOf(table, GitHubStrikethroughRendererExtension)
+
+/** Whether a click on a link to [url] opens the browser: only an address of the web. A file, and anything else, opens nothing. */
+fun opensInBrowser(url: String): Boolean = url.startsWith("http://") || url.startsWith("https://")
+
+/**
+ * Inside [ProvideChatMarkdown]: the body of a plan card, as its board draws it. The rows of a list stand 6 apart;
+ * with [soft], the text of a paragraph is the softer grey of the line that closes a plan. Everything else as in a card.
+ */
+@OptIn(ExperimentalJewelApi::class)
+@Composable
+fun PlanMarkdown(soft: Boolean, content: @Composable () -> Unit) {
+  val card = LocalCardMarkdown.current
+  val base = JewelTheme.defaultTextStyle
+  if (card == null) {
+    content()
+    return
+  }
+  val grey = j3.ui.shadeColor(j3.ui.J3Palette.soft)
+  val plan = remember(card, base, soft, grey) {
+    val ordered = card.styling.list.ordered
+    val unordered = card.styling.list.unordered
+    val styling = MarkdownStyling.create(
+      paragraph = if (soft) MarkdownStyling.Paragraph.create(org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(base.copy(color = grey))) else card.styling.paragraph,
+      heading = card.styling.heading, blockQuote = card.styling.blockQuote, thematicBreak = card.styling.thematicBreak,
+      list = MarkdownStyling.List(
+        MarkdownStyling.List.Ordered(ordered.numberStyle, ordered.numberContentGap, ordered.numberMinWidth, ordered.numberTextAlign, PLAN_ROW_GAP.dp, PLAN_ROW_GAP.dp, ordered.padding, ordered.numberFormatStyles),
+        MarkdownStyling.List.Unordered(unordered.bullet, unordered.bulletStyle, unordered.bulletContentGap, PLAN_ROW_GAP.dp, PLAN_ROW_GAP.dp, unordered.padding, unordered.markerMinWidth, unordered.bulletCharStyles),
+      ),
+    )
+    CardMarkdown(styling, MarkdownBlockRenderer.create(styling, rendererExtensions = chatRendererExtensions(GitHubTableRendererExtension(j3TableStyling(), styling))))
+  }
+  androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides plan, content = content)
+}
+
+/** How far the rows of a list stand apart in a plan card. */
+const val PLAN_ROW_GAP = 6

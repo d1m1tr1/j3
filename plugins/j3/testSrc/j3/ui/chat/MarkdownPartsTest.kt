@@ -83,4 +83,26 @@ class MarkdownPartsTest {
     assertEquals(null, cache.get("d".repeat(500)))
     assertTrue(cache.chars <= 100)
   }
+
+  @Test
+  fun `a picture in a plan is read as a picture and drawn as its own words - nothing that draws markdown here loads one`() {
+    // The text of a plan card, as the agent may write it: one picture from the web, one from the disk.
+    val plan = "1. Look at ![the web](http://example.invalid/a.png)\n2. And at ![the disk](file:///etc/hosts)\n\n<img src=\"http://example.invalid/b.png\">"
+    fun inlines(block: MarkdownBlock): List<org.jetbrains.jewel.markdown.InlineMarkdown> = when (block) {
+      is MarkdownBlock.Paragraph -> block.inlineContent
+      is MarkdownBlock.ListBlock -> block.children.flatMap { item -> item.children.flatMap(::inlines) }
+      else -> emptyList()
+    }
+    val blocks = parts(plan).flatMap { (it as MarkdownPart.Blocks).blocks }
+    val pictures = blocks.flatMap(::inlines).filterIsInstance<org.jetbrains.jewel.markdown.InlineMarkdown.Image>()
+    // Known as pictures by the parser, with their addresses: so what follows is what decides that none is loaded.
+    assertEquals(listOf("http://example.invalid/a.png", "file:///etc/hosts"), pictures.map { it.source })
+    // The renderer draws a picture only through an extension made for it, and writes `![words](address)` otherwise. j3 gives it none, in a message, a card or a page.
+    val drawn = chatRendererExtensions(object : org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension {})
+    assertEquals(2, drawn.size)
+    assertTrue(drawn.all { it.imageRendererExtension == null })
+    // A link is followed only by a click, and then only one to the web ([opensInBrowser]).
+    assertTrue(opensInBrowser("https://example.invalid/x") && opensInBrowser("http://example.invalid/x"))
+    for (address in listOf("file:///etc/hosts", "FILE:///etc/hosts", "/etc/hosts", "javascript:alert(1)", "j3://open", " http://example.invalid", "")) assertTrue(!opensInBrowser(address), address)
+  }
 }
