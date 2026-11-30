@@ -121,6 +121,10 @@ private class PhpFile(private val text: String) {
   /** The names of the parameters of the arrow functions whose expression is being walked, each with how many of them have it. */
   private val arrowNames = HashMap<String, Int>()
   private val arrowEnds = ArrayList<Pair<Int, List<String>>>()
+
+  /** For each of them: how many functions were open around it (so a closure inside it is not taken for it), and whether it is static. */
+  private val arrowDepths = ArrayList<Int>()
+  private val arrowStatic = ArrayList<Boolean>()
   private var propertyType: String? = null
 
   /** The tokens that are code; a doc comment is kept for the token that follows it. */
@@ -284,6 +288,8 @@ private class PhpFile(private val text: String) {
       }
       while (arrowEnds.isNotEmpty() && arrowEnds.last().first <= i) {
         for (name in arrowEnds.removeLast().second) arrowNames[name] = (arrowNames[name] ?: 1) - 1
+        arrowDepths.removeLast()
+        arrowStatic.removeLast()
       }
       val tok = t[i]
       when (tok.kind) {
@@ -581,6 +587,8 @@ private class PhpFile(private val text: String) {
       while (k < stop && !p(k, ',')) {
         if (found < 0) {
           if (variable(k)) found = k
+          // A type in parentheses (`(A&B)|C`) is stated and cannot be followed.
+          else if (p(k, '(')) types += 2
           else if (ident(k)) {
             val word = lower(k)
             if (word == "public" || word == "private" || word == "protected" || word == "readonly") promoted = true
@@ -608,13 +616,18 @@ private class PhpFile(private val text: String) {
       if (ps(j, "=>")) {
         for (name in names) arrowNames[name] = (arrowNames[name] ?: 0) + 1
         arrowEnds += exprEnd[minOf(n, j + 1)] to names
+        arrowDepths += funcs.size
+        arrowStatic += noThis
+        if (noThis && classes.isNotEmpty()) decls += Decl("\$this", SymbolKind.PARAMETER, null, start, lines.lineOf(start), scope, false, lines.head(start), null)
       }
       return
     }
     if (captured >= 0) {
       var k = captured + 1
+      val around = (funcs.lastOrNull() ?: fileFrame).names!!
       while (k < end[captured]) {
-        if (variable(k)) own.putIfAbsent(w(k), -1)
+        // Taken in by reference it is the very variable around the closure: a value given to it inside is given to that one.
+        if (variable(k)) own.putIfAbsent(w(k), if (p(k - 1, '&')) around[w(k)] ?: -1 else -1)
         k = if (opener(k)) after(k) else k + 1
       }
     }
@@ -628,8 +641,9 @@ private class PhpFile(private val text: String) {
   private fun variableAt(i: Int) {
     if (declared[i] || ps(i - 1, "::")) return
     val name = w(i)
+    val inArrow = arrowEnds.isNotEmpty() && arrowDepths.last() == funcs.size
     if (name == "\$this") {
-      if (funcs.lastOrNull()?.noThis == true) declared[i] = true
+      if (funcs.lastOrNull()?.noThis == true || (inArrow && arrowStatic.last())) declared[i] = true
       return
     }
     if (name in PHP_SUPERGLOBALS) return
@@ -638,10 +652,9 @@ private class PhpFile(private val text: String) {
       property(i, top)
       return
     }
-    if (p(i - 1, '$') || (arrowNames[name] ?: 0) > 0) return
+    if (p(i - 1, '$') || (inArrow && (arrowNames[name] ?: 0) > 0)) return
     val function = funcs.lastOrNull() ?: fileFrame
     val names = function.names!!
-    val inArrow = arrowEnds.isNotEmpty()
     val assigned = p(i + 1, '=')
     val given = if (assigned && kw(i + 2, "new")) (if (kw(i + 3, "class")) PHP_ANONYMOUS else if (ident(i + 3)) typeWord(i + 3) else null) else null
     val known = names[name]
@@ -655,8 +668,9 @@ private class PhpFile(private val text: String) {
       if (!assigned || inArrow) return
     }
     else if (inArrow) return
-    var type = catchTypes[i] ?: given
-    if (type == null) type = docs[i]?.vars?.firstOrNull { it.first == null || it.first == name }?.second
+    // What a closure took in and then gives a value may or may not have been given it when it is used: its type is not said.
+    var type = if (known != null) null else catchTypes[i] ?: given
+    if (type == null && known == null) type = docs[i]?.vars?.firstOrNull { it.first == null || it.first == name }?.second
     val from = t[i].start
     declare(i, SymbolKind.VARIABLE, null, from..maxOf(from, function.scopeEnd), type)
     names[name] = decls.size - 1

@@ -285,7 +285,10 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
         if (maps.keys.any { it.isNotEmpty() && fqn.startsWith(it) }) vendorHolds = true
         val name = fqn.substringAfterLast('\\')
         val namespace = fqn.substringBeforeLast('\\', "")
-        for (path in phpClassFiles(fqn, maps) { exists(view, it) }.take(REFS_MAX)) {
+        val paths = phpClassFiles(fqn, maps) { exists(view, it) }
+        // More places than are looked into: none of them is taken for the one.
+        if (paths.size > REFS_MAX) continue
+        for (path in paths) {
           val file = view.vendored(path) ?: continue
           for (decl in file.decls) {
             if (decl.name == name && isType(decl.kind) && topLevel(file, decl) && namespaceAt(file, decl.start) == namespace) out += Found(view, path, file, decl)
@@ -446,8 +449,9 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     val type = declared.decl.type ?: return unknown()
     val within = if (declared.decl.owner != null && !topLevel(declared.symbols, declared.decl)) classOf(declared) else null
     return when (type.lowercase()) {
-      // `self` too: in a trait it is the class that uses it, and a value's own class has all that its parent's has.
-      "static", "self" -> (receiver ?: within)?.let { listOf(it) } ?: unknown()
+      "static" -> (receiver ?: within)?.let { listOf(it) } ?: unknown()
+      // The class that says it, or, said in a trait, the class that uses it: which of the two is not told here, so both are followed.
+      "self" -> listOfNotNull(receiver, within).distinctBy { key(it) }.ifEmpty { unknown() }
       else -> types(type, declared, declared.decl.start, within)
     }
   }

@@ -175,7 +175,7 @@ class PhpRulesTest {
     assertEquals("a.php:7", place(click(files, "a.php", "${d}this->items();", "items")))
     assertEquals("a.php:3", place(click(files, "a.php", "${d}this->m();", "m")))
     assertEquals("a.php:8", place(click(files, "a.php", "C::make()->own();", "own")))
-    assertEquals("a.php:8", place(click(files, "a.php", "${d}this->me()->own();", "own")), "self of a method that is called on a value is that value's class")
+    assertEquals(listOf("a.php"), (click(files, "a.php", "${d}this->me()->own();", "own") as Resolution.Candidates).targets.map { it.relative }, "self is the class that says it or the one it is called on: not certain")
   }
 
   @Test
@@ -196,7 +196,7 @@ class PhpRulesTest {
     val same = mapOf("a.php" to "<?php\n$classes${d}x = new A;\n${d}x = new A;\n${d}x->m();\n")
     assertEquals("a.php:2", place(click(same, "a.php", "${d}x->m()", "m")))
     val taken = mapOf("a.php" to "<?php\n$classes${d}x = new A;\n${d}f = function () use (${d}x) {\n  ${d}x = new B;\n  ${d}x->m();\n};\n${d}x->m();\n")
-    assertEquals("a.php:3", place(click(taken, "a.php", "${d}x->m();\n}", "m")), "what a closure took in and gave another value is its own from there")
+    assertEquals(2, (click(taken, "a.php", "${d}x->m();\n}", "m") as Resolution.Candidates).total, "what a closure took in and gave another value is its own from there, of no certain type")
     assertEquals("a.php:2", place(click(taken, "a.php", "${d}x->m();\n", "m").let { click(taken, "a.php", "};\n${d}x->m()", "m") }))
   }
 
@@ -224,7 +224,7 @@ class PhpRulesTest {
   @Test
   fun `a trait's self is the class that uses it`() {
     val files = mapOf("a.php" to "<?php\ntrait T {\n  function me(): self { return ${d}this; }\n  function m() {}\n}\nclass C {\n  use T;\n  function m() {}\n}\n(new C)->me()->m();\n")
-    assertEquals("a.php:8", place(click(files, "a.php", "->me()->m()", "m()")))
+    assertEquals(2, (click(files, "a.php", "->me()->m()", "m()") as Resolution.Candidates).total, "the trait's or the class's: both are listed")
   }
 
   @Test
@@ -261,5 +261,31 @@ class PhpRulesTest {
       "vendor/two/b/src/C.php" to "<?php\nnamespace Shared;\nclass C {}\n",
     )
     assertEquals(2, (click(files, "a.php", "C();", "C") as Resolution.Candidates).total)
+  }
+
+  @Test
+  fun `self of a parent's method, a closure in an arrow function, a reference taken in, a static arrow function`() {
+    val classes = "class A { function make(): self { return new A; } function m() {} }\nclass B extends A { function m() {} }\n"
+    val self = mapOf("a.php" to "<?php\n$classes(new B)->make()->m();\n")
+    assertTrue(click(self, "a.php", "->make()->m()", "m()") is Resolution.Candidates)
+    val nested = mapOf("a.php" to "<?php\n$classes${d}x = new A;\n${d}factory = fn() => function () { ${d}x = new B; ${d}x->m(); };\n")
+    assertEquals("a.php:3", place(click(nested, "a.php", "${d}x->m(); }", "m")))
+    val reference = mapOf("a.php" to "<?php\n$classes${d}x = new A;\n${d}f = function () use (&${d}x) { ${d}x = new B; };\n${d}f();\n${d}x->m();\n")
+    assertTrue(click(reference, "a.php", "${d}f();\n${d}x->m()", "m") is Resolution.Candidates)
+    val static = mapOf("a.php" to "<?php\nclass C { function m() {} function f() { return static fn() => ${d}this->m(); } function g() { return fn() => ${d}this->m(); } }\n")
+    assertTrue(click(static, "a.php", "static fn() => ${d}this->m()", "m") !is Resolution.Exact)
+    assertEquals("a.php:2", place(click(static, "a.php", "return fn() => ${d}this->m()", "m")))
+    val grouped = mapOf("a.php" to "<?php\n$classes/** @param A ${d}x */\nfunction f((I&J)|(K&L) ${d}x) { ${d}x->m(); }\n")
+    assertTrue(click(grouped, "a.php", "{ ${d}x->m(); }", "m") is Resolution.Candidates)
+  }
+
+  @Test
+  fun `more folders of one prefix than are looked into leave nothing certain`() {
+    val files = HashMap<String, String>()
+    files["composer.json"] = "{}"
+    files["a.php"] = "<?php\nnew \\P\\C();\n"
+    files["vendor/v/p/composer.json"] = "{\"autoload\":{\"psr-4\":{\"P\\\\\":[" + (1..9).joinToString(",") { "\"s$it/\"" } + "]}}}"
+    for (i in 1..9) files["vendor/v/p/s$i/C.php"] = if (i == 1 || i == 9) "<?php\nnamespace P;\nclass C {}\n" else "<?php\n"
+    assertTrue(click(files, "a.php", "C();", "C") !is Resolution.Exact)
   }
 }
