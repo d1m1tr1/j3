@@ -25,12 +25,32 @@ private const val PLUGIN_SOURCE = "Plugin "
  * name, or whose plugin's name, is no plain name is left out, because the name is typed into a message. A skill
  * that was found twice under one name and source is one.
  */
-fun setupSkills(groups: List<SetupGroupView>): List<SetupSkill> {
-  val rows = groups.firstOrNull { it.group == SetupGroup.SKILLS }?.rows.orEmpty()
-  return rows.mapNotNull { row ->
-    val plugin = row.source.takeIf { it.startsWith(PLUGIN_SOURCE) }?.removePrefix(PLUGIN_SOURCE)?.trim()
-    if (!PLAIN.matches(row.name) || (plugin != null && !PLAIN.matches(plugin))) null else SetupSkill(row.name, row.detail, row.source, plugin)
-  }.distinctBy { it.name to it.source }
+fun setupSkills(groups: List<SetupGroupView>): List<SetupSkill> = skillsOf(groups.firstOrNull { it.group == SetupGroup.SKILLS }?.rows.orEmpty())
+
+private const val DESCRIPTION_SHOWN = 120
+
+/** The skills among the [rows] of a scan, as [setupSkills] takes them. A description is one plain line, cut, without characters that are not shown. */
+fun skillsOf(rows: List<SetupRow>): List<SetupSkill> = rows.mapNotNull { row ->
+  val plugin = row.source.takeIf { it.startsWith(PLUGIN_SOURCE) }?.removePrefix(PLUGIN_SOURCE)?.trim()
+  if (!PLAIN.matches(row.name) || (plugin != null && !PLAIN.matches(plugin))) null
+  else SetupSkill(row.name, j3.ui.chat.plain(j3.ui.chat.plainLine(row.detail), DESCRIPTION_SHOWN, oneLine = true).trim(), row.source, plugin)
+}.distinctBy { it.name to it.source }
+
+/**
+ * The skills of the agent [agentId] for a thread that works in [folder], as the setup scan finds them: names as
+ * they are, not cut for a row. Reads the disk, within the readers' budget: not for the UI thread. A folder that
+ * cannot be read gives none, and never fails.
+ */
+fun readSetupSkills(agentId: String, folder: String): List<SetupSkill> {
+  val j3Home = System.getProperty("j3.home")
+  val dev = devSetup?.takeIf { !j3Home.isNullOrBlank() }
+  val setup = try {
+    setupReaderFor(dev?.first ?: agentId)?.read(setupHome(j3Home, System.getProperty("user.home")), dev?.second ?: java.nio.file.Path.of(folder))
+  }
+  catch (_: Exception) {
+    null
+  }
+  return skillsOf(setup?.groups?.get(SetupGroup.SKILLS).orEmpty())
 }
 
 /**

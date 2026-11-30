@@ -472,7 +472,7 @@ fun Composer(
   }
   // The menu a `/` or `@` at the caret opens. Worked out from the text as it is, so it cannot disagree with it.
   val text = input.text.toString()
-  val trigger = if (input.selection.collapsed) composerTrigger(text, input.selection.end, skills = state.skillsOffered.isNotEmpty()) else null
+  val trigger = if (input.selection.collapsed) composerTrigger(text, input.selection.end, skills = state.skillsReader) else null
   // `$`: the skills of the thread's agent, those used in this thread first.
   val skillTrigger = trigger?.kind == TriggerKind.SKILL
   val skills = if (skillTrigger) matchSkills(state.skillsOffered, trigger?.query.orEmpty(), state.usedSkills) else emptyList()
@@ -493,9 +493,10 @@ fun Composer(
   val fileMenu = fileTrigger && trigger != dismissed
   LaunchedEffect(fileMenu) { if (fileMenu) model.fileMenuOpened() }
   // The menu of the skills is there also with nothing that matches: it says so in one row.
-  val skillMenu = skillTrigger && trigger != dismissed
-  // Each time it comes up the skills are read again, off the UI thread: a skill may have been added since.
-  LaunchedEffect(skillMenu) { if (skillMenu) model.readSkillsAgain() }
+  val skillMenu = skillMenuShown(trigger, dismissed, state.skillsOffered.size)
+  // Each time a `$` is typed the skills are read again, off the UI thread: a skill may have been added since, also the first one.
+  val skillsAsked = skillsAsked(trigger, dismissed)
+  LaunchedEffect(skillsAsked) { if (skillsAsked) model.readSkillsAgain() }
   val heldKey = remember { HeldKey<Key>() }
   val picks = if (skillTrigger) skills.size else rows.size
   val menu = if (skillTrigger) skillMenu && skills.isNotEmpty() else menuOpen(trigger, rows.size + (if (status != null) 1 else 0), dismissed)

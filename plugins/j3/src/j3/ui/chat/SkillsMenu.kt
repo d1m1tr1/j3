@@ -81,6 +81,15 @@ const val SKILLS_HINT = "↑↓ to move · ⏎ or Tab to insert · Esc to close 
  */
 fun skillMenuTakes(rows: Int, enter: Boolean): Boolean = rows > 0 || !enter
 
+/** Whether the menu of the skills is drawn: the caret stands in a `$`, Esc did not close it for this very text, and there are skills to offer. */
+fun skillMenuShown(trigger: Trigger?, dismissed: Trigger?, offered: Int): Boolean = skillsAsked(trigger, dismissed) && offered > 0
+
+/**
+ * Whether the skills are read again: the caret stands in a `$` whose menu was not closed. Also with none to offer
+ * yet: a skill that was added since the last reading is found by typing `$`.
+ */
+fun skillsAsked(trigger: Trigger?, dismissed: Trigger?): Boolean = trigger?.kind == TriggerKind.SKILL && trigger != dismissed
+
 /**
  * The menu `$` opens, as its board draws it: the name in the fixed-width face, with a green dot when the thread
  * used the skill, what the skill is for in one dim line, and where it is from at the right. Under the rows a line

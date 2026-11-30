@@ -69,6 +69,11 @@ class SkillsMenuTest {
       setupSkills(groups),
     )
     assertEquals(emptyList<SetupSkill>(), setupSkills(emptyList()))
+    // A description is the text of a file: its first line, plain, without the characters that turn the writing round.
+    val odd = j3.setup.skillsOf(listOf(SetupRow("odd", "says \u202Eabc\u202C\nand more", "User"), SetupRow("n".repeat(64), "long name", "User")))
+    assertEquals(listOf("says abc", "long name"), odd.map { it.description })
+    // A plain name of 64 characters is offered whole.
+    assertEquals(64, odd[1].name.length)
   }
 
   @Test
@@ -118,5 +123,11 @@ class SkillsMenuTest {
     assertEquals(true, skillMenuTakes(rows = 2, enter = true))
     assertEquals(false, skillMenuTakes(rows = 0, enter = true))
     assertEquals(true, skillMenuTakes(rows = 0, enter = false))
+    // The menu is drawn only with skills to offer. The dollar of an agent with a reader asks for them again all the same.
+    val at = composerTrigger("\$", 1, skills = true)
+    assertEquals(true to true, skillMenuShown(at, null, offered = 3) to skillsAsked(at, null))
+    assertEquals(false to true, skillMenuShown(at, null, offered = 0) to skillsAsked(at, null))
+    assertEquals(false to false, skillMenuShown(at, at, offered = 3) to skillsAsked(at, at))
+    assertEquals(false to false, skillMenuShown(composerTrigger("@a", 2, skills = true), null, offered = 3) to skillsAsked(null, null))
   }
 }

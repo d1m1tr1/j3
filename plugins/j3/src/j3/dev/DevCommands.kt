@@ -4090,7 +4090,7 @@ internal class DevCommands : ProjectActivity {
     session.awaitSnapshots()
     while (sessions.store.get(thread.id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
     val used = j3.ui.details.usedSkills(j3.threads.visibleItems(sessions.store.transcript(thread.id)))
-    val skills = withContext(Dispatchers.IO) { j3.setup.setupSkills(j3.setup.readSetupView(thread.agentId, thread.workDir, emptyList())) }
+    val skills = withContext(Dispatchers.IO) { j3.setup.readSetupSkills(thread.agentId, thread.workDir) }
     val pictures = ArrayList<String>()
     // The board's own rows, drawn off screen at the width of the board's column.
     val board = listOf(
