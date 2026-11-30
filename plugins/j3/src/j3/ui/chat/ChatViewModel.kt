@@ -267,6 +267,8 @@ class ChatViewModel(
       uncommittedAsked = key
       scope.launch(Dispatchers.IO) {
         val said = runCatching { reader(thread.workDir) }.getOrNull()
+        // Only what was asked last is kept: an older answer that comes later is of a turn before.
+        if (uncommittedAsked != key) return@launch
         uncommittedSaid = key to said
         // Only a yes changes what is shown.
         if (said == true) refresh()

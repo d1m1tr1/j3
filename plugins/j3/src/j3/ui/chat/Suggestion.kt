@@ -78,7 +78,9 @@ fun suggestionInput(thread: j3.threads.J3Thread, items: List<j3.threads.Transcri
   val turn = if (last < 0) items else items.subList(last, items.size)
   val draft = planDrafts(items).lastOrNull()
   val planning = thread.permissionMode == j3.permissions.PermissionMode.PLAN && threadPlan(items)?.let { it.draft == null } == true
-  val test = turn.lastOrNull { it is j3.threads.TranscriptItem.ToolCall && it.kind == "execute" && isTestCommand(it.title) } as? j3.threads.TranscriptItem.ToolCall
+  // What ran last decides. A command after failed tests may be the run that passed, whatever the agent calls it: the
+  // name of a tool call is the agent's word for it, and only one that reads as a test command says that tests ran.
+  val test = (turn.lastOrNull { it is j3.threads.TranscriptItem.ToolCall && it.kind == "execute" } as? j3.threads.TranscriptItem.ToolCall)?.takeIf { isTestCommand(it.title) }
   return SuggestionInput(
     turnEnded = !running && thread.outcome != null && thread.state == j3.threads.ThreadState.IDLE,
     waits = requests > 0,
@@ -97,10 +99,24 @@ fun suggestionDrawn(text: String): String = if (text.length <= SUGGESTION_DRAWN)
 /** What a screen reader hears for a suggestion. */
 fun suggestionSpoken(text: String): String = "Suggestion: $text. Tab to take it."
 
+/** A program that runs tests when it is told to, at the start of a command line. */
+private val RUNNER = Regex("^(npm|pnpm|yarn|npx|bun|bunx|deno|go|cargo|python3?|pytest|tox|nox|gradle|mvn|make|bazel|bazelisk|php|phpunit|composer|jest|vitest|mocha|rspec|bundle|rake|ctest|dotnet|swift|xcodebuild|mix|sbt|ant)$")
 private val TEST_WORD = Regex("(^|[\\s/:;&|(])(test|pytest|jest|vitest|phpunit|rspec|ctest|mocha)($|[\\s:;&|)])|\\btest:[\\w-]+")
 
-/** Whether [command] runs tests, by its words: `npm test`, `go test ./...`, `pytest -q`, `vendor/bin/phpunit`. A guess, used only to pick a suggestion. */
-fun isTestCommand(command: String): Boolean = TEST_WORD.containsMatchIn(command)
+/**
+ * Whether [command] is a command line that runs tests, by its words: `npm test`, `go test ./...`, `pytest -q`,
+ * `vendor/bin/phpunit`, also behind `cd app &&` or a variable set before it. Only a line that begins with a program
+ * that runs tests: words about tests (`Read test configuration`) are no command. A guess from what the agent calls
+ * its tool call, used only to pick a suggestion.
+ */
+fun isTestCommand(command: String): Boolean {
+  val line = command.trim().trim('`').trim()
+  // The last command of a line of several, without the variables set before it.
+  val last = line.split("&&", ";").last().trim().split(Regex("\\s+")).dropWhile { Regex("^[A-Za-z_][A-Za-z0-9_]*=.*").matches(it) }
+  val program = last.firstOrNull()?.substringAfterLast('/')?.removeSuffix(".cmd")?.removePrefix("./") ?: return false
+  val wrapped = if (program == "gradlew" || program == "mvnw") true else RUNNER.matches(program)
+  return wrapped && TEST_WORD.containsMatchIn(last.joinToString(" "))
+}
 
 /** What Esc did in the box: whether it was [taken] for a suggestion, and whether it [clears] the prompt. */
 data class EscapeDid(val taken: Boolean, val clears: Boolean)

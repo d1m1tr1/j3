@@ -93,6 +93,10 @@ class SuggestionTest {
       assertTrue(isTestCommand(command), command)
     }
     for (command in listOf("npm install", "git status", "cat latest.txt", "echo contest", "ls tests", "")) assertFalse(isTestCommand(command), command)
+    // Words about tests are no command that runs them: only a line that begins with a program that runs tests is one.
+    for (title in listOf("Read test configuration", "Run the test suite", "Verify changes", "test", "Edit src/test/Foo.kt", "grep -r test src")) assertFalse(isTestCommand(title), title)
+    // As an agent may write its command: in the marks of code, behind a change of folder, with a variable set.
+    for (command in listOf("`npm test`", "cd app && npm test", "CI=1 pnpm test", "python -m pytest -q", "php artisan test", "bundle exec rspec")) assertTrue(isTestCommand(command), command)
   }
 
   // --- in the box: Tab takes, and goes round -------------------------------------------------------------------------
@@ -257,6 +261,9 @@ class SuggestionTest {
     assertFalse(suggestionInput(thread(), listOf(user, ran("npm test", j3.agents.ToolStatus.FAILED), ran("npm test", j3.agents.ToolStatus.DONE, "c2")), false, 0, null).testsFailed)
     assertFalse(suggestionInput(thread(), listOf(user, ran("npm test", j3.agents.ToolStatus.FAILED), j3.threads.TranscriptItem.UserMessage("u2", "again"), ran("ls", j3.agents.ToolStatus.FAILED, "c2")), false, 0, null).testsFailed)
     assertFalse(suggestionInput(thread(), listOf(user, ran("git status", j3.agents.ToolStatus.FAILED)), false, 0, null).testsFailed)
+    // What ran last decides: a command after the failed tests, whatever it is called, may be the run that passed.
+    assertFalse(suggestionInput(thread(), listOf(user, ran("npm test", j3.agents.ToolStatus.FAILED), ran("Verify changes", j3.agents.ToolStatus.DONE, "c2")), false, 0, null).testsFailed)
+    assertFalse(suggestionInput(thread(), listOf(user, ran("Read test configuration", j3.agents.ToolStatus.FAILED)), false, 0, null).testsFailed)
     // A plan that was sent back or dismissed waits; an approved one does not; steps alone are a plan only while the thread plans.
     assertTrue(suggestionInput(thread(), listOf(user) + review("no", true), false, 0, null).planWaits)
     assertTrue(suggestionInput(thread(), listOf(user) + review(null, true), false, 0, null).planWaits)

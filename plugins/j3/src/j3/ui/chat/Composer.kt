@@ -233,7 +233,8 @@ fun Composer(
   val input = rememberTextFieldState()
   // The suggested next message of the turn that ended: view state, and gone with the next turn. Nothing of it is stored.
   var suggesting by remember { mutableStateOf(Suggesting(emptyList(), over = true)) }
-  var suggestingOf by remember { mutableStateOf<Long?>(null) }
+  // Of no turn yet: a thread whose last turn has no time of its end is a turn too.
+  var suggestingOf by remember { mutableStateOf<Any?>(NO_TURN_YET) }
   val pressed = remember { MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST) }
   LaunchedEffect(state.suggestionsOf, state.suggestions) {
     if (suggestingOf != state.suggestionsOf) {
@@ -266,6 +267,8 @@ fun Composer(
       refusal = null
     }
   }
+  // Whatever attaches something, a file picked, a paste that became a chip, a draft that came back with its files: the suggested message goes for this turn.
+  LaunchedEffect(attachments) { if (attachments.isNotEmpty()) suggesting = suggesting.attached() }
   val attaching = remember { Mutex() }
   /** Attaches files the user picked, pasted or dropped. The ones that cannot be attached are refused with the reason. */
   fun attach(files: List<Path>) {
@@ -1038,6 +1041,9 @@ private fun SuggestionMark(mark: String, taken: Boolean) {
          modifier = Modifier.padding(top = 5.dp, end = 2.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape).padding(horizontal = 6.dp))
   }
 }
+
+/** What the suggestions of a box are of before it was told of any turn. */
+private val NO_TURN_YET = Any()
 
 private const val REFUSAL_SHOWN_MS = 6_000L
 
