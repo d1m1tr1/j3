@@ -79,8 +79,15 @@ private const val COMMAND_MAX = 4_000
 /** Colour codes and the other sequences a terminal takes for itself: none of them is text. */
 private val ESCAPES = Regex("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|\u001B\\[[0-9:;<=>?]*[ -/]*[@-~]|\u001B[@-Z\\\\-_]")
 
-/** A name that says credential, with or without quotes of its own, and the quote its value begins with. */
-private val NAMED_QUOTE = Regex("(?i)(?:token|password|passwd|secret|key|authorization)[\\w-]*[\"']?\\s*[=:]\\s*([\"'])")
+/** A name that says credential, as [j3.projects.safeLine] knows them, with or without quotes of its own, and the sign after it. */
+private const val CREDENTIAL_NAME = "(?:token|password|passwd|secret|key|authorization|credential|cookie)[\\w.-]*[\"']?\\s*[=:]"
+
+/** Such a name, and the quote its value begins with. */
+private val NAMED_QUOTE = Regex("(?i)$CREDENTIAL_NAME\\s*([\"'])")
+
+/** Such a name at the end of a line: its value may begin on the next. */
+private val NAME_AT_END = Regex("(?i)$CREDENTIAL_NAME\\s*$")
+private val FIRST_QUOTE = Regex("^\\s*([\"'])")
 
 /** Where the [quote] that closes a value stands in [line] at or after [from]: one with a backslash before it closes nothing. -1 when the line has none. */
 private fun closingQuote(line: String, from: Int, quote: Char): Int {
@@ -97,10 +104,13 @@ private fun closingQuote(line: String, from: Int, quote: Char): Int {
 
 /**
  * [lines] without the values in quotes of what is named like a credential: each is `…` from its opening quote to
- * the quote that closes it, on its line or on a later one, or to the end of the lines when nothing closes it.
+ * the quote that closes it, on its line or on a later one, or to the end of the lines when nothing closes it. The
+ * value may begin on the line after its name.
  */
 private fun withoutQuotedValues(lines: List<String>): List<String> {
   var open: Char? = null
+  // The line before ended with the name of a credential and its sign: a quote this line begins with begins its value.
+  var awaited = false
   return lines.map { line ->
     val out = StringBuilder()
     var at = 0
@@ -112,10 +122,24 @@ private fun withoutQuotedValues(lines: List<String>): List<String> {
       open = null
       at = end + 1
     }
+    else if (awaited) FIRST_QUOTE.find(line)?.let { first ->
+      val begins = first.groupValues[1][0]
+      out.append(line, 0, first.range.last + 1).append('…')
+      val end = closingQuote(line, first.range.last + 1, begins)
+      if (end < 0) {
+        open = begins
+        awaited = false
+        return@map out.toString()
+      }
+      out.append(begins)
+      at = end + 1
+    }
+    awaited = false
     while (true) {
       val found = NAMED_QUOTE.find(line, at)
       if (found == null) {
         out.append(line, at, line.length)
+        awaited = NAME_AT_END.containsMatchIn(line.substring(at))
         break
       }
       val begins = found.groupValues[1][0]

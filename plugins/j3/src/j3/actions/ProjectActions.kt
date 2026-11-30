@@ -34,10 +34,13 @@ data class ProjectActions(
 
   /**
    * What the commands of [setupCommands] need, by command: only those that need a resource. A command that needs
-   * a name the file does not declare has a problem, and does not run.
+   * a name the file does not declare has a problem, and does not run. Two scripts with the same command are one
+   * command here, under the name of the first, that needs what either needs.
    */
   val setupNeeds: Map<String, SetupNeed> get() =
-    scripts.filter { it.runOnWorktreeCreate && it.needs.isNotEmpty() }.associate { it.command to SetupNeed(it.name, it.needs, needsProblem(it, resources)) }
+    scripts.filter { it.runOnWorktreeCreate && it.needs.isNotEmpty() }.groupBy { it.command }.mapValues { (_, same) ->
+      SetupNeed(same.first().name, same.flatMap { it.needs }.distinct(), same.firstNotNullOfOrNull { needsProblem(it, resources) })
+    }
 
   companion object {
     const val FILE_NAME = "j3.json"

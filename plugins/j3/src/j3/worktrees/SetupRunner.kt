@@ -58,6 +58,8 @@ class SetupRunner(private val timeoutSeconds: Long = 600, private val environmen
       if (ending != null) {
         process.descendants().forEach { it.destroyForcibly() }
         process.destroyForcibly()
+        // Who called waits for the end of the process, not only for the order to end: what it held is given away after this.
+        process.waitFor(KILL_WAIT_S, TimeUnit.SECONDS)
         break
       }
     }
@@ -71,5 +73,6 @@ class SetupRunner(private val timeoutSeconds: Long = 600, private val environmen
     const val TAIL_LINES = 20
     const val MAX_LINE_LENGTH = 200
     const val POLL_MS = 100L
+    const val KILL_WAIT_S = 10L
   }
 }

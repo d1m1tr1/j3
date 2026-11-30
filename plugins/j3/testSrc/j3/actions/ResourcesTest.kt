@@ -116,6 +116,17 @@ class ResourcesTest {
     assertEquals(mapOf("npm install" to SetupNeed("Setup", listOf("dev-app"), null),
                        "make odd" to SetupNeed("Odd", listOf("nobody"), "Odd needs \"nobody\", which \"resources\" does not declare. The command does not run.")), file.setupNeeds)
     assertEquals("Setup: npm install — skipped: it waited for dev-app, and Cancel was pressed.", setupSkipped("npm install", "dev-app"))
+    // Two scripts with the same command: the command is run with what both need.
+    val twice = ProjectActions.parse("""{"resources": {"database": {"exclusive": true}, "device": {"exclusive": true}}, "scripts": [
+      {"name": "Setup A", "command": "./setup", "runOnWorktreeCreate": true, "needs": ["database"]},
+      {"name": "Setup B", "command": "./setup", "runOnWorktreeCreate": true, "needs": ["device"]}]}""")
+    assertEquals(mapOf("./setup" to SetupNeed("Setup A", listOf("database", "device"), null)), twice.setupNeeds)
+    // A command that is to be the only one of its name in its thread is told when there is one already, and neither starts nor waits.
+    val one = ResourceHolders { 0 }
+    assertEquals(Asked.Started, one.ask("/p", "a", "Setup (new worktree)", listOf("x"), {}, {}))
+    assertEquals(Asked.Same, one.ask("/p", "a", "Setup (new worktree)", listOf("x"), { throw IllegalStateException("started twice") }, single = true))
+    one.ask("/p", "b", "wait", listOf("x"), {}, {})
+    assertEquals(Asked.Same, one.ask("/p", "b", "wait", listOf("x"), { throw IllegalStateException("started twice") }, single = true))
     val holders = ResourceHolders { 0 }
     val said = ArrayList<String>()
     holders.ask("/p", "a", "dev", listOf("dev-app"), {}, {})

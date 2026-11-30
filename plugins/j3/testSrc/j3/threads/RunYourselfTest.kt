@@ -88,6 +88,13 @@ class RunYourselfTest {
     hidden("secret: \"begin\n" + (1..300).joinToString("\n") { "part $it" } + "\ns3cr3t-value\" over", kept = "over")
     // A value that is never closed is taken out to the end of the tail.
     assertEquals("out\npassword=\"…\n…\n…", runTail("out\npassword=\"begin\ns3cr3t-value\nmore"))
+    // The value in quotes begins on the line after its name.
+    hidden("{\"password\":\n  \"s3cr3t-value\", \"user\": \"me\"}", kept = "user")
+    hidden("token =\n'first\ns3cr3t-value' done", kept = "done")
+    // Every name that says credential where one line is looked at says so here, also with a dot in it.
+    hidden("\"credential\": \"first\ns3cr3t-value\" done", kept = "done")
+    hidden("session.cookie = 'first\ns3cr3t-value'")
+    hidden("password.value: \"first\ns3cr3t-value\"")
     // What is no credential stays as it is, with its quotes.
     assertEquals("name=\"a b\" said 'so'", runTail("name=\"a b\" said 'so'"))
   }

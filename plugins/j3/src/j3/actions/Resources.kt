@@ -63,6 +63,9 @@ fun scriptNow(files: List<ProjectActions?>, name: String, command: String): Pair
 /** What [ResourceHolders.ask] says: the command was started, or it waits for [on], which the thread [holder] has. */
 sealed interface Asked {
   data object Started : Asked
+
+  /** Asked as the only one of its name in its thread, and there is one already, running or waiting: this one neither starts nor waits. */
+  data object Same : Asked
   data class Waiting(val on: String, val holder: String) : Asked
 }
 
@@ -168,14 +171,17 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
    * runs when its turn comes. [stop] stops the command once it runs: only [stop] of this class calls it, and
    * [retainThreads] for a thread that is gone. The same command of the same thread asked again is the one asked before.
    * Without [wait] a command that cannot start is not put in the line: it is only told what stands in its way.
+   * With [single] a command whose name its thread has already, running or waiting, is told so ([Asked.Same]): for a
+   * caller that waits for [start] and must not take another's run for its own.
    * [cancelled] runs when the command is taken out of the line before its turn: by [cancel], or because its thread is gone.
    */
-  fun ask(project: String, thread: String, command: String, wanted: List<String>, start: () -> Unit, stop: () -> Unit = {}, wait: Boolean = true, cancelled: () -> Unit = {}): Asked {
+  fun ask(project: String, thread: String, command: String, wanted: List<String>, start: () -> Unit, stop: () -> Unit = {}, wait: Boolean = true, cancelled: () -> Unit = {}, single: Boolean = false): Asked {
     val answer: Asked
     synchronized(lock) {
       val of = projects.getOrPut(project) { Project() }
-      if (of.runs.any { it.thread == thread && it.command == command }) return Asked.Started
+      if (of.runs.any { it.thread == thread && it.command == command }) return if (single) Asked.Same else Asked.Started
       val waiting = of.waiters.indexOfFirst { it.thread == thread && it.command == command }
+      if (waiting >= 0 && single) return Asked.Same
       val names = wanted.distinct()
       val block = blocked(of, thread, names, if (waiting < 0) of.waiters.size else waiting)
       if (waiting >= 0) return block?.let { Asked.Waiting(it.first, it.second) } ?: Asked.Waiting(names.firstOrNull().orEmpty(), thread)
