@@ -16,8 +16,10 @@ class DiffColoursTest {
     }
     // The name as it is: the platform tells `Dockerfile` and `dockerfile` apart by itself.
     assertEquals("dockerfile", highlightAs("docker/dockerfile"))
-    // A path as another system writes it.
+    // A path as another system writes it, and only such a path: a name here may hold that sign.
     assertEquals("Main.kt", highlightAs("C:\\work\\app\\Main.kt"))
+    assertEquals("notes\\Dockerfile", highlightAs("src/notes\\Dockerfile"))
+    assertEquals("a\\b.kt", highlightAs("a\\b.kt"))
     // A path that names no file gives nothing to colour by.
     assertEquals("", highlightAs(""))
     assertEquals("", highlightAs("some/folder/"))
@@ -36,5 +38,15 @@ class DiffColoursTest {
     assertEquals(null, logDiffTitle("Diff: GoParser.kt", "1a2b3c4d5e"))
     assertEquals(null, logDiffTitle("Repository Differences", "1a2b3c4d5e"))
     assertEquals(null, logDiffTitle("GoParser.kt", null))
+  }
+
+  @Test
+  fun `a side is named only when it has nothing to be coloured by and is not to be written in`() {
+    assertEquals(true, namesSide(highlightFile = false, typed = false, writable = false))
+    // A side j3 made itself, or one whose type the platform knows: as it is.
+    assertEquals(false, namesSide(highlightFile = true, typed = false, writable = false))
+    assertEquals(false, namesSide(highlightFile = false, typed = true, writable = false))
+    // A side the user can write in keeps the file it has, or none: a stand-in that is only read would lock it.
+    assertEquals(false, namesSide(highlightFile = false, typed = false, writable = true))
   }
 }

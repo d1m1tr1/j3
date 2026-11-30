@@ -21,7 +21,18 @@ import com.intellij.testFramework.LightVirtualFile
  * log alike: the name of the file, without its folders. The platform tells the language from that name, for a
  * language it colours by a grammar only from a file of that name ([highlightFile]). Empty for a path that names no file.
  */
-fun highlightAs(path: String): String = path.substringAfterLast('/').substringAfterLast('\\')
+fun highlightAs(path: String): String =
+  // A path as Windows writes it, told by its drive: there the other sign parts the folders. Anywhere else it is a sign of a name.
+  if (WINDOWS_PATH.containsMatchIn(path) && '/' !in path) path.substringAfterLast('\\') else path.substringAfterLast('/')
+
+private val WINDOWS_PATH = Regex("^[A-Za-z]:\\\\")
+
+/**
+ * Whether a side of a diff is given a name to be coloured by: only one with no file to be coloured by
+ * ([highlightFile]), whose type says nothing ([typed] is false), and that is only read. A side that is [writable]
+ * is left alone: the stand-in file is read-only, and would take the writing from it.
+ */
+fun namesSide(highlightFile: Boolean, typed: Boolean, writable: Boolean): Boolean = !highlightFile && !typed && !writable
 
 /** Whether [type] says nothing about how a text is coloured: none, plain text, or a type nobody knows. */
 private fun saysNothing(type: FileType?): Boolean = type == null || type == FileTypes.PLAIN_TEXT || type == UnknownFileType.INSTANCE
@@ -39,29 +50,44 @@ internal fun typeByFile(name: String): FileType? {
 private class DiffSideFile(name: String, text: CharSequence) : LightVirtualFile(name, null, text)
 
 /**
+ * The name a side of a diff is to be coloured by, when j3 gives it one ([namesSide]); null for a side that is left
+ * as it is: one that has a file to be coloured by, as the sides of j3's own diffs have, or a type that says
+ * something, or that can be written in. Reads nothing from a disk.
+ */
+internal fun nameToColourBy(content: DocumentContent): String? {
+  val had = FileDocumentManager.getInstance().getFile(content.document)
+  val typed = !saysNothing(content.contentType) || (had != null && (had !is LightVirtualFile || !saysNothing(had.fileType)))
+  if (!namesSide(content.highlightFile?.isValid == true, typed, content.document.isWritable)) return null
+  return highlightAs(had?.name ?: content.getUserData(com.intellij.diff.util.DiffUserDataKeysEx.FILE_NAME) ?: return null).takeIf { it.isNotEmpty() }
+}
+
+/**
  * Gives the text of a side of a diff that j3 did not make itself the colours of its file's name. The platform makes
  * such a side from the path of a file as it was in a commit: with no file of that path at hand it tells the type
  * from the name alone, which for every language coloured by a grammar is no type. A text of no type gets no file
  * to stand for it either, and the side is drawn plain. The Git log, the files of a commit, a comparison of
- * branches and the preview of a push all come this way. Here the side gets a stand-in file of its name, or the one
- * it has gets the type a file of that name has; the platform then colours it by that file, in every viewer.
- *
- * A side that has a file to be coloured by, as the sides of j3's own diffs have, or a type that says something, is
- * left as it is. Returns whether the side was named. On the UI thread.
+ * branches and the preview of a push all come this way. Here the side gets a stand-in file of the [name] it is to
+ * be coloured by, of the [type] a file of that name has ([typeByFile]), or the one it has gets that type; the
+ * platform then colours it by that file, in every viewer. Returns whether the side was named. On the UI thread.
  */
-internal fun colourByName(content: DocumentContent): Boolean {
-  if (content.highlightFile?.isValid == true || !saysNothing(content.contentType)) return false
+internal fun colourAs(content: DocumentContent, name: String, type: FileType): Boolean {
+  // Asked again: the side may have changed while the type was told.
+  if (nameToColourBy(content) != name) return false
   val had = FileDocumentManager.getInstance().getFile(content.document)
-  if (had != null && (had !is LightVirtualFile || !saysNothing(had.fileType))) return false
-  val name = highlightAs(had?.name ?: content.getUserData(com.intellij.diff.util.DiffUserDataKeysEx.FILE_NAME) ?: return false)
-  val type = typeByFile(name) ?: return false
   if (had is LightVirtualFile) {
     had.fileType = type
     return true
   }
   val file = DiffSideFile(name, content.document.immutableCharSequence)
+  file.fileType = type
   file.isWritable = false
   return bind(content.document, file)
+}
+
+/** [colourAs] in one step, the type told here: for a dev command that looks at one side. Not for a diff on screen: telling the type may wait. */
+internal fun colourByName(content: DocumentContent): Boolean {
+  val name = nameToColourBy(content) ?: return false
+  return colourAs(content, name, typeByFile(name) ?: return false)
 }
 
 /**
@@ -82,20 +108,36 @@ catch (_: LinkageError) {
   false
 }
 
-/** Every diff of the j3 window is coloured as a file tab of the same name is: see [colourByName]. */
+/**
+ * Every diff of the j3 window is coloured as a file tab of the same name is: see [colourAs]. The type of a name is
+ * told off the UI thread, since telling it may wait for the grammars to be read, and the side is named when it is known.
+ */
 internal class DiffColoursExtension : DiffExtension() {
   override fun onViewerCreated(viewer: FrameDiffTool.DiffViewer, context: DiffContext, request: DiffRequest) {
     val contents = (request as? ContentDiffRequest)?.contents?.filterIsInstance<DocumentContent>().orEmpty()
-    val editors = (viewer as? EditorDiffViewer)?.editors.orEmpty()
-    for (content in contents) {
-      if (!colourByName(content)) continue
-      // An editor that shows the side itself was given its colours when it was made: it gets them again. A viewer
-      // that draws both sides in one text asks the sides each time it compares, which it has not done yet.
-      for (editor in editors) {
-        val shown: com.intellij.openapi.editor.Editor = editor
-        if (shown.document === content.document && shown is EditorEx) DiffUtil.setEditorHighlighter(context.project, shown, content)
+    val named = contents.mapNotNull { content -> nameToColourBy(content)?.let { content to it } }
+    if (named.isEmpty()) return
+    com.intellij.openapi.application.ReadAction.nonBlocking<List<Triple<DocumentContent, String, FileType>>> {
+      named.mapNotNull { (content, name) -> typeByFile(name)?.let { Triple(content, name, it) } }
+    }.expireWith(viewer).finishOnUiThread(com.intellij.openapi.application.ModalityState.any()) { typed ->
+      var again = false
+      val editors = (viewer as? EditorDiffViewer)?.editors.orEmpty()
+      for ((content, name, type) in typed) {
+        if (!colourAs(content, name, type)) continue
+        // An editor that shows the side itself was given its colours when it was made: it gets them again. A viewer
+        // that draws both sides in one text takes them from the sides when it compares: it compares again.
+        var shownAsItIs = false
+        for (editor in editors) {
+          val shown: com.intellij.openapi.editor.Editor = editor
+          if (shown.document === content.document && shown is EditorEx) {
+            DiffUtil.setEditorHighlighter(context.project, shown, content)
+            shownAsItIs = true
+          }
+        }
+        if (!shownAsItIs) again = true
       }
-    }
+      if (again) (viewer as? com.intellij.diff.tools.util.base.DiffViewerBase)?.scheduleRediff()
+    }.submit(com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService())
   }
 }
 
