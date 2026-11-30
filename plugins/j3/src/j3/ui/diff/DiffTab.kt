@@ -744,7 +744,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     val absolute = Path.of(key.workDir, key.change.path).toString()
     // A file of that name and no content stands for the type: a grammar is found by the name of a file, and the
     // type that the name alone gives is unknown for every language the platform colours by grammar.
-    val named = highlightFile(key.change.path.substringAfterLast('/'))
+    val named = highlightFile(highlightAs(key.change.path))
     fun side(text: String) = contents.create(project, text, named).also {
       it.document.putUserData(J3_DIFF_PATH, absolute)
       it.document.putUserData(J3_DIFF_THREAD, key.threadId)
@@ -1235,9 +1235,12 @@ private fun rounded(g: java.awt.Graphics, component: JComponent, ground: java.aw
 internal fun highlightFile(name: String): com.intellij.openapi.vfs.VirtualFile = com.intellij.testFramework.LightVirtualFile(name)
 
 /** How many colours the highlighter of [editor] draws its text in. */
-internal fun textColours(editor: Editor): Int {
+internal fun textColours(editor: Editor): Int = coloursOf((editor as? com.intellij.openapi.editor.ex.EditorEx)?.highlighter)
+
+/** How many colours [highlighter] draws its text in; 0 for none. */
+internal fun coloursOf(highlighter: com.intellij.openapi.editor.highlighter.EditorHighlighter?): Int {
+  if (highlighter == null) return 0
   val colours = HashSet<java.awt.Color?>()
-  val highlighter = (editor as? com.intellij.openapi.editor.ex.EditorEx)?.highlighter ?: return 0
   val iterator = highlighter.createIterator(0)
   while (!iterator.atEnd()) {
     colours += iterator.textAttributes.foregroundColor
