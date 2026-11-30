@@ -68,6 +68,9 @@ catch (_: Exception) {
  * Makes [DetailsFacts] from the threads, the transcript and the disk. Everything here reads files or runs git:
  * never on the UI thread. [threads], [transcript] and the others are how it asks, so that a test asks them of nothing real.
  */
+/** A path of a document shorter than this is shown whole ([lookAt]). */
+private const val SHOWN_WHOLE = 200
+
 internal class DetailsModel(
   private val thread: (String) -> J3Thread?,
   private val threads: () -> List<J3Thread>,
@@ -87,12 +90,13 @@ internal class DetailsModel(
     val turns = j3.ui.chat.turnOf(items)
     val started = turns > 0 || !j3.ui.isDraft(shown)
     val folder = Path.of(shown.workDir)
-    val documents = threadDocuments(documentsOf(items)).map { document ->
+    val documents = threadDocuments(documentsOf(items), j3.threads.DOCUMENTS_LOOKED_AT).map { document ->
       val look = lookAt(folder, document.path)
-      DocumentRow(document.title, look.relative, document.turn, look.state)
+      // A path that is shown cut says too little to tell two files apart: then the path as the agent gave it does.
+      (if (look.relative.length < SHOWN_WHOLE) look.relative else document.path) to DocumentRow(document.title, look.relative, document.turn, look.state)
     }
-      // A file the agent named in two ways is one file: the newest row of it stays.
-      .distinctBy { it.path }
+      // A file the agent named in two ways is one file: the newest row of it stays. Counted after that.
+      .distinctBy { it.first }.take(j3.threads.DOCUMENTS_LISTED).map { it.second }
     val agentId = j3.setup.devSetup?.takeIf { !System.getProperty("j3.home").isNullOrBlank() }?.first ?: shown.agentId
     val agent = AgentDefinitions.byId(shown.agentId)
     val worktree = shown.worktreePath

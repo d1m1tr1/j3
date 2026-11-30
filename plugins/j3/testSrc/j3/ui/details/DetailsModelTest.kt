@@ -66,6 +66,16 @@ class DetailsModelTest {
     )
     val facts = model(listOf(shown), mapOf("a" to items)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null))
     assertEquals(listOf(Triple("docs/gone.md", 2, DocState.REMOVED), Triple("docs/plan.md", 2, DocState.THERE)), facts.documents.map { Triple(it.path, it.turn, it.state) })
+    // Many spellings of one file take the place of no other document: the file is one row, and the older document is listed.
+    Files.writeString(project.resolve("docs/old.md"), "# Old\n")
+    val spelled = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "docs/old.md"), TranscriptItem.UserMessage("t2-u", "again")) +
+                  (1..60).map { wrote("t2-a$it", "./".repeat(it) + "docs/plan.md") }
+    val many = model(listOf(shown), mapOf("a" to spelled)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null))
+    assertEquals(listOf("docs/plan.md" to 2, "docs/old.md" to 1), many.documents.map { it.path to it.turn })
+    // Two files outside the folder whose long paths are shown cut to the same words are two documents.
+    val long = "/elsewhere/" + "d".repeat(300)
+    val cut = listOf(TranscriptItem.UserMessage("t1-u", "go"), wrote("t1-a", "$long/one.md"), wrote("t1-b", "$long/two.md"))
+    assertEquals(2, model(listOf(shown), mapOf("a" to cut)).facts(DetailsAsk(threadPanelState(shown, null, null), emptyList(), null, null)).documents.size)
   }
 
   @Test

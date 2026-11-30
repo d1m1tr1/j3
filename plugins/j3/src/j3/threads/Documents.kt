@@ -95,10 +95,13 @@ fun documentCard(documents: List<TurnDocument>): DocumentCard? = when {
   else -> DocumentCard(documents, null)
 }
 
-/** The documents of a thread for the Details window: newest first, each file once as its latest turn wrote it, [DOCUMENTS_LISTED] at most. */
-fun threadDocuments(documents: List<TurnDocument>): List<TurnDocument> {
+/** How many documents of a thread are looked at on the disk for the Details window: several names can be one file. */
+const val DOCUMENTS_LOOKED_AT = 200
+
+/** The documents of a thread for the Details window: newest first, each path once as its latest turn wrote it, [limit] at most. */
+fun threadDocuments(documents: List<TurnDocument>, limit: Int = DOCUMENTS_LISTED): List<TurnDocument> {
   val seen = HashSet<String>()
-  return documents.asReversed().filter { seen.add(it.path) }.take(DOCUMENTS_LISTED)
+  return documents.asReversed().filter { seen.add(it.path) }.take(limit)
 }
 
 /** Whether a document can be opened: it is a plain file inside the thread's folder, it is not, or the folder could not be asked. */

@@ -310,7 +310,7 @@ class CopyToWorktreeTest {
   }
 
   @Test
-  fun `no folder is made through a folder of the worktree that is a link or another folder by then, and one that was made elsewhere is taken away again`() {
+  fun `no folder is made through a folder of the worktree that is a link or another folder by then, and one that was made elsewhere gets no file and is said`() {
     write(project.resolve("a/b/c.txt"), "inside")
     val outside = Files.createDirectories(temp.resolve("outside"))
     val tree = worktree
@@ -330,25 +330,14 @@ class CopyToWorktreeTest {
     assertEquals(0L, Files.list(outside).use { it.count() }, "no folder was made behind the link")
     assertFalse(Files.exists(temp.resolve("a-was/b")))
     back()
-    // In the very moment between that look and the making: the folder is made behind the link, and is taken away again.
-    val late = copyToWorktree(project, tree, listOf("a/b/c.txt"), onFolder = swapAt(FolderStep.BEFORE_MAKE) { link() })
-    assertEquals(emptyList<String>() to listOf("a/b/c.txt" to THROUGH_A_LINK), late.copied to late.refused)
-    assertEquals(0L, Files.list(outside).use { it.count() }, "the folder behind the link was taken away")
-    back()
-    // The link leads to another place by the time the folder is taken away: what stands there is not the folder that
-    // was made, and is left alone. The folder that was made stays behind the first link, and that is said.
+    // In the very moment between that look and the making: the folder is made behind the link. No file goes into it.
+    // It is not taken away by its name, which can lead to yet another place by then: it is left, and that is said.
     val second = Files.createDirectories(temp.resolve("outside-2"))
     Files.createDirectories(second.resolve("b"))
-    val moved = copyToWorktree(project, tree, listOf("a/b/c.txt"), onFolder = { step, folder ->
-      if (folder.fileName.toString() == "b" && step == FolderStep.BEFORE_MAKE) link()
-      if (folder.fileName.toString() == "b" && step == FolderStep.BEFORE_REMOVE) {
-        Files.delete(tree.resolve("a"))
-        Files.createSymbolicLink(tree.resolve("a"), second)
-      }
-    })
-    assertEquals(emptyList<String>() to listOf("a/b/c.txt" to FOLDER_LEFT), moved.copied to moved.refused)
-    assertTrue(Files.isDirectory(second.resolve("b")), "a folder that was not made here is not taken away")
-    assertTrue(Files.isDirectory(outside.resolve("b")), "the folder that was made is left where the first link led")
+    val late = copyToWorktree(project, tree, listOf("a/b/c.txt"), onFolder = swapAt(FolderStep.BEFORE_MAKE) { link() })
+    assertEquals(emptyList<String>() to listOf("a/b/c.txt" to FOLDER_LEFT), late.copied to late.refused)
+    assertTrue(Files.isDirectory(outside.resolve("b")) && Files.list(outside.resolve("b")).use { it.count() } == 0L, "the folder that was made is left, empty")
+    assertEquals("1 file was not copied into the worktree: a/b/c.txt ($FOLDER_LEFT)", refusedNotice(late))
     Files.delete(outside.resolve("b"))
     back()
     // Another folder under the name of the folder above: nothing is made in it.
