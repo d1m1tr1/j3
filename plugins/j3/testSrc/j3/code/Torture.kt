@@ -9,8 +9,9 @@ private const val BIG = 1_000_000
  * Feeds [parse] what no parser may fall over: random bytes, the [samples] cut and damaged at random places, single
  * lines of a megabyte, and nesting tens of thousands deep. Every result must come back without an exception, within
  * [millis], and hold nothing that points outside the text. [pieces] are fragments of the language to shuffle.
+ * [prefix] is put before every input: what turns a text into code where a language asks for it (`<?php`).
  */
-internal fun torture(parse: (String) -> FileSymbols, samples: List<String>, pieces: List<String>, millis: Long = 5_000) {
+internal fun torture(parse: (String) -> FileSymbols, samples: List<String>, pieces: List<String>, millis: Long = 5_000, prefix: String = "") {
   val random = Random(20261130)
   val inputs = ArrayList<Pair<String, String>>()
   repeat(150) {
@@ -58,7 +59,8 @@ internal fun torture(parse: (String) -> FileSymbols, samples: List<String>, piec
   for (sample in samples) parse(sample)
   var slowest = 0L
   var slowestName = ""
-  for ((name, text) in inputs) {
+  for ((name, body) in inputs) {
+    val text = prefix + body
     val started = System.nanoTime()
     val found = try {
       parse(text)

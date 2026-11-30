@@ -33,6 +33,9 @@ enum class SymbolKind { FUNCTION, METHOD, TYPE, INTERFACE, CONSTANT, VARIABLE, F
  * method, field or class constant belongs to. [scope] is the range of offsets in which a local name is seen; null for
  * a name of the file level. [head] is the declaring line, trimmed, at most 200 characters. [type] is the name of the
  * value's type where the file states it (`Store`, `store.Store`), without pointers and type arguments; else null.
+ * For a function it is the type of its result where stated, for a type the one it is made of or extends. What else
+ * a type takes its members from (interfaces, traits) are declarations of kind IMPORT owned by it, their [type] the
+ * name as written; they are never among the names an index gives.
  */
 data class Decl(
   val name: String,
@@ -49,9 +52,17 @@ data class Decl(
 /**
  * One name a file uses, at [start]. [member] says the name follows a dot (or the language's like of it); [qualifier]
  * is then the chain of plain names before it (`s`, `this.repo`, `store.Store`), or null when what stands before is not
- * a chain of names (a call's result, an index).
+ * a chain of names (a call's result, an index). [role] is the kind of name the place asks for, where the language's
+ * syntax says it (PHP's `new X` asks for a type, `x()` for a function); null where it does not.
  */
-data class Use(val name: String, val start: Int, val qualifier: String?, val member: Boolean)
+data class Use(val name: String, val start: Int, val qualifier: String?, val member: Boolean, val role: SymbolKind? = null)
+
+/** Whether a declaration of [kind] can be what a use that asks for [role] means; a use that asks for nothing takes any. */
+internal fun fitsRole(kind: SymbolKind, role: SymbolKind?): Boolean = when (role) {
+  null -> true
+  SymbolKind.TYPE, SymbolKind.INTERFACE -> kind == SymbolKind.TYPE || kind == SymbolKind.INTERFACE
+  else -> kind == role
+}
 
 /** One import: where it points ([target], as written), under which [alias], and which [names] it brings (local to imported). */
 data class Import(val alias: String?, val target: String, val names: Map<String, String>, val start: Int)

@@ -199,4 +199,15 @@ class ResolveTest {
     val old = symbols(marker, a, local(60, 3), b, local(120, 4))
     assertNull(relocate(Target("/p", "a.go", old.decls[2]), symbols(marker, b, local(120, 4)), old))
   }
+
+  @Test
+  fun `a use that asks for a kind of name is not answered by another kind`() {
+    val file = symbols(decl("Order", SymbolKind.FUNCTION, start = 10, line = 2), decl("Order", SymbolKind.TYPE, start = 40, line = 5))
+    assertEquals(5, resolveLocal(file, Use("Order", 90, null, false, SymbolKind.TYPE))?.line)
+    assertEquals(2, resolveLocal(file, Use("Order", 90, null, false, SymbolKind.FUNCTION))?.line)
+    assertNull(resolveLocal(file, Use("Order", 90, null, false, SymbolKind.CONSTANT)))
+    val shape = symbols(decl("Shape", SymbolKind.INTERFACE, start = 10, line = 2))
+    assertEquals(2, resolveLocal(shape, Use("Shape", 90, null, false, SymbolKind.TYPE))?.line)
+    assertEquals(2, resolveLocal(shape, Use("Shape", 90, null, false))?.line)
+  }
 }

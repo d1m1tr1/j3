@@ -62,7 +62,7 @@ fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (use.member) return null
   var best: Decl? = null
   for (decl in symbols.decls) {
-    if (decl.name != use.name || decl.owner != null) continue
+    if (decl.name != use.name || decl.owner != null || !fitsRole(decl.kind, use.role)) continue
     val scope = decl.scope
     if (scope != null && use.start !in scope) continue
     if (best == null || closer(decl, best, use.start)) best = decl
