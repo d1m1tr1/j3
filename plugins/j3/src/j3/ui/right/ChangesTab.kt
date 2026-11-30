@@ -486,8 +486,7 @@ internal class ChangesTab(
       override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) = act()
     })
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(under)
-    com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
-      .createActionGroupPopup(null, group, context, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(under)
+    j3.ui.selectPopup(null, group, context).showUnderneathOf(under)
   }
 
   /** The entries of the ⋮ menu for [now], in their order, each with what it does. */

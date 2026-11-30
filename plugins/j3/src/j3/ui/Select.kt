@@ -109,3 +109,80 @@ fun typeToFind(labels: List<String>, typed: String, from: Int): Int {
   }
   return -1
 }
+
+/** A row of a popup as it is drawn: its [ground] (null for none) and the colour of its [text], as `0xRRGGBB`. */
+data class PopupRowLook(val ground: Int?, val text: Int)
+
+/**
+ * A row of a popup that lists actions, drawn as a row of a select's list ([SelectList]): the [chosen] row filled,
+ * the row [under] the pointer or the keys with the hover colour. A row that is off has no ground.
+ */
+fun popupRowLook(chosen: Boolean, under: Boolean, enabled: Boolean, dark: Boolean): PopupRowLook {
+  val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
+  return when {
+    !enabled -> PopupRowLook(null, if (dark) J3Palette.disabledText.dark else J3Palette.disabledText.light)
+    chosen -> PopupRowLook(list.chosenGround, list.chosenText)
+    under -> PopupRowLook(list.hoverGround, list.text)
+    else -> PopupRowLook(null, list.text)
+  }
+}
+
+/** The key of a row of a popup, at its end: readable on the ground, on the hover colour and on the chosen row. */
+val POPUP_KEY = J3Palette.soft
+
+/** The words of a popup that lists actions on the ground they stand on, in the theme that is [dark] or light: for the states sheet and its test. */
+fun popupInks(dark: Boolean): List<Ink> {
+  val list = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
+  fun row(name: String, chosen: Boolean = false, under: Boolean = false, enabled: Boolean = true): Ink =
+    popupRowLook(chosen, under, enabled, dark).let { Ink(name, it.text, it.ground ?: list.ground) }
+  fun of(shade: Shade) = if (dark) shade.dark else shade.light
+  return listOf(
+    row("row of a popup"), row("row of a popup under the pointer", under = true), row("chosen row of a popup", chosen = true),
+    row("row of a popup that is off", enabled = false),
+    Ink("heading in a popup", of(J3Palette.dim), list.ground), Ink("key of a row of a popup", of(POPUP_KEY), list.ground),
+    Ink("key of a row of a popup under the pointer", of(POPUP_KEY), list.hoverGround), Ink("key of the chosen row of a popup", of(POPUP_KEY), list.chosenGround),
+  )
+}
+
+/** A key pressed on a select that is closed and has the keyboard. */
+enum class ClosedKey { OPEN, UP, DOWN, HOME, END }
+
+/** The [ClosedKey] of the AWT key [code]; null for a key that is not one. */
+fun closedKey(code: Int): ClosedKey? = when (code) {
+  java.awt.event.KeyEvent.VK_ENTER, java.awt.event.KeyEvent.VK_SPACE -> ClosedKey.OPEN
+  java.awt.event.KeyEvent.VK_UP -> ClosedKey.UP
+  java.awt.event.KeyEvent.VK_DOWN -> ClosedKey.DOWN
+  java.awt.event.KeyEvent.VK_HOME -> ClosedKey.HOME
+  java.awt.event.KeyEvent.VK_END -> ClosedKey.END
+  else -> null
+}
+
+/**
+ * The row the list of a closed select opens at for [key], with the row [current] chosen (-1 for none) among [count]:
+ * every key opens the list, and nothing is picked before Enter. -1 for an empty list.
+ */
+fun rowOnOpen(current: Int, count: Int, key: ClosedKey): Int = when {
+  count <= 0 -> -1
+  key == ClosedKey.HOME -> 0
+  key == ClosedKey.END -> count - 1
+  current in 0 until count -> current
+  // Nothing is chosen: the list is entered from the end the key comes from.
+  key == ClosedKey.UP -> count - 1
+  else -> 0
+}
+
+/** The row the list of a closed select opens at when [typed] was typed on it: the first that begins with it, the chosen row first. */
+fun rowOnTyped(labels: List<String>, typed: Char, current: Int): Int {
+  val chosen = current.takeIf { it in labels.indices }
+  return typeToFind(labels.map { it.trimStart() }, typed.toString(), (chosen ?: 0) - 1).takeIf { it >= 0 } ?: rowOnOpen(current, labels.size, ClosedKey.OPEN)
+}
+
+/** How a list opens: the [key] that opened it, or the letter [typed] on the closed select. */
+data class OpenHow(val key: ClosedKey, val typed: Char?)
+
+/** How the next list opens, said by the closed select that was given a key and taken once by the list. For the UI thread. */
+class Opening {
+  var next: OpenHow? = null
+
+  fun take(): OpenHow? = next.also { next = null }
+}

@@ -86,7 +86,7 @@ internal class DevCommands : ProjectActivity {
         // `dev-many`, `dev-many gitlog`, `dev-many init`, `dev-many changes commit`, `dev-many terminal`: a project folder of several repositories.
         if (command == "dev-many" || command.startsWith("dev-many ")) return@watched devMany(project, command.removePrefix("dev-many").trim())
         // `states <family>` draws every control of the family in each of its states to `dev-states-<family>.png`.
-        if (command.startsWith("states ")) return@watched states(command.removePrefix("states ").trim())
+        if (command.startsWith("states ")) return@watched states(project, command.removePrefix("states ").trim())
         when (command) {
           "details-boards" -> detailsBoards(project)
           "wheel" -> wheel(project)
@@ -3611,20 +3611,24 @@ internal class DevCommands : ProjectActivity {
    * The states sheet of a family of controls: `buttons`, `selects` or `details`. Every control of the family in
    * each state it has, at the three widths of a panel, in one picture `dev-states-<family>.png`, drawn off screen
    * in the dark theme. The contrast of every colour of words on its ground is said for the dark and for the light
-   * theme: a line that begins with `ERROR` is one under its limit.
+   * theme: a line that begins with `ERROR` is one under its limit. The family `popups` is the popups that list
+   * actions: each is shown in the window and drawn ([PopupStates]), with a picture `dev-popup-<name>.png` of its own.
    */
-  private suspend fun states(family: String) {
+  private suspend fun states(project: Project, family: String) {
     val inks: (Boolean) -> List<j3.ui.Ink> = when (family) {
+      "popups" -> { dark -> j3.ui.popupInks(dark) }
       "buttons" -> { dark -> j3.ui.diff.buttonInks(dark) }
       "details" -> { dark -> j3.ui.details.detailsInks(dark) }
       "selects" -> { dark -> j3.ui.selectInks(dark) }
       "added" -> { dark -> j3.ui.chat.firstStepsInks(dark) }
       else -> {
-        LOG.info("j3 dev states: no family '$family'; the families are buttons, details, selects, added")
+        LOG.info("j3 dev states: no family '$family'; the families are buttons, details, selects, added, popups")
         return
       }
     }
-    val size = withContext(Dispatchers.EDT) {
+    // The popups are shown in the window, one after the other, at the width each takes: there are no three widths of them.
+    val popups = if (family == "popups") PopupStates.draw(project) else null
+    val size = popups?.first ?: withContext(Dispatchers.EDT) {
       val columns = StatesSheet.WIDTHS.map { width ->
         when (family) {
           "buttons" -> buttonStates(width)
@@ -3644,7 +3648,8 @@ internal class DevCommands : ProjectActivity {
       // Under its limit: said as a warning whose words begin with ERROR, so that whoever counts the errors of a run counts it.
       for (line in lines) if (line.startsWith("ERROR")) LOG.warn("j3 states $family: $line") else LOG.info("j3 states $family: $line")
     }
-    LOG.info("j3 dev states $family: wrote dev-states-$family.png $size widths=${StatesSheet.WIDTHS} inks=${inks(true).size} underLimit=$under")
+    if (popups != null) LOG.info("j3 dev states popups: wrote dev-states-popups.png $size popups=${popups.second.size} inks=${inks(true).size} underLimit=$under opensAtForEnd=${popups.third} rows=${popups.second}")
+    else LOG.info("j3 dev states $family: wrote dev-states-$family.png $size widths=${StatesSheet.WIDTHS} inks=${inks(true).size} underLimit=$under")
   }
 
   /** The head and block of a project just added in its three states (`Main`, `Plain`, `Clone`), in a panel [width] wide. On the UI thread only. */

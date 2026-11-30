@@ -71,8 +71,7 @@ internal class ThreadsToolWindowFactory : ToolWindowFactory, DumbAware {
         override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.EDT
         override fun update(e: AnActionEvent) = com.intellij.openapi.actionSystem.Toggleable.setSelected(e.presentation, controller.projectFilter.value != null)
         override fun actionPerformed(e: AnActionEvent) {
-          val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
-            .createActionGroupPopup("Filter by Project", projectFilterGroup(controller), e.dataContext, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+          val popup = j3.ui.selectPopup("Filter by Project", projectFilterGroup(controller), e.dataContext)
           val button = e.inputEvent?.component
           if (button != null) popup.showUnderneathOf(button) else popup.showInBestPositionFor(e.dataContext)
         }
@@ -412,10 +411,7 @@ internal class ThreadsController(private val project: Project, private val scope
       override fun actionPerformed(e: AnActionEvent) = way()
     })
     val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return
-    val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createActionGroupPopup(
-      "Add Project", group, com.intellij.ide.DataManager.getInstance().getDataContext(component),
-      com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false,
-    )
+    val popup = j3.ui.selectPopup("Add Project", group, com.intellij.ide.DataManager.getInstance().getDataContext(component))
     java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
   }
 
@@ -543,10 +539,7 @@ internal class ThreadsController(private val project: Project, private val scope
     else if (thread.state == ThreadState.IDLE) item("Settle") { settle(threadId, true) }
     item("Delete…") { delete(threadId) }
     val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return
-    val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createActionGroupPopup(
-      null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component),
-      com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false,
-    )
+    val popup = j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component))
     java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
   }
   private val _state = MutableStateFlow(read())

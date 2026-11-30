@@ -40,11 +40,21 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
     font = JBUI.Fonts.smallFont()
     border = JBUI.Borders.empty(1, 8)
     cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-    // As a button is: reached with Tab, opened with Space, Enter or the down arrow.
+    // As a closed select is: reached with Tab, and every key of a closed select opens the list ([j3.ui.closedKey]).
     isFocusable = true
-    for (key in listOf(java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.VK_ENTER, java.awt.event.KeyEvent.VK_DOWN)) {
-      registerKeyboardAction({ if (isEnabled) onClick(this) }, javax.swing.KeyStroke.getKeyStroke(key, 0), WHEN_FOCUSED)
+    for (code in listOf(java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.VK_ENTER, java.awt.event.KeyEvent.VK_DOWN, java.awt.event.KeyEvent.VK_UP,
+                        java.awt.event.KeyEvent.VK_HOME, java.awt.event.KeyEvent.VK_END)) {
+      val key = j3.ui.closedKey(code) ?: continue
+      registerKeyboardAction({ open(j3.ui.OpenHow(key, null)) }, javax.swing.KeyStroke.getKeyStroke(code, 0), WHEN_FOCUSED)
     }
+    // A letter typed opens the list at the row that begins with it.
+    addKeyListener(object : java.awt.event.KeyAdapter() {
+      override fun keyTyped(e: java.awt.event.KeyEvent) {
+        if (e.isControlDown || e.isMetaDown || e.isAltDown || !Character.isLetterOrDigit(e.keyChar)) return
+        open(j3.ui.OpenHow(j3.ui.ClosedKey.OPEN, e.keyChar))
+        e.consume()
+      }
+    })
     addFocusListener(object : java.awt.event.FocusAdapter() {
       override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
       override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
@@ -54,6 +64,18 @@ internal class HeaderChoice(private val onClick: (JComponent) -> Unit) : JBLabel
         if (isEnabled) onClick(this@HeaderChoice)
       }
     })
+  }
+
+  /** Opens the list as [how] asks: the list that [onClick] makes takes it, and nothing of it is left for another list. */
+  private fun open(how: j3.ui.OpenHow) {
+    if (!isEnabled) return
+    j3.ui.NextOpening.next = how
+    try {
+      onClick(this)
+    }
+    finally {
+      j3.ui.NextOpening.take()
+    }
   }
 
   override fun paintComponent(g: Graphics) {
@@ -122,7 +144,7 @@ internal class ScopeAction(
       }
     })
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(component)
-    JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(component)
+    j3.ui.selectPopup(null, group, context).showUnderneathOf(component)
   }.apply { text = presentation.text }.also { chips += it }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {

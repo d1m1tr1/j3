@@ -237,7 +237,7 @@ private fun branchPopup(project: Project, context: com.intellij.openapi.actionSy
   group.add(object : DumbAwareAction("Show Git Log") {
     override fun actionPerformed(e: AnActionEvent) = controller.actions.gitLog()
   })
-  return JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+  return j3.ui.selectPopup(null, group, context)
 }
 
 /** Shows the popup of the branch widget where the pointer is: for the place a thread's tab names. On the UI thread only. */
@@ -285,7 +285,7 @@ internal class J3RunWidgetAction : DumbAwareAction(), CustomComponentAction {
       for (row in rows) group.add(object : DumbAwareAction("${barTitle(row.title)}   ${row.status}") {
         override fun actionPerformed(e: AnActionEvent) = controller.actions.open(row.threadId)
       })
-      JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(component)
+      j3.ui.selectPopup(null, group, context).showUnderneathOf(component)
     }
   }.apply { chevron = true }
 

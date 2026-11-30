@@ -79,8 +79,7 @@ internal class CommitArea(private val actions: CommitAreaActions) : JPanel(Verti
       override fun actionPerformed(e: AnActionEvent) = actions.pickRepository(root)
     })
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(under)
-    com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
-      .createActionGroupPopup(null, group, context, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(under)
+    j3.ui.selectPopup(null, group, context).showUnderneathOf(under)
   }
   private val message = JBTextArea().apply {
     lineWrap = true

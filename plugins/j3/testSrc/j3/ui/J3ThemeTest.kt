@@ -70,4 +70,11 @@ class J3ThemeTest {
     val text = javaClass.getResource("/themes/j3Dark.theme.json")!!.readText()
     assertEquals("#2E436E", Regex("\"ToolWindow.Button.selectedBackground\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1))
   }
+
+  @Test
+  fun `the line round a popup is the line of a select's list, stated in the theme`() {
+    val text = javaClass.getResource("/themes/j3Dark.theme.json")!!.readText()
+    val line = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = true).list.line
+    assertEquals("#%06X".format(line), Regex("\"Popup.borderColor\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1))
+  }
 }

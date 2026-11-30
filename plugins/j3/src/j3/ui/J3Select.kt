@@ -39,6 +39,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -92,6 +95,8 @@ fun J3Select(
   if (name.isNotEmpty()) androidx.compose.runtime.LaunchedEffect(name) { SelectsDev.open.collect { if (it == name && enabled) open = true } }
   var closedAt by remember { mutableLongStateOf(0L) }
   var fieldWidth by remember { mutableIntStateOf(0) }
+  // The row the list opens at: where the key that opened it asks ([rowOnOpen], [rowOnTyped]). A click opens at the chosen row.
+  var openAt by remember { mutableIntStateOf(-1) }
   val showsPlaceholder = selected !in items.indices
   val look = selectLook(focused = focused, open = open, enabled = enabled, placeholder = showsPlaceholder, dark = dark)
   fun close() {
@@ -118,12 +123,23 @@ fun J3Select(
         // Before the one focus target, which `clickable` makes: the keys of the focused field reach this handler.
         .onPreviewKeyEvent { event ->
           if (!enabled || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-          when (event.key) {
-            Key.Enter, Key.Spacebar, Key.DirectionDown -> { toggle(); true }
+          // Every key of a closed select opens the list; nothing is picked before Enter in the list.
+          val key = when (event.key) {
+            Key.Enter, Key.Spacebar -> ClosedKey.OPEN
+            Key.DirectionDown -> ClosedKey.DOWN
+            Key.DirectionUp -> ClosedKey.UP
+            Key.MoveHome -> ClosedKey.HOME
+            Key.MoveEnd -> ClosedKey.END
+            else -> null
+          }
+          val typed = event.utf16CodePoint.takeIf { key == null && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && Character.isLetterOrDigit(it) }
+          when {
+            key != null -> { if (!open) openAt = rowOnOpen(selected, items.size, key); toggle(); true }
+            typed != null && !open -> { openAt = rowOnTyped(items, typed.toChar(), selected); toggle(); true }
             else -> false
           }
         }
-        .clickable(enabled = enabled, interactionSource = interaction, indication = null) { toggle() }
+        .clickable(enabled = enabled, interactionSource = interaction, indication = null) { openAt = -1; toggle() }
         .padding(start = look.padding.start.dp, end = 10.dp, top = look.padding.vertical.dp, bottom = look.padding.vertical.dp),
       // The value at the start, the chevron at the end of the field, whatever its width.
       horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
@@ -132,7 +148,7 @@ fun J3Select(
            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).padding(end = 10.dp))
       Chevron(argb(look.chevron))
     }
-    if (open) SelectList(items, selected, look.list, fieldWidth, onPick = { index -> close(); if (index != selected) onSelect(index) }, onClose = { close() })
+    if (open) SelectList(items, selected, look.list, fieldWidth, startAt = openAt.takeIf { it in items.indices } ?: selected, onPick = { index -> close(); if (index != selected) onSelect(index) }, onClose = { close() })
   }
 }
 
@@ -182,8 +198,8 @@ private object UnderField : PopupPositionProvider {
 
 /** The list of a select: rows with rounded corners in a rounded popup, the chosen row filled, no tick. */
 @Composable
-internal fun SelectList(items: List<String>, selected: Int, list: SelectList, fieldWidth: Int, onPick: (Int) -> Unit, onClose: () -> Unit) {
-  var at by remember { mutableIntStateOf(selected) }
+internal fun SelectList(items: List<String>, selected: Int, list: SelectList, fieldWidth: Int, startAt: Int = selected, onPick: (Int) -> Unit, onClose: () -> Unit) {
+  var at by remember { mutableIntStateOf(startAt) }
   var typed by remember { mutableStateOf("") }
   var typedAt by remember { mutableLongStateOf(0L) }
   val focus = remember { FocusRequester() }

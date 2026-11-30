@@ -875,7 +875,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       else -> DefaultActionGroup(own, com.intellij.openapi.actionSystem.Separator.getInstance(), platform)
     }
     val context = DataManager.getInstance().getDataContext(editor.contentComponent)
-    val popup = JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, true)
+    val popup = j3.ui.selectPopup(null, group, context, showDisabled = true, multi = true)
     buttons.firstOrNull { it.id == CHANGES_OPTIONS && it.isShowing }?.let { popup.showUnderneathOf(it) } ?: popup.showInCenterOf(this)
   }
 
@@ -943,7 +943,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
       }
     })
     val context = DataManager.getInstance().getDataContext(under)
-    JBPopupFactory.getInstance().createActionGroupPopup(null, group, context, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false).showUnderneathOf(under)
+    j3.ui.selectPopup(null, group, context).showUnderneathOf(under)
   }
 
   fun pickScope(picked: ChangeScope) {

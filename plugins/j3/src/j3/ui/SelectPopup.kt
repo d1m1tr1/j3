@@ -1,0 +1,204 @@
+package j3.ui
+
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionGroup
+import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.DataContext
+import com.intellij.openapi.actionSystem.Toggleable
+import com.intellij.openapi.actionSystem.impl.PresentationFactory
+import com.intellij.openapi.keymap.KeymapUtil
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.ListPopup
+import com.intellij.openapi.ui.popup.ListPopupStep
+import com.intellij.openapi.ui.popup.PopupStep
+import com.intellij.ui.popup.ActionPopupOptions
+import com.intellij.ui.popup.PopupFactoryImpl
+import com.intellij.ui.popup.WizardPopup
+import com.intellij.ui.popup.list.ListPopupImpl
+import com.intellij.util.ui.JBUI
+import java.awt.BorderLayout
+import java.awt.Color
+import java.awt.Component
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
+import java.awt.geom.RoundRectangle2D
+import javax.swing.JComponent
+import javax.swing.JLabel
+import javax.swing.JList
+import javax.swing.JPanel
+import javax.swing.ListCellRenderer
+import javax.swing.border.AbstractBorder
+
+/**
+ * How the next list opens. A closed select that was given a key says it here before it opens its popup, and
+ * [selectPopup] takes it. On the UI thread only.
+ */
+internal val NextOpening = Opening()
+
+/**
+ * A popup that lists the actions of [group], with the look of a select's list ([selectLook]): the ground, the
+ * rounded line, the padding, rows with rounded corners, the chosen row filled. Keys, the search by typing and
+ * submenus are the platform's. In a list where several rows can be ticked ([multi]) a chosen row has a tick and no
+ * fill. [showDisabled] keeps the actions that are off in the list.
+ */
+fun selectPopup(title: String?, group: ActionGroup, context: DataContext, showDisabled: Boolean = false, multi: Boolean = false): ListPopup {
+  val options = ActionPopupOptions.forAid(JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, showDisabled, -1, null)
+  val popup = SelectActionPopup(title, group, context, options, multi)
+  NextOpening.take()?.let { popup.openAt(it) }
+  return popup
+}
+
+/** The rows of [popup] as they are drawn, for a dev run: `label`, with `*` for a chosen row and `-` for one that is off. */
+internal fun popupRowsSaid(popup: ListPopup): List<String> {
+  val step = popup.listStep
+  @Suppress("UNCHECKED_CAST") val values = (step as ListPopupStep<Any?>).values
+  return values.map { value -> (if (chosenRow(value)) "*" else "") + (if (!rowEnabled(step, value)) "-" else "") + step.getTextFor(value) }
+}
+
+private fun chosenRow(value: Any?): Boolean = (value as? PopupFactoryImpl.ActionItem)?.getClientProperty(Toggleable.SELECTED_KEY) == true
+
+private fun rowEnabled(step: ListPopupStep<Any?>, value: Any?): Boolean = step.isSelectable(value) && (value as? PopupFactoryImpl.ActionItem)?.isEnabled != false
+
+private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
+  private val context: DataContext
+  val multi: Boolean
+
+  constructor(title: String?, group: ActionGroup, context: DataContext, options: ActionPopupOptions, multi: Boolean) :
+    super(null, title, group, context, ActionPlaces.POPUP, PresentationFactory(), options, null) {
+    this.context = context
+    this.multi = multi
+    dress()
+  }
+
+  /** A submenu of a popup: the same look. */
+  constructor(parent: WizardPopup?, step: ListPopupStep<*>, context: DataContext, multi: Boolean) : super(parent, step, null, context, -1) {
+    this.context = context
+    this.multi = multi
+    dress()
+  }
+
+  // Asked by the platform while this popup is being made: the renderer reads this popup only when it draws.
+  override fun getListElementRenderer(): ListCellRenderer<*> = SelectPopupRenderer(this)
+
+  override fun createPopup(parent: WizardPopup?, step: PopupStep<*>?, parentValue: Any?): WizardPopup =
+    if (step is ListPopupStep<*>) SelectActionPopup(parent, step, context, multi) else super.createPopup(parent, step, parentValue)
+
+  private fun dress() {
+    val look = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = darkTheme()).list
+    val ground = Color(look.ground)
+    list.background = ground
+    // The rows stand in the list's padding; the line is drawn round all of it.
+    list.border = JBUI.Borders.empty(look.padding)
+    content.background = ground
+    content.border = PopupLine(look.line, look.radius)
+    generateSequence(list.parent) { it.parent }.takeWhile { it !== content.parent }.forEach { it.background = ground }
+  }
+
+  /** Puts the keys' row where the key that opened the list asks for it: see [rowOnOpen] and [rowOnTyped]. */
+  fun openAt(how: OpenHow) {
+    @Suppress("UNCHECKED_CAST") val step = listStep as ListPopupStep<Any?>
+    val values = step.values
+    val current = values.indexOfFirst { chosenRow(it) }
+    val typed = how.typed
+    val row = if (typed != null) rowOnTyped(values.map { step.getTextFor(it) }, typed, current) else rowOnOpen(current, values.size, how.key)
+    if (row in values.indices && rowEnabled(step, values[row])) list.selectedIndex = row
+  }
+}
+
+/** The line round a popup: rounded as the list of a select is. */
+private class PopupLine(private val rgb: Int, private val radius: Int) : AbstractBorder() {
+  override fun paintBorder(c: Component, g: Graphics, x: Int, y: Int, width: Int, height: Int) {
+    val g2 = g.create() as Graphics2D
+    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
+    g2.color = Color(rgb)
+    val arc = JBUI.scale(radius * 2).toFloat()
+    g2.draw(RoundRectangle2D.Float(x + 0.5f, y + 0.5f, width - 1f, height - 1f, arc, arc))
+    g2.dispose()
+  }
+
+  override fun getBorderInsets(c: Component) = JBUI.insets(1)
+}
+
+/**
+ * A row of a popup, drawn from [popupRowLook]: rounded, the chosen row filled, the row under the pointer or the
+ * keys with the hover colour. A separator, and its heading when it has one, stand above the row they belong to.
+ */
+private class SelectPopupRenderer(private val popup: SelectActionPopup) : ListCellRenderer<Any?> {
+  override fun getListCellRendererComponent(list: JList<out Any?>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean): Component {
+    @Suppress("UNCHECKED_CAST") val step = popup.listStep as ListPopupStep<Any?>
+    val dark = darkTheme()
+    val item = value as? PopupFactoryImpl.ActionItem
+    val enabled = rowEnabled(step, value)
+    val chosen = chosenRow(value)
+    val multi = popup.multi
+    // Several rows can be ticked: the tick says which, and no row is "the chosen one".
+    val look = popupRowLook(chosen = chosen && !multi, under = isSelected, enabled = enabled, dark = dark)
+    val list2 = selectLook(focused = false, open = true, enabled = true, placeholder = false, dark = dark).list
+    fun shade(of: Shade) = Color(if (dark) of.dark else of.light)
+
+    val words = JLabel(step.getTextFor(value)).apply {
+      font = list.font
+      foreground = Color(look.text)
+      isOpaque = false
+      icon = when {
+        multi -> if (chosen) AllIcons.Actions.Checked else TICK_ROOM
+        item?.action is Toggleable -> null
+        else -> item?.getIcon(false)
+      }
+      iconTextGap = JBUI.scale(6)
+    }
+    val end: JComponent? = when {
+      step.hasSubstep(value) -> JLabel(AllIcons.Icons.Ide.MenuArrow)
+      else -> item?.shortcut?.let { KeymapUtil.getFirstKeyboardShortcutText(it) }?.takeIf { it.isNotEmpty() }?.let { key ->
+        JLabel(key).apply {
+          font = JBUI.Fonts.smallFont()
+          foreground = shade(if (enabled) POPUP_KEY else J3Palette.disabledText)
+        }
+      }
+    }
+    val ground = look.ground
+    val row = object : JPanel(BorderLayout(JBUI.scale(16), 0)) {
+      override fun paintComponent(g: Graphics) {
+        if (ground == null) return
+        val g2 = g.create() as Graphics2D
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g2.color = Color(ground)
+        val arc = JBUI.scale(list2.rowRadius * 2).toFloat()
+        g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), arc, arc))
+        g2.dispose()
+      }
+    }.apply {
+      isOpaque = false
+      border = JBUI.Borders.empty(4, 8)
+      add(words, BorderLayout.CENTER)
+      end?.let { add(it, BorderLayout.EAST) }
+    }
+    val separator = step.getSeparatorAbove(value) ?: return row
+    val heading = separator.text?.takeIf { it.isNotEmpty() }
+    return JPanel(BorderLayout()).apply {
+      isOpaque = false
+      add(object : JPanel(BorderLayout()) {
+        override fun paintComponent(g: Graphics) {
+          // A heading stands for itself; a bare separator is a line. Neither is drawn above the first row.
+          if (heading != null || index == 0) return
+          g.color = shade(J3Palette.line)
+          g.fillRect(JBUI.scale(8), height / 2, width - JBUI.scale(16), 1)
+        }
+      }.apply {
+        isOpaque = false
+        if (heading != null) add(JLabel(heading).apply {
+          font = JBUI.Fonts.smallFont()
+          foreground = shade(J3Palette.dim)
+          border = JBUI.Borders.empty(if (index == 0) 2 else 8, 8, 2, 8)
+        }, BorderLayout.CENTER)
+        else if (index != 0) preferredSize = java.awt.Dimension(0, JBUI.scale(9))
+      }, BorderLayout.NORTH)
+      add(row, BorderLayout.CENTER)
+    }
+  }
+}
+
+/** The room of a tick in a row that has none, so that the words of all rows begin at one place. */
+private val TICK_ROOM = com.intellij.util.ui.EmptyIcon.create(AllIcons.Actions.Checked)

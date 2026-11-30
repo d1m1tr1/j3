@@ -263,8 +263,7 @@ internal class TerminalWindow(
       override fun actionPerformed(e: AnActionEvent) = start(choice)
     })
     val context = com.intellij.ide.DataManager.getInstance().getDataContext(under ?: toolWindow.component)
-    val popup = com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
-      .createActionGroupPopup("New Terminal In", group, context, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+    val popup = j3.ui.selectPopup("New Terminal In", group, context)
     if (under != null) popup.showUnderneathOf(under) else popup.showInCenterOf(toolWindow.component)
   }
 

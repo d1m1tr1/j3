@@ -328,7 +328,7 @@ internal class GitLogRepositoriesAction : DumbAwareAction("Repositories", "Choos
         })
       }
     }
-    val popup = JBPopupFactory.getInstance().createActionGroupPopup("Repositories", group, e.dataContext, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+    val popup = j3.ui.selectPopup("Repositories", group, e.dataContext, multi = true)
     val under = e.inputEvent?.component
     if (under != null) popup.showUnderneathOf(under) else popup.showInBestPositionFor(e.dataContext)
   }

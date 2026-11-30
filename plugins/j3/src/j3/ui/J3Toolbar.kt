@@ -80,8 +80,7 @@ internal class J3ProjectAction : com.intellij.openapi.wm.impl.ExpandableComboAct
         override fun actionPerformed(e: AnActionEvent) = about.actionPerformed(e)
       })
     }
-    return com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
-      .createActionGroupPopup(null, group, event.dataContext, com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false)
+    return j3.ui.selectPopup(null, group, event.dataContext)
   }
 }
 

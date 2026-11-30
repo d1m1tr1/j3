@@ -32,6 +32,7 @@
       "arc": 20,
       "borderWidth": 6
     },
+    "Popup.borderColor": "#4E5157",
     "ToolWindow.Button.selectedBackground": "#2E436E",
     "ToolWindow.Button.selectedForeground": "#FFFFFF"
   }
