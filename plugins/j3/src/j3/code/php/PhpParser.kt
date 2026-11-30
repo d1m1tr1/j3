@@ -703,16 +703,22 @@ private class PhpFile(private val text: String) {
     var steps = 0
     while (k >= 0 && steps++ < LIST_BACK) {
       if ((p(k, '[') || p(k, '(')) && (!closed[k] || end[k] > inner)) {
+        // Around a list only another list is climbed into: the arguments of a call and what stands in a subscript are read, not given values.
+        if (inner != i && !listOpens(k)) return false
         val next = after(k)
         if (p(next, '=')) return true
         // A list that is itself an element of a list around it: that one may be what is given values.
-        if (!closed[k] || !(p(next, ']') || p(next, ',') || p(next, ')'))) return false
+        if (!closed[k] || !listOpens(k) || !(p(next, ']') || p(next, ',') || p(next, ')'))) return false
         inner = k
       }
       k--
     }
     return true
   }
+
+  /** Whether the bracket at [k] opens a list written out (`[…]` that is no subscript, `list(…)`). */
+  private fun listOpens(k: Int): Boolean =
+    if (p(k, '(')) kw(k - 1, "list") else p(k, '[') && !(ident(k - 1) || variable(k - 1) || p(k - 1, ']') || p(k - 1, ')') || p(k - 1, '}'))
 
   private fun property(i: Int, top: Frame) {
     var type: String?

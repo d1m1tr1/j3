@@ -428,5 +428,9 @@ class PhpRulesTest {
     assertTrue(click(mixed, "a.php", "m(7)", "m") is Resolution.Candidates)
     val given = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => [[${d}x], [[${d}x, 1]], ${d}x->m(8), count([[${d}x]])];\n")
     assertEquals("a.php:3", place(click(given, "a.php", "m(8)", "m")), "lists within lists that are given nothing leave it its type")
+    val subscript = mapOf("a.php" to "$classes${d}f = fn(B ${d}x, array ${d}a) => (${d}a[count([${d}x])] = 1) ? ${d}x->m(9) : null;\n")
+    assertEquals("a.php:3", place(click(subscript, "a.php", "m(9)", "m")), "read inside a call inside the place that is given a value, it keeps its type")
+    val called = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ([${d}y, ${d}z[key([${d}x])]] = [1, 2]) ? ${d}x->m(10) : null;\n")
+    assertEquals("a.php:3", place(click(called, "a.php", "m(10)", "m")))
   }
 }
