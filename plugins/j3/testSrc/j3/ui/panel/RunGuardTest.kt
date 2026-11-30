@@ -1,0 +1,116 @@
+package j3.ui.panel
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.TimeUnit
+
+/** The guard a command of a card is started with: it runs in the folder that was looked at, or not at all. */
+class RunGuardTest {
+  /** Starts [run] as the terminal does, in [startedIn], where the platform put the process. The exit code and what it printed. */
+  private fun start(run: GuardedRun, startedIn: Path): Pair<Int, String> {
+    val builder = ProcessBuilder(run.argv).directory(startedIn.toFile()).redirectErrorStream(true)
+    builder.environment().putAll(run.env)
+    val process = builder.start()
+    val printed = process.inputStream.readAllBytes().decodeToString()
+    assertTrue(process.waitFor(20, TimeUnit.SECONDS))
+    return process.exitValue() to printed
+  }
+
+  @Test
+  fun `the command is not among the words the process is started with, nor in its environment`() {
+    val run = guardedRun("/bin/zsh", "/w/repo", "/home/run/abc")
+    assertEquals(listOf("/bin/zsh", "-l", "-c"), run.argv.take(3))
+    assertEquals(4, run.argv.size)
+    // The guard is j3's own words: the same for every command. Where to go and what to read is in the environment.
+    assertEquals(guardedRun("/bin/zsh", "/other", "/home/run/xyz").argv, run.argv)
+    assertEquals(mapOf(RUN_FOLDER_ENV to "/w/repo", RUN_FILE_ENV to "/home/run/abc", RUN_SHELL_ENV to "/bin/zsh"), run.env)
+    // A shell that is not known, or that is more than a path, is not started.
+    assertEquals("/bin/sh", guardedRun(null, "/w", "/f").argv[0])
+    assertEquals("/bin/sh", guardedRun("zsh -x", "/w", "/f").env[RUN_SHELL_ENV])
+    // The guard is given to a shell in single quotes, by a shell that may be any: it holds none, and no backslash.
+    assertFalse(RUN_GUARD.contains('\'') || RUN_GUARD.contains('\\'))
+  }
+
+  @Test
+  fun `the command runs in the folder that was looked at, and its file is gone before it runs`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val file = writeRunFile(temp.resolve("run"), "test ! -e \"$temp/run\"/* && pwd -P > here.txt; echo j3-marker; exit 7")
+    assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+    assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file.parent)))
+    val run = guardedRun("/bin/sh", folder.toString(), file.toString())
+    assertFalse(run.argv.any { "j3-marker" in it } || run.env.values.any { "j3-marker" in it })
+    // The platform starts the process wherever it likes: the guard goes to the folder itself.
+    val (exit, printed) = start(run, temp)
+    assertEquals(7 to "j3-marker", exit to printed.trim())
+    assertEquals(folder.toString(), Files.readString(folder.resolve("here.txt")).trim())
+    assertFalse(Files.exists(file))
+    assertFalse(nothingRan(exit, Files.exists(file), folderProven = true))
+  }
+
+  @Test
+  fun `a folder that went before the start runs nothing`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val file = writeRunFile(temp.resolve("run"), "touch marker; touch \"$temp/marker\"")
+    val run = guardedRun("/bin/sh", folder.toString(), file.toString())
+    Files.delete(folder)
+    // The platform starts the process in the folder above, which is there.
+    val (exit, printed) = start(run, temp)
+    assertEquals(RUN_GONE_EXIT to RUN_GONE, exit to printed.trim())
+    assertFalse(Files.exists(temp.resolve("marker")))
+    // The file is left: by it j3 knows that the command was not run.
+    assertTrue(Files.exists(file))
+    assertTrue(nothingRan(exit, fileLeft = true, folderProven = false))
+  }
+
+  @Test
+  fun `a link put in the place of the folder runs nothing`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val other = Files.createDirectory(temp.resolve("other"))
+    val file = writeRunFile(temp.resolve("run"), "touch marker")
+    val run = guardedRun("/bin/sh", folder.toString(), file.toString())
+    Files.delete(folder)
+    Files.createSymbolicLink(folder, other)
+    val (exit, _) = start(run, temp)
+    assertEquals(RUN_GONE_EXIT, exit)
+    assertFalse(Files.exists(other.resolve("marker")) || Files.exists(temp.resolve("marker")))
+  }
+
+  @Test
+  fun `a command whose file is gone runs nothing`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val file = writeRunFile(temp.resolve("run"), "touch marker")
+    val run = guardedRun("/bin/sh", folder.toString(), file.toString())
+    Files.delete(file)
+    val (exit, _) = start(run, temp)
+    assertEquals(RUN_UNREAD_EXIT, exit)
+    assertFalse(Files.exists(folder.resolve("marker")))
+  }
+
+  @Test
+  fun `what came of a run, and the files of runs that never started`(@TempDir temp: Path) {
+    // The guard's own exit with the file left: nothing ran. The same for a terminal that was closed with the folder gone.
+    assertTrue(nothingRan(RUN_GONE_EXIT, fileLeft = true, folderProven = true))
+    assertTrue(nothingRan(null, fileLeft = true, folderProven = false))
+    // A terminal the user closed before its process came: nothing ran, but the folder is there. An end nobody knows.
+    assertFalse(nothingRan(null, fileLeft = true, folderProven = true))
+    // The command's own exit 97: its file was taken, so it ran.
+    assertFalse(nothingRan(RUN_GONE_EXIT, fileLeft = false, folderProven = true))
+    assertFalse(nothingRan(0, fileLeft = false, folderProven = false))
+    assertTrue(saysNothingRan(RUN_GONE_EXIT, RUN_GONE))
+    assertFalse(saysNothingRan(RUN_GONE_EXIT, "its own words") || saysNothingRan(null, RUN_GONE))
+    val dir = temp.resolve("run")
+    val old = writeRunFile(dir, "echo old")
+    val fresh = writeRunFile(dir, "echo fresh")
+    Files.setLastModifiedTime(old, java.nio.file.attribute.FileTime.fromMillis(1_000))
+    sweepRunFiles(dir, now = 1_000 + RUN_FILE_KEPT_MS + 1)
+    assertEquals(listOf(fresh), Files.list(dir).use { it.toList() })
+    // A folder that is not there is nothing to sweep.
+    sweepRunFiles(temp.resolve("none"), now = 0)
+  }
+}

@@ -554,7 +554,10 @@ internal class ThreadPanelController(private val project: Project, private val s
               holders.ended(owner, threadId, name)
               scope.launch(Dispatchers.IO) { say("$name was not run: $refused.") }
             }
-          }) { _, _ -> holders.ended(owner, threadId, name) }
+          }) { exit, text ->
+            holders.ended(owner, threadId, name)
+            if (saysNothingRan(exit, text)) say("$name: $RUN_GONE.")
+          }
         }
       }, stop = { terminals.closeRun(threadId, key) })
     }
@@ -584,7 +587,10 @@ internal class ThreadPanelController(private val project: Project, private val s
             holders.ended(owner, asker, name)
             terminals.say(asker, "$name was not run: $refused")
           }
-        }) { _, _ -> holders.ended(owner, asker, name) }
+        }) { exit, text ->
+          holders.ended(owner, asker, name)
+          if (saysNothingRan(exit, text)) terminals.say(asker, "$name: $RUN_GONE")
+        }
       }, stop = { terminals.closeRun(asker, key) }, wait = false)
       if (asked is j3.actions.Asked.Waiting) {
         val holder = sessions.store.get(asked.holder)?.title?.let { "“${j3.ui.chat.plain(it, 40, oneLine = true)}”" } ?: "the project"

@@ -152,8 +152,8 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   /** [openIn], and then [command], a command of the project that the user clicked, is typed there and run. */
   fun runIn(owner: String, folder: String, name: String, command: String) = openIn(owner, folder, name) { it?.widget?.widget?.sendCommandToExecute(command) }
 
-  /** The command the next terminal is started with in place of a shell: taken by [start]. On the UI thread. */
-  private var startWith: List<String>? = null
+  /** What the next terminal is started with in place of a shell: taken by [start]. On the UI thread. */
+  private var startWith: GuardedRun? = null
 
   /** The terminal of each card "Run this yourself", by thread and card. On the UI thread. */
   private val runs = HashMap<String, Int>()
@@ -161,21 +161,41 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   /**
    * Runs [command], which the user pressed for on the card [key] of the thread [threadId], as the process of a
    * new terminal of that thread, in [folder]: the output is seen there. The folder is looked at off the UI thread
-   * and must lie in the thread's folder, as for every terminal ([startFolder]). [started] gets null once the
-   * terminal is there, or why none was started. [ended] gets the exit code and the text the terminal holds then.
-   * Nothing of that text is logged.
+   * and must lie in the thread's folder, as for every terminal ([startFolder]). The platform may start a process
+   * elsewhere when the folder goes in that moment, and it logs what it starts: so the process is j3's guard
+   * ([guardedRun]), which looks at the folder itself right before the command, and the command reaches it in a
+   * file of the j3 home that only the user reads and that the guard removes. [started] gets null once the
+   * terminal is there, or why none was started. [ended] gets the exit code and the text the terminal holds then:
+   * [RUN_GONE_EXIT] and [RUN_GONE] when the folder was gone and nothing ran. Neither the command nor that text is logged.
    */
   fun runCommand(threadId: String, key: String, folder: String, command: String, started: (String?) -> Unit, ended: (Int?, String) -> Unit) {
     scope.launch {
-      val start = withContext(Dispatchers.IO) { proven(threadId, folder) }
+      val (start, file) = withContext(Dispatchers.IO) {
+        val start = proven(threadId, folder)
+        start to if (start !is StartFolder.Start) null else runCatching {
+          sweepRunFiles(j3.J3Paths.run(), System.currentTimeMillis())
+          writeRunFile(j3.J3Paths.run(), command)
+        }.getOrNull()
+      }
+      /** Takes the file of the command away, off the UI thread, also when the project closes meanwhile: true when it was still there. */
+      fun takeFile(then: (Boolean) -> Unit = {}) {
+        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+          then(file != null && runCatching { Files.deleteIfExists(file) }.getOrDefault(false))
+        }
+      }
       withContext(Dispatchers.EDT) {
-        if (project.isDisposed || !alive(threadId)) return@withContext started("the thread takes no terminal now")
+        if (project.isDisposed || !alive(threadId)) {
+          takeFile()
+          return@withContext started("the thread takes no terminal now")
+        }
         if (start !is StartFolder.Start) return@withContext started((start as StartFolder.Refused).reason)
+        if (file == null) return@withContext started("the command could not be handed to a terminal")
         val entry = try {
-          startWith = runLine(System.getenv("SHELL"), command)
+          startWith = guardedRun(System.getenv("SHELL"), start.folder, file.toString())
           book.open(threadId, start.folder, runTabName(command))
         }
         catch (e: Exception) {
+          takeFile()
           return@withContext started("the terminal could not be started (${e.javaClass.simpleName})")
         }
         finally {
@@ -186,9 +206,13 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         watchStart(threadId, entry, start.folder)
         started(null)
         // The end is said once, whichever way it comes: the process ended, its terminal was closed, or no process ever came.
+        // A file that is still there then was not taken by the guard: the command did not run.
         val said = java.util.concurrent.atomic.AtomicBoolean()
         fun end(exit: Int?, text: String) {
-          if (said.compareAndSet(false, true)) ended(exit, text)
+          if (said.compareAndSet(false, true)) takeFile { left ->
+            val there = stillProven(runCatching { Path.of(start.folder).toRealPath().toString() }.getOrNull(), start.folder)
+            if (nothingRan(exit, left, there)) ended(RUN_GONE_EXIT, RUN_GONE) else ended(exit, text)
+          }
         }
         Disposer.register(entry.widget.disposable) { end(null, "") }
         scope.launch {
@@ -279,9 +303,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     val disposable = Disposer.newDisposable(this, "j3 terminal")
     try {
       // The shell starts now, in the folder that was looked at a moment ago, and takes the size of its tab when that is drawn.
-      val command = startWith
+      val run = startWith
       val widget = LocalTerminalDirectRunner.createTerminalRunner(project)
-        .startShellTerminalWidget(disposable, shellStartupOptions(workDir) { options -> if (command != null) options.shellCommand(command) }, SHELL_START_WAITS_FOR_TAB)
+        .startShellTerminalWidget(disposable, shellStartupOptions(workDir) { options -> if (run != null) options.shellCommand(run.argv).envVariables(run.env) }, SHELL_START_WAITS_FOR_TAB)
       val running = RunningTerminal(widget, disposable)
       // Its shell is asked for already: a terminal that is ended before the shell is there waits for it ([end]).
       if (!SHELL_START_WAITS_FOR_TAB) running.shownOnce = true

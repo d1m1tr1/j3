@@ -126,10 +126,7 @@ class RunYourselfTest {
   }
 
   @Test
-  fun `the command runs whole, in the user's login shell, and its tab is named after its first word`() {
-    assertEquals(listOf("/bin/zsh", "-l", "-c", "git push origin j3/fix; echo done"), j3.ui.panel.runLine("/bin/zsh", "git push origin j3/fix; echo done"))
-    assertEquals("/bin/sh", j3.ui.panel.runLine(null, "make")[0])
-    assertEquals("/bin/sh", j3.ui.panel.runLine("zsh -x", "make")[0])
+  fun `the tab of a command is named after its first word`() {
     assertEquals("▶ git", j3.ui.panel.runTabName("git push origin j3/fix"))
     assertEquals("▶ dev-app.sh", j3.ui.panel.runTabName("tools/dev-app.sh frame"))
     // What the card says.

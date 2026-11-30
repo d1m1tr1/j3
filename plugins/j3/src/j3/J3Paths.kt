@@ -19,6 +19,9 @@ object J3Paths {
 
   fun threads(): Path = home().resolve("threads")
 
+  /** The commands of cards on their way to the terminal that runs them: each in a file of its own, for a moment. */
+  fun run(): Path = home().resolve("run")
+
   /** Downloaded agent adapters, one folder per agent and version. */
   fun agents(): Path = home().resolve("agents")
 }
