@@ -584,8 +584,11 @@ class LiveSelectionTest {
     val changed = ChangeOrder<String>()
     fun look(editor: String) {
       asking = editor
-      val inside = gate.admit(editor, "/f/$editor.kt", "/f") { changed.since(editor).forEach { look(it) } }
-      if (inside == true) held.set(editor, LiveSelection("t1", "$editor.kt", 1, 2)) { editor } else held.clear(editor)
+      val inside = gate.admit(editor, "/f/$editor.kt", "/f") { look(editor) }
+      if (inside != true) return held.clear(editor)
+      // An editor whose selection changed later holds the selection of this thread, shown or hidden: it stays.
+      if (changed.since(editor).drop(1).any { held.threadOf(it) == "t1" }) return
+      held.set(editor, LiveSelection("t1", "$editor.kt", 1, 2)) { editor }
     }
     changed.touch("A")
     look("A")
@@ -596,9 +599,24 @@ class LiveSelectionTest {
     waiting.remove("B")!!()
     while (ui.isNotEmpty()) ui.removeFirst()()
     assertEquals("B.kt", held.shown("t1")?.path)
+    // The newer one is closed with its cross before the answer about the older one comes: it stays closed, and the older one does not take its place.
+    held.dismiss("t1")
     waiting.remove("A")!!()
     while (ui.isNotEmpty()) ui.removeFirst()()
-    assertEquals("B.kt", held.shown("t1")?.path)
+    assertNull(held.shown("t1"))
+    assertEquals("t1", held.threadOf("B"))
+    assertNull(held.threadOf("A"))
+    assertTrue(held.take("t1").payloads.isEmpty())
+    // A change of the older editor's file looks at it again: the newer one is still the thread's.
+    look("A")
+    while (ui.isNotEmpty()) ui.removeFirst()()
+    assertNull(held.shown("t1"))
+    // The other way round: the answer about the older one first, then the newer one takes its place.
+    val other = LiveSelections()
+    other.set("A", LiveSelection("t1", "A.kt", 1, 2)) { "A" }
+    assertNull(other.threadOf("B"))
+    other.set("B", LiveSelection("t1", "B.kt", 1, 2)) { "B" }
+    assertEquals("B.kt" to null, other.shown("t1")?.path to other.threadOf("A"))
   }
 
   private var asking: String? = null

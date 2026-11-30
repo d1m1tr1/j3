@@ -405,6 +405,9 @@ class LiveSelections {
     now.copy(live = now.live - thread, away = if (by == null) now.away - source else now.away + (source to Away(live.id, live.sel, live.folder, by)))
   }
 
+  /** The thread whose live selection the editor [source] holds now, shown or hidden; null when it holds none. */
+  fun threadOf(source: Any): String? = synchronized(lock) { held.live.entries.firstOrNull { it.value.source == source }?.key }
+
   /** The editors that hold a live selection now. */
   fun sources(): List<Any> = synchronized(lock) { held.live.values.map { it.source } }
 
@@ -615,7 +618,7 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
     io = { work -> scope.launch(Dispatchers.IO) { work() } },
     ui = { work -> scope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) { work() } },
   )
-  /** The editors in the order their selection changed last: an answer about an older one does not put it over a newer one. */
+  /** The editors in the order their selection changed last: an older one is not put over a newer one of the same thread, whenever it is looked at. */
   private val order = ChangeOrder<Editor>()
 
   @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -680,8 +683,11 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
     val found = try { selectionIn(editor, J3SettingsService.getInstance().values.value.selectionWithMessage) } catch (_: IndexOutOfBoundsException) { null }
     if (found == null) return held.clear(editor)
     // Asked again at every look: a link on the way can lead elsewhere by now. An answer that is another one looks again.
-    val inside = gate.admit(editor, found.file, found.folder) { lookSince(editor) }
+    val inside = gate.admit(editor, found.file, found.folder) { if (!editor.isDisposed) look(editor) }
     if (admitted(found.sel, inside) == null) return held.clear(editor)
+    // An editor whose selection changed later holds the selection of this thread, shown, sent or closed: it stays the
+    // thread's. This one is looked at again when its own selection changes.
+    if (order.since(editor).drop(1).any { held.threadOf(it) == found.sel.threadId }) return held.clear(editor)
     val block = found.block
     val document = editor.document
     // The lines and the text follow what the editor holds; a place that is gone gives the path and the lines as shown.
@@ -698,14 +704,6 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
         }
       }
     }
-  }
-
-  /**
-   * Looks at [editor] and at every editor whose selection changed after it, in that order: the newest selection of
-   * a thread stays the one that is held, whenever the answer about an older one comes. On the UI thread.
-   */
-  private fun lookSince(editor: Editor) {
-    for (later in order.since(editor).ifEmpty { listOf(editor) }) if (!later.isDisposed) look(later)
   }
 
   /** A click of the name of a selection under a sent message of [threadId]: see [j3.ui.files.openLines]. */

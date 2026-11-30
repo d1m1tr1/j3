@@ -159,7 +159,7 @@ fun copyToWorktree(
             had += path
             continue
           }
-          val folder = foldersFor(to, names.dropLast(1))
+          val folder = foldersFor(target, names.dropLast(1))
           if (folder == null) {
             refused += path to THROUGH_A_LINK
             continue
@@ -213,15 +213,17 @@ private fun lookAt(root: Path, names: List<String>): Looked {
   return Looked.OTHER
 }
 
-/** The folder at [names] below [root], made where it is not there; null when a step of it is a link or no folder. */
-private fun foldersFor(root: Path, names: List<String>): Path? {
-  var at = root
+/** The folder at [names] below [top], made where it is not there; null when a step of it is a link or no folder, or [top] is no longer the folder it was. */
+private fun foldersFor(top: Top, names: List<String>): Path? {
+  var at = top.path
   for (name in names) {
     at = at.resolve(name)
     val attributes = try {
       Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
     }
     catch (_: NoSuchFileException) {
+      // Nothing is made under a name that is no longer the worktree: a link there would take the folder elsewhere.
+      if (!isStill(top)) return null
       try {
         Files.createDirectory(at)
       }

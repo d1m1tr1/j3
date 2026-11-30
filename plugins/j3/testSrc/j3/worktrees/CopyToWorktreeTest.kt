@@ -276,12 +276,16 @@ class CopyToWorktreeTest {
     write(project.resolve("b.txt"), "inside")
     val outside = Files.createDirectories(temp.resolve("outside"))
     val tree = worktree
-    val linked = copyToWorktree(project, tree, listOf("a.txt")) {
+    write(project.resolve("deep/d.txt"), "inside")
+    val linked = copyToWorktree(project, tree, listOf("a.txt", "deep/d.txt")) { path ->
       // After the worktree was looked at: it is moved away, and a link out of it stands under its name.
-      Files.move(tree, temp.resolve("tree-was"))
-      Files.createSymbolicLink(tree, outside)
+      if (path == "a.txt") {
+        Files.move(tree, temp.resolve("tree-was"))
+        Files.createSymbolicLink(tree, outside)
+      }
     }
-    assertEquals(emptyList<String>() to listOf("a.txt" to NOT_COPIED), linked.copied to linked.refused)
+    // Also for the file after it: no folder is made behind the link for it.
+    assertEquals(emptyList<String>() to listOf("a.txt", "deep/d.txt"), linked.copied to linked.refused.map { it.first })
     assertTrue(Files.list(outside).use { it.count() } == 0L, "nothing was left behind the link")
     assertFalse(Files.exists(temp.resolve("tree-was/a.txt")))
     Files.delete(tree)
