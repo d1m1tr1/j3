@@ -50,6 +50,9 @@ fun placeholder(running: Boolean, canSteer: Boolean, question: Boolean, commands
   return "$does @ files" + if (commands) ", / commands" else ""
 }
 
+/** What the empty prompt of the form of a new thread says. `/ commands` only for an agent that lists some ([commands]). */
+fun formPlaceholder(commands: Boolean): String = placeholder(running = false, canSteer = false, question = false, commands = commands)
+
 /** The one main button of the composer's row. */
 enum class MainButton { SEND, QUEUE }
 

@@ -66,6 +66,8 @@ fun sendPending(
 fun sendTaken(
   session: ThreadSession, comments: ReviewComments, threadId: String, taken: TakenComments, text: String, attachments: List<Attachment> = emptyList(),
   steer: Boolean = false, later: ((() -> Unit) -> Unit)? = null,
+  /** Called with the reason when the message was to start the thread and the thread did not start. */
+  notStarted: (String) -> Unit = {},
 ): Sent {
   val pending = taken.pending
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return Sent.NOTHING
@@ -82,7 +84,7 @@ fun sendTaken(
   }
   // Sent to start at once and waiting after all (stopped first, or an attachment that cannot go): the comments
   // are in its text, as for any waiting message, and are not kept beside it.
-  val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone)
+  val submitted = session.submit(message, onAccepted = gone, onDropped = back, onWaiting = gone, onNotStarted = notStarted)
   if (submitted == null) {
     comments.release(ids)
     return Sent.NOTHING

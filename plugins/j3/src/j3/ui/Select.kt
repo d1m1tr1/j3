@@ -184,6 +184,12 @@ fun rowOnTyped(labels: List<String>, typed: Char, current: Int): Int {
 fun headingsAbove(index: Int, title: String?, separator: String?): List<String> =
   listOfNotNull(title?.takeIf { index == 0 && it.isNotBlank() }, separator?.takeIf { it.isNotEmpty() })
 
+/**
+ * Whether a click at [y] from the top of a row's cell is on what stands above the row: its headings and its line,
+ * [above] high. That part is no row: a click on it chooses nothing.
+ */
+fun aboveRow(y: Int, above: Int): Boolean = y in 0 until above
+
 /** How long after a letter the next one goes on with the same word, in a list that is searched by typing. */
 const val TYPE_AHEAD_MS = 700L
 

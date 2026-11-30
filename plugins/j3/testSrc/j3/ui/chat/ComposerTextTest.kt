@@ -60,4 +60,15 @@ class ComposerTextTest {
     assertEquals("q2", newestQueued(listOf(QueuedMessage("q1", "a"), QueuedMessage("q2", "b")))?.id)
     assertEquals(null, newestQueued(emptyList()))
   }
+
+  @Test
+  fun `a first message that comes back to the box stands in front of what was typed since, and is there once`() {
+    val shot = j3.agents.Attachment("/tmp/shot.png", "shot.png", j3.agents.AttachmentKind.IMAGE)
+    val log = j3.agents.Attachment("/tmp/log.txt", "log.txt", j3.agents.AttachmentKind.FILE)
+    assertEquals(Draft("fix the paste", listOf(shot)), backInBox(Draft(), Draft("fix the paste", listOf(shot))))
+    assertEquals(Draft("fix the paste\n\nand the drop", listOf(shot, log)), backInBox(Draft("and the drop", listOf(log)), Draft("fix the paste", listOf(shot))))
+    // The box was not emptied yet: it holds the message once.
+    assertEquals(Draft("fix the paste", listOf(shot)), backInBox(Draft("fix the paste", listOf(shot)), Draft("fix the paste", listOf(shot))))
+    assertEquals(Draft("typing", listOf(log, shot)), backInBox(Draft("typing", listOf(log)), Draft("", listOf(shot))).let { it.copy(attachments = it.attachments.sortedBy { a -> a.name }) })
+  }
 }

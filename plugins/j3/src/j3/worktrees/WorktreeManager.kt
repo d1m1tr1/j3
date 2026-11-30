@@ -75,6 +75,9 @@ fun worktreeEntries(listed: String): List<WorktreeEntry> = worktreeEntries(liste
 /** Something about a worktree went wrong. The message is written for the user. */
 class WorktreeException(message: String) : Exception(message)
 
+/** What a look at a folder says: it is a repository, it is none, or git could not be read and nobody knows. */
+enum class RepositoryRead { REPOSITORY, NONE, UNREAD }
+
 /** The folder worktrees are made in, as the settings name it. Set when the settings are read and when they change. */
 object WorktreeRoot {
   @Volatile
@@ -133,6 +136,24 @@ class WorktreeManager(
     }
     catch (_: IOException) {
       false
+    }
+  }
+
+  /** [isRepository] with three answers: a git that could not be run, or did not answer, is not "no repository". */
+  fun repositoryRead(folder: String): RepositoryRead {
+    val path = Path.of(folder)
+    if (!Files.isDirectory(path)) return RepositoryRead.NONE
+    val top = try { read(folder, "rev-parse", "--show-toplevel") } catch (_: WorktreeException) { return RepositoryRead.UNREAD }
+    // git did not end by itself, or its answer was not read to its end.
+    if (top.exit == null) return RepositoryRead.UNREAD
+    // git says no. In a folder that has a `.git` of its own that is a repository git could not read, not a plain folder.
+    if (!top.ok) return if (Files.exists(path.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) RepositoryRead.UNREAD else RepositoryRead.NONE
+    if (top.output.isEmpty()) return RepositoryRead.NONE
+    return try {
+      if (Path.of(top.output).toRealPath() == path.toRealPath()) RepositoryRead.REPOSITORY else RepositoryRead.NONE
+    }
+    catch (_: IOException) {
+      RepositoryRead.UNREAD
     }
   }
 
@@ -370,7 +391,7 @@ class WorktreeManager(
   }
 
   /** [output] is what git printed as its answer, and [raw] the bytes of it, for a NUL-separated answer; warnings and errors are kept apart in [errors] so they are never parsed as data. */
-  private class GitResult(val ok: Boolean, val output: String, val errors: String, val raw: ByteArray = ByteArray(0)) {
+  private class GitResult(val ok: Boolean, val output: String, val errors: String, val raw: ByteArray = ByteArray(0), val exit: Int? = null) {
     fun orThrow(): String {
       if (!ok) {
         val line = (errors.lines() + output.lines()).lastOrNull { it.isNotBlank() }
@@ -391,7 +412,7 @@ class WorktreeManager(
     catch (_: GitUnavailable) {
       throw WorktreeException("git was not found. Install git to use worktrees.")
     }
-    return GitResult(run.ok, run.output, run.errors, run.stdout)
+    return GitResult(run.ok, run.output, run.errors, run.stdout, run.exit)
   }
 
   private companion object {

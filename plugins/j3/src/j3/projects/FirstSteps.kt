@@ -64,6 +64,12 @@ class FirstSteps(private val file: Path = J3Paths.home().resolve("first-steps.js
     if (key !in kept.started) write(kept.copy(started = kept.started + key))
   }
 
+  /** Takes [markStarted] back: the thread that was to be the first of [key] did not start. */
+  fun forgetStarted(key: String) = synchronized(lock) {
+    val kept = read() ?: return@synchronized
+    if (key in kept.started) write(kept.copy(started = kept.started - key))
+  }
+
   /**
    * Whether the project [key] has had no thread yet: none of [threads] of it has started, and none that started was
    * noted. A started thread found here is noted, so it counts after it is deleted. A file that cannot be read says

@@ -94,4 +94,15 @@ class SelectPopupTest {
     assertEquals(OpenHow(ClosedKey.END, null), opening.take())
     assertNull(opening.take())
   }
+
+  @Test
+  fun `what stands above a row of a popup is no row - a click on a heading or on the line chooses nothing`() {
+    assertTrue(aboveRow(y = 0, above = 19))
+    assertTrue(aboveRow(y = 18, above = 19))
+    assertEquals(false, aboveRow(y = 19, above = 19))
+    assertEquals(false, aboveRow(y = 30, above = 19))
+    // A row with nothing above it is a row from its top.
+    assertEquals(false, aboveRow(y = 0, above = 0))
+    assertEquals(false, aboveRow(y = -1, above = 19))
+  }
 }

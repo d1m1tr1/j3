@@ -274,19 +274,47 @@ class ThreadSessionWorktreeTest {
   }
 
   @Test
-  fun `a worktree that cannot be made ends the turn instead of working in the main checkout`() = withTempHome { home ->
+  fun `a first message whose worktree cannot be made leaves the thread not started - nothing recorded, the sender told why`() = withTempHome { home ->
     agentTest { background ->
       val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS)
       // A branch called exactly "j3" makes every "j3/<name>" branch impossible to create.
       git(f.repo, "branch", "j3")
-      f.session.send("pwd")
-      assertTrue(f.store.transcript(f.id).none { it is TranscriptItem.AgentMessage }, "the agent must not have been started")
+      val before = f.thread()
+      val told = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val over = kotlinx.coroutines.CompletableDeferred<Unit>()
+      f.session.submit(j3.agents.Message("pwd"), onDropped = { over.complete(Unit) }, onNotStarted = { told += it })
+      over.await()
+      assertTrue(f.store.transcript(f.id).isEmpty(), "nothing is recorded: ${f.store.transcript(f.id)}")
       assertNull(f.thread().worktreePath)
-      assertTrue(f.thread().wantsWorktree, "the thread still wants its worktree, so the next message tries again")
+      assertTrue(f.thread().wantsWorktree, "the thread still wants its worktree, so the next press tries again")
+      val problem = f.session.startProblem.value
+      assertTrue(problem != null && problem.startsWith("The worktree could not be created:") && problem.endsWith("Nothing was sent to the agent."), "$problem")
+      assertEquals(listOf(problem), told.toList())
+      // The thread is as it was: not started, with the title and the time it had.
+      assertEquals(listOf(before.state, before.title, before.turnStartedAt, before.finishedAt, before.outcome), f.thread().let { listOf(it.state, it.title, it.turnStartedAt, it.finishedAt, it.outcome) })
+      assertFalse(j3.projects.threadStarted(f.thread()))
+      // Once the name is free the same message starts the thread, and what was said is gone.
+      git(f.repo, "branch", "-D", "j3")
+      f.session.send("pwd")
+      assertNull(f.session.startProblem.value)
+      assertEquals(listOf("pwd"), f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+      assertEquals("j3/pwd", f.thread().branch)
+    }
+  }
+
+  @Test
+  fun `a later message whose worktree cannot be made is recorded, with the reason under it`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home, wantsWorktree = false, mode = PermissionMode.FULL_ACCESS)
+      f.session.send("pwd")
+      // A thread from before, which has a message and asks for a worktree it never got.
+      f.store.update(f.id) { it.copy(wantsWorktree = true) }
+      git(f.repo, "branch", "j3")
+      f.session.send("pwd")
+      assertEquals(2, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
       val notice = f.notices().single()
-      assertTrue(notice.isError)
-      assertTrue(notice.text.startsWith("The worktree could not be created:"), notice.text)
-      assertTrue(notice.text.endsWith("Nothing was sent to the agent."), notice.text)
+      assertTrue(notice.isError && notice.text.startsWith("The worktree could not be created:") && notice.text.endsWith("Nothing was sent to the agent."), notice.text)
+      assertNull(f.session.startProblem.value)
       assertEquals(j3.threads.ThreadState.IDLE, f.thread().state)
     }
   }

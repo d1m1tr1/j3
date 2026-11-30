@@ -2979,7 +2979,7 @@ internal class DevCommands : ProjectActivity {
     J3Projects().add(repository)
     // The first steps are for a project that has had no thread: this one is said to have had one.
     withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
-    fun said(id: String) = j3.ui.chat.FormSeen.at[id]?.let { "heading='${it.heading}' where=${it.where} start=${it.start} focused=${it.focused} prompt='${it.prompt}'" } ?: "no form drawn"
+    fun said(id: String) = j3.ui.chat.FormSeen.at[id]?.let { "heading='${it.heading}' where=${it.where} start=${it.start} focused=${it.focused} prompt='${it.prompt}' placeholder='${it.placeholder}'" } ?: "no form drawn"
     suspend fun open(worktree: Boolean): String {
       val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = worktree)
       rememberDevThread(thread.id)
@@ -3651,7 +3651,8 @@ internal class DevCommands : ProjectActivity {
     // The popups are shown in the window, one after the other, at the width each takes: there are no three widths of them.
     val popups = if (family == "popups") PopupStates.draw(project) else null
     val size = popups?.first ?: withContext(Dispatchers.EDT) {
-      val columns = StatesSheet.WIDTHS.map { width ->
+      // The form is drawn whole, 760 wide in its frame and in a narrow tab; its parts beside it.
+      val columns = if (family == "form") wholeForms(listOf(FORM_FRAME, 520)) + formStates(520) else StatesSheet.WIDTHS.map { width ->
         when (family) {
           "buttons" -> buttonStates(width)
           "selects" -> selectStates(width)
@@ -3715,8 +3716,60 @@ internal class DevCommands : ProjectActivity {
     return StatesSheet.stack(listOf(head) + lines + cloning + start, (listOf("heading") + samples.map { it.first } + "a clone runs" + "Start: enabled, hovered, off").map { "$it · $width" })
   }
 
-  /** The head and block of a project just added in its three states (`Main`, `Plain`, `Clone`), in a panel [width] wide. On the UI thread only. */
-  private fun addedStates(width: Int): BufferedImage {
+  /** The width of a tab in which the form is 760 wide: its frame and the padding on both sides. */
+  private val FORM_FRAME = 760
+
+  /**
+   * The whole form of a new thread in each of its states, once per width of [widths]: this checkout, a new worktree,
+   * a git that could not be read, a start that failed, a project just added, a plain folder, a clone that runs and
+   * one that failed. Drawn from states made here, with a thread of a store of its own that is removed afterwards:
+   * nothing of the dev home's threads is read or written, and no agent is started. On the UI thread only.
+   */
+  private fun wholeForms(widths: List<Int>): List<BufferedImage> {
+    val root = java.nio.file.Files.createDirectories(J3Paths.home().resolve("dev-form-states"))
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+    try {
+      val store = j3.threads.ThreadStore(root.resolve("threads"))
+      val id = store.create("/x/j3", AgentDefinitions.replay.id, null, "New thread").id
+      val model = j3.ui.chat.ChatViewModel(
+        id, store, j3.sessions.ThreadSession(id, store, AgentDefinitions.replay, scope), "Claude Code", AgentDefinitions.replay.modes, scope,
+        comments = j3.review.ReviewComments(root.resolve("threads")), drafts = j3.ui.chat.Drafts(root.resolve("threads")),
+      )
+      val projects = listOf(j3.ui.ProjectChoice("/x/j3", "j3", 2), j3.ui.ProjectChoice(j3.ui.SCRATCH_PROJECT, j3.ui.chat.NO_PROJECT, 0))
+      fun row(canWorktree: Boolean = true, worktree: Boolean = false, on: String? = "main") = j3.ui.chat.NewThreadChoices(
+        projects, "/x/j3", canWorktree, worktree, if (canWorktree) listOf("main", "release") else emptyList(), null, listOf("claude" to "Claude Code"), "claude", locked = false, checkoutBranch = on,
+      )
+      fun state(row: j3.ui.chat.NewThreadChoices, first: j3.ui.chat.FirstStepsState? = null, startProblem: String? = null) = j3.ui.chat.ChatState(
+        title = "", items = emptyList(), blocks = emptyList(), running = false, canSend = true, models = listOf(j3.agents.ModelChoice("f", "Fable 5.2")), modelId = "f",
+        agentName = "Claude Code", permissionMode = j3.permissions.PermissionMode.SUPERVISED, permissionModes = AgentDefinitions.replay.modes,
+        efforts = listOf(j3.agents.ModelChoice("x", "Xhigh")), effortId = "x", newThread = row, firstSteps = first, startProblem = startProblem,
+      )
+      val added = addedSamples().toMap()
+      val samples = listOf(
+        "checkout" to state(row()), "worktree" to state(row(worktree = true)),
+        "git not read" to state(row(canWorktree = false, on = null).copy(gitUnread = true)),
+        "start failed" to state(row(worktree = true), startProblem = "The worktree could not be created: cannot lock ref 'refs/heads/j3/fix'. Nothing was sent to the agent."),
+        "added" to state(row(), added["main"]), "plain" to state(row(canWorktree = false, on = null), added["plain"]),
+        "clone" to state(row(canWorktree = false, on = null), added["clone"]), "failed clone" to state(row(canWorktree = false, on = null), added["failed"]),
+      )
+      return widths.map { width ->
+        StatesSheet.stack(samples.map { (_, shown) ->
+          StatesSheet.compose(width, if (shown.firstSteps != null) 620 else 300, whole = true) {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.panel))) {
+              j3.ui.chat.NewThreadForm(shown, model, j3.ui.chat.ThreadTabActions()) { j3.ui.chat.Composer(shown, model, form = true) }
+            }
+          }
+        }, samples.map { "${it.first} · $width" })
+      }
+    }
+    finally {
+      scope.cancel()
+      runCatching { root.toFile().deleteRecursively() }
+    }
+  }
+
+  /** The states of a project just added, by name: what j3 found in it, a look that runs, a clone, a clone that failed. */
+  private fun addedSamples(): List<Pair<String, j3.ui.chat.FirstStepsState>> {
     val main = j3.projects.FirstLook(
       repos = j3.projects.Found.Value(listOf("backend", "web", "libs/proto")), notReady = j3.projects.Found.Value(listOf("libs/later")),
       changed = j3.projects.Found.Value(j3.projects.Changed(2, listOf("web"))),
@@ -3729,7 +3782,7 @@ internal class DevCommands : ProjectActivity {
       setup = j3.projects.Found.Value(emptyMap()), commands = j3.projects.Found.Value(j3.projects.Commands(false, emptyList(), emptyList())),
       worktrees = j3.projects.Found.Value(false), files = j3.projects.Found.Value(j3.projects.FileCount(41, false, "Markdown")),
     )
-    val samples = listOf(
+    return listOf(
       "main" to j3.ui.chat.FirstStepsState("sintick", "~/GolandProjects/sintick", "Added just now", main),
       "plain" to j3.ui.chat.FirstStepsState("notes", "~/Documents/notes", "Added just now", plain),
       "looking" to j3.ui.chat.FirstStepsState("sintick", "~/GolandProjects/sintick", "Added just now", j3.projects.FirstLook()),
@@ -3737,6 +3790,11 @@ internal class DevCommands : ProjectActivity {
                                              j3.projects.CloneTabState("/x", "file:///s", j3.projects.CloneProgress("Receiving objects", 62, "18 MB"), startAfter = true)),
       "failed" to j3.ui.chat.FirstStepsState("sintick-deploy", "~/j3/sintick-deploy", null, null, j3.projects.CloneTabState("/x", "file:///s", problem = "repository not found")),
     )
+  }
+
+  /** The head and block of a project just added in its three states (`Main`, `Plain`, `Clone`), in a panel [width] wide. On the UI thread only. */
+  private fun addedStates(width: Int): BufferedImage {
+    val samples = addedSamples()
     return StatesSheet.stack(samples.map { (_, first) ->
       StatesSheet.compose(width, whole = true) {
         androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {

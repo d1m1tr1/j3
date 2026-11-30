@@ -25,10 +25,12 @@ data class NewThreadChoices(
   val locked: Boolean,
   /** The branch the checkout is on, for `on main`; null when it is on none or was not read. */
   val checkoutBranch: String? = null,
+  /** Git could not be read in the folder: whether it is a repository is not known, and no place is on offer until it is. */
+  val gitUnread: Boolean = false,
 )
 
-/** What the place part of the row is: nothing (no project), the words `this folder`, the two fixed choices, or a wait for a clone. */
-enum class PlaceKind { NONE, THIS_FOLDER, CHOICE, CLONING }
+/** What the place part of the row is: nothing (no project), the words `this folder`, the two fixed choices, a wait for a clone, or a git that could not be read. */
+enum class PlaceKind { NONE, THIS_FOLDER, CHOICE, CLONING, UNREAD }
 
 /** The place part of the row: its [kind]; for This checkout the branch it is [on]; for New worktree [from] and the base branch. */
 data class PlaceParts(val kind: PlaceKind, val on: String? = null, val from: Boolean = false)
@@ -37,6 +39,7 @@ data class PlaceParts(val kind: PlaceKind, val on: String? = null, val from: Boo
 fun placeParts(row: NewThreadChoices, cloning: Boolean): PlaceParts = when {
   cloning -> PlaceParts(PlaceKind.CLONING)
   row.project == SCRATCH_PROJECT -> PlaceParts(PlaceKind.NONE)
+  row.gitUnread -> PlaceParts(PlaceKind.UNREAD)
   !row.canWorktree -> PlaceParts(PlaceKind.THIS_FOLDER)
   row.worktree -> PlaceParts(PlaceKind.CHOICE, from = true)
   else -> PlaceParts(PlaceKind.CHOICE, on = row.checkoutBranch)

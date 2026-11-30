@@ -121,6 +121,8 @@ data class ChatState(
   val firstSteps: FirstStepsState? = null,
   /** Why the thread did not start by itself when that was asked; null when there is nothing to say. Gone with the next thing typed. */
   val notStarted: String? = null,
+  /** Why a press of Start did not start the thread; null when there is nothing to say. The prompt is back in the box. */
+  val startProblem: String? = null,
 ) {
   /**
    * Whether the queue, the approval card and the question are drawn with their buttons, and take a press: not while
@@ -216,7 +218,11 @@ class ChatViewModel(
   private val quickQueue = Dispatchers.IO.limitedParallelism(1)
 
   /** What the row above an empty thread needs to know about the thread's folder; asked of the file system and git, off the UI thread. */
-  private class RowFacts(val path: String, val scratch: Boolean, val isRepository: Boolean, val branches: List<String>, val current: String? = null)
+  private class RowFacts(
+    val path: String, val scratch: Boolean, val isRepository: Boolean, val branches: List<String>, val current: String? = null,
+    /** Git could not be read: whether the folder is a repository is not known. */
+    val unread: Boolean = false,
+  )
   @Volatile private var rowFacts: RowFacts? = null
 
   // The first steps of a project that has had no thread yet. Declared before the listeners below, which read them.
@@ -307,6 +313,7 @@ class ChatViewModel(
     scope.launch { session.commands.collect { refresh() } }
     scope.launch { session.promptCapabilities.collect { refresh() } }
     scope.launch { session.canSteer.collect { refresh() } }
+    scope.launch { session.startProblem.collect { refresh() } }
     if (agentsChanged != null) scope.launch { agentsChanged.collect { refresh() } }
     // "resets in…" moves with the clock, and the note goes when the limit has reset.
     scope.launch {
@@ -671,7 +678,10 @@ class ChatViewModel(
    * deleted in this moment, and what was typed is the caller's to keep. File work goes to [later].
    */
   private fun handOver(text: String, attachments: List<Attachment>, taken: j3.review.TakenComments, seen: Long, byItself: Boolean, later: (() -> Unit) -> Unit): Boolean {
-    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later)
+    // A first message whose worktree cannot be made comes back: to the draft, and to the box when there is one.
+    // Asked before the message is handed over: it can come back at any moment after that.
+    val firstOfProject = noThreadYet
+    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, notStarted = { cameBack(Draft(text, attachments), firstOfProject) })
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
     // itself, only the writing that was sent is cleared: words typed while it left stay.
     if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) { if (byItself) clearDraftIf(seen) else clearDraft() }
@@ -683,6 +693,40 @@ class ChatViewModel(
       if (key != null && firstSteps != null) scope.launch(Dispatchers.IO) { firstSteps.markStarted(key) }
     }
     return sent != j3.review.Sent.NOTHING
+  }
+
+  /** First messages that came back and that no box has taken yet. */
+  private val backs = java.util.concurrent.CopyOnWriteArrayList<Draft>()
+
+  /**
+   * The first message [back] did not start the thread. It is the draft again, in front of what was typed since, on
+   * the disk before this returns: a tab that is closed finds it when it opens. A box that is drawn takes it too.
+   * [firstStepsWent]: the first steps of the project went with the press, and are decided again.
+   */
+  private fun cameBack(back: Draft, firstStepsWent: Boolean) {
+    val (number, merged) = synchronized(draftLock) {
+      val now = unsavedDraft?.second ?: boxSeen?.takeIf { it.first == draftNumber }?.second ?: draftSeen ?: Draft()
+      val merged = backInBox(now, back)
+      unsavedDraft = null
+      draftSeen = merged
+      leftBox = null
+      boxSeen = null
+      ++draftNumber to merged
+    }
+    backs += back
+    writeDraft(number, merged)
+    ComposerRequests.back(threadId, back)
+    if (firstStepsWent && firstSteps != null) scope.launch(rowQueue) {
+      // The project has no thread that started after all. One that did start meanwhile is found and noted again.
+      store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }?.let { firstSteps.forgetStarted(it) }
+      decideFirstSteps()
+      refresh()
+    }
+  }
+
+  /** The box holds the message [back] that came back to it. */
+  fun backTaken(back: Draft) {
+    backs.remove(back)
   }
 
   /** The text left in this thread's box the last time; empty when there is none. Reads a file: not for the UI thread. */
@@ -697,6 +741,8 @@ class ChatViewModel(
       boxSeen = draftNumber to draft
       // A box that reads the draft holds what it read, not what left another box.
       leftBox = null
+      // What came back is in the draft that was read.
+      backs.clear()
       // The box shows nothing for a draft that cannot be read. A start by itself must not take that for an empty prompt.
       draftUnread = if (read == null) draftNumber else NO_WRITING
     }
@@ -767,6 +813,13 @@ class ChatViewModel(
     // A paste that is still on its way into the box would be lost with the box: it is kept as text of the draft.
     val waiting = pendingPastes.toList()
     if (waiting.isNotEmpty()) return flushDraft((listOf(text).filter { it.isNotEmpty() } + waiting).joinToString("\n"), attachments)
+    // A first message that came back and is not in the box yet goes with the box: it is kept in front of the draft.
+    val returned = backs.toList()
+    if (returned.isNotEmpty()) {
+      backs.clear()
+      val kept = returned.fold(Draft(text, attachments)) { box, back -> backInBox(box, back) }
+      return flushDraft(kept.text, kept.attachments)
+    }
     val draft = Draft(text, attachments)
     // The box was not emptied yet for the message that left with a press: that message is not a draft.
     if (synchronized(draftLock) { leftBox == draft }) return null
@@ -893,14 +946,15 @@ class ChatViewModel(
    * last listing; off the caller's thread either way. Until a first list is there, the state says it is being made.
    */
   fun fileMenuOpened() {
-    val thread = store.get(threadId) ?: return
-    val turnEnd = thread.finishedAt
-    synchronized(fileLock) {
-      if (filesLoading || (filesLoadedOnce && filesLoadedFor == turnEnd)) return
-      filesLoading = true
-    }
-    refresh()
+    // Nothing of the thread is read on the caller's thread: the menu shows what is known and follows the state.
     scope.launch(Dispatchers.IO) {
+      val thread = store.get(threadId) ?: return@launch
+      val turnEnd = thread.finishedAt
+      synchronized(fileLock) {
+        if (filesLoading || (filesLoadedOnce && filesLoadedFor == turnEnd)) return@launch
+        filesLoading = true
+      }
+      refresh()
       var listed: List<String>? = null
       try {
         listed = try { listFiles(Path.of(thread.workDir)) } catch (_: java.io.IOException) { emptyList() }
@@ -927,9 +981,12 @@ class ChatViewModel(
     val thread = store.get(threadId) ?: return
     val path = thread.projectPath
     val scratch = Scratch.isScratch(path)
-    val repository = !scratch && runCatching { worktrees.isRepository(path) }.getOrDefault(false)
+    // Three answers: a git that could not be read is not "no repository".
+    val read = if (scratch) j3.worktrees.RepositoryRead.NONE
+               else try { worktrees.repositoryRead(path) } catch (_: Exception) { j3.worktrees.RepositoryRead.UNREAD }
+    val repository = read == j3.worktrees.RepositoryRead.REPOSITORY
     rowFacts = RowFacts(path, scratch, repository, if (repository) runCatching { worktrees.branches(path) }.getOrDefault(emptyList()) else emptyList(),
-                        if (repository) runCatching { worktrees.currentBranch(path) }.getOrNull() else null)
+                        if (repository) runCatching { worktrees.currentBranch(path) }.getOrNull() else null, unread = read == j3.worktrees.RepositoryRead.UNREAD)
   }
 
   /** True once the thread has a message, or is about to: from then on where it works and who answers stay as they are. */
@@ -980,6 +1037,8 @@ class ChatViewModel(
       change.undo()
       return
     }
+    // Where the thread works or who answers changed: what was said about a start that failed is about another place.
+    session.forgetStartProblem()
     if (!reload) return
     loadRowFacts()
     tidyRow()
@@ -997,6 +1056,8 @@ class ChatViewModel(
    */
   private fun tidyRow() {
     val facts = rowFacts ?: return
+    // Nobody knows whether the folder is a repository: the choice stays as the user made it.
+    if (facts.unread) return
     applyRowChange(reload = false) { thread ->
       if (thread.projectPath != facts.path) return@applyRowChange null
       val worktree = thread.wantsWorktree && facts.isRepository
@@ -1080,8 +1141,20 @@ class ChatViewModel(
     session.removeQueued(id)
   }
 
+  /** Removes the review comment [id]. It writes a file: off the caller's thread. */
   fun removeComment(id: String) {
-    comments.remove(threadId, id)
+    scope.launch(Dispatchers.IO) { removeOne(id) }
+  }
+
+  /** A seam for tests: removes one review comment from its file. */
+  internal var removeOne: (String) -> Unit = { comments.remove(threadId, it) }
+
+  /** Reads again what the row needs to know about the folder: `Try again`, after git could not be read. */
+  fun readRowAgain(): Job = scope.launch(rowQueue) {
+    loadRowFacts()
+    tidyRow()
+    decideFirstSteps()
+    refresh()
   }
 
   fun stop() {
@@ -1404,12 +1477,13 @@ class ChatViewModel(
       newThread = if (thread == null || facts == null) null else newThreadChoices(
         thread, hasMessages(thread, all), projects(), facts.isRepository, facts.branches, facts.scratch,
         if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
-      ).copy(checkoutBranch = facts.current),
+      ).copy(checkoutBranch = facts.current, gitUnread = facts.unread),
       takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },
       firstSteps = thread?.let { firstStepsOf(it, all) },
       notStarted = notStarted,
+      startProblem = session.startProblem.value,
     )
   }
 

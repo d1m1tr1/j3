@@ -15,6 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -661,6 +663,104 @@ class ChatViewModelTest {
       model.setWorktree(true)
       delay(300)
       assertEquals(Triple(repo.toString(), "fake", false), Triple(thread().projectPath, thread().agentId, thread().wantsWorktree))
+    }
+  }
+
+  @Test
+  fun `a first message whose worktree cannot be made comes back to the box and to the draft, and the thread is not started`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val repo = j3.worktrees.gitRepo(real.resolve("code").resolve("app"))
+      // A branch called exactly "j3" makes every "j3/<name>" branch impossible to create.
+      j3.worktrees.git(repo, "branch", "j3")
+      val store = ThreadStore()
+      val id = store.create(repo.toString(), "replay", null, "New thread", true).id
+      val manager = j3.worktrees.WorktreeManager(real.resolve("worktrees"))
+      val session = ThreadSession(id, store, AgentDefinitions.replay, background, manager)
+      val model = ChatViewModel(id, store, session, "Replay", AgentDefinitions.replay.modes, background, worktrees = manager).loaded()
+      model.await { it.newThread?.worktree == true }
+      val back = kotlinx.coroutines.CompletableDeferred<ComposerRequest>()
+      val listening = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val listener = background.launch {
+        ComposerRequests.requests.onSubscription { listening.complete(Unit) }.collect { if (it.threadId == id && it.back != null) back.complete(it) }
+      }
+      listening.await()
+      assertTrue(model.send("pwd"))
+      // The box is emptied for the message that left.
+      model.boxEmptied()
+      val shown = model.await { it.startProblem != null && it.newThread?.locked == false }
+      assertTrue(shown.startProblem!!.startsWith("The worktree could not be created:"), shown.startProblem)
+      assertTrue(shown.items.isEmpty(), "${shown.items}")
+      assertEquals(Draft("pwd"), withTimeout(10_000) { back.await() }.back)
+      listener.cancel()
+      DraftWrites.await(id)
+      assertEquals("pwd", Drafts().readDraft(id).text)
+      assertEquals(ThreadState.IDLE to "New thread", store.get(id)!!.let { it.state to it.title })
+      // Try again, once the name is free: the thread starts, the message is there once, and the line is gone.
+      j3.worktrees.git(repo, "branch", "-D", "j3")
+      assertTrue(model.send("pwd"))
+      val started = model.await { s -> !s.running && s.items.any { it is TranscriptItem.AgentMessage } }
+      assertEquals(null, started.startProblem)
+      assertEquals(1, started.items.count { it is TranscriptItem.UserMessage })
+    }
+  }
+
+  @Test
+  fun `a review comment is removed off the caller's thread`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val ran = java.util.concurrent.CompletableFuture<Thread>()
+      f.model.removeOne = { ran.complete(Thread.currentThread()) }
+      f.model.removeComment("c1")
+      assertTrue(ran.get(10, java.util.concurrent.TimeUnit.SECONDS) !== Thread.currentThread(), "removed on the caller's thread")
+    }
+  }
+
+  @Test
+  fun `a git that could not be read is not taken for no repository - the worktree choice stays and the row says so until git is read`() = withTempHome { home ->
+    agentTest { background ->
+      val real = home.toRealPath()
+      val repo = j3.worktrees.gitRepo(real.resolve("code").resolve("app"))
+      val store = ThreadStore()
+      val id = store.create(repo.toString(), "replay", null, "New thread", true).id
+      val manager = j3.worktrees.WorktreeManager(real.resolve("worktrees"))
+      // git does not answer: the command did not end by itself.
+      manager.beforeGit = { _, _ -> j3.git.GitRun(false, ByteArray(0), "", exit = null) }
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background, manager), "Replay", AgentDefinitions.replay.modes, background, worktrees = manager)
+      model.await { it.newThread != null }
+      // Read once more, to its end: the row was tidied with what was read.
+      model.readRowAgain().join()
+      val unread = model.await { it.newThread != null }.newThread!!
+      assertTrue(unread.gitUnread)
+      assertEquals(PlaceKind.UNREAD, placeParts(unread, cloning = false).kind)
+      assertEquals(false, unread.canWorktree)
+      assertTrue(store.get(id)!!.wantsWorktree, "the worktree choice was cleared for a git that could not be read")
+      // Try again, with a git that answers.
+      manager.beforeGit = null
+      model.readRowAgain().join()
+      val read = model.await { it.newThread?.gitUnread == false }.newThread!!
+      assertEquals(true to true, read.canWorktree to read.worktree)
+    }
+  }
+
+  @Test
+  fun `a file menu that opens reads nothing of the thread on the caller's thread`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = java.nio.file.Files.createDirectories(home.resolve("project"))
+      java.nio.file.Files.writeString(folder.resolve("alpha.txt"), "a")
+      val store = ThreadStore()
+      val id = store.create(folder.toString(), "replay", null, "New thread").id
+      val watched = java.util.concurrent.atomic.AtomicReference<Thread>()
+      val onCaller = java.util.concurrent.atomic.AtomicBoolean(false)
+      // The state is read through here: where it is read is seen.
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background,
+                                allAgents = { if (Thread.currentThread() === watched.get()) onCaller.set(true); listOf(AgentDefinitions.replay) }).loaded()
+      watched.set(Thread.currentThread())
+      model.fileMenuOpened()
+      watched.set(null)
+      model.await { it.filesRevision == 1 && !it.filesListing }
+      assertFalse(onCaller.get(), "the thread was read on the caller's thread")
+      assertEquals(listOf("alpha.txt"), model.files(""))
     }
   }
 

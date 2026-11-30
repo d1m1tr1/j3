@@ -45,6 +45,18 @@ class NewThreadFormTest {
   }
 
   @Test
+  fun `the branch is shown for the text the worktree is named from - the review comments that wait come first`() {
+    assertEquals("Fix the paste", namedFrom("Fix the paste", emptyList()))
+    val comment = j3.review.ReviewComment("c1", "src/Box.kt", 3, 3, "val a = 1", "rename this")
+    val named = namedFrom("Fix the paste", listOf(comment))
+    assertEquals(j3.review.formatReview(listOf(comment), "Fix the paste"), named)
+    assertEquals("j3/" + j3.worktrees.slug(named), branchPreview(named))
+    assertEquals("j3/review-comments-on-your-changes-lines", branchPreview(named))
+    // Nothing typed and nothing that waits: named later.
+    assertEquals(BRANCH_NAMED_LATER, branchPreview(namedFrom(" ", emptyList())))
+  }
+
+  @Test
   fun `a thread without a project has its project in the row and nothing else`() {
     assertEquals(WhereRow("No project", place = null, from = null, branch = null), whereRow(choices(thread(project = "/s/x"), scratch = true), null, "Fix the paste"))
   }

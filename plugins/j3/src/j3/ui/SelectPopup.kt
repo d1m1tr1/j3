@@ -83,6 +83,22 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
     dress()
   }
 
+  // What stands above a row, a heading or a line, is no row: a click on it chooses nothing.
+  override fun handleSelect(handleFinalChoices: Boolean, e: java.awt.event.InputEvent?) {
+    if (e is java.awt.event.MouseEvent && onWhatIsAbove(e)) return
+    super.handleSelect(handleFinalChoices, e)
+  }
+
+  private fun onWhatIsAbove(e: java.awt.event.MouseEvent): Boolean {
+    val index = list.locationToIndex(e.point)
+    if (index < 0) return false
+    val bounds = list.getCellBounds(index, index) ?: return false
+    @Suppress("UNCHECKED_CAST") val renderer = list.cellRenderer as ListCellRenderer<Any?>
+    val cell = renderer.getListCellRendererComponent(list, list.model.getElementAt(index), index, false, false) as? JComponent ?: return false
+    val above = cell.getClientProperty(ABOVE_ROW) as? Int ?: return false
+    return aboveRow(e.y - bounds.y, above)
+  }
+
   // Asked by the platform while this popup is being made: the renderer reads this popup only when it draws.
   override fun getListElementRenderer(): ListCellRenderer<*> = SelectPopupRenderer(this, super.getListElementRenderer())
 
@@ -222,11 +238,14 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
           border = JBUI.Borders.empty(if (index == 0 && place == 0) 2 else 8, 8, 2, 8)
         })
         if (headings.isEmpty() && index != 0) preferredSize = java.awt.Dimension(0, JBUI.scale(9))
-      }, BorderLayout.NORTH)
+      }.also { above -> putClientProperty(ABOVE_ROW, above.preferredSize.height) }, BorderLayout.NORTH)
       add(row, BorderLayout.CENTER)
     }
   }
 }
+
+/** On the cell of a row: how high what stands above the row is, its headings and its line. */
+private const val ABOVE_ROW = "j3.aboveRow"
 
 /** The room of a tick in a row that has none, so that the words of all rows begin at one place. */
 private val TICK_ROOM = com.intellij.util.ui.EmptyIcon.create(AllIcons.Actions.Checked)

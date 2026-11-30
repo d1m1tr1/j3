@@ -61,6 +61,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,6 +124,19 @@ fun editedDraft(box: Draft, queued: QueuedMessage): Draft = Draft(
     else -> box.text.trimEnd() + "\n\n" + queued.text
   },
   attachments = (box.attachments + queued.attachments).distinctBy { it.path },
+)
+
+/**
+ * The box after a first message came [back] to it, because the thread did not start: the message in front, what was
+ * typed since behind it, and its files with the ones attached since. A box that still holds the message stays as it is.
+ */
+fun backInBox(box: Draft, back: Draft): Draft = Draft(
+  text = when {
+    box.text.isBlank() || box.text == back.text -> back.text
+    back.text.isBlank() -> box.text
+    else -> back.text.trimEnd() + "\n\n" + box.text
+  },
+  attachments = (back.attachments + box.attachments).distinctBy { it.path },
 )
 
 /** What a paste holds that is not for the text: files copied in a file manager, or a picture. Null when it is text. */
@@ -419,6 +433,17 @@ fun Composer(
           selection = TextRange(caret)
         }
       }
+      request.back?.let { back ->
+        draftShown.await()
+        // After the press that sent it is over: the box is emptied for that press first, and holds the message after.
+        snapshotFlow { sending }.first { !it }
+        val merged = backInBox(Draft(input.text.toString(), attachments), back)
+        show(merged.text)
+        attachments = merged.attachments
+        recall = Recall()
+        model.backTaken(back)
+        scope.launch { facts = facts + model.facts(back.attachments) }
+      }
       if (request.attach.isNotEmpty()) attach(request.attach)
       if (request.openPicker) pickerOpen = true
       if (request.focus) runCatching { boxFocus.requestFocus() }
@@ -524,7 +549,7 @@ fun Composer(
     // Where the thread works can be chosen until its first message. After that the tab's info line says it.
     if (form) state.newThread?.takeIf { !it.locked }?.let { row ->
       WhereLine(
-        row, cloning = clone != null, prompt = text,
+        row, cloning = clone != null, prompt = namedFrom(text, state.comments), onRetry = { model.readRowAgain() },
         onProject = { pick ->
           when (pick) {
             is ProjectPick.Project -> model.setProject(pick.path)
@@ -577,7 +602,7 @@ fun Composer(
       // A thread whose agent is gone takes nothing: not a message, and not a draft.
       enabled = state.missingAgent == null,
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
-      placeholder = { Text(placeholder(state.running, state.canSteer, state.question != null, state.commands.isNotEmpty()), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+      placeholder = { Text(if (form) formPlaceholder(state.commands.isNotEmpty()) else placeholder(state.running, state.canSteer, state.question != null, state.commands.isNotEmpty()), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
       undecorated = true,
       // Before everything that takes the focus, so that it is asked while the caret is in the box.
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
@@ -651,8 +676,9 @@ fun Composer(
     if (form) {
       // For a dev run: what the form draws now.
       val heading = formHeading(state.firstSteps?.name ?: projectNameOf(state.newThread))
-      val where = state.newThread?.let { whereRow(it, it.checkoutBranch, text) }
-      androidx.compose.runtime.SideEffect { FormSeen.at[model.threadId] = FormSeen.Said(heading, where, startable, text, boxFocused) }
+      val where = state.newThread?.let { whereRow(it, it.checkoutBranch, namedFrom(text, state.comments)) }
+      val says = formPlaceholder(state.commands.isNotEmpty())
+      androidx.compose.runtime.SideEffect { FormSeen.at[model.threadId] = FormSeen.Said(heading, where, startable, text, boxFocused, says) }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
       // The form of a new thread, as its board draws the line: Attach, the switch, who answers, the permissions; at the right the key and Start.
@@ -699,6 +725,13 @@ fun Composer(
         MainButton.SEND -> RoundButton("Send (⏎)", controls.mainEnabled, onClick = { send() }) { ink -> sendGlyph(ink) }
         MainButton.QUEUE -> RoundButton("Queue: send when the turn ends (⏎)", controls.mainEnabled, onClick = { send() }) { ink -> queueGlyph(ink) }
       }
+    }
+  }
+  // A press of Start that did not start the thread: why, and the way to press again. The prompt is back in the box.
+  state.startProblem?.let { problem ->
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(problem, color = colors.text.warning, modifier = Modifier.weight(1f, fill = false))
+      Text(TRY_AGAIN, color = colors.outlines.focused, maxLines = 1, softWrap = false, modifier = Modifier.clickable { send() })
     }
   }
   // Under the box, only what says something now.
@@ -824,9 +857,14 @@ class ComposerRequest(
   val insert: String? = null,
   /** What left by itself as a message: the box is emptied only if it still holds exactly this ([boxAfterSent]). */
   val sent: Draft? = null,
+  /** A first message that did not start the thread: it goes back into the box ([backInBox]). */
+  val back: Draft? = null,
 )
 
 private const val REFUSAL_SHOWN_MS = 6_000L
+
+/** The link beside something that failed and can be done again. */
+const val TRY_AGAIN = "Try again"
 
 /** The least height of the prompt of the form: four rows. */
 private const val FORM_PROMPT_MIN = 86
@@ -881,6 +919,11 @@ object ComposerRequests {
   /** What was left for the box of [threadId], once: null after it was taken, and for what was left more than [LEFT_FOR_MS] ago. */
   fun takeLeft(threadId: String, nowMs: Long = System.currentTimeMillis()): ComposerRequest? =
     left.remove(threadId)?.takeIf { (_, at) -> nowMs - at in 0..LEFT_FOR_MS }?.first
+
+  /** A first message [back] did not start its thread: the box takes it back ([backInBox]). */
+  fun back(threadId: String, back: Draft) {
+    _requests.tryEmit(ComposerRequest(threadId, back = back))
+  }
 
   /** Attaches [files] as if the user had picked them. */
   fun attach(threadId: String, files: List<Path>) {

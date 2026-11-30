@@ -374,4 +374,26 @@ class WorktreeManagerTest {
       WorktreeRoot.configured = before
     }
   }
+
+  @Test
+  fun `a look at a folder says a repository, none, or that git could not be read`() = withTempHome { home ->
+    val real = home.toRealPath()
+    val repo = gitRepo(real.resolve("code").resolve("app"))
+    val plain = Files.createDirectories(real.resolve("plain"))
+    val manager = WorktreeManager(real.resolve("worktrees"))
+    assertEquals(RepositoryRead.REPOSITORY, manager.repositoryRead(repo.toString()))
+    assertEquals(RepositoryRead.NONE, manager.repositoryRead(plain.toString()))
+    assertEquals(RepositoryRead.NONE, manager.repositoryRead(real.resolve("gone").toString()))
+    // A folder inside a repository is not itself one.
+    assertEquals(RepositoryRead.NONE, manager.repositoryRead(Files.createDirectories(repo.resolve("inner")).toString()))
+    // git did not end by itself, in a repository and in a plain folder: nobody knows.
+    manager.beforeGit = { _, _ -> j3.git.GitRun(false, ByteArray(0), "", exit = null) }
+    assertEquals(RepositoryRead.UNREAD, manager.repositoryRead(repo.toString()))
+    assertEquals(RepositoryRead.UNREAD, manager.repositoryRead(plain.toString()))
+    assertEquals(false, manager.isRepository(repo.toString()))
+    // git failed in a folder that has a `.git`: it is not said to be no repository.
+    manager.beforeGit = { _, _ -> j3.git.GitRun(false, ByteArray(0), "fatal: bad config line 1 in file .git/config", exit = 128) }
+    assertEquals(RepositoryRead.UNREAD, manager.repositoryRead(repo.toString()))
+    assertEquals(RepositoryRead.NONE, manager.repositoryRead(plain.toString()))
+  }
 }

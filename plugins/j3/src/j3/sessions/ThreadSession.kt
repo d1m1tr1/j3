@@ -247,6 +247,8 @@ class ThreadSession(
     val onWaiting: () -> Unit = {},
     /** Asked about the thread in the step that marks it as working: false, and the message is dropped unsent and unrecorded. */
     val onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null,
+    /** Called with the reason when the message was to start the thread and the thread did not start: see [startProblem]. */
+    val onNotStarted: (String) -> Unit = {},
   ) {
     /** No longer about to start: waiting like any other. Call under the gate; run the result outside it. */
     fun nowWaiting(): () -> Unit {
@@ -292,6 +294,19 @@ class ThreadSession(
 
   /** How long a count of the changed lines may take. A count that takes longer is stopped and leaves no numbers. */
   internal var countLimitMs = 20_000L
+
+  private val _startProblem = MutableStateFlow<String?>(null)
+
+  /**
+   * Why the first message of the thread did not start it; null when there is nothing to say. The message was not
+   * recorded and went back to its sender. Gone with the next turn, and with [forgetStartProblem].
+   */
+  val startProblem: StateFlow<String?> = _startProblem
+
+  /** The user changed where the thread works: what was said about the start that failed is over. */
+  fun forgetStartProblem() {
+    _startProblem.value = null
+  }
 
   /** A seam for tests: runs in an answer after it took its request, and before it writes a mode or calls the agent. */
   internal var afterClaim: (suspend () -> Unit)? = null
@@ -389,7 +404,7 @@ class ThreadSession(
   fun submit(text: String, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}): Submitted? = submit(Message(text), onAccepted, onDropped)
 
   /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
-  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}): Submitted? {
+  fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty()) return null
     @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments)
     val refused = Any()
@@ -399,7 +414,8 @@ class ThreadSession(
       // Decided in one step with taking the message: a thread that is being deleted takes none.
       if (retired || !takes) return@synchronized refused
       val token = if (workerActive) null else claim()
-      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting)) else pending.addLast(Pending(message, onAccepted, onDropped))
+      if (token != null) pending.addFirst(Pending(message, onAccepted, onDropped, immediate = true, onWaiting = onWaiting, onNotStarted = onNotStarted))
+      else pending.addLast(Pending(message, onAccepted, onDropped, onNotStarted = onNotStarted))
       publishQueued()
       token
     }
@@ -647,7 +663,7 @@ class ThreadSession(
             lastEndedNormally = false
             continue
           }
-          lastEndedNormally = runTurn(next.message, onHeld = { hold() }, onlyIf = next.onlyIf) { accepted = true; next.onAccepted() }
+          lastEndedNormally = runTurn(next.message, onHeld = { hold() }, onlyIf = next.onlyIf, onNotStarted = next.onNotStarted) { accepted = true; next.onAccepted() }
         }
         finally {
           // The turn ended before the agent got the message: whoever sent it gets back what it was holding for it.
@@ -678,7 +694,9 @@ class ThreadSession(
    * [onHeld] is called instead of [onAccepted] when the message turns out not to be sendable as it is (an
    * attachment gone, an agent that takes no images): nothing went to the agent and the message is to be kept.
    */
-  private suspend fun runTurn(message: QueuedMessage, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onAccepted: () -> Unit): Boolean {
+  private suspend fun runTurn(
+    message: QueuedMessage, onHeld: () -> Unit, onlyIf: ((j3.threads.J3Thread) -> Boolean)? = null, onNotStarted: (String) -> Unit = {}, onAccepted: () -> Unit,
+  ): Boolean {
     val text = message.text
     // Whether to stop is decided where the turn was picked, under the gate; resetting it here could erase a Stop
     // pressed in the moment between picking the turn and starting it.
@@ -702,6 +720,11 @@ class ThreadSession(
     var settled = false
     // Set when the turn got as far as its folder: only then is there something to take a snapshot of afterwards.
     var snapshots = false
+    // Set when the first message could not get its worktree: there was no turn, and the thread is as it was before.
+    var notStarted = false
+    // The thread as it was before it was marked as working.
+    var was: j3.threads.J3Thread? = null
+    _startProblem.value = null
     try {
       // Marked as working before the message is written: the other way round there is a moment in which the
       // thread shows a new message and still looks idle, and whoever looks then takes the turn for finished.
@@ -717,6 +740,7 @@ class ThreadSession(
           settled = true
           return@update it
         }
+        was = it
         it.copy(
           state = ThreadState.WORKING, title = if (first) text.trim().lineSequence().first().ifBlank { message.attachments.firstOrNull()?.name ?: "" }.take(TITLE_LENGTH) else it.title,
           turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
@@ -733,9 +757,28 @@ class ThreadSession(
         store.flush(threadId)
         return false
       }
+      // The worktree is made before the message is recorded. A first message whose worktree cannot be made leaves
+      // no trace: the thread is not started, and the sender has the message back with the reason.
+      val made = makeWorktree(text)
+      val problem = made?.problem
+      if (problem != null && first) {
+        notStarted = true
+        was?.let { old ->
+          store.update(threadId) {
+            it.copy(
+              state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else old.state, title = old.title, turnStartedAt = old.turnStartedAt,
+              outcome = old.outcome, problem = old.problem, question = old.question, subagents = old.subagents, subagentsRan = old.subagentsRan,
+              limitedUntil = old.limitedUntil, continueAt = old.continueAt, continueAskedAt = old.continueAskedAt, limitDismissed = old.limitDismissed,
+            )
+          }
+        }
+        _startProblem.value = problem
+        try { onNotStarted(problem) } catch (_: Exception) {}
+        return false
+      }
       subagentTurn = "t$turn-"
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
-      if (!prepareWorkspace(text, turn, first, reducer)) return false
+      if (!prepareWorkspace(turn, first, reducer, made)) return false
       snapshots = true
       // The folder as it is before the agent hears of the message. The message is on show already and is written
       // again with the number of its snapshot.
@@ -864,7 +907,7 @@ class ThreadSession(
       finally {
         running.set(false)
         // No turn started: nothing of a turn is finished, and what the thread says of its last turn stays.
-        if (!noTurn && !settled) finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED }, snapshots)
+        if (!noTurn && !settled && !notStarted) finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED }, snapshots)
       }
     }
     return endedNormally && !stopRequested
@@ -1958,6 +2001,30 @@ class ThreadSession(
     }
   }
 
+  /** What came of making the worktree of a thread: the [worktree], or why there is none ([problem]); neither for a folder that is no repository. */
+  private class WorktreeMade(val worktree: j3.worktrees.Worktree? = null, val problem: String? = null)
+
+  /**
+   * Makes the worktree of a thread that asked for one and has none, named after [text]. Null when none is due.
+   * Nothing is written to the thread or its transcript here.
+   */
+  private suspend fun makeWorktree(text: String): WorktreeMade? {
+    val thread = store.get(threadId) ?: return null
+    if (!thread.wantsWorktree || thread.worktreePath != null) return null
+    return try {
+      withContext(Dispatchers.IO) {
+        if (!worktrees.isRepository(thread.projectPath)) WorktreeMade() else WorktreeMade(worktrees.create(thread.projectPath, text, thread.baseBranch))
+      }
+    }
+    catch (e: CancellationException) {
+      throw e
+    }
+    catch (e: Exception) {
+      val why = (e.message ?: e.javaClass.simpleName).trimEnd('.')
+      WorktreeMade(problem = "The worktree could not be created: $why. Nothing was sent to the agent.")
+    }
+  }
+
   /**
    * Before a thread's first turn: gives it its worktree if it asked for one, and notes the commit it starts from.
    * A worktree is made here and not when the thread is created because only now is there a message to name it after.
@@ -1967,7 +2034,7 @@ class ThreadSession(
    * loose there instead is the opposite. The one exception is a folder that is not a repository at all, where there is
    * nothing to keep apart from.
    */
-  private suspend fun prepareWorkspace(text: String, turn: Int, first: Boolean, reducer: TranscriptReducer): Boolean {
+  private suspend fun prepareWorkspace(turn: Int, first: Boolean, reducer: TranscriptReducer, made: WorktreeMade?): Boolean {
     val thread = store.get(threadId) ?: return false
     // A worktree that was deleted outside j3: no agent is started where there is no folder. The tab offers to make it
     // again. Only a worktree is looked for here: it is the folder j3 made and knows must be there.
@@ -1976,7 +2043,7 @@ class ThreadSession(
       store.append(threadId, reducer.notice("This thread's folder is gone: $gone. Nothing was sent to the agent.", isError = true))
       return false
     }
-    if (!thread.wantsWorktree || thread.worktreePath != null) {
+    if (made == null) {
       // A thread without a project has no repository to measure changes against, whatever is in its folder.
       if (first && thread.baseCommit == null && !Scratch.isScratch(thread.projectPath)) {
         val head = withContext(Dispatchers.IO) { runCatching { worktrees.headCommit(thread.projectPath) }.getOrNull() }
@@ -1984,19 +2051,11 @@ class ThreadSession(
       }
       return true
     }
-    val worktree = try {
-      withContext(Dispatchers.IO) {
-        if (!worktrees.isRepository(thread.projectPath)) null else worktrees.create(thread.projectPath, text, thread.baseBranch)
-      }
-    }
-    catch (e: CancellationException) {
-      throw e
-    }
-    catch (e: Exception) {
-      val why = (e.message ?: e.javaClass.simpleName).trimEnd('.')
-      store.append(threadId, reducer.notice("The worktree could not be created: $why. Nothing was sent to the agent.", isError = true))
+    if (made.problem != null) {
+      store.append(threadId, reducer.notice(made.problem, isError = true))
       return false
     }
+    val worktree = made.worktree
     if (worktree == null) {
       store.update(threadId) { it.copy(wantsWorktree = false) }
       store.append(threadId, reducer.notice("${thread.projectPath} is not a git repository, so this thread works in the folder itself.", isError = true))

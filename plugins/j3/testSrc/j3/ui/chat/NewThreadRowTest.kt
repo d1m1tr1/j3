@@ -183,4 +183,13 @@ class NewThreadRowTest {
     assertEquals(PlaceParts(PlaceKind.NONE), placeParts(choices(thread(project = "/s/x"), scratch = true), cloning = false))
     assertEquals(PlaceParts(PlaceKind.CLONING), placeParts(choices(thread(), isRepository = false, branches = emptyList()), cloning = true))
   }
+
+  @Test
+  fun `a folder whose git could not be read has no place to choose, and is not said to have no git`() {
+    val unread = choices(thread(worktree = true), isRepository = false, branches = emptyList()).copy(gitUnread = true)
+    assertEquals(PlaceParts(PlaceKind.UNREAD), placeParts(unread, cloning = false))
+    // A clone that runs comes first, and a thread without a project has no git to read.
+    assertEquals(PlaceParts(PlaceKind.CLONING), placeParts(unread, cloning = true))
+    assertEquals(PlaceParts(PlaceKind.NONE), placeParts(choices(thread(project = "/s/x"), scratch = true).copy(gitUnread = true), cloning = false))
+  }
 }

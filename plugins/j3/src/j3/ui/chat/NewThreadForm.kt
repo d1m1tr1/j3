@@ -53,6 +53,9 @@ fun projectNameOf(row: NewThreadChoices?): String? =
 /** What stands for the branch of a worktree while the prompt is blank. */
 const val BRANCH_NAMED_LATER = "j3/…named from the prompt"
 
+/** What the row says when git could not be read in the folder of the project. */
+const val GIT_UNREAD = "git could not be read"
+
 /** What the base chooser says for no base branch. */
 const val WHERE_CHECKOUT_IS = "where the checkout is"
 
@@ -61,6 +64,12 @@ const val WHERE_CHECKOUT_IS = "where the checkout is"
  * a name that is taken gets `-2`, `-3` at Start, and the branch widget then says the real name.
  */
 fun branchPreview(prompt: String): String = if (prompt.isBlank()) BRANCH_NAMED_LATER else "j3/" + j3.worktrees.slug(prompt)
+
+/**
+ * The text a new worktree is named from: what the session is handed as the message, which is the review comments
+ * that wait and then what was typed ([j3.review.formatReview]).
+ */
+fun namedFrom(prompt: String, comments: List<j3.review.ReviewComment>): String = j3.review.formatReview(comments, prompt)
 
 /**
  * The first line of the box in words: the [project]; the [place] that is chosen, null when no worktree is on offer;
@@ -166,7 +175,7 @@ fun formInks(dark: Boolean): List<j3.ui.Ink> {
 
 /** For a dev run: what the form of a thread draws now, by its thread. */
 internal object FormSeen {
-  class Said(val heading: String, val where: WhereRow?, val start: Boolean, val prompt: String, val focused: Boolean)
+  class Said(val heading: String, val where: WhereRow?, val start: Boolean, val prompt: String, val focused: Boolean, val placeholder: String = "")
 
   val at = java.util.concurrent.ConcurrentHashMap<String, Said>()
 }
@@ -196,7 +205,10 @@ internal fun FormHead(heading: String, first: FirstStepsState?) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun WhereLine(row: NewThreadChoices, cloning: Boolean, prompt: String, onProject: (ProjectPick) -> Unit, onWorktree: (Boolean) -> Unit, onBase: (String?) -> Unit) {
+internal fun WhereLine(
+  row: NewThreadChoices, cloning: Boolean, prompt: String, onProject: (ProjectPick) -> Unit, onWorktree: (Boolean) -> Unit, onBase: (String?) -> Unit,
+  onRetry: () -> Unit = {},
+) {
   val dim = shadeColor(J3Palette.boxDim)
   val soft = shadeColor(J3Palette.soft)
   val where = whereRow(row, row.checkoutBranch, prompt)
@@ -213,6 +225,12 @@ internal fun WhereLine(row: NewThreadChoices, cloning: Boolean, prompt: String, 
     )
     when (parts.kind) {
       PlaceKind.NONE -> {}
+      // Whether the folder is a repository is not known: no place is offered, and none is said to be missing.
+      PlaceKind.UNREAD -> {
+        word("· $GIT_UNREAD ·")
+        Text(TRY_AGAIN, color = JewelTheme.globalColors.outlines.focused, fontSize = 12.5.sp, maxLines = 1, softWrap = false,
+             modifier = Modifier.align(Alignment.CenterVertically).clickable(onClick = onRetry))
+      }
       PlaceKind.CLONING -> word("· the place can be chosen when the clone is done")
       PlaceKind.THIS_FOLDER -> {
         word("in")
@@ -233,9 +251,12 @@ internal fun WhereLine(row: NewThreadChoices, cloning: Boolean, prompt: String, 
             modifier = Modifier.widthIn(min = 80.dp, max = 240.dp).align(Alignment.CenterVertically), name = "base", fieldText = from, mono = true,
           )
         }
+        // In a narrow tab the word and its branch go to the next line together.
         where.branch?.let { branch ->
-          word("branch")
-          mono(branch)
+          Row(Modifier.align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("branch", color = dim, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
+            Text(branch, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
         }
         where.on?.let { branch ->
           word("on")

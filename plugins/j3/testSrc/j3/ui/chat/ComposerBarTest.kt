@@ -73,6 +73,12 @@ class ComposerBarTest {
     assertEquals("Answer above, or type a message to queue", placeholder(running = true, canSteer = true, question = true, commands = true))
   }
 
+  @Test
+  fun `the empty prompt of the form says what to type, and names the commands only for an agent that lists some`() {
+    assertEquals("Ask for a change. @ files, / commands", formPlaceholder(commands = true))
+    assertEquals("Ask for a change. @ files", formPlaceholder(commands = false))
+  }
+
   private fun controls(running: Boolean, content: Boolean, canSteer: Boolean = true, canSend: Boolean = !running, missingAgent: Boolean = false) =
     composerControls(running, content, canSend, canSteer, missingAgent)
 
