@@ -202,6 +202,10 @@ fun Composer(
   approvalSeenSince: () -> Long? = { null },
   /** Presses or releases `Start after clone` in the tab of a clone. */
   startAfterClone: (Boolean) -> Unit = {},
+  /** The box is the one of the form of a thread that has no message: its first line says where the thread works, Enter is a new line and ⌘⏎ starts. */
+  form: Boolean = false,
+  /** Adds a project in a way of [j3.projects.ADD_PROJECT_WAYS], from the project chooser of the form. */
+  addProject: (String) -> Unit = {},
 ) {
   val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
@@ -349,7 +353,11 @@ fun Composer(
           return@launch
         }
         // Emptied only if it still holds what left: words typed while the message left stay.
-        boxAfterSent(input.text.toString(), leaving)?.let { input.clearText() }
+        boxAfterSent(input.text.toString(), leaving)?.let {
+          input.clearText()
+          // Said at once: the same words typed again are a new writing, and a draft.
+          model.boxEmptied()
+        }
         attachments = attachments - going.toSet()
         recall = Recall()
       }
@@ -384,6 +392,13 @@ fun Composer(
   }
   var pickerOpen by remember { mutableStateOf(false) }
   val boxFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+  // The form's box has the keyboard when its tab opens, and keeps it when the form gives way to the conversation.
+  var wasForm by remember { mutableStateOf(form) }
+  LaunchedEffect(form) {
+    if (form || wasForm) runCatching { boxFocus.requestFocus() }
+    wasForm = form
+  }
+  if (form) DisposableEffect(model.threadId) { onDispose { FormSeen.at.remove(model.threadId) } }
   LaunchedEffect(model.threadId) {
     suspend fun take(request: ComposerRequest) {
       request.text?.let { show(it) }
@@ -495,19 +510,30 @@ fun Composer(
   var boxWidth by remember { mutableStateOf(0) }
   val compact = composerCompact(with(androidx.compose.ui.platform.LocalDensity.current) { boxWidth.toDp().value.toInt() }.let { if (boxWidth == 0) 1_000 else it })
   // A thread that has not started has the box of the new-thread boards; a conversation keeps its own.
-  val boxLook = composerBox(newThread = state.newThread?.locked == false)
+  val boxLook = composerBox(newThread = form)
   val boxShape = RoundedCornerShape(boxLook.radius.dp)
   // The outline is the accent while the caret is in the prompt, as the boards draw the box.
   var boxFocused by remember { mutableStateOf(false) }
   // One quiet box: the chips, the text with no outline of its own, and one row of controls with no outlines.
   Column(
-    Modifier.fillMaxWidth().background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover), boxShape).border(1.dp, boxOutline(boxFocused)?.let { j3.ui.shadeColor(it) } ?: j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), boxShape)
+    Modifier.fillMaxWidth().background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover), boxShape).border(1.dp, boxOutline(boxFocused, form)?.let { j3.ui.shadeColor(it) } ?: j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), boxShape)
       .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget)
       .onSizeChanged { boxWidth = it.width }.padding(boxLook.padding.dp),
     verticalArrangement = Arrangement.spacedBy(boxLook.gap.dp),
   ) {
-    // Where the thread works and who answers can be chosen until its first message. After that the tab's info line says it.
-    state.newThread?.takeIf { !it.locked }?.let { NewThreadRow(it, model, cloning = clone != null) }
+    // Where the thread works can be chosen until its first message. After that the tab's info line says it.
+    if (form) state.newThread?.takeIf { !it.locked }?.let { row ->
+      WhereLine(
+        row, cloning = clone != null, prompt = text,
+        onProject = { pick ->
+          when (pick) {
+            is ProjectPick.Project -> model.setProject(pick.path)
+            is ProjectPick.Add -> addProject(pick.way)
+          }
+        },
+        onWorktree = { model.setWorktree(it) }, onBase = { model.setBaseBranch(it) },
+      )
+    }
     if (state.comments.isNotEmpty()) {
       // Review comments made in diffs and editors; they go out with the next message.
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -555,7 +581,7 @@ fun Composer(
       undecorated = true,
       // Before everything that takes the focus, so that it is asked while the caret is in the box.
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
-        .fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).focusRequester(boxFocus)
+        .fillMaxWidth().heightIn(min = if (form) FORM_PROMPT_MIN.dp else 56.dp, max = 220.dp).focusRequester(boxFocus)
         // The focus coming to the box is a touch of it: a key held down elsewhere is not a press for a request here.
         .onFocusChanged {
           boxFocused = it.isFocused
@@ -575,8 +601,10 @@ fun Composer(
           }
           return@onPreviewKeyEvent true
         }
+        // What Enter is for here: in the form a new line, and ⌘⏎ starts; in a started thread it sends ([enterDoes]).
+        val enter = if (event.key == Key.Enter) enterDoes(form, command = (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed, shift = event.isShiftPressed, running = state.running, canSteer = state.canSteer) else null
         // ⌘⏎ hands the message to the agent in the turn it is in, where the agent takes that.
-        if (event.key == Key.Enter && (event.isMetaPressed || event.isCtrlPressed) && !event.isShiftPressed && !event.isAltPressed && state.running && state.canSteer) {
+        if (enter == EnterDoes.STEER) {
           if (event.type == KeyEventType.KeyDown) {
             quietSince = monotonicMs()
             send(steer = true)
@@ -590,7 +618,7 @@ fun Composer(
         }
         val plain = !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed
         when {
-          event.key == Key.Enter && !event.isShiftPressed -> {
+          enter == EnterDoes.SEND -> {
             if (event.type == KeyEventType.KeyUp) enterHeld = false
             if (event.type == KeyEventType.KeyDown) {
               val repeat = enterHeld
@@ -618,13 +646,31 @@ fun Composer(
     val controls = composerControls(state.running, text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty(), state.canSend, state.canSteer, state.missingAgent != null)
     // One row, which never wraps. In a very narrow box the switch is one word. The pictures, the switch and the main button keep their width. The two names
     // share what is left, the mode the larger part: in a narrow box the name of the model is cut first, with `…`.
+    val startable = canStart(text, attachments.size, state.canSend) && state.missingAgent == null
+    if (form) {
+      // For a dev run: what the form draws now.
+      val heading = formHeading(state.firstSteps?.name ?: projectNameOf(state.newThread))
+      val where = state.newThread?.let { whereRow(it, it.checkoutBranch, text) }
+      androidx.compose.runtime.SideEffect { FormSeen.at[model.threadId] = FormSeen.Said(heading, where, startable, text, boxFocused) }
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      // The form of a new thread, as its board draws the line: Attach, the switch, who answers, the permissions; at the right the key and Start.
+      if (form) Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (chooseFiles != null) IconBox("Attach", onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null && clone == null) { ink -> plusGlyph(ink) }
+        if (switch != null) PlanSwitch(switch, compact) { model.togglePlan() }
+        // While a clone runs the row ends with its toggle, as the board `Clone` draws it.
+        if (clone == null || clone.problem != null) Box(Modifier.weight(1f, fill = false)) { ModelPicker(state, model, pickerOpen, form = true) { pickerOpen = it } }
+        // In plan mode the agent changes nothing: there is no permission to choose.
+        if (switch != true) PermissionsButton(state, model, outlined = true)
+      }
+      else {
       if (chooseFiles != null) IconBox("Attach a file or picture", onClick = { attach(chooseFiles()) }, enabled = state.missingAgent == null && clone == null) { ink -> clipGlyph(ink) }
       if (switch != null) PlanSwitch(switch, compact) { model.togglePlan() }
       // In plan mode the agent changes nothing: there is no permission to choose.
       Box(Modifier.weight(3f), contentAlignment = Alignment.CenterStart) { if (switch != true) PermissionsButton(state, model) }
       // While a clone runs the row ends with its toggle, as the board `Clone` draws it.
       if (clone == null || clone.problem != null) Box(Modifier.weight(2f), contentAlignment = Alignment.CenterEnd) { ModelPicker(state, model, pickerOpen) { pickerOpen = it } }
+      }
       if (controls.stop) IconBox("Stop the turn (⌘.)", onClick = { model.stop() }, ink = j3.ui.shadeColor(j3.ui.J3Palette.red)) { ink -> stopGlyph(ink) }
       controls.steer?.let { enabled ->
         QuietButton("Send now and redirect the running turn (⌘⏎)", onClick = { send(steer = true) }, enabled = enabled) {
@@ -643,6 +689,10 @@ fun Composer(
             startAfterClone(!pressedHere)
           }
         }
+      }
+      else if (form) {
+        Text("⌘⏎", color = j3.ui.shadeColor(j3.ui.J3Palette.boxDim), fontSize = 12.sp, maxLines = 1, softWrap = false)
+        StartButton(startable) { send() }
       }
       else when (controls.main) {
         MainButton.SEND -> RoundButton("Send (⏎)", controls.mainEnabled, onClick = { send() }) { ink -> sendGlyph(ink) }
@@ -689,7 +739,7 @@ private fun PlanSwitch(plan: Boolean, compact: Boolean, onToggle: () -> Unit) {
  * lists each mode with what it lets through, a warning in amber. A line that only says where the agent is cannot be picked.
  */
 @Composable
-private fun PermissionsButton(state: ChatState, model: ChatViewModel) {
+private fun PermissionsButton(state: ChatState, model: ChatViewModel, outlined: Boolean = false) {
   val colors = JewelTheme.globalColors
   val amber = j3.ui.shadeColor(j3.ui.J3Palette.amber)
   val entries = permissionEntries(state.shownModes)
@@ -701,10 +751,11 @@ private fun PermissionsButton(state: ChatState, model: ChatViewModel) {
     open = false
   }
   Box {
-    QuietButton(permissionsTip(state.shownModes, state.permissionMode), onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) open = true }) {
+    QuietButton(permissionsTip(state.shownModes, state.permissionMode), onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) open = true },
+                line = if (outlined) j3.ui.shadeColor(j3.ui.J3Palette.strongLine) else null) {
       Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
            color = if (state.permissionMode == j3.permissions.PermissionMode.FULL_ACCESS) amber else colors.text.normal)
-      Text("▾", color = colors.text.info, maxLines = 1, softWrap = false)
+      if (outlined) j3.ui.Chevron(colors.text.normal) else Text("▾", color = colors.text.info, maxLines = 1, softWrap = false)
     }
     if (!open) return@Box
     androidx.compose.ui.window.Popup(
@@ -775,6 +826,9 @@ class ComposerRequest(
 )
 
 private const val REFUSAL_SHOWN_MS = 6_000L
+
+/** The least height of the prompt of the form: four rows. */
+private const val FORM_PROMPT_MIN = 86
 
 @OptIn(ExperimentalComposeUiApi::class)
 private fun hasFiles(event: DragAndDropEvent): Boolean =

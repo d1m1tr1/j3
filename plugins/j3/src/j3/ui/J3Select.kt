@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -80,6 +82,12 @@ object SelectsDev {
 fun J3Select(
   items: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier,
   enabled: Boolean = true, placeholder: String? = null, name: String = "",
+  /** A line is drawn before the row of this index: what follows it is of another kind. */
+  lineBefore: Int = -1,
+  /** What the field says in place of the chosen row's label; null for the label. */
+  fieldText: String? = null,
+  /** The field and its rows in the monospaced face: names of branches. */
+  mono: Boolean = false,
 ) {
   // One choice, or none, is plain text: not a select, and not a disabled one ([choiceControl]).
   if (choiceControl(items.size, grows = true, fitsAsPills = false) == Control.TEXT) {
@@ -153,11 +161,12 @@ fun J3Select(
       // The value at the start, the chevron at the end of the field, whatever its width.
       horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text(items.getOrNull(selected) ?: placeholder.orEmpty(), color = argb(look.text), maxLines = 1,
+      Text(fieldText ?: items.getOrNull(selected) ?: placeholder.orEmpty(), color = argb(look.text), maxLines = 1,
+           fontFamily = if (mono) androidx.compose.ui.text.font.FontFamily.Monospace else null, fontSize = if (mono) 12.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).padding(end = 10.dp))
       Chevron(argb(look.chevron))
     }
-    if (open) SelectList(items, selected, look.list, fieldWidth, startAt = openAt.takeIf { it in items.indices } ?: selected, startTyped = openTyped, startTypedAt = openTypedAt, onPick = { index -> close(); if (index != selected) onSelect(index) }, onClose = { close() })
+    if (open) SelectList(items, selected, look.list, fieldWidth, startAt = openAt.takeIf { it in items.indices } ?: selected, startTyped = openTyped, startTypedAt = openTypedAt, lineBefore = lineBefore, onPick = { index -> close(); if (index != selected) onSelect(index) }, onClose = { close() })
   }
 }
 
@@ -210,7 +219,7 @@ private object UnderField : PopupPositionProvider {
 internal fun SelectList(
   items: List<String>, selected: Int, list: SelectList, fieldWidth: Int, startAt: Int = selected,
   /** What was typed on the closed select to open this list, and when: the word goes on from it. */
-  startTyped: String = "", startTypedAt: Long = 0L,
+  startTyped: String = "", startTypedAt: Long = 0L, lineBefore: Int = -1,
   onPick: (Int) -> Unit, onClose: () -> Unit,
 ) {
   var at by remember { mutableIntStateOf(startAt) }
@@ -243,14 +252,14 @@ internal fun SelectList(
       }
     },
   ) {
-    SelectRows(items, selected, at, list, Modifier.widthIn(min = minWidth).focusRequester(focus).focusable(), onPick)
+    SelectRows(items, selected, at, list, Modifier.widthIn(min = minWidth).focusRequester(focus).focusable(), lineBefore, onPick)
     androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
   }
 }
 
 /** The rows of a select's list in their rounded box: the chosen row filled, the row [at] and the one under the pointer with the hover colour. */
 @Composable
-internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: SelectList, modifier: Modifier = Modifier, onPick: (Int) -> Unit = {}) {
+internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: SelectList, modifier: Modifier = Modifier, lineBefore: Int = -1, onPick: (Int) -> Unit = {}) {
   val shape = RoundedCornerShape(list.radius.dp)
   Column(
     // As wide as its longest row, and never narrower than the field ([popupWidth]).
@@ -258,6 +267,8 @@ internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: Selec
       .verticalScroll(rememberScrollState()),
   ) {
     for ((index, label) in items.withIndex()) {
+      // What follows is of another kind: a line, as a separator of a popup.
+      if (index == lineBefore && index > 0) Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).height(1.dp).background(argb(list.line)))
       // The row the keys moved to, and the chosen row when the list opens, are scrolled into sight.
       val sight = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
       if (index == at) androidx.compose.runtime.LaunchedEffect(at) { sight.bringIntoView() }

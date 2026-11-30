@@ -47,20 +47,6 @@ class FirstStepsActions(
   val confirmInitGit: () -> Boolean = { false },
 )
 
-/** The head of a new-thread tab of a project just added: where the agent will work (boards `Main`, `Plain`, `Clone`). */
-@Composable
-internal fun FirstStepsHead(first: FirstStepsState) {
-  val dim = shadeColor(J3Palette.dim)
-  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    Text("What should the agent do in ${first.name}?", fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
-    val lead = headLead(first.clone, first.added)
-    Text(buildAnnotatedString {
-      withStyle(SpanStyle(color = dim)) { append(lead) }
-      withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = shadeColor(J3Palette.soft))) { append(first.folder) }
-    })
-  }
-}
-
 /** A small button with an outline, as the boards draw `Cancel`, `Initialise git…` and `Start after clone`; [pressed] fills it. */
 @Composable
 internal fun SmallButton(label: String, tip: String?, pressed: Boolean = false, onClick: () -> Unit) {

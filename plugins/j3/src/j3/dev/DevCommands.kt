@@ -1,5 +1,6 @@
 package j3.dev
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.dp
@@ -314,7 +315,7 @@ internal class DevCommands : ProjectActivity {
           "draft" -> draft(project)
           "attach" -> attach(project)
           "paste-picture" -> pastePicture(project)
-          "new-row" -> newRow(project)
+          "new-form" -> newForm(project)
           "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
           "steer" -> steer(project)
@@ -2965,18 +2966,38 @@ internal class DevCommands : ProjectActivity {
   }
 
   /** An empty Replay thread on the dev repository, asking for a worktree: the row above the text must offer project, where and branch. */
-  private suspend fun newRow(project: Project) {
+  /**
+   * The form of a new thread: a Replay thread of the dev repository in This checkout, then one in a new worktree
+   * with a prompt typed. The line says the heading, the parts of the first line, the branch as it follows the
+   * prompt, and whether Start can be pressed. Pictures `dev-tab-form-checkout.png` and `dev-tab-form-worktree.png`.
+   * Nothing is sent to an agent.
+   */
+  private suspend fun newForm(project: Project) {
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
     withContext(Dispatchers.IO) { ProcessBuilder("git", "branch", "release").directory(java.io.File(repository)).redirectErrorStream(true).start().waitFor() }
     J3Projects().add(repository)
-    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
-    rememberDevThread(thread.id)
-    withContext(Dispatchers.EDT) {
-      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    // The first steps are for a project that has had no thread: this one is said to have had one.
+    withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
+    fun said(id: String) = j3.ui.chat.FormSeen.at[id]?.let { "heading='${it.heading}' where=${it.where} start=${it.start} focused=${it.focused} prompt='${it.prompt}'" } ?: "no form drawn"
+    suspend fun open(worktree: Boolean): String {
+      val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = worktree)
+      rememberDevThread(thread.id)
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      delay(2500)
+      return thread.id
     }
-    delay(2500)
-    LOG.info("j3 dev new-row: branches=${withContext(Dispatchers.IO) { WorktreeManager().branches(repository) }} wantsWorktree=${sessions.store.get(thread.id)?.wantsWorktree}")
+    val checkout = open(worktree = false)
+    val first = said(checkout)
+    frameTab(project, "form-checkout", say = false)
+    val worktree = open(worktree = true)
+    val empty = said(worktree)
+    j3.ui.chat.ComposerRequests.type(worktree, "Add drag-and-drop of images and files onto the composer.\nReuse the attach path from the paste fix")
+    delay(1200)
+    val typed = said(worktree)
+    frameTab(project, "form-worktree", say = false)
+    val untouched = listOf(checkout, worktree).all { sessions.store.get(it)?.sessionId == null && sessions.store.transcript(it).isEmpty() }
+    LOG.info("j3 dev new-form: checkout[$first] worktree[$empty] typed[$typed] nothingSent=$untouched")
   }
 
   /**
@@ -3621,8 +3642,9 @@ internal class DevCommands : ProjectActivity {
       "details" -> { dark -> j3.ui.details.detailsInks(dark) }
       "selects" -> { dark -> j3.ui.selectInks(dark) }
       "added" -> { dark -> j3.ui.chat.firstStepsInks(dark) }
+      "form" -> { dark -> j3.ui.chat.formInks(dark) }
       else -> {
-        LOG.info("j3 dev states: no family '$family'; the families are buttons, details, selects, added, popups")
+        LOG.info("j3 dev states: no family '$family'; the families are buttons, details, selects, added, form, popups")
         return
       }
     }
@@ -3634,6 +3656,7 @@ internal class DevCommands : ProjectActivity {
           "buttons" -> buttonStates(width)
           "selects" -> selectStates(width)
           "added" -> addedStates(width)
+          "form" -> formStates(width)
           else -> StatesSheet.stack(detailsSamples().map { sample -> StatesSheet.compose(width, sample.height, whole = true) { j3.ui.details.DetailsView(sample.facts, sample.folded) } }, detailsSamples().map { "${it.name} · $width" })
         }
       }
@@ -3650,6 +3673,46 @@ internal class DevCommands : ProjectActivity {
     }
     if (popups != null) LOG.info("j3 dev states popups: wrote dev-states-popups.png $size popups=${popups.second.size} inks=${inks(true).size} underLimit=$under opensAtForEnd=${popups.third} rows=${popups.second}")
     else LOG.info("j3 dev states $family: wrote dev-states-$family.png $size widths=${StatesSheet.WIDTHS} inks=${inks(true).size} underLimit=$under")
+  }
+
+  /** The parts of the form of a new thread in their states, in a panel [width] wide: the first line of the box, and Start. On the UI thread only. */
+  private fun formStates(width: Int): BufferedImage {
+    val projects = listOf(j3.ui.ProjectChoice("/x/j3", "j3", 2), j3.ui.ProjectChoice("/x/postplan", "postplan", 1), j3.ui.ProjectChoice(j3.ui.SCRATCH_PROJECT, j3.ui.chat.NO_PROJECT, 0))
+    fun row(project: String = "/x/j3", canWorktree: Boolean = true, worktree: Boolean = false, base: String? = null, on: String? = "main") = j3.ui.chat.NewThreadChoices(
+      projects, project, canWorktree, worktree, if (canWorktree) listOf("main", "release") else emptyList(), base, listOf("claude" to "Claude Code"), "claude", locked = false, checkoutBranch = on,
+    )
+    val samples = listOf(
+      Triple("this checkout", row(), ""), Triple("new worktree, no prompt", row(worktree = true), ""),
+      Triple("new worktree from release, a prompt", row(worktree = true, base = "release"), "Add drag-and-drop of images and files onto the composer"),
+      Triple("detached checkout", row(on = null), ""), Triple("detached, new worktree", row(worktree = true, on = null), "Fix the paste"),
+      Triple("a folder without git", row(canWorktree = false, on = null), ""), Triple("no project", row(project = j3.ui.SCRATCH_PROJECT, canWorktree = false, on = null), ""),
+    )
+    val lines = samples.map { (_, choices, prompt) ->
+      StatesSheet.compose(width) {
+        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.hover)).padding(12.dp)) {
+          j3.ui.chat.WhereLine(choices, cloning = false, prompt = prompt, onProject = {}, onWorktree = {}, onBase = {})
+        }
+      }
+    }
+    val cloning = StatesSheet.compose(width) {
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.hover)).padding(12.dp)) {
+        j3.ui.chat.WhereLine(row(canWorktree = false, on = null), cloning = true, prompt = "", onProject = {}, onWorktree = {}, onBase = {})
+      }
+    }
+    val start = StatesSheet.compose(width) {
+      androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.background(j3.ui.shadeColor(j3.ui.J3Palette.hover)).padding(12.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+        j3.ui.chat.StartButton(enabled = true) {}
+        androidx.compose.runtime.CompositionLocalProvider(j3.ui.LocalShown provides j3.ui.Shown(hovered = true)) { j3.ui.chat.StartButton(enabled = true) {} }
+        j3.ui.chat.StartButton(enabled = false) {}
+      }
+    }
+    val head = StatesSheet.compose(width) {
+      androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(12.dp)) {
+        j3.ui.chat.FormHead(j3.ui.chat.formHeading("j3"), null)
+        j3.ui.chat.FormHead(j3.ui.chat.formHeading(null), null)
+      }
+    }
+    return StatesSheet.stack(listOf(head) + lines + cloning + start, (listOf("heading") + samples.map { it.first } + "a clone runs" + "Start: enabled, hovered, off").map { "$it · $width" })
   }
 
   /** The head and block of a project just added in its three states (`Main`, `Plain`, `Clone`), in a panel [width] wide. On the UI thread only. */
@@ -3677,7 +3740,7 @@ internal class DevCommands : ProjectActivity {
     return StatesSheet.stack(samples.map { (_, first) ->
       StatesSheet.compose(width, whole = true) {
         androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
-          j3.ui.chat.FirstStepsHead(first)
+          j3.ui.chat.FormHead(j3.ui.chat.formHeading(first.name), first)
           first.clone?.let { j3.ui.chat.CloneCard(it, cancel = {}, retry = {}) }
           j3.ui.chat.FirstStepsBlock(first, {}, j3.ui.chat.FirstStepsActions())
           j3.ui.chat.FirstStepsFoot(first)

@@ -141,6 +141,8 @@ class ThreadTabActions(
   val cancelClone: () -> Unit = {},
   val retryClone: (String) -> Unit = {},
   val startAfterClone: (folder: String, on: Boolean, threadId: String) -> Unit = { _, _, _ -> },
+  /** Adds a project in one of the ways of [j3.projects.ADD_PROJECT_WAYS], as the thread list does. */
+  val addProject: (way: String) -> Unit = {},
 )
 
 /**

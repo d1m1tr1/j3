@@ -84,7 +84,7 @@ internal object PickerPosition : PopupPositionProvider {
  * for each. A choice applies at once and the popup stays open; Esc or a click outside closes it.
  */
 @Composable
-fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, onOpen: (Boolean) -> Unit) {
+fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, form: Boolean = false, onOpen: (Boolean) -> Unit) {
   val colors = JewelTheme.globalColors
   // A click on the button while the popup is open first closes it as a click outside; the same click must not open it again.
   var closedAt by remember { mutableStateOf(0L) }
@@ -93,8 +93,17 @@ fun ModelPicker(state: ChatState, model: ChatViewModel, open: Boolean, onOpen: (
     onOpen(false)
   }
   Box {
+    // The shortcut as the keymap has it now.
+    val tip = remember { pickerTip(runCatching { com.intellij.openapi.keymap.KeymapUtil.getFirstKeyboardShortcutText("j3.ModelPicker") }.getOrNull()) }
+    // In the form of a new thread: who answers, in the outline of the accent, as the board draws it.
+    if (form) QuietButton(tip, onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) },
+                          line = j3.ui.shadeColor(j3.ui.J3Palette.accent), ground = j3.ui.shadeColor(j3.ui.J3Palette.markGround)) {
+      Text(pickerLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),
+           maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+      j3.ui.Chevron(colors.text.normal)
+    }
     // Plain text with the agent's mark. In a narrow box the name is cut with `…`: the mark and the arrow stay.
-    QuietButton("Agent, model and effort (⇧⌘M)", onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }) {
+    else QuietButton(tip, onClick = { if (!open && System.currentTimeMillis() - closedAt > 250) onOpen(true) }) {
       Text(j3.ui.agentMark(state.agentName), color = colors.text.info, fontSize = 10.sp, maxLines = 1, softWrap = false, fontWeight = FontWeight.Medium,
            modifier = Modifier.border(1.dp, colors.text.info.copy(alpha = 0.45f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
       Text(modelButtonLabel(state.agentName, chosen(state.models, state.modelId), chosen(state.efforts, state.effortId)),

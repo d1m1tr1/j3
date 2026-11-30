@@ -83,13 +83,22 @@ internal fun PillButton(label: String, primary: Boolean, tip: String?, modifier:
  * A button with no outline and no ground until the pointer is on it: a row of [content], such as a word and an arrow.
  */
 @Composable
-internal fun QuietButton(tip: String?, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+internal fun QuietButton(
+  tip: String?, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+  /** An outline of this colour, as the buttons of the form of a new thread have; none for null. */
+  line: Color? = null,
+  /** The ground while the pointer is not on it; none for null. */
+  ground: Color? = null,
+  content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
   val source = remember { MutableInteractionSource() }
   val hovered by source.collectIsHoveredAsState()
+  val shape = RoundedCornerShape(6.dp)
   val button: @Composable () -> Unit = {
     androidx.compose.foundation.layout.Row(
-      modifier.clip(RoundedCornerShape(6.dp)).background(if (hovered && enabled) themeColor(ThemeKeys.LINE, J3Palette.line) else Color.Transparent)
-        .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp, vertical = 3.dp),
+      modifier.clip(shape).background(if (hovered && enabled) themeColor(ThemeKeys.LINE, J3Palette.line) else ground ?: Color.Transparent)
+        .then(if (line != null) Modifier.border(1.dp, line, shape) else Modifier)
+        .hoverable(source).clickable(enabled = enabled, onClick = onClick).padding(horizontal = if (line != null) 10.dp else 8.dp, vertical = 3.dp),
       horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = content,
     )
   }

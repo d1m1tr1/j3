@@ -1,32 +1,13 @@
 package j3.ui.chat
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import j3.agents.AgentDefinitions
-import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.Text
 import j3.permissions.PermissionMode
 import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.ui.ProjectChoice
 import j3.ui.SCRATCH_PROJECT
 
-/** Where a thread works and who answers, as the row above an empty thread's text offers it. */
+/** Where a thread works and who answers, as the first line of the form of an empty thread offers it ([WhereLine]). */
 data class NewThreadChoices(
   /** The switcher's projects without "All projects", then "No project" (path [SCRATCH_PROJECT]). */
   val projects: List<ProjectChoice>,
@@ -141,81 +122,6 @@ fun newThreadDefaults(
     modelId = chosen.modelId.takeIf { asChosen != null }, effortId = chosen.effortId.takeIf { asChosen != null },
     permissionMode = chosen.permissionMode.takeIf { it in modesOf(agent) } ?: PermissionMode.SUPERVISED,
   )
-}
-
-private const val CURRENT_BRANCH = "where the checkout is"
-
-/**
- * Where a new thread works: its project, `in` this checkout or a worktree of its own (`on` the branch of the checkout,
- * or `from` the branch the worktree starts from), as the boards draw it. Each choice applies at once. Once the thread
- * has a message the row is one line of text. While a clone makes the folder there is no place to choose yet.
- */
-@Composable
-fun NewThreadRow(row: NewThreadChoices, model: ChatViewModel, cloning: Boolean = false) {
-  val colors = JewelTheme.globalColors
-  if (row.locked) {
-    Text(lockedRowText(row), color = colors.text.info, maxLines = 1)
-    return
-  }
-  val dim = j3.ui.shadeColor(j3.ui.J3Palette.boxDim)
-  val parts = placeParts(row, cloning)
-  Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-    // A select: the projects are a list that grows ([j3.ui.choiceControl]).
-    j3.ui.J3Select(
-      items = row.projects.map { it.name },
-      selected = row.projects.indexOfFirst { it.path == row.project }.coerceAtLeast(0),
-      onSelect = { index -> row.projects.getOrNull(index)?.path?.let { if (it != row.project) model.setProject(it) } },
-      modifier = Modifier.widthIn(min = 100.dp, max = 220.dp), name = "project",
-    )
-    when (parts.kind) {
-      PlaceKind.NONE -> {}
-      PlaceKind.CLONING -> Text("· the place can be chosen when the clone is done", color = dim, fontSize = 12.5.sp)
-      PlaceKind.THIS_FOLDER -> {
-        Text("in", color = dim, fontSize = 12.5.sp)
-        Text("this folder", fontSize = 12.5.sp)
-        Text("· no git, so no worktree to choose", color = dim, fontSize = 12.5.sp)
-      }
-      PlaceKind.CHOICE -> {
-        Text("in", color = dim, fontSize = 12.5.sp)
-        // Two fixed choices: a segmented control ([j3.ui.choiceControl] gives pills for them).
-        PlaceSwitch(row.worktree) { wanted -> if (wanted != row.worktree) model.setWorktree(wanted) }
-        if (parts.from) {
-          Text("from", color = dim, fontSize = 12.5.sp)
-          val branches = listOf<String?>(null) + row.baseBranches
-          // The branches are a list that grows.
-          j3.ui.J3Select(
-            items = branches.map { it ?: CURRENT_BRANCH },
-            selected = branches.indexOf(row.baseBranch).coerceAtLeast(0),
-            onSelect = { index -> if (index in branches.indices && branches[index] != row.baseBranch) model.setBaseBranch(branches[index]) },
-            modifier = Modifier.widthIn(min = 140.dp, max = 240.dp), name = "base",
-          )
-        }
-        parts.on?.let { branch ->
-          Text("on", color = dim, fontSize = 12.5.sp)
-          Text(branch, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp, color = j3.ui.shadeColor(j3.ui.J3Palette.soft), maxLines = 1)
-        }
-      }
-    }
-  }
-}
-
-/** `This checkout | New worktree`: two halves in one outline, the chosen one filled. */
-@Composable
-private fun PlaceSwitch(worktree: Boolean, onChoose: (Boolean) -> Unit) {
-  val line = j3.ui.shadeColor(j3.ui.J3Palette.strongLine)
-  val shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp)
-  @Composable fun half(label: String, on: Boolean, tip: String, choose: Boolean) {
-    org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) {
-      Text(label, maxLines = 1, softWrap = false, fontSize = 12.5.sp, color = if (on) JewelTheme.globalColors.text.normal else j3.ui.shadeColor(j3.ui.J3Palette.soft),
-           modifier = Modifier.background(if (on) j3.ui.themeColor(j3.ui.ThemeKeys.SELECTION, j3.ui.J3Palette.selection) else androidx.compose.ui.graphics.Color.Transparent)
-             .clickable(enabled = !on) { onChoose(choose) }.padding(horizontal = 10.dp, vertical = 2.dp))
-    }
-  }
-  Row(Modifier.clip(shape).border(1.dp, line, shape).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
-    half(THIS_CHECKOUT, !worktree, "The agent works in the project folder itself", choose = false)
-    Box(Modifier.width(1.dp).fillMaxHeight().background(line))
-    half(NEW_WORKTREE, worktree, "The agent works in a worktree of its own, on a new branch", choose = true)
-  }
 }
 
 /**

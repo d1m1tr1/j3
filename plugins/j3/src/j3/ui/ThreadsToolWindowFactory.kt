@@ -415,6 +415,14 @@ internal class ThreadsController(private val project: Project, private val scope
     java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
   }
 
+  /** Adds a project in the [way] of [ADD_PROJECT_WAYS] that the form of a new thread offers: a folder, or a clone. On the UI thread. */
+  fun addProjectBy(way: String) {
+    when (ADD_PROJECT_WAYS.indexOf(way)) {
+      0 -> chooseFolder()
+      1 -> askForClone()
+    }
+  }
+
   /** Asks for a repository's address, says which folder it becomes, and clones it when the user agrees. */
   private fun askForClone() {
     if (cloner.notice.value?.let { it.problem == null } == true) {

@@ -114,6 +114,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       cancelClone = { project.service<j3.ui.ThreadsController>().cancelClone() },
       retryClone = { folder -> project.service<j3.ui.ThreadsController>().retryClone(folder) },
       startAfterClone = { folder, on, id -> project.service<j3.ui.ThreadsController>().setStartAfterClone(folder, on, id) },
+      addProject = { way -> project.service<j3.ui.ThreadsController>().addProjectBy(way) },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
@@ -147,9 +148,22 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   // The scripts of the folder may have changed while the user was in another window.
   val inFront = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
   LaunchedEffect(inFront) { if (inFront) model.reloadQuick() }
-  // A project that has had no thread yet, or whose folder a clone makes: the head, the box and what j3 found.
-  state.firstSteps?.let { first ->
-    FirstStepsTab(state, first, model, chooseFiles, tab)
+  val shows = tabShows(state.newThread, state.firstSteps != null, state.items.size, state.readProblem != null)
+  // Not known yet whether the thread has a message: the empty ground, as while it is read.
+  if (shows == TabShows.NOTHING) {
+    Box(Modifier.fillMaxSize())
+    return
+  }
+  // One box for the form and for the conversation: what it holds, and a message on its way out of it, stay when the
+  // form gives way with the first message.
+  val box = remember(model) {
+    androidx.compose.runtime.movableContentOf<BoxArgs> { args -> Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject) }
+  }
+  // A thread with no message: the form. Also for a project that has had no thread yet, and one whose folder a clone makes.
+  if (shows == TabShows.FORM) {
+    NewThreadForm(state, model, tab) {
+      box(BoxArgs(state, form = true, startAfterClone = { on -> state.firstSteps?.clone?.let { tab.startAfterClone(it.folder, on, model.threadId) } }))
+    }
     return
   }
   val sight = remember { ApprovalSight() }
@@ -356,7 +370,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
       }
     }
     // Asked again at the press itself: the card may have left the window since the last look.
-    Composer(state, model, chooseFiles, approvalSeenSince = { if (sight.seen() && windowInfo.isWindowFocused) seenSince else null })
+    box(BoxArgs(state, form = false, approvalSeenSince = { if (sight.seen() && windowInfo.isWindowFocused) seenSince else null }))
   }
   }
   }
@@ -369,7 +383,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
  * again from its branch, on a click. Either way the thread can be settled.
  */
 @Composable
-private fun GoneFolderBar(gone: GoneFolder, model: ChatViewModel, settle: (() -> Unit)?) {
+internal fun GoneFolderBar(gone: GoneFolder, model: ChatViewModel, settle: (() -> Unit)?) {
   val colors = JewelTheme.globalColors
   val red = j3.ui.shadeColor(j3.ui.J3Palette.red)
   val shape = RoundedCornerShape(10.dp)
@@ -710,17 +724,5 @@ private fun DocumentsCardView(block: ChatBlock.Documents, workDir: String?, tab:
   }
 }
 
-/** The new-thread tab of a project just added, as the boards `Main`, `Plain` and `Clone` draw it. */
-@Composable
-private fun FirstStepsTab(state: ChatState, first: FirstStepsState, model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)?, tab: ThreadTabActions) {
-  Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-    Column(Modifier.widthIn(max = 760.dp).fillMaxSize().padding(start = 32.dp, end = 32.dp, top = 28.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-      FirstStepsHead(first)
-      first.clone?.let { clone -> CloneCard(clone, cancel = tab.cancelClone, retry = { tab.retryClone(clone.folder) }) }
-      Composer(state, model, chooseFiles, startAfterClone = { on -> first.clone?.let { tab.startAfterClone(it.folder, on, model.threadId) } })
-      FirstStepsBlock(first, { model.initGit() }, tab.firstSteps)
-      Spacer(Modifier.weight(1f))
-      FirstStepsFoot(first)
-    }
-  }
-}
+/** What the box of a tab is given where it is drawn: in the [form], or under the conversation. */
+private class BoxArgs(val state: ChatState, val form: Boolean, val approvalSeenSince: () -> Long? = { null }, val startAfterClone: (Boolean) -> Unit = {})

@@ -186,8 +186,11 @@ fun headLead(clone: j3.projects.CloneTabState?, added: String?): String = when {
   else -> ""
 }
 
-/** The outline of the box of the prompt: the accent while the caret is in it ([focused]); null for the quiet line of the theme. */
-fun boxOutline(focused: Boolean): j3.ui.Shade? = if (focused) j3.ui.J3Palette.accent else null
+/**
+ * The outline of the box of the prompt: the accent while the caret is in it ([focused]); else the stronger line in
+ * the [form] of a new thread, as its board draws it, and null for the quiet line of the theme.
+ */
+fun boxOutline(focused: Boolean, form: Boolean = false): j3.ui.Shade? = if (focused) j3.ui.J3Palette.accent else if (form) j3.ui.J3Palette.strongLine else null
 
 /** The box of the prompt in numbers: the [radius] of its corners, its [padding], and the [gap] between its rows. */
 data class BoxLook(val radius: Int, val padding: Int, val gap: Int)

@@ -1,0 +1,140 @@
+package j3.ui.chat
+
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+import j3.ui.ProjectChoice
+import j3.ui.SCRATCH_PROJECT
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class NewThreadFormTest {
+  private fun thread(project: String = "/code/app", worktree: Boolean = false, base: String? = null) =
+    J3Thread("t", "New thread", project, "claude", null, ThreadState.IDLE, null, 1, 1, wantsWorktree = worktree, baseBranch = base)
+
+  private val switcher = listOf(ProjectChoice(null, "All projects", 3), ProjectChoice("/code/app", "app", 2), ProjectChoice(SCRATCH_PROJECT, "Scratch", 1))
+
+  private fun choices(thread: J3Thread, isRepository: Boolean = true, branches: List<String> = listOf("main", "release"), scratch: Boolean = false) =
+    newThreadChoices(thread, false, switcher, isRepository, branches, scratch, listOf("claude" to "Claude Code"))
+
+  @Test
+  fun `the heading names the project, and none for a thread without a project`() {
+    assertEquals("What should the agent do in j3?", formHeading("j3"))
+    assertEquals("What should the agent do?", formHeading(null))
+    assertEquals("What should the agent do?", formHeading(" "))
+  }
+
+  @Test
+  fun `the heading of a row is the name of its project, and none for No project`() {
+    assertEquals("app", projectNameOf(choices(thread())))
+    assertNull(projectNameOf(choices(thread(project = "/s/x"), scratch = true)))
+    assertNull(projectNameOf(null))
+  }
+
+  @Test
+  fun `the branch of a worktree is shown as it will be named from the prompt`() {
+    assertEquals("j3/…named from the prompt", branchPreview(""))
+    assertEquals("j3/…named from the prompt", branchPreview("  \n "))
+    assertEquals("j3/fix", branchPreview("Fix"))
+    assertEquals("j3/add-drag-and-drop-of-images-and-files", branchPreview("Add drag-and-drop of images and files onto the composer. Reuse the attach path"))
+    // The first line only.
+    assertEquals("j3/drop-images", branchPreview("Drop images\nonto the composer"))
+    assertEquals("j3/thread", branchPreview("?!…"))
+  }
+
+  @Test
+  fun `a thread without a project has its project in the row and nothing else`() {
+    assertEquals(WhereRow("No project", place = null, from = null, branch = null), whereRow(choices(thread(project = "/s/x"), scratch = true), null, "Fix the paste"))
+  }
+
+  @Test
+  fun `a folder that is no repository has no place to choose and no branch`() {
+    assertEquals(WhereRow("app", place = null, from = null, branch = null), whereRow(choices(thread(worktree = true), isRepository = false, branches = emptyList()), null, "Fix the paste"))
+  }
+
+  @Test
+  fun `This checkout says the branch it is on, and no branch of its own`() {
+    assertEquals(WhereRow("app", place = THIS_CHECKOUT, from = null, branch = null, on = "main"), whereRow(choices(thread()), "main", "Fix the paste"))
+  }
+
+  @Test
+  fun `a worktree says the branch it starts from and the branch it gets`() {
+    assertEquals(WhereRow("app", place = NEW_WORKTREE, from = "release", branch = "j3/fix-the-paste"), whereRow(choices(thread(worktree = true, base = "release")), "main", "Fix the paste"))
+    // No base chosen: the branch the checkout is on.
+    assertEquals(WhereRow("app", place = NEW_WORKTREE, from = "main", branch = "j3/…named from the prompt"), whereRow(choices(thread(worktree = true)), "main", ""))
+  }
+
+  @Test
+  fun `a detached checkout has no branch to say, and a worktree starts where it is`() {
+    assertEquals(WhereRow("app", place = THIS_CHECKOUT, from = null, branch = null), whereRow(choices(thread()), null, "Fix"))
+    assertEquals(WhereRow("app", place = NEW_WORKTREE, from = "where the checkout is", branch = "j3/fix"), whereRow(choices(thread(worktree = true)), null, "Fix"))
+  }
+
+  @Test
+  fun `the bases a worktree can start from are where the checkout is, then the branches`() {
+    assertEquals(listOf("where the checkout is", "main", "release"), baseChoices(choices(thread(worktree = true))))
+    assertEquals(1, baseChosen(choices(thread(worktree = true, base = "main"))))
+    assertEquals(0, baseChosen(choices(thread(worktree = true))))
+  }
+
+  @Test
+  fun `the project chooser lists the projects, No project last, and then the two ways to add one`() {
+    val entries = projectEntries(choices(thread()))
+    assertEquals(listOf("app", "No project", "Choose a folder…", "Clone from a URL…"), entries.labels)
+    assertEquals(2, entries.lineBefore)
+    assertEquals(0, entries.chosen)
+    assertEquals(ProjectPick.Project(SCRATCH_PROJECT), entries.pick(1))
+    assertEquals(ProjectPick.Add("Choose a folder…"), entries.pick(2))
+    assertEquals(ProjectPick.Add("Clone from a URL…"), entries.pick(3))
+    assertNull(entries.pick(4))
+    // The project the thread has is not picked again.
+    assertNull(entries.pick(0))
+  }
+
+  @Test
+  fun `Start can be pressed for a prompt or an attachment, in a thread that takes a message`() {
+    assertTrue(canStart("Fix", attachments = 0, canSend = true))
+    assertTrue(canStart("", attachments = 1, canSend = true))
+    assertFalse(canStart("  \n", attachments = 0, canSend = true))
+    assertFalse(canStart("Fix", attachments = 2, canSend = false))
+  }
+
+  @Test
+  fun `in the form Enter is a new line and Command-Enter starts, in a started thread Enter sends`() {
+    assertEquals(EnterDoes.NEW_LINE, enterDoes(form = true, command = false, shift = false, running = false, canSteer = false))
+    assertEquals(EnterDoes.SEND, enterDoes(form = true, command = true, shift = false, running = false, canSteer = false))
+    assertEquals(EnterDoes.NEW_LINE, enterDoes(form = true, command = false, shift = true, running = false, canSteer = false))
+    assertEquals(EnterDoes.SEND, enterDoes(form = false, command = false, shift = false, running = false, canSteer = false))
+    assertEquals(EnterDoes.NEW_LINE, enterDoes(form = false, command = false, shift = true, running = false, canSteer = false))
+    // In a started thread Command-Enter steers a running turn that takes it, and sends otherwise, as it did.
+    assertEquals(EnterDoes.STEER, enterDoes(form = false, command = true, shift = false, running = true, canSteer = true))
+    assertEquals(EnterDoes.SEND, enterDoes(form = false, command = true, shift = false, running = true, canSteer = false))
+    assertEquals(EnterDoes.SEND, enterDoes(form = false, command = true, shift = false, running = false, canSteer = false))
+  }
+
+  @Test
+  fun `the tab is the form until the thread has a message, and while a clone or the first steps are drawn`() {
+    assertEquals(TabShows.FORM, tabShows(row = choices(thread()), firstSteps = false, items = 0))
+    assertEquals(TabShows.CONVERSATION, tabShows(row = choices(thread()).copy(locked = true), firstSteps = false, items = 1))
+    assertEquals(TabShows.FORM, tabShows(row = null, firstSteps = true, items = 0))
+    // Not known yet whether the thread has started: the empty ground, not a conversation that goes again.
+    assertEquals(TabShows.NOTHING, tabShows(row = null, firstSteps = false, items = 0))
+    assertEquals(TabShows.CONVERSATION, tabShows(row = null, firstSteps = false, items = 3))
+    // A thread that could not be read says so, in the place of the conversation.
+    assertEquals(TabShows.CONVERSATION, tabShows(row = null, firstSteps = false, items = 0, problem = true))
+  }
+
+  @Test
+  fun `the tooltip of the agent button says the shortcut of its action when it has one`() {
+    assertEquals("Agent, model and effort (⇧⌘M)", pickerTip("⇧⌘M"))
+    assertEquals("Agent, model and effort", pickerTip(null))
+    assertEquals("Agent, model and effort", pickerTip(""))
+  }
+
+  @Test
+  fun `the words of the form are readable on their grounds in both themes`() {
+    for (dark in listOf(true, false)) for (ink in formInks(dark)) assertTrue(ink.readable || j3.ui.acceptedLow(ink, dark), "${if (dark) "dark" else "light"}: ${ink.line()}")
+  }
+}
