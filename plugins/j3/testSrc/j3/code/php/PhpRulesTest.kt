@@ -403,4 +403,15 @@ class PhpRulesTest {
     println("j3 nav php namespaces: a click among 12,000 namespaces of one file in $large ms (among 3,000: $small ms)")
     assertTrue(large <= maxOf(400, small * 12), "took $large ms against $small ms")
   }
+
+  @Test
+  fun `an arrow function's parameter given another value by taking a list apart loses its type`() {
+    val classes = "<?php\nclass A { function m() {} }\nclass B { function m() {} }\n"
+    val apart = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ([${d}x] = [new A]) ? ${d}x->m(1) : null;\n")
+    assertTrue(click(apart, "a.php", "m(1)", "m") is Resolution.Candidates)
+    val listed = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => (list(${d}y, ${d}x) = [1, new A]) ? ${d}x->m(2) : null;\n")
+    assertTrue(click(listed, "a.php", "m(2)", "m") is Resolution.Candidates)
+    val untouched = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ${d}x->m(3);\n")
+    assertEquals("a.php:3", place(click(untouched, "a.php", "m(3)", "m")))
+  }
 }

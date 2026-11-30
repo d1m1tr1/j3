@@ -117,8 +117,14 @@ fun tsConfigFor(file: String, configs: Map<String, TsPaths>): TsPaths? {
 private val CONDITIONS = setOf("types", "import", "module", "browser", "node", "default")
 private val REQUIRE_CONDITIONS = setOf("types", "require", "node", "default")
 
+/** What a condition that holds gives when it is written as null: the export is closed, and no later condition is looked at. */
+private const val CLOSED = "\u0000closed"
+
+private fun open(found: String?): String? = if (found == CLOSED) null else found
+
 private fun condition(value: Any?, depth: Int, holds: Set<String>): String? {
   if (depth > 8) return null
+  if (value == null) return CLOSED
   if (value is String) return value
   if (value is List<*>) return value.take(TARGETS_MAX).firstNotNullOfOrNull { condition(it, depth + 1, holds) }
   if (value is Map<*, *>) {
@@ -144,9 +150,9 @@ fun packageEntry(packageJson: String, subpath: String, require: Boolean = false)
   if ("exports" in root) {
     val exports = root["exports"]
     val keyed = exports is Map<*, *> && exports.keys.any { it is String && it.startsWith(".") }
-    if (!keyed) return if (subpath == ".") condition(exports, 0, order) else null
+    if (!keyed) return if (subpath == ".") open(condition(exports, 0, order)) else null
     val map = exports as Map<*, *>
-    if (subpath in map) return condition(map[subpath], 0, order)
+    if (subpath in map) return open(condition(map[subpath], 0, order))
     var best: String? = null
     var bestPrefix = -1
     var count = 0
@@ -157,7 +163,7 @@ fun packageEntry(packageJson: String, subpath: String, require: Boolean = false)
       val prefix = key.substring(0, star)
       val suffix = key.substring(star + 1)
       if (subpath.length < prefix.length + suffix.length || !subpath.startsWith(prefix) || !subpath.endsWith(suffix) || prefix.length <= bestPrefix) continue
-      val target = condition(value, 0, order) ?: continue
+      val target = open(condition(value, 0, order)) ?: continue
       best = target.replace("*", subpath.substring(prefix.length, subpath.length - suffix.length))
       bestPrefix = prefix.length
     }

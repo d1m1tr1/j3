@@ -328,4 +328,16 @@ class DiskRootTest {
     assertEquals(0, second.parsed)
     assertTrue(bytes / 1e6 / seconds > 0.5, "slower than 0.5 MB/s")
   }
+
+  @Test
+  fun `a root that is a link is not entered however its path is spelled`(@TempDir dir: Path) {
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    write(outside, "secret.go", "def OutsideMarker\n")
+    assumeTrue(link(dir.resolve("link"), outside))
+    for (spelled in listOf(dir.resolve("link"), dir.resolve("link").resolve("."), dir.resolve("x").resolve("..").resolve("link"))) {
+      assertEquals(emptyList<Listed>(), listDisk(spelled).files, "listed through $spelled")
+      assertNull(DiskReader(spelled, listOf("secret.go")).read("secret.go"), "read through $spelled")
+      assertEquals(emptyList<String>(), DiskReader(spelled, emptyList()).list(""))
+    }
+  }
 }

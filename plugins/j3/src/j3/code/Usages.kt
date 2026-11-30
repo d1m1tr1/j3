@@ -225,7 +225,8 @@ private fun means(views: List<IndexView>, path: String, symbols: FileSymbols, us
  */
 private fun otherNames(views: List<IndexView>, lang: Lang?, names: HashSet<String>, folds: Boolean): Boolean {
   val have = if (folds) names.mapTo(HashSet()) { asciiLower(it) } else names
-  repeat(ALIAS_ROUNDS) {
+  // One round more than names are followed through: if that one still finds a name, there may be more.
+  repeat(ALIAS_ROUNDS + 1) { round ->
     var grew = false
     for (view in views) for (path in view.paths()) {
       if (!sameFamily(langOf(path), lang)) continue
@@ -242,6 +243,7 @@ private fun otherNames(views: List<IndexView>, lang: Lang?, names: HashSet<Strin
       }
     }
     if (!grew) return true
+    if (round == ALIAS_ROUNDS) return false
   }
   return true
 }

@@ -668,7 +668,9 @@ private class PhpFile(private val text: String) {
       return
     }
     // An arrow function's parameter given another value: its stated type no longer says what it is.
-    if (inArrow && (arrowNames[name] ?: 0) > 0 && p(i + 1, '=')) arrowDecls[name]?.lastOrNull()?.let { if (it >= 0) decls[it] = decls[it].copy(type = null) }
+    // Standing as an element of a list (`[$x] = …`, `list($y, $x) = …`) it may be given one too.
+    val element = (p(i - 1, '[') || p(i - 1, ',') || p(i - 1, '(')) && (p(i + 1, ']') || p(i + 1, ',') || p(i + 1, ')'))
+    if (inArrow && (arrowNames[name] ?: 0) > 0 && (p(i + 1, '=') || element)) arrowDecls[name]?.lastOrNull()?.let { if (it >= 0) decls[it] = decls[it].copy(type = null) }
     if (p(i - 1, '$') || (inArrow && (arrowNames[name] ?: 0) > 0)) return
     val function = funcs.lastOrNull() ?: fileFrame
     val names = function.names!!

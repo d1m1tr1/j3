@@ -44,14 +44,33 @@ class CodeIndexServiceTest {
   /** The disk as a git listing would give it: every file with the id of its content, and nothing dirty. Remembers which roots were listed. */
   private class Tracked(val dirty: (String) -> Set<String> = { emptySet() }) : RootFiles {
     val listed: MutableList<String> = Collections.synchronizedList(ArrayList())
+
+    /** Git's id of a file where it is not that of what the file holds now (a dirty file keeps the id of what was committed). */
+    val committed = HashMap<String, String>()
+
+    /** Files (by their whole paths) that cannot be read just now. */
+    val unreadable = HashSet<String>()
+
+    /** What listing a root throws, once. */
+    var failing: RuntimeException? = null
+
     override fun list(root: String): RootListing {
       listed += root
+      failing?.let {
+        failing = null
+        throw it
+      }
       val walked = listDisk(Path.of(root))
-      val files = walked.files.map { if (it.link) it else it.copy(blob = Files.readString(Path.of(root, it.relative)).hashCode().toString()) }
+      val files = walked.files.map { if (it.link) it else it.copy(blob = committed["$root/${it.relative}"] ?: Files.readString(Path.of(root, it.relative)).hashCode().toString()) }
       return RootListing(files, walked.complete, dirty(root))
     }
 
-    override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader = DiskFiles.reader(root, listed, limits)
+    override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader {
+      val real = DiskFiles.reader(root, listed, limits)
+      return object : RootReader by real {
+        override fun read(relative: String): String? = if ("$root/$relative" in unreadable) null else real.read(relative)
+      }
+    }
   }
 
   private val now = AtomicLong(1_000_000)
@@ -364,12 +383,14 @@ class CodeIndexServiceTest {
     for (i in 1..40) write(repo, "pkg$i/f.go", "package pkg$i\n\nfunc F$i() {}\n")
     write(lib, "x/x.go", "package x\n\nfunc Hello() {}\n")
     val pool = Executors.newFixedThreadPool(4)
+    val callers = ConcurrentHashMap.newKeySet<Thread>()
     val running = ConcurrentHashMap<String, AtomicInteger>()
     val overlaps = AtomicInteger()
     val builds = AtomicInteger()
     val files = object : RootFiles {
       override fun list(root: String): RootListing {
         if (running.getOrPut(root) { AtomicInteger() }.incrementAndGet() > 1) overlaps.incrementAndGet()
+        if (Thread.currentThread() in callers) overlaps.addAndGet(1_000)
         builds.incrementAndGet()
         try {
           Thread.sleep(1)
@@ -382,13 +403,30 @@ class CodeIndexServiceTest {
 
       override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader = DiskFiles.reader(root, listed, limits)
     }
-    val service = CodeIndexService(plain(repo, lib), { System.currentTimeMillis() }, pool, files)
+    // Within one reading files are parsed one after another: two parses of one root at a time are two readings of it.
+    val parsing = ConcurrentHashMap<Boolean, AtomicInteger>()
+    val watched: (String) -> LanguageParser? = { name ->
+      parserFor(name)?.let { real ->
+        LanguageParser { text, file ->
+          val counter = parsing.getOrPut(file.startsWith("x/")) { AtomicInteger() }
+          if (counter.incrementAndGet() > 1) overlaps.incrementAndGet()
+          try {
+            real.parse(text, file)
+          }
+          finally {
+            counter.decrementAndGet()
+          }
+        }
+      }
+    }
+    val service = CodeIndexService(plain(repo, lib), { System.currentTimeMillis() }, pool, files, parserOf = watched)
     val errors: MutableList<String> = Collections.synchronizedList(ArrayList())
     val clicks = AtomicInteger()
     try {
       val clickers = (1..8).map { worker ->
         Thread {
           try {
+            callers += Thread.currentThread()
             repeat(150) {
               val views = service.readyViews(repo.toString()).get(20, TimeUnit.SECONDS)
               if (views.map { it.root } != listOf(repo.toString(), lib.toString())) errors += "views ${views.map { it.root }}"
@@ -431,7 +469,7 @@ class CodeIndexServiceTest {
       while (service.busy() && System.currentTimeMillis() < until) Thread.sleep(5)
       assertFalse(service.busy())
       assertEquals(emptyList<String>(), errors.take(5))
-      assertEquals(0, overlaps.get(), "two readings of one root never run at the same time")
+      assertEquals(0, overlaps.get(), "two readings of one root never run at the same time, and none on a thread that clicks")
       assertEquals(1_200, clicks.get())
       assertEquals(1, service.view(repo.toString())!!.named("helper60").size, "the last text written is the one indexed in the end")
       assertTrue(service.view(repo.toString())!!.named("helper59").isEmpty())
@@ -440,5 +478,138 @@ class CodeIndexServiceTest {
     finally {
       pool.shutdownNow()
     }
+  }
+
+  private fun tree(main: Path, tree: Path): () -> List<CodeRoot> =
+    { listOf(CodeRoot(main.toString(), "/project", null, null), CodeRoot(tree.toString(), "/project", "t1", main.toString())) }
+
+  @Test
+  fun `a worktree asked for while its main checkout is being read is read after it, and not at all once it is forgotten`(@TempDir dir: Path) {
+    val main = root(dir, "api")
+    val worktree = root(dir, "worktrees/t1")
+    write(main, "a.go", "package a\n\nfunc A() {}\n")
+    write(worktree, "a.go", "package a\n\nfunc A() {}\n")
+    val manual = Manual()
+    val files = Tracked()
+    val service = CodeIndexService(tree(main, worktree), now::get, manual, files, parserOf = counting)
+    val waiting = service.ready(worktree.toString())
+    service.refresh(main.toString())
+    manual.run()
+    assertEquals(worktree.toString(), waiting.get(1, TimeUnit.SECONDS).root)
+    assertEquals(listOf("a.go"), parsed, "read once, by the main checkout; the worktree shares it")
+    assertEquals(listOf(main.toString(), worktree.toString()), files.listed)
+
+    val again = Tracked()
+    val second = CodeIndexService(tree(main, worktree), now::get, manual, again)
+    val lost = second.ready(worktree.toString())
+    second.refresh(main.toString())
+    second.forget(worktree.toString())
+    assertTrue(lost.isCompletedExceptionally)
+    manual.run()
+    assertNull(second.view(worktree.toString()), "what was forgotten is not started again by the root it waited for")
+    assertEquals(listOf(main.toString()), again.listed)
+    assertNotNull(second.view(main.toString()))
+  }
+
+  @Test
+  fun `a root that cannot be listed still answers, and a root taken away before its reading began is not read`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    write(repo, "a.go", "package a\n\nfunc A() {}\n")
+    val manual = Manual()
+    for (thrown in listOf(java.util.concurrent.CancellationException("stopped"), IllegalStateException("no disk"))) {
+      val files = Tracked()
+      files.failing = thrown
+      val service = CodeIndexService(plain(repo), now::get, manual, files)
+      val waiting = service.ready(repo.toString())
+      manual.run()
+      assertTrue(waiting.isDone && !waiting.isCompletedExceptionally, "those who wait are answered, with nothing: $thrown")
+      assertTrue(waiting.get().paths().isEmpty())
+      assertTrue(service.status(repo.toString()).failed)
+      service.refresh(repo.toString(), force = true)
+      manual.run()
+      assertEquals(1, service.view(repo.toString())!!.named("A").size, "the next reading is a whole one")
+      assertFalse(service.status(repo.toString()).failed)
+    }
+
+    val current = ArrayList(plain(repo)())
+    val files = Tracked()
+    val service = CodeIndexService({ current.toList() }, now::get, manual, files)
+    val waiting = service.ready(repo.toString())
+    current.clear()
+    manual.run()
+    assertEquals(emptyList<String>(), files.listed, "no longer a root when its turn came: not listed")
+    assertTrue(waiting.isCompletedExceptionally)
+    assertNull(service.view(repo.toString()))
+  }
+
+  @Test
+  fun `ten seconds count from when a reading began, not from when it was asked for`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    write(repo, "a.go", "package a\n\nfunc A() {}\n")
+    val manual = Manual()
+    val service = CodeIndexService(plain(repo), now::get, manual)
+    service.refresh(repo.toString())
+    now.addAndGet(20_000)
+    manual.run()
+    now.addAndGet(1_000)
+    service.refresh(repo.toString())
+    assertEquals(0, manual.waiting(), "one second after a reading that began late")
+    now.addAndGet(9_000)
+    service.refresh(repo.toString())
+    assertEquals(1, manual.waiting())
+  }
+
+  @Test
+  fun `a file a worktree shared and then half wrote keeps its names, and a parse that is not of the committed text is not shared`(@TempDir dir: Path) {
+    val main = root(dir, "api")
+    val worktree = root(dir, "worktrees/t1")
+    val clean = "package a\n\nfunc A() {}\n\nfunc B() {}\n"
+    write(main, "a.go", clean)
+    write(worktree, "a.go", clean)
+    val manual = Manual()
+    val dirty = HashSet<String>()
+    val files = Tracked { root -> if (root == worktree.toString()) dirty.toSet() else emptySet() }
+    val service = CodeIndexService(tree(main, worktree), now::get, manual, files, parserOf = counting)
+    service.ready(worktree.toString())
+    manual.run()
+    assertEquals(1, parsed.size)
+    write(worktree, "a.go", "package a\n\nfunc A() {}\n\nfunc X() {\n")
+    dirty += "a.go"
+    files.committed["$worktree/a.go"] = clean.hashCode().toString()
+    now.addAndGet(11_000)
+    service.refresh(worktree.toString())
+    manual.run()
+    val view = service.view(worktree.toString())!!
+    assertEquals(1, view.named("X").size)
+    assertEquals(1, view.named("B").size, "the names of the clean text it shared a moment ago stay for a minute")
+    assertEquals(worktree.toString(), view.named("B").single().root)
+    now.addAndGet(61_000)
+    service.refresh(worktree.toString())
+    manual.run()
+    assertTrue(service.view(worktree.toString())!!.named("B").isEmpty())
+
+    // The main checkout's file was parsed while it was changed, then put back, and could not be read again: its parse is not the committed text's.
+    val base = root(dir, "base")
+    val other = root(dir, "worktrees/t2")
+    write(base, "a.go", "package a\n\nfunc Changed() {}\n")
+    write(other, "a.go", clean)
+    val baseDirty = HashSet<String>(listOf("a.go"))
+    val tracked = Tracked { root -> if (root == base.toString()) baseDirty.toSet() else emptySet() }
+    tracked.committed["$base/a.go"] = clean.hashCode().toString()
+    val second = CodeIndexService(tree(base, other), now::get, manual, tracked)
+    second.refresh(base.toString())
+    manual.run()
+    assertEquals(1, second.view(base.toString())!!.named("Changed").size)
+    write(base, "a.go", clean)
+    baseDirty.clear()
+    tracked.unreadable += "$base/a.go"
+    second.refresh(base.toString(), force = true)
+    manual.run()
+    assertEquals(1, second.view(base.toString())!!.named("Changed").size, "what could not be read stays as it was known")
+    second.ready(other.toString())
+    manual.run()
+    val shared = second.view(other.toString())!!
+    assertTrue(shared.named("Changed").isEmpty(), "the worktree's own text is read instead")
+    assertEquals(1, shared.named("B").size)
   }
 }

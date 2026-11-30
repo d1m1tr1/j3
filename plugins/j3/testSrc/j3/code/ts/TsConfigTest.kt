@@ -53,6 +53,8 @@ class TsConfigTest {
     assertEquals("./fallback.js", packageEntry("{\"exports\": {\".\": {\"default\": \"./fallback.js\", \"import\": \"./esm.js\"}}}", "."))
     assertNull(packageEntry("{\"exports\": {\".\": {\"import\": \"./esm.js\"}}}", ".", require = true), "what is said for import only is not what a require gets")
     assertNull(packageEntry("{\"exports\": {\".\": {\"require\": \"./cjs.js\"}}}", "."))
+    assertNull(packageEntry("{\"exports\": {\".\": {\"default\": null, \"require\": \"./cjs.js\"}}}", ".", require = true), "a condition that holds and gives nothing closes the export")
+    assertEquals("./cjs.js", packageEntry("{\"exports\": {\".\": {\"import\": null, \"require\": \"./cjs.js\"}}}", ".", require = true))
     assertEquals("./n/c.js", packageEntry("{\"exports\": {\".\": {\"node\": {\"import\": \"./n/e.js\", \"require\": \"./n/c.js\"}}}}", ".", require = true))
     assertEquals("./n/i.js", packageEntry("{\"exports\": {\".\": {\"node\": {\"default\": \"./n/i.js\"}}}}", "."))
     assertEquals("./a.js", packageEntry("{\"exports\": {\".\": [{\"unknown\": 1}, \"./a.js\"]}}", "."))

@@ -30,7 +30,9 @@ class DiskListing(val files: List<Listed>, val complete: Boolean)
  * The walk stops after [limit] files or [limit] folders and then says it is not complete. A listing through git
  * (tracked and untracked files with their blob ids) gives the same shape with more in it.
  */
-fun listDisk(root: Path, limit: Int = 200_000): DiskListing {
+fun listDisk(given: Path, limit: Int = 200_000): DiskListing {
+  // A link spelled `link/.` is the link all the same.
+  val root = given.toAbsolutePath().normalize()
   val out = ArrayList<Listed>()
   if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return DiskListing(out, true)
   var complete = true
@@ -93,7 +95,10 @@ private fun inside(root: Path, relative: String, file: Boolean): Path? {
  * Reads inside [root] only: never a link, never through a linked folder, never a path that steps out, nothing over
  * the size cap. [listed] are the root's files as its listing gave them; [find] answers from them without a walk.
  */
-class DiskReader(private val root: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits()) : RootReader {
+class DiskReader(given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits()) : RootReader {
+  /** However it was spelled (`link/.` is the link all the same). */
+  private val root: Path = given.toAbsolutePath().normalize()
+
   /** The root's real path as it was when this reader was made; null when the root is a link or is not there. */
   private val realRoot: Path? = try {
     if (Files.isSymbolicLink(root)) null else root.toRealPath()

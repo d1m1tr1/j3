@@ -279,4 +279,19 @@ class UsagesTest {
     assertTrue(some.cut)
     assertEquals(listOf("a/f2.go", "a/f3.go"), some.groups.map { it.relative })
   }
+
+  @Test
+  fun `a name passed on more often than is followed is never silently missed`() {
+    val files = HashMap<String, String>()
+    files["a0.ts"] = "export function f0() {}\n"
+    for (i in 1..5) files["a$i.ts"] = "export { f${i - 1} as f$i } from './a${i - 1}'\n"
+    files["a6.ts"] = "import { f5 as f6 } from './a5'\nf6()\n"
+    // The files in an order that finds one name a round, whatever the index's own order is.
+    val inner = indexOfTexts("/p", files) { TsParser }
+    val backwards = object : IndexView by inner {
+      override fun paths(): Collection<String> = inner.paths().sortedDescending()
+    }
+    val result = usages(listOf(backwards), Target("/p", "a0.ts", inner.named("f0").single().decl))
+    assertTrue(result.partial || "a6.ts:2" in places(result, true), "neither found nor said: ${places(result, true)}")
+  }
 }

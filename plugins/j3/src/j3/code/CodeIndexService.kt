@@ -44,7 +44,13 @@ object DiskFiles : RootFiles {
  *
  * Only folders that [roots] names are ever listed or read, each through [files]. Every method may be called from
  * any thread and none of them waits for a build. What [view] gives is an immutable value: a click reads one
- * consistent state however many refreshes pass meanwhile. Listeners are called on the dispatcher's threads.
+ * consistent state however many refreshes pass meanwhile. [dispatcher] must run what it is given on another thread
+ * than the caller's. Listeners are called on the thread that brought the change about: a thread of the dispatcher,
+ * or the caller of [refresh] or [forget]; one that draws goes to its own thread itself.
+ *
+ * Bounds that are not strict: a root being read is kept until its reading is done, so more than [maxRoots] can be
+ * held while many are read at once; and a reading that was told to end goes on to the end of the file it is at,
+ * beside a new reading of the same root should one be asked for at that moment (its result is thrown away).
  */
 class CodeIndexService(
   private val roots: () -> List<CodeRoot>,
@@ -65,6 +71,8 @@ class CodeIndexService(
     var state: IndexState? = null
     var view: IndexView? = null
     var blobs: Map<String, String> = emptyMap()
+    var stamps: Map<String, FileStamp> = emptyMap()
+    var shared: Set<String> = emptySet()
     var dirty: Set<String>? = null
     var running: Job? = null
     var again = false
@@ -78,7 +86,7 @@ class CodeIndexService(
     val waiters = ArrayList<CompletableFuture<IndexView>>()
 
     /** Worktrees that wait for this root, their main checkout, to be read first. */
-    val after = LinkedHashSet<String>()
+    val after = LinkedHashSet<Entry>()
 
     @Volatile
     var done = 0
@@ -88,9 +96,15 @@ class CodeIndexService(
   }
 
   /** What a worktree needs of its main checkout, taken in one piece. */
-  private class Base(val state: IndexState, val blobs: Map<String, String>, val dirty: Set<String>?)
+  private class Base(val state: IndexState, val blobs: Map<String, String>, val stamps: Map<String, FileStamp>, val dirty: Set<String>?)
 
-  private class Built(val state: IndexState, val view: IndexView, val blobs: Map<String, String>, val dirty: Set<String>?, val counts: Map<Lang, Int>, val failed: Boolean)
+  private class Built(
+    val state: IndexState, val view: IndexView, val blobs: Map<String, String>, val stamps: Map<String, FileStamp>, val shared: Set<String>, val dirty: Set<String>?,
+    val counts: Map<Lang, Int>,
+  )
+
+  /** What is left to do for a root that was dropped, taken from its entry in one piece. */
+  private class Dropped(val root: String, val waiters: List<CompletableFuture<IndexView>>, val after: List<Entry>)
 
   private val lock = Any()
   private val entries = HashMap<String, Entry>()
@@ -106,24 +120,32 @@ class CodeIndexService(
     return entry
   }
 
+  /** Must hold [lock]. Ends what [entry] was doing and takes those who wait on it. */
+  private fun detach(entry: Entry): Dropped {
+    entry.running?.cancelled = true
+    val dropped = Dropped(entry.root, ArrayList(entry.waiters), ArrayList(entry.after))
+    entry.waiters.clear()
+    entry.after.clear()
+    return dropped
+  }
+
   /** Must hold [lock]. Drops the least recently used roots beyond the bound; one that is being read is kept until it is done. Gives those dropped. */
-  private fun trim(): List<Entry> {
-    val dropped = ArrayList<Entry>()
+  private fun trim(): List<Dropped> {
+    val dropped = ArrayList<Dropped>()
     while (entries.size > maxOf(1, maxRoots)) {
       val oldest = entries.values.filter { it.running == null }.minByOrNull { it.used } ?: break
       entries.remove(oldest.root)
-      dropped += oldest
+      dropped += detach(oldest)
     }
     return dropped
   }
 
   /** Outside [lock]: those who waited for a dropped root learn it, and worktrees that waited for it are read without it. */
-  private fun release(dropped: List<Entry>) {
-    for (entry in dropped) {
-      entry.running?.cancelled = true
-      for (waiter in entry.waiters) waiter.completeExceptionally(CancellationException("the index of ${entry.root} was dropped"))
-      for (root in entry.after) refresh(root, force = true)
-      changed(entry.root)
+  private fun release(dropped: List<Dropped>) {
+    for (one in dropped) {
+      for (waiter in one.waiters) waiter.completeExceptionally(CancellationException("the index of ${one.root} was dropped"))
+      for (waiting in one.after) start(waiting.root, force = true, expected = waiting)
+      changed(one.root)
     }
   }
 
@@ -148,13 +170,17 @@ class CodeIndexService(
    * last reading began [refreshEvery] milliseconds ago or longer. While a reading runs, a forced call has it run
    * once more afterwards. False when the root is not among the roots; nothing is read then.
    */
-  fun refresh(root: String, force: Boolean = false): Boolean {
+  fun refresh(root: String, force: Boolean = false): Boolean = start(root, force, null)
+
+  /** As [refresh]; with [expected], only when the root's entry is still that one: what was forgotten meanwhile is not started again. */
+  private fun start(root: String, force: Boolean, expected: Entry?): Boolean {
     val all = roots()
     val known = all.firstOrNull { it.root == root } ?: return false
     val job = Job()
     val entry: Entry
-    val dropped: List<Entry>
+    val dropped: List<Dropped>
     synchronized(lock) {
+      if (expected != null && entries[root] !== expected) return false
       entry = touch(root)
       // A worktree's main checkout is in use as long as the worktree is.
       known.mainCheckout?.let { base -> entries[base]?.used = ++tick }
@@ -244,8 +270,8 @@ class CodeIndexService(
 
   /** Drops the index of [root] and ends its reading: for a root that was detached. */
   fun forget(root: String) {
-    val entry = synchronized(lock) { entries.remove(root) } ?: return
-    release(listOf(entry))
+    val dropped = synchronized(lock) { entries.remove(root)?.let { detach(it) } } ?: return
+    release(listOf(dropped))
   }
 
   /** Drops every root that is no longer among the roots. */
@@ -256,6 +282,12 @@ class CodeIndexService(
   }
 
   private fun run(known: CodeRoot, entry: Entry, job: Job) {
+    // A root taken away while its reading waited for a thread is not read.
+    if (roots().none { it.root == known.root }) {
+      forget(known.root)
+      return
+    }
+    synchronized(lock) { if (entries[entry.root] === entry && !job.cancelled) entry.lastStarted = clock() }
     var built: Built? = null
     var error: Throwable? = null
     try {
@@ -285,9 +317,9 @@ class CodeIndexService(
       base = touch(baseRoot)
       entry.used = ++tick
       val state = base.state
-      if (state != null) return Base(state, base.blobs, base.dirty)
+      if (state != null) return Base(state, base.blobs, base.stamps, base.dirty)
       if (base.running != null) {
-        base.after += entry.root
+        base.after += entry
         entry.running = null
         return WAIT
       }
@@ -305,7 +337,7 @@ class CodeIndexService(
     }
     finish(base, baseJob, built, error)
     val state = built?.state ?: return null
-    return Base(state, built.blobs, built.dirty)
+    return Base(state, built.blobs, built.stamps, built.dirty)
   }
 
   private fun stop(job: Job) {
@@ -313,16 +345,43 @@ class CodeIndexService(
   }
 
   private fun build(root: String, entry: Entry, job: Job, base: Base?): Built {
-    val previous = synchronized(lock) { entry.state }
+    var previous: IndexState?
+    val wasShared: Set<String>
+    synchronized(lock) {
+      previous = entry.state
+      wasShared = entry.shared
+    }
     stop(job)
     val listing = files.list(root)
     stop(job)
     val blobs = HashMap<String, String>()
-    for (file in listing.files) if (!file.link && file.blob != null) blobs[file.relative] = file.blob
+    val stamps = HashMap<String, FileStamp>()
+    for (file in listing.files) {
+      if (file.link || file.blob == null) continue
+      blobs[file.relative] = file.blob
+      stamps[file.relative] = FileStamp(file.size, file.modified, file.blob)
+    }
     var shared: Set<String> = emptySet()
     if (base != null && base.dirty != null && listing.dirty != null) {
       val baseIndex = base.state.index
-      shared = sharedWithBase(base.blobs, base.dirty, blobs, listing.dirty).filterTo(HashSet()) { baseIndex.entry(it)?.stamp?.blob == blobs[it] }
+      // Shared is only what the main checkout parsed from the very file its listing names: one it could not read again keeps an older parse, which is not the committed text's.
+      shared = sharedWithBase(base.blobs, base.dirty, blobs, listing.dirty).filterTo(HashSet()) {
+        val held = baseIndex.entry(it)
+        held != null && held.stamp == base.stamps[it]
+      }
+    }
+    val before = previous
+    if (base != null && before != null) {
+      // A file the worktree shared until now and has changed: the names of its last clean parse are the main checkout's (ruling 9).
+      val seeds = ArrayList<FileEntry>()
+      val clean = HashMap(before.seenClean)
+      for (path in wasShared) {
+        if (path in shared || before.index.entry(path) != null) continue
+        val held = base.state.index.entry(path) ?: continue
+        seeds += held.copy(stamp = NEVER_READ)
+        base.state.seenClean[path]?.let { clean[path] = it }
+      }
+      if (seeds.isNotEmpty()) previous = IndexState(applyParsed(before.index, seeds, emptyList()), clean, before.skipped, before.parsed)
     }
     val own = if (shared.isEmpty()) listing.files else listing.files.filter { it.relative !in shared }
     val bounds = if (shared.isEmpty()) limits else limits.copy(maxFiles = maxOf(0, limits.maxFiles - shared.size))
@@ -353,16 +412,16 @@ class CodeIndexService(
     for (lang in INDEXED_LANGUAGES) counts[lang] = 0
     for (path in view.paths()) langOf(path)?.let { lang -> counts[lang]?.let { counts[lang] = it + 1 } }
     entry.done = entry.total
-    return Built(state, view, blobs, listing.dirty, counts, false)
+    return Built(state, view, blobs, stamps, shared, listing.dirty, counts)
   }
 
   /** The end of a reading, whatever it came to: its result is taken, those who wait are answered, and what was asked for meanwhile is started. */
   private fun finish(entry: Entry, job: Job, built: Built?, error: Throwable?) {
     val waiters: List<CompletableFuture<IndexView>>
-    val after: List<String>
+    val after: List<Entry>
     val again: Boolean
     val view: IndexView?
-    val dropped: List<Entry>
+    val dropped: List<Dropped>
     val live: Boolean
     synchronized(lock) {
       live = entries[entry.root] === entry && !job.cancelled
@@ -371,6 +430,8 @@ class CodeIndexService(
         entry.state = built.state
         entry.view = built.view
         entry.blobs = built.blobs
+        entry.stamps = built.stamps
+        entry.shared = built.shared
         entry.dirty = built.dirty
         entry.counts = built.counts
         entry.skipped = built.state.skipped
@@ -379,7 +440,8 @@ class CodeIndexService(
         entry.capped = capped
         entry.failed = false
       }
-      else if (live && error != null && error !is CancellationException) {
+      else if (live) {
+        // Whatever ended it (an error, the disk saying no), those who wait must be answered.
         entry.failed = true
         // A root that cannot be read still answers: with what it had, or with nothing.
         if (entry.view == null) {
@@ -389,7 +451,7 @@ class CodeIndexService(
         }
       }
       view = if (live) entry.view else null
-      waiters = if (view != null || !live) ArrayList(entry.waiters).also { entry.waiters.clear() } else emptyList()
+      waiters = ArrayList(entry.waiters).also { entry.waiters.clear() }
       after = ArrayList(entry.after).also { entry.after.clear() }
       again = live && entry.again
       entry.again = false
@@ -401,8 +463,8 @@ class CodeIndexService(
     }
     release(dropped)
     changed(entry.root)
-    for (root in after) refresh(root, force = true)
-    if (again) refresh(entry.root, force = true)
+    for (waiting in after) start(waiting.root, force = true, expected = waiting)
+    if (again) start(entry.root, force = true, expected = entry)
   }
 
   companion object {
@@ -414,5 +476,8 @@ class CodeIndexService(
 
     private const val PROGRESS_EVERY = 50
     private val WAIT = Any()
+
+    /** The stamp of an entry that must be read whatever the file looks like. */
+    private val NEVER_READ = FileStamp(-2, -2, null)
   }
 }
