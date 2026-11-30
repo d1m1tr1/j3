@@ -123,6 +123,7 @@ internal class DevCommands : ProjectActivity {
           "p8d waiting" -> p8dWaiting(project)
           "p8d notes" -> p8dNotes(project)
           "p8d send" -> p8dSend(project)
+          "p8d ask" -> p8dAsk(project)
           "plan-question" -> planQuestion(project)
           "wheel" -> wheel(project)
           "welcome" -> {
@@ -5976,5 +5977,57 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev p8d send: board[$board] list=${targets.map { if (it.threadId == null) "new" else it.note.ifEmpty { "-" } }} listed=${targets.size} settledListed=${targets.any { it.threadId == settled.id }} " +
              "otherProjectListed=${targets.any { it.threadId == elsewhere.id }} added=$added turn=${quote.turn} nothingSentBeforeSend=$nothingSent boxAfterSend=${j3.sessions.ThreadQuotes.shared.of(to.id).size} " +
              "messageQuotes=${message.quotes.size} linksInReceiver=${links(to.id)} linksInSender=${links(from.id)}")
+  }
+
+  /**
+   * `p8d ask`: V.5. State 3 of the board `SendToThread` drawn off screen with its own words (`p8d-ask-board.png`):
+   * the answer of another thread, offered back, and the line of an offer that was used. Then with two Replay
+   * threads of the dev repository: a question of the first is put into the box of the second
+   * (`dev-frame-p8d-ask-box.png`); the dev command presses that box's send as the user would; when the turn has
+   * ended the first thread has the offer (`dev-frame-p8d-ask-offer.png`); `Send answer back` puts the answer into the
+   * first thread's box, unsent (`dev-frame-p8d-ask-back.png`). The line counts what was offered, put back and sent;
+   * no word of either conversation is in it.
+   */
+  private suspend fun p8dAsk(project: Project) {
+    val offered = TranscriptItem.AnswerOffer("offer-q", "b", "Tidy routes", 9, "The routes are fine.", "Fix paste")
+    val board = p8dSheet("ask-board", 400) {
+      p8dHead("3 · Ask another thread: its next answer is offered back")
+      j3.ui.chat.AnswerOfferCard(offered, {}, {})
+      j3.ui.chat.AnswerOfferCard(offered.copy(state = j3.sessions.OFFER_USED), {}, {})
+    }
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p8d ask: board[$board] not the dev repository, no thread was made")
+      return
+    }
+    val sessions = ThreadSessions.getInstance()
+    val boxes = j3.sessions.ThreadQuotes.shared
+    val asker = p7lThread(project, "Fix paste")
+    val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+    sessions.get(asker.id).sentToAgent = { sent += it }
+    sessions.get(asker.id).send("markdown")
+    val other = p7lThread(project, "Tidy routes")
+    sessions.get(other.id).send("markdown")
+    val said = sessions.store.transcript(asker.id).filterIsInstance<TranscriptItem.AgentMessage>().last()
+    val ask = j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), asker.id, sessions.store.get(asker.id)!!.title, 1, said.text, ask = true)
+    boxes.add(other.id, ask)
+    delay(2500)
+    frame(project, "p8d-ask-box", quiet = true)
+    val before = sent.size
+    // The user's own send of that box.
+    sessions.get(other.id).send(j3.agents.Message("markdown", quotes = boxes.take(other.id)))
+    delay(500)
+    val offers = sessions.store.transcript(asker.id).filterIsInstance<TranscriptItem.AnswerOffer>()
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(asker.id), true) }
+    delay(2500)
+    frame(project, "p8d-ask-offer", quiet = true)
+    val back = offers.firstOrNull()?.let { withContext(Dispatchers.IO) { j3.sessions.settleOffer(sessions.store, boxes, asker.id, it.key, used = true) } }
+    val again = offers.firstOrNull()?.let { withContext(Dispatchers.IO) { j3.sessions.settleOffer(sessions.store, boxes, asker.id, it.key, used = true) } }
+    delay(2000)
+    frame(project, "p8d-ask-back", quiet = true)
+    LOG.info("j3 dev p8d ask: board[$board] offers=${offers.size} offeredState=${offers.firstOrNull()?.state} turnOfAnswer=${offers.firstOrNull()?.turn} sendAnswerBack=$back secondPress=$again " +
+             "blocksInAskersBox=${boxes.of(asker.id).size} stateNow=${sessions.store.transcript(asker.id).filterIsInstance<TranscriptItem.AnswerOffer>().firstOrNull()?.state} " +
+             "sentToAskersAgentSince=${sent.size - before}")
+    boxes.forget(asker.id)
   }
 }

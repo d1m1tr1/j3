@@ -869,6 +869,17 @@ class ChatViewModel(
   /** What this thread's project is called; null for a thread with no project. */
   fun projectName(): String? = projectOfThread()?.trimEnd('/')?.substringAfterLast('/')
 
+  /**
+   * `Send answer back`: puts the answer of the offer [key] into this thread's message box as a quoted block, and
+   * the offer is used. Nothing is sent. `Dismiss` ([dismissOffer]) ends the offer with nothing. Either only once:
+   * an offer that is no longer open does nothing. They write the thread's log: off the caller's thread.
+   */
+  fun sendAnswerBack(key: String): Job = scope.launch(Dispatchers.IO) { settleOffer(key, used = true) }
+
+  fun dismissOffer(key: String): Job = scope.launch(Dispatchers.IO) { settleOffer(key, used = false) }
+
+  internal fun settleOffer(key: String, used: Boolean): Boolean = j3.sessions.settleOffer(store, quotes, threadId, key, used)
+
   /** The press of `×` on a quoted block of the box: it goes with no message. */
   fun removeQuote(id: String) = quotes.remove(threadId, id)
 

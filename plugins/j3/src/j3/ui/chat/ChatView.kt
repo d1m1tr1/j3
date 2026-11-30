@@ -492,6 +492,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
                                 else Text(styled(item.text), color = colors.text.info)
     is TranscriptItem.Cut -> CutView(item, model)
     is TranscriptItem.RunYourself -> RunYourselfView(item, model)
+    is TranscriptItem.AnswerOffer -> AnswerOfferCard(item, onBack = { model.sendAnswerBack(item.key) }, onDismiss = { model.dismissOffer(item.key) })
   }
 }
 

@@ -1,6 +1,7 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -120,4 +121,38 @@ internal fun showSendPopup(project: Project, model: ChatViewModel, text: String,
   val popup = j3.ui.selectPopup(sendListTitle(ask, model.projectName()), group, com.intellij.ide.DataManager.getInstance().getDataContext(frame.rootPane))
   val pointer = java.awt.MouseInfo.getPointerInfo()?.location
   if (pointer != null) popup.showInScreenCoordinates(frame.rootPane, pointer) else popup.showInCenterOf(frame.rootPane)
+}
+
+/**
+ * The answer of another thread, offered back, as the board `SendToThread` draws it: 10 by 12 around, a line of
+ * 1 px with corners of 8; who answered what, the turn dim, `Send answer back` and `Dismiss`; under them what the
+ * first does. An offer that was used or dismissed is one quiet line.
+ */
+@Composable
+internal fun AnswerOfferCard(offer: j3.threads.TranscriptItem.AnswerOffer, onBack: () -> Unit, onDismiss: () -> Unit) {
+  val dim = shadeColor(J3Palette.dim)
+  j3.sessions.offerOutcome(offer)?.let { said ->
+    Text(said, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    return
+  }
+  val (words, turn) = j3.sessions.offerWords(offer)
+  val shape = RoundedCornerShape(8.dp)
+  val button = RoundedCornerShape(6.dp)
+  DisableSelection {
+    Column(Modifier.fillMaxWidth().border(1.dp, shadeColor(J3Palette.line), shape).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text(androidx.compose.ui.text.buildAnnotatedString {
+          append(words)
+          pushStyle(androidx.compose.ui.text.SpanStyle(color = dim))
+          append(turn)
+          pop()
+        }, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        for ((label, press) in listOf("Send answer back" to onBack, "Dismiss" to onDismiss)) {
+          Text(label, maxLines = 1, softWrap = false,
+               modifier = Modifier.clip(button).border(1.dp, shadeColor(J3Palette.strongLine), button).clickable(role = Role.Button, onClick = press).padding(horizontal = 10.dp, vertical = 2.dp))
+        }
+      }
+      Text(j3.sessions.offerNote(offer), color = dim, fontSize = 12.sp)
+    }
+  }
 }

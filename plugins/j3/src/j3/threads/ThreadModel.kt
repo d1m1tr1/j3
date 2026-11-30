@@ -281,6 +281,17 @@ sealed interface TranscriptItem {
   ) : TranscriptItem
 
   /**
+   * The answer of another thread to a question this thread asked it (`Ask another thread…`): the thread
+   * [fromThread], called [fromTitle], answered in its turn [turn] with [answer]. This thread was called [askedAs]
+   * when it asked. [state] says where the offer stands: offered, put into this thread's message box by
+   * `Send answer back`, or dismissed. One question has one offer.
+   */
+  @Serializable @SerialName("AnswerOffer")
+  data class AnswerOffer(
+    override val key: String, val fromThread: String, val fromTitle: String, val turn: Int, val answer: String, val askedAs: String, val state: String = "offered",
+  ) : TranscriptItem
+
+  /**
    * Marks where the conversation was cut back: every item from the one with [fromKey] up to this marker is hidden.
    * The hidden items stay in the transcript; taking the marker out shows them again. [filesRestored] says the files
    * of the folder were put back as well, and [safetyCheckpoint] is the snapshot of the folder as it was just before.

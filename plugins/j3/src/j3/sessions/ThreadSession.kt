@@ -1040,6 +1040,8 @@ class ThreadSession(
         running.set(false)
         // No turn started: nothing of a turn is finished, and what the thread says of its last turn stays.
         if (!noTurn && !settled && !notStarted) finishTurn(turn, endedNormally && !stopRequested, broken, turnLimits.values.filter { it.status == REJECTED }, snapshots)
+        // A turn that ended by itself answered what other threads asked with it: each is offered that answer, once.
+        if (!noTurn && !settled && !notStarted && endedNormally && !stopRequested) offerAnswers(turn)
       }
     }
     return endedNormally && !stopRequested
@@ -1051,6 +1053,28 @@ class ThreadSession(
     synchronized(transcriptOrder) {
       if (store.get(threadId) != null) j3.threads.storeEach(reducer.close()) { store.append(threadId, it) }
     }
+  }
+
+  /**
+   * Offers the answer of turn [turn] to every thread that asked for one with a message of that turn
+   * ([asksOfTurn]): written into the asking thread's conversation as a card, once for a question, and never over
+   * an offer that is there. Nothing is sent to anybody: `Send answer back` is the user's press, and only fills a box.
+   */
+  private fun offerAnswers(turn: Int) {
+    try {
+      val items = visibleItems(store.transcript(threadId))
+      val asks = asksOfTurn(items, turn)
+      if (asks.isEmpty()) return
+      val answer = answerOfTurn(items, turn) ?: return
+      val title = store.get(threadId)?.title.orEmpty()
+      for (ask in asks) {
+        if (ask.fromThread == threadId || store.get(ask.fromThread) == null) continue
+        if (store.transcript(ask.fromThread).any { it.key == offerKey(ask.id) }) continue
+        store.append(ask.fromThread, answerOffer(ask, threadId, title, turn, answer))
+      }
+    }
+    catch (e: CancellationException) { throw e }
+    catch (_: Exception) {}
   }
 
   /** Back to idle, with how the turn ended for the thread list to show. */
