@@ -15,6 +15,10 @@ data class ProjectScript(
   val name: String, val command: String, val runOnWorktreeCreate: Boolean = false,
   /** The resources of the project that only one thread may hold, and that this command needs while it runs. */
   val needs: List<String> = emptyList(),
+  /** What the command is for, when the file says so: only then does a run of it by the agent get a card of its result. */
+  val kind: CommandKind? = null,
+  /** The pattern that counts the line of the result, as the file gives it: one group for what passed, or two. Checked when the file is read ([summaryProblem]). */
+  val summary: String? = null,
 )
 
 /**
@@ -118,7 +122,22 @@ data class ProjectActions(
           is JsonArray -> named.map { (it as? JsonPrimitive)?.takeIf { need -> need.isString }?.content?.takeIf(::resourceName) ?: return broken("$FILE_NAME: \"$NEEDS_KEY\" of script ${index + 1} must be a list of names of resources.") }.distinct()
           else -> return broken("$FILE_NAME: \"$NEEDS_KEY\" of script ${index + 1} must be a list of names of resources.")
         }
-        scripts += ProjectScript(name, command, onCreate, needs)
+        // What the command is for, and the pattern that counts its result. Either is the project's to say, and either
+        // can be wrong: a kind j3 does not know, or a pattern that is too long or no pattern, is a problem of the file.
+        val kind = when (val said = script?.get(KIND_KEY)) {
+          null -> null
+          else -> (said as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { CommandKind.of(it) }
+                  ?: return broken("$FILE_NAME: \"$KIND_KEY\" of script ${index + 1} must be \"test\", \"build\" or \"lint\".")
+        }
+        val summary = when (val said = script?.get(SUMMARY_KEY)) {
+          null -> null
+          else -> {
+            val pattern = (said as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return broken("$FILE_NAME: \"$SUMMARY_KEY\" of script ${index + 1} must be a pattern, as text.")
+            summaryProblem(pattern)?.let { return broken("$FILE_NAME: \"$SUMMARY_KEY\" of script ${index + 1} cannot be used: $it.") }
+            pattern
+          }
+        }
+        scripts += ProjectScript(name, command, onCreate, needs, kind, summary)
       }
       return ProjectActions(scripts, null, copy, resources) to root
     }
@@ -243,6 +262,8 @@ data class ProjectActions(
     const val COPY_KEY = "copyToWorktree"
     const val RESOURCES_KEY = "resources"
     const val NEEDS_KEY = "needs"
+    const val KIND_KEY = "kind"
+    const val SUMMARY_KEY = "summary"
     const val RESOURCES_PROBLEM = "$FILE_NAME could not be read: \"$RESOURCES_KEY\" must be an object of names, each with {\"exclusive\": true}. A name is $RESOURCE_NAME_RULE."
     const val COPY_PROBLEM = "$FILE_NAME could not be read: \"$COPY_KEY\" must be a list of paths."
   }

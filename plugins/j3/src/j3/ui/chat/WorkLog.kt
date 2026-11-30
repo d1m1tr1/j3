@@ -21,6 +21,8 @@ data class StepLine(
   val meta: String, val note: String?, val added: Int?, val removed: Int?, val canOpenDiff: Boolean,
   /** The exit code of a command, when the agent said one. */
   val exitCode: Int? = null,
+  /** The command of `j3.json` that this step ran, when it is one with a kind: the step has a card of its result under it. */
+  val evidence: j3.actions.ProjectCommand? = null,
 )
 
 /** A row of the work log. */
@@ -242,6 +244,8 @@ private val TWO_WORDS = setOf("git", "npm", "yarn", "pnpm", "cargo", "go", "dock
 fun workLog(
   items: List<TranscriptItem>, workDir: String?, home: String, now: Long, running: Boolean,
   counts: (FileDiff) -> Pair<Int, Int>? = ::lineCounts,
+  /** The commands the project declares: a step that ran one with a kind has a card of its result. */
+  declared: List<j3.actions.ProjectScript> = emptyList(),
 ): Pair<WorkHead, List<WorkRow>> {
   val tools = LinkedHashMap<String, TranscriptItem.ToolCall>()
   val answered = HashMap<String, TranscriptItem.Permission>()
@@ -366,7 +370,10 @@ fun workLog(
       else -> permissionNote(permission)
     }
     val lines = tool.diff?.takeIf { kind == StepKind.EDIT }?.let(counts)
-    return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null, exitCode = tool.exitCode)
+    // j3's own card of the result: for a command the project declared, once it ran or runs. One that was refused,
+    // or still waits to be allowed, ran nothing.
+    val evidence = if (kind != StepKind.COMMAND || declared.isEmpty() || end == StepEnd.REJECTED || waiting) null else declaredFor(tool, declared)
+    return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null, exitCode = tool.exitCode, evidence = evidence)
   }
 
   fun rows(container: String?, depth: Int): List<WorkRow> {
@@ -476,7 +483,8 @@ private fun grouped(rows: List<WorkRow>, spent: Map<String, Long>): List<WorkRow
   }
   for (row in rows) {
     val line = (row as? WorkRow.Step)?.line
-    if (line != null && line.kind in GROUPED && line.end == StepEnd.DONE) {
+    // A step with a card of its result stands by itself: the card is under it.
+    if (line != null && line.kind in GROUPED && line.end == StepEnd.DONE && line.evidence == null) {
       if (run.isNotEmpty() && run[0].kind != line.kind) close()
       run += line
     }
@@ -537,7 +545,8 @@ private fun stepsIn(row: WorkRow): Int = when (row) {
 
 /**
  * What of [rows] stays on show when the turn is folded: a request that waits, a step that failed or was rejected,
- * and a subagent with any of those inside it. A step the end of the turn cut off is not one of them.
+ * a step with j3's card of its result, and a subagent with any of those inside it. A step the end of the turn cut
+ * off is not one of them.
  */
 fun outsideFold(rows: List<WorkRow>): List<WorkRow> = rows.flatMap { row ->
   // Of a group only its subagents that stay out, each as a row of its own: the line that counts them all is folded away.
@@ -546,7 +555,8 @@ fun outsideFold(rows: List<WorkRow>): List<WorkRow> = rows.flatMap { row ->
 
 private fun staysOut(row: WorkRow): Boolean = when (row) {
   is WorkRow.Ask -> true
-  is WorkRow.Step -> row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED
+  // And a step with j3's card of its result: what the agent says of the run stands beside what j3 saw of it.
+  is WorkRow.Step -> row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED || row.line.evidence != null
   is WorkRow.Agent -> row.line.end == StepEnd.FAILED || row.line.end == StepEnd.REJECTED || row.children.any { staysOut(it) }
   is WorkRow.Group -> row.steps.any { it.end == StepEnd.FAILED || it.end == StepEnd.REJECTED }
   is WorkRow.Agents -> row.agents.any { staysOut(it) }

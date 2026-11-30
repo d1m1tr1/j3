@@ -298,11 +298,30 @@ private fun NowBody(now: Now, actions: DetailsActions) {
       if (now.more > 0) Text("${now.more} more are in the thread", color = dim(), fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
     }
   }
+  if (now.evidence.isNotEmpty()) EvidenceRows(now.evidence, Modifier.padding(horizontal = 8.dp))
   if (now.skills.isNotEmpty()) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       for (skill in now.skills) {
         Text(skill, color = soft(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
              modifier = Modifier.background(shadeColor(J3Palette.hover), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 1.dp))
+      }
+    }
+  }
+}
+
+/**
+ * The last result of each kind of declared command, as the board `Evidence` draws it: the kind in a column of 60,
+ * the result in its colour, the time and the turn dim after it, the rows 4 apart.
+ */
+@Composable
+internal fun EvidenceRows(rows: List<j3.actions.EvidenceRow>, modifier: Modifier = Modifier) {
+  Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    for (row in rows) {
+      Row {
+        Text(row.kind.label, color = dim(), maxLines = 1, softWrap = false, modifier = Modifier.width(60.dp))
+        val tint = row.evidence?.let { j3.ui.chat.evidenceColor(it.state) } ?: dim()
+        Text(row.result, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (row.dim.isNotEmpty()) Text(" · ${row.dim}", color = dim(), maxLines = 1, softWrap = false)
       }
     }
   }

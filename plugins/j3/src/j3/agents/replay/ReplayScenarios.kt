@@ -73,6 +73,7 @@ internal object ReplayScenarios {
     "two-questions" -> twoQuestions
     "subagents" -> subagents
     "worklog" -> workLog
+    "evidence" -> evidence
     "plugin-check" -> pluginCheck
     "details-1" -> detailsFirst
     // The agent says a step is the user's to take. The card "Run this yourself" is offered beside it by who plays the fixture.
@@ -651,6 +652,32 @@ internal object ReplayScenarios {
     )),
     step("wl-push", "git push origin j3/main", ToolKind.EXECUTE),
     ReplayStep.Ask("wl-push", "git push origin j3/main", allowed = listOf(stepDone("wl-push")) + workLogEnd, refused = listOf(failed("wl-push")) + workLogEnd),
+  )
+
+  private const val EVIDENCE_TEST = "./bazel.cmd test //plugins/j3:j3-tests_test"
+
+  /**
+   * A turn that runs commands a project can declare in its `j3.json`: a test run that passes, a build, a command
+   * nobody declared, a test run that fails while the agent says all is well, and a lint run that still goes when
+   * the turn asks about a push. The dev command that plays it writes the `j3.json`.
+   */
+  val evidence: List<ReplayStep> = message("Running the checks this project declares.", 2) + listOf(
+    step("ev-test", EVIDENCE_TEST, ToolKind.EXECUTE),
+    stepDone("ev-test", (1..30).joinToString("\n") { "compiling module $it" } + "\nTest cases: finished with 2639 passing, 0 skipped and 0 failing out of 2639 test cases"),
+    step("ev-build", "./installers.cmd -Dbuild.target.os=current", ToolKind.EXECUTE), stepDone("ev-build", "built"),
+    step("ev-ls", "ls docs", ToolKind.EXECUTE), stepDone("ev-ls", "notes.md"),
+    step("ev-test-2", "`$EVIDENCE_TEST`", ToolKind.EXECUTE),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(
+      ToolCallId("ev-test-2"), status = ToolCallStatus.COMPLETED,
+      content = listOf(ToolCallContent.Content(ContentBlock.Text("Test cases: finished with 2638 passing, 0 skipped and 1 failing out of 2639 test cases"))),
+      rawOutput = buildJsonObject { put("exit_code", 3) },
+    )),
+  ) + message("All tests pass.", 1) + listOf(
+    step("ev-lint", "tools/lint.sh", ToolKind.EXECUTE),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("ev-lint"), status = ToolCallStatus.IN_PROGRESS)),
+    step("ev-push", "git push origin j3/main", ToolKind.EXECUTE),
+    ReplayStep.Ask("ev-push", "git push origin j3/main", allowed = listOf(stepDone("ev-push"), stepDone("ev-lint", "clean")) + message("Pushed.", 1),
+                   refused = listOf(failed("ev-push"), stepDone("ev-lint", "clean")) + message("Not pushed.", 1)),
   )
 
   /** A long answer in many small pieces, for testing stop and scrolling. */

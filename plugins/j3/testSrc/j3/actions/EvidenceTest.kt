@@ -1,0 +1,132 @@
+package j3.actions
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class EvidenceTest {
+  private val pattern = "Test cases: finished with (\\d+) passing.* (\\d+) failing"
+  private val test = ProjectCommand("Test", "./bazel.cmd test //plugins/j3:j3-tests_test", CommandKind.TEST, pattern)
+  private val build = ProjectCommand("Build", "./installers.cmd -Dintellij.build.target.os=current", CommandKind.BUILD)
+  private val lint = ProjectCommand("Lint", "tools/lint.sh", CommandKind.LINT)
+
+  @Test
+  fun `a command gets its kind and its pattern from the file`() {
+    val file = ProjectActions.parse("""{"scripts":[
+      {"name":"Test","command":" ./bazel.cmd test //x ","kind":"test","summary":"finished with (\\d+) passing.* (\\d+) failing"},
+      {"name":"Build","command":"make","kind":"build"},{"name":"dev","command":"npm run dev"}]}""")
+    assertNull(file.problem)
+    assertEquals(listOf(CommandKind.TEST, CommandKind.BUILD, null), file.scripts.map { it.kind })
+    assertEquals("finished with (\\d+) passing.* (\\d+) failing", file.scripts[0].summary)
+    assertEquals(listOf(CommandKind.TEST, CommandKind.BUILD), declaredKinds(file.scripts))
+    // The same text after trimming, and nothing that only looks like it.
+    assertEquals(ProjectCommand("Test", "./bazel.cmd test //x", CommandKind.TEST, file.scripts[0].summary), declaredCommand(file.scripts, "./bazel.cmd test //x\n"))
+    assertNull(declaredCommand(file.scripts, "./bazel.cmd test //x --flag"))
+    assertNull(declaredCommand(file.scripts, "bazel test //x"))
+    // A command with no kind is no test, build or lint run, whatever it is called.
+    assertNull(declaredCommand(file.scripts, "npm run dev"))
+    assertNull(declaredCommand(file.scripts, "  "))
+  }
+
+  @Test
+  fun `a kind j3 does not know, and a pattern that cannot be used, are problems of the file`() {
+    fun problem(script: String) = ProjectActions.parse("""{"scripts":[{"name":"t","command":"x",$script}]}""").let { it.problem to it.scripts }
+    assertEquals("j3.json: \"kind\" of script 1 must be \"test\", \"build\" or \"lint\"." to emptyList<ProjectScript>(), problem(""""kind":"deploy""""))
+    assertEquals("j3.json: \"kind\" of script 1 must be \"test\", \"build\" or \"lint\"." to emptyList<ProjectScript>(), problem(""""kind":3"""))
+    assertEquals("j3.json: \"summary\" of script 1 must be a pattern, as text." to emptyList<ProjectScript>(), problem(""""summary":["a"]"""))
+    assertEquals("j3.json: \"summary\" of script 1 cannot be used: it is longer than 300 characters." to emptyList<ProjectScript>(), problem(""""summary":"(${"a".repeat(300)})""""))
+    assertEquals("j3.json: \"summary\" of script 1 cannot be used: it is no regular expression." to emptyList<ProjectScript>(), problem(""""summary":"(\\d+""""))
+    assertEquals("j3.json: \"summary\" of script 1 cannot be used: it needs one group for what passed, or two: what passed and what failed." to emptyList<ProjectScript>(),
+                 problem(""""summary":"\\d+ passing""""))
+    assertNotNull(summaryProblem("(a)(b)(c)"))
+    assertNull(summaryProblem("(\\d+) passing"))
+    assertNull(summaryProblem("(${"a".repeat(298)})"))
+  }
+
+  @Test
+  fun `the result is the last line the pattern matches, and red when something failed`() {
+    val passed = evidence(test, 0, sequenceOf("Test cases: finished with 10 passing, 0 skipped and 1 failing out of 11", "noise", "Test cases: finished with 2639 passing, 0 skipped and 0 failing out of 2639 test cases", "bye"), 581_000)
+    assertEquals(Evidence(CommandKind.TEST, test.command, EvidenceState.ENDED, "2,639 passing · 0 failing", 2639, 0, 0, 581_000, counted = true), passed)
+    assertEquals("exit 0 · counted by the project's pattern for test", passed.note)
+    assertEquals("9m 41s", evidenceTime(passed))
+    val failed = evidence(test, 3, sequenceOf("Test cases: finished with 2638 passing, 0 skipped and 1 failing out of 2639 test cases"), 552_000)
+    assertEquals(EvidenceState.FAILED to "2,638 passing · 1 failing", failed.state to failed.result)
+    assertEquals("exit 3 · the agent's own words stay as they are; j3 marks nothing in them", failed.note)
+    // A line that says something failed is a failure whatever the exit code says.
+    assertEquals(EvidenceState.FAILED, evidence(test, 0, sequenceOf("Test cases: finished with 5 passing and 2 failing"), 1_000).state)
+    // And an exit code that is not 0 is one whatever the line says.
+    assertEquals(EvidenceState.FAILED to "7 passing · 0 failing", evidence(test, 1, sequenceOf("Test cases: finished with 7 passing and 0 failing"), 1_000).let { it.state to it.result })
+    // One group: what passed, and nothing said of what failed.
+    val one = evidence(test.copy(summary = "(\\d[\\d,]*) tests? passed"), 0, sequenceOf("1,204 tests passed"), 38_000)
+    assertEquals(Evidence(CommandKind.TEST, test.command, EvidenceState.ENDED, "1,204 passing", 1204, null, 0, 38_000, counted = true), one)
+    assertEquals("38s", evidenceTime(one))
+  }
+
+  @Test
+  fun `with no pattern, or no line it matches, the result is the exit code and the time`() {
+    val built = evidence(build, 0, sequenceOf("BUILD SUCCESSFUL"), 1_443_000)
+    assertEquals(Evidence(CommandKind.BUILD, build.command, EvidenceState.ENDED, "exit 0", exit = 0, tookMs = 1_443_000), built)
+    assertNull(built.note)
+    assertEquals("24m 03s", evidenceTime(built))
+    assertEquals(EvidenceState.FAILED to "exit 2", evidence(build, 2, emptySequence(), 5_000).let { it.state to it.result })
+    val noLine = evidence(test, 0, sequenceOf("nothing counted here"), 1_000)
+    assertEquals("exit 0" to false, noLine.result to noLine.counted)
+    assertNull(noLine.note)
+    // An agent that says no exit code: ended, or failed when it said so.
+    assertEquals("ended", evidence(build, null, emptySequence(), 1_000, RunEnd.ENDED).result)
+    assertEquals(EvidenceState.FAILED to "failed", evidence(build, null, emptySequence(), 1_000, RunEnd.FAILED).let { it.state to it.result })
+  }
+
+  @Test
+  fun `a command that runs, and one that was stopped, say so and count nothing`() {
+    val running = evidence(lint, null, sequenceOf("Test cases: finished with 1 passing and 0 failing"), 42_000)
+    assertEquals(Evidence(CommandKind.LINT, lint.command, EvidenceState.RUNNING, "running", tookMs = 42_000), running)
+    assertEquals("0:42", evidenceTime(running))
+    val stopped = evidence(test, null, sequenceOf("Test cases: finished with 1 passing and 0 failing"), 70_000, RunEnd.STOPPED)
+    assertEquals(EvidenceState.STOPPED to "stopped", stopped.state to stopped.result)
+    assertEquals(false, stopped.counted)
+    assertNull(stopped.note)
+    assertEquals("1:10", evidenceTime(stopped))
+    assertEquals("", evidenceTime(stopped.copy(tookMs = -1)))
+  }
+
+  @Test
+  fun `a pattern that does not end on a line counts nothing, within its time, and throws nothing`() {
+    // The classic: nested repeats over a line that almost matches.
+    val evil = "(a+)+\$ (\\d+)"
+    assertNull(summaryProblem(evil))
+    val line = "a".repeat(40) + "!"
+    val started = System.nanoTime()
+    assertNull(countedLine(evil, sequenceOf(line), lineMs = 50, totalMs = 200))
+    val took = (System.nanoTime() - started) / 1_000_000
+    assertTrue(took < 2_000, "took $took ms")
+    // Many such lines: all of them together have one limit.
+    val again = System.nanoTime()
+    assertNull(countedLine(evil, generateSequence { line }.take(300), lineMs = 50, totalMs = 200))
+    assertTrue((System.nanoTime() - again) / 1_000_000 < 3_000)
+    // A line that took too long does not hide an earlier one that is counted in time.
+    assertEquals(Counted(3, null), countedLine("(?:(?:a+)+\$)|ok (\\d+)", sequenceOf("ok 3", line), lineMs = 50, totalMs = 2_000))
+    // What is no pattern, or too long, counts nothing and throws nothing.
+    assertNull(countedLine("(\\d+", sequenceOf("1"), 50, 200))
+    assertNull(countedLine("(" + "a".repeat(400) + ")", sequenceOf("a".repeat(400)), 50, 200))
+    // A group that holds no number is no count; a number too long to be one is not one.
+    assertNull(countedLine("(\\w+) passing", sequenceOf("many passing"), 50, 200))
+    assertNull(countedLine("(\\d+) passing", sequenceOf("12345678901234567890 passing"), 50, 200))
+    // Only the last lines of an output are looked at, and of a line only its start.
+    assertNull(countedLine("(\\d+) passing", sequenceOf("7 passing") + generateSequence { "x" }.take(SUMMARY_LINES), 50, 2_000))
+    assertNull(countedLine("(\\d+) passing", sequenceOf(" ".repeat(SUMMARY_LINE_CHARS) + "7 passing"), 50, 2_000))
+  }
+
+  @Test
+  fun `a row of the last result says the first number, the time and the turn`() {
+    val passed = evidence(test, 0, sequenceOf("Test cases: finished with 2639 passing, 0 skipped and 0 failing"), 581_000)
+    assertEquals("2,639 passing" to "9m 41s · turn 4", EvidenceRow(CommandKind.TEST, passed, 4).let { it.result to it.dim })
+    val failed = evidence(test, 3, sequenceOf("Test cases: finished with 2638 passing, 0 skipped and 1 failing"), 552_000)
+    assertEquals("2,638 passing · 1 failing", EvidenceRow(CommandKind.TEST, failed, 2).result)
+    assertEquals("exit 0" to "24m · turn 4", EvidenceRow(CommandKind.BUILD, evidence(build, 0, emptySequence(), 1_443_000), 4).let { it.result to it.dim })
+    assertEquals("not run in this thread" to "", EvidenceRow(CommandKind.LINT, null, 0).let { it.result to it.dim })
+    assertEquals("turn 1", EvidenceRow(CommandKind.BUILD, evidence(build, 0, emptySequence(), -1), 1).dim)
+  }
+}

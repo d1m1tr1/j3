@@ -87,7 +87,11 @@ enum class Tone { RUNNING, ASK, FAILED, QUIET }
 data class AgentRow(val key: String, val mark: String?, val title: String, val detail: String, val state: String, val tone: Tone, val copy: String?, val check: Boolean = false)
 
 /** What the agent is doing: the turn and its time, the task list, the subagents ([more] are not listed), the skills of the turn. */
-data class Now(val head: String, val progress: TaskProgress?, val rows: List<AgentRow>, val more: Int, val skills: List<String>, val summary: String)
+data class Now(
+  val head: String, val progress: TaskProgress?, val rows: List<AgentRow>, val more: Int, val skills: List<String>, val summary: String,
+  /** The last result of each kind of command the project declares: what j3 saw of the agent's test, build and lint runs. */
+  val evidence: List<j3.actions.EvidenceRow> = emptyList(),
+)
 
 /** A document of the thread: its title, its path from the top of the folder, the turn that wrote it, and whether it can be opened. */
 data class DocumentRow(val title: String, val path: String, val turn: Int, val state: DocState)
@@ -382,9 +386,10 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
 
 /**
  * The block Now for [thread] with [items], its transcript as shown; null when there is nothing to say: no turn
- * runs, and the thread has no task list, no subagent and no skill of its last turn.
+ * runs, and the thread has no task list, no subagent, no skill of its last turn, and its project declares no
+ * command with a kind.
  */
-fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): Now? {
+fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The results of the declared commands: see [j3.ui.chat.evidenceRows]. */ evidence: List<j3.actions.EvidenceRow> = emptyList()): Now? {
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
   val turn = j3.ui.chat.turnOf(items)
   if (turn == 0) return null
@@ -394,7 +399,7 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): Now? {
   val progress = plan?.let { taskProgress(it.entries) }
   val all = agentRows(items, nowMs, live)
   val skills = skillsOfTurn(items).take(SKILL_CHIPS).map { name -> plain(pluginOf(name)?.role ?: name.trim(), 40, oneLine = true) }
-  if (!live && progress == null && all.isEmpty() && skills.isEmpty()) return null
+  if (!live && progress == null && all.isEmpty() && skills.isEmpty() && evidence.isEmpty()) return null
   val head = listOfNotNull("turn $turn", thread.turnStartedAt?.takeIf { live }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }).joinToString(" · ")
   val running = all.filter { it.tone == Tone.RUNNING || it.tone == Tone.ASK }
   val checks = running.count { it.check }
@@ -404,7 +409,7 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): Now? {
     others.takeIf { it > 0 }?.let { "$it ${if (it == 1) "subagent" else "subagents"} running" },
   )
   val summary = (listOfNotNull(progress?.short) + busy).joinToString(" · ").ifEmpty { head }
-  return Now(head, progress, all.take(AGENT_ROWS), (all.size - AGENT_ROWS).coerceAtLeast(0), skills, summary)
+  return Now(head, progress, all.take(AGENT_ROWS), (all.size - AGENT_ROWS).coerceAtLeast(0), skills, summary, evidence)
 }
 
 /** `3 instructions · 12 skills · 2 plugins · 2 MCP`: what the setup holds, for the head of the folded block. Kinds with nothing are left out. */

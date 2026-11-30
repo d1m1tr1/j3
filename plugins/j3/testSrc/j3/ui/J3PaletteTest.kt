@@ -15,6 +15,8 @@ class J3PaletteTest {
     assertEquals(0x1E1F22, J3Palette.panel.dark)
     assertEquals(0x2B2D30, J3Palette.hover.dark)
     assertEquals(0x25324D to 0xA8C4FF, J3Palette.markGround.dark to J3Palette.markText.dark)
+    // The card of a declared command: ended well, failed, still running.
+    assertEquals(listOf(0x5FAD65, 0xE06C6C, 0xE0A84A), listOf(J3Palette.live.dark, J3Palette.ranFailed.dark, J3Palette.ranRunning.dark))
   }
 
   @Test

@@ -122,6 +122,16 @@ private class LogContext(
 )
 
 /**
+ * How the step [key] of the turn's work [steps] stands for the card of its result; null when it has none to show:
+ * it is no tool call, or was refused. [running] is whether the turn of these steps runs.
+ */
+fun evidenceEnd(steps: List<TranscriptItem>, key: String, running: Boolean): Pair<TranscriptItem.ToolCall, j3.actions.RunEnd>? {
+  val tool = steps.firstOrNull { it.key == key } as? TranscriptItem.ToolCall ?: return null
+  val permission = steps.lastOrNull { it is TranscriptItem.Permission && it.resolved && it.toolCallKey == key } as? TranscriptItem.Permission
+  return runEndOf(tool, permission, running)?.let { tool to it }
+}
+
+/**
  * One turn's work: a line over it, and under it the rows. Folded, only what must not be hidden stays: a request
  * that waits, and steps that failed or were rejected.
  *
@@ -133,11 +143,13 @@ private class LogContext(
 internal fun WorkLogView(
   block: ChatBlock.Activity, open: Boolean, onToggle: () -> Unit, elapsed: Long?, workDir: String?,
   toggled: MutableMap<String, Boolean>, onOpenDiff: (FileDiff) -> Unit, onOpenFile: ((java.nio.file.Path) -> Unit)? = null,
+  /** The commands the project declares: a step that ran one with a kind has j3's card of its result under it. */
+  declared: List<j3.actions.ProjectScript> = emptyList(),
   item: @Composable (TranscriptItem) -> Unit,
 ) {
   val counts = remember { LineCounts() }
-  val log = remember(block.steps, block.running, if (block.running) elapsed else null, workDir) {
-    workLog(block.steps, workDir, System.getProperty("user.home").orEmpty(), System.currentTimeMillis(), block.running, counts::of)
+  val log = remember(block.steps, block.running, if (block.running) elapsed else null, workDir, declared) {
+    workLog(block.steps, workDir, System.getProperty("user.home").orEmpty(), System.currentTimeMillis(), block.running, counts::of, declared)
   }
   val dim = JewelTheme.globalColors.text.info
   val rule = themeColor(ThemeKeys.HOVER, J3Palette.hover)
@@ -294,6 +306,11 @@ private fun StepView(line: StepLine, context: LogContext) {
   val found = looked?.takeIf { it.first == asked }?.second
   StepRow(line, fold = null, extra = null, onOpenDiff = diff?.let { { context.onOpenDiff(it) } }, link = found != null) {
     if (found != null) context.onOpenFile?.invoke(found) else context.toggled[line.key] = !open
+  }
+  // j3's own card of the result of a command the project declared, under the step: `Output` opens the step.
+  line.evidence?.let { command ->
+    val stands = remember(context.block.steps, line.key, context.block.running) { evidenceEnd(context.block.steps, line.key, context.block.running) }
+    if (stands != null) EvidenceCardView(stands.first, command, stands.second, Modifier.padding(start = LOG_INDENT, top = 2.dp, bottom = 2.dp)) { context.toggled[line.key] = true }
   }
   if (!open) return
   val opened = remember(context.block.steps, line.key) { openedStep(context.block.steps, line.key) } ?: return

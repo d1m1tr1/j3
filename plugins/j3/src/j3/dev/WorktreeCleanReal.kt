@@ -37,7 +37,7 @@ internal fun devHomeProblem(homeProperty: String?, userHome: String, real: (Stri
 }
 
 /** The dev commands that make threads, folders or pictures of their own: they run in the dev home only. The word before the first space names a command. */
-internal val DEV_HOME_ONLY: Set<String> = setOf("p7k", "p7l", "p7m", "p8a", "p8b", "p8c")
+internal val DEV_HOME_ONLY: Set<String> = setOf("p7k", "p7l", "p7m", "p8a", "p8b", "p8c", "p8d")
 
 /** Why the dev [command] does not run in this app ([devHomeProblem]); null when it can, and for a command that is not of [DEV_HOME_ONLY]. */
 internal fun devOnlyProblem(command: String, homeProperty: String?, userHome: String, real: (String) -> String = ::realFolder): String? =

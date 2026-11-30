@@ -1,6 +1,9 @@
 package j3.dev
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -116,6 +119,7 @@ internal class DevCommands : ProjectActivity {
           "p8c bar" -> p8cBar(project)
           "p8c log-diff" -> p8cLogDiff(project)
           "p8c plan-file" -> p8cPlanFile(project)
+          "p8d evidence" -> p8dEvidence(project)
           "plan-question" -> planQuestion(project)
           "wheel" -> wheel(project)
           "welcome" -> {
@@ -3345,8 +3349,10 @@ internal class DevCommands : ProjectActivity {
         "title='${com.intellij.openapi.fileEditor.impl.EditorTabPresentationUtil.getEditorTabTitle(project, file)}' editors=${editors.map { "${j3.ui.diff.textColours(it)} colours" + if (j3.ui.diff.textColours(it) <= 1) " PLAIN" else "" }} toolbar=$offers"
       }
       frame(project, name, quiet = true)
+      // What the bottom bar says of the tab: the words of the tab, not the platform's name for it.
+      val bar = withContext(Dispatchers.EDT) { j3.ui.J3StatusWidgetFactory.describe(project)?.substringBefore(" right=") }
       withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(file) }
-      said += "${path.substringAfterLast('/')}: onDisk=$onDisk alone[$alone] tab[$tab]"
+      said += "${path.substringAfterLast('/')}: onDisk=$onDisk alone[$alone] tab[$tab] bar[$bar]"
     }
     LOG.info("j3 dev p8c log-diff: commit=${commit.take(7)} ${said.joinToString(" | ")}")
   }
@@ -5651,5 +5657,116 @@ internal class DevCommands : ProjectActivity {
     val items = sessions.store.transcript(thread.id)
     val state = sessions.store.get(thread.id)?.state
     LOG.info("j3 dev smoke: items=${items.size} last=${items.lastOrNull()?.let { it::class.simpleName }} state=$state thread=${thread.id}")
+  }
+
+  // --- part 8d: from the agents' side ------------------------------------------------------------------------------
+
+  /** A picture of part 8d, `p8d-<name>.png` in the dev home. */
+  private suspend fun p8dPicture(name: String, image: BufferedImage): String {
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("p8d-$name.png").toFile()) }
+    return "$name=${image.width}x${image.height}"
+  }
+
+  /** The head of a state on a sheet that is drawn off screen, as the boards write theirs. */
+  @androidx.compose.runtime.Composable
+  private fun p8dHead(text: String) {
+    org.jetbrains.jewel.ui.component.Text(text.uppercase(), color = j3.ui.shadeColor(j3.ui.J3Palette.dim), fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                          letterSpacing = 0.66.sp)
+  }
+
+  /** A sheet of board states, drawn off screen as the boards are: 760 wide, 24 by 32 around, the states 14 apart. */
+  private suspend fun p8dSheet(name: String, height: Int, content: @androidx.compose.runtime.Composable () -> Unit): String {
+    val image = withContext(Dispatchers.EDT) {
+      StatesSheet.compose(760, height) {
+        androidx.compose.foundation.layout.Column(
+          androidx.compose.ui.Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.panel)).padding(horizontal = 32.dp, vertical = 24.dp),
+          verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
+        ) { content() }
+      }
+    }
+    return p8dPicture(name, image)
+  }
+
+  /** The `j3.json` of the dev repository for part 8d: a test run with its pattern, a build and a lint run. Written only when the repository is the dev one. */
+  private fun p8dCommandsFile(repository: String) {
+    Files.writeString(java.nio.file.Path.of(repository, j3.actions.ProjectActions.FILE_NAME), """{"scripts":[
+  {"name":"Test","command":"./bazel.cmd test //plugins/j3:j3-tests_test","kind":"test","summary":"Test cases: finished with (\\d+) passing.* (\\d+) failing"},
+  {"name":"Build","command":"./installers.cmd -Dbuild.target.os=current","kind":"build"},
+  {"name":"Lint","command":"tools/lint.sh","kind":"lint"}
+]}
+""")
+  }
+
+  /**
+   * `p8d evidence`: V.1. The board `Evidence` drawn off screen with its own words (`p8d-evidence-board.png`): the
+   * card of a run that passed, one that failed, one with no pattern, one that runs, one that was stopped, and the
+   * rows of Details › Now. Then the same in a thread: the dev repository gets a `j3.json` that declares a test, a
+   * build and a lint command, a Replay thread runs them, and the window is drawn while the lint run still goes
+   * (`dev-frame-p8d-evidence.png`) and after Stop (`dev-frame-p8d-evidence-stopped.png`). The line says how many
+   * steps got a card and how each stands, and the rows of Now; no command and no output is in it.
+   */
+  private suspend fun p8dEvidence(project: Project) {
+    val test = j3.actions.ProjectCommand("Test", "./bazel.cmd test //plugins/j3:j3-tests_test", j3.actions.CommandKind.TEST, "Test cases: finished with (\\d+) passing.* (\\d+) failing")
+    val build = j3.actions.ProjectCommand("Build", "./installers.cmd -Dbuild.target.os=current", j3.actions.CommandKind.BUILD)
+    val lint = j3.actions.ProjectCommand("Lint", "tools/lint.sh", j3.actions.CommandKind.LINT)
+    val passed = j3.actions.evidenceOf(test, 0, 581_000, j3.actions.RunEnd.ENDED, j3.actions.Counted(2639, 0))
+    val failed = j3.actions.evidenceOf(test, 3, 552_000, j3.actions.RunEnd.FAILED, j3.actions.Counted(2638, 1))
+    val built = j3.actions.evidenceOf(build, 0, 1_443_000, j3.actions.RunEnd.ENDED, null)
+    val running = j3.actions.evidenceOf(lint, null, 42_000, j3.actions.RunEnd.RUNNING, null)
+    val stopped = j3.actions.evidenceOf(lint, null, 70_000, j3.actions.RunEnd.STOPPED, null)
+    val board = p8dSheet("evidence-board", 700) {
+      p8dHead("1 · A project command the agent ran: j3's own card, under the step")
+      j3.ui.chat.EvidenceCard(passed) {}
+      p8dHead("2 · Failed")
+      j3.ui.chat.EvidenceCard(failed) {}
+      p8dHead("3 · No pattern given: exit code and time only")
+      j3.ui.chat.EvidenceCard(built) {}
+      p8dHead("4 · Still running, and stopped by the user")
+      j3.ui.chat.EvidenceCard(running) {}
+      j3.ui.chat.EvidenceCard(stopped) {}
+      p8dHead("5 · Details › Now: the last result of each kind in this turn")
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 10.dp)) {
+        j3.ui.details.EvidenceRows(listOf(j3.actions.EvidenceRow(j3.actions.CommandKind.TEST, passed, 4), j3.actions.EvidenceRow(j3.actions.CommandKind.BUILD, built, 4), j3.actions.EvidenceRow(j3.actions.CommandKind.LINT, null, 0)))
+      }
+    }
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p8d evidence: board[$board] not the dev repository, no thread was made")
+      return
+    }
+    withContext(Dispatchers.IO) { p8dCommandsFile(repository) }
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, "Evidence cards")
+    val session = sessions.get(thread.id)
+    session.start("evidence")
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20) }
+    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.DETAILS.id)?.show() }
+    delay(2500)
+    fun cards(live: Boolean): List<String> {
+      val items = j3.threads.visibleItems(sessions.store.transcript(thread.id))
+      val declared = j3.actions.ProjectActions.load(repository).scripts
+      val rows = j3.ui.chat.workLog(items, repository, "", System.currentTimeMillis(), live, declared = declared).second
+      fun lines(row: j3.ui.chat.WorkRow): List<j3.ui.chat.StepLine> = when (row) {
+        is j3.ui.chat.WorkRow.Step -> listOf(row.line)
+        is j3.ui.chat.WorkRow.Group -> row.steps
+        else -> emptyList()
+      }
+      return rows.flatMap(::lines).filter { it.evidence != null }.map { line ->
+        val stands = j3.ui.chat.evidenceEnd(items, line.key, live)
+        val seen = stands?.let { j3.ui.chat.toolEvidence(it.first, line.evidence!!, it.second, System.currentTimeMillis()) }
+        "${line.evidence!!.kind.label}:${seen?.state}${if (seen?.counted == true) ":counted" else ""}"
+      } + "steps=${rows.flatMap(::lines).size} outsideFold=${j3.ui.chat.outsideFold(rows).count { it is j3.ui.chat.WorkRow.Step && it.line.evidence != null }}"
+    }
+    fun nowRows(live: Boolean) = j3.ui.chat.evidenceRows(j3.threads.visibleItems(sessions.store.transcript(thread.id)), j3.actions.ProjectActions.load(repository).scripts, System.currentTimeMillis(), live)
+      .map { "${it.kind.label}=${it.evidence?.state ?: "not run"}${it.evidence?.let { seen -> if (seen.counted) ":counted" else "" }.orEmpty()}:turn${it.turn}" }
+    val whileRunning = withContext(Dispatchers.IO) { cards(true) to nowRows(true) }
+    frame(project, "p8d-evidence", quiet = true)
+    session.stop()
+    withTimeoutOrNull(10_000) { while (sessions.store.get(thread.id)?.state.let { it == ThreadState.WAITING || it == ThreadState.WORKING }) delay(20) }
+    delay(2000)
+    val afterStop = withContext(Dispatchers.IO) { cards(false) to nowRows(false) }
+    frame(project, "p8d-evidence-stopped", quiet = true)
+    withContext(Dispatchers.IO) { Files.deleteIfExists(java.nio.file.Path.of(repository, j3.actions.ProjectActions.FILE_NAME)) }
+    LOG.info("j3 dev p8d evidence: board[$board] running: cards=${whileRunning.first} now=${whileRunning.second} | stopped: cards=${afterStop.first} now=${afterStop.second}")
   }
 }

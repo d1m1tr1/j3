@@ -126,6 +126,13 @@ object J3Palette {
   /** Something that runs: its dot, and its word. */
   val live = Shade(0x2E7D32, 0x5FAD65)
 
+  /**
+   * The card of a declared command the agent ran, as its board draws it: one that ended well is [live]; these are
+   * one that failed, and one that still runs (also the mark of a command that has said nothing for a while).
+   */
+  val ranFailed = Shade(0xC62828, 0xE06C6C)
+  val ranRunning = Shade(0x9A6700, 0xE0A84A)
+
   /** The filled part of the bar of the context. */
   val meter = Shade(0x4A6FA5, 0x6F8FBF)
 

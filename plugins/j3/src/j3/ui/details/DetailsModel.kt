@@ -114,7 +114,7 @@ internal class DetailsModel(
       title = state.title, threadId = shown.id,
       needsYou = needsYou(shown, items, nowMs),
       workspace = workspace(state, home, commandRows(state.scripts, emptyMap())),
-      now = now(shown, items, nowMs),
+      now = now(shown, items, nowMs, j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)),
       documents = documents,
       setup = setup,
       usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns),
