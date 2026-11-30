@@ -100,6 +100,7 @@ internal class DevCommands : ProjectActivity {
           "p7l skills" -> p7lSkills(project)
           "p7l documents" -> p7lDocuments()
           "p7l changes" -> p7lChanges(project)
+          "p7l run" -> p7lRun(project)
           "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -4175,6 +4176,64 @@ internal class DevCommands : ProjectActivity {
     delay(3000)
     val back = withContext(Dispatchers.EDT) { tab.describeFilter() }
     LOG.info("j3 dev p7l changes: pictures=$pictures paths=$paths all=$all chip='$chip' filtered=$filtered afterCross='$chipOff' rows=$again otherThread=${other.id != thread.id} thereChip='$elsewhere' backChip='$back'")
+  }
+
+  /**
+   * `p7l run`: the board `RunYourself`. The board's own words off screen, in each state. Then a Replay thread of the
+   * dev repository whose agent says a step is the user's, a card for the harmless fixed command `echo`, the press of
+   * `Run in terminal` as the card makes it, the end, and the press of `Send result`. No other command is run, and
+   * nothing of what the command prints is logged but its length.
+   */
+  private suspend fun p7lRun(project: Project) {
+    val command = "git push origin j3/fix-paste"
+    fun card(phase: String, exit: Int? = null, tail: String = "", seconds: Long? = null, since: Long? = null) =
+      TranscriptItem.RunYourself("k", command, "~/.j3/worktrees/j3/fix-paste", "The agent may not push; it asks you to.", phase, since, exit, tail, seconds)
+    val states = listOf(
+      "run-board-offered" to card("offered"), "run-board-running" to card("running", since = 0),
+      "run-board-ended" to card("ended", 0, "To github.com:example/j3.git\n * [new branch]      j3/fix-paste -> j3/fix-paste", 7),
+      "run-board-failed" to card("ended", 128, "fatal: unable to access the remote", 2), "run-board-sent" to card("sent", 0),
+    )
+    val drawn = withContext(Dispatchers.EDT) {
+      states.map { (name, item) -> name to StatesSheet.compose(696, 300, whole = true) { p7lGround { j3.ui.chat.RunYourselfCard(item, 4_000, item.folder, j3.ui.chat.RunYourselfActions()) } } }
+    }
+    val pictures = ArrayList<String>()
+    for ((name, image) in drawn) pictures += p7lPicture(name, image)
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, "Run this yourself")
+    val session = sessions.get(thread.id)
+    session.send("run-yourself")
+    session.awaitSnapshots()
+    while (sessions.store.get(thread.id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
+    val cards = j3.threads.RunYourselfCards.of(sessions.store)
+    // The one command this run starts: it prints a word and ends.
+    val key = cards.offer(thread.id, "echo j3-ran-this", sessions.store.get(thread.id)?.workDir.orEmpty(), "The agent may not push; it asks you to.")
+    if (key == null) {
+      LOG.info("j3 dev p7l run: no card")
+      return
+    }
+    fun state() = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.RunYourself>().firstOrNull { it.key == key }?.let { j3.threads.runState(it) }
+    fun messages() = sessions.store.transcript(thread.id).count { it is TranscriptItem.UserMessage }
+    delay(1500)
+    p7lTab(project, "run-offered")?.let { pictures += it }
+    val before = "${state()?.javaClass?.simpleName} messages=${messages()} terminals=${withContext(Dispatchers.EDT) { project.service<j3.ui.panel.ThreadTerminals>().of(thread.id).size }}"
+    val editor = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).getEditors(project.service<ThreadFiles>().file(thread.id)).filterIsInstance<j3.ui.chat.ThreadEditor>().firstOrNull() }
+    editor?.runYourselfForDev(key)
+    // A second press while it runs is no second run.
+    editor?.runYourselfForDev(key)
+    withTimeoutOrNull(20_000) { while (state() !is j3.threads.RunYourself.Ended) delay(100) }
+    val terminals = withContext(Dispatchers.EDT) { project.service<j3.ui.panel.ThreadTerminals>().of(thread.id).map { it.name } }
+    val ended = state() as? j3.threads.RunYourself.Ended
+    delay(1500)
+    p7lTab(project, "run-ended")?.let { pictures += it }
+    val unsent = messages()
+    val sent = withContext(Dispatchers.IO) { editor?.sendRunResultForDev(key) }
+    val again = withContext(Dispatchers.IO) { editor?.sendRunResultForDev(key) }
+    withTimeoutOrNull(15_000) { while (sessions.store.get(thread.id)?.state != ThreadState.IDLE || messages() <= unsent) delay(50) }
+    delay(1500)
+    p7lTab(project, "run-sent")?.let { pictures += it }
+    val last = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.UserMessage>().lastOrNull()?.text.orEmpty()
+    LOG.info("j3 dev p7l run: pictures=$pictures before=[$before] terminals=$terminals ended=${ended != null} exit=${ended?.exit} tailHasWord=${ended?.tail?.contains("j3-ran-this")} tailLength=${ended?.tail?.length} " +
+             "messagesBeforeSend=$unsent sent=$sent secondPress=$again messagesAfter=${messages()} messageNamesCommand=${"echo j3-ran-this" in last} messageSaysExit=${"Exit code: 0" in last} state=${state()?.javaClass?.simpleName}")
   }
 
   /**

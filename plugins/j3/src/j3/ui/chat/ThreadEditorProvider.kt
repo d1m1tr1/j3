@@ -34,12 +34,18 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
                               firstSteps = project.service<j3.ui.ThreadsController>().firstSteps,
                               cloneTabs = project.service<j3.ui.ThreadsController>().cloneTabs, known = sessions.knownModels,
                               // The scan that Details makes for "Agent setup": names and descriptions of the skills only.
-                              readSkills = { agentId, folder -> j3.setup.readSetupSkills(agentId, folder) })
+                              readSkills = { agentId, folder -> j3.setup.readSetupSkills(agentId, folder) },
+                              runTerminal = project.service<j3.ui.panel.ThreadPanelController>().runTerminal)
     component = chatPanel(model, project, threadFile.threadId)
   }
 
   /** For the dev commands: a press of Send in the box of this tab with [text] in it. */
   internal suspend fun sendForDev(text: String): Boolean = model.sendFromBox(text)
+
+  /** For the dev commands: the presses of a card "Run this yourself" of this tab, as the card makes them. */
+  internal fun runYourselfForDev(key: String) = model.runYourself(key)
+  internal fun sendRunResultForDev(key: String): Boolean = model.sendRunResult(key)
+  internal fun dismissRunForDev(key: String) = model.dismissRun(key)
 
   override fun getComponent(): JComponent = component
   override fun getPreferredFocusedComponent(): JComponent = component

@@ -74,6 +74,8 @@ internal object ReplayScenarios {
     "worklog" -> workLog
     "plugin-check" -> pluginCheck
     "details-1" -> detailsFirst
+    // The agent says a step is the user's to take. The card "Run this yourself" is offered beside it by who plays the fixture.
+    "run-yourself" -> message("I may not push from here. The push is yours to run.", 1)
     "details-2" -> detailsSecond
     "markdown" -> message(MARKDOWN, 6)
     "markdown-all" -> listOf(ReplayStep.Send(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("Check the **resolver** first, then `ShareLink.kt`.\n\n- [x] read it\n- [ ] change it")))) + message(MARKDOWN_ALL, 8)

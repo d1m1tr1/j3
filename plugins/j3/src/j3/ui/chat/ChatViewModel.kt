@@ -236,7 +236,61 @@ class ChatViewModel(
   private val selections: j3.ui.files.LiveSelections = j3.ui.files.LiveSelections.shared,
   /** Reads the skills of an agent for a folder, as the setup scan finds them; null for a view that offers none. Reads the disk: called off the UI thread. */
   private val readSkills: ((agentId: String, folder: String) -> List<j3.setup.SetupSkill>)? = null,
+  /** The terminals a card "Run this yourself" runs its command in; null for a view that has none: then a press runs nothing. */
+  private val runTerminal: RunTerminal? = null,
 ) {
+  private val runCards = j3.threads.RunYourselfCards.of(store)
+  /** The cards whose result is on its way to the agent: a second press sends no second message. */
+  private val sendingRuns = java.util.Collections.synchronizedSet(HashSet<String>())
+
+  private fun runItem(key: String): TranscriptItem.RunYourself? = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.RunYourself
+
+  /**
+   * `Run in terminal`, or `Run again`: the command of the card [key] runs in a new terminal of this thread, in the
+   * folder the card names, which must lie in the thread's folder as every terminal's. Only a press of the user
+   * comes here. While the command runs a second press does nothing. What the command prints is never logged.
+   */
+  fun runYourself(key: String): Job = scope.launch(Dispatchers.IO) {
+    val terminal = runTerminal ?: return@launch
+    val item = runItem(key) ?: return@launch
+    if (!runCards.apply(threadId, key, j3.threads.RunEvent.Run(System.currentTimeMillis()))) return@launch
+    terminal.run(threadId, key, item.command, item.folder, { problem ->
+      if (problem != null && runCards.apply(threadId, key, j3.threads.RunEvent.NotStarted)) {
+        store.append(threadId, TranscriptItem.Notice("$key-not-run", "The command was not run: $problem.", isError = true))
+      }
+    }) { exit, output ->
+      runCards.apply(threadId, key, j3.threads.RunEvent.Finished(exit, j3.threads.runTail(output)))
+    }
+  }
+
+  /**
+   * `Send result`: the exit code and the last lines of the card [key] go to the agent as the user's next message,
+   * through the gate every message goes through. Only this press sends them. True when the message was taken.
+   */
+  fun sendRunResult(key: String): Boolean {
+    val item = runItem(key) ?: return false
+    val ended = j3.threads.runState(item) as? j3.threads.RunYourself.Ended ?: return false
+    if (!sendingRuns.add(key)) return false
+    try {
+      if (!send(j3.threads.runResultMessage(item.command, item.folder, ended.exit, ended.tail))) return false
+      runCards.apply(threadId, key, j3.threads.RunEvent.Send)
+      return true
+    }
+    finally {
+      sendingRuns.remove(key)
+    }
+  }
+
+  /** `Dismiss`: the card [key] is over. Nothing is sent. */
+  fun dismissRun(key: String) {
+    scope.launch(Dispatchers.IO) { runCards.apply(threadId, key, j3.threads.RunEvent.Dismiss) }
+  }
+
+  /** `Show terminal` of the card [key]. */
+  fun showRunTerminal(key: String) {
+    runTerminal?.show?.invoke(threadId, key)
+  }
+
   /** The skills that were read for the thread's agent in its folder. */
   private class SkillsRead(val agentId: String, val folder: String, val list: List<j3.setup.SetupSkill>)
   @Volatile private var skillsRead: SkillsRead? = null
@@ -382,6 +436,8 @@ class ChatViewModel(
   val state: StateFlow<ChatState> = _state
 
   init {
+    // A card that says it runs, from a run of the app before this one: its command is not this app's to wait for.
+    scope.launch(Dispatchers.IO) { runCards.settleStale(threadId) }
     scope.launch(Dispatchers.IO) { refresh() }
     // The revision cannot skip the last change, so the view never ends up showing a finished turn as running.
     scope.launch { store.revision.collect { refresh() } }

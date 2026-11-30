@@ -435,6 +435,23 @@ private fun addQuickAction(project: Project, model: ChatViewModel) {
   j3.actions.openProjectCommands(project, folder = { j3.sessions.ThreadSessions.getInstance().store.get(model.threadId)?.let { j3.actions.commandsFolders(it) } }) { model.reloadQuick() }
 }
 
+/** A card "Run this yourself" of the thread: its presses go to the model, and its clock ticks while the command runs. */
+@Composable
+private fun RunYourselfView(item: TranscriptItem.RunYourself, model: ChatViewModel) {
+  val running = j3.threads.runState(item) is j3.threads.RunYourself.Running
+  val now by androidx.compose.runtime.produceState(System.currentTimeMillis(), running, item.since) {
+    while (running) {
+      value = System.currentTimeMillis()
+      kotlinx.coroutines.delay(1_000)
+    }
+  }
+  val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+  RunYourselfCard(item, now, j3.ui.panel.shortPath(item.folder, max = 200), RunYourselfActions(
+    run = { model.runYourself(item.key) }, copy = { clipboard.setText(AnnotatedString(item.command)) }, dismiss = { model.dismissRun(item.key) },
+    send = { model.sendRunResult(item.key) }, showTerminal = { model.showRunTerminal(item.key) },
+  ))
+}
+
 @Composable
 private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (FileDiff) -> Unit) {
   val colors = JewelTheme.globalColors
@@ -459,6 +476,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
                                 else if (item.tip != null) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(item.tip) }) { Text(styled(item.text), color = colors.text.info) }
                                 else Text(styled(item.text), color = colors.text.info)
     is TranscriptItem.Cut -> CutView(item, model)
+    is TranscriptItem.RunYourself -> RunYourselfView(item, model)
   }
 }
 

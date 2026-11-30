@@ -504,6 +504,21 @@ internal class ThreadPanelController(private val project: Project, private val s
     }
   }
 
+  /**
+   * How a card "Run this yourself" runs its command: in a new terminal of its thread, with the Terminal window
+   * brought up so that the run is seen.
+   */
+  val runTerminal = j3.ui.chat.RunTerminal(
+    run = { threadId, key, command, folder, started, ended ->
+      showToolWindow(J3Window.TERMINAL.id)
+      project.service<ThreadTerminals>().runCommand(threadId, key, folder, command, started, ended)
+    },
+    show = { threadId, key ->
+      showToolWindow(J3Window.TERMINAL.id)
+      project.service<ThreadTerminals>().showRun(threadId, key)
+    },
+  )
+
   /** Brings the Terminal window up. */
   fun showTerminalWindow() = showToolWindow(J3Window.TERMINAL.id)
 

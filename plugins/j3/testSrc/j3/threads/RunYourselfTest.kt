@@ -1,0 +1,134 @@
+package j3.threads
+
+import j3.withTempHome
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** "Run this yourself": a command the user runs with one press and sends the result of with a second. */
+class RunYourselfTest {
+  private val offered = RunYourself.Offered("git push origin j3/fix-paste", "/w", "The agent may not push; it asks you to.")
+
+  @Test
+  fun `nothing runs without the press, and nothing is sent without the second`() {
+    val running = next(offered, RunEvent.Run(1_000))
+    assertEquals(RunYourself.Running(1_000), running)
+    // A second press while it runs changes nothing: there is one run.
+    assertEquals(running, next(running, RunEvent.Run(2_000)))
+    val ended = next(running, RunEvent.Finished(0, "done"))
+    assertEquals(RunYourself.Ended(0, "done"), ended)
+    assertEquals(RunYourself.Sent, next(ended, RunEvent.Send))
+    // Only a result is sent: not an offer, and not a run that has not ended.
+    assertEquals(offered, next(offered, RunEvent.Send))
+    assertEquals(running, next(running, RunEvent.Send))
+    // An end that nobody ran is none.
+    assertEquals(offered, next(offered, RunEvent.Finished(0, "x")))
+  }
+
+  @Test
+  fun `Dismiss ends the card, a failed run can be run again, and what is sent or dismissed stays so`() {
+    assertEquals(RunYourself.Dismissed, next(offered, RunEvent.Dismiss))
+    val failed = RunYourself.Ended(128, "fatal")
+    assertEquals(RunYourself.Dismissed, next(failed, RunEvent.Dismiss))
+    assertEquals(RunYourself.Running(5), next(failed, RunEvent.Run(5)))
+    // A run is not dismissed away: it is in a terminal, and its end is still to be shown.
+    assertEquals(RunYourself.Running(1), next(RunYourself.Running(1), RunEvent.Dismiss))
+    for (event in listOf(RunEvent.Run(1), RunEvent.Finished(0, ""), RunEvent.Send, RunEvent.Dismiss, RunEvent.Restarted, RunEvent.NotStarted)) {
+      assertEquals(RunYourself.Sent, next(RunYourself.Sent, event))
+      assertEquals(RunYourself.Dismissed, next(RunYourself.Dismissed, event))
+    }
+  }
+
+  @Test
+  fun `a run that was going when the app stopped has ended with an exit nobody knows, and a terminal that did not start leaves the offer`() {
+    assertEquals(RunYourself.Ended(null, ""), next(RunYourself.Running(1), RunEvent.Restarted))
+    assertEquals(offered, next(offered, RunEvent.Restarted))
+    assertEquals(RunYourself.Ended(0, "t"), next(RunYourself.Ended(0, "t"), RunEvent.Restarted))
+    assertEquals("exit unknown" to "exit 128", exitWords(null) to exitWords(128))
+    // Not started: the folder was refused. The card is as it was before the press.
+    assertEquals(RunYourself.Offered("c", "/w", "why"), next(RunYourself.Running(1), RunEvent.NotStarted, RunYourself.Offered("c", "/w", "why")))
+  }
+
+  @Test
+  fun `the last twenty lines are kept, without colour codes, 2000 characters at most, and with nothing that reads as a credential`() {
+    val lines = (1..30).joinToString("\n") { "line $it" }
+    assertEquals((11..30).joinToString("\n") { "line $it" }, runTail(lines))
+    assertEquals("To github.com:example/j3.git\n * [new branch]      j3/fix-paste -> j3/fix-paste", runTail("\u001B[32mTo github.com:example/j3.git\u001B[0m\r\n * [new branch]      j3/fix-paste -> j3/fix-paste\n\n\n"))
+    val long = runTail("x".repeat(5_000) + "\nlast")
+    assertTrue(long.length <= 2_000 && long.endsWith("last"), "${long.length}")
+    assertFalse("s3cr3t-value" in runTail("remote: https://user:s3cr3t-value@example.com/repo.git denied"))
+    assertEquals("", runTail(""))
+    assertEquals("a b", runTail("a\u001B]0;title\u0007 b"))
+  }
+
+  @Test
+  fun `the message says the command, the folder, the exit code and the last lines`() {
+    assertEquals(
+      "I ran this myself in /w:\n\ngit push origin j3/fix-paste\n\nExit code: 0\nLast lines of the output:\n\nTo github.com:example/j3.git",
+      runResultMessage("git push origin j3/fix-paste", "/w", 0, "To github.com:example/j3.git"),
+    )
+    assertEquals("I ran this myself in /w:\n\nmake\n\nExit code: unknown\nIt printed nothing that j3 kept.", runResultMessage("make", "/w", null, ""))
+  }
+
+  @Test
+  fun `a card is offered for a step the agent may never take, and not for one the user or a rule declined`() {
+    assertTrue(offersRunYourself(Refusal.NEVER_RULE))
+    assertFalse(offersRunYourself(Refusal.DECLINED_BY_USER))
+    assertFalse(offersRunYourself(Refusal.DECLINED_BY_RULE))
+    // A command is one that can be shown and run as it is.
+    assertEquals("git push", runnableCommand("  git push \n"))
+    assertNull(runnableCommand(" "))
+    assertNull(runnableCommand("a\u0000b"))
+    assertNull(runnableCommand("x".repeat(5_000)))
+    assertNull(runnableCommand("echo a\u202Eb"))
+  }
+
+  @Test
+  fun `the card and its state are kept in the thread's own log, and a run of an app that stopped is ended there`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    val cards = RunYourselfCards(store)
+    val key = cards.offer(id, "echo j3", "/repo", "The agent asks you to.")!!
+    assertNull(cards.offer(id, " ", "/repo", "why"))
+    fun item() = store.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().single { it.key == key }
+    assertEquals(RunYourself.Offered("echo j3", "/repo", "The agent asks you to."), runState(item()))
+    assertTrue(cards.apply(id, key, RunEvent.Run(1_000)))
+    // While it runs a second press is no run.
+    assertFalse(cards.apply(id, key, RunEvent.Run(2_000)))
+    assertEquals(RunYourself.Running(1_000), runState(item()))
+    // Read again by another run of the app: the run is not this app's, and has ended with an exit nobody knows.
+    store.flushAll()
+    val later = ThreadStore()
+    val laterCards = RunYourselfCards(later)
+    laterCards.settleStale(id)
+    val kept = later.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().single()
+    assertEquals(RunYourself.Ended(null, ""), runState(kept))
+    assertEquals("echo j3" to "/repo", kept.command to kept.folder)
+    // In the app that runs it, it is not stale.
+    cards.settleStale(id)
+    assertEquals(RunYourself.Running(1_000), runState(item()))
+    assertTrue(cards.apply(id, key, RunEvent.Finished(0, "j3"), now = 8_000))
+    assertEquals(RunYourself.Ended(0, "j3") to 7L, runState(item()) to item().seconds)
+    assertTrue(cards.apply(id, key, RunEvent.Send))
+    assertEquals(RunYourself.Sent, runState(item()))
+    assertFalse(cards.apply(id, key, RunEvent.Run(9_000)))
+    assertFalse(cards.apply(id, "no-such-card", RunEvent.Dismiss))
+  }
+
+  @Test
+  fun `the command runs whole, in the user's login shell, and its tab is named after its first word`() {
+    assertEquals(listOf("/bin/zsh", "-l", "-c", "git push origin j3/fix; echo done"), j3.ui.panel.runLine("/bin/zsh", "git push origin j3/fix; echo done"))
+    assertEquals("/bin/sh", j3.ui.panel.runLine(null, "make")[0])
+    assertEquals("/bin/sh", j3.ui.panel.runLine("zsh -x", "make")[0])
+    assertEquals("▶ git", j3.ui.panel.runTabName("git push origin j3/fix"))
+    assertEquals("▶ dev-app.sh", j3.ui.panel.runTabName("tools/dev-app.sh frame"))
+    // What the card says.
+    assertEquals("· 0:07", j3.ui.chat.runTime(7))
+    assertNull(j3.ui.chat.runTime(null))
+    assertTrue(j3.ui.chat.runAgainOffered(RunYourself.Ended(128, "")) && j3.ui.chat.runAgainOffered(RunYourself.Ended(null, "")))
+    assertFalse(j3.ui.chat.runAgainOffered(RunYourself.Ended(0, "")) || j3.ui.chat.runAgainOffered(offered))
+    assertEquals("Result sent · exit 0 · ", j3.ui.chat.sentLine(0))
+  }
+}

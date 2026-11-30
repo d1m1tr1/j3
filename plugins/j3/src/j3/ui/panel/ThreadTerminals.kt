@@ -152,6 +152,58 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   /** [openIn], and then [command], a command of the project that the user clicked, is typed there and run. */
   fun runIn(owner: String, folder: String, name: String, command: String) = openIn(owner, folder, name) { it?.widget?.widget?.sendCommandToExecute(command) }
 
+  /** The command the next terminal is started with in place of a shell: taken by [start]. On the UI thread. */
+  private var startWith: List<String>? = null
+
+  /** The terminal of each card "Run this yourself", by thread and card. On the UI thread. */
+  private val runs = HashMap<String, Int>()
+
+  /**
+   * Runs [command], which the user pressed for on the card [key] of the thread [threadId], as the process of a
+   * new terminal of that thread, in [folder]: the output is seen there. The folder is looked at off the UI thread
+   * and must lie in the thread's folder, as for every terminal ([startFolder]). [started] gets null once the
+   * terminal is there, or why none was started. [ended] gets the exit code and the text the terminal holds then.
+   * Nothing of that text is logged.
+   */
+  fun runCommand(threadId: String, key: String, folder: String, command: String, started: (String?) -> Unit, ended: (Int?, String) -> Unit) {
+    scope.launch {
+      val start = withContext(Dispatchers.IO) { proven(threadId, folder) }
+      withContext(Dispatchers.EDT) {
+        if (project.isDisposed || !alive(threadId)) return@withContext started("the thread takes no terminal now")
+        if (start !is StartFolder.Start) return@withContext started((start as StartFolder.Refused).reason)
+        val entry = try {
+          startWith = runLine(System.getenv("SHELL"), command)
+          book.open(threadId, start.folder, runTabName(command))
+        }
+        catch (e: Exception) {
+          return@withContext started("the terminal could not be started (${e.javaClass.simpleName})")
+        }
+        finally {
+          startWith = null
+        }
+        runs["$threadId/$key"] = entry.id
+        started(null)
+        entry.widget.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
+          val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process
+          if (process == null) ended(null, "")
+          else process.onExit().whenComplete { done, _ ->
+            scope.launch {
+              // The last of the output is drawn a moment after the process is gone.
+              kotlinx.coroutines.delay(RUN_OUTPUT_SETTLES_MS)
+              val text = withContext(Dispatchers.EDT) { runCatching { entry.widget.widget.getText().toString() }.getOrDefault("") }
+              ended(runCatching { done?.exitValue() }.getOrNull(), text)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /** Shows the terminal of the card [key] of [threadId], when it is still there. */
+  fun showRun(threadId: String, key: String) {
+    scope.launch(Dispatchers.EDT) { runs["$threadId/$key"]?.let { book.select(threadId, it) } }
+  }
+
   /** The user's shell as a tab is named after it. */
   fun shell(): String = shellName()
 
@@ -201,7 +253,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     val disposable = Disposer.newDisposable(this, "j3 terminal")
     try {
       // The shell starts now, in the folder that was looked at a moment ago, and takes the size of its tab when that is drawn.
-      val widget = LocalTerminalDirectRunner.createTerminalRunner(project).startShellTerminalWidget(disposable, shellStartupOptions(workDir), SHELL_START_WAITS_FOR_TAB)
+      val command = startWith
+      val widget = LocalTerminalDirectRunner.createTerminalRunner(project)
+        .startShellTerminalWidget(disposable, shellStartupOptions(workDir) { options -> if (command != null) options.shellCommand(command) }, SHELL_START_WAITS_FOR_TAB)
       val running = RunningTerminal(widget, disposable)
       // Its shell is asked for already: a terminal that is ended before the shell is there waits for it ([end]).
       if (!SHELL_START_WAITS_FOR_TAB) running.shownOnce = true
@@ -249,5 +303,6 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     const val CHECK_EVERY_MS = 500L
     const val PROJECTS_EVERY_MS = 2_000L
     const val SHELL_START_WAIT_MS = 15_000L
+    const val RUN_OUTPUT_SETTLES_MS = 400L
   }
 }

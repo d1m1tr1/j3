@@ -188,6 +188,15 @@ sealed interface StartFolder {
 }
 
 /**
+ * What a terminal is started with to run [command] and nothing else: the user's [shell] as a login shell, which
+ * has the user's own paths, with the command given to it whole. `/bin/sh` where the user's shell is not known.
+ */
+fun runLine(shell: String?, command: String): List<String> = listOf(shell?.takeIf { it.startsWith("/") && it.none(Char::isWhitespace) } ?: "/bin/sh", "-l", "-c", command)
+
+/** The name of the tab of a command that a card runs: its first word, cut. */
+fun runTabName(command: String): String = "▶ " + command.trim().substringBefore(' ').substringBefore('\n').substringAfterLast('/').take(24).ifEmpty { "command" }
+
+/**
  * Whether a terminal starts in the folder [wanted]. [real] is that folder with its links resolved, null when it is
  * not there; [isDir] says it is a folder; [ownerReal] is the folder of the owner, the thread's or the project's,
  * resolved the same way. The folder must be there, be a folder, and lie in the folder of its owner after the links

@@ -251,6 +251,17 @@ sealed interface TranscriptItem {
   ) : TranscriptItem
 
   /**
+   * A card "Run this yourself": [command] is the user's to run in [folder], and [why] says why in one line.
+   * [phase] says where the card is ([j3.threads.runState]): offered, running [since] a time, ended with [exit]
+   * (null when nobody knows it) and the [tail] of its output after [seconds], sent, or dismissed.
+   */
+  @Serializable @SerialName("RunYourself")
+  data class RunYourself(
+    override val key: String, val command: String, val folder: String, val why: String, val phase: String = "offered",
+    val since: Long? = null, val exit: Int? = null, val tail: String = "", val seconds: Long? = null,
+  ) : TranscriptItem
+
+  /**
    * Marks where the conversation was cut back: every item from the one with [fromKey] up to this marker is hidden.
    * The hidden items stay in the transcript; taking the marker out shows them again. [filesRestored] says the files
    * of the folder were put back as well, and [safetyCheckpoint] is the snapshot of the folder as it was just before.
