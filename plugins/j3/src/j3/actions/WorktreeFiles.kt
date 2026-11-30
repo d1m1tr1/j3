@@ -20,7 +20,7 @@ fun isEnvFile(path: String): Boolean = path.substringAfterLast('/').startsWith("
 
 /** What is said beside [path], and whether it is a warning. The note of an environment file stays when the file is ticked. Only the name is looked at. */
 fun fileNote(path: String): Pair<String?, Boolean> = when {
-  copyNames(path) == null -> j3.worktrees.NOT_A_PATH to true
+  copyNames(path) == null -> (if (isEnvFile(path)) "${j3.worktrees.NOT_A_PATH} · $SECRETS_NOTE" else j3.worktrees.NOT_A_PATH) to true
   isEnvFile(path) -> SECRETS_NOTE to true
   path == "CLAUDE.local.md" -> "your own instructions" to false
   path == ".claude/settings.local.json" -> "agent settings, yours" to false
@@ -94,9 +94,10 @@ const val GIT_NOT_ASKED = "git could not be asked which files it tracks, so no f
  * none is offered, and the reason is given.
  *
  * Only names are read: a folder is listed and a file is asked what it is, without following a link. No file is
- * opened. Asks the disk and git: not for the UI thread.
+ * opened. The project folder itself is taken as it really is, as everywhere in j3. Asks the disk and git: not for
+ * the UI thread. [afterLook] is a seam for tests: it runs after a folder was looked at and before it is listed.
  */
-fun findWorktreeFiles(folder: Path, tracked: (List<String>) -> Set<String>?): FoundFiles {
+fun findWorktreeFiles(folder: Path, afterLook: (String) -> Unit = {}, tracked: (List<String>) -> Set<String>?): FoundFiles {
   val candidates = ArrayList<String>()
   try {
     val top = folder.toRealPath()
@@ -104,17 +105,31 @@ fun findWorktreeFiles(folder: Path, tracked: (List<String>) -> Set<String>?): Fo
     fun isFile(path: Path) = kind(path)?.isRegularFile == true
     fun isFolder(path: Path) = kind(path)?.let { it.isDirectory && !it.isSymbolicLink } == true
     /** The names of the regular files of [dir] that [wanted] says yes to, sorted, a few of them. */
-    fun filesOf(dir: Path, wanted: (String) -> Boolean): List<String> =
-      Files.newDirectoryStream(dir) { entry -> wanted(entry.fileName.toString()) }.use { entries ->
+    /**
+     * The folder is looked at before and after: one that is a link, or another folder, by the time it was listed
+     * gives no name. What stood at [name] of the top when the listing began is what the names are of.
+     */
+    fun filesOf(dir: Path, name: String, wanted: (String) -> Boolean): List<String> {
+      val before = kind(dir)?.takeIf { it.isDirectory && !it.isSymbolicLink } ?: return emptyList()
+      afterLook(name)
+      val names = Files.newDirectoryStream(dir) { entry -> wanted(entry.fileName.toString()) }.use { entries ->
         entries.asSequence().take(10 * SUGGESTIONS_MAX).filter { isFile(it) }.map { it.fileName.toString() }.toList().sorted().take(SUGGESTIONS_MAX)
       }
+      val after = kind(dir)
+      val same = after != null && after.isDirectory && !after.isSymbolicLink && after.fileKey() == before.fileKey() && dir.toRealPath() == dir
+      return if (same) names else emptyList()
+    }
     if (isFolder(top.resolve(".claude")) && isFile(top.resolve(".claude").resolve("settings.local.json"))) candidates += ".claude/settings.local.json"
     if (isFile(top.resolve("CLAUDE.local.md"))) candidates += "CLAUDE.local.md"
     if (isFile(top.resolve(".mcp.json"))) candidates += ".mcp.json"
-    if (isFolder(top.resolve(".codex"))) candidates += filesOf(top.resolve(".codex")) { true }.map { ".codex/$it" }
-    candidates += filesOf(top) { it.startsWith(".env") }
+    candidates += filesOf(top.resolve(".codex"), ".codex") { true }.map { ".codex/$it" }
+    candidates += filesOf(top, "") { it.startsWith(".env") }
   }
   catch (_: IOException) {
+    return FoundFiles(problem = SCAN_FAILED)
+  }
+  catch (_: java.nio.file.DirectoryIteratorException) {
+    // A folder that could not be listed to its end.
     return FoundFiles(problem = SCAN_FAILED)
   }
   catch (_: SecurityException) {
@@ -129,4 +144,5 @@ fun findWorktreeFiles(folder: Path, tracked: (List<String>) -> Set<String>?): Fo
 
 /** Which of [paths] git tracks in the checkout at [folder]; null when git could not be asked. Each path is taken as it is written. Runs git: not for the UI thread. */
 internal fun trackedByGit(folder: String, paths: List<String>): Set<String>? =
-  j3.git.gitFields(folder, paths.size + 1, "--literal-pathspecs", "ls-files", "-z", "--", *paths.toTypedArray())?.toSet()
+  // A path that is in a merge has up to three entries.
+  j3.git.gitFields(folder, 3 * paths.size + 1, "--literal-pathspecs", "ls-files", "-z", "--", *paths.toTypedArray())?.toSet()

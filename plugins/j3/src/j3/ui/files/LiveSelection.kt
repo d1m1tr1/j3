@@ -129,7 +129,9 @@ class Cut(val text: String?, val lines: Int?)
 fun cutSelection(head: String, whole: Int, lines: Int, maxLines: Int = SELECTION_MAX_LINES, maxChars: Int = SELECTION_MAX_CHARS): Cut {
   val start = if (head.length > maxChars) head.substring(0, maxChars) else head
   val cutByChars = whole > start.length
-  val pieces = start.split('\n')
+  val split = start.split('\n')
+  // A selection that ends behind the line end of its last line: that end begins no line of it.
+  val pieces = if (!cutByChars && split.size > 1 && split.last().isEmpty()) split.dropLast(1) else split
   if (!cutByChars && lines <= maxLines && pieces.size <= maxLines) return Cut(start, null)
   // Cut in a line, or at its very end: what stands after the last line end is not a whole line.
   val kept = (if (cutByChars) pieces.dropLast(1) else pieces).take(maxLines)
@@ -749,9 +751,11 @@ internal fun selectionOfTab(file: VirtualFile?): TabSelection? {
 internal suspend fun openLines(project: Project, threadId: String, path: String, startLine: Int) {
   val thread = ThreadSessions.getInstance().store.get(threadId) ?: return
   val folder = thread.workDir
-  if (!j3.ui.right.openInEditor(project, folder, path, owner = Owner(thread.id, thread.projectPath, folder))) return
+  // The disk is read on the way: the thread may be gone, or work in another folder, when the file could be opened.
+  fun still() = ThreadSessions.getInstance().store.get(threadId)?.workDir == folder
+  if (!j3.ui.right.openInEditor(project, folder, path, owner = Owner(thread.id, thread.projectPath, folder)) { still() }) return
   kotlinx.coroutines.withContext(Dispatchers.EDT) {
-    if (project.isDisposed) return@withContext
+    if (project.isDisposed || !still()) return@withContext
     val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return@withContext
     val shown = FileDocumentManager.getInstance().getFile(editor.document)?.path ?: return@withContext
     if (relativeInFolder(shown, folder) != relativeInFolder(path, folder) || startLine < 1 || startLine > editor.document.lineCount) return@withContext

@@ -27,6 +27,8 @@ class WorktreeFilesTest {
     // Ticked by the user, or listed in the file: the warning stays beside it.
     assertEquals(FileRow(".env", true, "may contain secrets; copied as is", true), toggled(tab, ".env").found[2])
     assertEquals(listOf(FileRow("config/.env.production", true, SECRETS_NOTE, true)), filesTab(listOf("config/.env.production"), emptyList()).copied)
+    // An entry that is no path of the project and names an environment file says both.
+    assertEquals(listOf(FileRow("../.env", true, "${j3.worktrees.NOT_A_PATH} · $SECRETS_NOTE", true)), filesTab(listOf("../.env"), emptyList()).copied)
     // A file with no word of its own, and an entry of the list that is no path of the project.
     assertEquals(listOf(FileRow("tools/local.cfg", true, null, false), FileRow("../x", true, j3.worktrees.NOT_A_PATH, true)), filesTab(listOf("tools/local.cfg", "../x"), emptyList()).copied)
   }
@@ -105,6 +107,17 @@ class WorktreeFilesTest {
     assertEquals(FoundFiles(problem = GIT_NOT_ASKED), findWorktreeFiles(project) { error("no git") })
     assertEquals(FoundFiles(listOf(".env")), findWorktreeFiles(project) { emptySet() })
     assertEquals(FoundFiles(problem = SCAN_FAILED), findWorktreeFiles(temp.resolve("not-there")) { emptySet() })
+    // A folder of agent settings that becomes a link while it is looked into: what was listed there is not offered.
+    Files.delete(project.resolve(".codex"))
+    Files.delete(project.resolve(".claude"))
+    write(project.resolve(".codex/config.toml"))
+    val swapped = findWorktreeFiles(project, afterLook = { name ->
+      if (name == ".codex") {
+        Files.move(project.resolve(".codex"), project.resolve("codex-was"))
+        Files.createSymbolicLink(project.resolve(".codex"), outside)
+      }
+    }) { emptySet() }
+    assertEquals(FoundFiles(listOf(".env")), swapped)
     // More files than are offered: a few, and the look ends.
     for (index in 1..SUGGESTIONS_MAX + 9) write(project.resolve(".env.n%03d".format(index)))
     assertEquals(SUGGESTIONS_MAX, findWorktreeFiles(project) { emptySet() }.names.size)
@@ -126,8 +139,10 @@ class WorktreeFilesTest {
     // An entry the file had stays as it is written while it is ticked; a new one must be a path of the project.
     assertEquals(listOf("../old", "a.txt"), ProjectActions.parse(ok(withCopyPaths("""{"copyToWorktree":["../old"]}""", listOf("../old", "a.txt", "../new"), replace = true))).copyToWorktree)
     assertEquals("j3.json could not be read: it is not valid JSON.", (withCopyPaths("{", listOf("a"), replace = true) as AddScript.Refused).reason)
-    // The same list: the text as it is.
-    assertEquals(listOf("a.txt", "b.txt"), ProjectActions.parse(ok(withCopyPaths(was, listOf("a.txt", "b.txt"), replace = true))).copyToWorktree)
+    // The same list: the text as it is, to the letter.
+    assertEquals(was, ok(withCopyPaths(was, listOf("a.txt", "b.txt"), replace = true)))
+    // A key with an empty list goes when nothing is ticked.
+    assertEquals(listOf("version"), (kotlinx.serialization.json.Json.parseToJsonElement(ok(withCopyPaths("""{"version":2,"copyToWorktree":[]}""", emptyList(), replace = true))) as kotlinx.serialization.json.JsonObject).keys.toList())
   }
 
   @Test

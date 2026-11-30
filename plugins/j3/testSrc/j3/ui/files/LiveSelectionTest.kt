@@ -51,6 +51,9 @@ class LiveSelectionTest {
     val sel = LiveSelection("t1", "src/a.kt", 1, 400)
     val atLines = (1..400).joinToString("\n") { "l$it" }
     assertEquals(SelectionPayload("src/a.kt", 1, 400, atLines), selectionPayload(sel, atLines))
+    // A selection that ends behind the line end of its last line is those lines still, and goes whole.
+    assertEquals(SelectionPayload("src/a.kt", 1, 400, atLines + "\n"), selectionPayload(sel, atLines + "\n"))
+    assertEquals(400 to atLines, cutSelection(atLines + "\nl401\n", atLines.length + 6, 401).let { it.lines to it.text })
     // One line more: the first 400 go, and the payload says that it holds no more.
     assertEquals(SelectionPayload("src/a.kt", 1, 401, atLines, textLines = 400), selectionPayload(sel.copy(endLine = 401), atLines + "\nl401"))
     val one = LiveSelection("t1", "src/a.kt", 3, 3)

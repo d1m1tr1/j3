@@ -73,7 +73,7 @@ fun readCommandsTarget(folder: String, projectPath: String, tracked: (List<Strin
   val files = FilesTarget(
     projectPath, project.copyToWorktree,
     // A file that cannot be changed gets no suggestion to change it with.
-    if (project.problem != null) FoundFiles() else findWorktreeFiles(Path.of(projectPath), tracked),
+    if (project.problem != null) FoundFiles() else findWorktreeFiles(Path.of(projectPath), tracked = tracked),
     project.problem,
     main?.let { "This list is kept in the j3.json of the main checkout, ${shortPath(it.folder, max = 60)}: new worktrees are made from there." },
   )

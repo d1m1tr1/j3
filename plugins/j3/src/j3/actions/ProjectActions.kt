@@ -283,7 +283,7 @@ fun withCopyPaths(json: String?, paths: List<String>, replace: Boolean = false):
     if (json == null) {
       if (list.isEmpty()) return AddScript.Refused("Nothing to write: no file is ticked.")
     }
-    else if (list == actions.copyToWorktree) return AddScript.Ok(json)
+    else if (list == actions.copyToWorktree && (list.isNotEmpty() || root?.containsKey(ProjectActions.COPY_KEY) != true)) return AddScript.Ok(json)
     val keys = LinkedHashMap<String, JsonElement>()
     for ((key, value) in root.orEmpty()) if (key != ProjectActions.COPY_KEY) keys[key] = value else if (list.isNotEmpty()) keys[key] = JsonArray(list.map { JsonPrimitive(it) })
     if (ProjectActions.COPY_KEY !in keys && list.isNotEmpty()) keys[ProjectActions.COPY_KEY] = JsonArray(list.map { JsonPrimitive(it) })
