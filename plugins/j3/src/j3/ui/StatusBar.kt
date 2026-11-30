@@ -251,7 +251,12 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
       logDiffLook = own.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
         repeat(LOG_DIFF_LOOKS) {
           kotlinx.coroutines.delay(LOG_DIFF_LOOK_MS)
-          if (disposed || this@J3StatusWidget.front.value !== file) return@launch
+          if (disposed) return@launch
+          // Another tab came to the front: when this one comes back it is asked about anew.
+          if (this@J3StatusWidget.front.value !== file) {
+            if (lastLogDiff?.first === file) lastLogDiff = null
+            return@launch
+          }
           if (j3.ui.diff.logDiffTitleOf(project, file) != logDiff) {
             lastThreads?.let { show(file, lastThread, it) }
             return@launch
@@ -261,7 +266,10 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     }
     val front = frontOf(file, thread, file?.takeIf { local }?.let { j3.ui.files.ownerNow(it) }, logDiff)
     val where = breadcrumbText(breadcrumb(front))
-    crumbs.text = where
+    // After it, for the thread in front, what it does at this moment, in the words of its row in the list.
+    val does = doingShown((file as? ThreadVirtualFile)?.threadId, threads.doing)
+    crumbs.text = if (does.isEmpty()) where
+                  else "<html>${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(where)}&nbsp;&nbsp;&nbsp;&nbsp;${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(does)}</html>"
     set(fileType, fileTypeText(front))
     val lines = j3.ui.files.selectionOfTab(file)
     selectionThread = lines?.threadId
@@ -272,7 +280,7 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     set(needsYou, needsYouText(threads.needsYouCount))
     set(working, workingText(threads.workingCount))
     set(context, contextText(contextShown((file as? ThreadVirtualFile)?.threadId, thread)))
-    project.putUserData(SHOWN, "where='$where' right=${listOf(selection, fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { com.intellij.openapi.util.text.StringUtil.removeHtmlTags(it.text) }}")
+    project.putUserData(SHOWN, "where='$where' does='$does' right=${listOf(selection, fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { com.intellij.openapi.util.text.StringUtil.removeHtmlTags(it.text) }}")
     panel.revalidate()
     panel.repaint()
   }

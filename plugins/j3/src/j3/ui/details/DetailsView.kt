@@ -263,6 +263,7 @@ private fun WorkspaceBody(space: Workspace, actions: DetailsActions) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NowBody(now: Now, actions: DetailsActions) {
+  now.waiting?.let { WaitingLineText(it, Modifier.padding(horizontal = 8.dp)) }
   now.progress?.let { progress ->
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
       Text(progress.line, color = words(), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -307,6 +308,21 @@ private fun NowBody(now: Now, actions: DetailsActions) {
       }
     }
   }
+}
+
+/**
+ * What the thread does or waits for, as the board `Waiting` draws it: the words, amber when the wait is for the
+ * user, a command or a name in the letters of code at 12, and the time and the rest dim.
+ */
+@Composable
+internal fun WaitingLineText(line: j3.ui.WaitingLine, modifier: Modifier = Modifier) {
+  val dimmed = dim()
+  val amber = shadeColor(J3Palette.ranRunning)
+  Text(buildAnnotatedString {
+    if (line.forUser) withStyle(SpanStyle(color = amber)) { append(line.lead) } else append(line.lead)
+    withStyle(SpanStyle(fontFamily = MONO, fontSize = 12.sp)) { append(line.code) }
+    withStyle(SpanStyle(color = dimmed)) { append(line.dim) }
+  }, color = words(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
 }
 
 /**

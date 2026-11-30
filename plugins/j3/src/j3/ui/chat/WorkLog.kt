@@ -23,6 +23,8 @@ data class StepLine(
   val exitCode: Int? = null,
   /** The command of `j3.json` that this step ran, when it is one with a kind: the step has a card of its result under it. */
   val evidence: j3.actions.ProjectCommand? = null,
+  /** `no output for 5m`, for a command that runs and has said nothing for that long; null otherwise. */
+  val quiet: String? = null,
 )
 
 /** A row of the work log. */
@@ -373,7 +375,8 @@ fun workLog(
     // j3's own card of the result: for a command the project declared, once it ran or runs. One that was refused,
     // or still waits to be allowed, ran nothing.
     val evidence = if (kind != StepKind.COMMAND || declared.isEmpty() || end == StepEnd.REJECTED || waiting) null else declaredFor(tool, declared)
-    return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null, exitCode = tool.exitCode, evidence = evidence)
+    return StepLine(tool.key, kind, end, verb, target, meta, note, lines?.first, lines?.second, canOpenDiff = tool.diff != null, exitCode = tool.exitCode, evidence = evidence,
+                    quiet = if (kind == StepKind.COMMAND && end == StepEnd.RUNNING && !waiting) j3.ui.quietNote(tool.startedAt, tool.outputAt, now) else null)
   }
 
   fun rows(container: String?, depth: Int): List<WorkRow> {

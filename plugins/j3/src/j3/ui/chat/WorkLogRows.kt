@@ -383,6 +383,8 @@ private fun StepRow(line: StepLine, fold: Boolean?, extra: String?, onOpenDiff: 
       }
     }
     if (!below) note()
+    // One quiet mark for a command that has said nothing for five minutes, as the board `Waiting` draws it. j3 does nothing else about it.
+    line.quiet?.let { Text(it, color = shadeColor(J3Palette.ranRunning), fontSize = 12.sp, maxLines = 1, softWrap = false) }
     if (extra != null) Text(extra, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
     if (line.meta.isNotEmpty()) Text(line.meta, color = if (bad) red else if (line.exitCode == 0 && line.end == StepEnd.DONE) green else dim, fontSize = 12.sp, maxLines = 1, softWrap = false)
     if (fold != null) Text(if (fold) "▾" else "▸", color = dim, fontSize = 11.sp)

@@ -73,6 +73,8 @@ class TranscriptReducer(private val turn: Int, private val now: () -> Long = Sys
         // Only the first end counts here too: a call that failed before the Stop stays failed.
         interrupted = !isPlanReview(kind) && (before.interrupted || (stopped && status == ToolStatus.FAILED && before.endedAt == null)),
         output = event.output ?: before.output,
+        // When the call last said something new: a command that says nothing for long is marked so, and nothing else.
+        outputAt = if (event.output != null && event.output != before.output) now() else before.outputAt,
         diff = event.diff ?: before.diff,
         paths = (before.paths + event.paths).distinct(),
         // The first end counts: agents repeat a final status with more output.

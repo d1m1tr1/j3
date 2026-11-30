@@ -74,6 +74,7 @@ internal object ReplayScenarios {
     "subagents" -> subagents
     "worklog" -> workLog
     "evidence" -> evidence
+    "waiting" -> waiting
     "plugin-check" -> pluginCheck
     "details-1" -> detailsFirst
     // The agent says a step is the user's to take. The card "Run this yourself" is offered beside it by who plays the fixture.
@@ -682,4 +683,10 @@ internal object ReplayScenarios {
 
   /** A long answer in many small pieces, for testing stop and scrolling. */
   val long: List<ReplayStep> = List(200) { ReplayStep.Send(SessionUpdate.AgentMessageChunk(ContentBlock.Text("word "))) }
+
+  /** A turn whose command runs on and says nothing while the agent goes on writing: for the words of what a thread does now. */
+  val waiting: List<ReplayStep> = listOf(
+    step("wt-build", "./installers.cmd -Dbuild.target.os=current", ToolKind.EXECUTE),
+    ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId("wt-build"), status = ToolCallStatus.IN_PROGRESS)),
+  ) + long
 }

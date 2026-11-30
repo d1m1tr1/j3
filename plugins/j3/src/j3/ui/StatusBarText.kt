@@ -38,6 +38,12 @@ fun breadcrumb(front: Front?, home: String = System.getProperty("user.home")): L
   }
 }
 
+/**
+ * What the thread in front does or waits for, after where the user is: `Running bazel test · 7m`, the words of its
+ * row in the list ([ThreadsPanelState.doing]). Empty for a file or nothing in front, and for a thread that does nothing.
+ */
+fun doingShown(frontThreadId: String?, doing: Map<String, String>): String = frontThreadId?.let { doing[it] }.orEmpty()
+
 /** The parts of [breadcrumb] as one line. */
 fun breadcrumbText(parts: List<String>): String = parts.joinToString(" › ")
 

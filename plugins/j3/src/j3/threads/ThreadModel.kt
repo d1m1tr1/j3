@@ -199,6 +199,8 @@ sealed interface TranscriptItem {
      * a call saved before j3 kept this: not known, and its text is shown as it was shown then.
      */
     val answered: Boolean? = null,
+    /** When the text of the call ([output]) last changed, in epoch milliseconds; null when it never did. For a command that runs: when it last said something. */
+    val outputAt: Long? = null,
   ) : TranscriptItem
 
   @Serializable @SerialName("Permission")

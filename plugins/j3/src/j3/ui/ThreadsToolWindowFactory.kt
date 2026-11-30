@@ -27,6 +27,7 @@ import j3.projects.J3Projects
 import j3.projects.RootAttacher
 import j3.sessions.ThreadSessions
 import com.intellij.openapi.application.EDT
+import j3.threads.J3Thread
 import j3.threads.Scratch
 import j3.threads.ThreadState
 import j3.threads.TranscriptItem
@@ -140,6 +141,26 @@ internal class ThreadsController(private val project: Project, private val scope
     .mapNotNull { thread -> waitingOf(thread, sessions.store.peekTranscript(thread.id))?.let { thread.id to it } }.toMap()
 
   /**
+   * What each thread that works or waits does at this moment, read from the transcripts with [waiting]: a command
+   * that runs, a check, the user's answer. Declared before `_state`: reading the list uses it.
+   */
+  private val doing = MutableStateFlow<Map<String, ThreadNow>>(emptyMap())
+
+  private fun readDoing(): Map<String, ThreadNow> = sessions.store.list().filter { it.state == ThreadState.WAITING || it.state == ThreadState.WORKING }
+    .mapNotNull { thread -> threadNow(thread, j3.threads.visibleItems(sessions.store.peekTranscript(thread.id)))?.let { thread.id to it } }.toMap()
+
+  /** [doing] with what each working thread waits for of the things only one thread may hold: asked now, it is in no transcript. */
+  private fun doingNow(threads: List<J3Thread>): Map<String, ThreadNow> {
+    val holders = j3.actions.ResourceHolders.shared
+    if (holders.isEmpty()) return doing.value
+    val out = HashMap(doing.value)
+    for (thread in threads) if (thread.state == ThreadState.WORKING || thread.state == ThreadState.IDLE) {
+      withResource(out[thread.id], holders.view(thread.id)) { id -> sessions.store.get(id)?.title ?: id }?.let { out[thread.id] = it }
+    }
+    return out
+  }
+
+  /**
    * Why the clean-up keeps the worktree of a settled thread, by the id of the thread: the row says it under the
    * pointer. Read whole from one plan of the clean-up, off the UI thread: once after the start, and after each
    * settling. Declared before `_state`: reading the list uses it.
@@ -228,7 +249,7 @@ internal class ThreadsController(private val project: Project, private val scope
     val all = sessions.store.list().filter { !sessions.isDeleting(it.id) }
     val selected = project.service<ThreadPanelController>().visible.value
     _front.value = frontThread(all.firstOrNull { it.id == selected })
-    val shown = threadsPanelState(shownInProject(all, projectFilter.value), selectedId = selected, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value)
+    val shown = threadsPanelState(shownInProject(all, projectFilter.value), selectedId = selected, waiting = waiting.value, byProject = byProject.value, kept = keptWhy.value, doing = doingNow(all))
     if (projectFilter.value == null) return shown
     // What needs the user is about every thread, whichever project is being looked at.
     val everything = threadsPanelState(all, selectedId = selected)
@@ -571,6 +592,7 @@ internal class ThreadsController(private val project: Project, private val scope
       sessions.store.revision.collect {
         // Before the list is read: a thread that began to wait is shown with what it waits for.
         waiting.value = readWaiting()
+        doing.value = readDoing()
         refresh()
         project.service<ThreadFiles>().refreshTitles()
       }

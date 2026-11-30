@@ -91,6 +91,9 @@ data class Now(
   val head: String, val progress: TaskProgress?, val rows: List<AgentRow>, val more: Int, val skills: List<String>, val summary: String,
   /** The last result of each kind of command the project declares: what j3 saw of the agent's test, build and lint runs. */
   val evidence: List<j3.actions.EvidenceRow> = emptyList(),
+  /** What the thread does or waits for at this moment ([j3.ui.threadNow]), and the words for it. */
+  val doing: j3.ui.ThreadNow? = null,
+  val waiting: j3.ui.WaitingLine? = null,
 )
 
 /** A document of the thread: its title, its path from the top of the folder, the turn that wrote it, and whether it can be opened. */
@@ -409,7 +412,8 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
     others.takeIf { it > 0 }?.let { "$it ${if (it == 1) "subagent" else "subagents"} running" },
   )
   val summary = (listOfNotNull(progress?.short) + busy).joinToString(" · ").ifEmpty { head }
-  return Now(head, progress, all.take(AGENT_ROWS), (all.size - AGENT_ROWS).coerceAtLeast(0), skills, summary, evidence)
+  val doing = j3.ui.threadNow(thread, items)
+  return Now(head, progress, all.take(AGENT_ROWS), (all.size - AGENT_ROWS).coerceAtLeast(0), skills, summary, evidence, doing, j3.ui.waitingLine(doing, nowMs))
 }
 
 /** `3 instructions · 12 skills · 2 plugins · 2 MCP`: what the setup holds, for the head of the folded block. Kinds with nothing are left out. */
@@ -602,9 +606,14 @@ fun withTerminals(facts: DetailsFacts, terminals: Map<String, Int>): DetailsFact
  */
 fun withResources(facts: DetailsFacts, resources: j3.actions.ThreadResources?, titleOf: (String) -> String): DetailsFacts {
   if (resources == null || (resources.holds.isEmpty() && resources.waits.isEmpty())) return facts
+  // What the thread waits for is said in Now too, in the words of every other wait.
+  val now = facts.now?.let { now ->
+    val doing = j3.ui.withResource(now.doing, resources, titleOf)
+    if (doing is j3.ui.ThreadNow.ForResource) now.copy(doing = doing, waiting = j3.ui.waitingLine(doing, 0)) else now
+  }
   val rows = resources.holds.map { FactRow("Holds", it.name, "· ${j3.actions.heldFor(it.sinceMs)}", FactStyle.MONO) } +
              resources.waits.map { FactRow("Waits for", it.name, "· “${plain(titleOf(it.holder), 40, oneLine = true)}”", FactStyle.MONO) }
-  return facts.copy(workspace = facts.workspace?.let { it.copy(rows = it.rows + rows) })
+  return facts.copy(workspace = facts.workspace?.let { it.copy(rows = it.rows + rows) }, now = now)
 }
 
 /**

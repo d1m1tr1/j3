@@ -120,6 +120,7 @@ internal class DevCommands : ProjectActivity {
           "p8c log-diff" -> p8cLogDiff(project)
           "p8c plan-file" -> p8cPlanFile(project)
           "p8d evidence" -> p8dEvidence(project)
+          "p8d waiting" -> p8dWaiting(project)
           "plan-question" -> planQuestion(project)
           "wheel" -> wheel(project)
           "welcome" -> {
@@ -5768,5 +5769,58 @@ internal class DevCommands : ProjectActivity {
     frame(project, "p8d-evidence-stopped", quiet = true)
     withContext(Dispatchers.IO) { Files.deleteIfExists(java.nio.file.Path.of(repository, j3.actions.ProjectActions.FILE_NAME)) }
     LOG.info("j3 dev p8d evidence: board[$board] running: cards=${whileRunning.first} now=${whileRunning.second} | stopped: cards=${afterStop.first} now=${afterStop.second}")
+  }
+
+  /**
+   * `p8d waiting`: V.2. The board `Waiting` drawn off screen with its own words (`p8d-waiting-board.png`): the four
+   * lines of Details › Now, and the row of a command that has said nothing for five minutes. Then in a thread: a
+   * Replay turn whose command runs on, with the time of its start put twelve minutes back, so the row of the work
+   * log, Details › Now, the row of the thread and the bottom bar all say it (`dev-frame-p8d-waiting.png`). The line
+   * says which of the four places say `Running`, and whether the row says how long nothing was said; no command is in it.
+   */
+  private suspend fun p8dWaiting(project: Project) {
+    val minute = 60_000L
+    val at = System.currentTimeMillis()
+    val lines = listOf(
+      j3.ui.ThreadNow.Running("./bazel.cmd test //plugins/j3:j3-tests_test --cache_test_results=no", at - 7 * minute),
+      j3.ui.ThreadNow.ForUser(j3.ui.ThreadNow.Ask.APPROVAL, at - 2 * minute), j3.ui.ThreadNow.ForCheck("Codex", at - 3 * minute),
+      j3.ui.ThreadNow.ForResource("dev-app", "Fix paste", 3 * minute),
+    ).mapNotNull { j3.ui.waitingLine(it, at) }
+    val quiet = TranscriptItem.ToolCall("t1-tool-q", "./installers.cmd -Dbuild.target.os=current", "execute", j3.agents.ToolStatus.RUNNING, startedAt = at - 12 * minute, outputAt = at - 5 * minute - 1000)
+    val box = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+    val board = p8dSheet("waiting-board", 560) {
+      p8dHead("1 · Details › Now and the status line say what the agent waits for")
+      for (pair in lines.chunked(2)) androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+        for (line in pair) androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(330.dp).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.line), box).padding(horizontal = 12.dp, vertical = 8.dp)) {
+          j3.ui.details.WaitingLineText(line)
+        }
+      }
+      p8dHead("2 · A command with no output for five minutes: one quiet mark, nothing else")
+      j3.ui.chat.WorkLogView(j3.ui.chat.ChatBlock.Activity("activity:q", listOf(quiet), running = true, seconds = null, turn = 1, continued = false), open = true, onToggle = {}, elapsed = 720, workDir = "/w",
+                             toggled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateMapOf() }, onOpenDiff = {}) {}
+    }
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, "replay-slow", "Tidy routes")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    val session = sessions.get(thread.id)
+    session.start("waiting")
+    withTimeoutOrNull(20_000) { while (sessions.store.transcript(thread.id).none { it is TranscriptItem.ToolCall && it.status == j3.agents.ToolStatus.RUNNING }) delay(20) }
+    // The call as it would stand after twelve minutes with no line of output.
+    (sessions.store.transcript(thread.id).firstOrNull { it is TranscriptItem.ToolCall } as? TranscriptItem.ToolCall)?.let { sessions.store.append(thread.id, it.copy(startedAt = it.startedAt?.minus(12 * minute))) }
+    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.DETAILS.id)?.show() }
+    delay(3000)
+    val items = j3.threads.visibleItems(sessions.store.transcript(thread.id))
+    val now = sessions.store.get(thread.id)?.let { j3.ui.details.now(it, items, System.currentTimeMillis()) }?.waiting
+    val rows = j3.ui.chat.workLog(items, null, "", System.currentTimeMillis(), running = true).second
+    val row = rows.filterIsInstance<j3.ui.chat.WorkRow.Step>().firstOrNull { it.line.kind == j3.ui.chat.StepKind.COMMAND }?.line?.quiet
+    val list = project.service<j3.ui.ThreadsController>().state.value
+    val inList = list.groups.flatMap { it.rows }.firstOrNull { it.threadId == thread.id }?.subtitle.orEmpty()
+    val bar = withContext(Dispatchers.EDT) { j3.ui.J3StatusWidgetFactory.describe(project).orEmpty() }
+    frame(project, "p8d-waiting", quiet = true)
+    val state = sessions.store.get(thread.id)?.state
+    session.stop()
+    LOG.info("j3 dev p8d waiting: board[$board] thread=$state now[lead='${now?.lead}' dim='${now?.dim}'] workLogRow='$row' listRowSaysRunning=${inList.startsWith("Running ")} listRowTime='${inList.substringAfterLast(" · ", "")}' " +
+             "barSaysRunning=${"Running " in bar} listDoing=${list.doing.size}")
   }
 }

@@ -320,6 +320,8 @@ data class ThreadsPanelState(
   /** How many threads need the user and how many work, for the bottom bar. */
   val needsYouCount: Int = 0,
   val workingCount: Int = 0,
+  /** What each thread that works or waits does at this moment, in the short words of a row, by its id: for the bottom bar. */
+  val doing: Map<String, String> = emptyMap(),
 ) {
   /**
    * The rows whose title or project contains [query], whatever the case; groups left without rows are dropped.
@@ -615,6 +617,8 @@ fun threadsPanelState(
   waiting: Map<String, Waiting> = emptyMap(), byProject: Boolean = false,
   /** Why the clean-up keeps the worktree of a settled thread, by the id of the thread. */
   kept: Map<String, String> = emptyMap(),
+  /** What each thread that works or waits does at this moment: see [threadNow]. */
+  doing: Map<String, ThreadNow> = emptyMap(),
 ): ThreadsPanelState {
   // Asked once per thread and not once per use: the answer comes from the file system.
   val scratchIds = threads.filter { Scratch.isScratch(it.projectPath) }.map { it.id }.toSet()
@@ -638,7 +642,9 @@ fun threadsPanelState(
       ThreadStatus.LIMITED -> note.ifEmpty { null }
       else -> waits?.what
     }
-    val detail = if (kind == RowKind.DRAFT) "not started" else urgent ?: branch
+    // A thread that works says what it runs or waits for, in the words of Details and the bottom bar.
+    val does = if (kind == RowKind.WORKING) waitingLine(doing[thread.id], nowMs, short = true)?.text else null
+    val detail = if (kind == RowKind.DRAFT) "not started" else urgent ?: does ?: branch
     return ThreadRow(
       threadId = thread.id,
       title = thread.title,
@@ -648,7 +654,7 @@ fun threadsPanelState(
       checkMarks = thread.checkedBy.take(CHECK_MARKS).map { agentMark(it) to "Checked by $it" },
       projectLabel = if (scratch) NO_PROJECT else project(thread),
       projectDot = if (scratch) null else projectColor(project(thread)),
-      worktree = urgent == null && kind != RowKind.DRAFT && branch != null && thread.worktreePath != null,
+      worktree = urgent == null && does == null && kind != RowKind.DRAFT && branch != null && thread.worktreePath != null,
       agentMark = agentMark(agent(thread)),
       agentTip = listOfNotNull(agent(thread), thread.modelId).joinToString(" · "),
       children = subagentRows(thread, nowMs),
@@ -705,7 +711,8 @@ fun threadsPanelState(
     working.size.takeIf { it > 0 }?.let { "$it working" },
     needing.size.takeIf { it > 0 }?.let { if (it == 1) "1 needs you" else "$it need you" },
   ).joinToString(" · ")
-  return ThreadsPanelState(groups, summary, needing.firstOrNull()?.id, needing.size, working.size)
+  val said = doing.mapNotNull { (id, now) -> waitingLine(now, nowMs, short = true)?.text?.let { id to it } }.toMap()
+  return ThreadsPanelState(groups, summary, needing.firstOrNull()?.id, needing.size, working.size, said)
 }
 
 /**
