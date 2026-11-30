@@ -156,6 +156,7 @@ private class UsageRowsView(private val look: NavLook, private val onOpen: (Usag
         val row = rowAt(e.y)
         if (row >= 0 && usageRowTaken(rows[row])) {
           selected = row
+          say()
           act(row)
         }
       }
@@ -202,6 +203,7 @@ private class UsageRowsView(private val look: NavLook, private val onOpen: (Usag
     rows = result?.let { usageRows(it, ownRoot, open) } ?: emptyList()
     if (selected >= rows.size || (selected >= 0 && !usageRowTaken(rows[selected]))) selected = usageMoved(rows, selected, j3.ui.ListKey.UP)
     getAccessibleContext().accessibleName = result?.let { if (it.total == 0) usagesEmptyParts(it).joinToString("") { part -> part.text } else usagesCounts(it) }
+    say()
     revalidate()
     repaint()
   }
@@ -214,6 +216,7 @@ private class UsageRowsView(private val look: NavLook, private val onOpen: (Usag
         // The keys stay where the line was: on the first of the usages it opened.
         relist()
         if (selected in rows.indices && !usageRowTaken(rows[selected])) selected = usageMoved(rows, selected, j3.ui.ListKey.DOWN)
+        say()
       }
       else -> Unit
     }

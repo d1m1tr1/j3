@@ -450,6 +450,8 @@ class PhpRulesTest {
     assertTrue(click(plain, "a.php", "m(19)", "m") is Resolution.Candidates, "a function's own parameter taken apart loses its type as an arrow function's does")
     val read = mapOf("a.php" to "${classes}function g(B ${d}x) { ${d}y = [${d}x, 1]; ${d}x->m(20); }\n")
     assertEquals("a.php:3", place(click(read, "a.php", "m(20)", "m")))
+    val member = mapOf("a.php" to "${classes}function h(B ${d}x, ${d}o) { ${d}o->default[${d}x] = 1; ${d}o::${d}use[${d}x] = 2; ${d}x->m(21); }\n")
+    assertEquals("a.php:3", place(click(member, "a.php", "m(21)", "m")), "a member named by a word of the language is counted by it as any other")
     val called = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ([${d}y, ${d}z[key([${d}x])]] = [1, 2]) ? ${d}x->m(10) : null;\n")
     assertEquals("a.php:3", place(click(called, "a.php", "m(10)", "m")))
   }

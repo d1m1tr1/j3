@@ -728,7 +728,7 @@ private class PhpFile(private val text: String) {
   private fun listOpens(k: Int): Boolean =
     if (p(k, '(')) kw(k - 1, "list")
     // After a name stands a subscript, after a word of the language (`yield [$x] = …`) a list.
-    else p(k, '[') && !((ident(k - 1) && lower(k - 1) !in BEFORE_A_LIST) || variable(k - 1) || p(k - 1, ']') || p(k - 1, ')') || p(k - 1, '}'))
+    else p(k, '[') && !((ident(k - 1) && (lower(k - 1) !in BEFORE_A_LIST || arrow(k - 2) || ps(k - 2, "::"))) || variable(k - 1) || p(k - 1, ']') || p(k - 1, ')') || p(k - 1, '}'))
 
   private fun property(i: Int, top: Frame) {
     var type: String?
