@@ -526,18 +526,20 @@ class ChatViewModel(
   /**
    * Sends [text] together with the review comments collected so far; comments alone are enough to send. While a turn
    * is running the message waits behind it. True also when this writing of the box left by itself a moment before:
-   * it is sent, and not a second time.
+   * it is sent, and not a second time. Reads the thread and the review comments: not for the UI thread, which has
+   * [sendFromBox].
    */
   fun send(text: String, attachments: List<Attachment> = emptyList()): Boolean = pressed(text, attachments, steer = false)
 
   /**
    * Hands [text] to the agent now, into the turn it is in, with the review comments collected so far. If the agent
-   * does not take it (no turn running any more, an agent that cannot be steered), it is sent as [send] would.
+   * does not take it (no turn running any more, an agent that cannot be steered), it is sent as [send] would. Not for
+   * the UI thread, as [send].
    */
   fun steer(text: String, attachments: List<Attachment> = emptyList()): Boolean = pressed(text, attachments, steer = true)
 
-  private fun pressed(text: String, attachments: List<Attachment>, steer: Boolean): Boolean =
-    when (deliver(text, attachments, steer, boxWriting(Draft(text, attachments)), byItself = false)) {
+  private fun pressed(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long = boxWriting(Draft(text, attachments))): Boolean =
+    when (deliver(text, attachments, steer, seen, byItself = false)) {
       Passed.SENT -> true
       Passed.ALREADY_SENT -> {
         // The caller empties the box: what is typed next is a new writing, also the same words.
@@ -581,9 +583,8 @@ class ChatViewModel(
     if (store.get(threadId)?.let { cloneOf(it.projectPath) } != null) return Passed.NOTHING
     // A settled or deleted thread takes none either: the caller keeps what was typed, and nothing is cleared.
     if (store.get(threadId).let { it == null || it.state == ThreadState.SETTLED }) return Passed.NOTHING
-    // The comments that wait go with the message. Their files are read here, before the gate. A steered message
-    // reads them when it leaves.
-    val taken = j3.review.takePending(comments, threadId)
+    // The comments that wait go with the message. Their file is read here, before the gate, for a steered message too.
+    val taken = takeComments()
     var handed = false
     val afterwards = ArrayList<() -> Unit>()
     val passed = try {
@@ -613,6 +614,19 @@ class ChatViewModel(
     afterwards.forEach { it() }
     return passed
   }
+
+  /**
+   * [send] or [steer] for the box, which is on the UI thread. Which writing leaves is said at the press, on the
+   * caller's thread. The thread and the review comments are read off it, before the gate. Words typed meanwhile
+   * make the press one of a writing the box no longer holds: nothing leaves, and the next press sends them.
+   */
+  suspend fun sendFromBox(text: String, attachments: List<Attachment> = emptyList(), steer: Boolean = false): Boolean {
+    val seen = boxWriting(Draft(text, attachments))
+    return withContext(Dispatchers.IO) { pressed(text, attachments, steer, seen) }
+  }
+
+  /** Reads the review comments that wait, from their file, and promises them to one message. A seam for tests. */
+  internal var takeComments: () -> j3.review.TakenComments = { j3.review.takePending(comments, threadId) }
 
   /** The box was emptied for a message that left: what it holds next is a new writing, also the same words. */
   fun boxEmptied() {

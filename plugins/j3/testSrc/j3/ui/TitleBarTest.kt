@@ -42,6 +42,15 @@ class TitleBarTest {
   }
 
   @Test
+  fun `the popup of the branch widget has each line as a row of its own, above Copy Path`() {
+    assertEquals(
+      listOf(BranchPopupRow("/x/j3", info = true), BranchPopupRow("j3/paste-fix · from main", info = true), BranchPopupRow("Copy Path", info = false), BranchPopupRow("Show Git Log", info = false)),
+      branchPopupRows(panel(branch = "j3/paste-fix", worktree = true).copy(baseBranch = "main")),
+    )
+    assertEquals(listOf(BranchPopupRow("/x/j3", info = true), BranchPopupRow("Copy Path", info = false), BranchPopupRow("Show Git Log", info = false)), branchPopupRows(panel()))
+  }
+
+  @Test
   fun `a running time is said in its largest units`() {
     assertEquals("48s", runElapsed(48))
     assertEquals("6m", runElapsed(6 * 60 + 12))

@@ -177,6 +177,22 @@ fun rowOnTyped(labels: List<String>, typed: Char, current: Int): Int {
   return typeToFind(labels.map { it.trimStart() }, typed.toString(), (chosen ?: 0) - 1).takeIf { it >= 0 } ?: rowOnOpen(current, labels.size, ClosedKey.OPEN)
 }
 
+/**
+ * The headings drawn above the row [index] of a popup: the [title] of the popup above its first row, then the
+ * heading of the separator above the row. The title is a heading on the ground of the list, not a band of its own.
+ */
+fun headingsAbove(index: Int, title: String?, separator: String?): List<String> =
+  listOfNotNull(title?.takeIf { index == 0 && it.isNotBlank() }, separator?.takeIf { it.isNotEmpty() })
+
+/** How long after a letter the next one goes on with the same word, in a list that is searched by typing. */
+const val TYPE_AHEAD_MS = 700L
+
+/**
+ * The word a list is searched for after [letter] was typed at [now]: it goes on with [typed], typed last at
+ * [typedAt], when that was less than [TYPE_AHEAD_MS] ago, and is a new word after a pause.
+ */
+fun typedWord(typed: String, typedAt: Long, letter: Char, now: Long): String = (if (now - typedAt in 0 until TYPE_AHEAD_MS) typed else "") + letter
+
 /** How a list opens: the [key] that opened it, or the letter [typed] on the closed select. */
 data class OpenHow(val key: ClosedKey, val typed: Char?)
 

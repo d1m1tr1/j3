@@ -97,6 +97,9 @@ fun J3Select(
   var fieldWidth by remember { mutableIntStateOf(0) }
   // The row the list opens at: where the key that opened it asks ([rowOnOpen], [rowOnTyped]). A click opens at the chosen row.
   var openAt by remember { mutableIntStateOf(-1) }
+  // The letter that opened the list, and when: a letter typed soon after goes on with the same word ([typedWord]).
+  var openTyped by remember { mutableStateOf("") }
+  var openTypedAt by remember { mutableLongStateOf(0L) }
   val showsPlaceholder = selected !in items.indices
   val look = selectLook(focused = focused, open = open, enabled = enabled, placeholder = showsPlaceholder, dark = dark)
   fun close() {
@@ -134,12 +137,18 @@ fun J3Select(
           }
           val typed = event.utf16CodePoint.takeIf { key == null && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && Character.isLetterOrDigit(it) }
           when {
-            key != null -> { if (!open) openAt = rowOnOpen(selected, items.size, key); toggle(); true }
-            typed != null && !open -> { openAt = rowOnTyped(items, typed.toChar(), selected); toggle(); true }
+            key != null -> { if (!open) { openAt = rowOnOpen(selected, items.size, key); openTyped = "" }; toggle(); true }
+            typed != null && !open -> {
+              openAt = rowOnTyped(items, typed.toChar(), selected)
+              openTyped = typed.toChar().toString()
+              openTypedAt = System.currentTimeMillis()
+              toggle()
+              true
+            }
             else -> false
           }
         }
-        .clickable(enabled = enabled, interactionSource = interaction, indication = null) { openAt = -1; toggle() }
+        .clickable(enabled = enabled, interactionSource = interaction, indication = null) { openAt = -1; openTyped = ""; toggle() }
         .padding(start = look.padding.start.dp, end = 10.dp, top = look.padding.vertical.dp, bottom = look.padding.vertical.dp),
       // The value at the start, the chevron at the end of the field, whatever its width.
       horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
@@ -148,7 +157,7 @@ fun J3Select(
            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).padding(end = 10.dp))
       Chevron(argb(look.chevron))
     }
-    if (open) SelectList(items, selected, look.list, fieldWidth, startAt = openAt.takeIf { it in items.indices } ?: selected, onPick = { index -> close(); if (index != selected) onSelect(index) }, onClose = { close() })
+    if (open) SelectList(items, selected, look.list, fieldWidth, startAt = openAt.takeIf { it in items.indices } ?: selected, startTyped = openTyped, startTypedAt = openTypedAt, onPick = { index -> close(); if (index != selected) onSelect(index) }, onClose = { close() })
   }
 }
 
@@ -198,10 +207,15 @@ private object UnderField : PopupPositionProvider {
 
 /** The list of a select: rows with rounded corners in a rounded popup, the chosen row filled, no tick. */
 @Composable
-internal fun SelectList(items: List<String>, selected: Int, list: SelectList, fieldWidth: Int, startAt: Int = selected, onPick: (Int) -> Unit, onClose: () -> Unit) {
+internal fun SelectList(
+  items: List<String>, selected: Int, list: SelectList, fieldWidth: Int, startAt: Int = selected,
+  /** What was typed on the closed select to open this list, and when: the word goes on from it. */
+  startTyped: String = "", startTypedAt: Long = 0L,
+  onPick: (Int) -> Unit, onClose: () -> Unit,
+) {
   var at by remember { mutableIntStateOf(startAt) }
-  var typed by remember { mutableStateOf("") }
-  var typedAt by remember { mutableLongStateOf(0L) }
+  var typed by remember { mutableStateOf(startTyped) }
+  var typedAt by remember { mutableLongStateOf(startTypedAt) }
   val focus = remember { FocusRequester() }
   val minWidth = with(LocalDensity.current) { fieldWidth.toDp() }
   Popup(
@@ -220,9 +234,10 @@ internal fun SelectList(items: List<String>, selected: Int, list: SelectList, fi
           if (point <= ' '.code) return@Popup false
           val now = System.currentTimeMillis()
           // Letters typed close together make one word to find; a pause starts a new one.
-          typed = (if (now - typedAt < TYPE_PAUSE_MS) typed else "") + point.toChar()
+          typed = typedWord(typed, typedAt, point.toChar(), now)
           typedAt = now
-          typeToFind(items, typed, if (typed.length > 1) at - 1 else at).takeIf { it >= 0 }?.let { at = it }
+          // As on the closed select: the words of a row begin after its indent.
+          typeToFind(items.map { it.trimStart() }, typed, if (typed.length > 1) at - 1 else at).takeIf { it >= 0 }?.let { at = it }
           true
         }
       }
@@ -263,4 +278,3 @@ internal fun SelectRows(items: List<String>, selected: Int, at: Int, list: Selec
   }
 }
 
-private const val TYPE_PAUSE_MS = 800L

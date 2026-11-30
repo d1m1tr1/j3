@@ -64,10 +64,14 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
   private val context: DataContext
   val multi: Boolean
 
+  /** The title, drawn as a heading above the first row ([headingsAbove]): the platform's own title is a band of another ground. */
+  val heading: String?
+
   constructor(title: String?, group: ActionGroup, context: DataContext, options: ActionPopupOptions, multi: Boolean) :
-    super(null, title, group, context, ActionPlaces.POPUP, PresentationFactory(), options, null) {
+    super(null, null, group, context, ActionPlaces.POPUP, PresentationFactory(), options, null) {
     this.context = context
     this.multi = multi
+    this.heading = title
     dress()
   }
 
@@ -75,6 +79,7 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
   constructor(parent: WizardPopup?, step: ListPopupStep<*>, context: DataContext, multi: Boolean) : super(parent, step, null, context, -1) {
     this.context = context
     this.multi = multi
+    this.heading = null
     dress()
   }
 
@@ -194,25 +199,29 @@ private class SelectPopupRenderer(private val popup: SelectActionPopup, private 
       add(words, BorderLayout.CENTER)
       end?.let { add(it, BorderLayout.EAST) }
     }
-    val separator = step.getSeparatorAbove(value) ?: return row
-    val heading = separator.text?.takeIf { it.isNotEmpty() }
+    val separator = step.getSeparatorAbove(value)
+    val headings = headingsAbove(index, popup.heading, separator?.text)
+    if (separator == null && headings.isEmpty()) return row
     return JPanel(BorderLayout()).apply {
       isOpaque = false
-      add(object : JPanel(BorderLayout()) {
+      add(object : JPanel() {
         override fun paintComponent(g: Graphics) {
           // A heading stands for itself; a bare separator is a line. Neither is drawn above the first row.
-          if (heading != null || index == 0) return
+          if (headings.isNotEmpty() || index == 0) return
           g.color = shade(J3Palette.line)
           g.fillRect(JBUI.scale(8), height / 2, width - JBUI.scale(16), 1)
         }
       }.apply {
+        layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
         isOpaque = false
-        if (heading != null) add(JLabel(heading).apply {
-          font = JBUI.Fonts.smallFont()
+        for ((place, heading) in headings.withIndex()) add(JLabel(heading).apply {
+          // A caption as the section labels of the boards: 11 px, dim, on the ground of the list.
+          font = list.font.deriveFont(JBUI.scaleFontSize(11f).toFloat())
           foreground = shade(J3Palette.dim)
-          border = JBUI.Borders.empty(if (index == 0) 2 else 8, 8, 2, 8)
-        }, BorderLayout.CENTER)
-        else if (index != 0) preferredSize = java.awt.Dimension(0, JBUI.scale(9))
+          alignmentX = Component.LEFT_ALIGNMENT
+          border = JBUI.Borders.empty(if (index == 0 && place == 0) 2 else 8, 8, 2, 8)
+        })
+        if (headings.isEmpty() && index != 0) preferredSize = java.awt.Dimension(0, JBUI.scale(9))
       }, BorderLayout.NORTH)
       add(row, BorderLayout.CENTER)
     }

@@ -38,6 +38,16 @@ class SelectPopupTest {
   }
 
   @Test
+  fun `the title of a popup is a heading above its first row, on the ground of the list`() {
+    assertEquals(listOf("Repositories"), headingsAbove(index = 0, title = "Repositories", separator = null))
+    assertEquals(listOf("Add Project", "Recent"), headingsAbove(index = 0, title = "Add Project", separator = "Recent"))
+    assertEquals(emptyList<String>(), headingsAbove(index = 1, title = "Repositories", separator = null))
+    assertEquals(listOf("Recent"), headingsAbove(index = 3, title = "Repositories", separator = "Recent"))
+    assertEquals(emptyList<String>(), headingsAbove(index = 0, title = null, separator = ""))
+    assertEquals(emptyList<String>(), headingsAbove(index = 0, title = " ", separator = null))
+  }
+
+  @Test
   fun `a key on a closed select opens its list, at the chosen row, at the first for Home and at the last for End`() {
     assertEquals(2, rowOnOpen(current = 2, count = 5, key = ClosedKey.OPEN))
     assertEquals(2, rowOnOpen(current = 2, count = 5, key = ClosedKey.DOWN))

@@ -98,4 +98,25 @@ class SelectTest {
     assertEquals(3, typeToFind(labels, "MAS", from = 0))
     assertEquals(-1, typeToFind(labels, "x", from = 0))
   }
+
+  @Test
+  fun `a letter typed within 700 ms goes on with the word, and a later one starts a new word`() {
+    assertEquals("j", typedWord("", typedAt = 0, letter = 'j', now = 10_000))
+    assertEquals("j3", typedWord("j", typedAt = 10_000, letter = '3', now = 10_699))
+    assertEquals("3", typedWord("j", typedAt = 10_000, letter = '3', now = 10_700))
+    assertEquals("m", typedWord("j3/", typedAt = 10_000, letter = 'm', now = 12_000))
+    // A clock that went back is a pause.
+    assertEquals("m", typedWord("j", typedAt = 10_000, letter = 'm', now = 9_000))
+  }
+
+  @Test
+  fun `the letter that opened a closed select is the start of the word typed in its list`() {
+    val labels = listOf("main", "j3/paste-fix", "j3/drop", "master", "jam")
+    // `j` on the closed select opened the list at the first `j`; `a` typed soon after finds `jam`, not `main`.
+    val at = rowOnTyped(labels, 'j', current = 0)
+    assertEquals(1, at)
+    val word = typedWord("j", typedAt = 5_000, letter = 'a', now = 5_300)
+    assertEquals("ja", word)
+    assertEquals(4, typeToFind(labels, word, from = at - 1))
+  }
 }

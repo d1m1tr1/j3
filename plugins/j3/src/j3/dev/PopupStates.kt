@@ -67,9 +67,9 @@ internal object PopupStates {
           add(act("Rename…")); add(act("Mark Unread")); add(act("Copy Branch Name")); addSeparator(); add(act("Settle")); add(act("Delete…"))
         }
       },
-      Sample("title-branch", null) {
+      Sample("title-branch", null, showDisabled = true) {
         DefaultActionGroup().apply {
-          addSeparator("sintick · j3/paste-fix"); addSeparator("~/GolandProjects/sintick"); addSeparator(); add(act("Copy Path")); add(act("Show Git Log"))
+          add(act("~/GolandProjects/sintick", enabled = false)); add(act("j3/paste-fix · from main", enabled = false)); addSeparator(); add(act(j3.ui.COPY_PATH)); add(act(j3.ui.SHOW_GIT_LOG))
         }
       },
       Sample("title-threads", null, showDisabled = true) { group(act("Waiting for you", enabled = false), act("Fix the paste of pictures   needs approval"), act("Bring staging in line   asks a question")) },

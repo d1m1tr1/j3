@@ -10,6 +10,7 @@ import j3.threads.TranscriptItem
 import j3.withTempHome
 import j3.worktrees.gitRepo
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -51,6 +52,68 @@ class ChatSubmitGateTest {
     while (thread.state != Thread.State.BLOCKED) {
       check(System.nanoTime() < end) { "The thread did not reach the gate: ${thread.state}" }
       Thread.onSpinWait()
+    }
+  }
+
+  /** Presses Send or Steer as the box does, on a thread of its own, and says where the review comments were read. */
+  private fun pressFromBox(f: Fixture, steer: Boolean): Pair<Boolean, List<String>> {
+    val ui = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "the box").apply { isDaemon = true } }
+    try {
+      val caller = java.util.concurrent.atomic.AtomicReference<Thread>()
+      val inGate = AtomicBoolean(false)
+      val reads = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val real = f.model.takeComments
+      f.model.takeComments = {
+        reads += if (Thread.currentThread() === caller.get()) "on the caller's thread" else if (inGate.get()) "in the gate" else "before the gate, off the caller's thread"
+        real()
+      }
+      f.model.whileSubmitting = { inGate.set(true) }
+      val sent = kotlinx.coroutines.runBlocking(ui.asCoroutineDispatcher()) {
+        caller.set(Thread.currentThread())
+        f.model.sendFromBox("count", steer = steer)
+      }
+      assertTrue(inGate.get())
+      return sent to reads
+    }
+    finally {
+      ui.shutdown()
+    }
+  }
+
+  @Test
+  fun `a press of Send in the box reads the review comments off its thread, before the gate`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      val (sent, reads) = pressFromBox(f, steer = false)
+      assertTrue(sent)
+      assertEquals(listOf("before the gate, off the caller's thread"), reads)
+      assertEquals(listOf("count"), f.userMessages())
+    }
+  }
+
+  @Test
+  fun `a press of Steer in the box reads the review comments off its thread, before the gate`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      val (sent, reads) = pressFromBox(f, steer = true)
+      assertTrue(sent)
+      assertEquals(listOf("before the gate, off the caller's thread"), reads)
+    }
+  }
+
+  @Test
+  fun `words typed between a press in the box and the gate are not sent in its place, and nothing leaves`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      val real = f.model.takeComments
+      // The user types on while the comments are read.
+      f.model.takeComments = { f.model.saveDraft("count"); real() }
+      assertFalse(kotlinx.coroutines.runBlocking { f.model.sendFromBox("cou") })
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      // The next press sends what the box holds then.
+      f.model.takeComments = real
+      assertTrue(kotlinx.coroutines.runBlocking { f.model.sendFromBox("count") })
+      assertEquals(listOf("count"), f.userMessages())
     }
   }
 

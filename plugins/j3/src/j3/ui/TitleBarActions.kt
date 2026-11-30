@@ -229,15 +229,26 @@ private fun branchPopup(project: Project, context: com.intellij.openapi.actionSy
   val controller = project.service<ThreadPanelController>()
   val state = panel(project) ?: return null
   val group = DefaultActionGroup()
-  for (line in branchPopupLines(state)) group.addSeparator(line)
-  group.addSeparator()
-  group.add(object : DumbAwareAction("Copy Path") {
-    override fun actionPerformed(e: AnActionEvent) = j3.ui.chat.copyToClipboard(state.folder)
-  })
-  group.add(object : DumbAwareAction("Show Git Log") {
-    override fun actionPerformed(e: AnActionEvent) = controller.actions.gitLog()
-  })
-  return j3.ui.selectPopup(null, group, context)
+  var actions = false
+  for (row in branchPopupRows(state)) {
+    // A line between what the popup says and what it does.
+    if (!row.info && !actions) group.addSeparator()
+    actions = actions || !row.info
+    group.add(object : DumbAwareAction(row.text) {
+      override fun getActionUpdateThread() = ActionUpdateThread.EDT
+      override fun update(e: AnActionEvent) {
+        e.presentation.isEnabled = !row.info
+      }
+
+      override fun actionPerformed(e: AnActionEvent) {
+        when (row.text) {
+          COPY_PATH -> j3.ui.chat.copyToClipboard(state.folder)
+          SHOW_GIT_LOG -> controller.actions.gitLog()
+        }
+      }
+    })
+  }
+  return j3.ui.selectPopup(null, group, context, showDisabled = true)
 }
 
 /** Shows the popup of the branch widget where the pointer is: for the place a thread's tab names. On the UI thread only. */

@@ -328,17 +328,8 @@ fun Composer(
     }
     val text = input.text.toString()
     if (text.isBlank() && state.comments.isEmpty() && attachments.isEmpty()) return
-    if (attachments.isEmpty()) {
-      // The session took nothing: the thread was settled in this moment. What was typed stays in the box.
-      if (!(if (steer) model.steer(text) else model.send(text))) {
-        refusal = if (state.settled) SETTLED_REFUSAL else NOT_TAKEN_REFUSAL
-        return
-      }
-      input.clearText()
-      recall = Recall()
-      return
-    }
-    // The files are looked at once more, off this thread, before the message goes: one may have gone or grown.
+    // The files are looked at once more before the message goes: one may have gone or grown. They, the thread and
+    // the review comments are read off this thread.
     if (sending) return
     sending = true
     scope.launch {
@@ -350,11 +341,14 @@ fun Composer(
           refusal = "Not sent: $problem Remove it from the message, or put the file back."
           return@launch
         }
-        if (!(if (steer) model.steer(input.text.toString(), going) else model.send(input.text.toString(), going))) {
+        val leaving = input.text.toString()
+        // The session took nothing: the thread was settled in this moment, or the box was written on. What was typed stays in the box.
+        if (!model.sendFromBox(leaving, going, steer)) {
           refusal = if (state.settled) SETTLED_REFUSAL else NOT_TAKEN_REFUSAL
           return@launch
         }
-        input.clearText()
+        // Emptied only if it still holds what left: words typed while the message left stay.
+        boxAfterSent(input.text.toString(), leaving)?.let { input.clearText() }
         attachments = attachments - going.toSet()
         recall = Recall()
       }

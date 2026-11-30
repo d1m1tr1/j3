@@ -49,6 +49,19 @@ fun branchPopupLines(state: ThreadPanelState): List<String> {
   return listOfNotNull(shortPath(state.folder, max = 60), branch?.let { name -> if (from == null || from == name) name else "$name · from $from" })
 }
 
+/** A row of the popup of the branch widget: words that only say something ([info]), or an action. */
+data class BranchPopupRow(val text: String, val info: Boolean)
+
+const val COPY_PATH = "Copy Path"
+const val SHOW_GIT_LOG = "Show Git Log"
+
+/**
+ * The rows of the popup of the branch widget: each of [branchPopupLines] as a row that cannot be picked, then the
+ * actions. Rows and not separators: of several separators in a row the platform keeps only the last.
+ */
+fun branchPopupRows(state: ThreadPanelState): List<BranchPopupRow> =
+  branchPopupLines(state).map { BranchPopupRow(it, info = true) } + BranchPopupRow(COPY_PATH, info = false) + BranchPopupRow(SHOW_GIT_LOG, info = false)
+
 /** A running time as the title bar says it: `48s`, `6m`, `1h 5m`. */
 fun runElapsed(seconds: Long): String {
   val s = seconds.coerceAtLeast(0)

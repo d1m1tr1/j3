@@ -192,8 +192,8 @@ fun boxOutline(focused: Boolean): j3.ui.Shade? = if (focused) j3.ui.J3Palette.ac
 /** The box of the prompt in numbers: the [radius] of its corners, its [padding], and the [gap] between its rows. */
 data class BoxLook(val radius: Int, val padding: Int, val gap: Int)
 
-/** The box as the boards draw it: of a thread that has not started ([newThread]), and of a conversation. */
-fun composerBox(newThread: Boolean): BoxLook = if (newThread) BoxLook(radius = 12, padding = 12, gap = 10) else BoxLook(radius = 10, padding = 10, gap = 8)
+/** The box of a thread that has not started ([newThread]), and of a conversation: the same corners and padding, the rows of a conversation closer. */
+fun composerBox(newThread: Boolean): BoxLook = BoxLook(radius = 12, padding = 12, gap = if (newThread) 10 else 8)
 
 /** What the tab says when the thread did not start by itself because its prompt could not be read. */
 const val NOT_STARTED_UNREAD = "Not started: the prompt could not be read. Write it again and press Start."
