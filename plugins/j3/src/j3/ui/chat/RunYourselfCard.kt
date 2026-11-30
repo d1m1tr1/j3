@@ -59,6 +59,9 @@ fun runTime(seconds: Long?): String? = seconds?.let { "· ${clock(it)}" }
 /** Whether `Run again` is offered: the command ended, and not well. */
 fun runAgainOffered(state: RunYourself): Boolean = state is RunYourself.Ended && state.exit != 0
 
+/** Whether the buttons of a card stand in its head row, as the board draws a run that failed: there the head is all there is to say before them. */
+fun runButtonsInHead(state: RunYourself): Boolean = runAgainOffered(state)
+
 /** The one line that is left of a card whose result was sent: `Result sent · exit 0 · ` and the command. */
 fun sentLine(exit: Int?): String = "Result sent · ${exitWords(exit)} · "
 
@@ -144,13 +147,18 @@ fun RunYourselfCard(item: TranscriptItem.RunYourself, nowMs: Long, folderShown: 
               withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append("Ended") }
               withStyle(SpanStyle(color = exitInk)) { append(" · ${exitWords(state.exit)}") }
               runTime(item.seconds)?.let { withStyle(SpanStyle(color = dim)) { append(" $it") } }
-            }, maxLines = 1, modifier = Modifier.weight(1f))
-            Text("Show terminal", color = shadeColor(J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = actions.showTerminal))
+            }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (runButtonsInHead(state)) {
+              // A run that failed: its buttons in the head, as the board draws it.
+              CardButton("Send result", main = true, onClick = actions.send)
+              CardButton("Run again", onClick = actions.run)
+              CardButton("Dismiss", onClick = actions.dismiss)
+            }
+            else Text("Show terminal", color = shadeColor(J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = actions.showTerminal))
           }
           if (state.tail.isNotEmpty()) Code(state.tail, shadeColor(J3Palette.soft))
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          if (!runButtonsInHead(state)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             CardButton("Send result", main = true, onClick = actions.send)
-            if (runAgainOffered(state)) CardButton("Run again", onClick = actions.run)
             CardButton("Dismiss", onClick = actions.dismiss)
             Spacer(Modifier.weight(1f))
             Text(SEND_HINT, color = quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

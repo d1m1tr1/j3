@@ -833,6 +833,12 @@ internal class ChangesTab(
     // With the filter on and none of its documents listed, the tab says so in place of an empty list.
     // The documents in the other repositories of the folder, by their paths from its top.
     val besideOfTurn = if (turn == null) emptyList() else filterRepoChanges(now.others, now.folder, turn.paths)
+    // With the filter on the line counts what is listed, among all that changed.
+    if (turn != null && changes != null && changes.problem == null) {
+      val beside = besideOfTurn.flatMap { it.changes?.files.orEmpty() }
+      val counted = changes.uncounted == 0 && besideOfTurn.all { (it.changes?.uncounted ?: 0) == 0 }
+      showSummary(filteredSummary(ownFiles + beside, changedFiles(changes) + j3.changes.repoFileCount(now.others), counted), busy)
+    }
     val said = if (turn != null && ownFiles.isEmpty() && besideOfTurn.isEmpty() && !state.problem) filterEmpty(turn) else state.note
     note.text = said.orEmpty()
     note.isVisible = said != null
@@ -901,6 +907,7 @@ internal class ChangesTab(
     showSummary(ChangesSummary(if (count == 1) "1 file" else "$count files", if (whole) "+${files.sumOf { it.added }}" else null, if (whole) "−${files.sumOf { it.removed }}" else null, null), busy || !read)
     // With the filter on: the documents of the turn alone, in whichever repository they are.
     val listed = filter?.let { filterRepoChanges(several, now.folder, it.paths) } ?: several
+    if (filter != null) showSummary(filteredSummary(listed.flatMap { it.changes?.files.orEmpty() }, count, whole), busy || !read)
     val said = filter?.takeIf { listed.isEmpty() }?.let { filterEmpty(it) } ?: state.note
     note.text = said.orEmpty()
     note.isVisible = said != null

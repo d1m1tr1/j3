@@ -226,6 +226,8 @@ class ResourcesTest {
     assertEquals("Waiting for " to " · held by “Fix paste” for 3m", waitingWords("Fix paste", 180_000))
     assertEquals("“Tidy routes” waits for " to " · held here by ▶ dev-app for 3m", askedWords("Tidy routes", "dev-app", 180_000))
     assertEquals("The command ▶ dev-app starts by itself when it is free. j3 never takes it from the other thread.", waitingNote("dev-app"))
+    // The header row of the table of commands.
+    assertEquals(listOf("Name", "Command", "Needs", "In a new worktree"), listOf("Name", "Command", "Needs", RUN_COLUMN).map(::headerWords))
     val layout = needsLayout(listOf("dev-app", "port")) { it.length * 7 }
     assertEquals(listOf("dev-app", "port"), layout.chips.map { it.name })
     assertEquals(NeedsHit.Remove("dev-app"), needsHit(layout, layout.chips[0].crossX + 2))

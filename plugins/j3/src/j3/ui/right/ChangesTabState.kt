@@ -269,6 +269,18 @@ fun changesActionRuns(view: ActionView?, byName: Boolean, focusInChanges: Boolea
 fun filterChanges(all: List<FileChange>, paths: Set<String>): List<FileChange> = all.filter { it.path in paths }
 
 /**
+ * The line under the header while the filter of a turn is on: the [listed] files among [all] that changed, `4 of 6
+ * files`, and the lines of the listed ones when they are [counted].
+ */
+fun filteredSummary(listed: List<FileChange>, all: Int, counted: Boolean): ChangesSummary {
+  val lines = counted && listed.isNotEmpty()
+  return ChangesSummary("${listed.size} of $all ${if (all == 1) "file" else "files"}", if (lines) "+${listed.sumOf { it.added }}" else null, if (lines) "−${listed.sumOf { it.removed }}" else null, null)
+}
+
+/** Every changed file of [changes], listed or not, as the line under the header counts them. */
+fun changedFiles(changes: ThreadChanges): Int = fileCount(changes)
+
+/**
  * Changes shows the documents that turn [turn] of the thread [threadId] wrote, and nothing else: their [paths] from
  * the top of the thread's folder. View state of one Changes tab.
  */

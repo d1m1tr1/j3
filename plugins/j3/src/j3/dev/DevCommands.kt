@@ -103,6 +103,7 @@ internal class DevCommands : ProjectActivity {
           "p7l run" -> p7lRun(project)
           "p7l resources" -> p7lResources(project)
           "p7m run" -> p7mRun(project)
+          "p7m resources" -> p7mResources(project)
           "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -4289,6 +4290,19 @@ internal class DevCommands : ProjectActivity {
     val (madeThere, goneThere, filesAfter) = withContext(Dispatchers.IO) {
       Triple(Files.exists(made) || Files.exists(gone.resolve("p7m-made")), Files.exists(gone), runCatching { Files.list(J3Paths.run()).use { it.count() } }.getOrDefault(-1))
     }
+    // `Run again`, then `Send result`: a press that saw the first run sends nothing, and the press on what is shown sends that.
+    fun messages() = sessions.store.transcript(thread.id).count { it is TranscriptItem.UserMessage }
+    fun runOf(key: String) = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.RunYourself>().firstOrNull { it.key == key }?.run
+    val third = cards.offer(thread.id, "echo again", workDir, "A command that is run twice.")
+    val firstRun = third?.let { run(it) }?.let { runOf(third) }
+    val secondRun = third?.let { run(it) }?.let { runOf(third) }
+    val before = messages()
+    val staleSent = withContext(Dispatchers.IO) { third?.let { editor?.sendRunResultForDev(it, firstRun ?: -1) } }
+    val afterStale = messages()
+    val stateAfterStale = third?.let { state(it) }?.javaClass?.simpleName
+    val sent = withContext(Dispatchers.IO) { third?.let { editor?.sendRunResultForDev(it, secondRun ?: -1) } }
+    withTimeoutOrNull(15_000) { while (messages() <= before || sessions.store.get(thread.id)?.state != ThreadState.IDLE) delay(50) }
+    val againLine = "runs=$firstRun,$secondRun staleSent=$staleSent messagesAfterStale=${afterStale - before} stateAfterStale=$stateAfterStale sent=$sent messagesAfter=${messages() - before} state=${third?.let { state(it) }?.javaClass?.simpleName}"
     val picture = p7lTab(project, "run-gone").let { if (it == null) emptyList() else listOf(it) }
     val pictures = picture.map { it.replace("p7l-", "p7m-") }
     withContext(Dispatchers.IO) {
@@ -4297,6 +4311,91 @@ internal class DevCommands : ProjectActivity {
     }
     LOG.info("j3 dev p7m run: pictures=$pictures ranExit=${ran?.exit} tailHasWord=${ran?.tail?.contains(word)} markerLinesInLog=$inLog startsLogged=$starts runFilesLeft=$filesLeft " +
              "goneExit=${nothing?.exit} goneSays='${nothing?.tail?.takeIf { it == j3.ui.panel.RUN_GONE }}' fileMade=$madeThere folderThere=$goneThere runFilesAfter=$filesAfter")
+    LOG.info("j3 dev p7m run again: $againLine")
+  }
+
+  /**
+   * `p7m resources`: who waits for whom, with real commands. The `j3.json` of the dev repository declares `dev-app`,
+   * a command `hold` that needs it and only sleeps a second at a time, and a command for new worktrees that needs it
+   * and makes one empty file in the worktree. A Replay thread runs `hold`; a second asks for it and waits; a third,
+   * with a worktree, is sent its first message and waits with its setup command. The first thread is settled while
+   * its command runs: the second has the name only when that process is gone. Then the second's command is stopped
+   * as its own user would, and the third runs its setup command and its turn. Nothing a command prints is logged.
+   */
+  private suspend fun p7mResources(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    val hold = (1..40).joinToString("; ") { "sleep 1" }
+    val text = "{\n  \"resources\": {\"dev-app\": {\"exclusive\": true}},\n  \"scripts\": [\n    {\"name\": \"hold\", \"command\": \"$hold\", \"needs\": [\"dev-app\"]},\n" +
+               "    {\"name\": \"Setup\", \"command\": \"touch p7m-setup-ran\", \"runOnWorktreeCreate\": true, \"needs\": [\"dev-app\"]}\n  ]\n}\n"
+    withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(repository, ProjectActions.FILE_NAME), text) }
+    val holders = j3.actions.ResourceHolders.shared
+    val owner = withContext(Dispatchers.IO) { java.nio.file.Path.of(repository).toRealPath().toString() }
+    val controller = project.service<j3.ui.panel.ThreadPanelController>()
+    val terminals = project.service<j3.ui.panel.ThreadTerminals>()
+    val holder = p7lThread(project, "Holds dev-app")
+    val waiter = p7lThread(project, "Waits for dev-app")
+    controller.runScript(holder.id, "hold", hold)
+    withTimeoutOrNull(20_000) { while (holders.view(holder.id).holds.isEmpty()) delay(50) }
+    // The process of the holder's command, to ask later whether it is alive.
+    val process = withTimeoutOrNull(20_000) {
+      var found: Process? = null
+      while (found == null) {
+        found = withContext(Dispatchers.EDT) {
+          terminals.of(holder.id).firstNotNullOfOrNull { entry -> entry.widget.widget.ttyConnector?.let { org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(it)?.process } }
+        }
+        if (found == null) delay(100)
+      }
+      found
+    }
+    controller.runScript(waiter.id, "hold", hold)
+    withTimeoutOrNull(10_000) { while (holders.view(waiter.id).waits.isEmpty()) delay(50) }
+    val waiterWaits = holders.view(waiter.id).waits.map { "${it.name} held by ${if (it.holder == holder.id) "holder" else it.holder}" }
+    // A new thread with a worktree: its setup command needs the name too, and its first turn waits for it.
+    val fresh = p7lThread(project, "Setup waits", worktree = true)
+    sessions.store.update(fresh.id) { it.copy(permissionMode = j3.permissions.PermissionMode.FULL_ACCESS) }
+    val turn = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default).launch { runCatching { sessions.get(fresh.id).send("pwd") } }
+    withTimeoutOrNull(20_000) { while (holders.view(fresh.id).waits.isEmpty()) delay(50) }
+    delay(1500)
+    val setupWaits = holders.view(fresh.id).waits.map { it.command }
+    val answeredWhileWaiting = sessions.store.transcript(fresh.id).any { it is TranscriptItem.AgentMessage }
+    val pictures = ArrayList<String>()
+    p7lTab(project, "resources-setup-waits")?.let { pictures += it }
+    val aliveBefore = process?.isAlive
+    // The holder settles while its command runs. From here every few milliseconds: what the name is, and whether the waiter has it.
+    sessions.store.update(holder.id) { it.copy(state = ThreadState.SETTLED) }
+    var sawReleasing = false
+    var servedWhileAlive: Boolean? = null
+    withTimeoutOrNull(30_000) {
+      while (true) {
+        if (holders.view(waiter.id).holds.isNotEmpty()) {
+          servedWhileAlive = process?.isAlive
+          break
+        }
+        if (holders.stateOf(owner, "dev-app") == j3.actions.HoldState.RELEASING) sawReleasing = true
+        delay(2)
+      }
+    }
+    val waiterHolds = holders.view(waiter.id).holds.map { it.name }
+    val setupStillWaits = holders.view(fresh.id).waits.isNotEmpty()
+    // The second thread's own `Stop hold`: its command ends, and the setup command has its turn.
+    delay(1500)
+    holders.stop(owner, waiter.id, "hold")
+    withTimeoutOrNull(30_000) { turn.join() }
+    val worktree = sessions.store.get(fresh.id)?.worktreePath
+    val setupRan = withContext(Dispatchers.IO) { worktree != null && Files.exists(java.nio.file.Path.of(worktree, "p7m-setup-ran")) }
+    val notices = sessions.store.transcript(fresh.id).filterIsInstance<TranscriptItem.Notice>().count { it.text.startsWith("Setup: ") && it.text.endsWith("done.") }
+    val answered = sessions.store.transcript(fresh.id).any { it is TranscriptItem.AgentMessage }
+    withTimeoutOrNull(5_000) { while (!holders.isEmpty()) delay(50) }
+    withContext(Dispatchers.IO) {
+      for (name in listOf("resources-setup-waits")) {
+        val from = J3Paths.home().resolve("p7l-$name.png")
+        if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("p7m-$name.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      }
+    }
+    LOG.info("j3 dev p7m resources: pictures=${pictures.map { it.replace("p7l-", "p7m-") }} holderProcess=${process != null} waiterWaits=$waiterWaits setupWaits=$setupWaits answeredWhileWaiting=$answeredWhileWaiting " +
+             "aliveBeforeSettle=$aliveBefore sawReleasing=$sawReleasing waiterHolds=$waiterHolds holderAliveWhenServed=$servedWhileAlive setupStillWaits=$setupStillWaits " +
+             "setupRan=$setupRan setupDoneNotices=$notices answered=$answered leftEmpty=${holders.isEmpty()}")
   }
 
   /**

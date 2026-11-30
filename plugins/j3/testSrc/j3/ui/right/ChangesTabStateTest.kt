@@ -213,6 +213,15 @@ class ChangesTabStateTest {
   }
 
   @Test
+  fun `with the filter of a turn on, the line counts the files that are listed among all`() {
+    val listed = (1..4).map { change("docs/d$it.md", 3, 1) }
+    assertEquals(ChangesSummary("4 of 6 files", "+12", "−4", null), filteredSummary(listed, 6, counted = true))
+    // Lines that could not all be counted are not said, and one file is one file.
+    assertEquals(ChangesSummary("1 of 1 file", null, null, null), filteredSummary(listed.take(1), 1, counted = false))
+    assertEquals(ChangesSummary("0 of 6 files", null, null, null), filteredSummary(emptyList(), 6, counted = true))
+  }
+
+  @Test
   fun `the branch scope has its line, does not say the branch twice, and says when nothing differs`() {
     val since = ThreadChanges((1..4).map { change("f$it.kt") }, null, base = "abc")
     val branch = ThreadChanges((1..18).map { change("f$it.kt", 2, 1) }, null, base = "abc", ahead = 30)
