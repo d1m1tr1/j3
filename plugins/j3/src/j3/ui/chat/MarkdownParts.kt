@@ -16,10 +16,53 @@ sealed interface MarkdownPart {
   data class Code(val language: String, val code: String) : MarkdownPart
 }
 
-/** The parser for agent messages: tables, strikethrough and bare links on top of plain markdown. Embedded HTML is not interpreted. */
+/** What a picture is drawn as: the words that stand for it ([alt]), or its [address] when it has none. */
+fun pictureWords(alt: String, address: String): String = alt.trim().ifEmpty { address.trim() }.ifEmpty { "picture" }
+
+/** The words of [node] and of what it holds, without their marks. */
+private fun wordsOf(node: org.commonmark.node.Node): String {
+  val words = StringBuilder()
+  var child = node.firstChild
+  while (child != null) {
+    when (child) {
+      is org.commonmark.node.Text -> words.append(child.literal)
+      is org.commonmark.node.Code -> words.append(child.literal)
+      is org.commonmark.node.SoftLineBreak, is org.commonmark.node.HardLineBreak -> words.append(' ')
+      else -> words.append(wordsOf(child))
+    }
+    child = child.next
+  }
+  return words.toString()
+}
+
+/**
+ * A picture in what an agent wrote (`![words](address)`) is read as a link to its address that says its words
+ * ([pictureWords]). j3 fetches no picture: the link is followed only by a click, and then only one to the web
+ * ([opensInBrowser]). Done where the text is parsed, so it holds in a paragraph, a list, a quote and a table alike.
+ */
+@OptIn(ExperimentalJewelApi::class)
+internal object PicturesAsLinks : org.jetbrains.jewel.markdown.extensions.MarkdownProcessorExtension {
+  override val parserExtension: org.commonmark.parser.Parser.ParserExtension = object : org.commonmark.parser.Parser.ParserExtension {
+    override fun extend(parserBuilder: org.commonmark.parser.Parser.Builder) {
+      parserBuilder.postProcessor { document ->
+        document.accept(object : org.commonmark.node.AbstractVisitor() {
+          override fun visit(image: org.commonmark.node.Image) {
+            val link = org.commonmark.node.Link(image.destination.orEmpty(), image.title)
+            link.appendChild(org.commonmark.node.Text(pictureWords(wordsOf(image), image.destination.orEmpty())))
+            image.insertAfter(link)
+            image.unlink()
+          }
+        })
+        document
+      }
+    }
+  }
+}
+
+/** The parser for agent messages: tables, strikethrough and bare links on top of plain markdown, and pictures as links. Embedded HTML is not interpreted. */
 @OptIn(ExperimentalJewelApi::class)
 fun chatMarkdownProcessor(): MarkdownProcessor =
-  MarkdownProcessor(extensions = listOf(GitHubTableProcessorExtension, GitHubStrikethroughProcessorExtension(), AutolinkProcessorExtension))
+  MarkdownProcessor(extensions = listOf(GitHubTableProcessorExtension, GitHubStrikethroughProcessorExtension(), AutolinkProcessorExtension, PicturesAsLinks))
 
 /**
  * Parses the whole message once, then takes the top-level fenced code blocks out for j3 to draw. The message is
