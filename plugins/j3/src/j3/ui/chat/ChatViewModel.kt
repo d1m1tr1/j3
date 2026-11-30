@@ -843,7 +843,7 @@ class ChatViewModel(
   }
 
   /** Takes a waiting message back for editing; null when it is no longer waiting. */
-  fun editQueued(id: String): QueuedMessage? = session.takeQueued(id)
+  fun editQueued(id: String): QueuedMessage? = if (!_state.value.takesAnswers) null else session.takeQueued(id)
 
   fun removeQueued(id: String) {
     session.removeQueued(id)
@@ -863,12 +863,15 @@ class ChatViewModel(
     if (!_state.value.takesAnswers) null else j3.sessions.answerRequest(scope, session, permissionKey, choiceId, seenRevision)
 
   /** The thread goes on by itself when the limit that stopped it resets: `continue` is sent then, once. */
-  fun continueAtReset() {
+  fun continueAtReset(): Boolean {
+    // Not while the thread could not be read: the note may be about a limit that is no longer so.
+    if (!_state.value.takesAnswers) return false
     // The thread as the user sees it at the press: if it changes before the wish is written, that change came first.
-    val thread = store.get(threadId) ?: return
-    val until = thread.limitedUntil ?: return
-    if (!isLimited(thread, now())) return
+    val thread = store.get(threadId) ?: return false
+    val until = thread.limitedUntil ?: return false
+    if (!isLimited(thread, now())) return false
     scope.launch(limitActions) { store.setContinueAt(threadId, until, seenUpdatedAt = thread.updatedAt) }
+    return true
   }
 
   /** Takes [continueAtReset] back. */

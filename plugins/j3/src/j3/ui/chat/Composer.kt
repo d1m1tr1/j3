@@ -527,7 +527,7 @@ fun Composer(
           Text(state.continueLabel ?: "Will continue at reset", color = colors.text.info, maxLines = 1)
           Text("Cancel", color = colors.outlines.focused, modifier = Modifier.clickable { model.cancelContinue() })
         }
-        else if (limit.canContinueAtReset) Text("Continue at reset", color = colors.outlines.focused, modifier = Modifier.clickable { model.continueAtReset() })
+        else if (limit.canContinueAtReset && state.takesAnswers) Text("Continue at reset", color = colors.outlines.focused, modifier = Modifier.clickable { model.continueAtReset() })
         Text("Dismiss", color = colors.text.info, modifier = Modifier.clickable { model.dismissLimit() })
       }
     }

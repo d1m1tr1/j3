@@ -141,6 +141,9 @@ class ChatViewModelTest {
       assertFalse(model.sendNow(queued.id))
       assertFalse(model.answerQuestion("any", null))
       assertFalse(model.send("more"))
+      assertFalse(model.continueAtReset())
+      // Nor is a waiting message taken back by ⌥↑: the row is only shown.
+      assertEquals(null, model.editQueued(queued.id))
       store.broken = false
       // Nothing of it reached the session: the request still waits and the message still waits behind the turn.
       assertTrue((store.transcript(id).first { it.key == permission.key } as TranscriptItem.Permission).resolved.not())

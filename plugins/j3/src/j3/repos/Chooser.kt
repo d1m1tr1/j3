@@ -57,11 +57,12 @@ class ProjectChooser {
   }
 
   /**
-   * Carries out a choice seen as [seen], made with the tab [frontBefore] in front: [bring] runs only when the chooser
+   * Carries out a choice seen as [seen], made with the tab [frontBefore] in front (any mark of the tab in front that
+   * changes with every change of tab, of a thread's or not): [bring] runs only when the chooser
    * was not picked or moved since and the same tab is still in front ([frontNow], asked in the same step). A pick that
    * comes meanwhile waits for this step and then stands. Returns whether [bring] ran.
    */
-  fun bring(seen: Seen, frontBefore: String?, frontNow: () -> String?, bring: () -> Unit): Boolean = synchronized(lock) {
+  fun bring(seen: Seen, frontBefore: Any?, frontNow: () -> Any?, bring: () -> Unit): Boolean = synchronized(lock) {
     if (revision != seen.revision || frontNow() != frontBefore) return false
     bring()
     true
@@ -72,6 +73,13 @@ class ProjectChooser {
     if (revision == seen.revision) frontAtChoice = null
   }
 }
+
+/**
+ * Whether a thread with the folder [projectPath] is of the project [chosen] as the chooser names it. [scratch] is what
+ * the file system said of that folder; null when it was not asked, and then the thread is not known to be of the choice.
+ */
+fun stillOfChoice(projectPath: String?, scratch: Boolean?, chosen: String): Boolean =
+  projectPath != null && scratch != null && projectKeyOf(projectPath, scratch) == chosen
 
 /**
  * The thread the windows are about, and the tab thread and chooser it was worked out for, as one value. An action

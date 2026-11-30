@@ -259,10 +259,11 @@ internal class ThreadsController(private val project: Project, private val scope
     // The thread in sight at the choice: news of it that comes late does not take the choice back ([j3.repos.chooserFollows]).
     val front = visibleId()
     // The pick as it left the chooser, and the tab in front at it: a later pick or another tab makes this bring nothing.
+    val tabs = project.service<ThreadPanelController>().tabChanges()
     val seen = chooser.pick(chosen, front = front)
     refresh()
     scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
-    if (bring && chosen != null) scope.launch(Dispatchers.IO) { bringForward(chosen, seen, front) }
+    if (bring && chosen != null) scope.launch(Dispatchers.IO) { bringForward(chosen, seen, front, tabs) }
   }
 
   /** Whether the thread with this folder as its project has no project, as the file system said once. */
@@ -274,9 +275,10 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /**
    * Brings the thread of [chosen] that [j3.repos.afterFilterChange] names to the front, while the pick [seen] is still
-   * the newest and the tab [frontBefore] that was in front at it still is ([j3.repos.ProjectChooser.bring]).
+   * the newest and no tab came to the front since ([tabsBefore], [j3.repos.ProjectChooser.bring]). [frontBefore] is
+   * the thread that was in front at the pick, for [j3.repos.afterFilterChange].
    */
-  private suspend fun bringForward(chosen: String, seen: j3.repos.ProjectChooser.Seen, frontBefore: String?) {
+  private suspend fun bringForward(chosen: String, seen: j3.repos.ProjectChooser.Seen, frontBefore: String?, tabsBefore: Long) {
     val open = withContext(Dispatchers.EDT) {
       if (project.isDisposed) emptyList()
       else com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFiles.mapNotNull { (it as? ThreadVirtualFile)?.threadId }
@@ -287,8 +289,11 @@ internal class ThreadsController(private val project: Project, private val scope
     withContext(Dispatchers.EDT) {
       if (project.isDisposed) return@withContext
       // A newer pick, another tab in front, or the thread gone: that choice is not this one's to carry out.
-      chooser.bring(seen, frontBefore, ::visibleId) {
-        if (sessions.store.get(next) != null && !sessions.isDeleting(next)) {
+      chooser.bring(seen, tabsBefore, { project.service<ThreadPanelController>().tabChanges() }) {
+        // Still of the chosen project: it may have been moved to another one while this was decided. Its folder was
+        // asked about off the UI thread above; one that was not is not brought.
+        val thread = sessions.store.get(next)
+        if (thread != null && !sessions.isDeleting(next) && j3.repos.stillOfChoice(thread.projectPath, scratchOf[thread.projectPath], chosen)) {
           com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(next), true)
         }
       }

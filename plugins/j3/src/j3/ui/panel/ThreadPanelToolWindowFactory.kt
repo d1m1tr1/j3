@@ -291,6 +291,7 @@ internal class ThreadPanelController(private val project: Project, private val s
     ) {
       project.messageBus.connect(scope).subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
         override fun selectionChanged(event: FileEditorManagerEvent) {
+          tabChanges.incrementAndGet()
           // A diff or a file opened from a thread keeps that thread's panel; only another thread replaces it.
           // Leaving a thread's tab and arriving at one both count as having seen it up to now.
           // What is in front right now; null for any other kind of tab and when the last tab closes.
@@ -436,6 +437,12 @@ internal class ThreadPanelController(private val project: Project, private val s
    * after its tab is closed or another kind of tab is selected: this is "what the user can see", not "what the panel shows".
    */
   val visible: StateFlow<String?> = _visible
+
+  /** Counts the changes of the tab in front, of a thread's tab or any other: a choice made before a change is told by it. */
+  private val tabChanges = java.util.concurrent.atomic.AtomicLong()
+
+  /** The number of changes of the tab in front so far ([tabChanges]). */
+  fun tabChanges(): Long = tabChanges.get()
 
   /** What the window's title bar says. Worked out here, off the UI thread: it asks the file system about the thread's folder. */
   val title: StateFlow<j3.ui.ToolbarTitle> = _title

@@ -177,4 +177,29 @@ class ProjectChooserTest {
       Thread.onSpinWait()
     }
   }
+
+  @Test
+  fun `a tab change between two tabs that are no threads' brings nothing forward`() {
+    val chooser = ProjectChooser()
+    // The front is told by the count of tab changes, not by the thread in front: both tabs are files, and no thread.
+    val tabs = java.util.concurrent.atomic.AtomicLong(7)
+    val seen = chooser.pick("/p/a", front = null)
+    val before = tabs.get()
+    tabs.incrementAndGet()
+    var brought = false
+    assertFalse(chooser.bring(seen, frontBefore = before, frontNow = { tabs.get() }) { brought = true })
+    assertFalse(brought)
+  }
+
+  @Test
+  fun `only a thread still of the chosen project is brought forward`() {
+    assertTrue(stillOfChoice("/p/a", scratch = false, chosen = "/p/a"))
+    assertTrue(stillOfChoice("/p/a/", scratch = false, chosen = "/p/a"))
+    // Moved to B while the bring was being decided.
+    assertFalse(stillOfChoice("/p/b", scratch = false, chosen = "/p/a"))
+    // Its folder was never asked about: not known to be of the choice, so not brought.
+    assertFalse(stillOfChoice("/p/a", scratch = null, chosen = "/p/a"))
+    assertFalse(stillOfChoice(null, scratch = false, chosen = "/p/a"))
+    assertTrue(stillOfChoice("/scratch/x", scratch = true, chosen = NO_PROJECT_FILTER))
+  }
 }
