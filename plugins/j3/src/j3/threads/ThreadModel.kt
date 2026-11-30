@@ -106,11 +106,17 @@ data class J3Thread(
   val handoffDue: Boolean = false,
   /**
    * The id of the thread whose conversation goes with the first message of this one, as text. Null for none.
-   * Cleared when it went, and when that thread is found gone.
+   * Cleared when it is sent, and when that thread is found gone.
    */
   val continues: String? = null,
   /** The title the thread of [continues] had when it was chosen: said when it is gone at Start. */
   val continuesTitle: String? = null,
+  /**
+   * The first message of the thread as the user typed it: no review comment, no attachment, nothing that j3 put in
+   * front; [FIRST_PROMPT_MAX_CHARS] characters at most. Null for a thread that has no message, and for one that
+   * began before this was kept: its conversation says it then.
+   */
+  val firstPrompt: String? = null,
   /**
    * The subagents of the running turn. They stay after the turn when one of them failed, until the next turn starts.
    * Empty otherwise: then [subagentsRan] says how many the last turn had.
@@ -123,6 +129,9 @@ data class J3Thread(
   /** The folder the agent works in, and the one "inside the thread's folder" refers to. */
   val workDir: String get() = worktreePath ?: projectPath
 }
+
+/** The most characters of a first prompt that are kept with its thread. */
+const val FIRST_PROMPT_MAX_CHARS = 2_000
 
 /**
  * One row of a thread's transcript. [key] identifies the row: storing an item whose key already exists replaces

@@ -789,6 +789,8 @@ class ThreadSession(
       }
       subagentTurn = "t$turn-"
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
+      // What was typed first is kept with the thread: it is offered again without this conversation being read.
+      if (first) j3.ui.chat.keptFirstPrompt(text).takeIf { it.isNotEmpty() }?.let { typed -> store.update(threadId) { if (it.firstPrompt == null) it.copy(firstPrompt = typed) else it } }
       if (other?.gone == true) {
         // A thread that has messages keeps this one, with the reason under it.
         store.append(threadId, reducer.notice(continueGone(other.title), isError = true))
@@ -857,13 +859,14 @@ class ThreadSession(
       // Not earlier: a turn that ends before this point (no worktree, agent would not start, stopped) delivered nothing.
       onAccepted()
       if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
-      // Said, and no longer due, once the agent shows that it has the message: a message that never reached the
-      // agent leaves the conversation to go with the next one.
+      // The conversation of the other thread is given once. It is no longer due from the moment it is sent: whether
+      // an agent that goes away then had it cannot be known, and a second copy would be in front of the next message.
       var handOverDue = other != null && !other.gone
+      if (other != null && handOverDue) store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
+      // Said once the agent shows that it has the message.
       fun handedOver() {
         if (!handOverDue || other == null) return
         handOverDue = false
-        store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
         if (continued != null) store.append(threadId, reducer.notice(continuedNotice(other.title), isError = false))
       }
       val number = synchronized(gate) { turnNumber }

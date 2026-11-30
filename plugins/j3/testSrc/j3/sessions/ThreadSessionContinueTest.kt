@@ -20,7 +20,7 @@ import org.junit.jupiter.api.Test
 
 /** A thread that starts from the conversation of another thread. */
 class ThreadSessionContinueTest {
-  private class Fixture(val store: ThreadStore, val source: String, val id: String, val session: ThreadSession, val prompts: List<String>) {
+  private class Fixture(val store: ThreadStore, val source: String, val id: String, val session: ThreadSession, val prompts: List<String>, val sent: List<String> = emptyList()) {
     fun thread() = store.get(id)!!
     fun users() = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
     fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
@@ -28,11 +28,13 @@ class ThreadSessionContinueTest {
 
   private fun fixture(background: CoroutineScope, project: String = "/tmp", manager: WorktreeManager = WorktreeManager(), worktreeFrom: String? = null, failFirst: Boolean = false): Fixture {
     val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
     val lost = java.util.concurrent.atomic.AtomicBoolean(false)
     val fake = AgentDefinition("fake", "Fake") {
       object : AgentConnection {
         override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
         override fun prompt(text: String) = flow {
+          sent += text
           // The agent goes away before it has the message.
           // What it lists comes before the message is sent, and says nothing of the message.
           if (failFirst && lost.compareAndSet(false, true)) {
@@ -60,11 +62,11 @@ class ThreadSessionContinueTest {
     if (worktreeFrom != null) store.update(source) { it.copy(branch = worktreeFrom) }
     val id = store.create(project, "fake", null, "New thread", wantsWorktree = worktreeFrom != null, baseBranch = worktreeFrom).id
     store.update(id) { it.copy(continues = source, continuesTitle = "Fix paste into composer") }
-    return Fixture(store, source, id, ThreadSession(id, store, fake, background, manager), prompts)
+    return Fixture(store, source, id, ThreadSession(id, store, fake, background, manager), prompts, sent)
   }
 
   private fun handed(branch: String? = null) = listOf(
-    HANDOFF_START, continueHead("Fix paste into composer", branch), "User: fix the paste", "Agent: done", HANDOFF_END,
+    HANDOFF_START, continueHead("Fix paste into composer", branch), "> User: fix the paste", "> Agent: done", HANDOFF_END,
   ).joinToString("\n\n")
 
   @Test
@@ -150,17 +152,32 @@ class ThreadSessionContinueTest {
   }
 
   @Test
-  fun `a conversation that did not reach the agent is not said to be given, and goes with the next message`() = withTempHome {
+  fun `the conversation is given once - an agent that goes away after it was sent the message is not given it again, and it is not said to be given`() = withTempHome {
     agentTest { background ->
       val f = fixture(background, failFirst = true)
       runCatching { f.session.send("now add drag and drop") }
+      // Whether the agent has it cannot be known: it was sent.
+      assertEquals(listOf(handed() + "\n\nnow add drag and drop"), f.sent.toList())
       assertTrue(f.prompts.isEmpty())
-      assertEquals(f.source, f.thread().continues)
+      assertEquals(null to null, f.thread().continues to f.thread().continuesTitle)
       assertTrue(f.notices().none { "was given the conversation" in it }, "${f.notices()}")
       f.session.send("again")
-      assertEquals(handed() + "\n\nagain", f.prompts.single())
-      assertNull(f.thread().continues)
-      assertEquals(1, f.notices().count { "was given the conversation" in it })
+      assertEquals("again", f.prompts.single())
+      assertTrue(f.notices().none { "was given the conversation" in it }, "${f.notices()}")
+    }
+  }
+
+  @Test
+  fun `the first prompt of a thread is kept with the thread as it was typed, 2000 characters at most, and a later message does not replace it`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val comment = j3.review.ReviewComment("c1", "src/Box.kt", 3, 3, "val a = 1", "rename this")
+      val typed = "Write the doc! " + "\uD83D\uDE00".repeat(1_000)
+      f.session.send(j3.review.formatReview(listOf(comment), typed))
+      // No review comment, nothing of the conversation that went with it, and no half of a character.
+      assertEquals("Write the doc! " + "\uD83D\uDE00".repeat(992), f.thread().firstPrompt)
+      f.session.send("a later message")
+      assertEquals("Write the doc! " + "\uD83D\uDE00".repeat(992), f.thread().firstPrompt)
     }
   }
 }

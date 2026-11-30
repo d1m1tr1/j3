@@ -31,10 +31,34 @@ fun continueGone(title: String): String = "“$title” is no longer there, so n
 /** The most characters of conversation a handoff carries. */
 const val HANDOFF_MAX_CHARS = 20_000
 
+/** Everything that ends a line, for an agent as for an editor. */
+private val LINE_END = Regex("\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]")
+
+/**
+ * [entry] with every line of it as a quote (`> `): whatever the conversation says, no line of it is a line of j3's
+ * own, so nothing in it can end the frame or stand after it as the user's words.
+ */
+private fun quoted(entry: String): String = entry.split(LINE_END).joinToString("\n") { if (it.isEmpty()) ">" else "> $it" }
+
+/** The end of [entry] behind `…`, as a quote of at most [room] characters, with no half of a character; null when nothing fits. */
+private fun quotedEnd(entry: String, room: Int): String? {
+  // `> ` and `…` take three; every further line of the end takes two more, which is found by trying.
+  var take = minOf(entry.length, room - 3)
+  while (take > 0) {
+    var end = entry.takeLast(take)
+    if (end[0].isLowSurrogate()) end = end.drop(1)
+    if (end.isEmpty()) return null
+    val made = quoted("…$end")
+    if (made.length <= room) return made
+    take -= made.length - room
+  }
+  return null
+}
+
 /**
  * The conversation in [shown], as text for an agent session that has not seen it: the user's messages and the
- * agent's answers, in order, between [HANDOFF_START] and [HANDOFF_END]. Over [maxChars] the oldest go and the text
- * says so. Null when [shown] has no message: there is nothing to hand over.
+ * agent's answers, in order, each line of them a quote, between [HANDOFF_START] and [HANDOFF_END]. Over [maxChars]
+ * the oldest go and the text says so. Null when [shown] has no message: there is nothing to hand over.
  *
  * [shown] is the transcript as the thread shows it: without what a cut hides.
  */
@@ -53,14 +77,15 @@ fun handoffText(shown: List<TranscriptItem>, maxChars: Int = HANDOFF_MAX_CHARS, 
   var cut = false
   for (entry in said.asReversed()) {
     val room = maxChars - length
-    if (entry.length + 2 <= room) {
-      kept.addFirst(entry)
-      length += entry.length + 2
+    val made = quoted(entry)
+    if (made.length + 2 <= room) {
+      kept.addFirst(made)
+      length += made.length + 2
       continue
     }
     cut = true
-    // The newest entry alone is too long: its end is kept.
-    if (kept.isEmpty() && room > 0) kept.addFirst("…" + entry.takeLast(room))
+    // The newest entry alone is too long: its end is kept, with the sign of the cut inside the cap.
+    if (kept.isEmpty()) quotedEnd(entry, room)?.let { kept.addFirst(it) }
     break
   }
   return (listOf(HANDOFF_START, head) + (if (cut) listOf("(The start of the conversation is left out.)") else emptyList()) + kept + HANDOFF_END).joinToString("\n\n")

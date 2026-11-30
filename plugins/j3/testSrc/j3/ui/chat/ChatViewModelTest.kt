@@ -1038,6 +1038,29 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `a prompt kept with its thread is offered without its conversation being read, and a thread that moves to another project takes its prompt with it`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = java.nio.file.Files.createDirectories(home.toRealPath().resolve("code").resolve("app")).toString()
+      val store = ThreadStore()
+      fun started(first: String?, said: String): String {
+        val id = store.create(folder, "replay", null, "A thread").id
+        store.append(id, TranscriptItem.UserMessage("t1-u", said))
+        store.flush(id)
+        store.update(id) { it.copy(sessionId = "s", finishedAt = 5, firstPrompt = first) }
+        return id
+      }
+      // What the thread keeps wins over what its conversation says; a thread that keeps none is read.
+      val kept = started("Kept with the thread", "what the conversation says")
+      started(null, "Read from the conversation")
+      val id = store.create(folder, "replay", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      assertEquals(setOf("Kept with the thread", "Read from the conversation"), model.await { it.recent.size == 2 }.recent.map { it.second }.toSet())
+      store.update(kept) { it.copy(projectPath = "/tmp/elsewhere") }
+      assertEquals(listOf("Read from the conversation"), model.await { it.recent.size == 1 }.recent.map { it.second })
+    }
+  }
+
+  @Test
   fun `a worktree choice or base branch that no longer fits the folder is cleared when the empty thread is shown, not kept unseen`() = withTempHome { home ->
     agentTest { background ->
       val real = home.toRealPath()

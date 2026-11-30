@@ -83,4 +83,28 @@ class StartFromTest {
     assertEquals("Recent: “" + "a".repeat(28) + "…”", recentCard(RecentPrompt("a".repeat(40), 1, now), now).title)
     assertEquals("Recent: “" + "b".repeat(28) + "”", recentCard(RecentPrompt("b".repeat(28), 1, now), now).title)
   }
+
+  @Test
+  fun `a prompt that holds the first line of a handed-over conversation is not offered`() {
+    val now = 1_000_000_000_000L
+    val firsts = listOf(FirstPrompt("Fix the paste", now - 5), FirstPrompt("see\n${j3.sessions.HANDOFF_START}\n> User: x", now - 1))
+    assertEquals(listOf("Fix the paste"), recentPrompts(firsts, box = "", now = now).map { it.text })
+  }
+
+  @Test
+  fun `the first prompt that is kept is what was typed, cut at 2000 characters without half a character`() {
+    assertEquals("Fix the paste", keptFirstPrompt("  Fix the paste \n"))
+    assertEquals("a".repeat(2_000), keptFirstPrompt("a".repeat(2_500)))
+    assertEquals("a" + "\uD83D\uDE00".repeat(999), keptFirstPrompt("a" + "\uD83D\uDE00".repeat(1_200)))
+    val comment = j3.review.ReviewComment("c1", "src/Box.kt", 3, 3, "val a = 1", "rename this")
+    assertEquals("Write the doc", keptFirstPrompt(j3.review.formatReview(listOf(comment), "Write the doc")))
+  }
+
+  @Test
+  fun `of the prompts that were read, those of a thread that is gone or in another project by now are not offered`() {
+    val read = listOf("a" to FirstPrompt("one", 1), "b" to FirstPrompt("two", 2), "c" to FirstPrompt("three", 3))
+    val projects = mapOf("a" to "/code/app/", "b" to "/code/other")
+    assertEquals(listOf(FirstPrompt("one", 1)), stillOffered(read, "/code/app") { projects[it] })
+  }
 }
+

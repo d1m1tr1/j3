@@ -1196,6 +1196,8 @@ class ChatViewModel(
         .filter { it.id != threadId && it.projectPath.trimEnd('/') == project && j3.projects.threadStarted(it) }
         .sortedByDescending { it.createdAt }.take(RECENT_THREADS).toList()
         .mapNotNull { other ->
+          // What the thread keeps of its first message; the conversation is read only for a thread that keeps none.
+          if (other.firstPrompt != null) return@mapNotNull other.id to FirstPrompt(other.firstPrompt, other.createdAt)
           // A transcript that cannot be read gives no prompt.
           val first = try { visibleItems(store.peekTranscript(other.id)).firstOrNull { it is TranscriptItem.UserMessage && !it.steer } as? TranscriptItem.UserMessage } catch (_: Exception) { null }
           first?.let { other.id to FirstPrompt(typedPart(it.text), other.createdAt) }
@@ -1632,10 +1634,10 @@ class ChatViewModel(
       continueLabel = thread?.let { continueLabel(it) },
       agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
       newThread = row,
-      // Of the project the thread is in now, and of threads that are still there: a deleted thread takes its prompt with it.
+      // Of the project the thread is in now, and of threads that are still in it: a thread that is deleted or moved takes its prompt with it.
       recent = firsts.takeIf { thread != null && row?.locked == false && first == null && it.project == thread.projectPath }?.let { read ->
         val at = System.currentTimeMillis()
-        recentPrompts(read.prompts.filter { store.get(it.first) != null }.map { it.second }, draftNow().second?.text.orEmpty(), at).map { recentCard(it, at) to it.text }
+        recentPrompts(stillOffered(read.prompts, thread!!.projectPath) { id -> store.get(id)?.projectPath }, draftNow().second?.text.orEmpty(), at).map { recentCard(it, at) to it.text }
       }.orEmpty(),
       // A chosen card names the branch only while the row starts the worktree from it.
       continueCard = source?.let {

@@ -1,5 +1,7 @@
 package j3.ui.chat
 
+import j3.sessions.HANDOFF_START
+import j3.threads.FIRST_PROMPT_MAX_CHARS
 import j3.threads.J3Thread
 import j3.threads.Scratch
 
@@ -36,12 +38,13 @@ const val RECENT_MAX_CHARS = 4_000
 /**
  * The prompts to offer again, of [firsts]: at most [limit], ordered by the uses in the seven days before [now],
  * then by the latest use. Prompts that are equal after trimming and folding white space are one. Left out: a blank
- * one, one that begins with `/`, one longer than [RECENT_MAX_CHARS], and the one that is in the [box].
+ * one, one that begins with `/`, one longer than [RECENT_MAX_CHARS], one that holds the first line of a conversation
+ * that was handed over, and the one that is in the [box].
  */
 fun recentPrompts(firsts: List<FirstPrompt>, box: String, now: Long, limit: Int = 2): List<RecentPrompt> {
   val inBox = folded(box)
   return firsts.asSequence()
-    .filter { first -> first.text.trim().let { it.isNotEmpty() && !it.startsWith("/") && it.length <= RECENT_MAX_CHARS } && folded(first.text) != inBox }
+    .filter { first -> first.text.trim().let { it.isNotEmpty() && !it.startsWith("/") && it.length <= RECENT_MAX_CHARS && HANDOFF_START !in it } && folded(first.text) != inBox }
     .groupBy { folded(it.text) }.values
     .map { same ->
       val newest = same.maxBy { it.at }
@@ -82,3 +85,21 @@ fun recentCard(prompt: RecentPrompt, now: Long): StartCard = StartCard(
 
 /** How many threads of a project are read for their first prompt: the newest. */
 const val RECENT_THREADS = 50
+
+/** The first [message] of a thread as it is kept with the thread: what was typed, [FIRST_PROMPT_MAX_CHARS] characters at most. */
+fun keptFirstPrompt(message: String): String {
+  val typed = typedPart(message).trim()
+  if (typed.length <= FIRST_PROMPT_MAX_CHARS) return typed
+  // No half of a character of two code units.
+  val end = if (typed[FIRST_PROMPT_MAX_CHARS - 1].isHighSurrogate()) FIRST_PROMPT_MAX_CHARS - 1 else FIRST_PROMPT_MAX_CHARS
+  return typed.substring(0, end).trimEnd()
+}
+
+/**
+ * Of the prompts that were [read], each with the id of its thread: those whose thread is in [project] now.
+ * [projectOf] says the project of a thread by its id, and null for a thread that is gone.
+ */
+fun stillOffered(read: List<Pair<String, FirstPrompt>>, project: String, projectOf: (String) -> String?): List<FirstPrompt> {
+  val here = project.trimEnd('/')
+  return read.filter { projectOf(it.first)?.trimEnd('/') == here }.map { it.second }
+}
