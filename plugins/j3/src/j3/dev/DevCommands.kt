@@ -3983,6 +3983,10 @@ internal class DevCommands : ProjectActivity {
    * deleted. Nothing of the user's is read; `dev-clean` removes what was made.
    */
   private suspend fun p7k(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let {
+      LOG.info("j3 dev p7k: not run: $it")
+      return
+    }
     val drawn = withContext(Dispatchers.EDT) {
       detailsSamples().filter { it.name == "main" || it.name == "setup" }.map { sample ->
         sample.name to StatesSheet.compose(360, sample.height, whole = true) { j3.ui.details.DetailsView(sample.facts, sample.folded) }

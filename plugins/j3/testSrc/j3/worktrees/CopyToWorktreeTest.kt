@@ -332,8 +332,6 @@ class CopyToWorktreeTest {
     back()
     // In the very moment between that look and the making: the folder is made behind the link. No file goes into it.
     // It is not taken away by its name, which can lead to yet another place by then: it is left, and that is said.
-    val second = Files.createDirectories(temp.resolve("outside-2"))
-    Files.createDirectories(second.resolve("b"))
     val late = copyToWorktree(project, tree, listOf("a/b/c.txt"), onFolder = swapAt(FolderStep.BEFORE_MAKE) { link() })
     assertEquals(emptyList<String>() to listOf("a/b/c.txt" to FOLDER_LEFT), late.copied to late.refused)
     assertTrue(Files.isDirectory(outside.resolve("b")) && Files.list(outside.resolve("b")).use { it.count() } == 0L, "the folder that was made is left, empty")
