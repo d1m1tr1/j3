@@ -182,6 +182,37 @@ class ResourcesTest {
   }
 
   @Test
+  fun `a command that was told to stop and is not known to be gone gives nothing on, and the waiter reads the title of who holds it`() {
+    var now = 0L
+    val holders = ResourceHolders { now }
+    var started = 0
+    holders.ask("/p", "a", "Setup (new worktree)", listOf("dev-app"), {}, title = "Fix paste")
+    holders.ask("/p", "b", "dev", listOf("dev-app"), { started++ })
+    // Told to stop, and the time a stop may take is over: it is being released, the waiter is not served, and its line says so at once.
+    holders.releasing("/p", "a", "Setup (new worktree)", overdue = true)
+    assertEquals(HoldState.RELEASING, holders.stateOf("/p", "dev-app"))
+    assertEquals(0, started)
+    val wait = holders.view("b").waits.single()
+    assertTrue(wait.stopping)
+    assertEquals("Fix paste", wait.holderTitle)
+    // The line names the thread by its title: as it is now, or as it was when it took the name once the thread is gone. Never by its id.
+    assertEquals("Fix the paste", holderShown(wait) { "Fix the paste" })
+    assertEquals("Fix paste", holderShown(wait) { it })
+    assertEquals("a", holderShown(wait.copy(holderTitle = null)) { it })
+    // Not overdue: released, and the line waits for the limit.
+    holders.ask("/p", "c", "Other", listOf("device"), {}, title = "C")
+    holders.ask("/p", "d", "dev2", listOf("device"), {})
+    holders.releasing("/p", "c", "Other")
+    assertFalse(holders.view("d").waits.single().stopping)
+    now += RELEASE_LIMIT_MS
+    assertTrue(holders.view("d").waits.single().stopping)
+    // The process is gone: the waiter is served.
+    holders.ended("/p", "a", "Setup (new worktree)")
+    assertEquals(1, started)
+    assertEquals(HoldState.HELD, holders.stateOf("/p", "dev-app"))
+  }
+
+  @Test
   fun `a command that cannot start gives back what it was given, and one that only asks does not wait`() {
     val holders = ResourceHolders { 0 }
     val started = ArrayList<String>()

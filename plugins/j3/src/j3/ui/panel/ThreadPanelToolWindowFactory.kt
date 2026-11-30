@@ -558,7 +558,7 @@ internal class ThreadPanelController(private val project: Project, private val s
             if (saysNothingRan(exit, text)) say("$name: $RUN_GONE.")
           }
         }
-      }, stop = { terminals.closeRun(threadId, key) })
+      }, stop = { terminals.closeRun(threadId, key) }, title = thread.title)
     }
   }
 
@@ -589,7 +589,7 @@ internal class ThreadPanelController(private val project: Project, private val s
         }, gone = { holders.ended(owner, asker, name) }) { exit, text ->
           if (saysNothingRan(exit, text)) terminals.say(asker, "$name: $RUN_GONE")
         }
-      }, stop = { terminals.closeRun(asker, key) }, wait = false)
+      }, stop = { terminals.closeRun(asker, key) }, wait = false, title = j3.repos.folderName(path))
       if (asked is j3.actions.Asked.Waiting) {
         val holder = sessions.store.get(asked.holder)?.title?.let { "“${j3.ui.chat.plain(it, 40, oneLine = true)}”" } ?: "the project"
         terminals.say(asker, "$name was not run: ${asked.on} is held by $holder")

@@ -87,7 +87,7 @@ class ThreadSession(
    * needs of the things only one thread may hold. Reads a file: asked once for a worktree, before the user is asked.
    */
   private val setup: (repository: String) -> j3.actions.SetupRead = { j3.actions.SetupRead() },
-  private val setupRunner: SetupRunner = SetupRunner(),
+  private val setupRunner: SetupRunner = SetupRunner(runDir = { j3.J3Paths.run() }),
   /** Who holds those things. */
   private val holders: j3.actions.ResourceHolders = j3.actions.ResourceHolders.shared,
   /** The files to copy into a new worktree before anything runs in it, given the thread's repository: paths from its top. Reads a file. */
@@ -2235,7 +2235,8 @@ class ThreadSession(
       if (need != null) {
         // The command waits its turn here: the thread shows the line of who waits, and the turn does not start.
         val turnCame = CompletableDeferred<Boolean>()
-        val asked = holders.ask(owner, threadId, held!!, need.needs, start = { turnCame.complete(true) }, stop = { stopThis.set(true) }, cancelled = { turnCame.complete(false) }, single = true)
+        val asked = holders.ask(owner, threadId, held!!, need.needs, start = { turnCame.complete(true) }, stop = { stopThis.set(true) }, cancelled = { turnCame.complete(false) }, single = true,
+                                  title = store.get(threadId)?.title)
         if (asked == j3.actions.Asked.Same) {
           // A command the user gave this very name runs or waits in this thread: its run is not this command's, and nothing is waited for on its account.
           store.append(threadId, reducer.notice("Setup: $command — skipped: a command called “$held” runs or waits in this thread already.", isError = true))
@@ -2251,13 +2252,22 @@ class ThreadSession(
           continue
         }
       }
+      var seen: j3.worktrees.SetupResult? = null
       val result = try {
         // In the folder that j3 made, by what it was noted as then, not in whatever has its name now: the guard of the process looks itself.
-        withContext(Dispatchers.IO) { setupRunner.run(command, worktree.real ?: worktree.path, worktree.real?.let { worktree.identity }) { stopRequested || stopThis.get() } }
+        withContext(Dispatchers.IO) { setupRunner.run(command, worktree.real ?: worktree.path, worktree.real?.let { worktree.identity }) { stopRequested || stopThis.get() } }.also { seen = it }
       }
       finally {
-        // The process is gone: what the command held is free.
-        if (held != null) holders.ended(owner, threadId, held)
+        if (held != null) {
+          val still = seen?.takeIf { !it.exited }?.gone
+          // The process is gone: what the command held is free. One that was told to stop and was not seen to end
+          // keeps it: nobody is given it before the process has ended, and who waits is told that it still stops.
+          if (still == null) holders.ended(owner, threadId, held)
+          else {
+            holders.releasing(owner, threadId, held, overdue = true)
+            still.whenComplete { _, _ -> holders.ended(owner, threadId, held) }
+          }
+        }
       }
       if (stopRequested) return true
       val notice = if (!result.ran) reducer.notice(j3.worktrees.setupNotRun(command, result), isError = true)

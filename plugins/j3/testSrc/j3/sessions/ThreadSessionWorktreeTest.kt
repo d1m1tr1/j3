@@ -33,7 +33,7 @@ class ThreadSessionWorktreeTest {
     background: CoroutineScope, home: Path, wantsWorktree: Boolean, repository: Boolean = true,
     mode: PermissionMode? = null, setup: List<String> = emptyList(),
     needs: Map<String, j3.actions.SetupNeed> = emptyMap(), holders: j3.actions.ResourceHolders = j3.actions.ResourceHolders(),
-    setupRead: ((String) -> j3.actions.SetupRead)? = null,
+    setupRead: ((String) -> j3.actions.SetupRead)? = null, runner: j3.worktrees.SetupRunner? = null,
   ): Fixture {
     val real = home.toRealPath()
     val project = real.resolve("src").resolve("postplan")
@@ -42,7 +42,7 @@ class ThreadSessionWorktreeTest {
     val id = store.create(project.toString(), "replay", null, "New thread", wantsWorktree).id
     if (mode != null) store.update(id) { it.copy(permissionMode = mode) }
     val session = ThreadSession(id, store, AgentDefinitions.replay, background, WorktreeManager(real.resolve("worktrees")), setup = setupRead ?: { j3.actions.SetupRead(setup, needs) },
-                                setupApprovals = SetupApprovals(real.resolve("approved-setup.json")), holders = holders)
+                                setupApprovals = SetupApprovals(real.resolve("approved-setup.json")), holders = holders, setupRunner = runner ?: j3.worktrees.SetupRunner(runDir = { j3.J3Paths.run() }))
     return Fixture(store, id, session, project, real)
   }
 
@@ -153,6 +153,42 @@ class ThreadSessionWorktreeTest {
       f.session.send("pwd")
       assertEquals(listOf("The setup commands of this repository could not be read, so none was run."), f.notices().map { it.text }.drop(1))
       assertEquals(f.thread().worktreePath, f.answer())
+    }
+  }
+
+  @Test
+  fun `a setup command that was stopped and is not seen to end keeps what it holds, and the turn of its thread goes on`() = withTempHome { home ->
+    agentTest { background ->
+      val holders = j3.actions.ResourceHolders()
+      val told = java.util.concurrent.atomic.AtomicReference<Process?>()
+      val stubborn = j3.worktrees.SetupRunner(runDir = { j3.J3Paths.run() }, killWaitMs = 200, kill = { told.set(it) })
+      val f = fixture(background, home, wantsWorktree = true, mode = PermissionMode.FULL_ACCESS, setup = listOf("sleep 30"), holders = holders, runner = stubborn,
+                      needs = mapOf("sleep 30" to j3.actions.SetupNeed("Setup", listOf("dev-app"), null)))
+      val owner = f.repo.toRealPath().toString()
+      val turn = launch { f.session.send("pwd") }
+      kotlinx.coroutines.withTimeoutOrNull(5_000) { while (holders.view(f.id).holds.isEmpty()) delay(10) }
+      var served = 0
+      holders.ask(owner, "other", "dev", listOf("dev-app"), { served++ })
+      // `Stop Setup`, pressed in the thread that holds: the command is told to stop, and does not.
+      holders.stop(owner, f.id, "Setup (new worktree)")
+      turn.join()
+      try {
+        // The turn of the thread went on: the agent answered.
+        assertEquals(f.thread().worktreePath, f.answer())
+        // Nobody was given what the command holds, and who waits reads the title of the thread, not its id.
+        assertEquals(0, served)
+        assertEquals(j3.actions.HoldState.RELEASING, holders.stateOf(owner, "dev-app"))
+        val wait = holders.view("other").waits.single()
+        assertTrue(wait.stopping)
+        // The thread is called after its first message by then.
+        assertEquals("pwd", wait.holderTitle)
+      }
+      finally {
+        told.get()?.let { process -> process.descendants().forEach { it.destroyForcibly() }; process.destroyForcibly() }
+      }
+      // The process is gone: now the waiter is served.
+      kotlinx.coroutines.withTimeout(10_000) { while (served == 0) delay(20) }
+      assertEquals(j3.actions.HoldState.HELD, holders.stateOf(owner, "dev-app"))
     }
   }
 

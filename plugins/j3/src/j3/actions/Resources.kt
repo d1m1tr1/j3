@@ -79,7 +79,17 @@ data class HoldRow(val name: String, val command: String, val sinceMs: Long, val
  * A [command] of the thread that waits for [name], which [holder] has for [sinceMs] with its [holderCommand].
  * [stopping] when the holder is gone and its command is still not, [RELEASE_LIMIT_MS] after it was told to stop.
  */
-data class WaitRow(val name: String, val holder: String, val holderCommand: String, val sinceMs: Long, val command: String, val project: String = "", val stopping: Boolean = false)
+data class WaitRow(
+  val name: String, val holder: String, val holderCommand: String, val sinceMs: Long, val command: String, val project: String = "", val stopping: Boolean = false,
+  /** What the holder was called when it took the name; null when it did not say. */
+  val holderTitle: String? = null,
+)
+
+/**
+ * What the holder of [wait] is called in the line of who waits: its title now ([titleOf] gives the id of a thread
+ * that is gone), else the title it had when it took the name. Never its id while a title is known.
+ */
+fun holderShown(wait: WaitRow, titleOf: (String) -> String): String = titleOf(wait.holder).takeIf { it != wait.holder } ?: wait.holderTitle ?: wait.holder
 
 /**
  * What a resource that is not free is: held by a command that runs, or being released, when the thread of that
@@ -125,11 +135,11 @@ fun waitingNote(command: String): String = "The command ▶ $command starts by i
  * Waiters are served in the order they asked. Safe to use from several threads at once.
  */
 class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
-  private class Run(val thread: String, val command: String, val wanted: List<String>, val since: Long, val stop: () -> Unit) {
+  private class Run(val thread: String, val command: String, val wanted: List<String>, val since: Long, val stop: () -> Unit, val title: String? = null) {
     /** When the thread of the command went and the command was told to stop; null while it is held as ever. */
     var releasingSince: Long? = null
   }
-  private class Waiter(val thread: String, val command: String, val wanted: List<String>, val start: () -> Unit, val stop: () -> Unit, val cancelled: () -> Unit)
+  private class Waiter(val thread: String, val command: String, val wanted: List<String>, val start: () -> Unit, val stop: () -> Unit, val cancelled: () -> Unit, val title: String? = null)
 
   /** A command that was given its resources and is to be started, outside the lock. */
   private class Start(val project: String, val thread: String, val command: String, val start: () -> Unit)
@@ -178,7 +188,11 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
    * caller that waits for [start] and must not take another's run for its own.
    * [cancelled] runs when the command is taken out of the line before its turn: by [cancel], or because its thread is gone.
    */
-  fun ask(project: String, thread: String, command: String, wanted: List<String>, start: () -> Unit, stop: () -> Unit = {}, wait: Boolean = true, cancelled: () -> Unit = {}, single: Boolean = false): Asked {
+  fun ask(
+    project: String, thread: String, command: String, wanted: List<String>, start: () -> Unit, stop: () -> Unit = {}, wait: Boolean = true, cancelled: () -> Unit = {}, single: Boolean = false,
+    /** What [thread] is called now: kept with what it holds, for the line of who waits when the thread is gone. */
+    title: String? = null,
+  ): Asked {
     val answer: Asked
     synchronized(lock) {
       val of = projects.getOrPut(project) { Project() }
@@ -190,11 +204,11 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
       if (waiting >= 0) return block?.let { Asked.Waiting(it.first, it.second) } ?: Asked.Waiting(names.firstOrNull().orEmpty(), thread)
       if (block != null) {
         if (!wait) return Asked.Waiting(block.first, block.second)
-        of.waiters += Waiter(thread, command, names, start, stop, cancelled)
+        of.waiters += Waiter(thread, command, names, start, stop, cancelled, title)
         answer = Asked.Waiting(block.first, block.second)
       }
       else {
-        of.runs += Run(thread, command, names, now(), stop)
+        of.runs += Run(thread, command, names, now(), stop, title)
         answer = Asked.Started
       }
     }
@@ -211,7 +225,7 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
       val waiter = of.waiters[index]
       if (blocked(of, waiter.thread, waiter.wanted, index) == null) {
         of.waiters.removeAt(index)
-        of.runs += Run(waiter.thread, waiter.command, waiter.wanted, now(), waiter.stop)
+        of.runs += Run(waiter.thread, waiter.command, waiter.wanted, now(), waiter.stop, waiter.title)
         starts += Start(project, waiter.thread, waiter.command, waiter.start)
       }
       else index++
@@ -232,6 +246,18 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
     of.runs -= run
     run.wanted.forEach { of.asked.remove(it) }
     serve(project, of)
+  }
+
+  /**
+   * The [command] of [thread] was told to stop and its process is not known to be gone: what it holds is being
+   * released, and nobody is given it before [ended]. With [overdue] the time a stop may take has passed already,
+   * and the line of who waits says so at once.
+   */
+  fun releasing(project: String, thread: String, command: String, overdue: Boolean = false) = change(project) { of ->
+    val run = of.runs.firstOrNull { it.thread == thread && it.command == command } ?: return@change emptyList()
+    val since = if (overdue) now() - RELEASE_LIMIT_MS else now()
+    run.releasingSince = minOf(run.releasingSince ?: since, since)
+    emptyList()
   }
 
   /** `Cancel`: the [command] of [thread] waits no longer, and is told so. A command that runs is not one that waits. */
@@ -317,7 +343,7 @@ class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
         val block = blocked(of, thread, waiter.wanted, index) ?: return@forEachIndexed
         val holder = holderOf(of, block.first)
         val stopping = holder?.releasingSince?.let { at - it >= RELEASE_LIMIT_MS } == true
-        waits += WaitRow(block.first, holder?.thread ?: block.second, holder?.command.orEmpty(), holder?.let { at - it.since } ?: 0, waiter.command, project, stopping)
+        waits += WaitRow(block.first, holder?.thread ?: block.second, holder?.command.orEmpty(), holder?.let { at - it.since } ?: 0, waiter.command, project, stopping, holder?.title)
       }
     }
     ThreadResources(holds, waits, asked)

@@ -8,7 +8,14 @@ import java.util.concurrent.TimeUnit
  * How a setup script ended: whether it succeeded, how long it took, and the end of what it printed. [ran] is false
  * when the guard found another folder than the one that was looked at, and nothing was run.
  */
-data class SetupResult(val ok: Boolean, val seconds: Long, val tail: String, val ran: Boolean = true)
+data class SetupResult(
+  val ok: Boolean, val seconds: Long, val tail: String, val ran: Boolean = true,
+  /**
+   * False when the process was told to stop and was not seen to end in the time a stop may take: it may still run.
+   * Then [gone] completes when it has ended.
+   */
+  val exited: Boolean = true, val gone: java.util.concurrent.CompletableFuture<*>? = null,
+)
 
 /** What [SetupResult.tail] says when the folder of commands could not take the command. */
 const val SETUP_NOT_HANDED = "the command could not be handed over"
@@ -31,9 +38,19 @@ fun setupNotRun(command: String, result: SetupResult): String =
  * same `PATH` (Homebrew, version managers) as it would in a terminal.
  */
 class SetupRunner(
+  /**
+   * Where the command is kept for the guard, for a moment: the folder `run` of the j3 home. Always said by who
+   * makes the runner: a test that forgot it would write into the home of the user.
+   */
+  private val runDir: () -> Path,
   private val timeoutSeconds: Long = 600, private val environment: Map<String, String> = emptyMap(),
-  /** Where the command is kept for the guard, for a moment: the folder `run` of the j3 home. */
-  private val runDir: () -> Path = { j3.J3Paths.run() },
+  /** For how long the end of a process that was told to stop is waited for. */
+  private val killWaitMs: Long = 10_000,
+  /** Stops the process and everything it started. A seam for tests. */
+  private val kill: (Process) -> Unit = { process ->
+    process.descendants().forEach { it.destroyForcibly() }
+    process.destroyForcibly()
+  },
 ) {
   /**
    * Runs [command] in [dir], the folder with every link resolved, when it is still the folder that [identity] names
@@ -101,6 +118,7 @@ class SetupRunner(
 
     val deadline = started + TimeUnit.SECONDS.toNanos(timeoutSeconds)
     var ending: String? = null
+    var exited = true
     while (!process.waitFor(POLL_MS, TimeUnit.MILLISECONDS)) {
       ending = when {
         cancelled() -> "Stopped."
@@ -108,10 +126,10 @@ class SetupRunner(
         else -> null
       }
       if (ending != null) {
-        process.descendants().forEach { it.destroyForcibly() }
-        process.destroyForcibly()
+        kill(process)
         // Who called waits for the end of the process, not only for the order to end: what it held is given away after this.
-        process.waitFor(KILL_WAIT_S, TimeUnit.SECONDS)
+        // Whether it ended in that time is said: a process that did not may still hold what it held.
+        exited = process.waitFor(killWaitMs, TimeUnit.MILLISECONDS)
         break
       }
     }
@@ -121,13 +139,12 @@ class SetupRunner(
     // The guard takes the file before the command: with its own exit code and the file still there, nothing ran.
     val exit = runCatching { process.exitValue() }.getOrNull()
     val ran = !j3.ui.panel.nothingRan(exit, Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS), folderProven = true)
-    return SetupResult(ran && ending == null && exit == 0, seconds, tail.joinToString("\n"), ran)
+    return SetupResult(ran && ending == null && exit == 0, seconds, tail.joinToString("\n"), ran, exited, if (exited) null else process.onExit())
   }
 
   private companion object {
     const val TAIL_LINES = 20
     const val MAX_LINE_LENGTH = 200
     const val POLL_MS = 100L
-    const val KILL_WAIT_S = 10L
   }
 }

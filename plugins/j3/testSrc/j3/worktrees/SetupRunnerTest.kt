@@ -12,7 +12,7 @@ class SetupRunnerTest {
   private val id = j3.ui.panel.folderIdentity(Path.of(dir))
   private val runDir = Files.createTempDirectory("j3-setup-run").toRealPath().resolve("run")
 
-  private fun runner(timeoutSeconds: Long = 600, environment: Map<String, String> = emptyMap()) = SetupRunner(timeoutSeconds, environment) { runDir }
+  private fun runner(timeoutSeconds: Long = 600, environment: Map<String, String> = emptyMap()) = SetupRunner(runDir = { runDir }, timeoutSeconds = timeoutSeconds, environment = environment)
 
   private fun runFiles(): List<String> = if (Files.isDirectory(runDir)) Files.list(runDir).use { all -> all.map { it.fileName.toString() }.toList() } else emptyList()
 
@@ -37,7 +37,7 @@ class SetupRunnerTest {
     assertEquals(SetupResult(false, 0, SETUP_NOT_CHECKED, ran = false), runner().run("touch $marker", dir, null))
     // A folder of commands that cannot be used: nothing runs, and the reason is that one.
     val blocked = Files.createTempFile("j3-setup-blocked", "")
-    assertEquals(SetupResult(false, 0, SETUP_NOT_HANDED, ran = false), SetupRunner { blocked.resolve("run") }.run("touch $marker", dir, id))
+    assertEquals(SetupResult(false, 0, SETUP_NOT_HANDED, ran = false), SetupRunner(runDir = { blocked.resolve("run") }).run("touch $marker", dir, id))
     Files.delete(Path.of(dir))
     val result = runner().run("touch $marker", dir, id)
     assertFalse(result.ran)
@@ -51,6 +51,25 @@ class SetupRunnerTest {
     val stopAt = System.currentTimeMillis() + 300
     runner().run("sleep 30", dir, id) { System.currentTimeMillis() > stopAt }
     assertEquals(emptyList<String>(), runFiles())
+  }
+
+  @Test
+  fun `a process that is told to stop and is not seen to end is said to be still there, until it is gone`() {
+    var told: Process? = null
+    val stubborn = SetupRunner(runDir = { runDir }, killWaitMs = 200, kill = { told = it })
+    val stopAt = System.currentTimeMillis() + 200
+    val result = stubborn.run("sleep 30", dir, id) { System.currentTimeMillis() > stopAt }
+    assertFalse(result.ok)
+    assertFalse(result.exited)
+    assertFalse(result.gone!!.isDone)
+    told!!.descendants().forEach { it.destroyForcibly() }
+    told!!.destroyForcibly()
+    result.gone!!.get(10, java.util.concurrent.TimeUnit.SECONDS)
+    // A process that ended, by itself or when told to, says so.
+    val ended = runner().run("echo one", dir, id)
+    assertTrue(ended.exited && ended.gone == null)
+    val stopped = runner().run("sleep 30", dir, id) { true }
+    assertTrue(stopped.exited && stopped.gone == null)
   }
 
   @Test
