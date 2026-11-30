@@ -78,7 +78,8 @@ internal object DraftWrites {
   private val waiting = java.util.concurrent.ConcurrentHashMap<String, MutableSet<kotlinx.coroutines.Job>>()
 
   fun track(threadId: String, write: kotlinx.coroutines.Job) {
-    waiting.computeIfAbsent(threadId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(write)
+    // Looked up, made and added to in one step: a set that a write which ended has just taken away is not added to.
+    waiting.compute(threadId) { _, writes -> (writes ?: java.util.concurrent.ConcurrentHashMap.newKeySet()).apply { add(write) } }
     write.invokeOnCompletion { waiting.computeIfPresent(threadId) { _, writes -> writes.apply { remove(write) }.takeIf { it.isNotEmpty() } } }
   }
 

@@ -470,4 +470,25 @@ class FirstStepsModelTest {
       f.model.await { it.notStarted == null }
     }
   }
+
+  @Test
+  fun `a prompt that the box could not read cancels the start by itself too, and the tab says so`() = withTempHome { home ->
+    agentTest { background ->
+      val target = home.toRealPath().resolve("cloned")
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source") }
+      val f = fixture(background, home, target, clone)
+      clone.setStartAfter(target.toString(), true, by = f.id)
+      f.model.await { it.firstSteps?.clone != null }
+      val file = home.resolve("threads").resolve(f.id).resolve("draft.json")
+      Files.writeString(file, "{ not a draft")
+      // The box read the prompt when it was drawn, and shows nothing.
+      assertEquals(Draft(), f.model.fullDraft())
+      gitRepo(target)
+      clone.done(target.toString())
+      val said = f.model.await { it.notStarted != null }
+      assertEquals(NOT_STARTED_UNREAD, said.notStarted)
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      assertEquals("{ not a draft", Files.readString(file))
+    }
+  }
 }

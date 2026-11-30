@@ -320,4 +320,16 @@ class DraftsTest {
     // For the box it reads as empty, as before.
     assertEquals(Draft(), drafts.readDraft("t1"))
   }
+
+  @Test
+  fun `a write of the draft that waits for its half second is waited for too`() = withTempHome { home ->
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/repo", "replay", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background).loaded()
+      model.saveDraft("typed a moment ago")
+      DraftWrites.await(id)
+      assertEquals("typed a moment ago", Drafts().read(id))
+    }
+  }
 }

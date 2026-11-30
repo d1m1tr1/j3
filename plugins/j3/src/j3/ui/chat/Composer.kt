@@ -397,6 +397,8 @@ fun Composer(
         if (attachments == sent.attachments) boxAfterSent(input.text.toString(), sent.text)?.let {
           show(it)
           attachments = emptyList()
+          // Said at once: the same words typed again before the box is next read are a new writing.
+          model.boxEmptied()
         }
       }
       request.insert?.let { text ->

@@ -176,4 +176,36 @@ class ChatSubmitGateTest {
       assertTrue(f.store.transcript(f.id).isEmpty())
     }
   }
+
+  @Test
+  fun `the same words typed again after the box was emptied for a start by itself are a new message`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      assertTrue(f.model.startWith(revision, read!!))
+      f.userMessages()
+      // The box was emptied for the message that left, and the same words were typed before the view was told of either.
+      f.model.boxEmptied()
+      assertTrue(f.model.send("count"))
+      withTimeout(20_000) { f.model.state.first { s -> !s.running && s.queued.isEmpty() && s.items.count { it is TranscriptItem.UserMessage } == 2 } }
+    }
+  }
+
+  @Test
+  fun `a press that sent nothing more leaves the next words of the box a new writing`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      assertTrue(f.model.startWith(revision, read!!))
+      f.userMessages()
+      // The press on the writing that left: counted as sent, the box is emptied by the caller.
+      assertTrue(f.model.send("count"))
+      assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+      // Typed again after that: a message.
+      assertTrue(f.model.send("count"))
+      withTimeout(20_000) { f.model.state.first { s -> !s.running && s.queued.isEmpty() && s.items.count { it is TranscriptItem.UserMessage } == 2 } }
+    }
+  }
 }

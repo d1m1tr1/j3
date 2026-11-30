@@ -186,4 +186,12 @@ class CloneTabTest {
     // A quote that never closes hides the rest of its line.
     assertEquals("{\"api_key\":\"…\nnext line", safeLine("{\"api_key\":\"ab cd\nnext line"))
   }
+
+  @Test
+  fun `each of several headers in quotes loses its own value`() {
+    assertEquals("-c http.extraHeader='Cookie: …' -c http.extraHeader='Cookie: …' clone",
+                 safeLine("-c http.extraHeader='Cookie: a=abc' -c http.extraHeader='Cookie: b=def; sid=xyz' clone"))
+    assertEquals("'Authorization: …' 'Cookie: …'", safeLine("'Authorization: Bearer ab cd' 'Cookie: x=1; y=2'"))
+    assertEquals("'Cookie: …' then Cookie: …", safeLine("'Cookie: a=1; b=2' then Cookie: c=3; d=4"))
+  }
 }

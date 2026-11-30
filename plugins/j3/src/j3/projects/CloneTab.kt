@@ -135,6 +135,25 @@ private val ORDINARY = setOf(
 )
 
 /**
+ * [line] with the value of each header that carries a credential cut. As an argument in quotes a header ends at its
+ * closing quote, and what follows is looked at again: it can hold another header. Anywhere else it ends with its line.
+ */
+private fun withoutHeaders(line: String): String {
+  val out = StringBuilder()
+  var from = 0
+  while (true) {
+    val found = HEADER.find(line, from) ?: break
+    val (quote, name, value) = found.destructured
+    out.append(line, from, found.range.first).append(quote).append(name.trimEnd()).append(" …")
+    val closing = if (quote.isEmpty()) null else CLOSING.find(value)?.takeIf { it.groupValues[1] == quote }
+    // The closing quote is kept, and the search goes on after it.
+    from = if (closing == null) found.range.last + 1 else found.range.last + 1 - value.length + closing.range.last
+    if (from >= line.length) break
+  }
+  return out.append(line, from.coerceAtMost(line.length), line.length).toString()
+}
+
+/**
  * A line of git as it may be shown. Cut out: the user and password of an address; the whole value of a `Cookie`,
  * `Set-Cookie` or `Authorization` header, to the end of its line; a quoted value after a name that says credential,
  * to its closing quote; the value of a field or of a part
@@ -146,12 +165,7 @@ private val ORDINARY = setOf(
 fun safeLine(text: String): String {
   var line = CREDENTIALS.replace(text) { it.groupValues[1] + "…@" }
   line = QUERY_VALUE.replace(line) { it.groupValues[1] + "…" }
-  line = HEADER.replace(line) { found ->
-    val (quote, name, value) = found.destructured
-    // As an argument in quotes the header ends at the closing quote. Anywhere else it ends with its line.
-    val rest = if (quote.isEmpty()) "" else CLOSING.find(value)?.takeIf { it.groupValues[1] == quote }?.let { value.substring(it.range.last) } ?: ""
-    quote + name.trimEnd() + " …" + rest
-  }
+  line = withoutHeaders(line)
   line = AUTHORIZATION.replace(line) { it.groupValues[1] + "…" }
   line = QUOTED_VALUE.replace(line) { found ->
     val double = found.value.substring(found.groupValues[1].length).startsWith('"')
