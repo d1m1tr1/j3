@@ -371,7 +371,8 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     // Read once and not again: what was read last is shown, said to be out of date, and takes no answer.
     if (state.readProblem != null && state.items.isNotEmpty()) Text(state.readProblem!!, color = JewelTheme.globalColors.text.warning)
     state.question?.let { question ->
-      QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) }) { answers ->
+      QuestionPanel(question, state.agentName, state.takesAnswers, state.permissionMode, state.modeBeforePlan, onBuild = { answers -> model.answerAndBuild(question.key, answers) },
+                    notAnswered = questionProblem(question.key, state.buildRefused)) { answers ->
         model.answerQuestion(question.key, answers)
       }
     }

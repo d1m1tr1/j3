@@ -274,4 +274,12 @@ class QuestionPanelTest {
     assertEquals(null, boxAnswers(targets, 1, j3.permissions.PermissionMode.PLAN, "all", 0, 0, false, false, false))
     assertEquals(null, boxAnswers(library, 2, j3.permissions.PermissionMode.PLAN, "all", 0, 0, false, false, false))
   }
+
+  @Test
+  fun `the line of an answer that did not go is shown on its own question only`() {
+    val refused = j3.sessions.BuildRefused("q-1", j3.sessions.BUILD_REFUSED)
+    assertEquals("The agent did not leave Plan mode; nothing was answered", questionProblem("q-1", refused))
+    assertEquals(null, questionProblem("q-2", refused))
+    assertEquals(null, questionProblem("q-1", null))
+  }
 }

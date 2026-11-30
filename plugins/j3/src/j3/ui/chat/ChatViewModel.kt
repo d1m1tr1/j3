@@ -125,6 +125,8 @@ data class ChatState(
   val notStarted: String? = null,
   /** Why a press of Start did not start the thread; null when there is nothing to say. The prompt is back in the box. */
   val startProblem: String? = null,
+  /** The question that `Answer and build` did not answer, with the line for its card. */
+  val buildRefused: j3.sessions.BuildRefused? = null,
   /** What is selected in a file of the thread and goes with its next message; null for none. */
   val selection: j3.ui.files.LiveSelection? = null,
   /** The selections the user pinned for the next message, oldest first. */
@@ -468,6 +470,7 @@ class ChatViewModel(
     scope.launch { session.promptCapabilities.collect { refresh() } }
     scope.launch { session.canSteer.collect { refresh() } }
     scope.launch { session.startProblem.collect { refresh() } }
+    scope.launch { session.buildRefused.collect { refresh() } }
     scope.launch { selections.changes.collect { refresh() } }
     // The skills are the agent's in the folder the thread works in: read again when either is another.
     if (readSkills != null) scope.launch {
@@ -1693,7 +1696,8 @@ class ChatViewModel(
   /** `Answer and build`: see [ThreadSession.answerAndBuild]. False, and nothing done, while the thread could not be read. */
   fun answerAndBuild(key: String, answers: Map<String, List<String>>): Boolean {
     if (!_state.value.takesAnswers) return false
-    scope.launch { session.answerAndBuild(key, answers) }
+    // In the session's own scope, not this tab's: closing the tab between the switch and the answer does not cut the step in two.
+    session.answerAndBuildInSession(key, answers)
     return true
   }
 
@@ -1839,6 +1843,7 @@ class ChatViewModel(
       firstSteps = first,
       notStarted = notStarted,
       startProblem = session.startProblem.value,
+      buildRefused = session.buildRefused.value,
     )
   }
 

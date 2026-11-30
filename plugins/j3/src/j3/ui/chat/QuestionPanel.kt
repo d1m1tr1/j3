@@ -110,6 +110,9 @@ const val ANSWER_KEEP_PLANNING = "Answer, keep planning"
 const val ANSWER = "Answer"
 const val OWN_WORDS_BELOW = "or write your own below"
 
+/** The line for the card of the question [key]: what [refused] says, when it is of this question. */
+fun questionProblem(key: String, refused: j3.sessions.BuildRefused?): String? = refused?.takeIf { it.key == key }?.line
+
 /**
  * The buttons that answer a question. In Plan mode: [build], with its tooltip [buildHint], which leaves Plan mode
  * and then answers, and [answer], which answers and keeps planning. In any other mode there is no [build], and
@@ -260,6 +263,8 @@ fun QuestionPanel(
   onBuild: (Map<String, List<String>>) -> Unit = {},
   /** For a picture: the option that is shown as chosen from the start. */
   chosenFirst: String? = null,
+  /** Why the last press of a button here did not answer the question ([questionProblem]): a line under the buttons. */
+  notAnswered: String? = null,
   onAnswer: (Map<String, List<String>>?) -> Unit,
 ) {
   val colors = JewelTheme.globalColors
@@ -353,6 +358,7 @@ fun QuestionPanel(
       Text("Dismiss without answering", color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false,
            modifier = Modifier.align(Alignment.CenterVertically).clip(RoundedCornerShape(4.dp)).clickable(role = Role.Button) { onAnswer(null) }.padding(horizontal = 4.dp))
     }
+    notAnswered?.let { Text(it, color = colors.text.warning, fontSize = 12.sp) }
     if (last && !canSubmit(fields, draft)) Text("Every question marked as required needs an answer first.", color = colors.text.info)
   }
 }
