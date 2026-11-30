@@ -155,6 +155,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   /** What the next terminal is started with in place of a shell: taken by [start]. On the UI thread. */
   private var startWith: GuardedRun? = null
 
+  /** For a dev command: runs off the UI thread between the look at the folder of a command and the start of its terminal. */
+  @Volatile internal var afterLookForDev: ((String) -> Unit)? = null
+
   /** The terminal of each card "Run this yourself", by thread and card. On the UI thread. */
   private val runs = HashMap<String, Int>()
 
@@ -172,10 +175,12 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     scope.launch {
       val (start, file) = withContext(Dispatchers.IO) {
         val start = proven(threadId, folder)
-        start to if (start !is StartFolder.Start) null else runCatching {
+        val file = if (start !is StartFolder.Start) null else runCatching {
           sweepRunFiles(j3.J3Paths.run(), System.currentTimeMillis())
           writeRunFile(j3.J3Paths.run(), command)
         }.getOrNull()
+        if (start is StartFolder.Start) afterLookForDev?.invoke(start.folder)
+        start to file
       }
       /** Takes the file of the command away, off the UI thread, also when the project closes meanwhile: true when it was still there. */
       fun takeFile(then: (Boolean) -> Unit = {}) {

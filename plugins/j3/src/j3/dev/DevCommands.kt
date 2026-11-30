@@ -102,6 +102,7 @@ internal class DevCommands : ProjectActivity {
           "p7l changes" -> p7lChanges(project)
           "p7l run" -> p7lRun(project)
           "p7l resources" -> p7lResources(project)
+          "p7m run" -> p7mRun(project)
           "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -4235,6 +4236,66 @@ internal class DevCommands : ProjectActivity {
     val last = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.UserMessage>().lastOrNull()?.text.orEmpty()
     LOG.info("j3 dev p7l run: pictures=$pictures before=[$before] terminals=$terminals ended=${ended != null} exit=${ended?.exit} tailHasWord=${ended?.tail?.contains("j3-ran-this")} tailLength=${ended?.tail?.length} " +
              "messagesBeforeSend=$unsent sent=$sent secondPress=$again messagesAfter=${messages()} messageNamesCommand=${"echo j3-ran-this" in last} messageSaysExit=${"Exit code: 0" in last} state=${state()?.javaClass?.simpleName}")
+  }
+
+  /** How many lines of the log of this run hold [word]. Off the UI thread. */
+  private suspend fun linesInLog(word: String): Int = withContext(Dispatchers.IO) {
+    val log = java.nio.file.Path.of(com.intellij.openapi.application.PathManager.getLogPath(), "idea.log")
+    runCatching { Files.newBufferedReader(log, Charsets.ISO_8859_1).useLines { lines -> lines.count { word in it } } }.getOrDefault(-1)
+  }
+
+  /**
+   * `p7m run`: the guard of a card's command. A Replay thread of the dev repository and three cards, each for a
+   * harmless fixed command. The first prints a word that stands nowhere else: when it has run, the log of this run
+   * is read, and its line says how many lines hold the word (none must) and that the platform did log the start.
+   * The second is to `touch` a file in a folder of the dev repository that is removed between the look at it and the
+   * start: nothing may run, and no file may be made. Nothing of what a command prints is logged.
+   */
+  private suspend fun p7mRun(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, "Run with the guard")
+    val cards = j3.threads.RunYourselfCards.of(sessions.store)
+    val terminals = project.service<j3.ui.panel.ThreadTerminals>()
+    val workDir = sessions.store.get(thread.id)?.workDir.orEmpty()
+    fun state(key: String) = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.RunYourself>().firstOrNull { it.key == key }?.let { j3.threads.runState(it) }
+    val editor = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).getEditors(project.service<ThreadFiles>().file(thread.id)).filterIsInstance<j3.ui.chat.ThreadEditor>().firstOrNull() }
+    suspend fun run(key: String): j3.threads.RunYourself.Ended? {
+      editor?.runYourselfForDev(key)
+      withTimeoutOrNull(20_000) { while (state(key) !is j3.threads.RunYourself.Ended) delay(100) }
+      return state(key) as? j3.threads.RunYourself.Ended
+    }
+    // The word is put together here, so that it stands in the command and in no line this command writes.
+    val word = listOf("j3", "p7m", "marker", "q7x").joinToString("-")
+    val startsBefore = linesInLog(j3.ui.panel.RUN_FILE_ENV)
+    val first = cards.offer(thread.id, "echo $word", workDir, "A command with a word of its own.")
+    val ran = first?.let { run(it) }
+    delay(500)
+    val inLog = linesInLog(word)
+    val starts = linesInLog(j3.ui.panel.RUN_FILE_ENV) - startsBefore
+    val filesLeft = withContext(Dispatchers.IO) { runCatching { Files.list(J3Paths.run()).use { it.count() } }.getOrDefault(-1) }
+    // A folder that goes between the look and the start.
+    val gone = java.nio.file.Path.of(workDir, "p7m-gone")
+    val made = java.nio.file.Path.of(workDir, "p7m-made")
+    withContext(Dispatchers.IO) {
+      Files.deleteIfExists(made)
+      Files.createDirectories(gone)
+    }
+    val goneReal = withContext(Dispatchers.IO) { gone.toRealPath().toString() }
+    val second = cards.offer(thread.id, "touch ../p7m-made p7m-made", gone.toString(), "A command whose folder goes.")
+    terminals.afterLookForDev = { folder -> if (folder == goneReal) Files.deleteIfExists(gone) }
+    val nothing = try { second?.let { run(it) } } finally { terminals.afterLookForDev = null }
+    delay(500)
+    val (madeThere, goneThere, filesAfter) = withContext(Dispatchers.IO) {
+      Triple(Files.exists(made) || Files.exists(gone.resolve("p7m-made")), Files.exists(gone), runCatching { Files.list(J3Paths.run()).use { it.count() } }.getOrDefault(-1))
+    }
+    val picture = p7lTab(project, "run-gone").let { if (it == null) emptyList() else listOf(it) }
+    val pictures = picture.map { it.replace("p7l-", "p7m-") }
+    withContext(Dispatchers.IO) {
+      val from = J3Paths.home().resolve("p7l-run-gone.png")
+      if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("p7m-run-gone.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    LOG.info("j3 dev p7m run: pictures=$pictures ranExit=${ran?.exit} tailHasWord=${ran?.tail?.contains(word)} markerLinesInLog=$inLog startsLogged=$starts runFilesLeft=$filesLeft " +
+             "goneExit=${nothing?.exit} goneSays='${nothing?.tail?.takeIf { it == j3.ui.panel.RUN_GONE }}' fileMade=$madeThere folderThere=$goneThere runFilesAfter=$filesAfter")
   }
 
   /**
