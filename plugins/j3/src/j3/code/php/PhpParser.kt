@@ -670,7 +670,9 @@ private class PhpFile(private val text: String) {
     }
     // An arrow function's parameter given another value: its stated type no longer says what it is.
     // Standing as an element of a list (`[$x] = …`, `list($y, $x) = …`) it may be given one too.
-    val element = (p(i - 1, '[') || p(i - 1, ',') || p(i - 1, '(')) && (p(i + 1, ']') || p(i + 1, ',') || p(i + 1, ')')) && inAssignedList(i)
+    // Under a key (`['k' => $x] = …`) and taken by reference (`[&$x] = …`) it is an element all the same.
+    val lead = if (p(i - 1, '&')) i - 2 else i - 1
+    val element = (p(lead, '[') || p(lead, ',') || p(lead, '(') || ps(lead, "=>")) && (p(i + 1, ']') || p(i + 1, ',') || p(i + 1, ')')) && inAssignedList(i)
     if (inArrow && (arrowNames[name] ?: 0) > 0 && (p(i + 1, '=') || element)) arrowDecls[name]?.lastOrNull()?.let { if (it >= 0) decls[it] = decls[it].copy(type = null) }
     if (p(i - 1, '$') || (inArrow && (arrowNames[name] ?: 0) > 0)) return
     val function = funcs.lastOrNull() ?: fileFrame
@@ -703,12 +705,12 @@ private class PhpFile(private val text: String) {
     var steps = 0
     while (k >= 0 && steps++ < LIST_BACK) {
       if ((p(k, '[') || p(k, '(')) && (!closed[k] || end[k] > inner)) {
-        // Around a list only another list is climbed into: the arguments of a call and what stands in a subscript are read, not given values.
-        if (inner != i && !listOpens(k)) return false
+        // Only a list written out is given values: the arguments of a call and what stands in a subscript are read.
+        if (!listOpens(k)) return false
         val next = after(k)
         if (p(next, '=')) return true
         // A list that is itself an element of a list around it: that one may be what is given values.
-        if (!closed[k] || !listOpens(k) || !(p(next, ']') || p(next, ',') || p(next, ')'))) return false
+        if (!closed[k] || !(p(next, ']') || p(next, ',') || p(next, ')'))) return false
         inner = k
       }
       k--

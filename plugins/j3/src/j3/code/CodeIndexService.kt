@@ -389,7 +389,8 @@ class CodeIndexService(
       shared = sharedWithBase(base.blobs, base.dirty, blobs, listing.dirty).filterTo(HashSet()) {
         val held = baseIndex.entry(it)
         // Nor one that keeps names from before it broke (ruling 9): the worktree's file never held those.
-        held != null && !held.stale && held.stamp == base.stamps[it]
+        // Nor one whose bytes on disk are of another length here than there (line ends converted in one of the two): its places would not be this file's.
+        held != null && !held.stale && held.stamp == base.stamps[it] && held.stamp.size == stamps[it]?.size
       }
     }
     val before = previous

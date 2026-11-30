@@ -92,13 +92,15 @@ class DiskStat(val size: Long, val modified: Long, val link: Boolean)
  * plain file's mode, not [GitChanges.changed]) carries its blob id; every other one is listed without and is among
  * the dirty paths, as is what is untracked. A link is listed as one. Another repository inside (a submodule, a
  * folder with a repository of its own) is not listed and nothing in it is; neither is a path of a vendored folder,
- * a path that could step out of the root, or one [stat] finds no file at. In the order of the paths.
+ * a path that could step out of the root or has a control character in it, or one [stat] finds no file at. In the
+ * order of the paths. A listing that is not [complete] says nothing of what is unchanged: it carries no blob id and
+ * no dirty paths, so nothing of it is shared.
  */
 fun gitListing(entries: List<GitEntry>, changes: GitChanges, complete: Boolean, stat: (String) -> DiskStat?): RootListing {
   val files = LinkedHashMap<String, Listed>()
   val dirty = HashSet<String>()
   fun add(path: String, blob: String?) {
-    if (!safeRelative(path) || path.isEmpty() || vendoredPath(path)) return
+    if (!safeRelative(path) || path.isEmpty() || path.any { it < ' ' } || vendoredPath(path)) return
     val found = stat(path) ?: return
     files[path] = Listed(path, found.size, found.modified, found.link, if (found.link) null else blob)
     if (blob == null || found.link) dirty += path
@@ -112,7 +114,10 @@ fun gitListing(entries: List<GitEntry>, changes: GitChanges, complete: Boolean, 
   }
   for (path in changes.untracked) if (!path.endsWith("/") && path !in files) add(path, null)
   dirty += changes.changed
-  return RootListing(files.values.sortedBy { it.relative }, complete, dirty)
+  val listed = files.values.sortedBy { it.relative }
+  // Cut short, git's word on what is changed may be among what was not read.
+  if (!complete) return RootListing(listed.map { if (it.blob == null) it else it.copy(blob = null) }, false, null)
+  return RootListing(listed, true, dirty)
 }
 
 private const val GITLINK = "160000"
@@ -123,8 +128,10 @@ private const val GITLINK = "160000"
  * the files that are the same blob and unchanged in both. git is asked only where the folder itself is the top of a
  * checkout (`.git` lies in it and git says so), and only with commands that read (`rev-parse`, `ls-files`); a folder
  * that is none, a git that is missing, fails or lists more than [limit] entries leaves the listing to [fallback],
- * the walk of the folder. A submodule and a nested repository are not descended into: each is listed when it is a
- * root itself. Files are read as [fallback] reads them: inside the root only, never through a link.
+ * the walk of the folder. A submodule and a nested repository are not descended into, nor any folder with a `.git`
+ * in it: each is listed when it is a root itself. What the disk says of a file (its size, its time) is asked by its
+ * path after the folders on the way were looked at once: a folder swapped for a link in between can give the size
+ * of a file outside, never its text, which only the reader reads. Files are read as [fallback] reads them: inside the root only, never through a link.
  */
 class GitFiles(private val git: GitRead = J3Git, private val fallback: RootFiles = DiskFiles, private val limit: Int = LIST_MAX) : RootFiles {
   override fun list(root: String): RootListing = listed(root) ?: fallback.list(root)
@@ -134,9 +141,10 @@ class GitFiles(private val git: GitRead = J3Git, private val fallback: RootFiles
     val root = Path.of(given).toAbsolutePath().normalize()
     try {
       // Only the top of a checkout is asked: git answers for whatever repository surrounds any other folder.
-      if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !Files.exists(root.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) return null
+      // A `.git` that is no repository has git look for one further up, outside the root: then git is not asked at all.
+      if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !repositoryAt(root)) return null
       val dir = root.toString()
-      // And only when git agrees that it is the top: a `.git` that is no repository has it look further up.
+      // And only when git agrees that it is the top.
       if (git.answer(dir, listOf("rev-parse", "--show-prefix")) != "") return null
       val tracked = git.fields(dir, limit, listOf("ls-files", "-s", "-v", "-z")) ?: return null
       val other = git.fields(dir, limit, listOf("ls-files", "-t", "-m", "-o", "--exclude-standard", "-z")) ?: return null
@@ -151,12 +159,36 @@ class GitFiles(private val git: GitRead = J3Git, private val fallback: RootFiles
     }
   }
 
-  /** Whether [folder] of [root] is a folder with no link on the way to it; asked once for each. */
+  /**
+   * Whether the `.git` in [folder] has the shape of a repository's: a folder with `HEAD`, `objects` and `refs`, or a
+   * file that names a git folder (a worktree, a submodule). Anything else git passes over and looks further up.
+   */
+  private fun repositoryAt(folder: Path): Boolean {
+    val dotGit = folder.resolve(".git")
+    val attrs = try {
+      Files.readAttributes(dotGit, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    }
+    catch (_: IOException) {
+      return false
+    }
+    if (attrs.isDirectory) {
+      return Files.isRegularFile(dotGit.resolve("HEAD"), LinkOption.NOFOLLOW_LINKS) && Files.isDirectory(dotGit.resolve("objects"), LinkOption.NOFOLLOW_LINKS) &&
+             Files.isDirectory(dotGit.resolve("refs"), LinkOption.NOFOLLOW_LINKS)
+    }
+    if (!attrs.isRegularFile || attrs.size() > GITFILE_MAX) return false
+    return String(Files.readAllBytes(dotGit), Charsets.UTF_8).startsWith("gitdir: ")
+  }
+
+  /**
+   * Whether [folder] of [root] is a folder of the root's own: no link on the way to it, and no `.git` in it or in a
+   * folder above it below the root (what lies there is another repository's, whatever git makes of it); asked once for each.
+   */
   private fun plainFolder(root: Path, folder: String, known: HashMap<String, Boolean>): Boolean {
     if (folder.isEmpty()) return true
     known[folder]?.let { return it }
     val at = root.resolve(folder)
-    val plain = plainFolder(root, folder.substringBeforeLast('/', ""), known) && !Files.isSymbolicLink(at) && Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)
+    val plain = plainFolder(root, folder.substringBeforeLast('/', ""), known) && !Files.isSymbolicLink(at) && Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS) &&
+                !Files.exists(at.resolve(".git"), LinkOption.NOFOLLOW_LINKS)
     known[folder] = plain
     return plain
   }
@@ -180,6 +212,7 @@ class GitFiles(private val git: GitRead = J3Git, private val fallback: RootFiles
   companion object {
     /** How many entries of git's lists are read at most, as the walk of [listDisk]. */
     const val LIST_MAX: Int = 200_000
+    private const val GITFILE_MAX = 8_192L
     private const val PATH_MAX = 4_096
     private const val DEPTH_MAX = 200
   }

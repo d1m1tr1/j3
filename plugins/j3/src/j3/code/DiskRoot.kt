@@ -26,7 +26,8 @@ class DiskListing(val files: List<Listed>, val complete: Boolean)
 
 /**
  * The files of [root] by a walk of the folder: no link is followed (a link is listed as one and its target is never
- * looked at; a root that is itself a link is not entered), and no folder of dependencies or build output is entered.
+ * looked at; a root that is itself a link is not entered), and no folder of dependencies or build output is entered,
+ * nor a folder below the root that has a `.git` in it.
  * The walk stops after [limit] files or [limit] folders and then says it is not complete. A listing through git
  * (tracked and untracked files with their blob ids) gives the same shape with more in it.
  */
@@ -41,6 +42,8 @@ fun listDisk(given: Path, limit: Int = 200_000): DiskListing {
     Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
       override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
         if (dir != root && skippedByName(dir.fileName.toString())) return FileVisitResult.SKIP_SUBTREE
+        // A folder with a `.git` of its own is another repository (a submodule, a nested one): it is listed when it is a root itself.
+        if (dir != root && Files.exists(dir.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) return FileVisitResult.SKIP_SUBTREE
         if (++folders > limit) {
           complete = false
           return FileVisitResult.TERMINATE

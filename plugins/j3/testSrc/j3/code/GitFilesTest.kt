@@ -91,7 +91,7 @@ class GitFilesTest {
   fun `only a file that is as the index says carries its blob`() {
     val entries = gitEntries(listOf(
       "H 100644 $a 0\tclean.go", "H 100644 $a 0\tchanged.go", "H 100644 $a 0\tgone.go", "H 120000 $a 0\tlink.go", "H 100644 $a 0\tnow-link.go", "H 160000 $b 0\tlibs/lib",
-      "h 100644 $a 0\tassumed.go", "M 100644 $a 1\tboth.go", "M 100644 $b 2\tboth.go", "H 100644 $a 0\tnode_modules/x/i.js", "H 100644 $a 0\t../out.go", "H 100644 $a 0\t/etc/passwd",
+      "h 100644 $a 0\tassumed.go", "M 100644 $a 1\tboth.go", "M 100644 $b 2\tboth.go", "H 100644 $a 0\tnode_modules/x/i.js", "H 100644 $a 0\t../out.go", "H 100644 $a 0\t/etc/passwd", "H 100644 $a 0\tnew\nline.go", "H 100644 $a 0\ttab\u0007.go",
     ))
     val changes = GitChanges(setOf("changed.go", "gone.go"), setOf("new.go", "nested/", "nested/in.go", "vendor/v.go"))
     val asked = ArrayList<String>()
@@ -112,7 +112,7 @@ class GitFilesTest {
     )
     assertEquals(setOf("assumed.go", "both.go", "changed.go", "gone.go", "link.go", "nested/in.go", "new.go", "now-link.go"), listing.dirty)
     assertTrue(listing.complete)
-    assertTrue(asked.none { it.startsWith("libs/") || it.startsWith("node_modules/") || it.startsWith("vendor/") || it.startsWith("..") || it.startsWith("/") || it.endsWith("/") }, "never looked at: $asked")
+    assertTrue(asked.none { it.startsWith("libs/") || it.startsWith("node_modules/") || it.startsWith("vendor/") || it.startsWith("..") || it.startsWith("/") || it.endsWith("/") || it.any { c -> c < ' ' } }, "never looked at: $asked")
     assertFalse(gitListing(entries, changes, false) { null }.complete)
   }
 
@@ -247,8 +247,22 @@ class GitFilesTest {
     write(fake, "f.go", "package fake\n")
     val looked = GitFiles(asked).list(fake.toString())
     assertEquals(listOf("f.go"), paths(looked))
-    assertNull(looked.dirty, "git answered for the repository around it, so it is not believed")
-    assertTrue(asked.commands.none { it.startsWith("ls-files") }, "and is asked nothing more: ${asked.commands}")
+    assertNull(looked.dirty)
+    assertEquals(emptyList<String>(), asked.commands, "git is not asked where `.git` is no repository: it would look for one further up")
+    val half = Files.createDirectories(main.resolve("half/.git/objects")).parent.parent
+    Files.writeString(half.resolve(".git/HEAD"), "ref: refs/heads/main\n")
+    write(half, "h.go", "package half\n")
+    assertNull(GitFiles(asked).list(half.toString()).dirty)
+    assertEquals(emptyList<String>(), asked.commands)
+    val gitfile = Files.createDirectories(main.resolve("filed"))
+    Files.writeString(gitfile.resolve(".git"), "not a gitdir line\n")
+    assertNull(GitFiles(asked).list(gitfile.toString()).dirty)
+    assertEquals(emptyList<String>(), asked.commands)
+
+    // What lies in a folder that has a `.git` of any kind is that folder's, not the root's: neither git's list nor the walk goes in.
+    val outer = GitFiles().list(main.toString())
+    assertEquals(listOf("a.go", "sub/s.go"), paths(outer), "nothing of fake, half or filed")
+    assertEquals(listOf("a.go", "sub/s.go"), paths(DiskFiles.list(main.toString())))
   }
 
   @Test
@@ -283,5 +297,36 @@ class GitFilesTest {
 
     val cut = GitFiles(limit = 2).list(main.toString())
     assertFalse(cut.complete, "more than the limit: what is missing is not taken for deleted")
+    assertNull(cut.dirty, "nor is anything of a list that was cut known to be unchanged: nothing of it is shared")
+    assertTrue(cut.files.isNotEmpty() && cut.files.all { it.blob == null })
+  }
+
+  @Test
+  fun `a file of the same blob whose bytes on disk are of another length is not shared`(@TempDir dir: Path) {
+    // As with line ends converted on checkout in one of the two: git calls both unchanged, yet a parse of one has no place in the other.
+    val main = Files.createDirectories(dir.resolve("api"))
+    val tree = Files.createDirectories(dir.resolve("t1"))
+    write(main, "a.go", "package a\n\nfunc A() {}\n")
+    write(tree, "a.go", "package a\r\n\r\nfunc A() {}\r\n")
+    write(main, "b.go", "package a\n\nfunc B() {}\n")
+    write(tree, "b.go", "package a\n\nfunc B() {}\n")
+    val sameBlobs = object : RootFiles {
+      override fun list(root: String): RootListing {
+        val walked = DiskFiles.list(root)
+        return RootListing(walked.files.map { it.copy(blob = "blob-of-" + it.relative) }, walked.complete, emptySet())
+      }
+
+      override fun reader(root: String, listed: List<String>, limits: IndexLimits): RootReader = DiskFiles.reader(root, listed, limits)
+    }
+    val parsed: MutableList<String> = Collections.synchronizedList(ArrayList())
+    val counting: (String) -> LanguageParser? = { name -> parserFor(name)?.let { real -> LanguageParser { text, file -> parsed += file; real.parse(text, file) } } }
+    val roots = listOf(CodeRoot(main.toString(), "/project", null, null), CodeRoot(tree.toString(), "/project", "t1", main.toString()))
+    val service = CodeIndexService({ roots }, { 1_000_000L }, Executor { command -> Thread(command).also { it.start() }.join() }, sameBlobs, counting)
+    service.ready(main.toString()).get(30, TimeUnit.SECONDS)
+    parsed.clear()
+    val view = service.ready(tree.toString()).get(30, TimeUnit.SECONDS)
+    assertEquals(listOf("a.go"), parsed, "the file of another length is read, the other is shared")
+    assertEquals(3, view.named("A").single().decl.line)
+    assertEquals("package a\r\n\r\nfunc ".length, view.named("A").single().decl.start, "its places are those of the worktree's own bytes")
   }
 }
