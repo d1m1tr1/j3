@@ -67,8 +67,11 @@ private const val TAIL_CHARS = 262_144
 /** The last lines of [output], as [countedLine] looks at them: those of its last [TAIL_CHARS] characters. */
 fun tailLines(output: String?): Sequence<String> {
   if (output.isNullOrEmpty()) return emptySequence()
-  val tail = if (output.length > TAIL_CHARS) output.substring(output.length - TAIL_CHARS) else output
-  return tail.lineSequence()
+  if (output.length <= TAIL_CHARS) return output.lineSequence()
+  val from = output.length - TAIL_CHARS
+  // Cut in the middle of a line: what is left of that line is no line, and is not looked at.
+  val whole = if (output[from - 1] == '\n') from else output.indexOf('\n', from).let { if (it < 0) output.length else it + 1 }
+  return output.substring(whole).lineSequence()
 }
 
 /**

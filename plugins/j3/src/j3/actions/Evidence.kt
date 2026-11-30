@@ -24,8 +24,9 @@ const val SUMMARY_LINE_CHARS = 2_000
 
 /**
  * Why [pattern] cannot be the `summary` of a command; null when it can. It is a regular expression of at most
- * [SUMMARY_MAX_CHARS] characters with one group (what passed) or two (what passed, what failed). The pattern is
- * the project's, which is to say anybody's: it is compiled here, and whatever that throws is a reason.
+ * [SUMMARY_MAX_CHARS] characters with one group (what passed) or two (what passed, what failed), written with the
+ * few constructs of [plainPattern]. The pattern is the project's, which is to say anybody's: it is compiled here,
+ * and whatever that throws is a reason.
  */
 fun summaryProblem(pattern: String): String? {
   if (pattern.length > SUMMARY_MAX_CHARS) return "it is longer than $SUMMARY_MAX_CHARS characters"
@@ -38,19 +39,77 @@ fun summaryProblem(pattern: String): String? {
   catch (_: StackOverflowError) {
     return "it is no regular expression"
   }
-  if (groups != 1 && groups != 2) return "it needs one group for what passed, or two: what passed and what failed"
-  // A counted repeat (`{n}`) runs its count whether or not it reads a letter, and no clock stops what reads none:
-  // only a few small ones are taken, so that all of them nested still end at once.
-  val repeats = COUNTED_REPEAT.findAll(pattern).toList()
-  val counts = repeats.flatMap { found -> found.groupValues.drop(1).filter { it.isNotEmpty() } }
-  if (repeats.size > SUMMARY_REPEATS || counts.any { it.length > 3 || it.toInt() > SUMMARY_REPEAT_MAX }) return "it repeats by a count more than $SUMMARY_REPEATS times, or more than $SUMMARY_REPEAT_MAX times at once"
-  return null
+  if (!plainPattern(pattern)) return SUMMARY_NOT_TAKEN
+  return if (groups == 1 || groups == 2) null else "it needs one group for what passed, or two: what passed and what failed"
 }
 
-/** How many counted repeats (`{n}`, `{n,m}`) a `summary` pattern may have, and the most each may count. */
-const val SUMMARY_REPEATS = 3
-const val SUMMARY_REPEAT_MAX = 100
-private val COUNTED_REPEAT = Regex("\\{(\\d+)(?:,(\\d*))?\\}")
+private const val CLASS_LETTERS = "dDsSwW"
+private const val OTHER_ESCAPES = "bBtnr"
+
+/**
+ * Whether [pattern] is of the few regular expressions j3 takes for a summary: text, `\d \s \w` and their
+ * opposites, a set in `[ ]`, `.`, `^`, `$`, `|`, groups in plain `( )` that hold no group, and `*`, `+`, `?` after a
+ * single character or set and nowhere else. With these every repeat reads a letter, so the clock that is looked
+ * at as letters are read ends whatever takes long; a repeat of nothing, which no clock sees, cannot be written.
+ */
+internal fun plainPattern(pattern: String): Boolean {
+  var at = 0
+  var inGroup = false
+  // Whether what stands before is one character, which a repeat may follow.
+  var one = false
+  while (at < pattern.length) {
+    when (val c = pattern[at]) {
+      '\\' -> {
+        val next = pattern.getOrNull(at + 1) ?: return false
+        if (next.isLetterOrDigit() && next !in CLASS_LETTERS && next !in OTHER_ESCAPES) return false
+        one = next != 'b' && next != 'B'
+        at += 2
+        continue
+      }
+      '[' -> {
+        var end = at + 1
+        if (pattern.getOrNull(end) == '^') end++
+        var any = false
+        while (true) {
+          val inside = pattern.getOrNull(end) ?: return false
+          if (inside == ']' && any) break
+          if (inside == '[' || inside == '&' || inside == ']') return false
+          if (inside == '\\') {
+            val next = pattern.getOrNull(end + 1) ?: return false
+            if (next.isLetterOrDigit() && next !in CLASS_LETTERS && next !in "tnr") return false
+            end++
+          }
+          any = true
+          end++
+        }
+        at = end
+        one = true
+      }
+      '(' -> {
+        if (inGroup || pattern.getOrNull(at + 1) == '?') return false
+        inGroup = true
+        one = false
+      }
+      ')' -> {
+        if (!inGroup) return false
+        inGroup = false
+        one = false
+      }
+      '*', '+', '?' -> {
+        if (!one) return false
+        one = false
+      }
+      '{', '}' -> return false
+      '^', '$', '|' -> one = false
+      else -> one = c != '\n' && c != '\r'
+    }
+    at++
+  }
+  return !inGroup
+}
+
+/** What is said of a `summary` pattern that uses more of regular expressions than j3 takes. */
+const val SUMMARY_NOT_TAKEN = "it uses more than a summary may: text, \\d \\s \\w, [sets], ., ^ and \$, |, one or two (groups), and * + ? after a single character"
 
 /** A command the project declared with its [kind]: the only commands j3 calls a test, a build or a lint run. */
 data class ProjectCommand(val name: String, val command: String, val kind: CommandKind, val summary: String? = null)

@@ -94,20 +94,20 @@ class EvidenceTest {
 
   @Test
   fun `a pattern that does not end on a line counts nothing, within its time, and throws nothing`() {
-    // The classic: nested repeats over a line that almost matches.
-    val evil = "(a+)+\$ (\\d+)"
-    assertNull(summaryProblem(evil))
-    val line = "a".repeat(40) + "!"
+    // Every repeat reads letters, and there are many of them: slow on a long line that almost matches.
+    val slow = ".*.*.*.*.*.*.*x(\\d+)"
+    assertNull(summaryProblem(slow))
+    val line = "a".repeat(1_500) + "!"
     val started = System.nanoTime()
-    assertNull(countedLine(evil, sequenceOf(line), lineMs = 50, totalMs = 200))
+    assertNull(countedLine(slow, sequenceOf(line), lineMs = 50, totalMs = 200))
     val took = (System.nanoTime() - started) / 1_000_000
     assertTrue(took < 2_000, "took $took ms")
     // Many such lines: all of them together have one limit.
     val again = System.nanoTime()
-    assertNull(countedLine(evil, generateSequence { line }.take(300), lineMs = 50, totalMs = 200))
+    assertNull(countedLine(slow, generateSequence { line }.take(300), lineMs = 50, totalMs = 200))
     assertTrue((System.nanoTime() - again) / 1_000_000 < 3_000)
     // A line that took too long does not hide an earlier one that is counted in time.
-    assertEquals(Counted(3, null), countedLine("(?:(?:a+)+\$)|ok (\\d+)", sequenceOf("ok 3", line), lineMs = 50, totalMs = 2_000))
+    assertEquals(Counted(3, null), countedLine(slow, sequenceOf("x3", line), lineMs = 50, totalMs = 2_000))
     // What is no pattern, or too long, counts nothing and throws nothing.
     assertNull(countedLine("(\\d+", sequenceOf("1"), 50, 200))
     assertNull(countedLine("(" + "a".repeat(400) + ")", sequenceOf("a".repeat(400)), 50, 200))
@@ -122,14 +122,30 @@ class EvidenceTest {
   // --- Codex on the evidence cards ---------------------------------------------------------------------------------
 
   @Test
-  fun `a pattern that repeats by a large count is refused, since no clock stops what reads no letter`() {
-    // Billions of repeats of nothing before the digit: the time of a line is never looked at.
-    assertEquals("it repeats by a count more than 3 times, or more than 100 times at once", summaryProblem("(?:^){2147483647}+(\\d+)"))
-    assertNull(countedLine("(?:^){2147483647}+(\\d+)", sequenceOf("1"), 50, 200))
-    assertEquals("it repeats by a count more than 3 times, or more than 100 times at once", summaryProblem("(?:(?:(?:(?:^){99}){99}){99}){99}(\\d+)"))
-    assertEquals("it repeats by a count more than 3 times, or more than 100 times at once", summaryProblem("(\\d{1,5000})"))
-    assertNull(summaryProblem("(\\d{1,9}) passing, (\\d{1,9}) failing"))
-    assertEquals(Counted(12, 3), countedLine("(\\d{1,9}) passing, (\\d{1,9}) failing", sequenceOf("12 passing, 3 failing"), 50, 200))
+  fun `only a pattern whose every repeat reads a letter is taken, since no clock stops what reads none`() {
+    // Repeats of nothing, by a count or by halves: the time of a line is never looked at while they run.
+    for (pattern in listOf(
+      "(?:^){2147483647}+(\\d+)", "(?:^)?".repeat(40) + "(?!)(\\d+)", "(a+)+\$ (\\d+)", "(\\d{1,9}) passing", "(\\d+)*x", "(\\d+)? passing", "(?i)(\\d+)", "(?<n>\\d+)", "((\\d)+) x",
+      "(\\d+) \\Q{1000}\\E", "(\\d+)\\1", "(\\d++) x", "(\\d+?) x", "(\\d+) \\p{L}", "(\\d+) [a-z&&[^b]]", "(\\d+) {3}",
+    )) assertEquals(SUMMARY_NOT_TAKEN, summaryProblem(pattern), pattern)
+    assertNull(countedLine("(?:^)?".repeat(40) + "(?!)(\\d+)", sequenceOf("1"), 50, 200))
+    // What is taken: text, the classes, a set, any character, the ends of a line, one or the other, and * + ? after one character.
+    for (pattern in listOf(
+      "Test cases: finished with (\\d+) passing.* (\\d+) failing", "(\\d[\\d,]*) tests? passed", "^(\\d+) passing\$", "ok (\\d+)|passed (\\d+)", "\\[(\\d+)\\] \\{done\\}\\.",
+      "(\\d+)\\s+of\\s+\\d+\\b", "([0-9]+)[^0-9]*x",
+    )) assertNull(summaryProblem(pattern), pattern)
+    assertEquals(Counted(12, 3), countedLine("(\\d+) passing, (\\d+) failing", sequenceOf("12 passing, 3 failing"), 50, 200))
+  }
+
+  @Test
+  fun `the last lines of an output never begin with a piece of a line`() {
+    // Cut in the middle of a line: that line is not among them.
+    val output = "x".repeat(3_000) + "7 passing\n" + "y".repeat(262_134)
+    assertEquals(listOf("y".repeat(262_134)), j3.ui.chat.tailLines(output).toList())
+    // Cut at the end of a line, and not cut at all: every line is whole.
+    assertEquals(listOf("7 passing", "ok"), j3.ui.chat.tailLines("7 passing\nok").toList())
+    val exact = "a\n" + "b".repeat(262_144)
+    assertEquals(listOf("b".repeat(262_144)), j3.ui.chat.tailLines(exact).toList())
   }
 
   @Test

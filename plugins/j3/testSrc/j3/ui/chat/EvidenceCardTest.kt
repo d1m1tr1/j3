@@ -118,9 +118,14 @@ class EvidenceCardTest {
     assertEquals(CommandKind.BUILD, declaredFor(call("a", "Build the project").copy(command = " make all\n"), scripts)?.kind)
     // The raw input of a call: the text under `command`, and nothing put together from a list.
     assertEquals("make all", j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"command":"make all","description":"build"}""")))
-    assertNull(j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"command":["bash","-lc","make all"]}""")))
-    assertNull(j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"command":"${"x".repeat(5_000)}"}""")))
+    // A command that is given and cannot be compared is not no command: the title does not stand in for it.
+    val list = j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"command":["bash","-lc","true"]}"""))
+    val long = j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"command":"true #${"x".repeat(5_000)}"}"""))
+    val blank = j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"command":"  "}"""))
+    assertEquals(listOf("", "", ""), listOf(list, long, blank))
+    assertNull(declaredFor(call("a", "make all").copy(command = list), scripts))
     assertNull(j3.agents.acp.toolCommand(null))
+    assertNull(j3.agents.acp.toolCommand(kotlinx.serialization.json.Json.parseToJsonElement("""{"description":"build"}""")))
     // Kept with the call from the first time it is said.
     val reducer = j3.threads.TranscriptReducer(1) { 5 }
     reducer.apply(j3.agents.AgentEvent.ToolCallStarted("a", "Build", "execute", command = "make all"), stopped = false)

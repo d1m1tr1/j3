@@ -187,11 +187,14 @@ private const val COMMAND_KEPT = 4_000
 
 /**
  * The command in the raw input of a tool call: the text under `command`, as the agent hands it to its own tool.
- * Null when there is none, when it is no text (a list of words is not put together by guessing), or when it is
- * longer than [COMMAND_KEPT].
+ * Null when there is none. A command that is given and is no text (a list of words is not put together by
+ * guessing), is blank, or is longer than [COMMAND_KEPT] is the empty text: the call ran something, and j3 does not
+ * say what, so what the agent calls the call does not stand in for it.
  */
-internal fun toolCommand(rawInput: JsonElement?): String? =
-  ((rawInput as? JsonObject)?.get("command") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length <= COMMAND_KEPT }
+internal fun toolCommand(rawInput: JsonElement?): String? {
+  val given = (rawInput as? JsonObject)?.get("command") ?: return null
+  return (given as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length <= COMMAND_KEPT } ?: ""
+}
 
 private val SUBJECT_NAME = Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
 
