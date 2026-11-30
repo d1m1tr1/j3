@@ -85,13 +85,15 @@ internal class ThreadPanelController(private val project: Project, private val s
   private val runBarLock = Any()
 
   private fun publishRunBar(threadId: String?) {
-    synchronized(runBarLock) {
+    val changed = synchronized(runBarLock) {
       val thread = threadId?.let { sessions.store.get(it) }?.takeIf { !sessions.isDeleting(it.id) }
       val made = thread?.let { j3.ui.runWidget(it) }?.let { j3.ui.RunBar(thread.id, it) }
       // Only for the thread that is still selected: another one may have been selected while this was made.
-      if (selectedNow() == threadId) _runBar.value = made
+      (selectedNow() == threadId && _runBar.value != made).also { if (it) _runBar.value = made }
     }
     com.intellij.ide.ActivityTracker.getInstance().inc()
+    // The bar is told now: the platform asks by itself only after a while, and after a long while with another application in front.
+    if (changed) scope.launch(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) { if (!project.isDisposed) j3.ui.runBarChanged() }
   }
 
   /** The popup of the run widget, read off the UI thread and handed to [then] on it. */

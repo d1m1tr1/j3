@@ -261,6 +261,23 @@ internal fun showBranchPopup(project: Project) {
 
 private val RUN: Key<RunWidget> = Key.create("j3.bar.run")
 
+/** The run widgets that are drawn, one for each title bar. Held weakly: a bar that is gone takes its widget with it. */
+private val runButtons: MutableSet<JComponent> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
+/**
+ * Has the title bars ask their actions now, so the run widget and Stop say what [ThreadPanelController.runBar] says.
+ * The platform asks them by itself only twice a second, and every five seconds while another application is in
+ * front: a thread that goes on meanwhile would read `needs approval` after it was answered. On the UI thread.
+ */
+/** What the run widgets on screen say now, the word beside the title of each: for a dev command that looks at the bar. On the UI thread. */
+internal fun runBarNotes(): List<String> = runButtons.toList().filter { it.isShowing && it.isVisible }.mapNotNull { (it as? BarButton)?.note }
+
+internal fun runBarChanged() {
+  for (button in runButtons.toList()) {
+    if (button.isShowing) com.intellij.openapi.actionSystem.ActionToolbar.findToolbarBy(button)?.updateActionsAsync()
+  }
+}
+
 /**
  * The run widget: the thread in front with a word for where it stands. Its popup lists the threads that need the
  * user, then the ones that work; choosing one opens it.
@@ -298,7 +315,7 @@ internal class J3RunWidgetAction : DumbAwareAction(), CustomComponentAction {
       })
       j3.ui.selectPopup(null, group, context).showUnderneathOf(component)
     }
-  }.apply { chevron = true }
+  }.apply { chevron = true }.also { runButtons += it }
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
     val button = component as? BarButton ?: return
