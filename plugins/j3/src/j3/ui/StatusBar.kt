@@ -56,7 +56,7 @@ internal class J3StatusWidgetFactory : StatusBarWidgetFactory {
 private val SHOWN = com.intellij.openapi.util.Key.create<String>("j3.status.shown")
 
 /** What is in front, from the tab in front and what the windows know about their thread. Reads only what is kept in memory. */
-internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?, owner: j3.ui.files.Owner? = null): Front? = when {
+internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?, owner: j3.ui.files.Owner? = null, /** What the tab of a page that is no file is called in j3's words, when it has such words. */ tabTitle: String? = null): Front? = when {
   file == null -> null
   // The windows follow the tab by a moment: nothing of the thread before is said for this one.
   file is ThreadVirtualFile -> state?.takeIf { it.threadId == file.threadId }?.let { Front.Thread(it.project, it.title, it.turns, it.planning) }
@@ -69,9 +69,12 @@ internal fun frontOf(file: VirtualFile?, state: ThreadPanelState?, owner: j3.ui.
     file.shownPath?.let { Front.File(thread.project, thread.folder, thread.folder.trimEnd('/') + "/" + it) }
   }
   // A diff, or another page that is no file on disk: its name, under the project of the thread it came from.
-  state != null -> Front.File(state.project, state.folder, state.folder.trimEnd('/') + "/" + file.name)
-  else -> Front.File(null, null, "/" + file.name)
+  state != null -> Front.File(state.project, state.folder, state.folder.trimEnd('/') + "/" + pageName(file.name, tabTitle))
+  else -> Front.File(null, null, "/" + pageName(file.name, tabTitle))
 }
+
+/** The name of a page that is no file, as the bar says it: the [title] of its tab when j3 has words for it, one part of the path whatever it holds. */
+internal fun pageName(name: String, title: String?): String = (title?.takeIf { it.isNotBlank() } ?: name).replace('/', '∕')
 
 /**
  * The kind of [file], from its name alone. The file's own type is not asked: for a name that says nothing the
@@ -224,9 +227,24 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     (statusBar as? IdeStatusBarImpl)?.setCentralWidget(IdeStatusBarImpl.NAVBAR_WIDGET_KEY, crumbs)
   }
 
+  /** The diff of the Git log that was last said, and how: so that it is asked again only when its words are new. On the UI thread. */
+  private var lastLogDiff: Pair<VirtualFile, String>? = null
+
   private fun show(file: VirtualFile?, thread: ThreadPanelState?, threads: ThreadsPanelState) {
     val local = file != null && file.isInLocalFileSystem && !file.isDirectory
-    val front = frontOf(file, thread, file?.takeIf { local }?.let { j3.ui.files.ownerNow(it) })
+    // A diff the Git log opened is said as its tab says it. Its commit is known only when the diff was read: asked again then.
+    val logDiff = file?.takeIf { !local }?.let { j3.ui.diff.logDiffTitleOf(project, it) }
+    if (file != null && logDiff != null && logDiff != lastLogDiff?.second) {
+      lastLogDiff = file to logDiff
+      own.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+        repeat(8) {
+          kotlinx.coroutines.delay(400)
+          if (disposed || this@J3StatusWidget.front.value !== file) return@launch
+          if (j3.ui.diff.logDiffTitleOf(project, file) != logDiff) { show(file, thread, threads); return@launch }
+        }
+      }
+    }
+    val front = frontOf(file, thread, file?.takeIf { local }?.let { j3.ui.files.ownerNow(it) }, logDiff)
     val where = breadcrumbText(breadcrumb(front))
     crumbs.text = where
     set(fileType, fileTypeText(front))

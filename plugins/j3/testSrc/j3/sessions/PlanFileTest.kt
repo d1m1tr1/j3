@@ -159,4 +159,93 @@ class PlanFileTest {
     assertTrue(saved is PlanSaved.NotSaved, "$saved")
     assertEquals(emptyList<Path>(), Files.list(outside).use { it.toList() })
   }
+
+  // --- Task Y: no writing by a path, the open folder compared before a byte is written, what could not be cleaned up ---
+
+  @Test
+  fun `where a file cannot be made in a folder held open, nothing is written and the notice says so`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    // As a system gives it that cannot make a file in a folder it holds open.
+    val plain = PlanSeams(open = { path ->
+      val real = Files.newDirectoryStream(path)
+      object : java.nio.file.DirectoryStream<Path> {
+        override fun iterator(): MutableIterator<Path> = real.iterator()
+        override fun close() = real.close()
+      }
+    })
+    assertEquals(PlanSaved.NotSaved(PLAN_NOT_HERE), savePlan(folder, "2026-11-28-links.md", "# Links\n", plain))
+    // Not a folder, not a file: there is no second way of writing.
+    assertEquals(emptyList<Path>(), Files.list(folder).use { it.toList() })
+    assertEquals("The plan could not be saved here.", planSavedNotice(PlanSaved.NotSaved(PLAN_NOT_HERE)))
+  }
+
+  @Test
+  fun `a plans folder that was moved before the writing gets no file at all, not one that is taken away again`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    val deleted = ArrayList<String>()
+    val saved = savePlan(folder, "2026-11-28-links.md", "# Links\n", PlanSeams(
+      beforeWrite = { Files.move(folder.resolve("docs"), folder.resolve("docs-moved")) },
+      delete = { open, file -> deleted += file.toString(); open.deleteFile(file) },
+    ))
+    assertEquals(PlanSaved.NotSaved(PLAN_LEAVES_FOLDER), saved)
+    // Nothing was made, so nothing had to be taken away.
+    assertEquals(emptyList<String>(), deleted)
+    assertEquals(emptyList<Path>(), Files.list(folder.resolve("docs-moved/plans")).use { it.toList() })
+  }
+
+  @Test
+  fun `a folder put in the place of the plans folder before the writing is not the one that is open, and nothing is written`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    val deleted = ArrayList<String>()
+    val saved = savePlan(folder, "2026-11-28-links.md", "# Links\n", PlanSeams(
+      beforeWrite = {
+        Files.move(folder.resolve("docs/plans"), folder.resolve("plans-moved"))
+        Files.createDirectories(folder.resolve("docs/plans"))
+      },
+      delete = { open, file -> deleted += file.toString(); open.deleteFile(file) },
+    ))
+    assertEquals(PlanSaved.NotSaved(PLAN_LEAVES_FOLDER), saved)
+    assertEquals(emptyList<String>(), deleted)
+    assertEquals(emptyList<Path>(), Files.list(folder.resolve("plans-moved")).use { it.toList() })
+    assertEquals(emptyList<Path>(), Files.list(folder.resolve("docs/plans")).use { it.toList() })
+  }
+
+  @Test
+  fun `a file that could not be taken away again is named in what is said`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    // Moved in the moment that is left open, after the comparison: the file is made where the folder went.
+    val saved = savePlan(folder, "2026-11-28-links.md", "# Links\n", PlanSeams(
+      afterCheck = { Files.move(folder.resolve("docs"), folder.resolve("docs-moved")) },
+      delete = { _, _ -> throw java.io.IOException("refused") },
+    ))
+    assertEquals(PlanSaved.NotSaved("$PLAN_LEAVES_FOLDER, and the file 2026-11-28-links.md it made could not be taken away again"), saved)
+    assertEquals("The plan was not saved: $PLAN_LEAVES_FOLDER, and the file 2026-11-28-links.md it made could not be taken away again.", planSavedNotice(saved))
+    // Taken away as before when the disk lets it.
+    val other = Files.createDirectories(tmp.resolve("other"))
+    assertEquals(PlanSaved.NotSaved(PLAN_LEAVES_FOLDER), savePlan(other, "2026-11-28-links.md", "# Links\n", PlanSeams(afterCheck = { Files.move(other.resolve("docs"), other.resolve("docs-moved")) })))
+    assertEquals(emptyList<Path>(), Files.list(other.resolve("docs-moved/plans")).use { it.toList() })
+  }
+
+  @Test
+  fun `a plan that could not be written whole leaves no half file`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    val saved = savePlan(folder, "2026-11-28-links.md", "# Links\n", PlanSeams(write = { out, bytes -> out.write(bytes, 0, 3); out.flush(); throw java.io.IOException("disk full") }))
+    assertEquals(PlanSaved.NotSaved(PLAN_NOT_WRITABLE), saved)
+    assertEquals(emptyList<Path>(), Files.list(folder.resolve("docs/plans")).use { it.toList() })
+    // And one that could not be taken away either is named.
+    val kept = savePlan(folder, "2026-11-28-other.md", "# Links\n", PlanSeams(write = { _, _ -> throw java.io.IOException("disk full") }, delete = { _, _ -> throw java.io.IOException("refused") }))
+    assertEquals(PlanSaved.NotSaved("$PLAN_NOT_WRITABLE, and the file 2026-11-28-other.md it made could not be taken away again"), kept)
+  }
+
+  @Test
+  fun `a folder put in the place of the thread's folder after the look is not the folder that was looked at`(@TempDir tmp: Path) {
+    val folder = Files.createDirectories(tmp.resolve("work"))
+    val saved = savePlan(folder, "2026-11-28-links.md", "# Links\n", afterLook = {
+      Files.move(folder, tmp.resolve("work-moved"))
+      Files.createDirectories(folder)
+    }, beforeWrite = null)
+    assertEquals(PlanSaved.NotSaved(PLAN_LEAVES_FOLDER), saved)
+    assertEquals(emptyList<Path>(), Files.list(folder).use { it.toList() })
+    assertEquals(emptyList<Path>(), Files.list(tmp.resolve("work-moved")).use { it.toList() })
+  }
 }

@@ -92,4 +92,15 @@ class StatusBarTextTest {
     assertEquals(null, typeWord("Unknown", known = false))
     assertEquals(null, typeWord("  ", known = true))
   }
+
+  @Test
+  fun `a diff the Git log opened is said by the words of its tab, not by the platform's name for it`() {
+    assertEquals("Commit 1a2b3c4 · Parser.go", pageName("Repository Diff", "Commit 1a2b3c4 · Parser.go"))
+    // A page j3 has no words for keeps its name.
+    assertEquals("Repository Diff", pageName("Repository Diff", null))
+    assertEquals("Diff", pageName("Diff", " "))
+    // One part of the path, whatever the words hold.
+    assertEquals(listOf("j3", "Commit 1a2b3c4 · a∕b.go"),
+                 breadcrumb(Front.File("j3", "/work/j3", "/work/j3/" + pageName("Repository Diff", "Commit 1a2b3c4 · a/b.go")), home = "/Users/me"))
+  }
 }

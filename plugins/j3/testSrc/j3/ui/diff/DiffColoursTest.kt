@@ -49,4 +49,29 @@ class DiffColoursTest {
     // A side the user can write in keeps the file it has, or none: a stand-in that is only read would lock it.
     assertEquals(false, namesSide(highlightFile = false, typed = false, writable = true))
   }
+
+  @Test
+  fun `a side says by itself how it is coloured when its content, its file, or the type its stand-in was given says so`() {
+    // The content has a type that says something: whatever file there is.
+    assertEquals(true, sideTyped(contentSays = true, hasFile = false, standIn = false, given = null))
+    // No file, and a content that says nothing: j3 names it.
+    assertEquals(false, sideTyped(contentSays = false, hasFile = false, standIn = false, given = null))
+    // A file on a disk is coloured as that file.
+    assertEquals(true, sideTyped(contentSays = false, hasFile = true, standIn = false, given = null))
+    // A stand-in that was given no type is told by the platform from its name: it is not asked here.
+    assertEquals(true, sideTyped(contentSays = false, hasFile = true, standIn = true, given = null))
+    assertEquals(true, sideTyped(contentSays = false, hasFile = true, standIn = true, given = true))
+    // A stand-in that was given plain text, as the platform gives one for a name it does not know: j3 names it.
+    assertEquals(false, sideTyped(contentSays = false, hasFile = true, standIn = true, given = false))
+  }
+
+  @Test
+  fun `the commit of a preview of several files is the one all of them are of`() {
+    assertEquals("1a2b3c4d5e", oneRevision(listOf("1a2b3c4d5e")))
+    // A file that the commit removed has no right side of that commit: the others say it.
+    assertEquals("1a2b3c4d5e", oneRevision(listOf(null, "1a2b3c4d5e", "1a2b3c4d5e")))
+    assertEquals(null, oneRevision(listOf("1a2b3c4d5e", "ffff0000aa")))
+    assertEquals(null, oneRevision(listOf(null)))
+    assertEquals(null, oneRevision(emptyList()))
+  }
 }

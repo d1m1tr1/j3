@@ -131,23 +131,38 @@ private val WRITES_CONFIG = setOf("--add", "--unset", "--unset-all", "--replace-
 /**
  * Whether a git [command] started in [dir] with [environment] strays into the repository [around], or into the
  * checkout that repository is of: it works in that repository, unless it only asks whose folder it is in
- * ([asksOnly]); or it is given the objects or an index inside it, or files whose nearest repository it is, whatever
- * repository the command names.
+ * ([asksOnly]); or it is given objects, an index or a shared repository folder inside it or anywhere in its
+ * checkout, or files whose nearest repository it is, whatever repository the command names. Inside the checkout,
+ * what lies in a repository of the test's own or in the test's j3 [home] is the test's.
  */
-internal fun straysInto(around: Path, dir: Path, command: List<String>, environment: Map<String, String>): Boolean {
+internal fun straysInto(around: Path, dir: Path, command: List<String>, environment: Map<String, String>, home: Path? = testHome()): Boolean {
   val start = gitStart(dir, command)
   // A path of the environment is read from the folder the command runs in after its `-C`.
-  fun at(path: String): Path = real(start.from.resolve(path))
+  // By its real folders as far as they exist: an index that is yet to be made lies where its folder really is.
+  fun at(path: String): Path {
+    val asked = start.from.resolve(path).toAbsolutePath().normalize()
+    var existing: Path? = asked
+    while (existing != null && !Files.exists(existing)) existing = existing.parent
+    return if (existing == null || existing == asked) real(asked) else real(existing).resolve(existing.relativize(asked))
+  }
   fun inRepository(path: Path) = path.startsWith(around)
   // Files are those of the checkout around when the nearest repository above them is that one: a repository of the
   // test's own that lies inside the checkout has its own files.
   // And they lie in that checkout itself: a temporary folder that only finds the repository through a link above it is not of it.
   fun filesOfAround(path: Path) = around.parent?.let { path.startsWith(it) } == true && repositoryOf(path, listOf("git"), emptyMap()) == around
-  if (environment["GIT_OBJECT_DIRECTORY"]?.let { inRepository(at(it)) } == true) return true
-  if (environment["GIT_INDEX_FILE"]?.let { inRepository(at(it)) } == true) return true
+  // Anywhere inside the checkout around, not only under its `.git`: but not what lies in a repository of the test's
+  // own there, nor in the j3 home of the test, which holds j3's own index.
+  val ownHome = home?.let { real(it) }
+  fun inCheckout(path: Path) = inRepository(path) || (ownHome == null || !path.startsWith(ownHome)) && filesOfAround(path)
+  if (environment["GIT_OBJECT_DIRECTORY"]?.let { inCheckout(at(it)) } == true) return true
+  if (environment["GIT_INDEX_FILE"]?.let { inCheckout(at(it)) } == true) return true
+  if (environment["GIT_COMMON_DIR"]?.let { inCheckout(at(it)) } == true) return true
   if ((start.workTree ?: environment["GIT_WORK_TREE"])?.let { filesOfAround(at(it)) } == true) return true
   return !asksOnly(command) && repositoryOf(dir, command, environment) == around
 }
+
+/** The j3 home of the test that runs now, as the tests set it; null when none is set. */
+private fun testHome(): Path? = System.getProperty("j3.home")?.takeIf { it.isNotEmpty() }?.let { Path.of(it) }
 
 /** The tests that are guarded at this moment, each with the repository around it and what strayed into it. */
 private val guarded = java.util.concurrent.CopyOnWriteArrayList<Pair<Path, MutableList<String>>>()

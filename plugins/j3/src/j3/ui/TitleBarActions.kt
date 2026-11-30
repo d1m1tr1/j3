@@ -380,6 +380,9 @@ internal class J3NewThreadBarAction : DumbAwareAction(), CustomComponentAction {
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
     val button = component as? BarButton ?: return
+    // The bar this button is on is the run widget's bar, and this button is always drawn: so the bar is known before
+    // the first thread of the window is in front, and is asked at once when that thread's widget is to come.
+    com.intellij.openapi.actionSystem.ActionToolbar.findToolbarBy(button)?.let { runToolbars += it }
     button.isVisible = presentation.isVisible
     // The key as the keymap has it now.
     val key = ActionManager.getInstance().getAction("j3.NewThread")?.let { KeymapUtil.getFirstKeyboardShortcutText(it) }.orEmpty()

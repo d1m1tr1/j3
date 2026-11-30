@@ -153,11 +153,36 @@ class CheckpointTestingTest {
     val home = Files.createDirectories(outer.resolve("tmp/home/scratch"))
     val around = outer.resolve(".git")
     val pinned = listOf("git", "--git-dir=${own.resolve(".git")}")
-    assertFalse(straysInto(around, own, pinned + listOf("--work-tree=$own", "add", "-A"), mapOf("GIT_INDEX_FILE" to home.resolve("index").toString())))
-    assertFalse(straysInto(around, own, pinned + "write-tree", mapOf("GIT_WORK_TREE" to own.toString(), "GIT_INDEX_FILE" to home.resolve("index").toString())))
+    val testHome = outer.resolve("tmp/home")
+    assertFalse(straysInto(around, own, pinned + listOf("--work-tree=$own", "add", "-A"), mapOf("GIT_INDEX_FILE" to home.resolve("index").toString()), testHome))
+    assertFalse(straysInto(around, own, pinned + "write-tree", mapOf("GIT_WORK_TREE" to own.toString(), "GIT_INDEX_FILE" to home.resolve("index").toString()), testHome))
     // The files of the checkout around, from a folder of it that is no repository of its own, are not.
     assertTrue(straysInto(around, own, pinned + listOf("checkout-index", "-a"), mapOf("GIT_WORK_TREE" to outer.resolve("tmp/home").toString())))
     assertTrue(straysInto(around, own, pinned + "write-tree", mapOf("GIT_INDEX_FILE" to around.resolve("j3-index").toString())))
+  }
+
+  @Test
+  fun `an index, objects or a shared repository folder anywhere in the checkout around fail the test, not only under its dot-git`(@TempDir tmp: Path) {
+    val outer = gitRepo(tmp.toRealPath().resolve("outer"))
+    val own = gitRepo(tmp.toRealPath().resolve("own"))
+    val inside = gitRepo(outer.resolve("tmp/own"))
+    val testHome = Files.createDirectories(outer.resolve("tmp/home"))
+    Files.createDirectories(outer.resolve("src"))
+    val around = outer.resolve(".git")
+    val pinned = listOf("git", "--git-dir=${own.resolve(".git")}")
+    fun strays(command: List<String>, environment: Map<String, String>) = straysInto(around, own, command, environment, testHome)
+    assertTrue(strays(pinned + "write-tree", mapOf("GIT_INDEX_FILE" to outer.resolve("src/j3-index").toString())))
+    assertTrue(strays(pinned + listOf("hash-object", "-w", "--stdin"), mapOf("GIT_OBJECT_DIRECTORY" to outer.resolve("objects").toString())))
+    assertTrue(strays(pinned + "status", mapOf("GIT_COMMON_DIR" to outer.resolve("src").toString())))
+    // Named from the folder the command runs in.
+    assertTrue(straysInto(around, outer.resolve("src"), pinned + "write-tree", mapOf("GIT_INDEX_FILE" to "j3-index"), testHome))
+    // And with no j3 home known, a folder of the checkout that only looks like one is the checkout's.
+    assertTrue(straysInto(around, own, pinned + "write-tree", mapOf("GIT_INDEX_FILE" to testHome.resolve("scratch/index").toString()), null))
+    // The test's own: its home, and a repository of its own inside the checkout; and anything outside the checkout.
+    assertFalse(strays(pinned + "write-tree", mapOf("GIT_INDEX_FILE" to testHome.resolve("scratch/index").toString())))
+    assertFalse(strays(pinned + "write-tree", mapOf("GIT_INDEX_FILE" to inside.resolve(".git/j3-index").toString(), "GIT_OBJECT_DIRECTORY" to inside.resolve(".git/objects").toString())))
+    assertFalse(strays(pinned + "status", mapOf("GIT_COMMON_DIR" to inside.resolve(".git").toString())))
+    assertFalse(strays(pinned + "write-tree", mapOf("GIT_INDEX_FILE" to own.resolve("index").toString(), "GIT_OBJECT_DIRECTORY" to own.resolve(".git/objects").toString())))
   }
 
   @Test

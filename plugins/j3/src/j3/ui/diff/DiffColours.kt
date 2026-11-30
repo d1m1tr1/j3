@@ -34,6 +34,18 @@ private val WINDOWS_PATH = Regex("^[A-Za-z]:\\\\")
  */
 fun namesSide(highlightFile: Boolean, typed: Boolean, writable: Boolean): Boolean = !highlightFile && !typed && !writable
 
+/**
+ * Whether a side of a diff says by itself how it is coloured: its content has a type that says something
+ * ([contentSays]), or it has a file ([hasFile]) that is one on a disk, or a stand-in ([standIn]) that was given no
+ * type at all ([given] is null: the platform tells it from its name) or one that says something ([given] is true).
+ * A stand-in that was given a type that says nothing ([given] is false) is not typed, nor is a side with no file.
+ */
+fun sideTyped(contentSays: Boolean, hasFile: Boolean, standIn: Boolean, given: Boolean?): Boolean =
+  contentSays || (hasFile && (!standIn || given != false))
+
+/** The one revision that [revisions] name, those that name none left out: null when they name several, or none. */
+fun oneRevision(revisions: List<String?>): String? = revisions.filterNotNull().distinct().singleOrNull()
+
 /** Whether [type] says nothing about how a text is coloured: none, plain text, or a type nobody knows. */
 private fun saysNothing(type: FileType?): Boolean = type == null || type == FileTypes.PLAIN_TEXT || type == UnknownFileType.INSTANCE
 
@@ -59,7 +71,7 @@ internal fun nameToColourBy(content: DocumentContent): String? {
   // Only the type a stand-in file was given is looked at: asking a file for its type tells it from its name, which
   // may wait for the grammars to be read, and this runs on the UI thread. A stand-in that was given no type is
   // told by the platform itself, from its name.
-  val typed = !saysNothing(content.contentType) || (had != null && (had !is LightVirtualFile || had.assignedFileType.let { it == null || !saysNothing(it) }))
+  val typed = sideTyped(!saysNothing(content.contentType), had != null, had is LightVirtualFile, (had as? LightVirtualFile)?.assignedFileType?.let { !saysNothing(it) })
   if (!namesSide(content.highlightFile?.isValid == true, typed, content.document.isWritable)) return null
   return highlightAs(had?.name ?: content.getUserData(com.intellij.diff.util.DiffUserDataKeysEx.FILE_NAME) ?: return null).takeIf { it.isNotEmpty() }
 }
@@ -159,16 +171,28 @@ fun logDiffTitle(platformName: String, revision: String?): String? {
   return if (file.isEmpty()) commit else "$commit · $file"
 }
 
-/** Names the tab of a diff the Git log opened as j3 names its own diff tabs ([logDiffTitle]). Reads what the tab holds, and nothing else. */
+/**
+ * The title of [file]'s tab in j3's words when it is a diff the Git log opened ([logDiffTitle]); null for any other
+ * tab. The commit is the one the right side of the diff in front is of; for the log's preview that shows every file
+ * of a commit under each other, the one all the files that are read by now are of. Reads what the tab holds, and
+ * nothing else. On the UI thread.
+ */
+internal fun logDiffTitleOf(project: com.intellij.openapi.project.Project, file: com.intellij.openapi.vfs.VirtualFile): String? {
+  if (file !is com.intellij.diff.editor.DiffVirtualFileWithTabName || !j3.workspace.J3Workspace.isWorkspace(project)) return null
+  val editors = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).getEditorList(file)
+  val name = file.getEditorTabName(project, editors) ?: return null
+  if (!name.startsWith(LOG_DIFF)) return null
+  val viewers = editors.filterIsInstance<com.intellij.diff.editor.DiffEditorViewerFileEditor>().map { it.editorViewer }
+  val one = viewers.filterIsInstance<com.intellij.diff.impl.DiffRequestProcessor>().firstOrNull()?.activeRequest
+  val requests = if (one != null) listOf(one) else viewers.filterIsInstance<com.intellij.diff.tools.combined.CombinedDiffComponentProcessorImpl>().firstOrNull()?.let { combined ->
+    // Read while the files are still being read elsewhere: a list that changes under the reading says nothing yet.
+    try { combined.model.getLoadedRequests() } catch (_: ConcurrentModificationException) { emptyList() }
+  }.orEmpty()
+  val revision = oneRevision(requests.filterIsInstance<ContentDiffRequest>().map { it.contents.lastOrNull()?.getUserData(com.intellij.diff.DiffVcsDataKeys.REVISION_INFO)?.second?.asString() })
+  return logDiffTitle(name, revision)
+}
+
+/** Names the tab of a diff the Git log opened as j3 names its own diff tabs ([logDiffTitle]). */
 internal class LogDiffTitleProvider : com.intellij.openapi.fileEditor.impl.EditorTabTitleProvider, com.intellij.openapi.project.DumbAware {
-  override fun getEditorTabTitle(project: com.intellij.openapi.project.Project, file: com.intellij.openapi.vfs.VirtualFile): String? {
-    if (file !is com.intellij.diff.editor.DiffVirtualFileWithTabName || !j3.workspace.J3Workspace.isWorkspace(project)) return null
-    val editors = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project).getEditorList(file)
-    val name = file.getEditorTabName(project, editors) ?: return null
-    if (!name.startsWith(LOG_DIFF)) return null
-    val request = editors.filterIsInstance<com.intellij.diff.editor.DiffEditorViewerFileEditor>().map { it.editorViewer }
-      .filterIsInstance<com.intellij.diff.impl.DiffRequestProcessor>().firstOrNull()?.activeRequest as? ContentDiffRequest
-    val revision = request?.contents?.lastOrNull()?.getUserData(com.intellij.diff.DiffVcsDataKeys.REVISION_INFO)?.second?.asString()
-    return logDiffTitle(name, revision)
-  }
+  override fun getEditorTabTitle(project: com.intellij.openapi.project.Project, file: com.intellij.openapi.vfs.VirtualFile): String? = logDiffTitleOf(project, file)
 }
