@@ -16,8 +16,10 @@ sealed interface MarkdownPart {
   data class Code(val language: String, val code: String) : MarkdownPart
 }
 
-/** What a picture is drawn as: the words that stand for it ([alt]), or its [address] when it has none. */
-fun pictureWords(alt: String, address: String): String = alt.trim().ifEmpty { address.trim() }.ifEmpty { "picture" }
+/** What a picture is drawn as: the words that stand for it ([alt]), or its [address] when it has none that can be seen. */
+fun pictureWords(alt: String, address: String): String =
+  // Words that are not drawn whole, a character nobody sees among them, are no words: the address is said.
+  alt.trim().takeIf { it.isNotEmpty() && showsWhole(it) } ?: address.trim().ifEmpty { "picture" }
 
 /** The words of [node] and of what it holds, without their marks. */
 private fun wordsOf(node: org.commonmark.node.Node): String {

@@ -132,5 +132,8 @@ class MarkdownPartsTest {
     assertEquals("http://example.invalid/a.png", pictureWords("", "http://example.invalid/a.png"))
     assertEquals("http://example.invalid/a.png", pictureWords("  ", " http://example.invalid/a.png "))
     assertEquals("picture", pictureWords("", ""))
+    // Words nobody can see are no words: the address is said.
+    assertEquals("http://example.invalid/a.png", pictureWords("\u200B", "http://example.invalid/a.png"))
+    assertEquals("http://example.invalid/a.png", pictureWords("a\u202Eb", "http://example.invalid/a.png"))
   }
 }
