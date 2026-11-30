@@ -76,7 +76,7 @@ private const val WORD_MAX = 13
 private const val LIST_BACK = 64
 
 /** The words of the language after which a bracket opens a list and not a subscript. */
-private val BEFORE_A_LIST = setOf("yield", "from", "return", "echo", "print", "and", "or", "xor", "as", "case", "throw", "else", "do", "in", "instanceof", "clone", "await")
+private val BEFORE_A_LIST = setOf("yield", "from", "return", "echo", "print", "and", "or", "xor", "as", "case", "throw", "else", "do", "in", "instanceof", "clone", "await", "include", "include_once", "require", "require_once", "new", "elseif", "if", "while", "for", "foreach", "switch", "match", "fn", "use", "global", "static", "const", "default", "finally", "try", "catch")
 
 /** One open bracket while walking. For a class body its [owner]; for a function body the [names] it has and where its locals end. */
 private class Frame(
@@ -686,7 +686,7 @@ private class PhpFile(private val text: String) {
     if (known != null) {
       if (known >= 0) {
         // Given another value: unless that is of the type it had, the type is no longer known.
-        if (assigned && !inArrow && decls[known].type != given) decls[known] = decls[known].copy(type = null)
+        if ((assigned || element) && !inArrow && (element || decls[known].type != given)) decls[known] = decls[known].copy(type = null)
         return
       }
       // Taken in by a closure: it is the one around the closure until the closure gives it a value of its own.

@@ -133,6 +133,9 @@ class NavModelsTest {
     assertEquals(4_000, ANSWER_SHOWN_MILLIS)
     val dotted = target("/p/api", "a.go", "x", 1, "x := \" · \"", SymbolKind.VARIABLE, null)
     assertEquals(listOf(Part("x := \" · \"", mono = true), Part(" · a.go:1", dim = true)), hoverParts(dotted, "/p/api"), "cut at the last dot, which is the place's")
+    val odd = target("/p/api", "dir · copy/a.go", "x", 1, "x := 1", SymbolKind.VARIABLE, null)
+    assertEquals(listOf(Part("x := 1", mono = true), Part(" · dir · copy/a.go:1", dim = true)), hoverParts(odd, "/p/api"), "a dot in the path is the path's")
+    assertEquals(j3.code.hoverText(odd, "/p/web"), hoverParts(odd, "/p/web").joinToString("") { it.text })
   }
 
   @Test
@@ -216,6 +219,8 @@ class NavModelsTest {
     val empty = UsageResult("legacyResolve", null, emptyList(), 0, 0, 0, false)
     assertEquals(listOf(Part("No usages of ", dim = true), Part("legacyResolve", mono = true), Part(" in this project", dim = true)), usagesEmptyParts(empty))
     assertEquals(usagesEmptyLine(empty), usagesEmptyParts(empty).joinToString("") { it.text })
+    val of = UsageResult("of", null, emptyList(), 0, 0, 0, false)
+    assertEquals(listOf(Part("No usages of ", dim = true), Part("of", mono = true), Part(" in this project", dim = true)), usagesEmptyParts(of), "the name, not a word of the sentence")
     assertEquals("Usages of legacyResolve\nNo usages of legacyResolve in this project\n", usagesMessage(empty, "/p/api"))
     val message = usagesMessage(result, "/p/api").lines()
     assertEquals("Usages of Store.Resolve (10 certain · 1 by name · 3 files)", message[0])

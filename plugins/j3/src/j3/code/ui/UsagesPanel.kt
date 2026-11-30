@@ -27,7 +27,7 @@ private class UsagesHead(private val look: NavLook, private val onAdd: () -> Uni
   var result: UsageResult? = null
     set(value) {
       field = value
-      getAccessibleContext().accessibleName = value?.let { usagesTitleParts(it).joinToString("") { part -> part.text } + " " + usagesCounts(it) }
+      getAccessibleContext().accessibleName = value?.let { (usagesTitleParts(it).joinToString("") { part -> part.text } + " " + usagesCounts(it)).trim() + " · " + ADD_TO_MESSAGE }
       repaint()
     }
   private var over = false
@@ -53,11 +53,25 @@ private class UsagesHead(private val look: NavLook, private val onAdd: () -> Uni
       }
 
       override fun mouseClicked(e: MouseEvent) {
-        if (button().contains(e.point) && enabled()) onAdd()
+        if (javax.swing.SwingUtilities.isLeftMouseButton(e) && button().contains(e.point) && enabled()) onAdd()
       }
     }
     addMouseListener(mouse)
     addMouseMotionListener(mouse)
+    // The button is the one thing of the head the keys can reach: Tab comes here, ⏎ and Space press it.
+    isFocusable = true
+    addKeyListener(object : KeyAdapter() {
+      override fun keyPressed(e: KeyEvent) {
+        if ((e.keyCode == KeyEvent.VK_ENTER || e.keyCode == KeyEvent.VK_SPACE) && enabled()) {
+          onAdd()
+          e.consume()
+        }
+      }
+    })
+    addFocusListener(object : java.awt.event.FocusAdapter() {
+      override fun focusGained(e: java.awt.event.FocusEvent) = repaint()
+      override fun focusLost(e: java.awt.event.FocusEvent) = repaint()
+    })
   }
 
   /** A list with nothing in it has nothing to add. */
@@ -73,7 +87,7 @@ private class UsagesHead(private val look: NavLook, private val onAdd: () -> Uni
     val parts = result?.let { usagesTitleParts(it) } ?: emptyList()
     val counts = result?.let { usagesCounts(it) } ?: ""
     val width = look.px(12) + partsWidth(look, parts) + look.px(10) + look.width(look.words(), counts) + look.px(10) + button().width + look.px(12)
-    return Dimension(width, 2 * look.px(6) + look.px(18) + 2 + 1)
+    return Dimension(width, 2 * look.px(6) + button().height + 1)
   }
 
   override fun paintComponent(graphics: Graphics) {
@@ -96,7 +110,7 @@ private class UsagesHead(private val look: NavLook, private val onAdd: () -> Uni
       g.drawString(fitted(look, g.font, usagesCounts(shown), room - at), at, line)
       g.clip = clip
       if (over) g.fillRound(look.color(NavShades.rowUnder), box.x, box.y, box.width, box.height, look.px(6))
-      g.lineRound(look.color(NavShades.buttonLine), box.x, box.y, box.width, box.height, look.px(6))
+      g.lineRound(look.color(if (isFocusOwner && enabled()) NavShades.link else NavShades.buttonLine), box.x, box.y, box.width, box.height, look.px(6))
       g.font = look.words()
       g.color = look.color(if (enabled()) NavShades.text else NavShades.quiet)
       g.drawString(ADD_TO_MESSAGE, box.x + 1 + look.px(8), baseline(look, box.y + 1 + look.px(1)))
@@ -137,6 +151,7 @@ private class UsageRowsView(private val look: NavLook, private val onOpen: (Usag
       }
 
       override fun mouseClicked(e: MouseEvent) {
+        if (!javax.swing.SwingUtilities.isLeftMouseButton(e)) return
         requestFocusInWindow()
         val row = rowAt(e.y)
         if (row >= 0 && usageRowTaken(rows[row])) {
@@ -154,6 +169,7 @@ private class UsageRowsView(private val look: NavLook, private val onOpen: (Usag
           key != null -> {
             selected = usageMoved(rows, selected, key)
             if (selected >= 0) scrollRectToVisible(Rectangle(0, top(selected), width, heightOf(rows[selected])))
+            say()
             repaint()
           }
           e.keyCode == KeyEvent.VK_ENTER && selected >= 0 -> act(selected)
@@ -162,6 +178,15 @@ private class UsageRowsView(private val look: NavLook, private val onOpen: (Usag
         e.consume()
       }
     })
+  }
+
+  /** The row the keys are on in words, for a reader of the screen. */
+  private fun say() {
+    getAccessibleContext().accessibleDescription = when (val row = rows.getOrNull(selected)) {
+      is UsageRow.Hit -> "${row.hit.relative}:${row.hit.line} ${row.hit.text}"
+      is UsageRow.More -> row.text
+      else -> null
+    }
   }
 
   fun show(result: UsageResult, ownRoot: String?) {
@@ -238,7 +263,7 @@ private class UsageRowsView(private val look: NavLook, private val onOpen: (Usag
     val code = getFontMetrics(look.code())
     val text = hit.text
     val from = hit.match.first.coerceIn(0, text.length)
-    val to = (hit.match.last + 1).coerceIn(from, text.length)
+    val to = (hit.match.last.toLong() + 1).coerceIn(from.toLong(), text.length.toLong()).toInt()
     val before = text.substring(0, from)
     val name = text.substring(from, to)
     val pad = look.px(2)
@@ -297,7 +322,11 @@ private class UsageRowsView(private val look: NavLook, private val onOpen: (Usag
               g.color = look.color(NavShades.faint)
               g.drawString(number, look.px(26 + 34) - look.width(look.code(), number), line)
               val x = look.px(26 + 34 + 12)
+              // Nothing of a line runs through the padding at the end, however long what stands before the name is.
+              val whole = g.clip
+              g.clipRect(x, y, width - look.px(10) - x, height)
               drawHit(g, row.hit, x, line, width - look.px(10) - x)
+              g.clip = whole
             }
             is UsageRow.More -> {
               g.font = look.words()

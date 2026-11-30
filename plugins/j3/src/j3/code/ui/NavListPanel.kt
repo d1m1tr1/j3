@@ -56,6 +56,7 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
       }
 
       override fun mouseClicked(e: MouseEvent) {
+        if (!javax.swing.SwingUtilities.isLeftMouseButton(e)) return
         val row = rowAt(e.y)
         if (row >= 0) onPick(row)
       }
@@ -71,6 +72,12 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
       turn.consume()
     }
     first = listWindow(0, selected, list.rows.size)
+    say()
+  }
+
+  /** The picked row in words, for a reader of the screen: the list's name is its title. */
+  private fun say() {
+    getAccessibleContext().accessibleDescription = list.rows.getOrNull(selected)?.let { row -> listOf(row.kind, row.text.trim(), row.middle, row.place).filter { it.isNotEmpty() }.joinToString(" ") }
   }
 
   fun show(list: NavList, selected: Int) {
@@ -79,6 +86,7 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
     this.selected = selected
     first = listWindow(first, selected, list.rows.size)
     getAccessibleContext().accessibleName = list.title
+    say()
     if (resized) revalidate()
     repaint()
   }
@@ -132,12 +140,14 @@ class NavListPanel(private val look: NavLook, private var list: NavList, private
         g.color = look.color(NavShades.dim)
         g.drawString(row.kind, left + look.px(10), line)
         val code = look.code()
-        val placeWidth = look.width(code, row.place)
+        // A place longer than half the row is cut at its start, so the declaration keeps its room.
+        val place = fittedTail(look, code, row.place, (inner - look.px(10 + 34 + 10 + 10 + 10)) / 2)
+        val placeWidth = look.width(code, place)
         val placeAt = left + inner - look.px(10) - placeWidth
         val textAt = left + look.px(10 + 34 + 10)
         g.font = look.code()
         g.color = look.color(NavShades.quiet)
-        g.drawString(row.place, placeAt, line)
+        g.drawString(place, placeAt, line)
         g.color = look.color(NavShades.text)
         val text = fitted(look, code, row.text, placeAt - look.px(10) - textAt)
         g.drawString(text, textAt, line)

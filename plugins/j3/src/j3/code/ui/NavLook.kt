@@ -146,6 +146,20 @@ internal fun fitted(look: NavLook, font: Font, text: String, width: Int): String
   return if (low == 0 && look.width(font, dots) > width) "" else text.substring(0, low).trimEnd() + dots
 }
 
+/** [text] cut with `…` at its start so that it is no wider than [width]: of a path the end is what tells. */
+internal fun fittedTail(look: NavLook, font: Font, text: String, width: Int): String {
+  if (width <= 0) return ""
+  if (look.width(font, text) <= width) return text
+  val dots = "…"
+  var low = 0
+  var high = text.length
+  while (low < high) {
+    val middle = (low + high + 1) ushr 1
+    if (look.width(font, dots + text.substring(text.length - middle)) <= width) low = middle else high = middle - 1
+  }
+  return if (low == 0 && look.width(font, dots) > width) "" else dots + text.substring(text.length - low)
+}
+
 /** Where the words of a line box [box] high that begins at [top] stand: all fonts of one row stand on the line of the words' own font. */
 internal fun JComponent.baseline(look: NavLook, top: Int, box: Int = 18): Int {
   val metrics = getFontMetrics(look.words())

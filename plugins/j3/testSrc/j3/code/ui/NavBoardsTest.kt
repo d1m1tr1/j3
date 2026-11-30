@@ -73,6 +73,7 @@ class NavBoardsTest {
     val content = candidatesContent(Resolution.Candidates("Get", targets, 3), "/p", boardLook(), { opened += it.relative }, { cancelled++ })
     assertTrue(content.isFocusable)
     assertEquals("In other build variants: Get · 3", content.accessibleContext.accessibleName, "one name in three files of one folder")
+    assertEquals("func func Get() a.go:1", content.accessibleContext.accessibleDescription, "the picked row is said")
     press(content, KeyEvent.VK_ENTER)
     press(content, KeyEvent.VK_DOWN)
     press(content, KeyEvent.VK_DOWN)
@@ -136,10 +137,38 @@ class NavBoardsTest {
     drawNavPart(panel, boardLook(), width = 500, height = 200)
     val head = panel.getComponent(0) as JComponent
     val at = java.awt.Point(head.width - 30, head.height / 2)
-    val click = java.awt.event.MouseEvent(head, java.awt.event.MouseEvent.MOUSE_CLICKED, 0, 0, at.x, at.y, 1, false)
+    val click = java.awt.event.MouseEvent(head, java.awt.event.MouseEvent.MOUSE_CLICKED, 0, 0, at.x, at.y, 1, false, java.awt.event.MouseEvent.BUTTON1)
     for (listener in head.mouseListeners) listener.mouseClicked(click)
     assertEquals(listOf(usagesMessage(result, "/p")), added)
-    assertTrue(added.single().startsWith("Usages of Store.Resolve (4 certain · 0 by name · 1 file)\na.go:10  s.Resolve(1)\n"))
+    val right = java.awt.event.MouseEvent(head, java.awt.event.MouseEvent.MOUSE_CLICKED, 0, java.awt.event.InputEvent.BUTTON3_DOWN_MASK, at.x, at.y, 1, true, java.awt.event.MouseEvent.BUTTON3)
+    for (listener in head.mouseListeners) listener.mouseClicked(right)
+    assertEquals(1, added.size, "the other button of the mouse adds nothing")
+    assertTrue(head.isFocusable, "the keys reach Add to message")
+    press(head, KeyEvent.VK_ENTER)
+    press(head, KeyEvent.VK_SPACE)
+    assertEquals(3, added.size)
+    assertTrue(head.accessibleContext.accessibleName.endsWith("Add to message"), head.accessibleContext.accessibleName)
+    press(list, KeyEvent.VK_HOME)
+    assertEquals("a.go:10 s.Resolve(1)", list.accessibleContext.accessibleDescription, "the usage the keys are on is said")
+    assertTrue(added.first().startsWith("Usages of Store.Resolve (4 certain · 0 by name · 1 file)\na.go:10  s.Resolve(1)\n"))
+  }
+
+  @Test
+  fun `a place too long for its row is cut at its start, and the sizes are the boards'`() {
+    val look = boardLook()
+    val long = "a/very/deep/" + "folder/".repeat(40) + "store.go:88"
+    val cut = fittedTail(look, look.code(), long, 200)
+    assertTrue(cut.startsWith("…") && cut.endsWith("store.go:88"), cut)
+    assertTrue(look.width(look.code(), cut) <= 200)
+    assertEquals("store.go:88", fittedTail(look, look.code(), "store.go:88", 200))
+    assertEquals("", fittedTail(look, look.code(), long, 0))
+    val ready = j3.code.IndexStatus("/p/x", j3.code.IndexPhase.READY)
+    assertEquals(380 + 2 * 12 + 2, indexHoverContent(ready, look)!!.preferredSize.width, "380 wide inside its padding and its line")
+    val reading = j3.code.IndexStatus("/p/x", j3.code.IndexPhase.INDEXING, first = true, done = 1, total = 2)
+    assertEquals(look.width(look.words(12), "Indexing code · 1 of 2 files") + 14 + 70, indexBarContent(reading, look)!!.preferredSize.width, "the bar stands 14 from the words")
+    val panel = UsagesPanel(look, {}, {})
+    panel.show(UsageResult("x", null, emptyList(), 0, 0, 0, false), "/p")
+    assertEquals(6 + 22 + 6 + 1, (panel.getComponent(0) as JComponent).preferredSize.height, "the head is as high as its button and its padding")
   }
 
   @Test

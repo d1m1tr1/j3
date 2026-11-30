@@ -26,6 +26,7 @@ import j3.code.moreInFile
 import j3.code.outlineFilter
 import j3.code.outlineTitle
 import j3.code.outsideLine
+import j3.code.placeOf
 import j3.code.stillIndexingLine
 import j3.code.usagesCutLine
 import j3.code.usagesEmptyLine
@@ -161,8 +162,11 @@ fun notFoundParts(): List<Part> {
 /** The hover line (board `Structure`, 3): the declaration's line in the code font, then ` · store/store.go:63`, quieter. */
 fun hoverParts(target: Target, ownRoot: String? = null): List<Part> {
   val whole = hoverText(target, ownRoot)
-  val cut = whole.lastIndexOf(" · ")
-  return if (cut < 0) listOf(Part(whole, mono = true)) else listOf(Part(whole.substring(0, cut), mono = true), Part(whole.substring(cut), dim = true))
+  // The place is the end of the line and is known by itself: a dot in the declaration or in the path cuts nothing.
+  val place = placeOf(target)
+  val repository = if (ownRoot != null && ownRoot != target.root) target.root.trimEnd('/').substringAfterLast('/') + " › " else ""
+  val tail = " · $repository$place"
+  return if (!whole.endsWith(tail)) listOf(Part(whole, mono = true)) else listOf(Part(whole.removeSuffix(tail), mono = true), Part(tail, dim = true))
 }
 
 /** What the status bar shows of a root's index: the [text], how far the reading is ([percent]; null when no bar is drawn), and whether it is a warning ([warn]). */
@@ -208,8 +212,11 @@ fun usagesTitleParts(result: UsageResult): List<Part> {
 /** What stands in place of an empty list, the name in the code font and as loud as text. */
 fun usagesEmptyParts(result: UsageResult): List<Part> {
   val whole = usagesEmptyLine(result)
-  val at = whole.indexOf(result.name)
-  if (at < 0 || result.name.isEmpty()) return listOf(Part(whole, dim = true))
+  // The name stands where the sentence without it parts: a name that is a word of the sentence is still the name.
+  val bare = usagesEmptyLine(result.copy(name = ""))
+  var at = 0
+  while (at < bare.length && at < whole.length && bare[at] == whole[at]) at++
+  if (result.name.isEmpty() || !whole.startsWith(result.name, at)) return listOf(Part(whole, dim = true))
   return listOf(Part(whole.substring(0, at), dim = true), Part(result.name, mono = true), Part(whole.substring(at + result.name.length), dim = true))
 }
 

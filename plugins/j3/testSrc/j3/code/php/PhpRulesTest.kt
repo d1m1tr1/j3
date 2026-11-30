@@ -444,6 +444,12 @@ class PhpRulesTest {
     assertEquals("a.php:3", place(click(first, "a.php", "m(16)", "m")))
     val yielded = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => (yield [${d}x] = [new A]) ? ${d}x->m(17) : null;\n")
     assertTrue(click(yielded, "a.php", "m(17)", "m") is Resolution.Candidates, "a list after a word of the language is a list, not a place counted by something")
+    val included = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => [(include [${d}x] = [new A]), ${d}x->m(18)];\n")
+    assertTrue(click(included, "a.php", "m(18)", "m") is Resolution.Candidates)
+    val plain = mapOf("a.php" to "${classes}function f(B ${d}x) { [${d}x] = [new A]; ${d}x->m(19); }\n")
+    assertTrue(click(plain, "a.php", "m(19)", "m") is Resolution.Candidates, "a function's own parameter taken apart loses its type as an arrow function's does")
+    val read = mapOf("a.php" to "${classes}function g(B ${d}x) { ${d}y = [${d}x, 1]; ${d}x->m(20); }\n")
+    assertEquals("a.php:3", place(click(read, "a.php", "m(20)", "m")))
     val called = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ([${d}y, ${d}z[key([${d}x])]] = [1, 2]) ? ${d}x->m(10) : null;\n")
     assertEquals("a.php:3", place(click(called, "a.php", "m(10)", "m")))
   }

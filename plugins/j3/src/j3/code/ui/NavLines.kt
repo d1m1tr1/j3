@@ -46,7 +46,7 @@ private class IndexBarView(private val look: NavLook, private val bar: IndexBar)
 
   private val textWidth: Int get() = look.width(look.words(12), bar.text)
 
-  override fun getPreferredSize(): Dimension = Dimension(textWidth + (if (bar.percent == null) 0 else look.px(4 + 70)), look.px(18))
+  override fun getPreferredSize(): Dimension = Dimension(textWidth + (if (bar.percent == null) 0 else look.px(14 + 70)), look.px(18))
 
   override fun paintComponent(graphics: Graphics) {
     val g = graphics.smooth()
@@ -56,7 +56,7 @@ private class IndexBarView(private val look: NavLook, private val bar: IndexBar)
       val line = baseline(look, (height - look.px(18)) / 2)
       g.drawString(bar.text, 0, line)
       val percent = bar.percent ?: return
-      val x = textWidth + look.px(4)
+      val x = textWidth + look.px(14)
       // The bar stands a little above the line the words stand on, as the board has it.
       val y = line - look.px(2) - look.px(4)
       g.fillRound(look.color(NavShades.line), x, y, look.px(70), look.px(4), look.px(2))
@@ -86,7 +86,8 @@ private class LinesBox(
   }
 
   override fun getPreferredSize(): Dimension {
-    val width = fixedWidth?.let { look.px(it) } ?: ((lines.maxOfOrNull { partsWidth(look, it) } ?: 0) + 2 * look.px(padX) + 2)
+    // A width that is given is that of what is inside: the padding and the line stand round it.
+    val width = (fixedWidth?.let { look.px(it) } ?: (lines.maxOfOrNull { partsWidth(look, it) } ?: 0)) + 2 * look.px(padX) + 2
     return Dimension(width, 2 * look.px(padY) + lines.size * look.px(18) + (lines.size - 1).coerceAtLeast(0) * look.px(gap) + 2)
   }
 
