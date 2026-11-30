@@ -50,6 +50,8 @@ class RunGuardTest {
     val (exit, printed) = start(run, temp)
     assertEquals(7 to "j3-marker", exit to printed.trim())
     assertEquals(folder.toString(), Files.readString(folder.resolve("here.txt")).trim())
+    // Which folder it is: its disk and its number there.
+    assertTrue(Regex("\\d+:\\d+").matches(folderIdentity(folder)!!), folderIdentity(folder))
     assertFalse(Files.exists(file))
     assertFalse(nothingRan(exit, Files.exists(file), folderProven = true))
   }

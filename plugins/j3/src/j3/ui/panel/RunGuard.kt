@@ -23,7 +23,7 @@ const val RUN_FILE_KEPT_MS = 10 * 60_000L
 
 /**
  * The guard, in the words of `/bin/sh`: j3's own, the same for every command. It goes to the folder that was looked
- * at and asks where it is, with every link resolved, and which folder it is, by its number on the disk: anywhere
+ * at and asks where it is, with every link resolved, and which folder it is, by the number of its disk and its number on it: anywhere
  * else, or in another folder that was put under the same name, it says so and ends with [RUN_GONE_EXIT], and the
  * file of the command is left. Then it reads the command from its file into a variable that is not exported,
  * removes the file, and becomes the user's shell with that command, started so that it reads no start-up file of
@@ -32,7 +32,7 @@ const val RUN_FILE_KEPT_MS = 10 * 60_000L
  * be read, or whose file stays, is not run. No single quote and no backslash: it is handed over in single quotes
  * by a shell that may be any.
  */
-const val RUN_GUARD = "unset c s; cd -- \"${'$'}$RUN_FOLDER_ENV\" 2>/dev/null && [ \"${'$'}(pwd -P)\" = \"${'$'}$RUN_FOLDER_ENV\" ] && set -- ${'$'}(ls -di . 2>/dev/null) && [ \"${'$'}1\" = \"${'$'}$RUN_INODE_ENV\" ] || { echo \"$RUN_GONE\"; exit $RUN_GONE_EXIT; }; " +
+const val RUN_GUARD = "unset c s; cd -- \"${'$'}$RUN_FOLDER_ENV\" 2>/dev/null && [ \"${'$'}(pwd -P)\" = \"${'$'}$RUN_FOLDER_ENV\" ] && [ \"${'$'}(stat -c %d:%i . 2>/dev/null || stat -f %d:%i . 2>/dev/null)\" = \"${'$'}$RUN_INODE_ENV\" ] || { echo \"$RUN_GONE\"; exit $RUN_GONE_EXIT; }; " +
                       "c=${'$'}(cat -- \"${'$'}$RUN_FILE_ENV\") || exit $RUN_UNREAD_EXIT; rm -f -- \"${'$'}$RUN_FILE_ENV\"; [ -e \"${'$'}$RUN_FILE_ENV\" ] && exit $RUN_UNREAD_EXIT; " +
                       "s=${'$'}$RUN_SHELL_ENV; unset $RUN_FOLDER_ENV $RUN_INODE_ENV $RUN_FILE_ENV $RUN_SHELL_ENV BASH_ENV ENV; " +
                       "case \"${'$'}{s##*/}\" in zsh) exec \"${'$'}s\" -f -c \"${'$'}c\";; bash|sh|dash|ksh) exec \"${'$'}s\" -c \"${'$'}c\";; fish) exec \"${'$'}s\" --no-config -c \"${'$'}c\";; *) exec /bin/sh -c \"${'$'}c\";; esac"
@@ -41,16 +41,23 @@ const val RUN_GUARD = "unset c s; cd -- \"${'$'}$RUN_FOLDER_ENV\" 2>/dev/null &&
 class GuardedRun(val argv: List<String>, val env: Map<String, String>)
 
 /**
- * What a terminal is started with to run the command kept in [commandFile] in [realFolder], the folder as it was
- * looked at, with every link resolved, and with the number [inode] it had then ([folderIdentity]). The user's [shell] is started as a login shell, which has the user's own
- * paths, and at once becomes `/bin/sh` with the guard ([RUN_GUARD]); `/bin/sh` where the user's shell is not known.
- * The platform may start the process in another folder than it is asked to, and it writes the words of the process
- * and its environment into its log: so the check of the folder is made by the process itself, right before the
- * command, and the command is in neither. It is only in the file.
+ * Which folder [folder] is, whatever it is called: the number of its disk and its number on that disk, as `stat`
+ * prints the two. Null when it is not there. Not for the UI thread.
  */
-/** Which folder [folder] is, whatever it is called: its number on its disk, as `ls -di` prints it. Null when it is not there. Not for the UI thread. */
-fun folderIdentity(folder: Path): String? = runCatching { Files.getAttribute(folder, "unix:ino", java.nio.file.LinkOption.NOFOLLOW_LINKS).toString() }.getOrNull()
+fun folderIdentity(folder: Path): String? = runCatching {
+  val attributes = Files.readAttributes(folder, "unix:dev,ino", java.nio.file.LinkOption.NOFOLLOW_LINKS)
+  "${attributes["dev"]}:${attributes["ino"]}"
+}.getOrNull()
 
+/**
+ * What a terminal is started with to run the command kept in [commandFile] in [realFolder], the folder as it was
+ * looked at, with every link resolved, and which folder it was then ([inode], of [folderIdentity]). The user's
+ * [shell] is started as a login shell, which has the user's own paths, and at once becomes `/bin/sh` with the guard
+ * ([RUN_GUARD]); `/bin/sh` where the user's shell is not known. The platform may start the process in another
+ * folder than it is asked to, and it writes the words of the process and its environment into its log: so the
+ * check of the folder is made by the process itself, right before the command, and the command is in neither. It
+ * is only in the file.
+ */
 fun guardedRun(shell: String?, realFolder: String, inode: String, commandFile: String): GuardedRun {
   val sh = shell?.takeIf { it.startsWith("/") && it.none(Char::isWhitespace) } ?: "/bin/sh"
   return GuardedRun(listOf(sh, "-l", "-c", "exec /bin/sh -c '$RUN_GUARD'"), mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to sh))
