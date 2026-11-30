@@ -520,6 +520,40 @@ class ThreadSessionQuestionTest {
   }
 
   @Test
+  fun `Answer and build that is cut off while the agent is told the mode leaves the thread planning`() = withTempHome {
+    agentTest { background ->
+      val connection = Asks(modeGate = CompletableDeferred())
+      val (f, turn, open) = planningWithARequest(background, connection)
+      val build = launch { f.session.answerAndBuild(open.key, mapOf("q" to listOf("a"))) }
+      withTimeout(10_000) { connection.modeReached.await() }
+      assertEquals(PermissionMode.FULL_ACCESS, f.thread().permissionMode)
+      build.cancelAndJoin()
+      // Not left in a mode that no answer went with.
+      assertEquals(PermissionMode.PLAN to PermissionMode.FULL_ACCESS, f.thread().permissionMode to f.thread().modeBeforePlan)
+      assertEquals(emptyList<Pair<String, Map<String, List<String>>?>>(), connection.answered.toList())
+      f.session.stop()
+      turn.join()
+    }
+  }
+
+  @Test
+  fun `an agent that never says whether it took the mode does not hold the question for ever`() = withTempHome {
+    agentTest { background ->
+      val connection = Asks(modeGate = CompletableDeferred())
+      val (f, turn, open) = planningWithARequest(background, connection)
+      f.session.buildSwitchWaitMs = 300
+      withTimeout(10_000) { f.session.answerAndBuild(open.key, mapOf("q" to listOf("a"))) }
+      // As for a mode it refused: the thread plans, the question is open and says so, and it can be answered or dismissed.
+      assertEquals(PermissionMode.PLAN to PermissionMode.FULL_ACCESS, f.thread().permissionMode to f.thread().modeBeforePlan)
+      assertEquals(BuildRefused(open.key, BUILD_REFUSED), f.session.buildRefused.value)
+      assertTrue(withTimeout(10_000) { f.session.answerQuestion(open.key, mapOf("q" to listOf("b"))) })
+      assertEquals(listOf<Pair<String, Map<String, List<String>>?>>("q1" to mapOf("q" to listOf("b"))), connection.answered.toList())
+      f.session.stop()
+      turn.join()
+    }
+  }
+
+  @Test
   fun `an answer given after Stop was pressed, while the agent is still winding down, is not recorded and not sent`() = withTempHome {
     agentTest { background ->
       // Slow to end its turn after the cancel: the question must already be closed in that time.

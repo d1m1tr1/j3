@@ -242,6 +242,9 @@ class ThreadSession(
    */
   private val selectionOrder = Mutex()
 
+  /** For how long `Answer and build` waits for the agent to say whether it took the mode. After that it counts as refused. */
+  internal var buildSwitchWaitMs = 30_000L
+
   private val _buildRefused = MutableStateFlow<BuildRefused?>(null)
 
   /** The question that `Answer and build` did not answer, and the line that says so on its card. Null once it is answered, closed or tried again. */
@@ -1776,7 +1779,9 @@ class ThreadSession(
     try {
       // The one way a mode is written, and the agent is told its own matching mode there. A refusal is this step's to say.
       // What else waits is not decided under the new mode yet: not before the agent has taken it and has its answer.
-      wrote = select(after, quietRefusal = true, decideOpen = false)
+      // The writing of the mode is known before the agent is asked: a step that is cut off there still takes it back.
+      // An agent that does not say in time whether it took the mode has not taken it.
+      withTimeoutOrNull(buildSwitchWaitMs) { select(after, quietRefusal = true, decideOpen = false) { wrote = it } }
       val told = modeTold
       // Asked once more where the answer goes: the thread shows the mode, the agent took it, nothing told it another
       // mode since, and no Stop came. Nor was the mode written again since the agent took it: by the agent itself,
@@ -1814,7 +1819,8 @@ class ThreadSession(
     if (written != null) {
       val told = modeTold
       if (told != null && told.revision == wrote && !told.taken) modeTold = ModeTold(PermissionMode.PLAN, taken = true, revision = written)
-      else connection?.let { applyMode(it, atStart = false) }
+      // Bounded as the way out was: an agent that answers nothing does not hold every later pick, and every answer.
+      else connection?.let { withTimeoutOrNull(buildSwitchWaitMs) { applyMode(it, atStart = false) } }
     }
     // In one step with an answer or a close of the question: a question that is gone gets no line.
     answerGate.withLock { if (openQuestions.containsKey(key)) _buildRefused.value = BuildRefused(key, BUILD_REFUSED) }
@@ -1834,7 +1840,7 @@ class ThreadSession(
    * nothing that waits is decided under it. Without [decideOpen] the agent is told the mode and what waits is left
    * for the caller to decide.
    */
-  private suspend fun select(mode: PermissionMode, quietRefusal: Boolean, decideOpen: Boolean = true): Long? {
+  private suspend fun select(mode: PermissionMode, quietRefusal: Boolean, decideOpen: Boolean = true, written: (Long) -> Unit = {}): Long? {
     val wrote = modeLock.withLock {
       // An agent the user added takes only a mode its session has. Ahead of a session only a mode is taken back.
       if (agent.learnsModes) {
@@ -1843,7 +1849,7 @@ class ThreadSession(
       }
       modeRevision++
       store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
-      modeRevision
+      modeRevision.also(written)
     }
     connection?.let { if (decideOpen) applyMode(it, atStart = false, quietRefusal = quietRefusal) else switchAgentMode(it, atStart = false, quietRefusal = quietRefusal) }
     return wrote
