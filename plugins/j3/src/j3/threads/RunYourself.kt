@@ -170,6 +170,9 @@ fun runTail(output: String): String {
   return if (tail.length <= RUN_TAIL_CHARS) tail else tail.takeLast(RUN_TAIL_CHARS)
 }
 
+/** The card [card] of a thread and the number [run] of one of its runs: what a message that carries a result says of where it came from. */
+data class RunRef(val card: String, val run: Int)
+
 /** The result of the run with the number [run] of a card, as `Send result` takes it: what ran where, and how it ended. */
 data class RunResult(val command: String, val folder: String, val exit: Int?, val tail: String, val run: Int)
 
@@ -245,9 +248,6 @@ class RunYourselfCards(private val store: ThreadStore) {
   /** The cards whose command this run of the app started and has not seen end. */
   private val live = HashSet<String>()
 
-  /** The result of each card that was marked as sent, with the message that carries it, by thread and card: until the card changes again. */
-  private val onWay = LinkedHashMap<String, Pair<String, RunResult>>()
-
   private fun find(threadId: String, key: String): TranscriptItem.RunYourself? =
     store.get(threadId)?.let { store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.RunYourself }
 
@@ -280,7 +280,6 @@ class RunYourselfCards(private val store: ThreadStore) {
     if (after == before) return false
     val id = "$threadId/$key"
     if (after is RunYourself.Running) live += id else live -= id
-    if (after != RunYourself.Sent) onWay.remove(id)
     store.append(threadId, withState(item, after, now))
     true
   }
@@ -298,23 +297,19 @@ class RunYourselfCards(private val store: ThreadStore) {
     live -= "$threadId/$key"
     store.append(threadId, withState(item, RunYourself.Sent, 0))
     val result = RunResult(item.command, item.folder, ended.exit, ended.tail, item.run)
-    // Noted before the message is made: it may wait in a queue, and leave it unsent ([leftQueue]).
-    onWay.remove("$threadId/$key")
-    onWay["$threadId/$key"] = runResultMessage(result.command, result.folder, result.exit, result.tail) to result
     result
   }
 
   /**
-   * A waiting message with [text] left the queue of [threadId] by the user's hand, unsent. When it carried the
-   * result of a card that is marked as sent, that card has its result again. True when it did. The results on their
-   * way are kept here, for the store and not for a tab: the queue outlives the tab it was filled from, and a
-   * message can leave it in the moment it came in.
+   * The waiting message that carried the result of the run [run] of the card [card] left the queue of [threadId] by
+   * the user's hand, unsent. The message names its card and its run itself ([RunRef]): no text is compared. When
+   * that card is marked as sent, with that run, it has its result again. True when it did. A card that ran again,
+   * or that is not marked as sent, is left as it is.
    */
-  fun leftQueue(threadId: String, text: String): Boolean = synchronized(lock) {
-    // One message carries one result: of the cards whose result reads the same, the one that was taken last.
-    val (id, sent) = onWay.entries.lastOrNull { (id, sent) -> id.startsWith("$threadId/") && sent.first in text } ?: return false
-    onWay.remove(id)
-    apply(threadId, id.removePrefix("$threadId/"), RunEvent.NotSent(sent.second.exit, sent.second.tail))
+  fun leftQueue(threadId: String, card: String, run: Int): Boolean = synchronized(lock) {
+    val item = find(threadId, card) ?: return false
+    if (runState(item) != RunYourself.Sent || item.run != run) return false
+    apply(threadId, card, RunEvent.NotSent(item.exit, item.tail))
   }
 
   /** The cards of [threadId] that say they run, and that this run of the app did not start: each has ended, with an exit nobody knows. */

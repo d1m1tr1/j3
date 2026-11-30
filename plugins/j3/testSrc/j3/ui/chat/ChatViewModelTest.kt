@@ -61,10 +61,42 @@ class ChatViewModelTest {
       // In a tab that was opened after the result was queued, as after the first was closed.
       val reopened = ChatViewModel(f.id, f.store, f.session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background).loaded()
       reopened.removeQueued(queued.id)
+      withTimeout(5_000) { while (state() == j3.threads.RunYourself.Sent) kotlinx.coroutines.delay(10) }
       assertEquals(j3.threads.RunYourself.Ended(0, "second"), state())
       assertEquals(emptyList<String>(), f.model.await { it.queued.isEmpty() }.queued.map { it.id })
       assertTrue(f.model.sendRunResult(key, 2))
       assertEquals(j3.threads.RunYourself.Sent, state())
+    }
+  }
+
+  @Test
+  fun `a queued result names its card and its run, and of two that read the same the one that leaves the queue is restored`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val cards = j3.threads.RunYourselfCards.of(f.store)
+      val keys = (1..2).map { cards.offer(f.id, "echo same", "/tmp", "why")!! }
+      fun state(key: String) = j3.threads.runState(f.store.transcript(f.id).filterIsInstance<TranscriptItem.RunYourself>().last { it.key == key })
+      for (key in keys) {
+        cards.apply(f.id, key, j3.threads.RunEvent.Run(1))
+        cards.apply(f.id, key, j3.threads.RunEvent.Finished(0, "same"))
+      }
+      f.model.send("showcase")
+      f.model.await { s -> s.items.any { it is TranscriptItem.Permission && !it.resolved } }
+      for (key in keys) assertTrue(f.model.sendRunResult(key, 1))
+      val queued = f.model.await { it.queued.size == 2 }.queued
+      assertEquals(queued[0].text, queued[1].text)
+      assertEquals(keys.map { j3.threads.RunRef(it, 1) }, queued.map { it.runCard })
+      // A card whose message waits is not sent again.
+      assertFalse(f.model.sendRunResult(keys[0], 1))
+      assertEquals(2, f.model.state.value.queued.size)
+      // The first of the two leaves the queue: its card, and not the other, has its result again.
+      f.model.removeQueued(queued[0].id)
+      withTimeout(5_000) { while (state(keys[0]) == j3.threads.RunYourself.Sent) kotlinx.coroutines.delay(10) }
+      assertEquals(j3.threads.RunYourself.Ended(0, "same") to j3.threads.RunYourself.Sent, state(keys[0]) to state(keys[1]))
+      // Taken back for editing, the other has its result again too. A message nobody made from a card restores none.
+      assertEquals(queued[1].text, f.model.editQueued(queued[1].id)?.text)
+      withTimeout(5_000) { while (state(keys[1]) == j3.threads.RunYourself.Sent) kotlinx.coroutines.delay(10) }
+      assertEquals(j3.threads.RunYourself.Ended(0, "same"), state(keys[1]))
     }
   }
 

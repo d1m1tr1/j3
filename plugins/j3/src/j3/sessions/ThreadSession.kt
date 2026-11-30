@@ -61,6 +61,8 @@ data class QueuedMessage(
   val id: String, val text: String, val attachments: List<Attachment> = emptyList(), val selections: List<SelectionPayload> = emptyList(),
   /** The folder the thread worked in when [selections] were taken; null for not said. */
   val selectionsFolder: String? = null,
+  /** The card "Run this yourself" whose result this message carries, and which run of it; null for any other message. */
+  val runCard: j3.threads.RunRef? = null,
 )
 
 /**
@@ -421,7 +423,7 @@ class ThreadSession(
   /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
   fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty()) return null
-    @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder)
+    @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard)
     val refused = Any()
     // Asked of the store before the gate: the store answers under a lock of its own.
     val takes = takesMessage(store.get(threadId))
@@ -483,7 +485,7 @@ class ThreadSession(
     val token = synchronized(gate) {
       check(!retired) { "The thread is being deleted." }
       check(!workerActive) { "A turn is already running." }
-      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder), onAccepted, immediate = true))
+      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard), onAccepted, immediate = true))
       publishQueued()
       claim()
     }
@@ -493,7 +495,7 @@ class ThreadSession(
   /** Adds a follow-up to send when the running turn is over. With nothing running it is sent straight away. */
   fun queue(text: String): QueuedMessage = queue(Message(text))
 
-  fun queue(message: Message): QueuedMessage = submit(message)?.message ?: QueuedMessage("", message.text, message.attachments, message.selections, message.selectionsFolder)
+  fun queue(message: Message): QueuedMessage = submit(message)?.message ?: QueuedMessage("", message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard)
 
   /** Takes the waiting message [id] out of the queue. True when it was still waiting: then it never reaches the agent. */
   fun removeQueued(id: String): Boolean {

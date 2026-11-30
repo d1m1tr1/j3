@@ -185,14 +185,16 @@ class RunYourselfTest {
     // The result is taken again and waits in the queue behind a turn. The message that carries it leaves the queue
     // by the user's hand: the card has its result again, whichever tab the queue was shown in. Once.
     assertEquals(2, cards.takeForSend(id, key, 2)?.run)
-    val message = runResultMessage("echo j3", "/repo", 0, "second")
-    assertFalse(cards.leftQueue(id, "another message"))
-    assertFalse(cards.leftQueue("no-such-thread", message))
-    assertTrue(cards.leftQueue(id, "Review comments:\n\n$message"))
+    assertFalse(cards.leftQueue(id, "no-such-card", 2))
+    assertFalse(cards.leftQueue("no-such-thread", key, 2))
+    // A message that carried the result of an earlier run of the card is not the one that waits.
+    assertFalse(cards.leftQueue(id, key, 1))
+    assertEquals(RunYourself.Sent, runState(item()))
+    assertTrue(cards.leftQueue(id, key, 2))
     assertEquals(RunYourself.Ended(0, "second"), runState(item()))
-    assertFalse(cards.leftQueue(id, message))
-    // Two cards with the same command and the same result: the first was sent and reached the agent, the second
-    // waits and is taken out of the queue. Only the second has its result again.
+    assertFalse(cards.leftQueue(id, key, 2))
+    // Two cards with the same command and the same result, both taken. The message of the first leaves the queue:
+    // that card has its result again, and the other, whose message reads the same, stays as sent.
     val one = cards.offer(id, "echo same", "/repo", "why")!!
     val two = cards.offer(id, "echo same", "/repo", "why")!!
     for (card in listOf(one, two)) {
@@ -200,9 +202,11 @@ class RunYourselfTest {
       cards.apply(id, card, RunEvent.Finished(0, "same"))
       assertEquals(1, cards.takeForSend(id, card, 1)?.run)
     }
-    assertTrue(cards.leftQueue(id, runResultMessage("echo same", "/repo", 0, "same")))
+    assertTrue(cards.leftQueue(id, one, 1))
     fun stateOf(card: String) = runState(store.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().last { it.key == card })
-    assertEquals(RunYourself.Sent to RunYourself.Ended(0, "same"), stateOf(one) to stateOf(two))
+    assertEquals(RunYourself.Ended(0, "same") to RunYourself.Sent, stateOf(one) to stateOf(two))
+    // A card that is not marked as sent has nothing to get back.
+    assertFalse(cards.leftQueue(id, one, 1))
   }
 
   @Test

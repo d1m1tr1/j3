@@ -77,11 +77,13 @@ fun sendTaken(
   dropped: () -> Unit = {},
   /** The folder the thread worked in when [selections] were taken. */
   selectionsFolder: String? = null,
+  /** The card whose result the message carries, and which run of it: kept with the message while it waits. */
+  runCard: j3.threads.RunRef? = null,
 ): Sent {
   val pending = taken.pending
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return Sent.NOTHING
   val ids = taken.ids
-  val message = Message(formatReview(pending, text), attachments, selections, selectionsFolder)
+  val message = Message(formatReview(pending, text), attachments, selections, selectionsFolder, runCard)
   // The session says whether the message is waiting or going out. Whatever happens to the file, the promise ends
   // there: a comment that could not be deleted shows up again instead of staying hidden for good.
   val inText = java.util.concurrent.atomic.AtomicBoolean(false)

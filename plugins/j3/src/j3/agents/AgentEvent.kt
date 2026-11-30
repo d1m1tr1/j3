@@ -125,6 +125,8 @@ data class Message(
   val text: String, val attachments: List<Attachment> = emptyList(), val selections: List<j3.sessions.SelectionPayload> = emptyList(),
   /** The folder the thread worked in when [selections] were taken; null for not said. They go only to a thread that still works there. */
   val selectionsFolder: String? = null,
+  /** The card "Run this yourself" whose result this message carries, and which run of it. The session keeps it with a message that waits; an agent is not told. */
+  val runCard: j3.threads.RunRef? = null,
 )
 
 /** What an agent takes in a message beside text. A link to a file is part of the protocol's base; images are not. */
