@@ -455,4 +455,27 @@ class PhpRulesTest {
     val called = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ([${d}y, ${d}z[key([${d}x])]] = [1, 2]) ? ${d}x->m(10) : null;\n")
     assertEquals("a.php:3", place(click(called, "a.php", "m(10)", "m")))
   }
+  @Test
+  fun `a list given values after a statement's head, what a loop gives a value to, and a value read far into a long list`() {
+    val classes = "<?php\nclass A { function m() {} }\nclass B { function m() {} }\n"
+    fun body(code: String) = mapOf("a.php" to "${classes}function f(B ${d}x, ${d}c, array ${d}a) { $code }\n")
+    assertTrue(click(body("if (${d}c) [${d}x] = [new A]; ${d}x->m(1);"), "a.php", "m(1)", "m") is Resolution.Candidates, "the parenthesis closes the head of an if, not a call")
+    assertTrue(click(body("while (${d}c) [${d}x] = [new A]; ${d}x->m(2);"), "a.php", "m(2)", "m") is Resolution.Candidates)
+    assertTrue(click(body("if (0) {} elseif (${d}c) [${d}x] = [new A]; ${d}x->m(3);"), "a.php", "m(3)", "m") is Resolution.Candidates)
+    assertTrue(click(body("for (;;) [${d}x] = [new A]; ${d}x->m(4);"), "a.php", "m(4)", "m") is Resolution.Candidates)
+    assertTrue(click(body("foreach (${d}a as ${d}k) [${d}x] = [new A]; ${d}x->m(5);"), "a.php", "m(5)", "m") is Resolution.Candidates)
+    assertTrue(click(body("if (${d}c) { } [${d}x] = [new A]; ${d}x->m(6);"), "a.php", "m(6)", "m") is Resolution.Candidates, "after a body a list starts a statement")
+    assertEquals("a.php:3", place(click(body("${d}y = g(${d}c)[${d}x]; ${d}x->m(7);"), "a.php", "m(7)", "m")), "after a call's parenthesis stands a subscript")
+    assertEquals("a.php:3", place(click(body("${d}y = ${d}c->if(1)[${d}x]; ${d}x->m(8);"), "a.php", "m(8)", "m")), "a method named as a word of the language is a call")
+    assertTrue(click(body("foreach (${d}a as ${d}x) { ${d}x->m(9); }"), "a.php", "m(9)", "m") is Resolution.Candidates, "what a loop gives each value to is given another value")
+    assertTrue(click(body("foreach (${d}a as ${d}k => ${d}x) { ${d}x->m(10); }"), "a.php", "m(10)", "m") is Resolution.Candidates)
+    assertTrue(click(body("foreach (${d}a as [${d}k, ${d}x]) { ${d}x->m(11); }"), "a.php", "m(11)", "m") is Resolution.Candidates)
+    assertTrue(click(body("foreach (${d}a as ${d}k => [${d}x]) { ${d}x->m(12); }"), "a.php", "m(12)", "m") is Resolution.Candidates)
+    assertEquals("a.php:3", place(click(body("foreach (${d}a as ${d}k) { ${d}y = [1 => ${d}x]; } ${d}x->m(13);"), "a.php", "m(13)", "m")), "under a key of a list that is made it is read")
+    // Read far into a long list of arguments: the brackets are matched, however many tokens lie before it.
+    val many = (1..80).joinToString(", ")
+    assertEquals("a.php:3", place(click(body("${d}y = g($many, [${d}x]); ${d}x->m(14);"), "a.php", "m(14)", "m")))
+    assertEquals("a.php:3", place(click(body("${d}y = [$many, [${d}x]]; ${d}x->m(15);"), "a.php", "m(15)", "m")))
+    assertTrue(click(body("[$many, [${d}x]] = ${d}a; ${d}x->m(16);"), "a.php", "m(16)", "m") is Resolution.Candidates, "and given a value far into a long list")
+  }
 }

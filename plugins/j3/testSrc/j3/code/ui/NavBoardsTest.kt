@@ -34,7 +34,7 @@ class NavBoardsTest {
     val dir = kept ?: temp
     val written = drawNavBoards(dir)
     println("j3 nav boards: ${written.size} pictures in $dir")
-    assertEquals(22, written.size)
+    assertEquals(23, written.size)
     for (file in written) {
       assertTrue(Files.size(file) > 500, "$file is no picture")
       val image = ImageIO.read(file.toFile())
@@ -44,6 +44,9 @@ class NavBoardsTest {
     assertTrue(has(image("definition-list-by-name"), 0x2E436E), "the picked row is filled")
     assertTrue(has(image("definition-list-by-name"), 0x2B2D30) && has(image("definition-list-by-name"), 0x43454A), "the ground and the line of a popup")
     assertTrue(has(image("usages-list"), 0x2E436E), "the name is marked in a usage")
+    // One row high, with no row picked: the line that nothing matches what was typed.
+    assertEquals((2 * 5 + 24 + 1 * 27 + 1 + 30 + 2 * 16) * 2, image("structure-popup-no-match").height)
+    assertTrue(!has(image("structure-popup-no-match"), 0x2E436E) && has(image("structure-popup-no-match"), 0xDFE1E5))
     assertTrue(has(image("index-bar-reading"), 0x6B9BFA) && has(image("index-bar-reading"), 0x393B40), "the bar and its track")
     assertTrue(has(image("index-cap-notice"), 0x6B5A2E))
     assertTrue(has(image("index-strip-too-large"), 0x26282B))
@@ -117,8 +120,8 @@ class NavBoardsTest {
 
   @Test
   fun `the usages list opens a usage by the keys and hands the list over as text`() {
-    val hits = (1..4).map { UsageHit("/p", "a.go", it * 10, 3, "s.Resolve($it)", true, 2..8) }
-    val result = UsageResult("Resolve", "Store", listOf(UsageFile("/p", "a.go", true, hits, 4)), 4, 0, 1, false)
+    val hits = (1..6).map { UsageHit("/p", "a.go", it * 10, 3, "s.Resolve($it)", true, 2..8) }
+    val result = UsageResult("Resolve", "Store", listOf(UsageFile("/p", "a.go", true, hits, 6)), 6, 0, 1, false)
     val opened = ArrayList<Int>()
     val added = ArrayList<String>()
     val panel = UsagesPanel(boardLook(), { opened += it.line }, { added += it })
@@ -133,7 +136,7 @@ class NavBoardsTest {
     press(list, KeyEvent.VK_ENTER)
     press(list, KeyEvent.VK_END)
     press(list, KeyEvent.VK_ENTER)
-    assertEquals(listOf(10, 30, 40), opened)
+    assertEquals(listOf(10, 30, 60), opened)
     drawNavPart(panel, boardLook(), width = 500, height = 200)
     val head = panel.getComponent(0) as JComponent
     val at = java.awt.Point(head.width - 30, head.height / 2)
@@ -150,7 +153,7 @@ class NavBoardsTest {
     assertTrue(head.accessibleContext.accessibleName.endsWith("Add to message"), head.accessibleContext.accessibleName)
     press(list, KeyEvent.VK_HOME)
     assertEquals("a.go:10 s.Resolve(1)", list.accessibleContext.accessibleDescription, "the usage the keys are on is said")
-    assertTrue(added.first().startsWith("Usages of Store.Resolve (4 certain · 0 by name · 1 file)\na.go:10  s.Resolve(1)\n"))
+    assertTrue(added.first().startsWith("Usages of Store.Resolve (6 certain · 0 by name · 1 file)\na.go:10  s.Resolve(1)\n"))
   }
 
   @Test

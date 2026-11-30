@@ -323,6 +323,22 @@ internal val PHP_SHOP: Map<String, String> = mapOf(
     }
   """.trimIndent() + "\n",
 
+  "legacy/lists.php" to """
+    <?php
+    class Pen { public function stamp(): int { return 1; } }
+    class Ink { public function stamp(): int { return 2; } }
+
+    function refill(Pen ${'$'}pen): int {
+        ${'$'}spare = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, [${'$'}pen]];
+        return ${'$'}pen->stamp() + count(${'$'}spare);
+    }
+
+    function swap(Pen ${'$'}pen, bool ${'$'}dry): int {
+        if (${'$'}dry) [${'$'}pen] = [new Ink];
+        return ${'$'}pen->stamp() * 2;
+    }
+  """.trimIndent() + "\n",
+
   "src/Support/gen.php" to "<?php\n/** @generated */\nnamespace App\\Support;\n\nfunction generated(): int { return 1; }\n",
 
   "vendor/acme/lib/composer.json" to "{\"name\": \"acme/lib\", \"autoload\": {\"psr-4\": {\"Acme\\\\Lib\\\\\": \"src/\"}}}\n",

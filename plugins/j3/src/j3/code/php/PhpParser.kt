@@ -75,6 +75,9 @@ private const val CHAIN_MAX = 8
 private const val WORD_MAX = 13
 private const val LIST_BACK = 64
 
+/** The words whose parentheses are the head of a statement: what follows their `)` starts a statement of its own. */
+private val STATEMENT_HEADS = setOf("if", "elseif", "while", "for", "foreach", "declare")
+
 /** The words of the language after which a bracket opens a list and not a subscript. */
 private val BEFORE_A_LIST = setOf("yield", "from", "return", "echo", "print", "and", "or", "xor", "as", "case", "throw", "else", "do", "in", "instanceof", "clone", "await", "include", "include_once", "require", "require_once", "new", "elseif", "if", "while", "for", "foreach", "switch", "match", "fn", "use", "global", "static", "const", "default", "finally", "try", "catch")
 
@@ -105,6 +108,9 @@ private class PhpFile(private val text: String) {
 
   /** For a closing bracket that has one: the index of its opener. */
   private val openOf = IntArray(n) { -1 }
+
+  /** For every token: the index of the innermost bracket open around it, or -1. */
+  private val parent = IntArray(n) { -1 }
 
   /** For every token: the index of the comma, end of statement or closing bracket that ends the expression it stands in, or [n]. */
   private val exprEnd = IntArray(n + 1)
@@ -214,6 +220,7 @@ private class PhpFile(private val text: String) {
     fun slot(c: Char): Int = when (c) { '(', ')' -> 0; '[', ']', '#' -> 1; else -> 2 }
     for (i in 0 until n) {
       val tok = t[i]
+      parent[i] = if (top > 0) stack[top - 1] else -1
       if (tok.kind != TokKind.PUNCT) continue
       val c = text[tok.start]
       val length = tok.end - tok.start
@@ -675,7 +682,8 @@ private class PhpFile(private val text: String) {
     // Standing as an element of a list (`[$x] = …`, `list($y, $x) = …`) it may be given one too.
     // Under a key (`['k' => $x] = …`) and taken by reference (`[&$x] = …`) it is an element all the same.
     val lead = if (p(i - 1, '&')) i - 2 else i - 1
-    val element = (p(lead, '[') || p(lead, ',') || p(lead, '(') || ps(lead, "=>")) && (p(i + 1, ']') || p(i + 1, ',') || p(i + 1, ')')) && inAssignedList(i)
+    // What a `foreach` gives each value or key to (`as $x`, `as $k => $x`) is given one as well.
+    val element = ((p(lead, '[') || p(lead, ',') || p(lead, '(') || ps(lead, "=>")) && (p(i + 1, ']') || p(i + 1, ',') || p(i + 1, ')')) && inAssignedList(i)) || loopTarget(i)
     if (inArrow && (arrowNames[name] ?: 0) > 0 && (p(i + 1, '=') || element)) arrowDecls[name]?.lastOrNull()?.let { if (it >= 0) decls[it] = decls[it].copy(type = null) }
     if (p(i - 1, '$') || (inArrow && (arrowNames[name] ?: 0) > 0)) return
     val function = funcs.lastOrNull() ?: fileFrame
@@ -701,34 +709,56 @@ private class PhpFile(private val text: String) {
     names[name] = decls.size - 1
   }
 
-  /** Whether the list the token [i] stands in (`[…]`, `list(…)`) is what a `=` gives values to. Looked for a few tokens back only; further off it is taken to be one. */
+  /**
+   * Whether the list the token [i] stands in (`[…]`, `list(…)`) is what a `=` or a `foreach` gives values to. The
+   * brackets around it are climbed by their pairs, so how long a list is does not matter; deeper than a few lists
+   * within lists it is taken to be one.
+   */
   private fun inAssignedList(i: Int): Boolean {
-    var inner = i
-    var k = i - 1
+    var k = parent[i]
     var steps = 0
     while (k >= 0 && steps++ < LIST_BACK) {
-      // The braces around it are a body or the arms of a match: no list reaches over them.
-      if (p(k, '{') && (!closed[k] || end[k] > inner)) return false
-      if ((p(k, '[') || p(k, '(')) && (!closed[k] || end[k] > inner)) {
-        // Only a list written out is given values: the arguments of a call and what stands in a subscript are read.
-        if (!listOpens(k)) return false
-        val next = after(k)
-        if (p(next, '=')) return true
-        // A list that is itself an element of a list around it: that one may be what is given values.
-        if (!closed[k] || !(p(next, ']') || p(next, ',') || p(next, ')'))) return false
-        inner = k
-      }
-      k--
+      // Braces around it are a body or the arms of a match, and no list reaches over them; nor over the arguments of a call or a subscript, which are read.
+      if (!listOpens(k)) return false
+      val next = after(k)
+      if (p(next, '=') || loopTarget(k)) return true
+      // A list that is itself an element of a list around it: that one may be what is given values.
+      if (!closed[k] || !(p(next, ']') || p(next, ',') || p(next, ')'))) return false
+      k = parent[k]
     }
-    // The start of the file reached with no list around it: it stands in none. Further off than is looked, it is taken to stand in one.
     return k >= 0
   }
 
+  /** Whether what starts at [k] is what a `foreach` gives each value (or key) to: it follows `as`, or `=>` in the loop's head. */
+  private fun loopTarget(k: Int): Boolean {
+    val lead = if (p(k - 1, '&')) k - 2 else k - 1
+    if (kw(lead, "as") && !arrow(lead - 1) && !ps(lead - 1, "::")) return true
+    val around = if (k in 0 until n) parent[k] else -1
+    return ps(lead, "=>") && around >= 0 && p(around, '(') && kw(around - 1, "foreach") && !arrow(around - 2) && !ps(around - 2, "::")
+  }
+
+  /** Whether the brace at [open] holds the arms of a `match (…)`, whose value may be counted into (`match ($a) { … }[0]`). */
+  private fun matchArms(open: Int): Boolean = p(open - 1, ')') && openOf[open - 1] >= 0 && kw(openOf[open - 1] - 1, "match")
+
+  /** Whether the word at [k] is a word of the language there, and not a member or a constant named by one. */
+  private fun wordAt(k: Int, words: Set<String>): Boolean = ident(k) && lower(k) in words && !arrow(k - 1) && !ps(k - 1, "::")
+
   /** Whether the bracket at [k] opens a list written out (`[…]` that is no subscript, `list(…)`). */
-  private fun listOpens(k: Int): Boolean =
-    if (p(k, '(')) kw(k - 1, "list")
-    // After a name stands a subscript, after a word of the language (`yield [$x] = …`) a list.
-    else p(k, '[') && !((ident(k - 1) && (lower(k - 1) !in BEFORE_A_LIST || arrow(k - 2) || ps(k - 2, "::"))) || variable(k - 1) || p(k - 1, ']') || p(k - 1, ')') || p(k - 1, '}'))
+  private fun listOpens(k: Int): Boolean {
+    if (p(k, '(')) return kw(k - 1, "list")
+    if (!p(k, '[')) return false
+    val before = k - 1
+    return when {
+      // After a name stands a subscript, after a word of the language (`yield [$x] = …`) a list.
+      ident(before) -> wordAt(before, BEFORE_A_LIST)
+      variable(before) || p(before, ']') -> false
+      // After the head of a statement (`if ($c) [$x] = …`) a list, after a call's or a group's parenthesis a subscript.
+      p(before, ')') -> openOf[before] >= 0 && wordAt(openOf[before] - 1, STATEMENT_HEADS)
+      // After a body (`if ($c) { … } [$x] = …`) a list; after a name written in braces (`$o->{'a'}[…]`, `${'a'}[…]`) a subscript.
+      p(before, '}') -> openOf[before].let { open -> open >= 0 && !(arrow(open - 1) || ps(open - 1, "::") || p(open - 1, '$') || matchArms(open)) }
+      else -> true
+    }
+  }
 
   private fun property(i: Int, top: Frame) {
     var type: String?

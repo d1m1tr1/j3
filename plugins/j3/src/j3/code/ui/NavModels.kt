@@ -41,8 +41,8 @@ import j3.ui.listMove
  */
 data class NavRow(val kind: String, val text: String, val middle: String, val place: String)
 
-/** A list popup: its [title] above the rows and its [footer] under them. */
-data class NavList(val title: String, val rows: List<NavRow>, val footer: String)
+/** A list popup: its [title] above the rows and its [footer] under them; [none] is the one line that stands in place of the rows where there are none to show. */
+data class NavList(val title: String, val rows: List<NavRow>, val footer: String, val none: List<Part> = emptyList())
 
 /** A piece of a line: in the code font ([mono]), quieter ([dim]) or heavier ([bold]) than the words around it. */
 data class Part(val text: String, val mono: Boolean = false, val dim: Boolean = false, val bold: Boolean = false)
@@ -52,6 +52,9 @@ const val ANSWER_SHOWN_MILLIS: Int = 4_000
 
 /** How many usages of a file are shown before `N more in this file` (board `Usages`). */
 const val USAGE_ROWS_PER_FILE: Int = 2
+
+/** A file with at most this many usages shows them all (ruling of 2026-12-01: the board's file of 4 has no `more` line, its file of 8 has). */
+const val USAGE_ROWS_ALL: Int = 4
 
 const val LIST_KEYS_OPEN: String = "↑↓ to move · ⏎ to open"
 const val STRUCTURE_KEYS: String = "type to filter · ⏎ to go"
@@ -131,10 +134,16 @@ fun structurePicked(state: StructureState): OutlineRow? {
   return state.shown.getOrNull(state.selected)
 }
 
+/** The one row of a structure popup whose filter fits nothing: the words, quieter, and what was typed in the code font (as the `$` menu's `No skill named …`). */
+fun structureNoMatch(typed: String): List<Part> {
+  return listOf(Part("Nothing in this file matches ", dim = true), Part("\"$typed\"", mono = true))
+}
+
 /** The structure popup as it is drawn (board `Structure`, 1). What was typed is said in the footer in place of the hint to type. */
 fun structureList(fileName: String, state: StructureState): NavList {
   val footer = if (state.typed.isEmpty()) STRUCTURE_KEYS else "filter: ${state.typed} · ⏎ to go"
-  return NavList(outlineTitle(fileName), structureRows(state.shown), footer)
+  val shown = state.shown
+  return NavList(outlineTitle(fileName), structureRows(shown), footer, if (shown.isEmpty() && state.typed.isNotEmpty()) structureNoMatch(state.typed) else emptyList())
 }
 
 /** `fmt` in the code font, then ` is defined outside the project`. */
@@ -241,11 +250,12 @@ sealed interface UsageRow {
 private fun keyOf(file: UsageFile): UsageFileKey = UsageFileKey(file.root, file.relative, file.certain)
 
 /**
- * The rows of the usages list: each file with its first [perFile] usages and `N more in this file`, the files with
+ * The rows of the usages list: each file with all its usages when it has at most [allUpTo], else its first [perFile]
+ * and `N more in this file`; the files with
  * certain usages first, then the heading and the files with usages by name. A file among [open] shows all it has.
  * A file of another root than [ownRoot] has its repository's name before its path.
  */
-fun usageRows(result: UsageResult, ownRoot: String?, open: Set<UsageFileKey> = emptySet(), perFile: Int = USAGE_ROWS_PER_FILE): List<UsageRow> {
+fun usageRows(result: UsageResult, ownRoot: String?, open: Set<UsageFileKey> = emptySet(), perFile: Int = USAGE_ROWS_PER_FILE, allUpTo: Int = USAGE_ROWS_ALL): List<UsageRow> {
   val out = ArrayList<UsageRow>()
   var headed = false
   for (file in result.groups.filter { it.certain } + result.groups.filter { !it.certain }) {
@@ -256,7 +266,7 @@ fun usageRows(result: UsageResult, ownRoot: String?, open: Set<UsageFileKey> = e
     val key = keyOf(file)
     val repository = if (ownRoot != null && ownRoot != file.root) file.root.trimEnd('/').substringAfterLast('/') + " › " else ""
     out += UsageRow.File(key, repository + file.relative, file.count)
-    val all = key in open || file.hits.size <= maxOf(1, perFile)
+    val all = key in open || file.hits.size <= maxOf(1, perFile) || file.count <= allUpTo
     val shown = if (all) file.hits.size else maxOf(1, perFile)
     for (hit in file.hits.take(shown)) out += UsageRow.Hit(hit)
     moreInFile(file, shown)?.let { out += UsageRow.More(key, it, opens = shown < file.hits.size) }

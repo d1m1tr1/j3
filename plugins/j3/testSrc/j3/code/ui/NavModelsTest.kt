@@ -95,6 +95,9 @@ class NavModelsTest {
     assertEquals(-1, none.selected)
     assertNull(structurePicked(none))
     assertEquals(none, structureMoved(none, ListKey.DOWN))
+    assertEquals(listOf(Part("Nothing in this file matches ", dim = true), Part("\"expz\"", mono = true)), structureList("store.go", none).none, "one row says so")
+    assertEquals(emptyList<Part>(), structureList("store.go", state).none)
+    assertEquals(emptyList<Part>(), structureList("store.go", structureOpened(emptyList())).none, "a file with nothing in it has nothing typed to say")
     assertEquals(state, structureErased(none), "backspace brings the rows back")
     assertEquals(opened, structureErased(structureErased(structureErased(state))))
     assertEquals(opened, structureErased(opened))
@@ -187,6 +190,18 @@ class NavModelsTest {
     assertEquals(open, usageOpened(open, opened[9]))
     assertEquals(open, usageOpened(open, opened[0]))
     assertEquals(emptyList<UsageRow>(), usageRows(UsageResult("x", null, emptyList(), 0, 0, 0, false), "/p/api"))
+    // A file with at most four usages shows them all; with more, the first two and how many more.
+    val four = UsageFile("/p/api", "a.go", true, (1..4).map { hit("a.go", it, "s.Resolve($it)") }, 4)
+    val five = UsageFile("/p/api", "b.go", true, (1..5).map { hit("b.go", it, "s.Resolve($it)") }, 5)
+    val three = UsageFile("/p/api", "c.go", false, (1..3).map { hit("c.go", it, "s.Resolve($it)", false) }, 3)
+    val few = usageRows(UsageResult("Resolve", "Store", listOf(four, five, three), 9, 3, 3, false), "/p/api")
+    val fiveKey = UsageFileKey("/p/api", "b.go", true)
+    assertEquals(
+      listOf(UsageRow.File(UsageFileKey("/p/api", "a.go", true), "a.go", 4)) + four.hits.map { UsageRow.Hit(it) } +
+      listOf(UsageRow.File(fiveKey, "b.go", 5), UsageRow.Hit(five.hits[0]), UsageRow.Hit(five.hits[1]), UsageRow.More(fiveKey, "3 more in this file", opens = true), UsageRow.ByName,
+             UsageRow.File(UsageFileKey("/p/api", "c.go", false), "c.go", 3)) + three.hits.map { UsageRow.Hit(it) },
+      few,
+    )
     assertEquals("10 certain · 1 by name · 3 files", usagesCounts(result))
     assertEquals("", usagesCounts(UsageResult("x", null, emptyList(), 0, 0, 0, false)))
   }
