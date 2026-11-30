@@ -316,20 +316,20 @@ internal class WorktreeFilesPanel(
   /** What is said of the last `Add path`; null when the path was taken, and while the disk is asked. */
   val refused: String? get() = refusal.text.takeIf { refusal.isVisible }
 
-  /** The path that the disk is asked about; null when none is. */
-  private var asking: String? = null
+  /** Counts the presses of `Add path`: an answer of the disk is of the press that asked for it, and of no later one. */
+  private var asked = 0
 
   private fun addTyped() {
     val typed = field.text
     // What the text already says no to is said at once. The disk is asked about the rest, off the UI thread.
+    val press = ++asked
     val first = addPath(tab, typed)
     if (first is AddPath.No) return said(first, typed)
-    asking = typed
+    // What was said of the path before this one is said no longer.
+    refusal.isVisible = false
     askInside(typed.trim()) { inside ->
-      // Another path was asked about meanwhile: this answer is of the older one.
-      if (asking != typed) return@askInside
-      asking = null
-      said(addPath(tab, typed) { inside }, typed)
+      // Pressed again meanwhile: this answer is of the older press.
+      if (asked == press) said(addPath(tab, typed) { inside }, typed)
     }
   }
 

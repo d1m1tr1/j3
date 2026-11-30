@@ -171,8 +171,15 @@ catch (_: Exception) {
   null
 }
 
-/** What the disk knows a file by: where it really is ([real]), and its [key] there, null on a disk that gives none. */
-data class FileIdentity(val real: String, val key: String?)
+/** What the disk knows a file by: where it really is ([real]), and its [key] there. */
+data class FileIdentity(val real: String, val key: String)
+
+/**
+ * The identity of the file that really is at [real], when it is a [regular] file and the disk gave a [key] for it;
+ * null for any other. A disk that gives no key cannot tell a file from another one under its name: then there is
+ * no identity, and nothing rests on one.
+ */
+fun identityOf(real: String, regular: Boolean, key: Any?): FileIdentity? = if (regular && key != null) FileIdentity(real, key.toString()) else null
 
 /**
  * What the disk knows the file at [path] by, when it is a regular file that really is inside [folder]
@@ -182,7 +189,7 @@ data class FileIdentity(val real: String, val key: String?)
 fun fileIdentity(path: String, folder: String): FileIdentity? = try {
   realInside(path, folder)?.let { real ->
     val attributes = java.nio.file.Files.readAttributes(real, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-    if (attributes.isRegularFile) FileIdentity(real.toString(), attributes.fileKey()?.toString()) else null
+    identityOf(real.toString(), attributes.isRegularFile, attributes.fileKey())
   }
 }
 catch (_: Exception) {

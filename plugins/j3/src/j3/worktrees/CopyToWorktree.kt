@@ -89,6 +89,7 @@ fun refusedNotice(result: CopyResult): String? {
 const val NOT_A_PATH = "not a path inside the project"
 const val THROUGH_A_LINK = "a link is on the way"
 const val NOT_A_FILE = "not a regular file"
+const val FOLDER_LEFT = "a link is on the way, and an empty folder that was made behind it is left there"
 const val TOO_LARGE_TO_COPY = "larger than 1 MB"
 const val TOO_MANY_PATHS = "more than $COPY_MAX_PATHS paths"
 const val NOT_COPIED = "could not be copied"
@@ -159,9 +160,10 @@ fun copyToWorktree(
             had += path
             continue
           }
-          val folder = foldersFor(target, names.dropLast(1), onFolder)
+          var folderLeft = false
+          val folder = foldersFor(target, names.dropLast(1), onFolder) { folderLeft = true }
           if (folder == null) {
-            refused += path to THROUGH_A_LINK
+            refused += path to if (folderLeft) FOLDER_LEFT else THROUGH_A_LINK
             continue
           }
           beforeOpen(path)
@@ -218,9 +220,10 @@ private fun lookAt(root: Path, names: List<String>): Looked {
  * [top] is no longer the folder it was. Before a folder is made, the folder above it is looked at again: it must be
  * the folder the walk saw, as the disk knows it. A folder that was made must then be in the worktree as it really
  * is, in that folder above: one that a link took elsewhere in that moment is taken away again, and nothing goes
- * into it.
+ * into it. It is taken away only while the disk knows the folder at its name as the one that was made: when that
+ * cannot be said, nothing is deleted and [left] runs.
  */
-private fun foldersFor(top: Top, names: List<String>, onFolder: (FolderStep, Path) -> Unit): Path? {
+private fun foldersFor(top: Top, names: List<String>, onFolder: (FolderStep, Path) -> Unit, left: () -> Unit): Path? {
   var at = top.path
   // What the disk knew the folder above by when the walk saw it.
   var above = top.key
@@ -244,9 +247,14 @@ private fun foldersFor(top: Top, names: List<String>, onFolder: (FolderStep, Pat
         // Made by someone else in this moment: looked at as any other.
         false
       }
-      if (made && !isMadeInside(at, parent, above, top)) {
-        removeEmptyFolder(at)
-        return null
+      if (made) {
+        // What the disk knows the new folder by, asked at once: only that folder is ever taken away again.
+        val madeKey = try { Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).takeIf { it.isDirectory && !it.isSymbolicLink }?.fileKey() } catch (_: IOException) { null }
+        if (!isMadeInside(at, parent, above, top)) {
+          onFolder(FolderStep.BEFORE_REMOVE, at)
+          if (!removeMadeFolder(at, madeKey)) left()
+          return null
+        }
       }
       Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
     }
@@ -275,17 +283,25 @@ catch (_: IOException) {
   false
 }
 
-/** Takes away the folder at [path] that was made a moment ago, when a folder stands there and is empty. Anything else is left as it is. */
-private fun removeEmptyFolder(path: Path) {
-  try {
-    if (kindAt(path) == StepKind.FOLDER) Files.delete(path)
-  }
-  catch (_: IOException) {
+/**
+ * Takes away the folder that was made at [path] a moment ago and that the disk knew by [key] then; false when it
+ * was not taken away. Only a folder that the disk still knows by that key at that name is deleted, and only an
+ * empty one: a path that leads elsewhere by now, and a disk that gave no key, delete nothing.
+ */
+private fun removeMadeFolder(path: Path, key: Any?): Boolean = try {
+  val now = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  if (key == null || !now.isDirectory || now.isSymbolicLink || now.fileKey() != key) false
+  else {
+    Files.delete(path)
+    true
   }
 }
+catch (_: IOException) {
+  false
+}
 
-/** The moments of the making of a folder that a test can step into: before the folder above is looked at again, and between that look and the making. */
-enum class FolderStep { BEFORE_LOOK, BEFORE_MAKE }
+/** The moments of the making of a folder that a test can step into: before the folder above is looked at again, between that look and the making, and before a folder that was made elsewhere is taken away. */
+enum class FolderStep { BEFORE_LOOK, BEFORE_MAKE, BEFORE_REMOVE }
 
 private enum class Copied { DONE, THERE, CHANGED, TOO_LARGE }
 

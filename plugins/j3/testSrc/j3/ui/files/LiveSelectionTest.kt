@@ -772,6 +772,10 @@ class LiveSelectionTest {
     assertNull(fileIdentity("$top", top.toString()))
     assertNull(fileIdentity("$top/none.kt", top.toString()))
     assertNull(fileIdentity("", top.toString()))
+    // A disk that gives no key cannot tell a file from another under its name: no identity, and nothing is pinned by it.
+    assertNull(identityOf("/f/a.kt", regular = true, key = null))
+    assertNull(identityOf("/f/a.kt", regular = false, key = "k"))
+    assertEquals(FileIdentity("/f/a.kt", "k"), identityOf("/f/a.kt", regular = true, key = "k"))
   }
 
   private var asking: String? = null
