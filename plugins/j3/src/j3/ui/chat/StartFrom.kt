@@ -67,7 +67,8 @@ private fun recentLabel(text: String): String {
   val line = folded(text)
   if (line.length <= RECENT_LABEL_CHARS) return line
   val room = RECENT_LABEL_CHARS - 1
-  val taken = line.take(room)
+  // A character of two code units is not cut in half.
+  val taken = line.take(room).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }
   // A word that does not fit whole is left out; one word longer than the line is cut.
   val whole = if (line[room].isWhitespace() || taken.last().isWhitespace() || ' ' !in taken) taken else taken.substring(0, taken.lastIndexOf(' '))
   return whole.trimEnd() + "…"

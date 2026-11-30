@@ -90,6 +90,9 @@ class RunYourselfTest {
     assertEquals("out\npassword=\"…\n…\n…", runTail("out\npassword=\"begin\ns3cr3t-value\nmore"))
     // It ends before a line that reads as a new field, `name: value` or `name=value`: what comes from there on is shown.
     assertEquals("password=\"…\n…\nstatus: ok\nexit=1\ndone", runTail("password=\"begin\ns3cr3t-value\nstatus: ok\nexit=1\ndone"))
+    // Only a value that nothing closes ends so. One whose quote closes further on is taken out up to that quote, also over a line that reads as a field.
+    hidden("password=\"begin\nregion: s3cr3t-value\nend\" over", kept = "over")
+    hidden("token: 'a\nkey=s3cr3t-value\nb' done", kept = "done")
     // A quote that nothing closes, above the lines that are kept, does not blank them.
     val steps = (1..30).joinToString("\n") { "step$it: done" }
     assertEquals((11..30).joinToString("\n") { "step$it: done" }, runTail("the token: 'was never closed\n$steps"))

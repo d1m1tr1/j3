@@ -1334,8 +1334,8 @@ class ChatViewModel(
 
   /** Whether the thread works in a worktree of its own. Only a repository can give one. */
   fun setWorktree(wanted: Boolean) = changeRow { thread ->
-    // Asked of git again, off the UI thread: only a repository whose checkout is on a branch gives a worktree.
-    if (wanted && (Scratch.isScratch(thread.projectPath) || !worktrees.isRepository(thread.projectPath) || worktrees.detached(thread.projectPath) != false)) null
+    // Asked of git again, off the UI thread: a repository whose checkout git says is on no branch gives no worktree.
+    if (wanted && (Scratch.isScratch(thread.projectPath) || !worktrees.isRepository(thread.projectPath) || worktrees.detached(thread.projectPath) == true)) null
     else RowChange({ it.copy(wantsWorktree = wanted, baseBranch = if (wanted) it.baseBranch else null) })
   }
 

@@ -125,24 +125,32 @@ private fun closingQuote(line: String, from: Int, quote: Char): Int {
 
 /**
  * [lines] without the values in quotes of what is named like a credential: each is `…` from its opening quote to
- * the quote that closes it, on its line or on a later one. A value that nothing closes goes on over the lines
- * after it, up to one that reads as a new field ([NEW_FIELD]). The value may begin on the line after its name.
+ * the quote that closes it, on its line or on a later one. A value that nothing closes anywhere goes on over the
+ * lines after it, up to one that reads as a new field ([NEW_FIELD]). The value may begin on the line after its name.
  */
 private fun withoutQuotedValues(lines: List<String>): List<String> {
   var open: Char? = null
   // The line before ended with the name of a credential and its sign: a quote this line begins with begins its value.
   var awaited = false
-  return lines.map { line ->
+  // For each line and each kind of quote: whether that line or a later one has such a quote that can close a value.
+  val closes = HashMap<Char, BooleanArray>()
+  for (quote in "\"'") {
+    val later = BooleanArray(lines.size + 1)
+    for (index in lines.indices.reversed()) later[index] = later[index + 1] || closingQuote(lines[index], 0, quote) >= 0
+    closes[quote] = later
+  }
+  return lines.mapIndexed { index, line ->
     val out = StringBuilder()
     var at = 0
     // A value that nothing closed ends before a line that reads as a new field: one quote without its pair, far
     // above, does not take out all that follows.
-    if (open != null && NEW_FIELD.containsMatchIn(line)) open = null
+    // Only a value that nothing closes: one whose quote closes further on is taken out up to that quote, whatever its lines read like.
+    if (open != null && closes[open]?.get(index) != true && NEW_FIELD.containsMatchIn(line)) open = null
     val quote = open
     if (quote != null) {
       val end = closingQuote(line, 0, quote)
       out.append('…')
-      if (end < 0) return@map out.toString()
+      if (end < 0) return@mapIndexed out.toString()
       open = null
       at = end + 1
     }
@@ -153,7 +161,7 @@ private fun withoutQuotedValues(lines: List<String>): List<String> {
       if (end < 0) {
         open = begins
         awaited = false
-        return@map out.toString()
+        return@mapIndexed out.toString()
       }
       out.append(begins)
       at = end + 1

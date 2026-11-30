@@ -106,7 +106,9 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
       Files.createDirectories(file.parent)
       val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
       Files.deleteIfExists(temp)
-      Files.writeString(temp, json.encodeToString(Kept.serializer(), kept), java.nio.file.StandardOpenOption.CREATE_NEW)
+      // The user's alone to read, as the file that holds the commands is: the fingerprint of a command says no more to anybody else than that file does.
+      Files.createFile(temp, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")))
+      Files.writeString(temp, json.encodeToString(Kept.serializer(), kept), java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)
       Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
     catch (_: java.io.IOException) {

@@ -81,6 +81,8 @@ class StartFromTest {
     fun label(text: String) = recentCard(RecentPrompt(text, 1, now), now).title.removePrefix("Recent: “").removeSuffix("”")
     assertEquals("x".repeat(28), label("x".repeat(28)))
     assertEquals("x".repeat(27) + "…", label("x".repeat(29)))
+    // A character of two code units is not cut in half.
+    assertEquals("a".repeat(26) + "…", label("a".repeat(26) + "\uD83D\uDE00bc"))
     for (text in listOf("Write the follow-ups doc for the phase", "Add drag\nand  drop of images onto the composer", "ab ".repeat(30))) assertTrue(label(text).length <= 28, label(text))
     assertEquals(StartCard("Recent: “Fix the paste”", "Used once this week", false), recentCard(RecentPrompt("Fix the paste", 1, now - day), now))
     assertEquals(StartCard("Recent: “Fix the paste”", "Last used 9 days ago", false), recentCard(RecentPrompt("Fix the paste", 0, now - 9 * day), now))
