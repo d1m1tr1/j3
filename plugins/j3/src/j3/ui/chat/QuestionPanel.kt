@@ -1,6 +1,15 @@
 package j3.ui.chat
 
 import androidx.compose.foundation.background
+import org.jetbrains.jewel.ui.component.Tooltip
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -39,11 +48,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import j3.agents.QuestionField
+import j3.permissions.label
 import j3.threads.TranscriptItem
 import kotlinx.coroutines.delay
 import org.jetbrains.jewel.foundation.theme.JewelTheme
-import org.jetbrains.jewel.ui.component.DefaultButton
-import org.jetbrains.jewel.ui.component.OutlinedButton
 import org.jetbrains.jewel.ui.component.Text
 import org.jetbrains.jewel.ui.component.TextField
 
@@ -94,6 +102,42 @@ fun answersOf(fields: List<QuestionField>, draft: QuestionDraft): Map<String, Li
   return answers
 }
 
+/** The chip of the question card: `Question 1 of 1`. [number] counts from 1. */
+fun questionChip(number: Int, count: Int): String = "Question $number of $count"
+
+const val ANSWER_AND_BUILD = "Answer and build"
+const val ANSWER_KEEP_PLANNING = "Answer, keep planning"
+const val ANSWER = "Answer"
+const val OWN_WORDS_BELOW = "or write your own below"
+
+/**
+ * The buttons that answer a question. In Plan mode: [build], with its tooltip [buildHint], which leaves Plan mode
+ * and then answers, and [answer], which answers and keeps planning. In any other mode there is no [build], and
+ * [answer] is `Answer`. [ownWords]: the form is one question that takes free text, so the message box answers it.
+ */
+data class AnswerButtons(val build: String?, val buildHint: String?, val answer: String, val ownWords: Boolean)
+
+/** The buttons for a form of [fields] questions whose question in front is [field], in a thread in [mode] that was in [modeBefore] before it went to Plan. */
+fun answerButtons(mode: j3.permissions.PermissionMode, modeBefore: j3.permissions.PermissionMode?, field: QuestionField?, fields: Int): AnswerButtons {
+  // The box can answer only where the agent has a place for the user's own words: the field itself, or one beside its options.
+  val ownWords = fields == 1 && field != null && field.freeText && (field.options.isEmpty() || field.freeTextId != null)
+  if (mode != j3.permissions.PermissionMode.PLAN) return AnswerButtons(null, null, ANSWER, ownWords)
+  val after = modeBefore?.takeIf { it != j3.permissions.PermissionMode.PLAN } ?: j3.permissions.PermissionMode.SUPERVISED
+  return AnswerButtons(ANSWER_AND_BUILD, "Send the answer and leave Plan mode: the agent goes on in ${after.label}", ANSWER_KEEP_PLANNING, ownWords)
+}
+
+/** What the message box says while it answers a question in the user's own words. */
+fun ownWordsPlaceholder(plan: Boolean): String = if (plan) "Change the plan, or answer in your own words…" else "Answer in your own words…"
+
+/**
+ * [text], typed in the message box, as the answer to the one question [field] of a form: under the field the agent
+ * has for the user's own words. Null when the question has no such field, or nothing was typed.
+ */
+fun ownWordsAnswer(field: QuestionField, text: String): Map<String, List<String>>? {
+  val words = text.trim().takeIf { it.isNotEmpty() && field.freeText } ?: return null
+  return mapOf((if (field.options.isEmpty()) field.id else field.freeTextId ?: return null) to listOf(words))
+}
+
 /** One quiet line for an answered question: `Which date library? → java.time.Instant`. */
 fun answeredLine(field: QuestionField, answers: Map<String, List<String>>?): String {
   val chosen = answers?.get(field.id).orEmpty()
@@ -138,19 +182,58 @@ fun autoAnswerLine(agentName: String, autoAnswerAt: Long?, now: Long): String? {
 
 private val DIGITS = listOf(Key.One, Key.Two, Key.Three, Key.Four, Key.Five, Key.Six, Key.Seven, Key.Eight, Key.Nine)
 
-/**
- * The agent's open question, above the composer: one question at a time, its options, a field for the user's own
- * words, and the way out without an answer. Only [onAnswer] with answers answers it. Null answers dismiss it.
- */
+/** A button of the question card, as the board `Plan` draws it: 4 by 12 around, corners of 6; the main one is filled. */
 @Composable
-fun QuestionPanel(question: TranscriptItem.Question, agentName: String, answerable: Boolean, onAnswer: (Map<String, List<String>>?) -> Unit) {
+private fun AnswerButton(text: String, main: Boolean, enabled: Boolean = true, tip: String? = null, onClick: () -> Unit) {
+  val shape = RoundedCornerShape(6.dp)
+  val accent = j3.ui.shadeColor(j3.ui.J3Palette.accent)
+  val look = if (main) Modifier.background(if (enabled) accent else accent.copy(alpha = 0.4f), shape).border(1.dp, if (enabled) accent else Color.Transparent, shape)
+             else Modifier.border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape)
+  val ink = if (main) j3.ui.shadeColor(j3.ui.J3Palette.onAccent) else if (enabled) j3.ui.shadeColor(j3.ui.J3Palette.text) else j3.ui.shadeColor(j3.ui.J3Palette.quiet)
+  val button = @Composable {
+    Text(text, color = ink, fontWeight = if (main) FontWeight.Medium else FontWeight.Normal, maxLines = 1, softWrap = false,
+         modifier = Modifier.clip(shape).then(look).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 4.dp))
+  }
+  if (tip != null) Tooltip(tooltip = { Text(tip) }) { button() } else button()
+}
+
+/** The mark of an option: round for one answer, square for several; filled when the option is chosen. */
+@Composable
+private fun OptionMark(several: Boolean, on: Boolean) {
+  val accent = j3.ui.shadeColor(j3.ui.J3Palette.accent)
+  val line = if (on) accent else j3.ui.shadeColor(j3.ui.J3Palette.dim)
+  val shape = if (several) RoundedCornerShape(3.dp) else androidx.compose.foundation.shape.CircleShape
+  Box(Modifier.padding(top = 3.dp).size(13.dp).border(1.dp, line, shape), contentAlignment = Alignment.Center) {
+    if (on) Box(Modifier.size(7.dp).background(accent, shape))
+  }
+}
+
+/**
+ * The agent's open question, above the composer, as the board `Plan` draws its card: the chip `Question 1 of 1` and
+ * the question in one line; the options, each with its mark, its label and its second line, the chosen one in the
+ * accent; and the row of buttons. In Plan mode ([mode]) the question is answered to build ([onBuild], which leaves
+ * Plan mode first) or to keep planning; elsewhere there is one `Answer`. A form of one question that takes free text
+ * is also answered from the message box under the card. Only [onAnswer] with answers, and [onBuild], answer it.
+ * Null answers dismiss it. Number keys still pick an option; the digits are not drawn.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun QuestionPanel(
+  question: TranscriptItem.Question, agentName: String, answerable: Boolean,
+  mode: j3.permissions.PermissionMode = j3.permissions.PermissionMode.SUPERVISED, modeBefore: j3.permissions.PermissionMode? = null,
+  onBuild: (Map<String, List<String>>) -> Unit = {},
+  /** For a picture: the option that is shown as chosen from the start. */
+  chosenFirst: String? = null,
+  onAnswer: (Map<String, List<String>>?) -> Unit,
+) {
   val colors = JewelTheme.globalColors
-  val amber = j3.ui.statusColor(j3.ui.ThreadStatus.QUESTION)
-  var draft by remember(question.key) { mutableStateOf(QuestionDraft()) }
+  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
   val fields = question.fields
+  var draft by remember(question.key) { mutableStateOf(fields.firstOrNull()?.let { first -> chosenFirst?.let { QuestionDraft().pick(first, it) } } ?: QuestionDraft()) }
   val index = draft.index.coerceIn(0, (fields.size - 1).coerceAtLeast(0))
   val field = fields.getOrNull(index)
   val last = index >= fields.size - 1
+  val buttons = answerButtons(mode, modeBefore, field, fields.size)
   var typing by remember(question.key) { mutableStateOf(false) }
   val focus = remember(question.key) { FocusRequester() }
   // The panel takes the keyboard when it appears, so the number keys pick at once.
@@ -162,8 +245,9 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, answerab
       delay(1000)
     }
   }
+  val shape = RoundedCornerShape(10.dp)
   Column(
-    Modifier.fillMaxWidth().background(amber.copy(alpha = 0.07f), RoundedCornerShape(10.dp)).border(1.dp, amber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+    Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.askGround), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.askLine), shape)
       // Before the focus target, so that it also gets the keys pressed while the panel itself has the focus.
       .onKeyEvent { event ->
         // Number keys pick an option. Not while the user types an answer: there a digit is a digit.
@@ -173,38 +257,40 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, answerab
         true
       }
       .focusRequester(focus).focusable()
-      .padding(12.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+      .padding(14.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      // The agent's own words: drawn as markdown, as its messages are.
-      MarkdownMessage(question.message, Modifier.weight(1f))
-      if (fields.size > 1) Text("${index + 1} of ${fields.size}", color = colors.text.info)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Pill(questionChip(index + 1, fields.size.coerceAtLeast(1)), j3.ui.shadeColor(j3.ui.J3Palette.amberGround), j3.ui.shadeColor(j3.ui.J3Palette.amber))
+      // One line beside the chip: the question in front, or the agent's own words when the form has no question of its own.
+      Text(styled(plainLine(field?.title ?: question.message)), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
     }
+    // What the agent wrote beside the question, as markdown, as its messages are.
+    if (field == null || plainLine(question.message) != plainLine(field.title)) MarkdownMessage(question.message)
     if (field != null) {
-      if (field.title != question.message) MarkdownMessage(field.title)
-      field.description?.takeIf { it != question.message }?.let { MarkdownMessage(it) }
+      field.description?.takeIf { plainLine(it) != plainLine(question.message) && plainLine(it) != plainLine(field.title) }?.let { MarkdownMessage(it) }
       val chosen = draft.choices[field.id].orEmpty()
-      Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        field.options.forEachIndexed { place, option ->
+      if (field.options.isNotEmpty()) Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (option in field.options) {
           val on = option.value in chosen
+          val row = RoundedCornerShape(8.dp)
           Row(
-            Modifier.fillMaxWidth().border(1.dp, if (on) colors.outlines.focused else colors.borders.normal, RoundedCornerShape(6.dp))
-              .clickable { draft = draft.pick(field, option.value) }.padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().clip(row).background(if (on) j3.ui.shadeColor(j3.ui.J3Palette.commentGround) else Color.Transparent)
+              .border(1.dp, if (on) j3.ui.shadeColor(j3.ui.J3Palette.accent) else j3.ui.shadeColor(j3.ui.J3Palette.line), row)
+              .clickable(enabled = answerable) { draft = draft.pick(field, option.value) }.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top,
           ) {
-            // A round mark for one answer, a square one for several.
-            Text(if (field.multiple) (if (on) "☑" else "☐") else (if (on) "◉" else "○"), color = if (on) colors.outlines.focused else colors.text.info)
+            OptionMark(field.multiple, on)
             Column(Modifier.weight(1f)) {
-              // One line: the label without its marks. What it says at length is under it, as markdown.
-              Text(plainLine(option.label), fontWeight = FontWeight.Medium)
-              option.description?.let { MarkdownMessage(it) }
+              // One line: the label without its marks. Its second line is dim and smaller, also without marks.
+              Text(plainLine(option.label))
+              option.description?.takeIf { it.isNotBlank() }?.let { Text(plainLine(it), color = dim, fontSize = 12.sp) }
             }
-            if (place < DIGITS.size) Text("${place + 1}", color = colors.text.info)
           }
         }
       }
-      if (field.freeText) {
+      // A form whose answer the message box does not take keeps a field of its own for the user's words.
+      if (field.freeText && !buttons.ownWords) {
         // One text state per question, kept while the user moves between questions.
         key(question.key, field.id) {
           val text = rememberTextFieldState(draft.texts[field.id].orEmpty())
@@ -216,13 +302,19 @@ fun QuestionPanel(question: TranscriptItem.Question, agentName: String, answerab
     }
     autoAnswerLine(agentName, question.autoAnswerAt, now)?.let { Text(it, color = colors.text.warning) }
     // While the thread could not be read the question is only shown: the one that waits may be another.
-    if (answerable) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-      if (last) DefaultButton(onClick = { onAnswer(answersOf(fields, draft)) }, enabled = canSubmit(fields, draft)) { Text("Submit") }
-      else DefaultButton(onClick = { draft = draft.copy(index = index + 1) }) { Text("Next question") }
-      if (index > 0) OutlinedButton(onClick = { draft = draft.copy(index = index - 1) }) { Text("Previous") }
+    if (answerable) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      val ready = canSubmit(fields, draft)
+      if (last) {
+        if (buttons.build != null) AnswerButton(buttons.build, main = true, enabled = ready, tip = buttons.buildHint) { onBuild(answersOf(fields, draft)) }
+        AnswerButton(buttons.answer, main = buttons.build == null, enabled = ready, tip = if (buttons.build != null) "Send the answer and keep planning" else null) { onAnswer(answersOf(fields, draft)) }
+      }
+      else AnswerButton("Next question", main = true) { draft = draft.copy(index = index + 1) }
+      if (index > 0) AnswerButton("Previous", main = false) { draft = draft.copy(index = index - 1) }
+      if (last && buttons.ownWords) Text(OWN_WORDS_BELOW, color = dim, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterVertically))
       Spacer(Modifier.weight(1f))
-      OutlinedButton(onClick = { onAnswer(null) }) { Text("Dismiss without answering") }
+      Text("Dismiss without answering", color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false,
+           modifier = Modifier.align(Alignment.CenterVertically).clip(RoundedCornerShape(4.dp)).clickable(role = Role.Button) { onAnswer(null) }.padding(horizontal = 4.dp))
     }
-    if (last && !canSubmit(fields, draft)) Text("Every question marked as required needs an answer before Submit.", color = colors.text.info)
+    if (last && !canSubmit(fields, draft)) Text("Every question marked as required needs an answer first.", color = colors.text.info)
   }
 }

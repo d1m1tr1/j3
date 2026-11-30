@@ -69,6 +69,7 @@ internal object ReplayScenarios {
     "plan-unannounced" -> listOf(ReplayStep.PlanReview("plan-review:1", "1. Add the column\n2. Test it", unannounced = true))
     "ask-unannounced" -> askUnannounced
     "question" -> question
+    "plan-question" -> planQuestion
     "two-questions" -> twoQuestions
     "subagents" -> subagents
     "worklog" -> workLog
@@ -433,6 +434,35 @@ internal object ReplayScenarios {
     ),
     unanswered = message("No answer, so nothing was changed.", 1),
   ))
+
+  /** Planning as board `Plan` draws it: a step list of four, then a question with three options, each with a second line. */
+  @OptIn(UnstableApi::class)
+  val planQuestion: List<ReplayStep> = listOf(
+    ReplayStep.Send(SessionUpdate.AgentThoughtChunk(ContentBlock.Text("Reading the composer."))),
+    ReplayStep.Send(SessionUpdate.ToolCall(ToolCallId("read-composer"), "Read src/Composer.kt", ToolKind.READ, ToolCallStatus.COMPLETED)),
+    ReplayStep.Send(SessionUpdate.PlanUpdate(listOf(
+      planEntry("Add a `TransferHandler` on the composer that accepts files and images.", false),
+      planEntry("Send both through `attach()`, the path the paste fix added.", false),
+      planEntry("Show a drop outline while dragging over the composer.", false),
+      planEntry("Tests: an image, a file, two files, a folder (refused).", false),
+    ))),
+    ReplayStep.Question(
+      "What should happen when someone drops a folder?",
+      ElicitationSchema(
+        properties = mapOf(
+          "question_0" to choice(
+            "Folder", "What should happen when someone drops a folder?",
+            EnumOption("refuse", "Refuse it with a short message", "Simplest. The plan as written."),
+            EnumOption("attach-all", "Attach every file inside it", "Needs a size limit. Adds a step."),
+            EnumOption("mention", "Attach it as an @folder mention", "The agent reads it itself."),
+          ),
+          "question_0_custom" to ElicitationPropertySchema.StringProperty(title = "Other"),
+        ),
+        required = listOf("question_0"),
+      ),
+      unanswered = message("No answer, so the plan stays as it is.", 1),
+    ),
+  )
 
   /** Two questions at once: one single choice, one with several answers. */
   @OptIn(UnstableApi::class)

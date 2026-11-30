@@ -93,6 +93,97 @@ class ThreadSessionQuestionTest {
     }
   }
 
+  // --- Answer and build, Answer and keep planning ------------------------------------------------------------------------
+
+  /** A thread that was in [before], went to Plan mode, and waits at the question of the scenario `plan-question`. */
+  private suspend fun CoroutineScope.planning(f: Fixture, before: PermissionMode?): Pair<kotlinx.coroutines.Job, TranscriptItem.Question> {
+    if (before != null) f.session.selectPermissionMode(before)
+    f.session.selectPermissionMode(PermissionMode.PLAN)
+    val turn = launch { f.session.send("plan-question") }
+    return turn to f.awaitOpenQuestion()
+  }
+  private suspend fun Fixture.modeAtAnswer(): String = withTimeout(10_000) {
+    var mode: String?
+    do { mode = thread().sessionId?.let { ReplayAgent.questionModes[it] }; if (mode == null) delay(10) } while (mode == null)
+    mode
+  }
+
+  @Test
+  fun `Answer and build leaves Plan mode for the mode before, and the agent is in it before it has the answer`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val (turn, open) = planning(f, PermissionMode.AUTO_ACCEPT_EDITS)
+      assertEquals(PermissionMode.PLAN to PermissionMode.AUTO_ACCEPT_EDITS, f.thread().permissionMode to f.thread().modeBeforePlan)
+      // The scenario of the board: a step list of four, and three options with a second line each.
+      // The agent's request arrives on its own way: the step list sent before it may be written a moment after the question.
+      withTimeout(10_000) { while (f.store.transcript(f.id).none { it is TranscriptItem.Plan }) delay(10) }
+      assertEquals(listOf(4), f.store.transcript(f.id).filterIsInstance<TranscriptItem.Plan>().map { it.entries.size })
+      assertEquals(listOf("Simplest. The plan as written.", "Needs a size limit. Adds a step.", "The agent reads it itself."), open.fields.single().options.map { it.description })
+      f.session.answerAndBuild(open.key, mapOf("question_0" to listOf("refuse")))
+      turn.join()
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS to null, f.thread().permissionMode to f.thread().modeBeforePlan)
+      // Replay's own mode for Accept edits, at the moment the answer reached it.
+      assertEquals("edits", f.modeAtAnswer())
+      assertEquals("You answered: question_0 = refuse", f.messages().last())
+      assertTrue(f.questions().single().let { it.resolved && !it.dismissed })
+    }
+  }
+
+  @Test
+  fun `with no mode known from before, Answer and build goes to Supervised`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.store.update(f.id) { it.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = null) }
+      val turn = launch { f.session.send("plan-question") }
+      val open = f.awaitOpenQuestion()
+      f.session.answerAndBuild(open.key, mapOf("question_0" to listOf("mention")))
+      turn.join()
+      assertEquals(PermissionMode.SUPERVISED, f.thread().permissionMode)
+      assertEquals("ask", f.modeAtAnswer())
+    }
+  }
+
+  @Test
+  fun `Answer, keep planning answers and leaves the mode as it is`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val (turn, open) = planning(f, PermissionMode.AUTO_ACCEPT_EDITS)
+      f.session.answerQuestion(open.key, mapOf("question_0" to listOf("attach-all")))
+      turn.join()
+      assertEquals(PermissionMode.PLAN to PermissionMode.AUTO_ACCEPT_EDITS, f.thread().permissionMode to f.thread().modeBeforePlan)
+      assertEquals("plan", f.modeAtAnswer())
+      assertEquals("You answered: question_0 = attach-all", f.messages().last())
+    }
+  }
+
+  @Test
+  fun `Answer and build after Stop answers nothing`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val (turn, open) = planning(f, PermissionMode.AUTO_ACCEPT_EDITS)
+      f.session.stop()
+      f.session.answerAndBuild(open.key, mapOf("question_0" to listOf("refuse")))
+      turn.join()
+      val item = f.questions().single()
+      assertNull(item.answers)
+      assertTrue(f.messages().none { it.startsWith("You answered") })
+    }
+  }
+
+  @Test
+  fun `Answer and build in a thread that is not in Plan mode changes nothing and answers nothing`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val turn = launch { f.session.send("plan-question") }
+      val open = f.awaitOpenQuestion()
+      f.session.answerAndBuild(open.key, mapOf("question_0" to listOf("refuse")))
+      assertEquals(PermissionMode.SUPERVISED, f.thread().permissionMode)
+      assertFalse(f.questions().single().resolved)
+      f.session.answerQuestion(open.key, mapOf("question_0" to listOf("refuse")))
+      turn.join()
+    }
+  }
+
   @Test
   fun `a thread that starts to wait for a question is never seen waiting for an approval`() = withTempHome {
     agentTest { background ->

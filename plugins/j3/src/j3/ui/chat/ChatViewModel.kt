@@ -1683,6 +1683,13 @@ class ChatViewModel(
     return true
   }
 
+  /** `Answer and build`: see [ThreadSession.answerAndBuild]. False, and nothing done, while the thread could not be read. */
+  fun answerAndBuild(key: String, answers: Map<String, List<String>>): Boolean {
+    if (!_state.value.takesAnswers) return false
+    scope.launch { session.answerAndBuild(key, answers) }
+    return true
+  }
+
   /** Picks the model [id] for the agent the thread has at the press ([forAgent]): a pick made for another agent is dropped. */
   fun selectModel(id: String, forAgent: String? = store.get(threadId)?.agentId): Job =
     // In the order of the presses, with a change of the agent among them.

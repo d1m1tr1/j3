@@ -329,6 +329,19 @@ fun Composer(
   fun send(steer: Boolean = false) {
     // A message on its way is a touch of the box, whoever sends it: the key, a button, a click on Steer.
     touched()
+    // A question of one field that takes free text waits: what is typed answers it, in the user's own words. The mode is not touched.
+    val asked = state.question
+    if (!steer && asked != null && state.takesAnswers && attachments.isEmpty()) {
+      val field = asked.fields.singleOrNull()
+      val words = field?.takeIf { answerButtons(state.permissionMode, state.modeBeforePlan, it, asked.fields.size).ownWords }?.let { ownWordsAnswer(it, input.text.toString()) }
+      if (words != null) {
+        if (model.answerQuestion(asked.key, words)) {
+          input.clearText()
+          model.boxEmptied()
+        }
+        return
+      }
+    }
     // Nobody would answer: what was typed stays in the box.
     if (state.missingAgent != null) return
     // The folder is still being cloned: the thread starts when it is there, by itself when that was pressed.
@@ -646,7 +659,7 @@ fun Composer(
       // A thread whose agent is gone takes nothing: not a message, and not a draft.
       enabled = state.missingAgent == null,
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
-      placeholder = { Text(if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection, state.skillsReader) else placeholder(state.running, state.canSteer, state.question != null, state.commands.isNotEmpty(), withSelection, state.skillsReader), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+      placeholder = { Text(if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection, state.skillsReader) else boxPlaceholder(state, withSelection), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
       undecorated = true,
       // Before everything that takes the focus, so that it is asked while the caret is in the box.
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }

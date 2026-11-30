@@ -1729,6 +1729,23 @@ class ThreadSession(
   }
 
   /**
+   * `Answer and build`: the thread leaves Plan mode for the mode it had before, Supervised when none is known, and
+   * then the question [key] is answered with [answers]. Only when the thread then shows that mode and no Stop came:
+   * a question is never answered in a mode the thread does not show. j3 cannot make an agent build. It can stop
+   * holding it to read-only. In a thread that is not in Plan mode nothing happens.
+   */
+  suspend fun answerAndBuild(key: String, answers: Map<String, List<String>>) {
+    val thread = store.get(threadId) ?: return
+    // Only a question that waits, in a thread that plans, with no Stop pressed: else nothing changes.
+    if (thread.permissionMode != PermissionMode.PLAN || stopRequested || !openQuestions.containsKey(key)) return
+    val after = thread.modeBeforePlan?.takeIf { it != PermissionMode.PLAN } ?: PermissionMode.SUPERVISED
+    // The one way a mode is written, and the agent is told its own matching mode there.
+    selectPermissionMode(after)
+    if (stopRequested || store.get(threadId)?.permissionMode != after) return
+    answerQuestion(key, answers)
+  }
+
+  /**
    * Changes how much the agent may do without asking. Takes effect at once: the agent is switched to its own matching
    * mode if it has one, and requests that are already waiting are decided again under the new mode.
    */

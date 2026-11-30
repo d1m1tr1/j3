@@ -92,6 +92,9 @@ object ReplayAgent {
   /** What the user's side last answered to a question of a session: `accept`, `decline` or `cancel`. For tests. */
   internal val questionOutcomes = ConcurrentHashMap<String, String>()
 
+  /** For tests: the mode Replay was in when the answer to its question arrived, by session. */
+  internal val questionModes = ConcurrentHashMap<String, String>()
+
   /** For tests: records the mode switches a session is asked for, and holds each one until it is released. */
   internal class ModeProbe {
     val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -417,6 +420,7 @@ private class ReplaySession(override val sessionId: SessionId, private val model
         is ReplayStep.Question -> {
           val request = CreateElicitationRequest(ElicitationScope.Session(sessionId), ElicitationMode.Form(step.schema), step.message)
           val action = currentCoroutineContext().client.createElicitation(request).action
+          ReplayAgent.questionModes[sessionId.value] = mode
           ReplayAgent.questionOutcomes[sessionId.value] = when (action) {
             is ElicitationAction.Accept -> "accept"
             ElicitationAction.Decline -> "decline"

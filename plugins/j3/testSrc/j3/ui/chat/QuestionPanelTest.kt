@@ -195,4 +195,42 @@ class QuestionPanelTest {
     assertEquals(listOf("Please answer → waiting for your answer"), questionLines(open, turnRunning = true))
     assertEquals(listOf("Please answer → Dismissed"), questionLines(open, turnRunning = false))
   }
+
+  // --- the card of board `Plan` ---------------------------------------------------------------------------------------
+
+  @Test
+  fun `the chip counts the questions from one`() {
+    assertEquals("Question 1 of 1", questionChip(1, 1))
+    assertEquals("Question 2 of 3", questionChip(2, 3))
+  }
+
+  @Test
+  fun `in Plan mode a question is answered to build or to keep planning, and elsewhere there is one Answer`() {
+    val plan = j3.permissions.PermissionMode.PLAN
+    val hint = "Send the answer and leave Plan mode: the agent goes on in "
+    // With the mode the thread had before planning, and Supervised when none is known.
+    assertEquals(AnswerButtons("Answer and build", hint + "Auto-accept edits", "Answer, keep planning", ownWords = true), answerButtons(plan, j3.permissions.PermissionMode.AUTO_ACCEPT_EDITS, library, 1))
+    assertEquals(AnswerButtons("Answer and build", hint + "Supervised", "Answer, keep planning", ownWords = true), answerButtons(plan, null, library, 1))
+    assertEquals(hint + "Supervised", answerButtons(plan, plan, library, 1).buildHint)
+    // Not in Plan mode: no build button, and `Answer` in place of `Submit`.
+    assertEquals(AnswerButtons(null, null, "Answer", ownWords = true), answerButtons(j3.permissions.PermissionMode.SUPERVISED, null, library, 1))
+    assertEquals(AnswerButtons(null, null, "Answer", ownWords = true), answerButtons(j3.permissions.PermissionMode.FULL_ACCESS, plan, name, 1))
+    // The message box answers only a form of one question that takes free text.
+    assertFalse(answerButtons(plan, null, targets, 1).ownWords)
+    assertFalse(answerButtons(plan, null, library, 3).ownWords)
+    assertFalse(answerButtons(plan, null, null, 0).ownWords)
+    // Options and free text, but no field of the agent for the user's own words: the box has nowhere to put them.
+    assertFalse(answerButtons(plan, null, library.copy(freeTextId = null), 1).ownWords)
+  }
+
+  @Test
+  fun `what is typed in the message box answers the one question, in the field the agent has for own words`() {
+    assertEquals("Change the plan, or answer in your own words…", ownWordsPlaceholder(plan = true))
+    assertEquals("Answer in your own words…", ownWordsPlaceholder(plan = false))
+    assertEquals(mapOf("q0_custom" to listOf("neither: use the clock of the server")), ownWordsAnswer(library, "  neither: use the clock of the server \n"))
+    assertEquals(mapOf("q2" to listOf("Paste")), ownWordsAnswer(name, "Paste"))
+    assertEquals(null, ownWordsAnswer(library, "  "))
+    assertEquals(null, ownWordsAnswer(targets, "all of them"))
+    assertEquals(null, ownWordsAnswer(library.copy(freeTextId = null), "words"))
+  }
 }

@@ -53,6 +53,17 @@ fun placeholder(running: Boolean, canSteer: Boolean, question: Boolean, commands
   return "$does @ files" + (if (skills) ", $ skills" else "") + if (commands) ", / commands" else ""
 }
 
+/**
+ * What the empty box of a thread says: [placeholder], and while a question of one field that takes free text waits,
+ * that the box answers it ([ownWordsPlaceholder]).
+ */
+fun boxPlaceholder(state: ChatState, selection: Boolean): String {
+  val asked = state.question
+  val own = asked != null && state.takesAnswers && answerButtons(state.permissionMode, state.modeBeforePlan, asked.fields.singleOrNull(), asked.fields.size).ownWords
+  return if (own) ownWordsPlaceholder(state.permissionMode == j3.permissions.PermissionMode.PLAN)
+         else placeholder(state.running, state.canSteer, asked != null, state.commands.isNotEmpty(), selection, state.skillsReader)
+}
+
 /** What the empty prompt of the form of a new thread says. `/ commands` only for an agent that lists some ([commands]). */
 fun formPlaceholder(commands: Boolean, selection: Boolean = false, skills: Boolean = false): String =
   placeholder(running = false, canSteer = false, question = false, commands = commands, selection = selection, skills = skills)
