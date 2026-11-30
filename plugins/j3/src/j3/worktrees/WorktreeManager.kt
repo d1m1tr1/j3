@@ -273,8 +273,8 @@ class WorktreeManager(
         git(repository, "worktree", "add", "-b", branch, path.toString(), base).orThrow()
       }
       catch (e: Exception) {
-        // Only the empty folder that was made here goes: a folder with anything in it is left.
-        runCatching { Files.delete(path) }
+        // Only the empty folder that was made here goes: a folder with anything in it, and whatever else stands there by now, is left.
+        runCatching { if (identity != null && j3.ui.panel.folderIdentity(path) == identity && Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.delete(path) }
         throw e
       }
       // The name is recorded only for a branch that is at the commit the worktree starts from.

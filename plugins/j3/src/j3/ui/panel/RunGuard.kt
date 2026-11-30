@@ -30,12 +30,13 @@ const val RUN_FILE_KEPT_MS = 10 * 60_000L
  * the user: such a file could go to another folder after the check. The login shell before the guard has read the
  * user's files already. A shell j3 does not know how to start so is replaced by `/bin/sh`. A command that cannot
  * be read, or whose file stays, is not run. While the guard looks and reads, the programs it calls are those of
- * the system: the path of the user may begin in the folder it has not checked yet. The command gets the user's
- * path back. No single quote and no backslash: it is handed over in single quotes
+ * the system: the path of the user may begin in the folder it has not checked yet, and a function that the
+ * environment brings under the name of one of them is put away first. The command gets the user's path back. No single quote and no backslash: it is handed over in single quotes
  * by a shell that may be any.
  */
-const val RUN_GUARD = "unset c s p; p=${'$'}PATH; PATH=/usr/bin:/bin; cd -- \"${'$'}$RUN_FOLDER_ENV\" 2>/dev/null && [ \"${'$'}(pwd -P)\" = \"${'$'}$RUN_FOLDER_ENV\" ] && [ \"${'$'}(stat -c %d:%i . 2>/dev/null || stat -f %d:%i . 2>/dev/null)\" = \"${'$'}$RUN_INODE_ENV\" ] || { echo \"$RUN_GONE\"; exit $RUN_GONE_EXIT; }; " +
-                      "c=${'$'}(cat -- \"${'$'}$RUN_FILE_ENV\") || exit $RUN_UNREAD_EXIT; rm -f -- \"${'$'}$RUN_FILE_ENV\"; [ -e \"${'$'}$RUN_FILE_ENV\" ] && exit $RUN_UNREAD_EXIT; " +
+const val RUN_GUARD = "unset c s p; unset -f command cd pwd echo test stat cat rm; p=${'$'}PATH; PATH=/usr/bin:/bin; " +
+                      "cd -- \"${'$'}$RUN_FOLDER_ENV\" 2>/dev/null && test \"${'$'}(pwd -P)\" = \"${'$'}$RUN_FOLDER_ENV\" && test \"${'$'}(stat -c %d:%i . 2>/dev/null || stat -f %d:%i . 2>/dev/null)\" = \"${'$'}$RUN_INODE_ENV\" || { echo \"$RUN_GONE\"; exit $RUN_GONE_EXIT; }; " +
+                      "c=${'$'}(cat -- \"${'$'}$RUN_FILE_ENV\") || exit $RUN_UNREAD_EXIT; rm -f -- \"${'$'}$RUN_FILE_ENV\"; test -e \"${'$'}$RUN_FILE_ENV\" && exit $RUN_UNREAD_EXIT; " +
                       "PATH=${'$'}p; unset p; s=${'$'}$RUN_SHELL_ENV; unset $RUN_FOLDER_ENV $RUN_INODE_ENV $RUN_FILE_ENV $RUN_SHELL_ENV BASH_ENV ENV; " +
                       "case \"${'$'}{s##*/}\" in zsh) exec \"${'$'}s\" -f -c \"${'$'}c\";; bash|sh|dash|ksh) exec \"${'$'}s\" -c \"${'$'}c\";; fish) exec \"${'$'}s\" --no-config -c \"${'$'}c\";; *) exec /bin/sh -c \"${'$'}c\";; esac"
 

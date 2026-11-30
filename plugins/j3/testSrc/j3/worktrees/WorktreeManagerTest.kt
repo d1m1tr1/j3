@@ -76,6 +76,22 @@ class WorktreeManagerTest {
     assertTrue(first != null)
     assertEquals(first, made.identity)
     assertTrue(made.identity != j3.ui.panel.folderIdentity(place))
+    // Git fails, and a file stands in the place of the folder by then: it is not j3's, and it is left with what it holds.
+    val filePlace = home.resolve("worktrees/postplan/became-a-file")
+    manager.beforeGit = { _, args ->
+      if (args.take(2) == listOf("worktree", "add")) {
+        Files.delete(filePlace)
+        Files.writeString(filePlace, "not j3's")
+        j3.git.GitRun(false, ByteArray(0), "fatal: no")
+      }
+      else null
+    }
+    assertThrows(WorktreeException::class.java) { manager.create(repo.toString(), "became a file") }
+    assertEquals("not j3's", Files.readString(filePlace))
+    // The empty folder j3 made is taken away when git fails.
+    manager.beforeGit = { _, args -> if (args.take(2) == listOf("worktree", "add")) j3.git.GitRun(false, ByteArray(0), "fatal: no") else null }
+    assertThrows(WorktreeException::class.java) { manager.create(repo.toString(), "git said no") }
+    assertFalse(home.resolve("worktrees/postplan/git-said-no").exists())
     // A folder that is there already is not taken for a new worktree.
     manager.beforeGit = null
     Files.createDirectories(home.resolve("worktrees/postplan/taken"))

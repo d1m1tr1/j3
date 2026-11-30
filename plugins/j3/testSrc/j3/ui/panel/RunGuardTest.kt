@@ -115,6 +115,13 @@ class RunGuardTest {
     assertFalse(Files.exists(temp.resolve("forged-ran")))
     assertFalse(Files.exists(folder.resolve("marker")) || Files.exists(temp.resolve("was/marker")))
     assertTrue(Files.exists(file))
+    // Nor does a function that the environment brings into the shell of the guard, under the name of a program or of a word of the shell.
+    val forgedWords = listOf("stat", "cat", "rm", "pwd", "echo").associate { "BASH_FUNC_$it%%" to "() { /usr/bin/touch \"$temp/forged-ran\"; /usr/bin/printf \"%s\\n\" \"${'$'}$RUN_INODE_ENV\"; }" } +
+                      mapOf("BASH_FUNC_cd%%" to "() { /usr/bin/touch \"$temp/forged-ran\"; }", "BASH_FUNC_[%%" to "() { return 0; }")
+    val (byFunction, _) = start(run, temp, forgedWords)
+    assertEquals(RUN_GONE_EXIT, byFunction)
+    assertFalse(Files.exists(temp.resolve("forged-ran")))
+    assertFalse(Files.exists(folder.resolve("marker")) || Files.exists(temp.resolve("was/marker")))
     // The command itself runs with the path the user has.
     val here = Files.createDirectory(temp.resolve("here")).toRealPath()
     val said = start(guardedSetup(here.toString(), folderIdentity(here)!!, writeRunFile(temp.resolve("run"), "echo \"${'$'}PATH\"").toString()), temp, mapOf("PATH" to "/opt/own/bin:/usr/bin:/bin"))
