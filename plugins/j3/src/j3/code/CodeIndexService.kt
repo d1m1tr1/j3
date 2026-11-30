@@ -73,6 +73,9 @@ class CodeIndexService(
     var blobs: Map<String, String> = emptyMap()
     var stamps: Map<String, FileStamp> = emptyMap()
     var shared: Set<String> = emptySet()
+
+    /** A worktree's main checkout as it was when the worktree last took its shared files from it. */
+    var sharedFrom: IndexState? = null
     var dirty: Set<String>? = null
     var running: Job? = null
     var again = false
@@ -100,7 +103,7 @@ class CodeIndexService(
 
   private class Built(
     val state: IndexState, val view: IndexView, val blobs: Map<String, String>, val stamps: Map<String, FileStamp>, val shared: Set<String>, val dirty: Set<String>?,
-    val counts: Map<Lang, Int>,
+    val counts: Map<Lang, Int>, val sharedFrom: IndexState?,
   )
 
   /** What is left to do for a root that was dropped, taken from its entry in one piece. */
@@ -175,7 +178,12 @@ class CodeIndexService(
   /** As [refresh]; with [expected], only when the root's entry is still that one: what was forgotten meanwhile is not started again. */
   private fun start(root: String, force: Boolean, expected: Entry?): Boolean {
     val all = roots()
-    val known = all.firstOrNull { it.root == root } ?: return false
+    val known = all.firstOrNull { it.root == root }
+    if (known == null) {
+      // No longer a root: whoever waits on the entry that was to be started again is told.
+      if (expected != null) drop(expected)
+      return false
+    }
     val job = Job()
     val entry: Entry
     val dropped: List<Dropped>
@@ -274,6 +282,15 @@ class CodeIndexService(
     release(listOf(dropped))
   }
 
+  /** Drops [entry] if it is still its root's: a newer entry of the same root is left alone. */
+  private fun drop(entry: Entry) {
+    val dropped = synchronized(lock) {
+      if (entries[entry.root] === entry) entries.remove(entry.root)
+      detach(entry)
+    }
+    release(listOf(dropped))
+  }
+
   /** Drops every root that is no longer among the roots. */
   fun prune() {
     val wanted = roots().mapTo(HashSet()) { it.root }
@@ -284,7 +301,7 @@ class CodeIndexService(
   private fun run(known: CodeRoot, entry: Entry, job: Job) {
     // A root taken away while its reading waited for a thread is not read.
     if (roots().none { it.root == known.root }) {
-      forget(known.root)
+      drop(entry)
       return
     }
     synchronized(lock) { if (entries[entry.root] === entry && !job.cancelled) entry.lastStarted = clock() }
@@ -347,9 +364,11 @@ class CodeIndexService(
   private fun build(root: String, entry: Entry, job: Job, base: Base?): Built {
     var previous: IndexState?
     val wasShared: Set<String>
+    val sharedFrom: IndexState?
     synchronized(lock) {
       previous = entry.state
       wasShared = entry.shared
+      sharedFrom = entry.sharedFrom
     }
     stop(job)
     val listing = files.list(root)
@@ -371,15 +390,16 @@ class CodeIndexService(
       }
     }
     val before = previous
-    if (base != null && before != null) {
-      // A file the worktree shared until now and has changed: the names of its last clean parse are the main checkout's (ruling 9).
+    if (sharedFrom != null && before != null) {
+      // A file the worktree shared until now and no longer does: what was known of it is the parse it shared then (ruling 9),
+      // which is the main checkout's of that time, not of now.
       val seeds = ArrayList<FileEntry>()
       val clean = HashMap(before.seenClean)
       for (path in wasShared) {
         if (path in shared || before.index.entry(path) != null) continue
-        val held = base.state.index.entry(path) ?: continue
+        val held = sharedFrom.index.entry(path) ?: continue
         seeds += held.copy(stamp = NEVER_READ)
-        base.state.seenClean[path]?.let { clean[path] = it }
+        sharedFrom.seenClean[path]?.let { clean[path] = it }
       }
       if (seeds.isNotEmpty()) previous = IndexState(applyParsed(before.index, seeds, emptyList()), clean, before.skipped, before.parsed)
     }
@@ -412,7 +432,7 @@ class CodeIndexService(
     for (lang in INDEXED_LANGUAGES) counts[lang] = 0
     for (path in view.paths()) langOf(path)?.let { lang -> counts[lang]?.let { counts[lang] = it + 1 } }
     entry.done = entry.total
-    return Built(state, view, blobs, stamps, shared, listing.dirty, counts)
+    return Built(state, view, blobs, stamps, shared, listing.dirty, counts, base?.state)
   }
 
   /** The end of a reading, whatever it came to: its result is taken, those who wait are answered, and what was asked for meanwhile is started. */
@@ -432,6 +452,7 @@ class CodeIndexService(
         entry.blobs = built.blobs
         entry.stamps = built.stamps
         entry.shared = built.shared
+        entry.sharedFrom = built.sharedFrom
         entry.dirty = built.dirty
         entry.counts = built.counts
         entry.skipped = built.state.skipped

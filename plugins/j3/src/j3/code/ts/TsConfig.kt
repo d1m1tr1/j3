@@ -126,7 +126,8 @@ private fun condition(value: Any?, depth: Int, holds: Set<String>): String? {
   if (depth > 8) return null
   if (value == null) return CLOSED
   if (value is String) return value
-  if (value is List<*>) return value.take(TARGETS_MAX).firstNotNullOfOrNull { condition(it, depth + 1, holds) }
+  // In a list what gives nothing is passed over for the next.
+  if (value is List<*>) return value.take(TARGETS_MAX).firstNotNullOfOrNull { open(condition(it, depth + 1, holds)) }
   if (value is Map<*, *>) {
     var looked = 0
     for ((name, inner) in value) {
@@ -153,7 +154,9 @@ fun packageEntry(packageJson: String, subpath: String, require: Boolean = false)
     if (!keyed) return if (subpath == ".") open(condition(exports, 0, order)) else null
     val map = exports as Map<*, *>
     if (subpath in map) return open(condition(map[subpath], 0, order))
-    var best: String? = null
+    // The pattern with the longest part before its star is the one; what it gives, or that it is closed, is the answer.
+    var best: Any? = null
+    var bestMiddle = ""
     var bestPrefix = -1
     var count = 0
     for ((key, value) in map) {
@@ -163,11 +166,12 @@ fun packageEntry(packageJson: String, subpath: String, require: Boolean = false)
       val prefix = key.substring(0, star)
       val suffix = key.substring(star + 1)
       if (subpath.length < prefix.length + suffix.length || !subpath.startsWith(prefix) || !subpath.endsWith(suffix) || prefix.length <= bestPrefix) continue
-      val target = open(condition(value, 0, order)) ?: continue
-      best = target.replace("*", subpath.substring(prefix.length, subpath.length - suffix.length))
+      best = value
+      bestMiddle = subpath.substring(prefix.length, subpath.length - suffix.length)
       bestPrefix = prefix.length
     }
-    return best
+    if (bestPrefix < 0) return null
+    return open(condition(best, 0, order))?.replace("*", bestMiddle)
   }
   if (subpath != ".") return subpath
   val fields = if (require) listOf("types", "typings", "main", "module") else listOf("types", "typings", "module", "main")

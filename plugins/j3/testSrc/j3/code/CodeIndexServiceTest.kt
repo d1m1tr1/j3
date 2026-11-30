@@ -39,6 +39,10 @@ class CodeIndexServiceTest {
     }
 
     fun waiting(): Int = synchronized(queue) { queue.size }
+
+    fun runOne() {
+      synchronized(queue) { queue.removeFirst() }.run()
+    }
   }
 
   /** The disk as a git listing would give it: every file with the id of its content, and nothing dirty. Remembers which roots were listed. */
@@ -611,5 +615,42 @@ class CodeIndexServiceTest {
     val shared = second.view(other.toString())!!
     assertTrue(shared.named("Changed").isEmpty(), "the worktree's own text is read instead")
     assertEquals(1, shared.named("B").size)
+  }
+
+  @Test
+  fun `a worktree that waits for its main checkout is told when both are taken away, and a changed main checkout gives it no names it never had`(@TempDir dir: Path) {
+    val main = root(dir, "api")
+    val worktree = root(dir, "worktrees/t1")
+    write(main, "a.go", "package a\n\nfunc A() {}\n")
+    write(worktree, "a.go", "package a\n\nfunc A() {}\n")
+    val manual = Manual()
+    val current = ArrayList(tree(main, worktree)())
+    val service = CodeIndexService({ current.toList() }, now::get, manual, Tracked())
+    val waiting = service.ready(worktree.toString())
+    service.refresh(main.toString())
+    manual.runOne()
+    assertFalse(waiting.isDone, "it stepped back for its main checkout")
+    current.clear()
+    manual.run()
+    assertTrue(waiting.isCompletedExceptionally, "nobody is left waiting for what will never be read")
+    assertFalse(service.busy())
+
+    val dirty = HashSet<String>()
+    val files = Tracked { root -> if (root == worktree.toString()) dirty.toSet() else emptySet() }
+    val second = CodeIndexService(tree(main, worktree), now::get, manual, files)
+    second.ready(worktree.toString())
+    manual.run()
+    assertEquals(1, second.view(worktree.toString())!!.named("A").size)
+    write(main, "a.go", "package a\n\nfunc B() {}\n")
+    second.refresh(main.toString(), force = true)
+    manual.run()
+    assertEquals(1, second.view(main.toString())!!.named("B").size)
+    dirty += "a.go"
+    files.unreadable += "$worktree/a.go"
+    second.refresh(worktree.toString(), force = true)
+    manual.run()
+    val view = second.view(worktree.toString())!!
+    assertTrue(view.named("B").isEmpty(), "what the main checkout has since become is not the worktree's")
+    assertEquals(1, view.named("A").size, "what it shared a moment ago stays while its own file cannot be read")
   }
 }

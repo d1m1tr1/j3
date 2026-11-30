@@ -413,5 +413,7 @@ class PhpRulesTest {
     assertTrue(click(listed, "a.php", "m(2)", "m") is Resolution.Candidates)
     val untouched = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ${d}x->m(3);\n")
     assertEquals("a.php:3", place(click(untouched, "a.php", "m(3)", "m")))
+    val array = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => [${d}x, ${d}x->m(4), count([${d}x, 1])];\n")
+    assertEquals("a.php:3", place(click(array, "a.php", "m(4)", "m")), "standing in a list that is given nothing it keeps its type")
   }
 }

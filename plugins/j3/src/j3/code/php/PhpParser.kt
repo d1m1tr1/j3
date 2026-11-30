@@ -73,6 +73,7 @@ private const val ATTR = 4
 private const val TRAITS = 5
 private const val CHAIN_MAX = 8
 private const val WORD_MAX = 13
+private const val LIST_BACK = 64
 
 /** One open bracket while walking. For a class body its [owner]; for a function body the [names] it has and where its locals end. */
 private class Frame(
@@ -669,7 +670,7 @@ private class PhpFile(private val text: String) {
     }
     // An arrow function's parameter given another value: its stated type no longer says what it is.
     // Standing as an element of a list (`[$x] = …`, `list($y, $x) = …`) it may be given one too.
-    val element = (p(i - 1, '[') || p(i - 1, ',') || p(i - 1, '(')) && (p(i + 1, ']') || p(i + 1, ',') || p(i + 1, ')'))
+    val element = (p(i - 1, '[') || p(i - 1, ',') || p(i - 1, '(')) && (p(i + 1, ']') || p(i + 1, ',') || p(i + 1, ')')) && inAssignedList(i)
     if (inArrow && (arrowNames[name] ?: 0) > 0 && (p(i + 1, '=') || element)) arrowDecls[name]?.lastOrNull()?.let { if (it >= 0) decls[it] = decls[it].copy(type = null) }
     if (p(i - 1, '$') || (inArrow && (arrowNames[name] ?: 0) > 0)) return
     val function = funcs.lastOrNull() ?: fileFrame
@@ -693,6 +694,17 @@ private class PhpFile(private val text: String) {
     val from = t[i].start
     declare(i, SymbolKind.VARIABLE, null, from..maxOf(from, function.scopeEnd), type)
     names[name] = decls.size - 1
+  }
+
+  /** Whether the list the token [i] stands in (`[…]`, `list(…)`) is what a `=` gives values to. Looked for a few tokens back only; further off it is taken to be one. */
+  private fun inAssignedList(i: Int): Boolean {
+    var k = i - 1
+    var steps = 0
+    while (k >= 0 && steps++ < LIST_BACK) {
+      if ((p(k, '[') || p(k, '(')) && (!closed[k] || end[k] > i)) return p(after(k), '=')
+      k--
+    }
+    return true
   }
 
   private fun property(i: Int, top: Frame) {
