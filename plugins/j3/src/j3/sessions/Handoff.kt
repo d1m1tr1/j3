@@ -39,7 +39,7 @@ private val LINE_END = Regex("\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]")
  * [entry] with every line of it as a quote (`> `): whatever the conversation says, no line of it is a line of j3's
  * own, so nothing in it can end the frame or stand after it as the user's words.
  */
-private fun quoted(entry: String): String = entry.split(LINE_END).joinToString("\n") { if (it.isEmpty()) ">" else "> $it" }
+internal fun quoted(entry: String): String = entry.split(LINE_END).joinToString("\n") { if (it.isEmpty()) ">" else "> $it" }
 
 /** The end of [entry] behind `…`, as a quote of at most [room] characters, with no half of a character; null when nothing fits. */
 private fun quotedEnd(entry: String, room: Int): String? {

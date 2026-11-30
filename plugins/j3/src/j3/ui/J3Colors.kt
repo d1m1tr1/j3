@@ -133,6 +133,9 @@ object J3Palette {
   val ranFailed = Shade(0xC62828, 0xE06C6C)
   val ranRunning = Shade(0x9A6700, 0xE0A84A)
 
+  /** The ground of a piece of another thread that waits in a message box as a quoted block. */
+  val quoteGround = Shade(0xF2F3F5, 0x26282B)
+
   /** The filled part of the bar of the context. */
   val meter = Shade(0x4A6FA5, 0x6F8FBF)
 

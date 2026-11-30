@@ -77,6 +77,8 @@ internal object ReplayScenarios {
     "waiting" -> waiting
     // The agent's own command for a summary: it says it is done, and nothing else.
     "/compact" -> message("Summarised.", 1)
+    // Nothing typed: a piece of another thread went alone.
+    "" -> message("I have read what was quoted.", 1)
     "plugin-check" -> pluginCheck
     "details-1" -> detailsFirst
     // The agent says a step is the user's to take. The card "Run this yourself" is offered beside it by who plays the fixture.

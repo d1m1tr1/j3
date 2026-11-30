@@ -122,6 +122,7 @@ internal class DevCommands : ProjectActivity {
           "p8d evidence" -> p8dEvidence(project)
           "p8d waiting" -> p8dWaiting(project)
           "p8d notes" -> p8dNotes(project)
+          "p8d send" -> p8dSend(project)
           "plan-question" -> planQuestion(project)
           "wheel" -> wheel(project)
           "welcome" -> {
@@ -5903,5 +5904,77 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev p8d notes: board[$board] before=$before madeWithHeadings=$made told=${sessions.store.get(thread.id)?.notesTold} messages=${sent.size} withPath=${sent.count { notes.toString() in it }} " +
              "withNotesText=${sent.count { word in it }} row[decisions/open counted=${row.line.substringBefore(" · changed")} kept=${row.kept}] tab[$tab] savedOnLeave=$saved " +
              "saidAfterSummary=${items.count { it is TranscriptItem.Notice && it.text == j3.threads.NOTES_AFTER_SUMMARY }} notesWordInLog=${linesInLog(word)}")
+  }
+
+  /**
+   * `p8d send`: V.4. The board `SendToThread` drawn off screen with its own words (`p8d-send-board.png`): the links
+   * under a message, the quoted block in the other thread's box, and the line that links two threads. Then with two
+   * Replay threads of the dev repository: what the list offers for a piece of the first, the piece put into the box
+   * of the second (`dev-frame-p8d-send-box.png`), and, after the send of that box, which the dev command presses as
+   * the user would, the lines both threads keep (`dev-frame-p8d-send-sent.png`). The line says the rows of the
+   * list by what each thread does, and counts: no word of either conversation is in it.
+   */
+  private suspend fun p8dSend(project: Project) {
+    val piece = "The routes file still names the old share links in three places; they should go when the paste work lands."
+    val board = p8dSheet("send-board", 720) {
+      p8dHead("1 · On a message, a selection, a check result or a document: Send to thread…")
+      androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+        org.jetbrains.jewel.ui.component.Text(piece, color = j3.ui.shadeColor(j3.ui.J3Palette.soft))
+        androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+          for (word in listOf("Copy", j3.ui.chat.SEND_TO_THREAD, j3.ui.chat.ASK_ANOTHER_THREAD)) org.jetbrains.jewel.ui.component.Text(word, color = j3.ui.shadeColor(j3.ui.J3Palette.dim), fontSize = 12.sp)
+        }
+      }
+      p8dHead("2 · In the other thread's message box: a quoted block, not sent")
+      androidx.compose.foundation.layout.Column(
+        androidx.compose.ui.Modifier.fillMaxWidth().background(j3.ui.shadeColor(j3.ui.J3Palette.hover), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+          .border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.accent), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+      ) {
+        j3.ui.chat.QuotedBlock(j3.sessions.ThreadQuote("q", "a", "Fix paste into the composer", 3, piece)) {}
+        org.jetbrains.jewel.ui.component.Text(j3.ui.chat.QUOTE_PLACEHOLDER, color = j3.ui.shadeColor(j3.ui.J3Palette.quiet), modifier = androidx.compose.ui.Modifier.height(22.dp))
+        org.jetbrains.jewel.ui.component.Text(j3.ui.chat.QUOTE_NOTE, color = j3.ui.shadeColor(j3.ui.J3Palette.dim), fontSize = 12.sp)
+      }
+      p8dHead("4 · The link stays visible in both threads")
+      androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+        org.jetbrains.jewel.ui.component.Text(j3.sessions.sentLine("Tidy routes", 3, 9), color = j3.ui.shadeColor(j3.ui.J3Palette.dim))
+        org.jetbrains.jewel.ui.component.Text("Open", color = j3.ui.shadeColor(j3.ui.J3Palette.link))
+      }
+    }
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p8d send: board[$board] not the dev repository, no thread was made")
+      return
+    }
+    val sessions = ThreadSessions.getInstance()
+    val from = p7lThread(project, "Fix paste into the composer")
+    sessions.get(from.id).send("markdown")
+    val to = p7lThread(project, "Tidy routes")
+    sessions.get(to.id).send("markdown")
+    val settled = p7lThread(project, "Settled")
+    sessions.store.update(settled.id) { it.copy(state = ThreadState.SETTLED) }
+    val elsewhere = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Another project")
+    rememberDevThread(elsewhere.id)
+    val fromNow = sessions.store.get(from.id)!!
+    val targets = j3.sessions.sendTargets(sessions.store.list(), fromNow)
+    val said = sessions.store.transcript(from.id).filterIsInstance<TranscriptItem.AgentMessage>().last()
+    val before = sessions.store.transcript(to.id).size
+    val quote = j3.sessions.ThreadQuote(java.util.UUID.randomUUID().toString(), from.id, fromNow.title, j3.sessions.turnOfItem(sessions.store.transcript(from.id), said.key), said.text)
+    val added = j3.sessions.ThreadQuotes.shared.add(to.id, quote)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(to.id), true) }
+    delay(2500)
+    frame(project, "p8d-send-box", quiet = true)
+    val nothingSent = sessions.store.transcript(to.id).size == before && sessions.store.get(to.id)?.state == ThreadState.IDLE
+    // The user's own send of that box, as the box does it: the blocks it holds go with the words.
+    sessions.get(to.id).send(j3.agents.Message("markdown", quotes = j3.sessions.ThreadQuotes.shared.take(to.id)))
+    delay(1500)
+    frame(project, "p8d-send-sent", quiet = true)
+    fun links(id: String) = sessions.store.transcript(id).count { it is TranscriptItem.Notice && it.link != null }
+    val message = sessions.store.transcript(to.id).filterIsInstance<TranscriptItem.UserMessage>().last()
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(from.id), true) }
+    delay(1500)
+    frame(project, "p8d-send-from", quiet = true)
+    LOG.info("j3 dev p8d send: board[$board] list=${targets.map { if (it.threadId == null) "new" else it.note.ifEmpty { "-" } }} listed=${targets.size} settledListed=${targets.any { it.threadId == settled.id }} " +
+             "otherProjectListed=${targets.any { it.threadId == elsewhere.id }} added=$added turn=${quote.turn} nothingSentBeforeSend=$nothingSent boxAfterSend=${j3.sessions.ThreadQuotes.shared.of(to.id).size} " +
+             "messageQuotes=${message.quotes.size} linksInReceiver=${links(to.id)} linksInSender=${links(from.id)}")
   }
 }

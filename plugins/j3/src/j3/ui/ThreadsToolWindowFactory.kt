@@ -699,8 +699,8 @@ internal class ThreadsController(private val project: Project, private val scope
     }
   }
 
-  /** [newThread] in the project with this folder; null is "where the last thread was". */
-  fun newThreadIn(inFront: String?) {
+  /** [newThread] in the project with this folder; null is "where the last thread was". [then] is told the new thread, on the UI thread. */
+  fun newThreadIn(inFront: String?, then: (String) -> Unit = {}) {
     scope.launch(Dispatchers.IO) {
       // Once the settings file was read: a thread must not start on the defaults by accident.
       val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
@@ -725,7 +725,11 @@ internal class ThreadsController(private val project: Project, private val scope
           effortId = checked.effortId, permissionMode = checked.permissionMode, baseBranch = checked.baseBranch,
         )
       }
-      withContext(Dispatchers.EDT) { open(created.id) }
+      withContext(Dispatchers.EDT) {
+        // What is to be done with the new thread is done before its tab is drawn.
+        then(created.id)
+        open(created.id)
+      }
     }
   }
 

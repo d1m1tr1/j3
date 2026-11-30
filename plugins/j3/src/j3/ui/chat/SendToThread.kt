@@ -1,0 +1,123 @@
+package j3.ui.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.Project
+import j3.sessions.SendTarget
+import j3.sessions.ThreadQuote
+import j3.sessions.quoteHead
+import j3.ui.J3Palette
+import j3.ui.shadeColor
+import org.jetbrains.jewel.ui.component.Text
+
+/** What the two links are called, on a message, a card of a result, a check and a document. */
+const val SEND_TO_THREAD = "Send to thread…"
+const val ASK_ANOTHER_THREAD = "Ask another thread…"
+
+/** What the empty box says while a quoted block waits in it, and the line that stands with the block. */
+const val QUOTE_PLACEHOLDER = "Add your own words, or send as it is"
+const val QUOTE_NOTE = "Nothing is sent until you press send"
+
+/** What is said when the box of the thread that was chosen takes no more blocks. */
+const val QUOTE_BOX_FULL = "The message box of that thread holds ${j3.sessions.QUOTES_IN_BOX} quoted blocks already. Send or remove one first."
+
+/** The head of the list of threads: `Send to thread · sintick-platform`, `Ask another thread · sintick-platform`; the words alone for a thread with no project. */
+fun sendListTitle(ask: Boolean, project: String?): String = (if (ask) "Ask another thread" else "Send to thread") + if (project.isNullOrBlank()) "" else " · $project"
+
+/** A row of the list as it is written: the title, and after it what the thread does. */
+fun sendRowText(target: SendTarget): String = if (target.note.isEmpty()) target.title else "${target.title}   ${target.note}"
+
+/**
+ * Opens the list of threads for a piece of the thread in this tab: given the text, the key of the item it stands
+ * at (for its turn), and whether an answer is asked for. Null where there is no window to open a list in.
+ */
+val LocalSendTo = staticCompositionLocalOf<((text: String, itemKey: String?, ask: Boolean) -> Unit)?> { null }
+
+/** The two quiet links beside `Copy`: [SEND_TO_THREAD] and [ASK_ANOTHER_THREAD]. Drawn only where a list can open. Each opens a list; neither sends anything. */
+@Composable
+internal fun SendLinks(text: String, itemKey: String?) {
+  val send = LocalSendTo.current ?: return
+  if (text.isBlank()) return
+  val dim = shadeColor(J3Palette.dim)
+  DisableSelection {
+    Text(SEND_TO_THREAD, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = Role.Button) { send(text, itemKey, false) })
+    Text(ASK_ANOTHER_THREAD, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false, modifier = Modifier.clickable(role = Role.Button) { send(text, itemKey, true) })
+  }
+}
+
+/**
+ * A quoted block in the message box, as the board `SendToThread` draws it: a line of 2 px at its left, its own
+ * ground, corners of 6 at the right, 8 by 10 around; the head `From “title” · turn 3` with `×`, and the piece under
+ * it, a few lines of it. It is not sent until the user sends the message.
+ */
+@Composable
+internal fun QuotedBlock(quote: ThreadQuote, onRemove: () -> Unit) {
+  val dim = shadeColor(J3Palette.dim)
+  val rail = shadeColor(J3Palette.strongLine)
+  val shape = RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+  Column(
+    Modifier.fillMaxWidth().clip(shape).background(shadeColor(J3Palette.quoteGround)).drawBehind { drawLine(rail, Offset(1.dp.toPx(), 0f), Offset(1.dp.toPx(), size.height), 2.dp.toPx()) }
+      .padding(horizontal = 10.dp, vertical = 8.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text((if (quote.ask) "Question · " else "") + quoteHead(quote.title, quote.turn), color = dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text("Remove the quoted block") }) {
+        Text("×", color = dim, fontSize = 12.sp, modifier = Modifier.clickable(role = Role.Button, onClick = onRemove).padding(horizontal = 4.dp))
+      }
+    }
+    Text(plain(quote.text, QUOTE_DRAWN, oneLine = false), color = shadeColor(J3Palette.soft), maxLines = 6, overflow = TextOverflow.Ellipsis)
+  }
+}
+
+private const val QUOTE_DRAWN = 2_000
+
+/**
+ * The list of [SEND_TO_THREAD] for the piece [text] of the thread of [model], where the pointer is: the open
+ * threads of the same project, this one marked, and `New thread…`. Choosing one puts the piece into that thread's
+ * message box as a quoted block and brings its tab forward. Nothing is sent. On the UI thread.
+ */
+internal fun showSendPopup(project: Project, model: ChatViewModel, text: String, itemKey: String?, ask: Boolean) {
+  val frame = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project) ?: return
+  val threads = project.service<j3.ui.ThreadsController>()
+  val group = DefaultActionGroup()
+  fun put(target: String) {
+    if (model.sendTo(target, text, itemKey, ask)) threads.actions.open(target)
+    else com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().createMessage(QUOTE_BOX_FULL).showInFocusCenter()
+  }
+  for (target in model.sendTargets()) {
+    if (target.threadId == null) group.addSeparator()
+    group.add(object : DumbAwareAction(sendRowText(target)) {
+      override fun getActionUpdateThread() = ActionUpdateThread.EDT
+      override fun actionPerformed(e: AnActionEvent) {
+        val id = target.threadId
+        if (id != null) put(id) else threads.newThreadIn(model.projectOfThread()) { made -> put(made) }
+      }
+    })
+  }
+  val popup = j3.ui.selectPopup(sendListTitle(ask, model.projectName()), group, com.intellij.ide.DataManager.getInstance().getDataContext(frame.rootPane))
+  val pointer = java.awt.MouseInfo.getPointerInfo()?.location
+  if (pointer != null) popup.showInScreenCoordinates(frame.rootPane, pointer) else popup.showInCenterOf(frame.rootPane)
+}

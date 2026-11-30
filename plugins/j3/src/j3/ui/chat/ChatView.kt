@@ -125,6 +125,8 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
         setUp = { j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS) },
       ),
       showSelection = { j3.ui.files.showSelection(project, model.threadId) },
+      sendTo = { text, itemKey, ask -> showSendPopup(project, model, text, itemKey, ask) },
+      openThread = { id -> project.service<j3.ui.ThreadsController>().actions.open(id) },
       openLines = { ref -> j3.ui.files.LiveSelectionWatcher.of(project).openLines(model.threadId, ref.path, ref.startLine) },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
@@ -180,7 +182,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     return
   }
   val sight = remember { ApprovalSight() }
-  androidx.compose.runtime.CompositionLocalProvider(LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines) {
+  androidx.compose.runtime.CompositionLocalProvider(LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines, LocalSendTo provides tab.sendTo, LocalOpenThread provides tab.openThread) {
   ProvideChatMarkdown {
   Column(Modifier.fillMaxSize()) {
   ThreadBar(state, tab)
@@ -468,8 +470,11 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.UserMessage -> UserMessageRow(item, model)
     is TranscriptItem.AgentMessage -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
       MarkdownMessage(item.text, card = false)
-      // The markdown as the agent wrote it, which is what pastes well elsewhere.
-      CopyLink(item.text)
+      // The markdown as the agent wrote it, which is what pastes well elsewhere; and the ways to hand it to another thread.
+      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CopyLink(item.text)
+        SendLinks(item.text, item.key)
+      }
     }
     is TranscriptItem.Thought -> MarkdownMessage(item.text)
     is TranscriptItem.Plan -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -480,12 +485,26 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
     is TranscriptItem.Permission -> PermissionView(item, model)
     is TranscriptItem.Question -> QuestionView(item, model)
     // One quiet line, in its colour. What it says in bold or as code is drawn so; an error is shown as it came.
-    is TranscriptItem.Notice -> if (item.isError) Text(item.text, color = colors.text.error)
+    is TranscriptItem.Notice -> if (item.link != null) LinkLine(item.text, item.link)
+                                else if (item.isError) Text(item.text, color = colors.text.error)
                                 // A line that has more to say says it under the pointer: the names of the files it counts.
                                 else if (item.tip != null) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(item.tip) }) { Text(styled(item.text), color = colors.text.info) }
                                 else Text(styled(item.text), color = colors.text.info)
     is TranscriptItem.Cut -> CutView(item, model)
     is TranscriptItem.RunYourself -> RunYourselfView(item, model)
+  }
+}
+
+/** Brings the tab of another thread forward; null where there are no tabs. */
+val LocalOpenThread = androidx.compose.runtime.staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** A line that links this thread and another, as the board `SendToThread` draws it: the words dim, and `Open` for the other thread. */
+@Composable
+private fun LinkLine(text: String, threadId: String) {
+  val open = LocalOpenThread.current
+  Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Text(text, color = JewelTheme.globalColors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+    if (open != null) DisableSelection { Text("Open", color = j3.ui.shadeColor(j3.ui.J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable { open(threadId) }) }
   }
 }
 
@@ -828,6 +847,11 @@ internal fun DocumentsCard(card: j3.threads.DocumentCard, turn: Int, workDir: St
           if (look?.state == j3.threads.DocState.THERE) {
             Text("Open", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, false, lookAgain) })
             Text("Open source", color = link, maxLines = 1, softWrap = false, modifier = Modifier.clickable { tab.openDocument(look.relative, workDir, true, lookAgain) })
+          }
+          // To another thread goes where the document is, never what is in it: that thread reads the file itself.
+          tab.sendTo?.let { send ->
+            Text("Send to thread…", color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false,
+                 modifier = Modifier.clickable { send("The document “${document.title}” is at ${look?.relative ?: document.path} in the thread's folder.", null, false) })
           }
         }
       }

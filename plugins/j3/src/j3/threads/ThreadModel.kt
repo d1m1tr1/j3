@@ -161,6 +161,8 @@ sealed interface TranscriptItem {
     val checkpoint: Int? = null,
     /** What was selected in files and went with the message: the files and the lines. The selected text is not kept here. */
     val selections: List<SelectionRef> = emptyList(),
+    /** The pieces of other threads that went with the message: whose they were, and from which turn. Their text is not kept here. */
+    val quotes: List<j3.sessions.QuoteRef> = emptyList(),
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
@@ -261,6 +263,8 @@ sealed interface TranscriptItem {
     override val key: String, val text: String, val isError: Boolean,
     /** What the line says under the pointer; null for nothing. Names, never the content of a file. */
     val tip: String? = null,
+    /** The id of another thread that the line leads to, with `Open`; null for a line that leads nowhere. */
+    val link: String? = null,
   ) : TranscriptItem
 
   /**

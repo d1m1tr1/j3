@@ -158,6 +158,10 @@ fun evidenceRows(items: List<TranscriptItem>, scripts: List<ProjectScript>, nowM
   return kinds.map { kind -> last[kind]?.let { EvidenceRow(kind, it.second, it.first) } ?: EvidenceRow(kind, null, 0) }
 }
 
+/** What j3 saw of a run, in one line of words, as it goes to another thread: `Test run of “make test”: 12 passing · 0 failing (exit 0), as j3 saw it.` */
+fun evidenceWords(evidence: Evidence): String =
+  "${evidence.kind.label} run of “${evidence.command}”: ${evidence.result}" + (if (evidence.exit != null && !evidence.result.startsWith("exit ")) " (exit ${evidence.exit})" else "") + ", as j3 saw it."
+
 /** The colour of a result, as the board draws it: green, red, amber while it runs, grey for one that was stopped. */
 @Composable
 internal fun evidenceColor(state: EvidenceState): Color = when (state) {
@@ -186,7 +190,7 @@ internal fun EvidenceCardView(tool: TranscriptItem.ToolCall, command: ProjectCom
     value = quick
     if (end == RunEnd.ENDED || end == RunEnd.FAILED) value = withContext(Dispatchers.Default) { toolEvidence(tool, command, end, System.currentTimeMillis()) }
   }
-  EvidenceCard(if (end == RunEnd.RUNNING) quick else evidence, modifier, onOutput)
+  EvidenceCard(if (end == RunEnd.RUNNING) quick else evidence, modifier, tool.key, onOutput)
 }
 
 private fun tookOf(tool: TranscriptItem.ToolCall, end: RunEnd, nowMs: Long): Long {
@@ -200,7 +204,7 @@ private fun tookOf(tool: TranscriptItem.ToolCall, end: RunEnd, nowMs: Long): Lon
 
 /** The card of [evidence]; [onOutput] opens the output of its step. */
 @Composable
-internal fun EvidenceCard(evidence: Evidence, modifier: Modifier = Modifier, onOutput: (() -> Unit)?) {
+internal fun EvidenceCard(evidence: Evidence, modifier: Modifier = Modifier, itemKey: String? = null, onOutput: (() -> Unit)?) {
   val tint = evidenceColor(evidence.state)
   val dim = shadeColor(J3Palette.dim)
   val time = evidenceTime(evidence)
@@ -216,6 +220,8 @@ internal fun EvidenceCard(evidence: Evidence, modifier: Modifier = Modifier, onO
       if (time.isNotEmpty()) Text("· $time", color = dim, maxLines = 1, softWrap = false)
       if (onOutput != null) DisableSelection { Text("Output", color = shadeColor(J3Palette.link), maxLines = 1, softWrap = false, modifier = Modifier.clickable(onClick = onOutput)) }
     }
+    // What j3 saw of the run, in words, for another thread: the kind, the command, the result. Never the output.
+    if (itemKey != null && evidence.state != EvidenceState.RUNNING) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { SendLinks(evidenceWords(evidence), itemKey) }
     evidence.note?.let { note ->
       // The kind as the file writes it, in the letters of code, as the board draws it.
       val id = evidence.kind.id

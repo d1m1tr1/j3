@@ -132,6 +132,10 @@ class ThreadTabActions(
   val showChanges: () -> Unit = {},
   /** Brings the Changes window up with the documents that this turn wrote and nothing else: their paths from the top of the thread's folder. */
   val showDocumentsInChanges: (turn: Int, paths: Set<String>) -> Unit = { _, _ -> },
+  /** Opens the list of threads for a piece of this thread: the text, the key of the item it stands at, and whether an answer is asked for. Null where no list can open. */
+  val sendTo: ((String, String?, Boolean) -> Unit)? = null,
+  /** Brings the tab of another thread forward. */
+  val openThread: (String) -> Unit = {},
   /** Brings the tab forward in which the selection that goes with the next message was made, at its lines. */
   val showSelection: () -> Unit = {},
   /** Opens the file of a selection that went with a message, at its lines. */

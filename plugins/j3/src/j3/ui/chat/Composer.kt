@@ -398,7 +398,8 @@ fun Composer(
       return
     }
     val text = input.text.toString()
-    if (text.isBlank() && state.comments.isEmpty() && attachments.isEmpty()) return
+    // A quoted block of another thread is a message by itself: `send as it is`.
+    if (text.isBlank() && state.comments.isEmpty() && attachments.isEmpty() && state.quotes.isEmpty()) return
     // The files are looked at once more before the message goes: one may have gone or grown. They, the thread and
     // the review comments are read off this thread.
     if (sending) return
@@ -690,11 +691,19 @@ fun Composer(
       val count = state.comments.size
       Text("$count ${if (count == 1) "comment goes" else "comments go"} with your next message", color = colors.text.info)
     }
+    // The pieces of other threads that wait here, as the board draws them: each a quoted block with its head and `×`.
+    // They go with the next message, on the user's own send, and with no other.
+    if (state.quotes.isNotEmpty()) {
+      for (quote in state.quotes) QuotedBlock(quote) { model.removeQuote(quote.id) }
+      Text(QUOTE_NOTE, color = colors.text.info, fontSize = 12.sp, modifier = Modifier.align(Alignment.End))
+    }
     if (attachments.isNotEmpty() || state.selection != null || state.pinned.isNotEmpty()) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // What is selected in a file, left of what is attached: those that were pinned, then the live one, as they go.
         for (pinned in state.pinned) {
-          SelectionChip(j3.ui.files.chipParts(pinned.path, pinned.startLine, pinned.endLine, pinned.textLines), j3.ui.files.PINNED_TIP, "Remove selection", pinned = true, onClick = null) { model.unpinSelection(pinned.key) }
+          SelectionChip(j3.ui.files.chipParts(pinned.path, pinned.startLine, pinned.endLine, pinned.textLines), j3.ui.files.PINNED_TIP, "Remove selection", pinned = true, onClick = null,
+                        // The lines that are pinned, as they would go with a message: to another thread's box, through the list.
+                        sendText = j3.sessions.withSelections(listOf(pinned), "").takeIf { pinned.text != null }) { model.unpinSelection(pinned.key) }
         }
         state.selection?.let { live ->
           SelectionChip(j3.ui.files.chipParts(live.path, live.startLine, live.endLine, live.sentLines), j3.ui.files.selectionTip(live.path, live.startLine, live.endLine, live.sentLines),
@@ -732,7 +741,7 @@ fun Composer(
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
       placeholder = {
         if (offered != null) SuggestedMessage(offered, colors.text.info)
-        else Text(if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection, state.skillsReader) else boxPlaceholder(state, withSelection), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        else Text(if (state.quotes.isNotEmpty()) QUOTE_PLACEHOLDER else if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection, state.skillsReader) else boxPlaceholder(state, withSelection), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
       },
       undecorated = true,
       // Before everything that takes the focus, so that it is asked while the caret is in the box.
@@ -816,11 +825,11 @@ fun Composer(
     )
     if (mark != null) Box(Modifier.align(Alignment.TopEnd)) { SuggestionMark(mark, taken = offered == null) }
     }
-    val controls = composerControls(state.running, text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty(), state.canSend, state.canSteer, state.missingAgent != null)
+    val controls = composerControls(state.running, text.isNotBlank() || attachments.isNotEmpty() || state.comments.isNotEmpty() || state.quotes.isNotEmpty(), state.canSend, state.canSteer, state.missingAgent != null)
     // One row, which never wraps. In a very narrow box the switch is one word. The pictures, the switch and the main button keep their width. The two names
     // share what is left, the mode the larger part: in a narrow box the name of the model is cut first, with `…`.
     // A review comment that waits is something to send, as a chip is.
-    val startable = canStart(text, attachments.size + state.comments.size, state.canSend) && state.missingAgent == null
+    val startable = canStart(text, attachments.size + state.comments.size + state.quotes.size, state.canSend) && state.missingAgent == null
     if (form) {
       // For a dev run: what the form draws now.
       val heading = formHeading(state.firstSteps?.name ?: projectNameOf(state.newThread))
@@ -1144,7 +1153,8 @@ object ComposerRequests {
 
 /** Lines of a file that go with the next message: the file and the lines, what that means under the pointer, and a cross. */
 @Composable
-private fun SelectionChip(parts: j3.ui.files.ChipParts, tip: String, removeTip: String, pinned: Boolean, onClick: (() -> Unit)?, onRemove: () -> Unit) {
+private fun SelectionChip(parts: j3.ui.files.ChipParts, tip: String, removeTip: String, pinned: Boolean, onClick: (() -> Unit)?, sendText: String? = null, onRemove: () -> Unit) {
+  val sendTo = LocalSendTo.current
   val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
   val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
   val shape = RoundedCornerShape(6.dp)
@@ -1162,6 +1172,10 @@ private fun SelectionChip(parts: j3.ui.files.ChipParts, tip: String, removeTip: 
         // Too long to go whole: what of it goes, as a warning.
         parts.note?.let { Text(it, color = j3.ui.shadeColor(j3.ui.J3Palette.warnMark), maxLines = 1) }
       }
+    }
+    // A selection that is kept can go to another thread: the list opens, and nothing is sent.
+    if (sendText != null && sendTo != null) org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(SEND_TO_THREAD) }) {
+      Text("→", color = dim, fontSize = 12.sp, modifier = Modifier.clickable { sendTo(sendText, null, false) }.padding(horizontal = 2.dp))
     }
     IconBox(removeTip, onClick = onRemove, size = 18.dp, ink = dim) { ink -> crossGlyph(ink) }
   }
