@@ -24,6 +24,12 @@ data class SetupNeed(val name: String, val needs: List<String>, val problem: Str
 /** What a `j3.json` says is run in a new worktree, from one reading of the file: the [commands] in file order, and what each needs ([needs], by command). */
 data class SetupRead(val commands: List<String> = emptyList(), val needs: Map<String, SetupNeed> = emptyMap())
 
+/**
+ * What [file] says is run in a new worktree. A file with a problem (not read, not valid, too large) is not a file
+ * with no commands: it throws, and who asked says that the commands could not be read.
+ */
+fun setupOf(file: ProjectActions): SetupRead = if (file.problem != null) throw java.io.IOException(file.problem) else file.setup
+
 /** What a command of a new worktree is called where the holders are named, apart from the same script run by the user. */
 fun setupCommandName(script: String): String = "$script (new worktree)"
 

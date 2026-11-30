@@ -40,7 +40,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     ThreadSession(
       id, store, agent, scope,
       currentAgent = AgentDefinitions::byId,
-      setup = { repository -> ProjectActions.load(repository).setup },
+      setup = { repository -> j3.actions.setupOf(ProjectActions.load(repository)) },
       copyPaths = { repository -> ProjectActions.load(repository).copyToWorktree },
       // The login shell's environment, as for agents: a script must find the same PATH as it would in a terminal.
       setupRunner = SetupRunner(runDir = { j3.J3Paths.run() }, environment = EnvironmentUtil.getEnvironmentMap()),

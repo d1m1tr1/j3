@@ -25,10 +25,11 @@ class SetupApprovals(private val file: Path = J3Paths.home().resolve("approved-s
 
   @Synchronized
   fun isApproved(repository: String, commands: List<String>): Boolean =
-    fingerprint(commands) in read()[J3Projects.normalise(repository)].orEmpty()
+    remembered(commands) && fingerprint(commands) in read()[J3Projects.normalise(repository)].orEmpty()
 
   @Synchronized
   fun approve(repository: String, commands: List<String>) {
+    if (!remembered(commands)) return
     val key = J3Projects.normalise(repository)
     val all = read().toMutableMap()
     all[key] = (all[key].orEmpty() + fingerprint(commands)).distinct()
@@ -48,6 +49,12 @@ class SetupApprovals(private val file: Path = J3Paths.home().resolve("approved-s
       emptyMap()
     }
   }
+
+  /**
+   * Whether a yes to [commands] is kept. Not for a list with a command that holds the character the fingerprint
+   * joins commands with: such a list reads as another list, and it is asked about every time.
+   */
+  private fun remembered(commands: List<String>): Boolean = commands.none { '\u0000' in it }
 
   private fun fingerprint(commands: List<String>): String =
     MessageDigest.getInstance("SHA-256").digest(commands.joinToString("\u0000").toByteArray()).joinToString("") { "%02x".format(it) }
