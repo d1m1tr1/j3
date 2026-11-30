@@ -116,12 +116,13 @@ private fun written(use: Use): String = if (use.member && use.name.length > 1 &&
 private class Raw(val view: Int, val path: String, val use: Use, val certain: Boolean)
 
 /**
- * The declaration a search is for. A click on `this` or `$this` lands on the mark the parsers leave where the
+ * The declaration a search is for. A click on `this`, `$this` or Swift's `self` lands on the mark the parsers leave where the
  * class begins; what is searched then is the class. Null when that class cannot be told.
  */
 private fun searched(views: List<IndexView>, target: Target): Target? {
   val decl = target.decl
-  if (decl.kind != SymbolKind.PARAMETER || (decl.name != "this" && decl.name != "\$this")) return target
+  val inside = decl.name == "this" || decl.name == "\$this" || (decl.name == "self" && langOf(target.relative) == Lang.SWIFT)
+  if (decl.kind != SymbolKind.PARAMETER || !inside) return target
   val view = views.firstOrNull { it.root == target.root } ?: return null
   val symbols = view.file(target.relative) ?: view.vendored(target.relative) ?: return null
   val owner = symbols.decls.firstOrNull { it.start == decl.start && it.kind != SymbolKind.PARAMETER && it.kind != SymbolKind.IMPORT } ?: return null

@@ -1,0 +1,182 @@
+package j3.code.swift
+
+import j3.code.IndexLimits
+import j3.code.Resolution
+import j3.code.indexOfTexts
+import j3.code.offsetOf
+import j3.code.resolve
+import j3.code.usages
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class SwiftRulesTest {
+  private fun click(files: Map<String, String>, file: String, at: String, on: String, others: Map<String, Map<String, String>> = emptyMap()): Resolution {
+    val views = listOf(indexOfTexts("/p", files) { SwiftParser }) + others.map { (root, texts) -> indexOfTexts(root, texts) { SwiftParser } }
+    val text = files.getValue(file)
+    return resolve(views, file, SwiftParser.parse(text, file), offsetOf(text, at, on), SwiftRules, IndexLimits())
+  }
+
+  private fun place(found: Resolution): String? = (found as? Resolution.Exact)?.target?.let { "${it.relative}:${it.decl.line}" }
+
+  @Test
+  fun `the targets of a manifest`() {
+    val manifest = "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"P\", products: [.library(name: \"L\", targets: [\"Core\"])], targets: [\n" +
+                   "  .target(name: \"Core\", dependencies: [.product(name: \"X\", package: \"x\")]),\n  .target(name: \"UI\", dependencies: [\"Core\"], path: \"App/UI/\"),\n" +
+                   "  .executableTarget(\n    name: \"cli\",\n    path: \"./Tools/cli\"),\n  .testTarget(name: \"CoreTests\"), .target(name: \"Out\", path: \"../elsewhere\"), .target(name: \"Abs\", path: \"/etc\"),\n" +
+                   "  .target(name: \"Root\", path: \".\"), .binaryTarget(name: \"Bin\", path: \"b.xcframework\"), .target(name: \"Made\\(up)\"),\n  // .target(name: \"Commented\")\n])\n"
+    assertEquals(mapOf("Core" to "Sources/Core", "UI" to "App/UI", "cli" to "Tools/cli", "CoreTests" to "Tests/CoreTests", "Root" to ""), swiftModules(manifest))
+    assertEquals(emptyMap<String, String>(), swiftModules("not a manifest ((("))
+    assertEquals(emptyMap<String, String>(), swiftModules(""))
+  }
+
+  @Test
+  fun `folders without a manifest are one module, and an import of nothing in the root is outside`() {
+    val files = mapOf(
+      "App/Model.swift" to "import Foundation\n\nstruct Model {\n    var name = \"\"\n    func greet() -> String { hello(name) }\n}\n",
+      "App/Sub/Helpers.swift" to "func hello(_ who: String) -> String { \"hi \" + who }\n",
+      "AppTests/ModelTests.swift" to "@testable import App\n\nfunc check() {\n    let m = Model()\n    _ = m.greet()\n    _ = Foundation.Date()\n    _ = App.Model()\n}\n",
+    )
+    assertEquals("App/Sub/Helpers.swift:1", place(click(files, "App/Model.swift", "hello(name)", "hello")))
+    assertEquals("App/Model.swift:5", place(click(files, "AppTests/ModelTests.swift", "m.greet()", "greet")))
+    assertEquals("App/Model.swift:3", place(click(files, "AppTests/ModelTests.swift", "let m = Model()", "Model")))
+    assertEquals(Resolution.Outside("Foundation"), click(files + ("x.swift" to "import Foundation\nlet d = Foundation.Date()\n"), "x.swift", "Foundation.Date()", "Date"))
+    assertEquals(Resolution.Outside("Date"), click(files + ("x.swift" to "import Foundation\nlet d = Date()\n"), "x.swift", "= Date()", "Date"))
+    assertEquals(Resolution.Nothing, click(files + ("x.swift" to "let d = Date()\n"), "x.swift", "= Date()", "Date"), "with nothing imported from outside it is not said to be there")
+  }
+
+  private val two = mapOf(
+    "Package.swift" to "let package = Package(name: \"P\", targets: [.target(name: \"Core\"), .target(name: \"App\"), .testTarget(name: \"CoreTests\")])\n",
+    "Sources/Core/Thing.swift" to "public struct Thing {\n    public var open = 1\n    var hidden = 2\n    public init() {}\n}\n\nstruct Secret {}\npublic func make() -> Thing { Thing() }\nfunc inner() {}\n",
+    "Sources/App/main.swift" to "import Core\n\nlet t = make()\n_ = t.open\n_ = t.hidden\ninner()\n_ = Secret()\n_ = Core.Thing()\n_ = Core.Secret()\n",
+    "Tests/CoreTests/T.swift" to "@testable import Core\n\nfunc test() {\n    let t = make()\n    _ = t.hidden\n    inner()\n    _ = Secret()\n}\n",
+    "Sources/Other/o.swift" to "let x = make()\nstruct Local { func run() { inner() } }\n",
+  )
+
+  @Test
+  fun `another module is seen through its import, and only what it makes public`() {
+    assertEquals("Sources/Core/Thing.swift:8", place(click(two, "Sources/App/main.swift", "let t = make()", "make")))
+    assertEquals("Sources/Core/Thing.swift:2", place(click(two, "Sources/App/main.swift", "t.open", "open")))
+    assertTrue(click(two, "Sources/App/main.swift", "t.hidden", "hidden") !is Resolution.Exact, "a member that is not public is not what another module means")
+    assertTrue(click(two, "Sources/App/main.swift", "inner()", "inner") !is Resolution.Exact)
+    assertTrue(click(two, "Sources/App/main.swift", "_ = Secret()", "Secret") !is Resolution.Exact)
+    assertEquals("Sources/Core/Thing.swift:1", place(click(two, "Sources/App/main.swift", "Core.Thing()", "Thing")))
+    assertTrue(click(two, "Sources/App/main.swift", "Core.Secret()", "Secret") !is Resolution.Exact)
+    assertEquals("Sources/Core/Thing.swift:3", place(click(two, "Tests/CoreTests/T.swift", "t.hidden", "hidden")), "@testable sees it")
+    assertEquals("Sources/Core/Thing.swift:9", place(click(two, "Tests/CoreTests/T.swift", "inner()", "inner")))
+    assertEquals("Sources/Core/Thing.swift:7", place(click(two, "Tests/CoreTests/T.swift", "_ = Secret()", "Secret")))
+    // A file of no target that imports nothing: the name is found by name alone, and listed.
+    val unimported = click(two, "Sources/Other/o.swift", "let x = make()", "make")
+    assertTrue(unimported is Resolution.Candidates && unimported.byName, unimported.toString())
+    assertTrue(click(two, "Sources/Other/o.swift", "{ inner() }", "inner").let { it is Resolution.Candidates && it.byName })
+  }
+
+  @Test
+  fun `labels tell functions of one name apart, across files and up the types`() {
+    val files = mapOf(
+      "a.swift" to "func load(id: Int) {}\nfunc load(name: String, strict: Bool = false) {}\nfunc load(_ a: Int) {}\nfunc load(_ a: String) {}\n",
+      "b.swift" to "func load(path: String, then: () -> Void) {}\n\nfunc use() {\n    load(id: 1)\n    load(name: \"n\")\n    load(name: \"n\", strict: true)\n    load(path: \"p\") { }\n    load(3)\n    load(other: 1)\n    let f = load\n}\n" +
+                   "class Base { func add(item: Int) {}\n  func add(_ x: Int) {} }\nclass Child: Base {\n  override func add(_ x: Int) {}\n  func go() {\n    add(item: 1)\n    add(2)\n    self.add(item: 3)\n    add(none: 4)\n  }\n}\n",
+    )
+    assertEquals("a.swift:1", place(click(files, "b.swift", "load(id: 1)", "load")))
+    assertEquals("a.swift:2", place(click(files, "b.swift", "load(name: \"n\")", "load")), "a parameter with a default may be left out")
+    assertEquals("a.swift:2", place(click(files, "b.swift", "load(name: \"n\", strict: true)", "load")))
+    assertEquals("b.swift:1", place(click(files, "b.swift", "load(path: \"p\") { }", "load")), "a closure after the call stands for the last parameter")
+    assertEquals(2, (click(files, "b.swift", "load(3)", "load") as Resolution.Candidates).total, "what only the types of the arguments tell apart is a list")
+    assertEquals(5, (click(files, "b.swift", "load(other: 1)", "load") as Resolution.Candidates).total, "labels that fit none leave all of them")
+    assertEquals(5, (click(files, "b.swift", "let f = load", "load") as Resolution.Candidates).total)
+    assertEquals("b.swift:12", place(click(files, "b.swift", "add(item: 1)", "add")), "the parent's, which the labels fit, not the child's of that name")
+    assertEquals("b.swift:15", place(click(files, "b.swift", "add(2)", "add")), "the child's own before the parent's of the same labels")
+    assertEquals("b.swift:12", place(click(files, "b.swift", "self.add(item: 3)", "add")))
+    assertTrue(click(files, "b.swift", "add(none: 4)", "add") is Resolution.Candidates)
+  }
+
+  @Test
+  fun `a type from outside may hold a name, a known protocol of Swift's own only its own`() {
+    val files = mapOf(
+      "a.swift" to "import UIKit\n\nfunc layout() {}\nfunc helper() {}\nstruct Model {}\n",
+      "b.swift" to "import UIKit\n\nclass Screen: UIViewController {\n    func show() {\n        layout()\n        let m = Model()\n        view.addSubview(m)\n        dismiss(animated: true)\n        self.title = \"x\"\n    }\n}\n" +
+                   "struct Plain: Equatable, Codable {\n    func run() {\n        helper()\n        encode(1)\n    }\n}\nextension String {\n    func shout() -> String { helper(); return uppercased() }\n}\nfunc top() { let s: String = \"\"; _ = s.shout(); _ = s.count }\n",
+    )
+    val layout = click(files, "b.swift", "layout()", "layout")
+    assertTrue(layout is Resolution.Candidates && !layout.byName && layout.total == 1, "a function of the module under a class from outside is offered, not opened: $layout")
+    assertEquals("a.swift:5", place(click(files, "b.swift", "let m = Model()", "Model")), "a type's name is the module's")
+    assertEquals(Resolution.Outside("UIViewController"), click(files, "b.swift", "view.addSubview(m)", "view"))
+    assertEquals(Resolution.Outside("UIViewController"), click(files, "b.swift", "dismiss(animated: true)", "dismiss"))
+    assertEquals(Resolution.Outside("UIViewController"), click(files, "b.swift", "self.title = \"x\"", "title"))
+    assertEquals("a.swift:4", place(click(files, "b.swift", "helper()\n        encode", "helper")), "Equatable and Codable hold no helper")
+    assertEquals(Resolution.Outside("Codable"), click(files, "b.swift", "encode(1)", "encode"))
+    assertTrue(click(files, "b.swift", "{ helper(); return", "helper") is Resolution.Candidates, "String itself may hold any name")
+    assertEquals("b.swift:19", place(click(files, "b.swift", "s.shout()", "shout")), "a member the roots add to a type from outside")
+    assertEquals(Resolution.Outside("String"), click(files, "b.swift", "s.count", "count"))
+  }
+
+  @Test
+  fun `a member shadows a name of the file, and a local name shadows a member`() {
+    val files = mapOf(
+      "a.swift" to "let count = 0\nfunc reset() {}\n\nstruct Box {\n    var count = 1\n    func reset() {}\n    func run(count other: Int) -> Int {\n        reset()\n        let size = count\n        let count = 5\n        return count + other + size\n    }\n    static func make() -> Int { count }\n}\n\nfunc free() -> Int { reset(); return count }\n",
+    )
+    assertEquals("a.swift:6", place(click(files, "a.swift", "reset()\n        let size", "reset")))
+    assertEquals("a.swift:5", place(click(files, "a.swift", "let size = count", "count")), "before the local of that name is declared it is the member")
+    assertEquals("a.swift:10", place(click(files, "a.swift", "return count + other", "count")))
+    assertEquals("a.swift:7", place(click(files, "a.swift", "return count + other", "other")))
+    assertEquals("a.swift:2", place(click(files, "a.swift", "{ reset(); return count }", "reset")))
+    assertEquals("a.swift:1", place(click(files, "a.swift", "; return count }", "count")))
+  }
+
+  @Test
+  fun `two types of one name in two modules keep their members apart`() {
+    val files = mapOf(
+      "Package.swift" to "let package = Package(name: \"P\", targets: [.target(name: \"A\"), .target(name: \"B\"), .target(name: \"App\")])\n",
+      "Sources/A/Item.swift" to "public struct Item {\n    public init() {}\n    public var a = 1\n}\n",
+      "Sources/B/Item.swift" to "public struct Item {\n    public init() {}\n    public var b = 1\n    public var title = \"\"\n}\npublic func makeB() -> Item { Item() }\n",
+      "Sources/App/main.swift" to "import A\nimport B\n\nlet one = A.Item()\n_ = one.a\n_ = one.title\nlet other = makeB()\n_ = other.title\nlet either = Item()\n_ = either.title\n",
+    )
+    assertEquals("Sources/A/Item.swift:3", place(click(files, "Sources/App/main.swift", "one.a", "a")))
+    assertTrue(click(files, "Sources/App/main.swift", "one.title", "title") !is Resolution.Exact, "A's Item has no title: B's is not it")
+    assertEquals("Sources/B/Item.swift:4", place(click(files, "Sources/App/main.swift", "other.title", "title")))
+    assertTrue(click(files, "Sources/App/main.swift", "let either = Item()", "Item") is Resolution.Candidates)
+    assertTrue(click(files, "Sources/App/main.swift", "either.title", "title") !is Resolution.Exact, "which Item it is, is not known")
+  }
+
+  @Test
+  fun `a type that takes after itself, or two after each other, end`() {
+    val files = mapOf("a.swift" to "class A: B { func a() {} }\nclass B: A { func b() {} }\nclass C: C {}\ntypealias T = T\nfunc f(x: A, y: C, z: T) {\n    x.b()\n    x.nope()\n    y.nope()\n    z.nope()\n}\n")
+    assertEquals("a.swift:2", place(click(files, "a.swift", "x.b()", "b")))
+    for (at in listOf("x.nope()", "y.nope()", "z.nope()")) assertTrue(click(files, "a.swift", at, "nope") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `self is no usage of its type, and an extension's self searches nothing`() {
+    val files = mapOf("a.swift" to "struct S {\n    var v = 1\n    func f() -> Int { self.v + self.v }\n}\nextension S {\n    func g() -> Int { self.v }\n}\nlet s = S()\n")
+    val view = indexOfTexts("/p", files) { SwiftParser }
+    val text = files.getValue("a.swift")
+    val onSelf = resolve(listOf(view), "a.swift", SwiftParser.parse(text, "a.swift"), offsetOf(text, "self.v + self.v", "self"), SwiftRules, IndexLimits()) as Resolution.Exact
+    val result = usages(listOf(view), onSelf.target)
+    assertEquals(Triple("S", 2, 0), Triple(result.name, result.certain, result.byName), "the type's usages, its name where an extension and a value name it")
+    val inExtension = resolve(listOf(view), "a.swift", SwiftParser.parse(text, "a.swift"), offsetOf(text, "{ self.v }", "self"), SwiftRules, IndexLimits()) as Resolution.Exact
+    assertEquals(0, usages(listOf(view), inExtension.target).total)
+  }
+  @Test
+  fun `what a guard binds is not seen in its else, an extension sees its type's parameters, an optional is Optional until it is unwrapped`() {
+    val files = mapOf(
+      "a.swift" to "struct Key {}\nstruct Element {}\nstruct Box<Key, Value> {\n    var value: Value?\n    var first: Key?\n}\nextension Box {\n    func key() -> Key? { first }\n}\n" +
+                   "extension Array {\n    func head() -> Element? { nil }\n}\n",
+      "b.swift" to "struct Item { var name = \"\"\n  func map() {}\n  var next: Item? }\nclass Holder {\n    var item: Item?\n    func run(other: Item?) {\n" +
+                   "        guard let item = item, item.name == \"\" else { use(item); return }\n        use(item.name)\n        other.map()\n        other?.map()\n        other!.map()\n" +
+                   "        if let other { other.map() }\n        let n = other?.next\n        n.map()\n        let c = other as? Item\n        c.map()\n    }\n}\nfunc use(_ x: Any) {}\n",
+    )
+    assertEquals("a.swift:3", place(click(files, "a.swift", "func key() -> Key?", "Key")), "the type's own parameter, not the module's type of that name")
+    assertTrue(click(files, "a.swift", "func head() -> Element?", "Element") is Resolution.Candidates, "a type from outside has its own Element")
+    assertEquals("b.swift:5", place(click(files, "b.swift", "else { use(item); return }", "item")), "in the else of a guard the name is what it was before")
+    assertEquals("b.swift:7", place(click(files, "b.swift", "item.name == \"\" else", "item")), "in the conditions after its own it is what was bound")
+    assertEquals("b.swift:7", place(click(files, "b.swift", "use(item.name)", "item")))
+    assertEquals("b.swift:1", place(click(files, "b.swift", "use(item.name)", "name")))
+    assertEquals(Resolution.Outside("Optional"), click(files, "b.swift", "other.map()\n        other?", "map"))
+    assertEquals("b.swift:2", place(click(files, "b.swift", "other?.map()", "map")))
+    assertEquals("b.swift:2", place(click(files, "b.swift", "other!.map()", "map")))
+    assertEquals("b.swift:2", place(click(files, "b.swift", "{ other.map() }", "map")))
+    assertEquals(Resolution.Outside("Optional"), click(files, "b.swift", "n.map()", "map"), "what a chain through `?` gives is optional")
+    assertEquals(Resolution.Outside("Optional"), click(files, "b.swift", "c.map()", "map"))
+  }
+}

@@ -36,7 +36,9 @@ enum class SymbolKind { FUNCTION, METHOD, TYPE, INTERFACE, CONSTANT, VARIABLE, F
  * In TypeScript and JavaScript a value kept from `new X` has `new X` there: X is then a value, not a type's name.
  * For a function it is the type of its result where stated, for a type the one it is made of or extends. What else
  * a type takes its members from (interfaces, traits) are declarations of kind IMPORT owned by it, their [type] the
- * name as written; they are never among the names an index gives.
+ * name as written; they are never among the names an index gives. [labels] is what else a language's own rules tell
+ * declarations of one name apart by, as its parser writes it (Swift: a function's argument labels, and a mark on a
+ * declaration that stands under a build condition); null where the language has no such thing.
  */
 data class Decl(
   val name: String,
@@ -48,15 +50,17 @@ data class Decl(
   val exported: Boolean,
   val head: String,
   val type: String? = null,
+  val labels: String? = null,
 )
 
 /**
  * One name a file uses, at [start]. [member] says the name follows a dot (or the language's like of it); [qualifier]
  * is then the chain of plain names before it (`s`, `this.repo`, `store.Store`), or null when what stands before is not
  * a chain of names (a call's result, an index). [role] is the kind of name the place asks for, where the language's
- * syntax says it (PHP's `new X` asks for a type, `x()` for a function); null where it does not.
+ * syntax says it (PHP's `new X` asks for a type, `x()` for a function); null where it does not. [labels] are the
+ * labels of the arguments a call is written with, where the language tells declarations apart by them (Swift).
  */
-data class Use(val name: String, val start: Int, val qualifier: String?, val member: Boolean, val role: SymbolKind? = null)
+data class Use(val name: String, val start: Int, val qualifier: String?, val member: Boolean, val role: SymbolKind? = null, val labels: String? = null)
 
 /** Whether a declaration of [kind] can be what a use that asks for [role] means; a use that asks for nothing takes any. */
 internal fun fitsRole(kind: SymbolKind, role: SymbolKind?): Boolean = when (role) {
@@ -100,9 +104,10 @@ sealed interface Resolution {
   /**
    * The [targets] shown, nearest first; [total] counts those found, which may be more. [byName] says they were found
    * by their name alone, the type of what stands before the name not being known; else they are declarations the
-   * language's rules led to.
+   * language's rules led to. [variants] says the rules know them to be one declaration written once for each build
+   * condition (Swift's `#if` branches).
    */
-  data class Candidates(val name: String, val targets: List<Target>, val total: Int, val byName: Boolean = false) : Resolution
+  data class Candidates(val name: String, val targets: List<Target>, val total: Int, val byName: Boolean = false, val variants: Boolean = false) : Resolution
 
   /** The name is known to be declared in [what], which lies outside every root. */
   data class Outside(val what: String) : Resolution

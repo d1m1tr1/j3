@@ -151,7 +151,7 @@ class NavModelsTest {
     assertEquals(100, indexBar(reading.copy(done = 9_000))!!.percent)
     val ready = IndexStatus("/p/sintick-platform", IndexPhase.READY, counts = mapOf(Lang.GO to 1_912, Lang.PHP to 0, Lang.TS to 3_104, Lang.JS to 212), skipped = 2)
     assertNull(indexBar(ready), "done: nothing is shown")
-    assertEquals(listOf("Code index · sintick-platform", "Go 1,912 · PHP 0 · TypeScript 3,104 · JavaScript 212", "2 files skipped · kept in memory, rebuilt after a restart"), indexHoverLines(ready))
+    assertEquals(listOf("Code index · sintick-platform", "Go 1,912 · PHP 0 · TypeScript 3,104 · JavaScript 212 · Swift 0", "2 files skipped · kept in memory, rebuilt after a restart"), indexHoverLines(ready))
     assertNull(indexBar(ready.copy(phase = IndexPhase.INDEXING)), "read again beside an index that answers: nothing is shown")
     assertEquals(3, indexHoverLines(ready.copy(phase = IndexPhase.INDEXING))!!.size)
     assertNull(indexHoverLines(IndexStatus("/p/x", IndexPhase.NONE)))
