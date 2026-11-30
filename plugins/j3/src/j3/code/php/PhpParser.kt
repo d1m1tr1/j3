@@ -683,7 +683,12 @@ private class PhpFile(private val text: String) {
     // Under a key (`['k' => $x] = …`) and taken by reference (`[&$x] = …`) it is an element all the same.
     val lead = if (p(i - 1, '&')) i - 2 else i - 1
     // What a `foreach` gives each value or key to (`as $x`, `as $k => $x`) is given one as well.
-    val element = ((p(lead, '[') || p(lead, ',') || p(lead, '(') || ps(lead, "=>")) && (p(i + 1, ']') || p(i + 1, ',') || p(i + 1, ')')) && inAssignedList(i)) || loopTarget(i)
+    // A catch that binds it gives it what was thrown. And once another name refers to it (`$y =& $x`, `[&$x]`), a value given through that one is given to it.
+    val around = parent[i]
+    val caught = p(i + 1, ')') && around >= 0 && p(around, '(') && kw(around - 1, "catch") && !arrow(around - 2) && !ps(around - 2, "::")
+    val referred = p(i - 1, '&') && (p(i - 2, '=') || p(i - 2, '[') || p(i - 2, ',') || ps(i - 2, "=>"))
+    val element = ((p(lead, '[') || p(lead, ',') || p(lead, '(') || ps(lead, "=>")) && (p(i + 1, ']') || p(i + 1, ',') || p(i + 1, ')')) && inAssignedList(i)) ||
+                  (loopTarget(i) && (p(i + 1, ')') || ps(i + 1, "=>"))) || caught || referred
     if (inArrow && (arrowNames[name] ?: 0) > 0 && (p(i + 1, '=') || element)) arrowDecls[name]?.lastOrNull()?.let { if (it >= 0) decls[it] = decls[it].copy(type = null) }
     if (p(i - 1, '$') || (inArrow && (arrowNames[name] ?: 0) > 0)) return
     val function = funcs.lastOrNull() ?: fileFrame
@@ -731,7 +736,9 @@ private class PhpFile(private val text: String) {
 
   /** Whether what starts at [k] is what a `foreach` gives each value (or key) to: it follows `as`, or `=>` in the loop's head. */
   private fun loopTarget(k: Int): Boolean {
-    val lead = if (p(k - 1, '&')) k - 2 else k - 1
+    // `list(` starts at its word.
+    val at = if (p(k, '(') && kw(k - 1, "list")) k - 1 else k
+    val lead = if (p(at - 1, '&')) at - 2 else at - 1
     if (kw(lead, "as") && !arrow(lead - 1) && !ps(lead - 1, "::")) return true
     val around = if (k in 0 until n) parent[k] else -1
     return ps(lead, "=>") && around >= 0 && p(around, '(') && kw(around - 1, "foreach") && !arrow(around - 2) && !ps(around - 2, "::")

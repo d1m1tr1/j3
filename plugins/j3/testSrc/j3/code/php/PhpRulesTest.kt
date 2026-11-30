@@ -478,4 +478,18 @@ class PhpRulesTest {
     assertEquals("a.php:3", place(click(body("${d}y = [$many, [${d}x]]; ${d}x->m(15);"), "a.php", "m(15)", "m")))
     assertTrue(click(body("[$many, [${d}x]] = ${d}a; ${d}x->m(16);"), "a.php", "m(16)", "m") is Resolution.Candidates, "and given a value far into a long list")
   }
+  @Test
+  fun `a list after as, a catch that binds a name again, and a name another name refers to leave no certain type`() {
+    val classes = "<?php\nclass A { function m() {} }\nclass B extends Exception { function m() {} }\n"
+    fun body(code: String) = mapOf("a.php" to "${classes}function f(A ${d}x, array ${d}a) { $code }\n")
+    assertTrue(click(body("foreach (${d}a as list(${d}x)) { ${d}x->m(1); }"), "a.php", "m(1)", "m") is Resolution.Candidates)
+    assertTrue(click(body("foreach (${d}a as ${d}k => list(${d}k, ${d}x)) { ${d}x->m(2); }"), "a.php", "m(2)", "m") is Resolution.Candidates)
+    assertTrue(click(body("try { g(); } catch (B ${d}x) { ${d}x->m(3); }"), "a.php", "m(3)", "m") is Resolution.Candidates, "caught under a name that had a type")
+    assertTrue(click(body("try { g(); } catch (B | C ${d}x) { ${d}x->m(4); }"), "a.php", "m(4)", "m") is Resolution.Candidates)
+    assertTrue(click(body("${d}y =& ${d}x; ${d}y = new B; ${d}x->m(5);"), "a.php", "m(5)", "m") is Resolution.Candidates, "what another name refers to may be given a value through it")
+    assertTrue(click(body("${d}y = [&${d}x]; ${d}y[0] = new B; ${d}x->m(6);"), "a.php", "m(6)", "m") is Resolution.Candidates)
+    assertEquals("a.php:2", place(click(body("${d}y = ${d}a & ${d}x; ${d}x->m(7);"), "a.php", "m(7)", "m")), "an and of two values is no reference")
+    assertEquals("a.php:2", place(click(body("foreach (${d}a as ${d}x->p) {} ${d}x->m(8);"), "a.php", "m(8)", "m")), "a loop that gives its values to a property leaves the object what it was")
+    assertEquals("a.php:2", place(click(body("foreach (${d}a as ${d}x[0]) {} ${d}x->m(9);"), "a.php", "m(9)", "m")))
+  }
 }
