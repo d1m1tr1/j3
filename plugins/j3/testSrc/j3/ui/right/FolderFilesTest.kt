@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -162,5 +163,19 @@ class FolderFilesTest {
     // A NUL far into the file does not make it binary: as for the lines git counts.
     Files.write(folder.resolve("late.bin"), ByteArray(20_000) { if (it == 15_000) 0 else 65 })
     assertTrue(read(folder, "late.bin") is FileText.Text)
+  }
+
+  @Test
+  fun `the links among the listed paths are told with their targets as written, and nothing is followed`(@TempDir dir: Path) {
+    val outside = Files.writeString(dir.resolve("secret.txt"), "secret")
+    val folder = Files.createDirectories(dir.resolve("folder"))
+    Files.writeString(folder.resolve("a.txt"), "a")
+    Files.createSymbolicLink(folder.resolve("out"), outside)
+    Files.createSymbolicLink(folder.resolve("near"), Path.of("a.txt"))
+    Files.createSymbolicLink(folder.resolve("broken"), Path.of("nowhere"))
+    assertEquals(
+      mapOf("out" to outside.toString(), "near" to "a.txt", "broken" to "nowhere"),
+      linksAmong(folder, listOf("a.txt", "out", "near", "broken", "gone.txt", "../secret.txt", "/etc/hosts")),
+    )
   }
 }

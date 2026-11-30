@@ -57,6 +57,7 @@ import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableMetrics
 import org.jetbrains.jewel.markdown.extensions.github.tables.GfmTableStyling
 import org.jetbrains.jewel.markdown.extensions.github.tables.GitHubTableRendererExtension
 import org.jetbrains.jewel.markdown.rendering.MarkdownBlockRenderer
+import org.jetbrains.jewel.markdown.rendering.create
 import org.jetbrains.jewel.markdown.rendering.MarkdownStyling
 import org.jetbrains.jewel.ui.component.Text
 
@@ -147,11 +148,18 @@ fun PageMarkdown(look: (Int) -> HeadingLook, content: @Composable () -> Unit) {
     content()
     return
   }
-  val page = remember(card, base) {
+  val ground = inlineCodeGround(JewelTheme.isDark)
+  val page = remember(card, base, ground) {
+    // Inline code as the board draws it: 12, on a ground that [PageBlockRenderer] rounds.
+    val inlines = org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(base).let { plain ->
+      org.jetbrains.jewel.markdown.rendering.InlinesStyling.create(base, inlineCode = plain.inlineCode.copy(fontSize = 12.sp, background = ground))
+    }
     val styling = MarkdownStyling.create(
+      paragraph = MarkdownStyling.Paragraph.create(inlines),
       heading = headings(base, look), blockQuote = card.styling.blockQuote, thematicBreak = card.styling.thematicBreak,
     )
-    CardMarkdown(styling, MarkdownBlockRenderer.create(styling, rendererExtensions = listOf(GitHubTableRendererExtension(j3TableStyling(), styling), GitHubStrikethroughRendererExtension)))
+    val extensions = listOf(GitHubTableRendererExtension(j3TableStyling(), styling), GitHubStrikethroughRendererExtension)
+    CardMarkdown(styling, PageBlockRenderer(styling, extensions, org.jetbrains.jewel.markdown.rendering.InlineMarkdownRenderer.create(extensions), ground))
   }
   androidx.compose.runtime.CompositionLocalProvider(LocalCardMarkdown provides page, content = content)
 }

@@ -101,6 +101,8 @@ internal suspend fun openInEditor(
 private data class Listed(
   val paths: List<String>, val ignored: List<String>, val touched: Set<String>, val repository: Boolean,
   val notes: Map<String, String> = emptyMap(), val repos: List<Pair<String, String>> = emptyList(),
+  /** The links among [paths], with where each leads. */
+  val links: Map<String, String> = emptyMap(),
 )
 
 /** What the window lists: the folders, and what is known of each when it was asked for. */
@@ -257,16 +259,23 @@ internal class FilesTab(
     tree.rowHeight = JBUI.scale(22)
     tree.cellRenderer = object : ColoredTreeCellRenderer() {
       override fun customizeCellRenderer(tree: JTree, value: Any?, selected: Boolean, expanded: Boolean, leaf: Boolean, row: Int, hasFocus: Boolean) {
+        font = tree.font
+        toolTipText = null
         when (val shown = (value as? DefaultMutableTreeNode)?.userObject) {
           is TopRow -> {
             // One folder has the mark of a folder. Among several, each project has its dot, in its colour.
             icon = if (roots.size > 1) J3Palette.projects[j3.ui.projectColor(shown.row.name)].let { Dot(com.intellij.ui.JBColor(it.light, it.dark)) } else J3Icons.of(FolderTone.OTHER)
-            append(shown.row.name, SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, null))
+            // The board's weight 500: the name alone is drawn with it, by a font of its own.
+            font = mediumWeight(tree.font)
+            append(shown.row.name, SimpleTextAttributes.REGULAR_ATTRIBUTES)
             append("  " + shown.row.path, SimpleTextAttributes(SimpleTextAttributes.STYLE_SMALLER, J3Colors.dim))
           }
           is Entry -> {
             val node = shown.node
-            icon = if (node.folder) J3Icons.of(treeFolderTone(node.name)) else TypeMarkIcon(typeMark(node.name.substringAfterLast('/')))
+            val mark = if (node.folder) J3Icons.of(treeFolderTone(node.name)) else TypeMarkIcon(typeMark(node.name.substringAfterLast('/')))
+            // A link has the small arrow at its mark, and says where it leads under the pointer.
+            icon = if (node.link != null) j3.ui.files.LinkMarkIcon(mark) else mark
+            node.link?.let { toolTipText = linkTip(it) }
             val colour = when (node.status) {
               FileStatus.ADDED -> J3Colors.fileAdded
               FileStatus.MODIFIED -> J3Colors.fileModified
@@ -373,12 +382,15 @@ internal class FilesTab(
       files = { at -> listFiles(Path.of(at), limit) },
     )
     val all = below.map { it.second }
+    val paths = withoutBlocked(withRepoFiles(listFiles(folder, limit), read.files), read.blocked).take(limit)
     return Listed(
-      withoutBlocked(withRepoFiles(listFiles(folder, limit), read.files), read.blocked).take(limit), withoutBlocked(ignoredEntries(folder), read.blocked),
+      paths, withoutBlocked(ignoredEntries(folder), read.blocked),
       root.threadId?.let { touchedOf(it, root.folder) }.orEmpty(),
       // Changes are known for the folder of a thread only: a project with no thread in front has no Changed and no legend.
       repository = root.threadId != null && (Files.exists(folder.resolve(".git")) || below.isNotEmpty()),
       notes = read.notes, repos = below.map { (at, repo) -> at to j3.repos.repoLabel(repo, all) },
+      // A link is told from a file here, where the disk is read; its row says so and names where it leads.
+      links = linksAmong(folder, paths),
     )
   }
 
@@ -459,7 +471,7 @@ internal class FilesTab(
         else -> null
       }
     }
-    return "show=${showKey()?.let { choices.showOf(it) }} labels=$labels roots=${roots.map { it.name }} files=${listed?.values?.sumOf { it.paths.size }} " +
+    return "show=${showKey()?.let { choices.showOf(it) }} labels=$labels roots=${roots.map { it.name }} files=${listed?.values?.sumOf { it.paths.size }} links=${listed?.values?.flatMap { it.links.keys }} " +
            "rows=${tree.rowCount} shown=$drawn selected=${root?.let { choices.fileOf(it.key) }} filter=${filterRow.isVisible} legend=${legend.isVisible} status='${status.text}'"
   }
 
@@ -543,7 +555,7 @@ internal class FilesTab(
     val home = System.getProperty("user.home")
     val query = filter.text.trim()
     val keys = roots.mapNotNull { root ->
-      read[root.key]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), it.touched, it.notes, it.repos) }
+      read[root.key]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), it.touched, it.notes, it.repos, it.links) }
     }
     // This runs with every word of the agent: the same files, changes and choice are the tree that is there.
     if (keys == built) {
@@ -575,10 +587,10 @@ internal class FilesTab(
       val paths = if (of == null) emptyList() else shownPaths(shownAs, of.paths, changes, of.touched)
       root to when {
         of == null -> emptyList()
-        query.isNotEmpty() -> filteredFiles(paths, query, changes)
+        query.isNotEmpty() -> filteredFiles(paths, query, changes, links = of.links)
         // A short list of a place with several repositories has the repository as its first level, with its count.
         shownAs != FilesShow.ALL && of.repos.isNotEmpty() -> byRepository(paths, changes, of.repos)
-        else -> fileTree(paths, changes, if (shownAs == FilesShow.ALL) of.ignored else emptyList(), if (shownAs == FilesShow.ALL) of.notes else emptyMap())
+        else -> fileTree(paths, changes, if (shownAs == FilesShow.ALL) of.ignored else emptyList(), if (shownAs == FilesShow.ALL) of.notes else emptyMap(), of.links)
       }
     }
     if (wanted == rows) {

@@ -122,3 +122,19 @@ fun readText(folder: Path, file: FolderFile, maxBytes: Long = MAX_SHOWN_BYTES): 
 }
 
 private const val BINARY_SNIFF_BYTES = 8_000
+
+/**
+ * The links among [paths] of [folder], each with where it leads as it is written on disk, empty when that could not
+ * be read. A path is looked at only as a name below the folder: one that is absolute or steps up is left out, and
+ * no link is followed. Reads the disk: not for the UI thread.
+ */
+fun linksAmong(folder: Path, paths: List<String>): Map<String, String> {
+  val links = LinkedHashMap<String, String>()
+  for (path in paths) {
+    if (path.isEmpty() || path.startsWith("/") || path.split('/').any { it == ".." }) continue
+    val at = try { folder.resolve(path) } catch (_: java.nio.file.InvalidPathException) { continue }
+    if (!Files.isSymbolicLink(at)) continue
+    links[path] = try { Files.readSymbolicLink(at).toString() } catch (_: IOException) { "" } catch (_: UnsupportedOperationException) { "" }
+  }
+  return links
+}

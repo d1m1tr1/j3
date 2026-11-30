@@ -100,7 +100,7 @@ internal class MarkdownFileEditorProvider : FileEditorProvider, DumbAware {
 
   override fun createEditor(project: Project, file: VirtualFile): FileEditor {
     val source = TextEditorProvider.getInstance().createEditor(project, file) as TextEditor
-    return MarkdownFileEditor(project, source, MarkdownPreview(file, source.editor.document))
+    return MarkdownFileEditor(project, source, MarkdownPreview(file, source.editor.document)).also { it.colours = MarkdownSourceColours(source.editor, it) }
   }
 
   override fun getEditorTypeId(): String = "J3MarkdownEditor"
@@ -164,8 +164,11 @@ internal class MarkdownFileEditor(private val project: Project, source: TextEdit
     }
   }
 
+  /** What colours the source; it ends with the tab. */
+  var colours: MarkdownSourceColours? = null
+
   /** A line for whoever checks the tab without looking at it. */
-  fun describe(): String = "layout=${ownLayout(getLayout()).label} previewChars=${preview.shown().length}"
+  fun describe(): String = "layout=${ownLayout(getLayout()).label} previewChars=${preview.shown().length} sourceColours=${colours?.count()}"
 
   companion object {
     fun remembered(project: Project): PreviewLayout = previewLayout(PropertiesComponent.getInstance(project).getValue(LAYOUT_KEY))

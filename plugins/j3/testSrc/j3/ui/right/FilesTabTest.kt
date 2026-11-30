@@ -231,4 +231,34 @@ class FilesTabTest {
     assertEquals(false, key == key.copy(changes = listOf(change("a.kt", ChangeKind.MODIFIED))))
     assertEquals(false, key == key.copy(query = "a"))
   }
+
+  @Test
+  fun `a link is a row that says where it leads`() {
+    val tree = fileTree(listOf("leak", "src/a.kt", "src/to-a"), emptyList(), links = mapOf("leak" to "/etc/hosts", "src/to-a" to "a.kt"))
+    fun node(path: String) = generateSequence(tree) { rows -> rows.flatMap { it.children }.takeIf { it.isNotEmpty() } }.flatten().first { it.path == path }
+    assertEquals("/etc/hosts", node("leak").link)
+    assertEquals("a.kt", node("src/to-a").link)
+    assertNull(node("src/a.kt").link)
+    assertEquals("/etc/hosts", filteredFiles(listOf("leak", "src/a.kt"), "leak", emptyList(), links = mapOf("leak" to "/etc/hosts")).single().link)
+  }
+
+  @Test
+  fun `the words under the pointer name the target of a link as it is written`() {
+    assertEquals("Link to /etc/hosts", linkTip("/etc/hosts"))
+    assertEquals("Link to ../shared/notes.md", linkTip("../shared/notes.md"))
+    // A target that could not be read is said, not guessed.
+    assertEquals("Link: where it leads could not be read", linkTip(""))
+    // Nothing in a target is taken as markup, a character that is not drawn is shown by its number, and a long one is cut.
+    assertEquals("Link to &lt;html&gt;&lt;b&gt;x", linkTip("<html><b>x"))
+    assertEquals("Link to a⟨U+202E⟩b", linkTip("a\u202Eb"))
+    assertEquals("Link to " + "a".repeat(200) + "…", linkTip("a".repeat(500)))
+  }
+
+  @Test
+  fun `the name of the first row asks for the weight between regular and bold`() {
+    val font = mediumWeight(java.awt.Font("Dialog", java.awt.Font.PLAIN, 13))
+    assertEquals(java.awt.font.TextAttribute.WEIGHT_MEDIUM, font.attributes[java.awt.font.TextAttribute.WEIGHT])
+    assertEquals(13, font.size)
+    assertEquals(false, font.isBold)
+  }
 }

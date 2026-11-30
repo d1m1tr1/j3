@@ -152,7 +152,20 @@ data class FileNode(
   val name: String, val path: String, val folder: Boolean, val children: List<FileNode> = emptyList(), val status: FileStatus? = null,
   /** What is said after the name, dim: the branch of a folder that is a repository, or how many files it holds. */
   val note: String? = null,
+  /** For a link: where it leads, as it is written on disk; empty when that could not be read. Null for what is no link. */
+  val link: String? = null,
 )
+
+/** What is said under the pointer over the row of a link to [target]: where it leads, as written. Nothing of it is markup. */
+fun linkTip(target: String): String {
+  if (target.isEmpty()) return "Link: where it leads could not be read"
+  val shown = j3.ui.chat.visible(target).let { if (it.length > 200) it.take(200) + "…" else it }
+  return "Link to " + shown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+/** [font] at the weight between regular and bold, which the boards call 500. A set of letters without that weight draws its regular one. */
+fun mediumWeight(font: java.awt.Font): java.awt.Font =
+  font.deriveFont(java.awt.Font.PLAIN).deriveFont(mapOf(java.awt.font.TextAttribute.WEIGHT to java.awt.font.TextAttribute.WEIGHT_MEDIUM))
 
 private class Folder(var ignored: Boolean = false) {
   val folders = java.util.TreeMap<String, Folder>()
@@ -165,7 +178,11 @@ private class Folder(var ignored: Boolean = false) {
  * one row that is not read into. [notes] are what is said after the row of a folder, by its path: a folder with a
  * note is a row of its own, also when it holds nothing that is listed.
  */
-fun fileTree(paths: List<String>, changes: List<FileChange>, ignored: List<String> = emptyList(), notes: Map<String, String> = emptyMap()): List<FileNode> {
+fun fileTree(
+  paths: List<String>, changes: List<FileChange>, ignored: List<String> = emptyList(), notes: Map<String, String> = emptyMap(),
+  /** The paths that are links, with where each leads. */
+  links: Map<String, String> = emptyMap(),
+): List<FileNode> {
   val statuses = HashMap<String, FileStatus>()
   for (change in changes) statusOf(change.kind)?.let { statuses[change.path] = it }
   val root = Folder()
@@ -208,7 +225,7 @@ fun fileTree(paths: List<String>, changes: List<FileChange>, ignored: List<Strin
       rows += if (inner.ignored) FileNode(name, prefix + name, folder = true, status = FileStatus.IGNORED)
       else FileNode(name, prefix + name, folder = true, children = rows(inner, "$prefix$name/"), note = notes[prefix + name])
     }
-    for (file in folder.files) rows += FileNode(file, prefix + file, folder = false, status = statuses[prefix + file])
+    for (file in folder.files) rows += FileNode(file, prefix + file, folder = false, status = statuses[prefix + file], link = links[prefix + file])
     return rows
   }
   return rows(root, "")
@@ -235,12 +252,14 @@ data class TreeKey(
   val touched: Set<String>,
   /** The branches of the repositories in the folder, and what each is called: another branch is another tree. */
   val notes: Map<String, String> = emptyMap(), val repos: List<Pair<String, String>> = emptyList(),
+  /** The links among the paths: a file that became a link is another tree. */
+  val links: Map<String, String> = emptyMap(),
 )
 
 /** The files among [paths] that [query] finds, best first, as rows named by their whole paths. */
-fun filteredFiles(paths: List<String>, query: String, changes: List<FileChange>, limit: Int = 200): List<FileNode> {
+fun filteredFiles(paths: List<String>, query: String, changes: List<FileChange>, limit: Int = 200, links: Map<String, String> = emptyMap()): List<FileNode> {
   val statuses = changes.associate { it.path to statusOf(it.kind) }
-  return matchFiles(paths, query, limit).map { FileNode(it, it, folder = false, status = statuses[it]) }
+  return matchFiles(paths, query, limit).map { FileNode(it, it, folder = false, status = statuses[it], link = links[it]) }
 }
 
 /**
