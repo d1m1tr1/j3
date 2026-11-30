@@ -50,11 +50,29 @@ data class FirstLook(
 /** Where the file count stops: `10 000+`. */
 const val FIRST_LOOK_FILE_LIMIT = 10_000
 
+/** The files and folders of the folder's own agent setup: one that is there and cannot be read makes the setup not checked. */
+private val SETUP_FILES = listOf("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json", ".claude", ".claude/CLAUDE.md", ".claude/skills", ".claude/commands", ".claude/agents", ".codex")
+
+/** Whether one of [names] is in [folder] (not as a link) and cannot be read. */
+private fun unreadable(folder: Path, names: List<String>): Boolean = names.any { name ->
+  val path = folder.resolve(name)
+  Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(path) && !Files.isReadable(path)
+}
+
 /**
- * A home folder that has nothing in it: the setup readers are given it, so that only the folder's own setup is read
- * and counted. The user's own setup applies to every folder and is shown in Details. Never made.
+ * Reads the setup of [folder] alone, with an empty home folder made for this one reading: the user's own setup
+ * applies to every folder and is shown in Details. The empty folder is new each time, so nobody can have put anything in it.
  */
-private val NO_HOME: Path = Path.of(System.getProperty("java.io.tmpdir"), "j3-first-look-no-home")
+private fun folderSetup(agentId: String, folder: Path): AgentSetup? {
+  val reader = j3.setup.setupReaderFor(agentId) ?: return null
+  val home = Files.createTempDirectory("j3-first-look-home")
+  try {
+    return reader.read(home, folder)
+  }
+  finally {
+    Files.deleteIfExists(home)
+  }
+}
 
 /**
  * Where [firstLook] reads from. Each reads files or asks git with read-only commands that run nothing the
@@ -63,9 +81,9 @@ private val NO_HOME: Path = Path.of(System.getProperty("java.io.tmpdir"), "j3-fi
 class FirstLookSources(
   val list: (Path) -> Boolean = { folder -> Files.newDirectoryStream(folder).use { true } },
   val scan: (String) -> ScanResult = { j3.repos.scanProject(it) },
-  /** The number of changed files of the repository at the path; null when git could not say. */
-  val changed: (String) -> Int? = ::changedFiles,
-  val setup: (agentId: String, folder: Path) -> AgentSetup? = { agentId, folder -> j3.setup.setupReaderFor(agentId)?.read(NO_HOME, folder) },
+  /** The number of changed files of the repository at the path, in the added folder given; null when git could not say. */
+  val changed: (root: String, project: String) -> Int? = { root, project -> changedFiles(root, project) },
+  val setup: (agentId: String, folder: Path) -> AgentSetup? = ::folderSetup,
   val suggestions: (String) -> Map<String, String> = { j3.actions.readSuggestionFiles(it) },
   val files: (Path, Int) -> FileCount = ::countFiles,
 )
@@ -95,7 +113,7 @@ fun firstLook(folder: Path, agentId: String, sources: FirstLookSources = FirstLo
     val with = ArrayList<String>()
     var failed = false
     for (repo in scan.repos.filter { it.initialised }) {
-      val count = try { sources.changed(repo.root) } catch (_: Exception) { null }
+      val count = try { sources.changed(repo.root, folder.toString()) } catch (_: Exception) { null }
       if (count == null) { failed = true; break }
       files += count
       if (count > 0) with += repo.name
@@ -103,10 +121,12 @@ fun firstLook(folder: Path, agentId: String, sources: FirstLookSources = FirstLo
     look = look.copy(changed = if (failed) Found.NotChecked else Found.Value(Changed(files, with)))
     emit(look)
   }
-  val setup = try { sources.setup(agentId, folder) } catch (_: Exception) { null }
+  // A setup file that is there and cannot be read: the reader would pass over it, and the count would say less than there is.
+  val setup = if (unreadable(folder, SETUP_FILES)) null else try { sources.setup(agentId, folder) } catch (_: Exception) { null }
   look = look.copy(setup = if (setup == null) Found.NotChecked else Found.Value(setup.groups.mapValues { it.value.size }.filterValues { it > 0 }))
   emit(look)
   look = look.copy(commands = try {
+    if (unreadable(folder, j3.actions.SUGGESTION_FILES)) throw java.io.IOException("a file of commands cannot be read")
     val read = sources.suggestions(folder.toString())
     val found = j3.actions.suggestScripts(read).filter { !it.runOnWorktreeCreate }.map { it.command }
     // The files the commands come from: each file alone gives what it declares.
@@ -125,8 +145,9 @@ fun firstLook(folder: Path, agentId: String, sources: FirstLookSources = FirstLo
  * How many files git counts as changed in the repository at [root]: uncommitted and untracked. A read-only command
  * that runs nothing the repository names ([j3.git.showGit]). Null when git could not say.
  */
-fun changedFiles(root: String): Int? {
-  val status = j3.git.showGit(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty")
+fun changedFiles(root: String, project: String = root): Int? {
+  // No git of the added folder is run, wherever in it the repository is: [project] is the folder git must not be a file of.
+  val status = j3.git.showGit(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty", folder = project)
   if (!status.ok) return null
   return status.output.split('\u0000').count { it.isNotBlank() }
 }
@@ -162,7 +183,8 @@ fun countFiles(folder: Path, limit: Int = FIRST_LOOK_FILE_LIMIT): FileCount {
       return FileVisitResult.CONTINUE
     }
 
-    override fun visitFileFailed(file: Path, exc: java.io.IOException): FileVisitResult = FileVisitResult.CONTINUE
+    // A folder or file that cannot be read: the count would be short, so there is none.
+    override fun visitFileFailed(file: Path, exc: java.io.IOException): FileVisitResult = throw exc
   })
   val mostly = kinds.maxByOrNull { it.value }?.takeIf { it.value * 2 > count }?.key
   return FileCount(count, capped, mostly)

@@ -107,7 +107,7 @@ class FirstLookTest {
     assertEquals(Found.NotChecked, scanFails.notReady)
     assertEquals(Found.NotChecked, scanFails.changed)
     assertEquals(Found.NotChecked, scanFails.worktrees)
-    val gitFails = look(repo, FirstLookSources(changed = { null }))
+    val gitFails = look(repo, FirstLookSources(changed = { _, _ -> null }))
     assertEquals(Found.NotChecked, gitFails.changed)
     val setupFails = look(repo, FirstLookSources(setup = { _, _ -> throw java.io.IOException("no") }))
     assertEquals(Found.NotChecked, setupFails.setup)
@@ -131,5 +131,48 @@ class FirstLookTest {
     val all = runBlocking { firstLook(repo, "claude", FirstLookSources(scan = { ScanResult(emptyList(), 1, false) })).toList() }
     assertEquals(FirstLook(), all.first())
     assertTrue(all.last().let { it.repos is Found.Value && it.files is Found.Value && it.setup is Found.Value && it.commands is Found.Value })
+  }
+
+  @Test
+  fun `git is asked for changes with the added folder as the one whose own git must not run`() = withTempHome { home ->
+    val many = home.toRealPath().resolve("many")
+    gitRepo(many.resolve("a"))
+    gitRepo(many.resolve("b"))
+    val asked = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+    look(many, FirstLookSources(changed = { root, project -> asked += root to project; 0 }))
+    assertEquals(listOf(many.resolve("a").toString(), many.resolve("b").toString()), asked.map { it.first }.sorted())
+    assertTrue(asked.all { it.second == many.toString() }, asked.toString())
+  }
+
+  @Test
+  fun `a folder inside that cannot be read makes the file count not checked`() = withTempHome { home ->
+    val notes = home.toRealPath().resolve("notes")
+    Files.createDirectories(notes.resolve("closed"))
+    Files.writeString(notes.resolve("a.md"), "x")
+    notes.resolve("closed").toFile().setReadable(false)
+    try {
+      assertEquals(Found.NotChecked, look(notes).files)
+    }
+    finally {
+      notes.resolve("closed").toFile().setReadable(true)
+    }
+  }
+
+  @Test
+  fun `a setup file or a commands file that cannot be read is not checked, never none`() = withTempHome { home ->
+    val repo = gitRepo(home.toRealPath().resolve("app"))
+    Files.writeString(repo.resolve("CLAUDE.md"), "x")
+    Files.writeString(repo.resolve("Makefile"), "dev:\n\techo\n")
+    repo.resolve("CLAUDE.md").toFile().setReadable(false)
+    repo.resolve("Makefile").toFile().setReadable(false)
+    try {
+      val look = look(repo)
+      assertEquals(Found.NotChecked, look.setup)
+      assertEquals(Found.NotChecked, look.commands)
+    }
+    finally {
+      repo.resolve("CLAUDE.md").toFile().setReadable(true)
+      repo.resolve("Makefile").toFile().setReadable(true)
+    }
   }
 }

@@ -22,18 +22,18 @@ class CloneTabTest {
   fun `start after clone is off until pressed, and off again after a failure`() {
     val tabs = CloneTabs()
     tabs.begin("/p/x", "file:///s")
-    assertFalse(tabs.state.value!!.startAfter)
+    assertFalse(tabs.of("/p/x")!!.startAfter)
     tabs.setStartAfter("/p/x", true)
-    assertTrue(tabs.state.value!!.startAfter)
+    assertTrue(tabs.of("/p/x")!!.startAfter)
     tabs.failed("/p/x", "repository not found")
-    assertFalse(tabs.state.value!!.startAfter)
-    assertEquals("repository not found", tabs.state.value!!.problem)
+    assertFalse(tabs.of("/p/x")!!.startAfter)
+    assertEquals("repository not found", tabs.of("/p/x")!!.problem)
     // Not pressed again on a failed clone: there is nothing to wait for.
     tabs.setStartAfter("/p/x", true)
-    assertFalse(tabs.state.value!!.startAfter)
+    assertFalse(tabs.of("/p/x")!!.startAfter)
     // Try again: a clone of the same folder begins, the toggle off as it was left.
     tabs.begin("/p/x", "file:///s")
-    assertEquals(CloneTabState("/p/x", "file:///s"), tabs.state.value)
+    assertEquals(CloneTabState("/p/x", "file:///s"), tabs.of("/p/x"))
   }
 
   @Test
@@ -41,12 +41,40 @@ class CloneTabTest {
     val tabs = CloneTabs()
     tabs.begin("/p/x", "file:///s")
     tabs.progress("/p/y", CloneProgress("Receiving objects", 5, null))
-    assertNull(tabs.state.value!!.progress)
+    assertNull(tabs.of("/p/x")!!.progress)
     tabs.setStartAfter("/p/x", true)
     tabs.done("/p/x")
     tabs.progress("/p/x", CloneProgress("Receiving objects", 99, null))
-    assertEquals(CloneTabState("/p/x", "file:///s", startAfter = true, done = true), tabs.state.value)
+    assertEquals(CloneTabState("/p/x", "file:///s", startAfter = true, done = true), tabs.of("/p/x"))
     tabs.forget("/p/x")
-    assertNull(tabs.state.value)
+    assertNull(tabs.of("/p/x"))
+  }
+
+  @Test
+  fun `a clone that failed keeps its line when another one begins`() {
+    val tabs = CloneTabs()
+    tabs.begin("/p/a", "file:///a")
+    tabs.failed("/p/a", "repository not found")
+    tabs.begin("/p/b", "file:///b")
+    assertEquals("repository not found", tabs.of("/p/a")!!.problem)
+    assertEquals(CloneTabState("/p/b", "file:///b"), tabs.of("/p/b"))
+  }
+
+  @Test
+  fun `the thread of a finished clone starts once, whatever number of tabs ask`() {
+    val tabs = CloneTabs()
+    tabs.begin("/p/a", "file:///a")
+    tabs.setStartAfter("/p/a", true)
+    assertFalse(tabs.claimStart("/p/a"))
+    tabs.done("/p/a")
+    assertTrue(tabs.claimStart("/p/a"))
+    assertFalse(tabs.claimStart("/p/a"))
+  }
+
+  @Test
+  fun `a line of git shown to the user has no credentials and no token in it`() {
+    assertEquals("unable to access 'https://…@example.com/acme/x.git/': 403", safeLine("unable to access 'https://bob:hunter2@example.com/acme/x.git/': 403"))
+    assertEquals("Authentication failed for token …", safeLine("Authentication failed for token ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"))
+    assertEquals("repository not found", safeLine("repository not found"))
   }
 }

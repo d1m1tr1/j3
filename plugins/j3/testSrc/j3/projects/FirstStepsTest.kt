@@ -117,4 +117,15 @@ class FirstStepsTest {
     tabs.show("/p/b")
     assertEquals(listOf("t3", "t2"), opened)
   }
+
+  @Test
+  fun `a tab no longer wanted when it would open is not opened`() = runBlocking {
+    val threads = arrayListOf(thread("t1", "/p/a"))
+    val opened = ArrayList<String>()
+    val tabs = FirstTab(openTabs = { threads.map { it.id } }, threadOf = { id -> threads.firstOrNull { it.id == id } }, isEmpty = { true },
+                        create = { error("not made") }, open = { opened += it })
+    assertNull(tabs.show("/p/a") { false })
+    assertTrue(opened.isEmpty())
+    assertEquals("t1", tabs.show("/p/a") { true })
+  }
 }

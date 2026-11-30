@@ -3,7 +3,7 @@ package j3.ui.chat
 import j3.agents.AgentDefinitions
 import j3.agents.agentTest
 import j3.permissions.PermissionMode
-import j3.projects.CloneTabState
+import j3.projects.CloneTabs
 import j3.projects.FirstSteps
 import j3.projects.Found
 import j3.sessions.ThreadSession
@@ -29,12 +29,11 @@ import java.nio.file.Path
 class FirstStepsModelTest {
   private class Fixture(val store: ThreadStore, val id: String, val model: ChatViewModel, val steps: FirstSteps, val session: ThreadSession)
 
-  private fun fixture(background: CoroutineScope, home: Path, folder: Path, clone: MutableStateFlow<CloneTabState?> = MutableStateFlow(null)): Fixture {
-    val store = ThreadStore()
+  private fun fixture(background: CoroutineScope, home: Path, folder: Path, clone: CloneTabs = CloneTabs(), store: ThreadStore = ThreadStore()): Fixture {
     val id = store.create(folder.toString(), "replay", null, "New thread").id
     val session = ThreadSession(id, store, AgentDefinitions.replay, background)
     val steps = FirstSteps(home.resolve("first-steps.json"))
-    val model = ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background, firstSteps = steps, cloneTab = clone).loaded()
+    val model = ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background, firstSteps = steps, cloneTabs = clone).loaded()
     return Fixture(store, id, model, steps, session)
   }
 
@@ -137,14 +136,14 @@ class FirstStepsModelTest {
   fun `a clone that runs keeps the tab open with its prompt, and with Start after clone off nothing starts when it is done`() = withTempHome { home ->
     agentTest { background ->
       val target = home.toRealPath().resolve("cloned")
-      val clone = MutableStateFlow<CloneTabState?>(CloneTabState(target.toString(), "file:///source"))
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source") }
       val f = fixture(background, home, target, clone)
       val running = f.model.await { it.firstSteps?.clone != null }
       // The folder is not there yet: that is the clone, not a folder that went.
       assertNull(running.gone)
       f.model.flushDraft("Bring the staging file in line").join()
       gitRepo(target)
-      clone.value = CloneTabState(target.toString(), "file:///source", done = true)
+      clone.done(target.toString())
       f.model.await { it.firstSteps?.look?.worktrees == Found.Value(true) && it.firstSteps?.clone == null }
       assertTrue(f.store.transcript(f.id).isEmpty())
       assertNull(f.store.get(f.id)!!.sessionId)
@@ -156,12 +155,12 @@ class FirstStepsModelTest {
   fun `with Start after clone pressed the thread starts by itself in this checkout when the clone is done`() = withTempHome { home ->
     agentTest { background ->
       val target = home.toRealPath().resolve("cloned")
-      val clone = MutableStateFlow<CloneTabState?>(CloneTabState(target.toString(), "file:///source", startAfter = true))
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source"); setStartAfter(target.toString(), true) }
       val f = fixture(background, home, target, clone)
       f.model.await { it.firstSteps?.clone != null }
       f.model.flushDraft("count").join()
       gitRepo(target)
-      clone.value = CloneTabState(target.toString(), "file:///source", startAfter = true, done = true)
+      clone.done(target.toString())
       val done = f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.UserMessage } && s.items.lastOrNull() is TranscriptItem.AgentMessage }
       assertEquals(listOf("count"), done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
       assertNull(f.store.get(f.id)!!.worktreePath)
@@ -172,15 +171,100 @@ class FirstStepsModelTest {
   fun `a failed clone keeps the prompt and says why`() = withTempHome { home ->
     agentTest { background ->
       val target = home.toRealPath().resolve("cloned")
-      val clone = MutableStateFlow<CloneTabState?>(CloneTabState(target.toString(), "file:///source", startAfter = true))
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source"); setStartAfter(target.toString(), true) }
       val f = fixture(background, home, target, clone)
       f.model.await { it.firstSteps?.clone != null }
       f.model.flushDraft("keep me").join()
-      clone.value = CloneTabState(target.toString(), "file:///source", problem = "repository not found", startAfter = false)
+      clone.failed(target.toString(), "repository not found")
       val failed = f.model.await { it.firstSteps?.clone?.problem != null }
       assertEquals("repository not found", failed.firstSteps!!.clone!!.problem)
       assertEquals("keep me", f.model.draft())
       assertTrue(f.store.transcript(f.id).isEmpty())
+    }
+  }
+
+  @Test
+  fun `what was typed last goes when the clone is done, also when it was not written to the disk yet`() = withTempHome { home ->
+    agentTest { background ->
+      val target = home.toRealPath().resolve("cloned")
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source"); setStartAfter(target.toString(), true) }
+      val f = fixture(background, home, target, clone)
+      f.model.await { it.firstSteps?.clone != null }
+      f.model.flushDraft("pwd").join()
+      // Typed a moment before the end: in the view model, not yet on the disk.
+      f.model.saveDraft("count")
+      gitRepo(target)
+      clone.done(target.toString())
+      val done = f.model.await { s -> !s.running && s.items.any { it is TranscriptItem.UserMessage } && s.items.lastOrNull() is TranscriptItem.AgentMessage }
+      assertEquals(listOf("count"), done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+    }
+  }
+
+  @Test
+  fun `two tabs of the folder of a clone start one thread, not two`() = withTempHome { home ->
+    agentTest { background ->
+      val target = home.toRealPath().resolve("cloned")
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source"); setStartAfter(target.toString(), true) }
+      val store = ThreadStore()
+      val a = fixture(background, home, target, clone, store)
+      val b = fixture(background, home, target, clone, store)
+      a.model.await { it.firstSteps?.clone != null }
+      b.model.await { it.firstSteps?.clone != null }
+      a.model.flushDraft("count").join()
+      b.model.flushDraft("count").join()
+      gitRepo(target)
+      clone.done(target.toString())
+      withTimeout(20_000) { while (store.transcript(a.id).isEmpty() && store.transcript(b.id).isEmpty()) kotlinx.coroutines.delay(50) }
+      // Both tabs have taken the clone by the time their blocks show the folder.
+      a.model.await { it.firstSteps?.clone == null }
+      b.model.await { it.firstSteps?.clone == null }
+      kotlinx.coroutines.delay(1500)
+      assertEquals(1, listOf(a.id, b.id).count { id -> store.transcript(id).any { it is TranscriptItem.UserMessage } })
+      for (f in listOf(a, b)) f.model.await { !it.running }
+    }
+  }
+
+  @Test
+  fun `Initialise git refuses a folder that became a link, and runs nothing there`() = withTempHome { home ->
+    agentTest { background ->
+      val notes = home.toRealPath().resolve("notes")
+      val elsewhere = home.toRealPath().resolve("elsewhere")
+      Files.createDirectories(notes)
+      Files.createDirectories(elsewhere)
+      val f = fixture(background, home, notes)
+      f.model.await { it.firstSteps?.look?.worktrees == Found.Value(false) }
+      Files.delete(notes)
+      Files.createSymbolicLink(notes, elsewhere)
+      f.model.initGit().join()
+      assertTrue(f.model.await { it.firstSteps?.initProblem != null }.firstSteps!!.initProblem!!.startsWith("git init failed"))
+      assertFalse(Files.exists(elsewhere.resolve(".git")))
+    }
+  }
+
+  @Test
+  fun `the block goes when another thread of the project starts`() = withTempHome { home ->
+    agentTest { background ->
+      val app = gitRepo(home.toRealPath().resolve("app"))
+      val store = ThreadStore()
+      val f = fixture(background, home, app, store = store)
+      f.model.await { it.firstSteps != null }
+      val other = store.create(app.toString(), "replay", null, "Other").id
+      store.update(other) { it.copy(sessionId = "s-other") }
+      f.model.await { it.firstSteps == null }
+    }
+  }
+
+  @Test
+  fun `the block follows the project chosen in the row`() = withTempHome { home ->
+    agentTest { background ->
+      val app = gitRepo(home.toRealPath().resolve("app"))
+      val notes = home.toRealPath().resolve("notes")
+      Files.createDirectories(notes)
+      val f = fixture(background, home, app)
+      f.model.await { it.firstSteps?.look?.worktrees == Found.Value(true) }
+      f.model.setProject(notes.toString())
+      val moved = f.model.await { it.firstSteps?.name == "notes" && it.firstSteps?.look?.worktrees == Found.Value(false) }
+      assertEquals("notes", moved.firstSteps!!.name)
     }
   }
 }

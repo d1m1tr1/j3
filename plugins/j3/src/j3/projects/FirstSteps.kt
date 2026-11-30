@@ -109,10 +109,12 @@ class FirstTab(
   private val one = Mutex()
 
   /** Brings forward or makes the tab of [project] (a folder) and opens it. Returns the id of its thread. */
-  suspend fun show(project: String): String = one.withLock {
+  suspend fun show(project: String, stillWanted: suspend () -> Boolean = { true }): String? = one.withLock {
     val key = project.trimEnd('/').ifEmpty { "/" }
     val found = openTabs().firstOrNull { id -> threadOf(id)?.let { it.projectPath.trimEnd('/').ifEmpty { "/" } == key && it.worktreePath == null } == true && isEmpty(id) }
     val id = found ?: create(key)
+    // Asked last, just before the tab opens: a pick made meanwhile wins.
+    if (!stillWanted()) return@withLock null
     open(id)
     id
   }

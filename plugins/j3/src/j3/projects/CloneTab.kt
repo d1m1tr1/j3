@@ -39,16 +39,22 @@ data class CloneTabState(
 /** What `Cancel` in the tab leaves: the prompt stays, and the line says so with Try again. */
 const val CLONE_CANCELLED = "The clone was cancelled."
 
-/** The one clone the tabs know of, and what is said about it. Changed from any thread. */
+/**
+ * The clones the tabs know of, by the folder each makes, and what is said about each. A clone that failed keeps its
+ * line while another one runs. Changed from any thread.
+ */
 class CloneTabs {
   private val lock = Any()
-  private val _state = MutableStateFlow<CloneTabState?>(null)
-  val state: StateFlow<CloneTabState?> = _state
+  private val _state = MutableStateFlow<Map<String, CloneTabState>>(emptyMap())
+  val state: StateFlow<Map<String, CloneTabState>> = _state
 
-  /** A clone of [url] into [folder] begins. What was pressed for the clone before it, if it was of the same folder, stays. */
+  /** The clone into [folder]; null when there is none to say. */
+  fun of(folder: String): CloneTabState? = _state.value[folder.trimEnd('/')]
+
+  /** A clone of [url] into [folder] begins. What was pressed for an earlier clone of the same folder stays. */
   fun begin(folder: String, url: String) = synchronized(lock) {
-    val before = _state.value?.takeIf { it.folder == folder }
-    _state.value = CloneTabState(folder, url, startAfter = before?.startAfter ?: false)
+    val before = _state.value[folder]
+    _state.value = _state.value + (folder to CloneTabState(folder, url, startAfter = before?.startAfter ?: false))
   }
 
   fun progress(folder: String, progress: CloneProgress) = change(folder) { if (it.problem == null && !it.done) it.copy(progress = progress) else it }
@@ -56,16 +62,37 @@ class CloneTabs {
   fun done(folder: String) = change(folder) { it.copy(done = true, problem = null) }
 
   /** The clone failed for [reason]: the thread does not start by itself any more. */
-  fun failed(folder: String, reason: String) = change(folder) { it.copy(problem = reason, startAfter = false, progress = null) }
+  fun failed(folder: String, reason: String) = change(folder) { it.copy(problem = safeLine(reason), startAfter = false, progress = null) }
 
   /** Presses or releases `Start after clone`. Only while the clone runs: after it is done or failed there is nothing to wait for. */
   fun setStartAfter(folder: String, on: Boolean) = change(folder) { if (it.problem == null && !it.done) it.copy(startAfter = on) else it }
 
-  /** The tab has taken the clone that is done: nothing more to say about it. */
-  fun forget(folder: String) = synchronized(lock) { if (_state.value?.folder == folder) _state.value = null }
+  /**
+   * Whether the thread of the finished clone into [folder] is to start now: true once, for the first tab that asks,
+   * when the clone is done and `Start after clone` was on. A second tab of the same folder gets false.
+   */
+  fun claimStart(folder: String): Boolean = synchronized(lock) {
+    val now = _state.value[folder] ?: return false
+    if (!now.done || !now.startAfter) return false
+    _state.value += folder to now.copy(startAfter = false)
+    true
+  }
+
+  /** Nothing more to say about the clone into [folder]. */
+  fun forget(folder: String) = synchronized(lock) { _state.value -= folder }
 
   private fun change(folder: String, how: (CloneTabState) -> CloneTabState) = synchronized(lock) {
-    val now = _state.value ?: return@synchronized
-    if (now.folder == folder) _state.value = how(now)
+    val now = _state.value[folder] ?: return@synchronized
+    _state.value += folder to how(now)
   }
 }
+
+
+private val CREDENTIALS = Regex("""([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@""")
+private val TOKEN = Regex("""[A-Za-z0-9_\-]{32,}""")
+
+/**
+ * A line of git as it may be shown: the user and password of an address are cut out, and anything as long as a token
+ * is. git prints the address it was given in its errors, and an error may quote what a server said.
+ */
+fun safeLine(text: String): String = TOKEN.replace(CREDENTIALS.replace(text) { it.groupValues[1] + "…@" }, "…")

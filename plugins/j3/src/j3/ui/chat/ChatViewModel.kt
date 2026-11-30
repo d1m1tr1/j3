@@ -197,7 +197,7 @@ class ChatViewModel(
   /** What j3 keeps about first steps; null for a view that draws none. */
   private val firstSteps: j3.projects.FirstSteps? = null,
   /** The clone that a tab may be about. */
-  private val cloneTab: kotlinx.coroutines.flow.StateFlow<j3.projects.CloneTabState?> = MutableStateFlow(null),
+  private val cloneTabs: j3.projects.CloneTabs = j3.projects.CloneTabs(),
 ) {
   /** What `j3.json` declares for the thread, read for the folder [workDir] the thread worked in then. Off the UI thread. */
   private class Quick(val workDir: String, val scratch: Boolean, val actions: j3.actions.ProjectActions?, val stamp: String?)
@@ -298,8 +298,9 @@ class ChatViewModel(
     }
     // The clone of the folder: drawn as it goes, and taken when it is done.
     scope.launch {
-      cloneTab.collect { clone ->
+      cloneTabs.state.collect { clones ->
         refresh()
+        val clone = store.get(threadId)?.let { clones[it.projectPath.trimEnd('/')] }
         if (clone?.done == true) launch(rowQueue) { afterClone(clone) }
       }
     }
@@ -798,6 +799,8 @@ class ChatViewModel(
     if (!reload) return
     loadRowFacts()
     tidyRow()
+    // Another project or another agent: the block is decided and looked at again.
+    decideFirstSteps()
     refresh()
     // Outside the session's hold: whoever listens may take its time.
     if (store.get(threadId)?.projectPath != seen.projectPath) try { projectChanged() } catch (_: Exception) {}
@@ -945,6 +948,19 @@ class ChatViewModel(
   fun initGit(): Job = scope.launch(rowQueue) {
     val thread = store.get(threadId) ?: return@launch
     initProblem = null
+    // The folder the user said yes for, as it is now: a folder that became a link leads elsewhere, and nothing is run there.
+    val folder = Path.of(thread.projectPath)
+    val plain = try {
+      !Files.isSymbolicLink(folder) && Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS) && folder.toRealPath() == folder.toAbsolutePath().normalize()
+    }
+    catch (_: java.io.IOException) {
+      false
+    }
+    if (!plain) {
+      initProblem = "git init failed: the folder is not the plain folder it was."
+      refresh()
+      return@launch
+    }
     val run = try {
       j3.git.runProcess(thread.projectPath, listOf("git", "init", "--quiet", "--template="), 30, mapOf("GIT_TERMINAL_PROMPT" to "0"))
     }
@@ -952,7 +968,7 @@ class ChatViewModel(
       null
     }
     if (run == null || !run.ok) {
-      initProblem = "git init failed: " + (run?.let { j3.projects.cloneFailure(it.errors) ?: it.reason() } ?: "git was not found.")
+      initProblem = "git init failed: " + j3.projects.safeLine(run?.let { j3.projects.cloneFailure(it.errors) ?: it.reason() } ?: "git was not found.")
       refresh()
       return@launch
     }
@@ -970,7 +986,7 @@ class ChatViewModel(
   }
 
   /** Whether a clone into [path] is under way or failed: the folder is the clone's, not one that went. */
-  private fun cloneOf(path: String): j3.projects.CloneTabState? = cloneTab.value?.takeIf { it.folder == path.trimEnd('/') && !(it.done && cloneTaken == it.folder) }
+  private fun cloneOf(path: String): j3.projects.CloneTabState? = cloneTabs.of(path)?.takeIf { !(it.done && cloneTaken == it.folder) }
 
   /**
    * Decides whether the block is drawn, and starts the look at the folder when it is. Reads files: on [rowQueue],
@@ -1003,10 +1019,12 @@ class ChatViewModel(
     tidyRow()
     decideFirstSteps()
     refresh()
-    if (!clone.startAfter) return
+    // Once for the clone, whatever number of tabs of the folder are open.
+    if (!cloneTabs.claimStart(clone.folder)) return
     // In this checkout, with what the box holds.
     applyRowChange(reload = false) { now -> if (now.wantsWorktree) RowChange({ it.copy(wantsWorktree = false, baseBranch = null) }) else null }
-    val draft = fullDraft()
+    // What the box holds now: the newest the view was told, written to the disk or not yet.
+    val draft = synchronized(draftLock) { unsavedDraft?.second ?: draftSeen } ?: fullDraft()
     if (draft.text.isBlank() && draft.attachments.isEmpty()) return
     if (send(draft.text, draft.attachments)) ComposerRequests.type(threadId, "")
   }
@@ -1134,6 +1152,9 @@ class ChatViewModel(
     val clone = cloneOf(thread.projectPath)
     if (!noThreadYet && clone == null) return null
     if (hasMessages(thread, all)) return null
+    // Another thread of the project has started: the project has its first thread. The store's memory only.
+    val key = thread.projectPath.trimEnd('/')
+    if (store.list().any { it.id != threadId && it.projectPath.trimEnd('/') == key && j3.projects.threadStarted(it) }) return null
     val path = thread.projectPath.trimEnd('/')
     return FirstStepsState(
       name = path.substringAfterLast('/').ifEmpty { path }, folder = j3.projects.homeAsTilde(path),

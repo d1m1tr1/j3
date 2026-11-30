@@ -2134,14 +2134,14 @@ internal class DevCommands : ProjectActivity {
     delay(700)
     controller.setStartAfterClone(target.folder.toString(), true)
     delay(1500)
-    val running = controller.cloneTabs.state.value
+    val running = controller.cloneTabs.of(target.folder.toString())
     said += ("j3 dev added clone: started=$started tabs=${tabsOf(target.folder)} progress='${running?.progress?.text}' startAfter=${running?.startAfter} foot='${controller.clone.value?.text}'")
     frameTab(project, "added-clone", say = false)
     // Released before the end: nothing starts.
     controller.setStartAfterClone(target.folder.toString(), false)
-    withTimeoutOrNull(30_000) { while (controller.cloneTabs.state.value?.done != true) delay(200) }
+    withTimeoutOrNull(30_000) { while (controller.cloneTabs.of(target.folder.toString())?.done != true) delay(200) }
     delay(4000)
-    said += ("j3 dev added clone-done: done=${controller.cloneTabs.state.value?.done} readme=${Files.exists(target.folder.resolve("compose.yaml"))} " +
+    said += ("j3 dev added clone-done: done=${controller.cloneTabs.of(target.folder.toString())?.done} readme=${Files.exists(target.folder.resolve("compose.yaml"))} " +
              "project=${target.folder.toString() in J3Projects().list()} items=${sessions.store.transcript(cloneId).size} session=${sessions.store.get(cloneId)?.sessionId}")
     frameTab(project, "added-cloned", say = false)
     // A clone that fails: the toggle goes off, the prompt stays, the line says why.
@@ -2151,9 +2151,9 @@ internal class DevCommands : ProjectActivity {
     delay(500)
     j3.ui.chat.ComposerRequests.type(brokenId, "keep this prompt")
     controller.setStartAfterClone(broken.folder.toString(), true)
-    withTimeoutOrNull(20_000) { while (controller.cloneTabs.state.value?.problem == null) delay(200) }
+    withTimeoutOrNull(20_000) { while (controller.cloneTabs.of(broken.folder.toString())?.problem == null) delay(200) }
     delay(1500)
-    val failed = controller.cloneTabs.state.value
+    val failed = controller.cloneTabs.of(broken.folder.toString())
     said += ("j3 dev added clone-failed: problem='${failed?.problem}' startAfter=${failed?.startAfter} items=${sessions.store.transcript(brokenId).size} " +
              "draft='${j3.ui.chat.Drafts().readDraft(brokenId).text}'")
     frameTab(project, "added-failed", say = false)

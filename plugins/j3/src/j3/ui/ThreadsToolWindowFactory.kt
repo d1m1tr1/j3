@@ -266,7 +266,8 @@ internal class ThreadsController(private val project: Project, private val scope
     if (bring && chosen != null) scope.launch(Dispatchers.IO) {
       // A project that has had no thread opens its new-thread tab; any other brings its thread forward.
       if (chosen != j3.repos.NO_PROJECT_FILTER && firstSteps.hasNoThreadYet(chosen, sessions.store.list())) {
-        if (chooser.seen().revision == seen.revision) firstTab.show(chosen)
+        // Asked again on the UI thread just before the tab opens: a newer pick wins.
+        if (chooser.seen().revision == seen.revision) firstTab.show(chosen) { withContext(Dispatchers.EDT) { chooser.seen().revision == seen.revision } }
       }
       else bringForward(chosen, seen, front, tabs)
     }
@@ -372,7 +373,7 @@ internal class ThreadsController(private val project: Project, private val scope
 
   /** Try again, in the tab of a clone into [folder] that failed or was cancelled. */
   fun retryClone(folder: String) {
-    val url = cloneTabs.state.value?.takeIf { it.folder == folder }?.url ?: return
+    val url = cloneTabs.of(folder)?.url ?: return
     startClone(CloneTarget.Ok(url, java.nio.file.Path.of(folder)), cloneCommandUsed)
   }
 
