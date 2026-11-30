@@ -72,6 +72,27 @@ class RunYourselfTest {
   }
 
   @Test
+  fun `a credential in quotes is taken out up to its closing quote, whatever its name is written like and wherever it began`() {
+    fun hidden(output: String, kept: String? = null) {
+      val tail = runTail(output)
+      assertFalse("s3cr3t-value" in tail, tail)
+      if (kept != null) assertTrue(kept in tail, tail)
+    }
+    // The name of a field in quotes of its own, as JSON writes it, with a value that goes on over lines.
+    hidden("{\"password\": \"first\ns3cr3t-value\", \"user\": \"me\"}", kept = "user")
+    hidden("{'api_key' : 'first\ns3cr3t-value'}")
+    // A quote with a backslash before it does not close the value: on the line of the name, and on a later one.
+    hidden("password=\"ab\\\" s3cr3t-value\" and more", kept = "and more")
+    hidden("token='x\ny\\' s3cr3t-value' done", kept = "done")
+    // A value that began more lines before the end than any number j3 could pick.
+    hidden("secret: \"begin\n" + (1..300).joinToString("\n") { "part $it" } + "\ns3cr3t-value\" over", kept = "over")
+    // A value that is never closed is taken out to the end of the tail.
+    assertEquals("out\npassword=\"…\n…\n…", runTail("out\npassword=\"begin\ns3cr3t-value\nmore"))
+    // What is no credential stays as it is, with its quotes.
+    assertEquals("name=\"a b\" said 'so'", runTail("name=\"a b\" said 'so'"))
+  }
+
+  @Test
   fun `the message says the command, the folder, the exit code and the last lines`() {
     assertEquals(
       "I ran this myself in /w:\n\ngit push origin j3/fix-paste\n\nExit code: 0\nLast lines of the output:\n\nTo github.com:example/j3.git",

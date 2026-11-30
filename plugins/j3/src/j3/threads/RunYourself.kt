@@ -74,44 +74,75 @@ fun next(state: RunYourself, event: RunEvent, offer: RunYourself.Offered? = null
 const val RUN_TAIL_LINES = 20
 const val RUN_TAIL_CHARS = 2_000
 
-/** How many lines before the end are looked through for a credential that goes on into the lines that are shown. */
-private const val RUN_REDACTED_LINES = 200
 private const val COMMAND_MAX = 4_000
 
 /** Colour codes and the other sequences a terminal takes for itself: none of them is text. */
 private val ESCAPES = Regex("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|\u001B\\[[0-9:;<=>?]*[ -/]*[@-~]|\u001B[@-Z\\\\-_]")
 
-/** A name that says credential, and a value in quotes that does not end on its line. */
-private val OPEN_VALUE = Regex("(?i)(?:token|password|passwd|secret|key|authorization)[\\w-]*\\s*[=:]\\s*([\"'])[^\"']*$")
+/** A name that says credential, with or without quotes of its own, and the quote its value begins with. */
+private val NAMED_QUOTE = Regex("(?i)(?:token|password|passwd|secret|key|authorization)[\\w-]*[\"']?\\s*[=:]\\s*([\"'])")
 
-/** [lines] without the rest of a quoted credential that goes on over the lines after its name: each such line is `…` up to the closing quote. */
-private fun withoutOpenValues(lines: List<String>): List<String> {
+/** Where the [quote] that closes a value stands in [line] at or after [from]: one with a backslash before it closes nothing. -1 when the line has none. */
+private fun closingQuote(line: String, from: Int, quote: Char): Int {
+  var at = from
+  while (at < line.length) {
+    when (line[at]) {
+      '\\' -> at += 2
+      quote -> return at
+      else -> at++
+    }
+  }
+  return -1
+}
+
+/**
+ * [lines] without the values in quotes of what is named like a credential: each is `…` from its opening quote to
+ * the quote that closes it, on its line or on a later one, or to the end of the lines when nothing closes it.
+ */
+private fun withoutQuotedValues(lines: List<String>): List<String> {
   var open: Char? = null
   return lines.map { line ->
+    val out = StringBuilder()
+    var at = 0
     val quote = open
     if (quote != null) {
-      val end = line.indexOf(quote)
-      if (end < 0) "…" else "…" + line.substring(end + 1).also { open = null }
+      val end = closingQuote(line, 0, quote)
+      out.append('…')
+      if (end < 0) return@map out.toString()
+      open = null
+      at = end + 1
     }
-    else {
-      open = OPEN_VALUE.find(line)?.groupValues?.get(1)?.firstOrNull()
-      line
+    while (true) {
+      val found = NAMED_QUOTE.find(line, at)
+      if (found == null) {
+        out.append(line, at, line.length)
+        break
+      }
+      val begins = found.groupValues[1][0]
+      out.append(line, at, found.range.last + 1).append('…')
+      val end = closingQuote(line, found.range.last + 1, begins)
+      if (end < 0) {
+        open = begins
+        break
+      }
+      out.append(begins)
+      at = end + 1
     }
+    out.toString()
   }
 }
 
 /**
  * The end of what a command printed, as it is shown and sent: without the sequences of a terminal, the last
- * [RUN_TAIL_LINES] lines, [RUN_TAIL_CHARS] characters at most, each line through [j3.projects.safeLine], which
- * takes out what reads as a credential. Empty lines at the end are no lines.
+ * [RUN_TAIL_LINES] lines, [RUN_TAIL_CHARS] characters at most. A credential in quotes is taken out first, from
+ * wherever in the output it began, since it can go on into the lines that are shown. Then the lines are cut to the
+ * last ones, and each goes through [j3.projects.safeLine], which takes out what else reads as a credential. Empty
+ * lines at the end are no lines.
  */
 fun runTail(output: String): String {
   val plain = ESCAPES.replace(output, "").replace("\r\n", "\n").replace('\r', '\n')
-  val all = plain.lines().map { line -> line.filter { it == '\t' || !it.isISOControl() }.trimEnd() }.dropLastWhile { it.isEmpty() }.takeLast(RUN_REDACTED_LINES)
-  // A credential in quotes can go on over lines after its name, also from a line that is not shown: that rest is
-  // taken out first. Then what reads as a credential is taken out of each line.
-  val lines = withoutOpenValues(all)
-  val tail = lines.takeLast(RUN_TAIL_LINES).joinToString("\n") { j3.projects.safeLine(it) }
+  val all = plain.lines().map { line -> line.filter { it == '\t' || !it.isISOControl() }.trimEnd() }.dropLastWhile { it.isEmpty() }
+  val tail = withoutQuotedValues(all).takeLast(RUN_TAIL_LINES).joinToString("\n") { j3.projects.safeLine(it) }
   return if (tail.length <= RUN_TAIL_CHARS) tail else tail.takeLast(RUN_TAIL_CHARS)
 }
 
