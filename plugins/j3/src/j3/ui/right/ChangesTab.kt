@@ -268,6 +268,48 @@ internal class ChangesTab(
   /** Whether the folder was being read when the window was last filled. */
   private var lastBusy = false
 
+  /** The documents of a turn that this tab lists alone; null while it lists every change. View state of this tab: gone with its thread. */
+  private var filter: TurnFilter? = null
+  private val filterWords = JBLabel()
+  private val filterCross = JBLabel("×").apply {
+    foreground = J3Colors.dim
+    toolTipText = FILTER_OFF
+    accessibleContext.accessibleName = FILTER_OFF
+    horizontalAlignment = javax.swing.SwingConstants.CENTER
+    preferredSize = java.awt.Dimension(JBUI.scale(18), JBUI.scale(18))
+    cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+    addMouseListener(object : java.awt.event.MouseAdapter() {
+      override fun mouseClicked(e: java.awt.event.MouseEvent) = showAllChanges()
+    })
+  }
+  /** The chip of the filter, as the board `DocumentCard` draws it in the header: the words, and a cross that shows all changes again. */
+  private val filterRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
+    isOpaque = false
+    border = JBUI.Borders.empty(0, 12, 2, 12)
+    add(JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+      isOpaque = false
+      border = javax.swing.BorderFactory.createCompoundBorder(com.intellij.ui.RoundedLineBorder(J3Colors.strongLine, JBUI.scale(12), 1), JBUI.Borders.empty(1, 2, 1, 0))
+      add(filterWords)
+      add(filterCross)
+    })
+    isVisible = false
+  }
+
+  /** `Show in Changes` of the card of a turn: the tab lists the documents of [turn] alone, until the cross is pressed or another thread is in front. On the UI thread. */
+  fun showDocuments(turn: TurnFilter) {
+    filter = turn
+    render(threadState.value, lastBusy)
+  }
+
+  /** The cross of the chip: every change is listed again. On the UI thread. */
+  fun showAllChanges() {
+    filter = null
+    render(threadState.value, lastBusy)
+  }
+
+  /** For the dev commands: what the chip says, or `none`. */
+  fun describeFilter(): String = if (filterRow.isVisible) "${filterWords.text} [${filterCross.toolTipText}]" else "none"
+
   /** What [summaryLine] says, for whoever checks the window without looking at it. */
   private var summaryText = ""
   private val note = plainText()
@@ -399,6 +441,7 @@ internal class ChangesTab(
 
   init {
     val top = JPanel(VerticalLayout(JBUI.scale(4))).apply {
+      add(filterRow)
       add(summaryLine.apply { border = JBUI.Borders.empty(0, 12, 2, 12) })
       add(viewedPanel)
       add(note.apply { border = JBUI.Borders.empty(0, 12) })
@@ -721,6 +764,11 @@ internal class ChangesTab(
     val before = this.thread
     this.thread = thread?.takeIf { !it.scratch }
     val now = this.thread
+    // The filter is of the thread it was asked for: with another thread in front it is dropped.
+    filter = filterFor(filter, now?.threadId)
+    val turn = filter?.takeIf { now?.repoChanges == null }
+    filterRow.isVisible = turn != null
+    filterWords.text = turn?.let { filterChip(it) }.orEmpty()
     showPush(now)
     // Nothing of the thread that was shown stays.
     if (before?.threadId != now?.threadId) say("")
@@ -760,15 +808,20 @@ internal class ChangesTab(
     val state = changesTabState(scope, changes, choice.selected.takeIf { !elsewhere }, choice.notice, now.branchBase).let { if (elsewhere) it.copy(selected = choice.selected) else it }
     this.state = state
     showSummary(changesSummary(state.scope, changes, now.sinceStart), busy || changes == null)
-    note.text = state.note.orEmpty()
-    note.isVisible = state.note != null
+    // A path that another repository lists too is shown once, under that repository.
+    val unfiltered = j3.ui.diff.withoutShadowed(changes, now.folder, now.others)?.takeIf { it.problem == null }?.files ?: state.files
+    val ownFiles = if (turn == null) unfiltered else filterChanges(unfiltered, turn.paths)
+    // With the filter on and none of its documents listed, the tab says so in place of an empty list.
+    val said = if (turn != null && ownFiles.isEmpty() && !state.problem) filterEmpty(turn) else state.note
+    note.text = said.orEmpty()
+    note.isVisible = said != null
     note.foreground = if (state.problem) J3Colors.red else UIUtil.getContextHelpForeground()
     // The thread's own files, with the moved pointers of its submodules above them, and a head for each other repository under them.
     val pointers = now.ownPointers.map { ChangeRow.Pointer(now.folder, it.path, j3.changes.pointerText(it), pointerKey(now.folder, it.path) !in choice.pointersOff) }
     val beside = if (now.others.isEmpty()) emptyList() else repoRows(now.others, now.repos, now.folder, grouped, choice.collapsed, now.viewed, choice.pointersOff)
-    // A path that another repository lists too is shown once, under that repository.
-    val ownFiles = j3.ui.diff.withoutShadowed(changes, now.folder, now.others)?.takeIf { it.problem == null }?.files ?: state.files
-    fill(pointers + changeTree(ownFiles, grouped, choice.collapsed, now.viewed) + beside, state.selected)
+    // With the filter on, the documents of the turn alone: no pointer and no other repository.
+    if (turn != null) fill(changeTree(ownFiles, grouped, choice.collapsed, now.viewed), state.selected)
+    else fill(pointers + changeTree(ownFiles, grouped, choice.collapsed, now.viewed) + beside, state.selected)
     showViewed(state.files.count { it.path in now.viewed }, state.files.size)
     showJunk(changes, choice.showJunk)
     val draft = choices.commitDraftOf(now.threadId)

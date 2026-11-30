@@ -264,3 +264,26 @@ fun changesActions(state: ChangesActionsState, shortcuts: Map<String, String> = 
  */
 fun changesActionRuns(view: ActionView?, byName: Boolean, focusInChanges: Boolean, typing: Boolean): Boolean =
   view?.enabled == true && (byName || (focusInChanges && !typing))
+
+/** The changes among [all] whose path is one of [paths], in the order they had. A path is the very path of a change: no folder, no name alone. */
+fun filterChanges(all: List<FileChange>, paths: Set<String>): List<FileChange> = all.filter { it.path in paths }
+
+/**
+ * Changes shows the documents that turn [turn] of the thread [threadId] wrote, and nothing else: their [paths] from
+ * the top of the thread's folder. View state of one Changes tab.
+ */
+data class TurnFilter(val threadId: String, val turn: Int, val paths: Set<String>)
+
+/** What the chip of [filter] says in the header of Changes: `Documents of turn 4 · 12`. */
+fun filterChip(filter: TurnFilter): String = "Documents of turn ${filter.turn} · ${filter.paths.size}"
+
+/** What the cross of the chip is called. */
+const val FILTER_OFF = "Show all changes"
+
+/** [filter] while the thread [threadId] is in front; none for another thread and for no thread: the filter is dropped with its thread. */
+fun filterFor(filter: TurnFilter?, threadId: String?): TurnFilter? = filter?.takeIf { it.threadId == threadId }
+
+/** What Changes says when no change of [filter] is listed in the scope that is shown. */
+fun filterEmpty(filter: TurnFilter): String =
+  if (filter.paths.size == 1) "The document of turn ${filter.turn} is not among these changes."
+  else "None of the ${filter.paths.size} documents of turn ${filter.turn} is among these changes."

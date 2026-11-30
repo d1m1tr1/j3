@@ -96,6 +96,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
       stopSubmodules = { j3.repos.RepoService.getInstance().inits.stop(threadId) },
       openDocument = { path, lookedIn, source, gone -> project.service<j3.ui.panel.ThreadPanelController>().openDocument(threadId, path, lookedIn, source, gone) },
       showChanges = { project.service<j3.ui.panel.ThreadPanelController>().showChangesWindow() },
+      showDocumentsInChanges = { turn, paths -> project.service<j3.ui.panel.ThreadPanelController>().showDocumentsInChanges(threadId, turn, paths) },
       // The first steps of a project just added: each fills the prompt or opens a window, none starts an agent.
       firstSteps = FirstStepsActions(
         step = { step ->

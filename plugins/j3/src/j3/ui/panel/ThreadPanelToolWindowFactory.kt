@@ -490,6 +490,20 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** Brings the Changes window up. */
   fun showChangesWindow() = showToolWindow(J3Window.CHANGES.id)
 
+  /**
+   * Brings the Changes window up with the documents that turn [turn] of the thread [threadId] wrote and nothing
+   * else: [paths] from the top of the thread's folder. The filter is the window's own, until its cross is pressed.
+   */
+  fun showDocumentsInChanges(threadId: String, turn: Int, paths: Set<String>) {
+    val manager = ToolWindowManager.getInstance(project)
+    manager.invokeLater {
+      val window = manager.getToolWindow(J3Window.CHANGES.id) ?: return@invokeLater
+      window.show {
+        com.intellij.util.ui.UIUtil.findComponentOfType(window.component, j3.ui.right.ChangesTab::class.java)?.showDocuments(j3.ui.right.TurnFilter(threadId, turn, paths))
+      }
+    }
+  }
+
   /** Brings the Terminal window up. */
   fun showTerminalWindow() = showToolWindow(J3Window.TERMINAL.id)
 

@@ -97,6 +97,8 @@ internal class DevCommands : ProjectActivity {
           "details-boards" -> detailsBoards(project)
           "p7k" -> p7k(project)
           "p7l skills" -> p7lSkills(project)
+          "p7l documents" -> p7lDocuments()
+          "p7l changes" -> p7lChanges(project)
           "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -4071,6 +4073,99 @@ internal class DevCommands : ProjectActivity {
     rememberDevThread(thread.id)
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
     return thread
+  }
+
+  /**
+   * `p7l documents`: the board `DocumentCard`, states 1 to 4, drawn off screen at the width of the board's column
+   * with the board's own words. Nothing is read from a disk: what a look at each file would say is given.
+   */
+  private suspend fun p7lDocuments() {
+    val design = j3.threads.TurnDocument("docs/specs/2026-11-29-paste.md", "Paste images: design", 1)
+    val plan = j3.threads.TurnDocument("docs/plans/2026-11-29-paste.md", "Paste images from the clipboard: plan", 1)
+    fun there(vararg documents: j3.threads.TurnDocument) = documents.associate { it.path to j3.threads.DocLook(j3.threads.DocState.THERE, it.path) }
+    val many = (1..12).map { j3.threads.TurnDocument(if (it % 3 == 0) "/w/docs/plans/p$it.md" else "/w/docs/specs/s$it.md", "D$it", 4) }
+    val states = listOf(
+      Triple("documents-one", j3.threads.documentCard(listOf(design))!!, there(design)),
+      Triple("documents-removed", j3.threads.documentCard(listOf(design))!!, mapOf(design.path to j3.threads.DocLook(j3.threads.DocState.REMOVED, design.path))),
+      Triple("documents-two", j3.threads.documentCard(listOf(design, plan))!!, there(design, plan)),
+      Triple("documents-many", j3.threads.documentCard(many)!!, emptyMap()),
+    )
+    val drawn = withContext(Dispatchers.EDT) {
+      states.map { (name, card, looks) -> name to StatesSheet.compose(696, 300, whole = true) { j3.ui.chat.DocumentsCard(card, 4, "/w", looks, j3.ui.chat.ThreadTabActions()) } }
+    }
+    val pictures = drawn.map { (name, image) -> p7lPicture(name, image) }
+    LOG.info("j3 dev p7l documents: pictures=$pictures many='${states[3].second.line} · ${j3.threads.cardFolders(many, "/w")}' paths=${j3.threads.documentPaths(many, "/w").size} limit=${j3.threads.DOCUMENTS_IN_CARD}")
+  }
+
+  /** [component] as it is drawn now, as a picture `p7l-<name>.png`. */
+  private suspend fun p7lComponent(name: String, component: javax.swing.JComponent): String? {
+    val image = withContext(Dispatchers.EDT) {
+      if (component.width <= 0 || component.height <= 0) return@withContext null
+      BufferedImage(component.width, component.height, BufferedImage.TYPE_INT_RGB).also {
+        val graphics = it.createGraphics()
+        component.paint(graphics)
+        graphics.dispose()
+      }
+    } ?: return null
+    return p7lPicture(name, image)
+  }
+
+  /**
+   * `p7l changes`: state 4 of the board `DocumentCard`. A Replay thread in a worktree of the dev repository, five
+   * documents and one other file written into it, and `Show in Changes` for four of the documents: the chip in the
+   * header and the rows, then the cross, then the filter again and another thread in front.
+   */
+  private suspend fun p7lChanges(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, "Documents in Changes", worktree = true)
+    val session = sessions.get(thread.id)
+    session.send("details-1")
+    session.awaitSnapshots()
+    while (sessions.store.get(thread.id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
+    val folder = sessions.store.get(thread.id)?.worktreePath
+    if (folder == null) {
+      LOG.info("j3 dev p7l changes: no worktree")
+      return
+    }
+    val documents = (1..5).map { j3.threads.TurnDocument("$folder/docs/${if (it % 2 == 0) "plans" else "specs"}/d$it.md", "D$it", 1) }
+    withContext(Dispatchers.IO) {
+      for (document in documents) {
+        val file = java.nio.file.Path.of(document.path)
+        Files.createDirectories(file.parent)
+        Files.writeString(file, "# ${document.title}\n")
+      }
+      Files.writeString(java.nio.file.Path.of(folder, "other.txt"), "no document\n")
+    }
+    val panel = project.service<j3.ui.panel.ThreadPanelController>()
+    panel.showChangesWindow()
+    panel.refresh()
+    delay(4000)
+    val tab = changesTab(project)
+    if (tab == null) {
+      LOG.info("j3 dev p7l changes: no Changes tab")
+      return
+    }
+    val pictures = ArrayList<String>()
+    val all = withContext(Dispatchers.EDT) { tab.describeRows() }
+    val paths = j3.threads.documentPaths(documents.take(4), folder)
+    panel.showDocumentsInChanges(thread.id, 1, paths)
+    delay(2500)
+    val (chip, filtered) = withContext(Dispatchers.EDT) { tab.describeFilter() to tab.describeRows() }
+    p7lComponent("changes-filter", tab)?.let { pictures += it }
+    withContext(Dispatchers.EDT) { tab.showAllChanges() }
+    delay(1500)
+    val (chipOff, again) = withContext(Dispatchers.EDT) { tab.describeFilter() to tab.describeRows() }
+    p7lComponent("changes-all", tab)?.let { pictures += it }
+    // The filter again, and then another thread in front: it is dropped with its thread.
+    panel.showDocumentsInChanges(thread.id, 1, paths)
+    delay(1500)
+    val other = p7lThread(project, "Another thread", worktree = false)
+    delay(3000)
+    val elsewhere = withContext(Dispatchers.EDT) { tab.describeFilter() }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(3000)
+    val back = withContext(Dispatchers.EDT) { tab.describeFilter() }
+    LOG.info("j3 dev p7l changes: pictures=$pictures paths=$paths all=$all chip='$chip' filtered=$filtered afterCross='$chipOff' rows=$again otherThread=${other.id != thread.id} thereChip='$elsewhere' backChip='$back'")
   }
 
   /**
