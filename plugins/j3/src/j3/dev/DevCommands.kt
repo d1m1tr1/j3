@@ -108,6 +108,8 @@ internal class DevCommands : ProjectActivity {
           "p8a queue" -> p8aQueue(project)
           "p8a detached" -> p8aDetached()
           "p8a commands-window" -> p8aCommandsWindow(project)
+          "p8a plan" -> p8aPlan()
+          "plan-question" -> planQuestion(project)
           "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -2846,8 +2848,97 @@ internal class DevCommands : ProjectActivity {
     sessions.get(thread.id).start("plan")
     while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
     delay(1500)
-    val open = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().filter { !it.resolved }
-    LOG.info("j3 dev plan: open=${open.size} kind=${open.firstOrNull()?.kind} choices=${open.firstOrNull()?.choices?.map { it.id }} mode=${sessions.store.get(thread.id)?.permissionMode}")
+    val items = j3.threads.visibleItems(sessions.store.transcript(thread.id))
+    val open = items.filterIsInstance<TranscriptItem.Permission>().filter { !it.resolved }
+    // What the card and the head of the Plan window say of this plan.
+    val plan = j3.ui.chat.threadPlan(items)
+    val card = open.firstOrNull()?.let { review -> j3.ui.chat.planCard(review, items.firstOrNull { it.key == review.toolCallKey } as? TranscriptItem.ToolCall, plan?.draft?.number) }
+    val picture = if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null) p7lTab(project, "p8a-plan-tab") else null
+    withContext(Dispatchers.IO) {
+      val from = J3Paths.home().resolve("p7l-p8a-plan-tab.png")
+      if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("p8a-plan-tab.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    LOG.info("j3 dev plan: open=${open.size} kind=${open.firstOrNull()?.kind} choices=${open.firstOrNull()?.choices?.map { it.id }} mode=${sessions.store.get(thread.id)?.permissionMode} " +
+             "chip='${card?.chip}' title='${card?.title}' header='${plan?.let { j3.ui.chat.planHeader(it) }}' steps=${plan?.steps?.size} ticked=${plan?.ticked} picture=${picture != null}")
+  }
+
+  /**
+   * `plan-question`: a Replay thread in Plan mode that lists four steps and then asks a question with three options,
+   * as the board `Plan` draws it, left waiting at the question. Nothing is answered. `dev-clean` stops and removes it.
+   */
+  private suspend fun planQuestion(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN) }
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true)
+    }
+    sessions.get(thread.id).start("plan-question")
+    while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20)
+    delay(1500)
+    val items = j3.threads.visibleItems(sessions.store.transcript(thread.id))
+    val open = items.filterIsInstance<TranscriptItem.Question>().firstOrNull { !it.resolved }
+    val now = sessions.store.get(thread.id)
+    val buttons = open?.let { j3.ui.chat.answerButtons(now?.permissionMode ?: PermissionMode.SUPERVISED, now?.modeBeforePlan, it.fields.singleOrNull(), it.fields.size) }
+    val plan = j3.ui.chat.threadPlan(items)
+    val blocks = j3.ui.chat.chatBlocks(items, turnRunning = true, planMode = now?.permissionMode == PermissionMode.PLAN).map { it::class.simpleName }
+    val picture = if (devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null) p7lTab(project, "p8a-plan-question-tab") else null
+    withContext(Dispatchers.IO) {
+      val from = J3Paths.home().resolve("p7l-p8a-plan-question-tab.png")
+      if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("p8a-plan-question-tab.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    LOG.info("j3 dev plan-question: open=${open != null} chip='${open?.let { j3.ui.chat.questionChip(1, it.fields.size) }}' options=${open?.fields?.firstOrNull()?.options?.size} buttons=[${buttons?.build}, ${buttons?.answer}] " +
+             "ownWords=${buttons?.ownWords} boxSays='${buttons?.takeIf { it.ownWords }?.let { j3.ui.chat.ownWordsPlaceholder(now?.permissionMode == PermissionMode.PLAN) }}' " +
+             "planHeader='${plan?.let { j3.ui.chat.planHeader(it) }}' planChip='${j3.ui.chat.planChip(plan?.draft?.number)}' blocks=$blocks mode=${now?.permissionMode} picture=${picture != null}")
+  }
+
+  /**
+   * `p8a plan`: the states of the plan card and the question card of board `Plan`, off screen, at the width of the
+   * board's column: a plan review that waits, one that was answered, a step list in Plan mode, the question in Plan
+   * mode and in Normal mode, a form of two questions, and both cards with every kind of Markdown in them.
+   */
+  private suspend fun p8aPlan() {
+    val choices = listOf(j3.agents.PermissionChoice("exit-plan-default", "Yes, approve edits by hand", allows = true, once = true),
+                         j3.agents.PermissionChoice("exit-plan-accept-edits", "Yes, accept edits", allows = true, once = false),
+                         j3.agents.PermissionChoice("keep-planning", "Keep planning", allows = false, once = true))
+    val boardPlan = "# Plan: Drop files onto the composer\n\n1. Add a `TransferHandler` on the composer that accepts files and images.\n2. Send both through `attach()`, the path the paste fix added.\n" +
+                    "3. Show a drop outline while dragging over the composer.\n4. Tests: an image, a file, two files, a folder (refused).\n\nTouches 2 files, adds 1 test file. No new dependencies."
+    val rich = "## Plan: every kind of Markdown\n\nA paragraph with **bold**, *italic*, ~~struck~~, `inline code` and a [link](https://example.invalid/doc).\n\n1. First\n   - nested one\n   - nested two\n2. Second\n\n" +
+               "- [x] a task that is done\n- [ ] a task that is open\n\n| File | Change |\n| --- | --- |\n| `Composer.kt` | drop target |\n\n> A quoted note.\n\n```kotlin\nfun attach(file: Path) = Unit\n```\n"
+    fun review(text: String, chosen: String? = null) =
+      TranscriptItem.Permission("review-1", "tool-1", "Ready to code?", choices, chosen, resolved = chosen != null, kind = "switch_mode") to
+        TranscriptItem.ToolCall("tool-1", "Ready to code?", "switch_mode", j3.agents.ToolStatus.PENDING, output = text)
+    fun card(text: String, chosen: String? = null) = review(text, chosen).let { (ask, tool) -> j3.ui.chat.planCard(ask, tool, draft = 1)!! }
+    val folder = j3.agents.QuestionField(
+      "question_0", "What should happen when someone drops a folder?",
+      options = listOf(j3.agents.QuestionOption("refuse", "Refuse it with a short message", "Simplest. The plan as written."),
+                       j3.agents.QuestionOption("attach-all", "Attach every file inside it", "Needs a size limit. Adds a step."),
+                       j3.agents.QuestionOption("mention", "Attach it as an @folder mention", "The agent reads it itself.")),
+      freeText = true, required = true, freeTextId = "question_0_custom",
+    )
+    val targets = j3.agents.QuestionField("question_1", "Which targets must keep building?", options = listOf(j3.agents.QuestionOption("jvm", "JVM", "The server"), j3.agents.QuestionOption("js", "JavaScript")), multiple = true, freeText = true, freeTextId = "question_1_custom")
+    val marked = folder.copy(title = "What about **folders** and `@mentions`?", options = listOf(j3.agents.QuestionOption("a", "Refuse it with a **short** message", "See [the doc](https://example.invalid). *Simplest.*"), j3.agents.QuestionOption("b", "~~Attach~~ `all`", "Needs a `size` limit.")))
+    fun asks(vararg fields: j3.agents.QuestionField) = TranscriptItem.Question("question-1", fields.first().title, fields.toList())
+    val steps = listOf("Add a `TransferHandler` on the composer.", "Send both through `attach()`.", "Show a drop outline.", "Tests.").map { j3.agents.PlanEntry(it, false) }
+    val width = 764
+    val drawn = withContext(Dispatchers.EDT) {
+      fun sheet(content: @androidx.compose.runtime.Composable () -> Unit) = StatesSheet.compose(width, 1400) { p7lGround { content() } }
+      listOf(
+        "plan-card" to sheet { j3.ui.chat.PlanCardView(card(boardPlan), answerable = true) {} },
+        "plan-answered" to sheet { j3.ui.chat.PlanCardView(card(boardPlan, chosen = "exit-plan-accept-edits"), answerable = true) {} },
+        "plan-steps" to sheet { j3.ui.chat.PlanShell(j3.ui.chat.planChip(null), null) { j3.ui.chat.MarkdownMessage(j3.ui.chat.planStepsMarkdown(steps)) } },
+        "plan-markdown" to sheet { j3.ui.chat.PlanCardView(card(rich), answerable = true) {} },
+        "question-plan" to sheet { j3.ui.chat.QuestionPanel(asks(folder), "Replay", true, PermissionMode.PLAN, PermissionMode.AUTO_ACCEPT_EDITS, chosenFirst = "refuse") {} },
+        "question-normal" to sheet { j3.ui.chat.QuestionPanel(asks(folder), "Replay", true, PermissionMode.SUPERVISED, null) {} },
+        "question-two" to sheet { j3.ui.chat.QuestionPanel(asks(targets, folder), "Replay", true, PermissionMode.PLAN, null) {} },
+        "question-markdown" to sheet { j3.ui.chat.QuestionPanel(asks(marked), "Replay", true, PermissionMode.PLAN, null, chosenFirst = "a") {} },
+      )
+    }
+    val pictures = drawn.map { (name, image) -> p8aPicture(name, image) }
+    val shown = card(boardPlan)
+    LOG.info("j3 dev p8a plan: pictures=$pictures chip='${shown.chip}' title='${shown.title}' buttons=${shown.buttons.map { it.label }} answered='${card(boardPlan, "exit-plan-accept-edits").let { it.chip + " " + it.outcome }}' " +
+             "questionChip='${j3.ui.chat.questionChip(1, 1)}' plan=${j3.ui.chat.answerButtons(PermissionMode.PLAN, PermissionMode.AUTO_ACCEPT_EDITS, folder, 1)} normal=${j3.ui.chat.answerButtons(PermissionMode.SUPERVISED, null, folder, 1)}")
   }
 
   /** A Replay thread left waiting on two questions, so the open panel can be looked at. `dev-clean` stops and removes it. */
@@ -4425,6 +4516,16 @@ internal class DevCommands : ProjectActivity {
     return "$name=${image.width}x${image.height}"
   }
 
+  /** Writes [text] as the `j3.json` of the dev repository [repository]. A link in its place is not followed: nothing is written then. Off the UI thread. */
+  private fun writeDevCommands(repository: String, text: String): Boolean {
+    val file = java.nio.file.Path.of(repository, ProjectActions.FILE_NAME)
+    if (Files.isSymbolicLink(file) || (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS))) return false
+    return runCatching {
+      Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING, java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.write(text.toByteArray()) }
+      true
+    }.getOrDefault(false)
+  }
+
   /**
    * `p8a setup`: Task T.1 and T.4 with a real worktree. The `j3.json` of the dev repository has one command for new
    * worktrees, which makes one empty file there and needs `dev-app`. This command holds `dev-app` itself, with no
@@ -4441,47 +4542,84 @@ internal class DevCommands : ProjectActivity {
     }
     val text = "{\n  \"resources\": {\"dev-app\": {\"exclusive\": true}},\n  \"scripts\": [\n" +
                "    {\"name\": \"Setup\", \"command\": \"touch p8a-setup-ran\", \"runOnWorktreeCreate\": true, \"needs\": [\"dev-app\"]}\n  ]\n}\n"
-    withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(repository, ProjectActions.FILE_NAME), text) }
+    if (!withContext(Dispatchers.IO) { writeDevCommands(repository, text) }) {
+      LOG.info("j3 dev p8a setup: j3.json of the dev repository is no plain file, nothing was written or run")
+      return
+    }
     val holders = j3.actions.ResourceHolders.shared
     val owner = withContext(Dispatchers.IO) { java.nio.file.Path.of(repository).toRealPath().toString() }
     holders.ask(owner, "p8a-holder", "held by the dev command", listOf("dev-app"), {}, title = "Holds dev-app")
+    var worktree: java.nio.file.Path? = null
+    var moved: java.nio.file.Path? = null
+    var swapped = false
+    var back = false
+    var turn: kotlinx.coroutines.Job? = null
+    try {
     val fresh = p7lThread(project, "Setup in a replaced folder", worktree = true)
     sessions.store.update(fresh.id) { it.copy(permissionMode = j3.permissions.PermissionMode.FULL_ACCESS) }
-    val turn = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default).launch { runCatching { sessions.get(fresh.id).send("pwd") } }
+    val running = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default).launch { runCatching { sessions.get(fresh.id).send("pwd") } }
+    turn = running
     withTimeoutOrNull(20_000) { while (holders.view(fresh.id).waits.isEmpty()) delay(50) }
     val wait = holders.view(fresh.id).waits.firstOrNull()
     val waitLine = wait?.let { "${it.name} held by '${j3.actions.holderShown(it) { id -> id }}'" }
-    val worktree = sessions.store.get(fresh.id)?.worktreePath?.let { java.nio.file.Path.of(it) }
-    val moved = worktree?.resolveSibling(worktree.fileName.toString() + "-p8a-moved")
+    val place = sessions.store.get(fresh.id)?.worktreePath?.let { java.nio.file.Path.of(it) }
+    val aside = place?.resolveSibling(place.fileName.toString() + "-p8a-moved")
+    worktree = place
+    moved = aside
     // Only ever a worktree of the dev home.
-    val swapped = withContext(Dispatchers.IO) {
-      if (worktree == null || moved == null || !liesIn(worktree.toString(), J3Paths.home().toString()) || Files.exists(moved)) false
-      else {
-        Files.move(worktree, moved)
-        Files.createDirectory(worktree)
-        true
+    withContext(Dispatchers.IO) {
+      if (place != null && aside != null && liesIn(place.toString(), J3Paths.home().toString()) && !Files.exists(aside, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        Files.move(place, aside)
+        swapped = true
+        Files.createDirectory(place)
       }
     }
     holders.ended(owner, "p8a-holder", "held by the dev command")
-    withTimeoutOrNull(30_000) { turn.join() }
+    // A turn that does not end in time is stopped, and waited for, before anything is looked at or put back: no command of it runs later.
+    if (withTimeoutOrNull(30_000) { running.join() } == null) {
+      sessions.get(fresh.id).stop()
+      withTimeoutOrNull(20_000) { running.join() }
+    }
     val notices = sessions.store.transcript(fresh.id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
     val (inNew, inOld, runFiles) = withContext(Dispatchers.IO) {
       Triple(worktree != null && Files.exists(worktree.resolve("p8a-setup-ran")), moved != null && Files.exists(moved.resolve("p8a-setup-ran")),
              runCatching { Files.list(J3Paths.run()).use { it.count() } }.getOrDefault(0))
     }
     delay(1000)
-    val picture = p7lTab(project, "p8a-setup")
-    // The folders as they were: the empty one goes only when it is empty, and the worktree comes back to its place.
-    val back = withContext(Dispatchers.IO) {
-      if (!swapped || worktree == null || moved == null) false
-      else runCatching { Files.delete(worktree); Files.move(moved, worktree); true }.getOrDefault(false)
-    }
+    val picture = runCatching { p7lTab(project, "p8a-setup") }.getOrNull()
+    back = putBack(turn, worktree, moved, swapped)
+    swapped = false
     withContext(Dispatchers.IO) {
-      val from = J3Paths.home().resolve("p7l-p8a-setup.png")
-      if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("p8a-setup.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      runCatching {
+        val from = J3Paths.home().resolve("p7l-p8a-setup.png")
+        if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("p8a-setup.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      }
     }
     LOG.info("j3 dev p8a setup: picture=${picture != null} waited=[$waitLine] swapped=$swapped notRunNotice=${notices.any { it == j3.worktrees.setupNotRun("touch p8a-setup-ran", j3.worktrees.SetupResult(false, 0, j3.ui.panel.RUN_GONE, ran = false)) }} " +
              "doneNotice=${notices.any { it.startsWith("Setup: ") && it.endsWith("done.") }} markerInNewFolder=$inNew markerInOldFolder=$inOld runFilesLeft=$runFiles foldersPutBack=$back leftEmpty=${holders.isEmpty()}")
+    }
+    finally {
+      // On every way out: what this command holds is let go, and the worktree is back in its place.
+      holders.ended(owner, "p8a-holder", "held by the dev command")
+      if (swapped) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { putBack(turn, worktree, moved, true) }
+    }
+  }
+
+  /**
+   * Puts the worktree that `p8a setup` moved aside back in its place, once the turn [turn] is over: the empty folder
+   * goes only when it is empty. True when the worktree is back.
+   */
+  private suspend fun putBack(turn: kotlinx.coroutines.Job?, worktree: java.nio.file.Path?, moved: java.nio.file.Path?, swapped: Boolean): Boolean {
+    if (!swapped || worktree == null || moved == null) return false
+    // Not while the turn may still start a command: put back, the folder would be the one the command is for.
+    if (turn != null && turn.isActive) return false
+    return withContext(Dispatchers.IO) {
+      runCatching {
+        if (Files.isDirectory(worktree, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.delete(worktree)
+        Files.move(moved, worktree)
+        true
+      }.getOrDefault(false)
+    }
   }
 
   /**
@@ -4573,9 +4711,10 @@ internal class DevCommands : ProjectActivity {
       return
     }
     val text = "{\n  \"resources\": {\"dev-app\": {\"exclusive\": true}},\n  \"scripts\": [\n    {\"name\": \"dev-app\", \"command\": \"echo dev-app\", \"needs\": [\"dev-app\"]}\n  ]\n}\n"
-    val target = withContext(Dispatchers.IO) {
-      Files.writeString(java.nio.file.Path.of(repository, ProjectActions.FILE_NAME), text)
-      j3.actions.readCommandsTarget(repository, repository)
+    val target = withContext(Dispatchers.IO) { if (writeDevCommands(repository, text)) j3.actions.readCommandsTarget(repository, repository) else null }
+    if (target == null) {
+      LOG.info("j3 dev p8a commands-window: j3.json of the dev repository is no plain file, nothing was written")
+      return
     }
     var line = "the window did not show"
     var drawn: BufferedImage? = null
