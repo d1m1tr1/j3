@@ -240,9 +240,6 @@ class ChatViewModel(
   private val runTerminal: RunTerminal? = null,
 ) {
   private val runCards = j3.threads.RunYourselfCards.of(store)
-  /** The cards whose result is on its way to the agent: a second press sends no second message. */
-  private val sendingRuns = java.util.Collections.synchronizedSet(HashSet<String>())
-
   private fun runItem(key: String): TranscriptItem.RunYourself? = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.RunYourself
 
   /**
@@ -254,32 +251,37 @@ class ChatViewModel(
     val terminal = runTerminal ?: return@launch
     val item = runItem(key) ?: return@launch
     if (!runCards.apply(threadId, key, j3.threads.RunEvent.Run(System.currentTimeMillis()))) return@launch
+    // What the terminal says comes on any thread: the log of the thread is written off the UI thread.
     terminal.run(threadId, key, item.command, item.folder, { problem ->
-      if (problem != null && runCards.apply(threadId, key, j3.threads.RunEvent.NotStarted)) {
-        store.append(threadId, TranscriptItem.Notice("$key-not-run", "The command was not run: $problem.", isError = true))
+      if (problem != null) scope.launch(Dispatchers.IO) {
+        if (runCards.apply(threadId, key, j3.threads.RunEvent.NotStarted)) {
+          store.append(threadId, TranscriptItem.Notice("$key-not-run", "The command was not run: $problem.", isError = true))
+        }
       }
     }) { exit, output ->
-      runCards.apply(threadId, key, j3.threads.RunEvent.Finished(exit, j3.threads.runTail(output)))
+      scope.launch(Dispatchers.IO) { runCards.apply(threadId, key, j3.threads.RunEvent.Finished(exit, j3.threads.runTail(output))) }
     }
   }
 
   /**
    * `Send result`: the exit code and the last lines of the card [key] go to the agent as the user's next message,
-   * through the gate every message goes through. Only this press sends them. True when the message was taken.
+   * through the gate every message goes through. Only this press sends them. True when the message was taken:
+   * sent, or put in the queue behind a turn that runs, where the user sees it. The card is marked as sent in one
+   * step, before the message leaves: a second press, or `Run again` pressed in the same moment, sends no old
+   * result. Reads files: not for the UI thread.
    */
   fun sendRunResult(key: String): Boolean {
     val item = runItem(key) ?: return false
     val ended = j3.threads.runState(item) as? j3.threads.RunYourself.Ended ?: return false
-    if (!sendingRuns.add(key)) return false
-    try {
-      if (!send(j3.threads.runResultMessage(item.command, item.folder, ended.exit, ended.tail))) return false
-      runCards.apply(threadId, key, j3.threads.RunEvent.Send)
-      return true
-    }
-    finally {
-      sendingRuns.remove(key)
-    }
+    if (!runCards.apply(threadId, key, j3.threads.RunEvent.Send)) return false
+    if (send(j3.threads.runResultMessage(item.command, item.folder, ended.exit, ended.tail))) return true
+    // The thread took nothing: the result is there to send again.
+    runCards.apply(threadId, key, j3.threads.RunEvent.NotSent(ended.exit, ended.tail))
+    return false
   }
+
+  /** The press of `Send result`, off the UI thread. */
+  fun sendRunResultPressed(key: String): Job = scope.launch(Dispatchers.IO) { sendRunResult(key) }
 
   /** `Dismiss`: the card [key] is over. Nothing is sent. */
   fun dismissRun(key: String) {

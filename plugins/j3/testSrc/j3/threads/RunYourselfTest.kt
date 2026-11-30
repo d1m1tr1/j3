@@ -49,6 +49,9 @@ class RunYourselfTest {
     assertEquals("exit unknown" to "exit 128", exitWords(null) to exitWords(128))
     // Not started: the folder was refused. The card is as it was before the press.
     assertEquals(RunYourself.Offered("c", "/w", "why"), next(RunYourself.Running(1), RunEvent.NotStarted, RunYourself.Offered("c", "/w", "why")))
+    // A result that the thread did not take is a result still: it can be sent again.
+    assertEquals(RunYourself.Ended(1, "t"), next(RunYourself.Sent, RunEvent.NotSent(1, "t")))
+    assertEquals(RunYourself.Running(1), next(RunYourself.Running(1), RunEvent.NotSent(1, "t")))
   }
 
   @Test
@@ -61,6 +64,11 @@ class RunYourselfTest {
     assertFalse("s3cr3t-value" in runTail("remote: https://user:s3cr3t-value@example.com/repo.git denied"))
     assertEquals("", runTail(""))
     assertEquals("a b", runTail("a\u001B]0;title\u0007 b"))
+    // Colours written with colons are no text either.
+    assertEquals("hello", runTail("\u001B[38:2:255:0:0mhello\u001B[m"))
+    // A credential whose label is on the line before it, also a line that is not among the last twenty.
+    assertFalse("s3cr3t-value" in runTail("password=\"first\ns3cr3t-value\""), runTail("password=\"first\ns3cr3t-value\""))
+    assertFalse("s3cr3t-value" in runTail("password=\"first\n" + (1..25).joinToString("\n") { "part $it" } + "\ns3cr3t-value\" done"))
   }
 
   @Test

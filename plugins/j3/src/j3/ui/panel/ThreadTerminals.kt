@@ -182,16 +182,28 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
           startWith = null
         }
         runs["$threadId/$key"] = entry.id
+        // As for every terminal: a process that is not where it was started, because the folder went in that moment, is ended.
+        watchStart(threadId, entry, start.folder)
         started(null)
+        // The end is said once, whichever way it comes: the process ended, its terminal was closed, or no process ever came.
+        val said = java.util.concurrent.atomic.AtomicBoolean()
+        fun end(exit: Int?, text: String) {
+          if (said.compareAndSet(false, true)) ended(exit, text)
+        }
+        Disposer.register(entry.widget.disposable) { end(null, "") }
+        scope.launch {
+          kotlinx.coroutines.delay(2 * SHELL_START_WAIT_MS)
+          if (entry.widget.widget.ttyConnector == null) end(null, "")
+        }
         entry.widget.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
           val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process
-          if (process == null) ended(null, "")
+          if (process == null) end(null, "")
           else process.onExit().whenComplete { done, _ ->
             scope.launch {
               // The last of the output is drawn a moment after the process is gone.
               kotlinx.coroutines.delay(RUN_OUTPUT_SETTLES_MS)
               val text = withContext(Dispatchers.EDT) { runCatching { entry.widget.widget.getText().toString() }.getOrDefault("") }
-              ended(runCatching { done?.exitValue() }.getOrNull(), text)
+              end(runCatching { done?.exitValue() }.getOrNull(), text)
             }
           }
         }

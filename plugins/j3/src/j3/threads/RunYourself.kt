@@ -40,6 +40,9 @@ sealed interface RunEvent {
 
   /** No terminal started for the press: the folder was refused. */
   data object NotStarted : RunEvent
+
+  /** The thread did not take the message of `Send result`: the result is there still. */
+  data class NotSent(val exit: Int?, val tail: String) : RunEvent
 }
 
 /**
@@ -64,15 +67,38 @@ fun next(state: RunYourself, event: RunEvent, offer: RunYourself.Offered? = null
     RunEvent.Dismiss -> RunYourself.Dismissed
     else -> state
   }
-  RunYourself.Sent, RunYourself.Dismissed -> state
+  RunYourself.Sent -> if (event is RunEvent.NotSent) RunYourself.Ended(event.exit, event.tail) else state
+  RunYourself.Dismissed -> state
 }
 
 const val RUN_TAIL_LINES = 20
 const val RUN_TAIL_CHARS = 2_000
+
+/** How many lines before the end are looked through for a credential that goes on into the lines that are shown. */
+private const val RUN_REDACTED_LINES = 200
 private const val COMMAND_MAX = 4_000
 
 /** Colour codes and the other sequences a terminal takes for itself: none of them is text. */
-private val ESCAPES = Regex("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|\u001B\\[[0-9;?]*[ -/]*[@-~]|\u001B[@-Z\\\\-_]")
+private val ESCAPES = Regex("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|\u001B\\[[0-9:;<=>?]*[ -/]*[@-~]|\u001B[@-Z\\\\-_]")
+
+/** A name that says credential, and a value in quotes that does not end on its line. */
+private val OPEN_VALUE = Regex("(?i)(?:token|password|passwd|secret|key|authorization)[\\w-]*\\s*[=:]\\s*([\"'])[^\"']*$")
+
+/** [lines] without the rest of a quoted credential that goes on over the lines after its name: each such line is `…` up to the closing quote. */
+private fun withoutOpenValues(lines: List<String>): List<String> {
+  var open: Char? = null
+  return lines.map { line ->
+    val quote = open
+    if (quote != null) {
+      val end = line.indexOf(quote)
+      if (end < 0) "…" else "…" + line.substring(end + 1).also { open = null }
+    }
+    else {
+      open = OPEN_VALUE.find(line)?.groupValues?.get(1)?.firstOrNull()
+      line
+    }
+  }
+}
 
 /**
  * The end of what a command printed, as it is shown and sent: without the sequences of a terminal, the last
@@ -81,7 +107,10 @@ private val ESCAPES = Regex("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|\u00
  */
 fun runTail(output: String): String {
   val plain = ESCAPES.replace(output, "").replace("\r\n", "\n").replace('\r', '\n')
-  val lines = plain.lines().map { line -> line.filter { it == '\t' || !it.isISOControl() }.trimEnd() }.dropLastWhile { it.isEmpty() }
+  val all = plain.lines().map { line -> line.filter { it == '\t' || !it.isISOControl() }.trimEnd() }.dropLastWhile { it.isEmpty() }.takeLast(RUN_REDACTED_LINES)
+  // A credential in quotes can go on over lines after its name, also from a line that is not shown: that rest is
+  // taken out first. Then what reads as a credential is taken out of each line.
+  val lines = withoutOpenValues(all)
   val tail = lines.takeLast(RUN_TAIL_LINES).joinToString("\n") { j3.projects.safeLine(it) }
   return if (tail.length <= RUN_TAIL_CHARS) tail else tail.takeLast(RUN_TAIL_CHARS)
 }
