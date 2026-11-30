@@ -118,7 +118,7 @@ class PhpParserTest {
     val file = parse("<?php\nnamespace A {\n  class T { function m() {} }\n  function f() {}\n  const K = 1;\n}\nnamespace {\n  class G {}\n}\n")
     assertFalse(file.broken)
     assertEquals("A", file.unit)
-    assertEquals(listOf("T" to "A", "m" to "T", "f" to "A", "K" to "A", "G" to "\\"), file.decls.filter { it.scope == null }.map { it.name to it.owner })
+    assertEquals(listOf("T" to "\\A", "m" to "T", "f" to "\\A", "K" to "\\A", "G" to "\\"), file.decls.filter { it.scope == null }.map { it.name to it.owner })
     assertEquals(listOf("namespace" to "A", "namespace" to ""), file.imports.map { it.alias to it.target })
   }
 
@@ -134,7 +134,7 @@ class PhpParserTest {
     assertEquals(listOf("A", "T1", "E", "class@anonymous"), file.names(SymbolKind.TYPE))
     assertEquals(listOf("I"), file.names(SymbolKind.INTERFACE))
     assertEquals("B", file.one("A", SymbolKind.TYPE).type)
-    assertEquals(listOf("B" to "A", "C" to "A", "D" to "A", "T1" to "A", "T2" to "A", "J" to "I", "K" to "I", "I" to "E", "A" to "class@anonymous", "I" to "class@anonymous"),
+    assertEquals(listOf("B" to "A", "C" to "A", "D" to "A", "T1" to "A", "T2" to "A", "{}" to "A", "J" to "I", "K" to "I", "I" to "E", "A" to "class@anonymous", "I" to "class@anonymous"),
                  file.decls.filter { it.kind == SymbolKind.IMPORT }.map { it.name to it.owner })
     assertEquals("\\X\\D", file.decls.first { it.kind == SymbolKind.IMPORT && it.name == "D" }.type)
     assertEquals(listOf("ONE" to "A", "TWO" to "A", "Up" to "E", "X" to "E"), file.decls.filter { it.kind == SymbolKind.CONSTANT }.map { it.name to it.owner })
@@ -146,7 +146,8 @@ class PhpParserTest {
     assertEquals("class@anonymous", file.one("${d}o").type)
     assertNull(file.one("A", SymbolKind.TYPE).scope)
     assertTrue(file.one("class@anonymous").scope != null, "a nameless class is no name of the file level")
-    assertEquals(5, file.decls.count { it.name == "${d}this" })
+    assertEquals(5, file.decls.count { it.name == "${d}this" && it.type != null })
+    assertEquals(1, file.decls.count { it.name == "${d}this" && it.type == null }, "the static method's")
   }
 
   @Test
@@ -158,7 +159,7 @@ class PhpParserTest {
     assertFalse(file.broken)
     assertEquals(listOf("${d}rows", "${d}repo", "${d}rest", "${d}p", "${d}q"), file.names(SymbolKind.PARAMETER).filter { it != "${d}this" })
     assertEquals(listOf("${d}top", "${d}a", "${d}k", "${d}x", "${d}y", "${d}sum", "${d}c", "${d}b", "${d}inner", "${d}top", "${d}g", "${d}e"), file.names(SymbolKind.VARIABLE))
-    assertEquals("Repo", file.one("${d}a").type)
+    assertNull(file.one("${d}a").type, "given a second value that is not a Repo")
     assertEquals("Repo", file.one("${d}repo").type)
     assertEquals("Boom", file.one("${d}e").type)
     assertEquals("Repo", file.one("${d}q").type)
@@ -305,5 +306,20 @@ class PhpParserTest {
     println("j3 nav speed php: ${files.size} files, ${bytes / 1_000} kB, ${"%.0f".format(files.size / seconds)} files/s, ${"%.1f".format(bytes / 1e6 / seconds)} MB/s, $names declarations")
     assertTrue(names > files.size * 20, "the corpus is parsed, not passed over")
     assertTrue(bytes / 1e6 / seconds > 1.0, "slower than 1 MB/s")
+  }
+
+  @Test
+  fun `many namespaces and many nested closures take time in proportion`() {
+    val spaces = StringBuilder("<?php\n")
+    for (i in 0 until 60_000) spaces.append("namespace N").append(i).append("; class C {}\n")
+    val nested = "<?php " + "function() use(".repeat(60_000) + ")".repeat(60_000)
+    parse("<?php\nnamespace A; class C {}\n")
+    for ((name, text) in listOf("namespaces" to spaces.toString(), "closures" to nested)) {
+      val started = System.nanoTime()
+      parse(text)
+      val took = (System.nanoTime() - started) / 1_000_000
+      println("j3 nav php many $name: $took ms")
+      assertTrue(took <= 2_000) { "$name took $took ms" }
+    }
   }
 }

@@ -175,6 +175,91 @@ class PhpRulesTest {
     assertEquals("a.php:7", place(click(files, "a.php", "${d}this->items();", "items")))
     assertEquals("a.php:3", place(click(files, "a.php", "${d}this->m();", "m")))
     assertEquals("a.php:8", place(click(files, "a.php", "C::make()->own();", "own")))
-    assertTrue(click(files, "a.php", "${d}this->me()->own();", "own") !is Resolution.Exact, "self is the class that says it, which has no such method")
+    assertEquals("a.php:8", place(click(files, "a.php", "${d}this->me()->own();", "own")), "self of a method that is called on a value is that value's class")
+  }
+
+  @Test
+  fun `a class that extends parent does not send the rules round in circles`() {
+    val files = mapOf("a.php" to "<?php\nclass A extends parent {\n  function f() { parent::m(); }\n}\nclass B extends B { function g() { ${d}this->m(); parent::m(); } }\n")
+    assertTrue(click(files, "a.php", "parent::m(); }\n}", "m") !is Resolution.Exact)
+    assertTrue(click(files, "a.php", "parent::m(); }\n}", "parent") !is Resolution.Exact)
+    assertTrue(click(files, "a.php", "${d}this->m(); parent", "m") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `a variable that is given another value has no certain type`() {
+    val classes = "class A { function m() {} }\nclass B { function m() {} }\n"
+    val twice = mapOf("a.php" to "<?php\n$classes${d}x = new A;\n${d}x = new B;\n${d}x->m();\n")
+    assertEquals(2, (click(twice, "a.php", "${d}x->m()", "m") as Resolution.Candidates).total)
+    val parameter = mapOf("a.php" to "<?php\n${classes}function f(A ${d}x) {\n  ${d}x = make();\n  ${d}x->m();\n}\n")
+    assertTrue(click(parameter, "a.php", "${d}x->m()", "m") is Resolution.Candidates)
+    val same = mapOf("a.php" to "<?php\n$classes${d}x = new A;\n${d}x = new A;\n${d}x->m();\n")
+    assertEquals("a.php:2", place(click(same, "a.php", "${d}x->m()", "m")))
+    val taken = mapOf("a.php" to "<?php\n$classes${d}x = new A;\n${d}f = function () use (${d}x) {\n  ${d}x = new B;\n  ${d}x->m();\n};\n${d}x->m();\n")
+    assertEquals("a.php:3", place(click(taken, "a.php", "${d}x->m();\n}", "m")), "what a closure took in and gave another value is its own from there")
+    assertEquals("a.php:2", place(click(taken, "a.php", "${d}x->m();\n", "m").let { click(taken, "a.php", "};\n${d}x->m()", "m") }))
+  }
+
+  @Test
+  fun `what an arrow function assigns is not the function's around it`() {
+    val files = mapOf("a.php" to "<?php\nclass A { function m() {} }\n${d}f = fn() => ${d}x = new A;\n${d}x->m();\n")
+    assertTrue(click(files, "a.php", "${d}x->m()", "m") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `a static method has no this`() {
+    val files = mapOf("a.php" to "<?php\nclass C {\n  const K = 1;\n  function m() {}\n  static function f() { ${d}this->m(); return self::K; }\n  function g() { ${d}this->m(); }\n}\n")
+    assertTrue(click(files, "a.php", "${d}this->m(); return", "m") !is Resolution.Exact)
+    assertEquals(Resolution.Nothing, click(files, "a.php", "${d}this->m(); return", "this"))
+    assertEquals("a.php:3", place(click(files, "a.php", "return self::K;", "K")), "and still a class around it")
+    assertEquals("a.php:4", place(click(files, "a.php", "${d}this->m(); }\n}", "m")))
+  }
+
+  @Test
+  fun `a trait whose methods are renamed leaves nothing certain behind it`() {
+    val files = mapOf("a.php" to "<?php\ntrait T { function original() {} }\nclass P { function renamed() {} }\nclass C extends P {\n  use T { original as renamed; }\n}\n(new C)->renamed();\n")
+    assertTrue(click(files, "a.php", "(new C)->renamed()", "renamed") is Resolution.Candidates)
+  }
+
+  @Test
+  fun `a trait's self is the class that uses it`() {
+    val files = mapOf("a.php" to "<?php\ntrait T {\n  function me(): self { return ${d}this; }\n  function m() {}\n}\nclass C {\n  use T;\n  function m() {}\n}\n(new C)->me()->m();\n")
+    assertEquals("a.php:8", place(click(files, "a.php", "->me()->m()", "m()")))
+  }
+
+  @Test
+  fun `a comment's type does not stand in for a stated type that cannot be followed`() {
+    val classes = "class A { function m() {} }\nclass B { function m() {} }\n"
+    val files = mapOf("a.php" to "<?php\n$classes/** @return A */\nfunction make(): A|B { return new B; }\nmake()->m();\n/** @param A ${d}x */\nfunction take(A|B ${d}x) { ${d}x->m(); }\n" +
+                                 "class H {\n  /** @var A */\n  private A|B ${d}p;\n  function f() { ${d}this->p->m(); }\n}\n")
+    assertTrue(click(files, "a.php", "make()->m()", "m()") is Resolution.Candidates)
+    assertTrue(click(files, "a.php", "{ ${d}x->m(); }", "m") is Resolution.Candidates)
+    assertTrue(click(files, "a.php", "${d}this->p->m()", "m") is Resolution.Candidates)
+  }
+
+  @Test
+  fun `a class named as its namespace keeps its constants to itself`() {
+    val files = mapOf("a.php" to "<?php\nnamespace A {\n  class A { const K = 1; }\n}\nnamespace B {\n  echo \\A\\K;\n  echo \\A\\A::K;\n}\n")
+    assertTrue(click(files, "a.php", "echo \\A\\K;", "K") !is Resolution.Exact)
+    assertEquals("a.php:3", place(click(files, "a.php", "\\A\\A::K;", "K")))
+  }
+
+  @Test
+  fun `a function declared twice in one file is a list`() {
+    val files = mapOf("a.php" to "<?php\nif (${d}flag) {\n  function chosen() {}\n} else {\n  function chosen() {}\n}\nchosen();\n")
+    assertEquals(2, (click(files, "a.php", "chosen();", "chosen") as Resolution.Candidates).total)
+  }
+
+  @Test
+  fun `one full name in two vendored packages is a list`() {
+    val files = mapOf(
+      "composer.json" to "{}",
+      "a.php" to "<?php\nnew \\Shared\\C();\n",
+      "vendor/one/a/composer.json" to """{"autoload":{"psr-4":{"Shared\\":"src/"}}}""",
+      "vendor/one/a/src/C.php" to "<?php\nnamespace Shared;\nclass C {}\n",
+      "vendor/two/b/composer.json" to """{"autoload":{"psr-4":{"Shared\\":"src/"}}}""",
+      "vendor/two/b/src/C.php" to "<?php\nnamespace Shared;\nclass C {}\n",
+    )
+    assertEquals(2, (click(files, "a.php", "C();", "C") as Resolution.Candidates).total)
   }
 }

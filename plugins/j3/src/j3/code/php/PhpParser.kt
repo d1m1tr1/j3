@@ -25,7 +25,10 @@ import j3.code.Use
  * - A use of a name with a namespace (`A\B`) has the name after the last backslash and the rest, backslash at its
  *   end, as its qualifier. A member (`$a->b`, `A::b`) has before it the chain as written: `$this->repo`,
  *   `Status::Paid`, `new Service`, `make()`; a step that is a call ends in `()`.
- * - A file with several namespaces gives each name of the file level its namespace as owner (`\` for the global one).
+ * - A file with several namespaces gives each name of the file level its namespace as owner, a backslash before it
+ *   (`\App\Orders`, `\` alone for the global one), which no class's name can be.
+ * - A variable given a second value of another type has no type. What an arrow function first names is not declared.
+ * - A static method has a `$this` of no type over its body, so the class's does not reach into it.
  */
 object PhpParser : LanguageParser {
   override fun parse(text: String, fileName: String): FileSymbols = try {
@@ -72,7 +75,16 @@ private const val CHAIN_MAX = 8
 private const val WORD_MAX = 13
 
 /** One open bracket while walking. For a class body its [owner]; for a function body the [names] it has and where its locals end. */
-private class Frame(val kind: Int, val close: Int, val owner: String? = null, val enum: Boolean = false, val names: HashSet<String>? = null, val scopeEnd: Int = 0)
+private class Frame(
+  val kind: Int,
+  val close: Int,
+  val owner: String? = null,
+  val enum: Boolean = false,
+  /** The variables of a function: each to the index of its declaration, -1 for one a closure took in from around it. */
+  val names: HashMap<String, Int>? = null,
+  val scopeEnd: Int = 0,
+  val noThis: Boolean = false,
+)
 
 /** What a doc comment says of types: of parameters by name, of the result, and `@var` lines (the name null when none is given). */
 private class Doc(val params: Map<String, String>, val result: String?, val vars: List<Pair<String?, String>>)
@@ -158,19 +170,29 @@ private class PhpFile(private val text: String) {
   fun parse(): FileSymbols {
     match()
     walk()
-    val found = if (namespaces > 1) decls.map { if (it.scope == null && it.owner == null && it.kind != SymbolKind.IMPORT) it.copy(owner = namespaceAt(it.start)) else it } else decls
-    return FileSymbols(Lang.PHP, unit, found, uses(), imports, broken)
-  }
-
-  /** The namespace that holds [offset], as an owner: the last `namespace` statement before it. */
-  private fun namespaceAt(offset: Int): String {
-    var found = ""
-    for (import in imports) {
-      if (import.alias != PHP_NAMESPACE) continue
-      if (import.start > offset) break
-      found = import.target
+    var found: List<Decl> = decls
+    if (namespaces > 1) {
+      // The namespace that holds a declaration: the last `namespace` statement before it.
+      val marks = imports.filter { it.alias == PHP_NAMESPACE }
+      found = decls.map { decl ->
+        if (decl.scope != null || decl.owner != null || decl.kind == SymbolKind.IMPORT) decl
+        else {
+          var low = 0
+          var high = marks.size - 1
+          var at = -1
+          while (low <= high) {
+            val middle = (low + high) ushr 1
+            if (marks[middle].start <= decl.start) {
+              at = middle
+              low = middle + 1
+            }
+            else high = middle - 1
+          }
+          decl.copy(owner = PHP_GLOBAL + (if (at < 0) "" else marks[at].target))
+        }
+      }
     }
-    return found.ifEmpty { PHP_GLOBAL }
+    return FileSymbols(Lang.PHP, unit, found, uses(), imports, broken)
   }
 
   /** Pairs the brackets. A closer that fits no open bracket is passed over; a bracket left open ends at the end of the text. */
@@ -250,7 +272,7 @@ private class PhpFile(private val text: String) {
   private val stack = ArrayList<Frame>()
   private val classes = ArrayList<Frame>()
   private val funcs = ArrayList<Frame>()
-  private val fileFrame = Frame(FUNC, Int.MAX_VALUE, names = HashSet(), scopeEnd = text.length)
+  private val fileFrame = Frame(FUNC, Int.MAX_VALUE, names = HashMap(), scopeEnd = text.length)
 
   private fun walk() {
     var i = 0
@@ -277,7 +299,7 @@ private class PhpFile(private val text: String) {
         TokKind.PUNCT -> {
           if (p(i, '{')) {
             val known = braces[i]
-            val frame = if (known == null) Frame(BLOCK, end[i]) else Frame(known.kind, end[i], known.owner, known.enum, known.names, known.scopeEnd)
+            val frame = if (known == null) Frame(BLOCK, end[i]) else Frame(known.kind, end[i], known.owner, known.enum, known.names, known.scopeEnd, known.noThis)
             stack += frame
             if (frame.kind == CLASS) classes += frame
             if (frame.kind == FUNC) funcs += frame
@@ -354,7 +376,12 @@ private class PhpFile(private val text: String) {
         }
         j++
       }
-      if (p(j, '{')) braces[j] = Frame(TRAITS, 0)
+      if (p(j, '{')) {
+        // Methods renamed or chosen between traits: what the class has through them is not followed, and said so by a trait of no name.
+        braces[j] = Frame(TRAITS, 0)
+        val at = t[j].start
+        decls += Decl("{}", SymbolKind.IMPORT, top.owner, at, lines.lineOf(at), null, false, lines.head(at), null)
+      }
       return
     }
     // A closure's `use (…)` names variables around it; an import stands outside every function and class.
@@ -497,7 +524,8 @@ private class PhpFile(private val text: String) {
       j = after(j + 1)
     }
     var result: String? = null
-    if (p(j, ':')) {
+    val stated = p(j, ':')
+    if (stated) {
       j++
       if (p(j, '?')) j++
       val first = j
@@ -532,10 +560,15 @@ private class PhpFile(private val text: String) {
     var steps = 0
     while (first > 0 && steps++ < 8 && modifier(first - 1)) first--
     val doc = docs[first]
-    if (result == null) result = doc?.result
+    // A comment's type stands in only where the code states none: a stated type that cannot be followed is not overruled.
+    if (!stated) result = doc?.result
+    var static = kw(i - 1, "static")
+    for (k in first until i) if (kw(k, "static")) static = true
+    val noThis = static || (nameAt < 0 && funcs.lastOrNull()?.noThis == true)
     if (nameAt >= 0) declare(nameAt, if (owner != null) SymbolKind.METHOD else SymbolKind.FUNCTION, owner?.owner, null, result)
 
     val names = ArrayList<String>()
+    val own = HashMap<String, Int>()
     val stop = end[params]
     var a = params + 1
     while (a < stop) {
@@ -563,30 +596,43 @@ private class PhpFile(private val text: String) {
       if (found >= 0) {
         val name = w(found)
         if (types != 1) type = null
-        if (type == null) type = doc?.params?.get(name)
+        if (types == 0) type = doc?.params?.get(name)
         declare(found, SymbolKind.PARAMETER, null, scope, type)
         names += name
+        own[name] = decls.size - 1
         if (promoted && owner != null) add(name.substring(1), t[found].start + 1, SymbolKind.FIELD, owner.owner, null, type)
       }
       a = k + 1
     }
     if (short) {
-      if (ps(j, "=>") && names.isNotEmpty()) {
+      if (ps(j, "=>")) {
         for (name in names) arrowNames[name] = (arrowNames[name] ?: 0) + 1
         arrowEnds += exprEnd[minOf(n, j + 1)] to names
       }
       return
     }
-    val own = HashSet<String>(names)
-    if (captured >= 0) for (k in captured + 1 until end[captured]) if (variable(k)) own += w(k)
-    if (body >= 0) braces[body] = Frame(FUNC, 0, names = own, scopeEnd = scopeEnd)
+    if (captured >= 0) {
+      var k = captured + 1
+      while (k < end[captured]) {
+        if (variable(k)) own.putIfAbsent(w(k), -1)
+        k = if (opener(k)) after(k) else k + 1
+      }
+    }
+    if (body >= 0) {
+      braces[body] = Frame(FUNC, 0, names = own, scopeEnd = scopeEnd, noThis = noThis)
+      if (noThis && classes.isNotEmpty()) decls += Decl("\$this", SymbolKind.PARAMETER, null, start, lines.lineOf(start), scope, false, lines.head(start), null)
+    }
   }
 
   /** A variable: a property where it stands in a class's body, else its function's from where it first stands. */
   private fun variableAt(i: Int) {
     if (declared[i] || ps(i - 1, "::")) return
     val name = w(i)
-    if (name == "\$this" || name in PHP_SUPERGLOBALS) return
+    if (name == "\$this") {
+      if (funcs.lastOrNull()?.noThis == true) declared[i] = true
+      return
+    }
+    if (name in PHP_SUPERGLOBALS) return
     val top = stack.lastOrNull()
     if (top != null && top.kind == CLASS) {
       property(i, top)
@@ -594,12 +640,26 @@ private class PhpFile(private val text: String) {
     }
     if (p(i - 1, '$') || (arrowNames[name] ?: 0) > 0) return
     val function = funcs.lastOrNull() ?: fileFrame
-    if (!function.names!!.add(name)) return
-    var type = catchTypes[i]
-    if (type == null && p(i + 1, '=') && kw(i + 2, "new")) type = if (kw(i + 3, "class")) PHP_ANONYMOUS else if (ident(i + 3)) typeWord(i + 3) else null
+    val names = function.names!!
+    val inArrow = arrowEnds.isNotEmpty()
+    val assigned = p(i + 1, '=')
+    val given = if (assigned && kw(i + 2, "new")) (if (kw(i + 3, "class")) PHP_ANONYMOUS else if (ident(i + 3)) typeWord(i + 3) else null) else null
+    val known = names[name]
+    if (known != null) {
+      if (known >= 0) {
+        // Given another value: unless that is of the type it had, the type is no longer known.
+        if (assigned && !inArrow && decls[known].type != given) decls[known] = decls[known].copy(type = null)
+        return
+      }
+      // Taken in by a closure: it is the one around the closure until the closure gives it a value of its own.
+      if (!assigned || inArrow) return
+    }
+    else if (inArrow) return
+    var type = catchTypes[i] ?: given
     if (type == null) type = docs[i]?.vars?.firstOrNull { it.first == null || it.first == name }?.second
     val from = t[i].start
     declare(i, SymbolKind.VARIABLE, null, from..maxOf(from, function.scopeEnd), type)
+    names[name] = decls.size - 1
   }
 
   private fun property(i: Int, top: Frame) {
@@ -618,7 +678,7 @@ private class PhpFile(private val text: String) {
         type = typeWord(k)
       }
       if (types != 1) type = null
-      if (type == null) type = docs[first]?.vars?.firstOrNull { it.first == null || it.first == w(i) }?.second
+      if (types == 0) type = docs[first]?.vars?.firstOrNull { it.first == null || it.first == w(i) }?.second
     }
     propertyType = type
     declared[i] = true

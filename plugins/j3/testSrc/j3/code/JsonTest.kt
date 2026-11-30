@@ -16,7 +16,7 @@ class JsonTest {
 
   @Test
   fun `what is not an object of JSON is none, however it is broken`() {
-    for (text in listOf("", "[1]", "{", "{\"a\"", "{\"a\":", "{\"a\":1,", "{\"a\":1}}", "{\"a\":\"x", "{\"a\":\"\\u12\"}", "{a:1}", "{\"a\":tru}", "nul", "{\"a\":-}")) {
+    for (text in listOf("", "[1]", "{", "{\"a\"", "{\"a\":", "{\"a\":1,", "{\"a\":1}}", "{\"a\":\"x", "{\"a\":\"\\u12\"}", "{a:1}", "{\"a\":tru}", "nul", "{\"a\":-}", "{\"a\":\"s\\qrc\"}", "{\"a\":\"line\nbreak\"}")) {
       assertNull(jsonObject(text), text)
     }
     assertNull(jsonObject("[".repeat(100_000)))

@@ -39,32 +39,35 @@ private fun folderInside(relative: String): String? {
  */
 fun psr4(composerJson: String): Map<String, List<String>> {
   val root = jsonObject(composerJson) ?: return emptyMap()
-  val out = LinkedHashMap<String, ArrayList<String>>()
+  val out = LinkedHashMap<String, LinkedHashSet<String>>()
   for (section in listOf("autoload", "autoload-dev")) {
     for ((prefix, folders) in jsonMap(jsonMap(root, section), "psr-4")) {
-      for (folder in jsonStrings(folders)) {
+      if (out.size >= PSR4_MAX && prefix !in out) break
+      for (folder in jsonStrings(folders).take(PSR4_MAX)) {
         val inside = folderInside(folder) ?: continue
-        val known = out.getOrPut(prefix) { ArrayList() }
-        if (inside !in known) known += inside
+        out.getOrPut(prefix) { LinkedHashSet() } += inside
       }
     }
   }
-  return out
+  return out.mapValues { it.value.toList() }
 }
 
+private const val PSR4_MAX = 2_000
+
 /** The file PSR-4 gives the class [fqn], the longest prefix first; null when no prefix holds it or no such file [exists]. */
-fun phpClassFile(fqn: String, psr4: Map<String, List<String>>, exists: (String) -> Boolean): String? {
+fun phpClassFile(fqn: String, psr4: Map<String, List<String>>, exists: (String) -> Boolean): String? = phpClassFiles(fqn, psr4, exists).firstOrNull()
+
+/** As [phpClassFile], every file of the longest prefix that has one: two folders that both hold the class are two places it may be. */
+internal fun phpClassFiles(fqn: String, psr4: Map<String, List<String>>, exists: (String) -> Boolean): List<String> {
   val name = fqn.trimStart('\\')
-  if (name.isEmpty() || name.split('\\').any { it.isEmpty() || it == "." || it == ".." || it.indexOf('/') >= 0 }) return null
+  if (name.isEmpty() || name.split('\\').any { it.isEmpty() || it == "." || it == ".." || it.indexOf('/') >= 0 }) return emptyList()
   for (prefix in psr4.keys.sortedByDescending { it.length }) {
     if (!name.startsWith(prefix) || name.length == prefix.length || (prefix.isNotEmpty() && !prefix.endsWith("\\"))) continue
     val rest = name.substring(prefix.length).replace('\\', '/') + ".php"
-    for (folder in psr4.getValue(prefix)) {
-      val path = folder + rest
-      if (exists(path)) return path
-    }
+    val found = psr4.getValue(prefix).map { it + rest }.filter(exists).distinct()
+    if (found.isNotEmpty()) return found
   }
-  return null
+  return emptyList()
 }
 
 private fun inNamespace(namespace: String?, name: String): String = if (namespace.isNullOrEmpty()) name else "$namespace\\$name"
@@ -101,7 +104,8 @@ private fun classAt(symbols: FileSymbols, offset: Int): Decl? {
   var best: Decl? = null
   for (decl in symbols.decls) {
     val scope = decl.scope ?: continue
-    if (decl.kind != SymbolKind.PARAMETER || decl.name != "\$this" || offset !in scope) continue
+    // A static method's `$this` has no type and is no class's.
+    if (decl.kind != SymbolKind.PARAMETER || decl.name != "\$this" || decl.type == null || offset !in scope) continue
     if (best == null || scope.first >= best.scope!!.first) best = decl
   }
   val self = best ?: return null
@@ -213,18 +217,11 @@ private fun usesAt(file: FileSymbols, offset: Int): List<Import> {
   return file.imports.filter { it.alias != PHP_NAMESPACE && it.start >= from && it.start < to }
 }
 
-private fun severalNamespaces(file: FileSymbols): Boolean {
-  var count = 0
-  for (import in file.imports) if (import.alias == PHP_NAMESPACE && ++count > 1) return true
-  return false
-}
-
-/** Whether [decl] is a name of the file level: a class, function or constant, not a member. In a file of several namespaces such a name is owned by its namespace. */
+/** Whether [decl] is a name of the file level: a class, function or constant, not a member. In a file of several namespaces such a name is owned by its namespace, which starts with a backslash. */
+@Suppress("UNUSED_PARAMETER")
 private fun topLevel(file: FileSymbols, decl: Decl): Boolean {
   if (decl.scope != null || decl.kind == SymbolKind.IMPORT) return false
-  if (decl.owner == null) return true
-  if (decl.kind == SymbolKind.METHOD || decl.kind == SymbolKind.FIELD || !severalNamespaces(file)) return false
-  return decl.owner == namespaceAt(file, decl.start).ifEmpty { PHP_GLOBAL }
+  return decl.owner == null || decl.owner.startsWith(PHP_GLOBAL)
 }
 
 private class PhpContext(private val views: List<IndexView>, private val from: String, private val symbols: FileSymbols) {
@@ -286,12 +283,13 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
       for (composer in view.find("composer.json").take(COMPOSERS_MAX)) {
         val maps = vendorMaps(view, composer.substringBeforeLast('/', ""))
         if (maps.keys.any { it.isNotEmpty() && fqn.startsWith(it) }) vendorHolds = true
-        val path = phpClassFile(fqn, maps) { exists(view, it) } ?: continue
-        val file = view.vendored(path) ?: continue
         val name = fqn.substringAfterLast('\\')
         val namespace = fqn.substringBeforeLast('\\', "")
-        for (decl in file.decls) {
-          if (decl.name == name && isType(decl.kind) && topLevel(file, decl) && namespaceAt(file, decl.start) == namespace) out += Found(view, path, file, decl)
+        for (path in phpClassFiles(fqn, maps) { exists(view, it) }.take(REFS_MAX)) {
+          val file = view.vendored(path) ?: continue
+          for (decl in file.decls) {
+            if (decl.name == name && isType(decl.kind) && topLevel(file, decl) && namespaceAt(file, decl.start) == namespace) out += Found(view, path, file, decl)
+          }
         }
       }
     }
@@ -375,7 +373,14 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     return found
   }
 
-  private fun parents(of: Found): List<Found> = of.decl.type?.let { types(it, of, of.decl.start, of) } ?: emptyList()
+  /** What a class extends. A class that says it extends `parent` or `self` (no PHP, yet it can be typed) extends nothing that can be followed. */
+  private fun parents(of: Found): List<Found> {
+    val written = of.decl.type ?: return emptyList()
+    return when (written.lowercase()) {
+      "self", "static", "parent" -> unknown()
+      else -> types(written, of, of.decl.start, of)
+    }
+  }
 
   /** Whether [member] stands in the body of [of] and not of another type of that name in the same file. */
   private fun belongs(of: Found, member: Decl, sameName: List<Decl>): Boolean {
@@ -414,7 +419,13 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     for (group in listOf(traits, extended, implemented)) {
       val through = ArrayList<Found>()
       for (from in group.take(SUPERS_MAX)) {
-        for (type in types(from.type ?: continue, of, from.start, of)) through += members(type, name, role, depth + 1, seen)
+        val written = from.type
+        if (written == null) {
+          // Traits whose methods are renamed: what comes through them is not known.
+          lost = true
+          continue
+        }
+        for (type in types(written, of, from.start, of)) through += members(type, name, role, depth + 1, seen)
       }
       if (through.isNotEmpty()) return through
     }
@@ -435,7 +446,8 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     val type = declared.decl.type ?: return unknown()
     val within = if (declared.decl.owner != null && !topLevel(declared.symbols, declared.decl)) classOf(declared) else null
     return when (type.lowercase()) {
-      "static" -> (receiver ?: within)?.let { listOf(it) } ?: unknown()
+      // `self` too: in a trait it is the class that uses it, and a value's own class has all that its parent's has.
+      "static", "self" -> (receiver ?: within)?.let { listOf(it) } ?: unknown()
       else -> types(type, declared, declared.decl.start, within)
     }
   }

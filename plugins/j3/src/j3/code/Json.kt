@@ -127,9 +127,11 @@ private class JsonReader(private val text: String) {
               out.append((text.substring(at, at + 4).toIntOrNull(16) ?: fail()).toChar())
               at += 4
             }
-            else -> out.append(e)
+            '"', '\\', '/' -> out.append(e)
+            else -> fail()
           }
         }
+        c < ' ' -> fail()
         else -> out.append(c)
       }
     }

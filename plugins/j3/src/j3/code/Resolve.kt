@@ -61,12 +61,16 @@ fun declAt(symbols: FileSymbols, offset: Int): Decl? =
 fun resolveLocal(symbols: FileSymbols, use: Use): Decl? {
   if (use.member) return null
   var best: Decl? = null
+  var ofFile = 0
   for (decl in symbols.decls) {
     if (decl.name != use.name || decl.owner != null || !fitsRole(decl.kind, use.role)) continue
     val scope = decl.scope
     if (scope != null && use.start !in scope) continue
+    if (scope == null) ofFile++
     if (best == null || closer(decl, best, use.start)) best = decl
   }
+  // A function or class the file declares twice (under a condition) is either of them: the language's rules list both.
+  if (best != null && best.scope == null && ofFile > 1 && use.role != null) return null
   return best
 }
 
