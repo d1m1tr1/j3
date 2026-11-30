@@ -74,7 +74,7 @@ fun markdownSourceSpans(text: CharSequence, max: Int = PREVIEW_MAX_CHARS): List<
       spans += SourceSpan(at, stop, SourceKind.HEADING)
     }
     else {
-      inlineCode(text, at, stop, spans)
+      inlineCode(text, at, stop, spans, SOURCE_MAX_SPANS)
     }
     at = end + 1
   }
@@ -83,10 +83,13 @@ fun markdownSourceSpans(text: CharSequence, max: Int = PREVIEW_MAX_CHARS): List<
   return if (spans.size > SOURCE_MAX_SPANS) spans.subList(0, SOURCE_MAX_SPANS) else spans
 }
 
-/** The code between backticks from [from] until [until], one line: a run of marks opens, the next run as long closes. */
-private fun inlineCode(text: CharSequence, from: Int, until: Int, spans: MutableList<SourceSpan>) {
+/**
+ * The code between backticks from [from] until [until], one line: a run of marks opens, the next run as long closes.
+ * It stops when [spans] holds [cap]: a line of nothing but marks makes no more of them than are drawn.
+ */
+private fun inlineCode(text: CharSequence, from: Int, until: Int, spans: MutableList<SourceSpan>, cap: Int) {
   var at = from
-  while (at < until) {
+  while (at < until && spans.size < cap) {
     if (text[at] != '`') {
       at++
       continue
@@ -173,3 +176,6 @@ internal class MarkdownSourceColours(private val editor: Editor, parent: Disposa
     scope.cancel()
   }
 }
+
+/** How many stretches of code [inlineCode] tells from [from] until [until] when it may tell [cap] at most. */
+internal fun inlineCodeCount(text: CharSequence, from: Int, until: Int, cap: Int): Int = ArrayList<SourceSpan>().also { inlineCode(text, from, until, it, cap) }.size

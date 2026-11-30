@@ -166,4 +166,13 @@ class CloneTabTest {
       "The token has expired.", "repository not found", "error: key does not contain a section",
     )) assertEquals(line, safeLine(line), line)
   }
+
+  @Test
+  fun `a line of git hides a credential written as JSON, as a cookie, and in an address with no scheme, and progress hides one too`() {
+    assertEquals("""{"token":"…"}""", safeLine("""{"token":"abc"}"""))
+    assertEquals("Cookie: …", safeLine("Cookie: session=abc"))
+    assertEquals("-c http.extraHeader='Cookie: …'", safeLine("-c http.extraHeader='Cookie: session=abc'"))
+    assertEquals("//…@host/repo", safeLine("//u:abc@host/repo"))
+    assertEquals("token …", cloneProgress("remote: token abc: 50%\r")!!.phase)
+  }
 }

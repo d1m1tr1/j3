@@ -42,14 +42,27 @@ internal fun liesIn(path: String, folder: String): Boolean = realFolder(path).le
 /**
  * The threads a dev run left that no dev command recorded: the app itself makes the new-thread tab of a project that
  * has had no thread, as it does for the user. Such a thread is the run's to remove when this is the dev home
- * ([inDevHome]), its project is a folder in that home ([inHome]), it never started, and nothing was [said] in it.
+ * ([inDevHome]), its project is a folder in that home ([inHome]), it never started, and it is [untouched]: nothing
+ * was said or drafted in it, as far as the disk can be read ([onlyItsRecord]).
  * Anywhere else, and for any other thread, nothing is named.
  */
 internal fun strayDevThreads(
-  threads: List<j3.threads.J3Thread>, recorded: Set<String>, inDevHome: Boolean, inHome: (String) -> Boolean, said: (String) -> Boolean,
+  threads: List<j3.threads.J3Thread>, recorded: Set<String>, inDevHome: Boolean, inHome: (String) -> Boolean, untouched: (String) -> Boolean,
 ): List<j3.threads.J3Thread> =
   if (!inDevHome) emptyList()
-  else threads.filter { it.id !in recorded && !j3.projects.threadStarted(it) && it.worktreePath == null && inHome(it.projectPath) && !said(it.id) }
+  else threads.filter { it.id !in recorded && !j3.projects.threadStarted(it) && it.worktreePath == null && inHome(it.projectPath) && untouched(it.id) }
+
+/**
+ * Whether the folder a thread is kept in holds its record (`thread.json`) and nothing else: no conversation, no
+ * draft, nothing attached. A folder that is not there or cannot be listed says nothing, and that is not "untouched".
+ */
+internal fun onlyItsRecord(folder: Path): Boolean = try {
+  java.nio.file.Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+  java.nio.file.Files.list(folder).use { entries -> entries.allMatch { it.fileName.toString() == "thread.json" } }
+}
+catch (_: java.io.IOException) {
+  false
+}
 
 /** One of the three worktrees of the command. [label] is `a`, `b` or `c`. */
 private class Made(val label: String, val threadId: String, val path: String, val branch: String)

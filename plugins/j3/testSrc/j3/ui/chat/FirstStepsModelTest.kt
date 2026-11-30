@@ -390,4 +390,33 @@ class FirstStepsModelTest {
       assertEquals("", f.model.draftNow().second!!.text)
     }
   }
+
+  @Test
+  fun `a view that closed after it claimed the start sends nothing`() = withTempHome { home ->
+    agentTest { background ->
+      val app = gitRepo(home.toRealPath().resolve("app"))
+      val f = fixture(background, home, app)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      // The tab closes between the claim and the message.
+      f.model.closed()
+      assertFalse(f.model.startWith(revision, read!!))
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      assertEquals("count", f.model.draft())
+    }
+  }
+
+  @Test
+  fun `Send pressed while the automatic start was on its way sends one message, not two`() = withTempHome { home ->
+    agentTest { background ->
+      val app = gitRepo(home.toRealPath().resolve("app"))
+      val f = fixture(background, home, app)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      assertTrue(f.model.send("count"))
+      assertFalse(f.model.startWith(revision, read!!))
+      val done = f.model.await { s -> !s.running && s.items.lastOrNull() is TranscriptItem.AgentMessage }
+      assertEquals(listOf("count"), done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+    }
+  }
 }

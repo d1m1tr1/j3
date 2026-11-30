@@ -589,7 +589,7 @@ internal class FilesTab(
         of == null -> emptyList()
         query.isNotEmpty() -> filteredFiles(paths, query, changes, links = of.links)
         // A short list of a place with several repositories has the repository as its first level, with its count.
-        shownAs != FilesShow.ALL && of.repos.isNotEmpty() -> byRepository(paths, changes, of.repos)
+        shownAs != FilesShow.ALL && of.repos.isNotEmpty() -> byRepository(paths, changes, of.repos, of.links)
         else -> fileTree(paths, changes, if (shownAs == FilesShow.ALL) of.ignored else emptyList(), if (shownAs == FilesShow.ALL) of.notes else emptyMap(), of.links)
       }
     }

@@ -114,8 +114,9 @@ class FirstTab(
     val key = project.trimEnd('/').ifEmpty { "/" }
     val found = openTabs().firstOrNull { id -> threadOf(id)?.let { it.projectPath.trimEnd('/').ifEmpty { "/" } == key && it.worktreePath == null } == true && isEmpty(id) }
     val id = found ?: create(key)
-    // [wanted] is asked in the step that opens the tab: a pick or a change of tab made meanwhile wins.
-    if (open(id, wanted)) id else null
+    // [wanted] is asked in the step that opens the tab: a pick or a change of tab made meanwhile wins. So is whose
+    // the thread is: one that went to another project meanwhile is not opened as this project's.
+    if (open(id) { threadOf(id)?.projectPath?.trimEnd('/')?.ifEmpty { "/" } == key && wanted() }) id else null
   }
 }
 
@@ -168,16 +169,5 @@ class FirstOpener(
       still
     } ?: return null
     return after?.let { Shown(id, it) }
-  }
-
-  /**
-   * The chooser on [project] again, at the end of its clone, only while nobody picked or moved it since [shown].
-   * Returns whether it was set.
-   */
-  fun again(project: String, shown: Shown): Boolean {
-    val key = project.trimEnd('/').ifEmpty { "/" }
-    val still = chooser.bring(shown.seen, Unit, { Unit }) { chooser.pick(key, front()) }
-    if (still) picked()
-    return still
   }
 }

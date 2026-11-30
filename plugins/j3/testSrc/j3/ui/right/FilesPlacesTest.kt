@@ -224,4 +224,13 @@ class FilesPlacesTest {
     // Another folder that git names so stays as it is.
     assertEquals(listOf("a/x.kt", "other/"), withRepoFiles(listOf("a/", "other/"), listOf("a" to listOf("x.kt"))))
   }
+
+  @Test
+  fun `a link keeps its mark in the short list of a place with several repositories`() {
+    val rows = byRepository(listOf("web/to-app", "web/app.kt", "loose-link"), emptyList(), listOf("web" to "web"), links = mapOf("web/to-app" to "app.kt", "loose-link" to "/etc/hosts"))
+    val all = generateSequence(rows) { level -> level.flatMap { it.children }.takeIf { it.isNotEmpty() } }.flatten().toList()
+    assertEquals("app.kt", all.first { it.path == "web/to-app" }.link)
+    assertEquals(null, all.first { it.path == "web/app.kt" }.link)
+    assertEquals("/etc/hosts", all.first { it.path == "loose-link" }.link)
+  }
 }

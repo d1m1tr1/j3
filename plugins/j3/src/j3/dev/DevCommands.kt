@@ -2093,6 +2093,8 @@ internal class DevCommands : ProjectActivity {
       val thread = sessions.store.create(folder.toString(), AgentDefinitions.replay.id, null, "New thread")
       rememberDevThread(thread.id)
       withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+      // The tab is in front before the folder is added: a tab that comes forward after the ask wins over it, as for the user.
+      delay(1500)
       return thread.id
     }
     suspend fun tabsOf(folder: java.nio.file.Path) = withContext(Dispatchers.EDT) {
@@ -2405,12 +2407,20 @@ internal class DevCommands : ProjectActivity {
     // In the dev home, also the new-thread tabs the app itself opened for a dev folder (the chooser does, for a
     // project that has had no thread) and nobody started: no dev command recorded those.
     val devHome = devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home")) == null
-    val strays = withContext(Dispatchers.IO) {
-      strayDevThreads(sessions.store.list(), ids, devHome, { liesIn(it, J3Paths.home().toString()) }) { id -> sessions.store.peekTranscript(id).any { it is TranscriptItem.UserMessage } }
-    }
+    /** The strays among [threads], as the disk and the store say at this moment. */
+    fun straysAmong(threads: List<j3.threads.J3Thread>) =
+      strayDevThreads(threads, ids, devHome, { liesIn(it, J3Paths.home().toString()) }) { id -> onlyItsRecord(J3Paths.threads().resolve(id)) }
+    val strays = withContext(Dispatchers.IO) { straysAmong(sessions.store.list()) }
     val mine = sessions.store.list().filter { it.id in ids } + strays
+    var removedStrays = 0
     for (thread in mine) {
+      // A stray is asked about again before its tab closes and again before it goes: one that was started or typed in meanwhile stays.
+      val stray = thread.id !in ids
+      suspend fun stillStray() = withContext(Dispatchers.IO) { sessions.store.get(thread.id)?.let { straysAmong(listOf(it)).isNotEmpty() } == true }
+      if (stray && !stillStray()) continue
       withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
+      if (stray && !stillStray()) continue
+      if (stray) removedStrays++
       sessions.close(thread.id)
       thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } } }
       sessions.store.delete(thread.id)
@@ -2464,7 +2474,7 @@ internal class DevCommands : ProjectActivity {
     if (removedAdded) LOG.info("j3 dev dev-clean: the folders of added are removed")
     Files.deleteIfExists(devThreadsFile())
     if (removedMany) LOG.info("j3 dev dev-clean: the folder many of dev-many is removed")
-    LOG.info("j3 dev dev-clean: removed ${mine.size} dev threads (${strays.size} of them opened by the app and never started), ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
+    LOG.info("j3 dev dev-clean: removed ${mine.size - (strays.size - removedStrays)} dev threads ($removedStrays of them opened by the app and never started), ${noted.size} worktrees of deleted dev threads, dev repository removed=$removedRepository; ${sessions.store.list().size} threads left")
   }
 
   /** Adds a review comment to the newest dev thread, the way the "Comment for Agent…" action would, and selects its tab. */

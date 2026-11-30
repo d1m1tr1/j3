@@ -23,7 +23,8 @@ fun cloneProgress(errors: String): CloneProgress? {
     val phase = match.groupValues[1].trim()
     val percent = match.groupValues[2].toInt().coerceIn(0, 100)
     val size = SIZE.find(match.groupValues[3])?.let { "${it.groupValues[1].toDouble().let { n -> if (n >= 10) n.toInt().toString() else "%.1f".format(java.util.Locale.ROOT, n) }} ${it.groupValues[2].replace("i", "")}" }
-    return CloneProgress(phase, percent, size)
+    // A server can write anything before the colon: what names a credential there is cut like any line of git.
+    return CloneProgress(safeLine(phase), percent, size)
   }
   return null
 }
@@ -108,14 +109,14 @@ class CloneTabs {
 /** Whether `Start after clone` is pressed in the tab of [threadId]: only the tab that owns the press shows it. */
 fun startPressedIn(clone: CloneTabState, threadId: String): Boolean = clone.startAfter && clone.startBy == threadId
 
-private val CREDENTIALS = Regex("""([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@""")
+private val CREDENTIALS = Regex("""((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)[^/\s@]+@""")
 private val TOKEN = Regex("""[A-Za-z0-9_\-]{32,}""")
 
 /** A name that says its value is a credential: `token`, `access_token`, `api_key`, `client_secret`, `Authorization`. */
-private const val SECRET_NAME = """[A-Za-z0-9_.-]*(?:token|password|passwd|secret|key|authorization|credential)[A-Za-z0-9_.-]*"""
+private const val SECRET_NAME = """[A-Za-z0-9_.-]*(?:token|password|passwd|secret|key|authorization|credential|cookie)[A-Za-z0-9_.-]*"""
 private val QUERY_VALUE = Regex("""([?&]$SECRET_NAME=)[^&\s'"]*""", RegexOption.IGNORE_CASE)
 private val AUTHORIZATION = Regex("""(\bauthorization\s*[:=]\s*)(?:[A-Za-z]+\s+)?\S+""", RegexOption.IGNORE_CASE)
-private val FIELD_VALUE = Regex("""(\b$SECRET_NAME\s*[:=]\s*)[^\s&'"]+""", RegexOption.IGNORE_CASE)
+private val FIELD_VALUE = Regex("""(\b$SECRET_NAME["']?\s*[:=]\s*["']?)[^\s&'"]+""", RegexOption.IGNORE_CASE)
 private val WORD_VALUE = Regex("""(\b(?:access_token|token|password|passwd|secret)\s+)(\S+)""", RegexOption.IGNORE_CASE)
 
 /** What git itself says after `password` or `token`: these words are no credential and stay. */

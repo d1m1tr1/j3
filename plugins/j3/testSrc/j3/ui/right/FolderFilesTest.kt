@@ -178,4 +178,16 @@ class FolderFilesTest {
       linksAmong(folder, listOf("a.txt", "out", "near", "broken", "gone.txt", "../secret.txt", "/etc/hosts")),
     )
   }
+
+  @Test
+  fun `a path through a folder that is a link is not looked at, the link on the way is what is told`(@TempDir dir: Path) {
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    Files.writeString(dir.resolve("secret.txt"), "secret")
+    Files.createSymbolicLink(outside.resolve("item"), dir.resolve("secret.txt"))
+    val folder = Files.createDirectories(dir.resolve("folder"))
+    Files.createSymbolicLink(folder.resolve("parent"), outside)
+    Files.createDirectories(folder.resolve("real"))
+    Files.createSymbolicLink(folder.resolve("real/near"), Path.of("x"))
+    assertEquals(mapOf("parent" to outside.toString(), "real/near" to "x"), linksAmong(folder, listOf("parent/item", "parent", "real/near")))
+  }
 }

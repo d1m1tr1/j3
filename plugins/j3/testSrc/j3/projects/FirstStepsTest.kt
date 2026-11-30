@@ -183,21 +183,15 @@ class FirstStepsTest {
   }
 
   @Test
-  fun `at the end of a clone the chooser is set again only while it is as the opening of the tab left it`() = runBlocking {
-    val stays = Wired()
-    val shown = stays.opener.show("/p/a", stays.opener.asked())!!
-    stays.log.clear()
-    assertTrue(stays.opener.again("/p/a", shown))
-    assertEquals(listOf("picked /p/a"), stays.log)
-
-    val moved = Wired()
-    val then = moved.opener.show("/p/a", moved.opener.asked())!!
-    // The user went to another project while the clone ran.
-    moved.chooser.pick("/p/b", front = null)
-    moved.log.clear()
-    assertFalse(moved.opener.again("/p/a", then))
-    assertEquals("/p/b", moved.chooser.filter.value)
-    assertTrue(moved.log.isEmpty())
+  fun `a tab whose thread went to another project while it was being opened is not opened as this project's`() = runBlocking {
+    val moved = thread("t1", "/p/a")
+    var asks = 0
+    val opened = ArrayList<String>()
+    // The first look finds the empty tab of the project; by the step that opens it, the thread is another project's.
+    val tabs = FirstTab(openTabs = { listOf("t1") }, threadOf = { if (asks++ == 0) moved else moved.copy(projectPath = "/p/b") }, isEmpty = { true },
+                        create = { error("not made") }, open = { id, wanted -> if (wanted()) { opened += id; true } else false })
+    assertNull(tabs.show("/p/a"))
+    assertTrue(opened.isEmpty())
   }
 
   @Test

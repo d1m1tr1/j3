@@ -245,6 +245,8 @@ class ChatViewModel(
   // The draft: what was typed last and is not on disk yet, numbered so that writes can be told apart by age.
   private val draftLock = Any()
   private val draftWriteLock = Any()
+  /** Held while a message is handed to the session: see [deliverNow]. Never taken while [draftLock] is held. */
+  private val sendLock = Any()
   private var draftNumber = 0L
   private var draftWritten = 0L
   private var unsavedDraft: Pair<Long, Draft>? = null
@@ -318,9 +320,10 @@ class ChatViewModel(
     // The clone of the folder: drawn as it goes, and taken when it is done.
     scope.launch {
       cloneTabs.state.collect { clones ->
-        refresh()
         val clone = store.get(threadId)?.let { clones[it.projectPath.trimEnd('/')] }
+        // Known before the clone is drawn: a press made the moment it shows is taken back when the tab closes.
         if (clone != null) cloneFolder = clone.folder
+        refresh()
         if (clone?.done == true) launch(rowQueue) { afterClone(clone) }
       }
     }
@@ -539,8 +542,14 @@ class ChatViewModel(
 
   /** False when the session took nothing: the thread was settled or deleted in this moment, and what was typed is the caller's to keep. */
   private fun deliverNow(text: String, attachments: List<Attachment>, steer: Boolean, ifDraft: Long? = null): Boolean {
-    // A message that leaves by itself is the writing [ifDraft] of the prompt: typed on since, it does not leave.
-    if (ifDraft != null && synchronized(draftLock) { draftNumber != ifDraft }) return false
+    // One message at a time leaves this view: a press of Send and a start by itself never both go with the same words.
+    return synchronized(sendLock) { deliverLocked(text, attachments, steer, ifDraft) }
+  }
+
+  private fun deliverLocked(text: String, attachments: List<Attachment>, steer: Boolean, ifDraft: Long?): Boolean {
+    // A message that leaves by itself is the writing [ifDraft] of the prompt: typed on or sent since, it does not
+    // leave. Nor does it for a tab that closed after it claimed the start.
+    if (ifDraft != null && (!open.get() || synchronized(draftLock) { draftNumber != ifDraft })) return false
     // The comments that wait go with the message: promised to it, formatted into it, and cleared when the agent has it.
     val sent = j3.review.sendPending(session, comments, threadId, text, attachments, steer)
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by

@@ -61,7 +61,11 @@ private fun prefixed(nodes: List<FileNode>, prefix: String): List<FileNode> =
  * top. A file belongs to the deepest repository that holds it. A repository with no file is no row; a file of no
  * repository comes last, as it is.
  */
-fun byRepository(paths: List<String>, changes: List<FileChange>, repos: List<Pair<String, String>>): List<FileNode> {
+fun byRepository(
+  paths: List<String>, changes: List<FileChange>, repos: List<Pair<String, String>>,
+  /** The paths, from the root, that are links, with where each leads. */
+  links: Map<String, String> = emptyMap(),
+): List<FileNode> {
   val deepestFirst = repos.sortedByDescending { it.first.length }
   val held = LinkedHashMap<String, MutableList<String>>()
   val loose = ArrayList<String>()
@@ -79,9 +83,10 @@ fun byRepository(paths: List<String>, changes: List<FileChange>, repos: List<Pai
         else -> null
       }
     }
-    rows += FileNode(label, folder, folder = true, children = prefixed(fileTree(files, own), folder), note = files.size.toString())
+    val ownLinks = if (folder.isEmpty()) links else links.filterKeys { it.startsWith("$folder/") }.mapKeys { it.key.substring(folder.length + 1) }
+    rows += FileNode(label, folder, folder = true, children = prefixed(fileTree(files, own, links = ownLinks), folder), note = files.size.toString())
   }
-  return rows + fileTree(loose, changes)
+  return rows + fileTree(loose, changes, links = links)
 }
 
 /**

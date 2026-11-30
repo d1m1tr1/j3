@@ -55,4 +55,12 @@ class MarkdownSourceTest {
     assertTrue(!coloursFit(stampThen = 4, stampNow = 5, disposed = false))
     assertTrue(!coloursFit(stampThen = 4, stampNow = 4, disposed = true))
   }
+
+  @Test
+  fun `one long line of code marks stops at the cap, not after it`() {
+    val text = "`x` ".repeat(40_000)
+    val spans = markdownSourceSpans(text)
+    assertEquals(SOURCE_MAX_SPANS, spans.size)
+    assertTrue(inlineCodeCount(text, 0, text.length, cap = 10) == 10)
+  }
 }

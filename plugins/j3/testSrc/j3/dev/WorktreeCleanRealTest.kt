@@ -38,9 +38,27 @@ class WorktreeCleanRealTest {
       thread("said", "/dev/many"), thread("elsewhere", "/Users/u/code"),
     )
     val inHome: (String) -> Boolean = { it.startsWith("/dev/") }
-    val said: (String) -> Boolean = { it == "said" }
-    assertEquals(listOf("stray"), strayDevThreads(threads, setOf("recorded"), inDevHome = true, inHome, said).map { it.id })
+    val untouched: (String) -> Boolean = { it != "said" }
+    assertEquals(listOf("stray"), strayDevThreads(threads, setOf("recorded"), inDevHome = true, inHome, untouched).map { it.id })
     // Outside the dev home nothing is ever taken for a stray.
-    assertEquals(emptyList<String>(), strayDevThreads(threads, setOf("recorded"), inDevHome = false, inHome, said).map { it.id })
+    assertEquals(emptyList<String>(), strayDevThreads(threads, setOf("recorded"), inDevHome = false, inHome, untouched).map { it.id })
+  }
+
+  @Test
+  fun `a thread is untouched only when its folder holds its record and nothing else, and a folder that cannot be listed is not`(@TempDir dir: Path) {
+    val bare = Files.createDirectories(dir.resolve("bare"))
+    Files.writeString(bare.resolve("thread.json"), "{}")
+    assertEquals(true, onlyItsRecord(bare))
+    val said = Files.createDirectories(dir.resolve("said"))
+    Files.writeString(said.resolve("thread.json"), "{}")
+    Files.writeString(said.resolve("transcript.jsonl"), "not json at all")
+    assertEquals(false, onlyItsRecord(said))
+    val drafted = Files.createDirectories(dir.resolve("drafted"))
+    Files.writeString(drafted.resolve("thread.json"), "{}")
+    Files.writeString(drafted.resolve("draft.json"), "{}")
+    assertEquals(false, onlyItsRecord(drafted))
+    // Not there, or a file where the folder should be: nothing is known, so it is not called untouched.
+    assertEquals(false, onlyItsRecord(dir.resolve("gone")))
+    assertEquals(false, onlyItsRecord(bare.resolve("thread.json")))
   }
 }

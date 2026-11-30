@@ -125,15 +125,26 @@ private const val BINARY_SNIFF_BYTES = 8_000
 
 /**
  * The links among [paths] of [folder], each with where it leads as it is written on disk, empty when that could not
- * be read. A path is looked at only as a name below the folder: one that is absolute or steps up is left out, and
- * no link is followed. Reads the disk: not for the UI thread.
+ * be read. A path is looked at only as a name below the folder: one that is absolute or steps up is left out, one
+ * that goes through a folder that is itself a link is left out, and no link is followed. Reads the disk: not for the UI thread.
  */
 fun linksAmong(folder: Path, paths: List<String>): Map<String, String> {
   val links = LinkedHashMap<String, String>()
   for (path in paths) {
     if (path.isEmpty() || path.startsWith("/") || path.split('/').any { it == ".." }) continue
     val at = try { folder.resolve(path) } catch (_: java.nio.file.InvalidPathException) { continue }
-    if (!Files.isSymbolicLink(at)) continue
+    // A folder on the way that is a link leads elsewhere: what is below it is not this folder's, and is not asked about.
+    val names = path.split('/').filter { it.isNotEmpty() }
+    var above = folder
+    var through = false
+    for (name in names.dropLast(1)) {
+      above = above.resolve(name)
+      if (Files.isSymbolicLink(above)) {
+        through = true
+        break
+      }
+    }
+    if (through || !Files.isSymbolicLink(at)) continue
     links[path] = try { Files.readSymbolicLink(at).toString() } catch (_: IOException) { "" } catch (_: UnsupportedOperationException) { "" }
   }
   return links
