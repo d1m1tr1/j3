@@ -23,9 +23,12 @@ internal fun enclosingRepository(): Path? = enclosingCheckout()?.resolve(".git")
 
 private fun real(path: Path): Path = try { path.toRealPath() } catch (_: Exception) { path.toAbsolutePath().normalize() }
 
-/** Whether [folder] is a repository itself, as git tells one: `HEAD`, `objects` and `refs` in it. */
-private fun isRepository(folder: Path): Boolean =
-  Files.isRegularFile(folder.resolve("HEAD")) && Files.isDirectory(folder.resolve("objects")) && Files.isDirectory(folder.resolve("refs"))
+/** Whether [folder] is a repository itself, as git tells one: `HEAD` in it, and its objects and refs in it or in the repository its `commondir` names. */
+private fun isRepository(folder: Path): Boolean {
+  if (!Files.isRegularFile(folder.resolve("HEAD"))) return false
+  val common = commonOf(folder)
+  return Files.isDirectory(common.resolve("objects")) && Files.isDirectory(common.resolve("refs"))
+}
 
 /** The repository that holds the objects of the git folder [gitDir]: for a worktree's own folder, the one its `commondir` names. */
 private fun commonOf(gitDir: Path): Path {
@@ -33,38 +36,56 @@ private fun commonOf(gitDir: Path): Path {
   return real(gitDir.resolve(named))
 }
 
-/**
- * The repository a git [command] started in [dir] with [environment] works in, found as git finds it: the one the
- * environment or the command names, else the first one from [dir] upwards, not past a folder of
- * `GIT_CEILING_DIRECTORIES`. Null when there is none. Reads only, and starts nothing.
- */
-internal fun repositoryOf(dir: Path, command: List<String>, environment: Map<String, String>): Path? {
+/** The git folder that [path] names: itself, or for a file that says `gitdir: <folder>`, as a second checkout has, that folder. */
+private fun gitDirAt(path: Path): Path {
+  if (!Files.isRegularFile(path)) return path
+  val line = try { Files.readString(path).trim() } catch (_: Exception) { return path }
+  return if (line.startsWith("gitdir:")) path.resolveSibling(line.removePrefix("gitdir:").trim()).normalize() else path
+}
+
+/** The options of git that take their value as the next word. */
+private val TAKES_VALUE = setOf("-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", "--attr-source")
+
+/** What a git [command] says before its own name: the folder it runs in after every `-C`, and the repository and the files it names. */
+internal class GitStart(val from: Path, val gitDir: String?, val workTree: String?, val own: List<String>)
+
+internal fun gitStart(dir: Path, command: List<String>): GitStart {
   var from = dir
-  var named: String? = environment["GIT_DIR"]
+  var gitDir: String? = null
+  var workTree: String? = null
   val args = command.drop(1)
   var at = 0
-  // The options before the command's own name.
   while (at < args.size && args[at].startsWith("-")) {
     val arg = args[at]
     when {
-      arg.startsWith("--git-dir=") -> named = arg.removePrefix("--git-dir=")
-      arg == "--git-dir" && at + 1 < args.size -> named = args[++at]
-      arg == "-C" && at + 1 < args.size -> from = from.resolve(args[++at])
-      arg == "-c" || arg == "--work-tree" || arg == "--namespace" || arg == "--exec-path" -> at++
+      arg.startsWith("--git-dir=") -> gitDir = arg.removePrefix("--git-dir=")
+      arg.startsWith("--work-tree=") -> workTree = arg.removePrefix("--work-tree=")
+      arg == "--git-dir" && at + 1 < args.size -> gitDir = args[at + 1]
+      arg == "--work-tree" && at + 1 < args.size -> workTree = args[at + 1]
+      arg == "-C" && at + 1 < args.size -> from = from.resolve(args[at + 1])
     }
-    at++
+    at += if (arg in TAKES_VALUE) 2 else 1
   }
+  return GitStart(from, gitDir, workTree, args.drop(minOf(at, args.size)))
+}
+
+/**
+ * The repository a git [command] started in [dir] with [environment] works in, found as git finds it: the one the
+ * command or the environment names, else the first one from [dir] upwards, not past a folder of
+ * `GIT_CEILING_DIRECTORIES`. A folder named `.git` that is no repository is passed by, as git passes it by. Null
+ * when there is none. Reads only, and starts nothing.
+ */
+internal fun repositoryOf(dir: Path, command: List<String>, environment: Map<String, String>): Path? {
+  val start = gitStart(dir, command)
+  val from = start.from
   environment["GIT_COMMON_DIR"]?.let { return real(from.resolve(it)) }
-  if (named != null) return commonOf(from.resolve(named))
+  (start.gitDir ?: environment["GIT_DIR"])?.let { return commonOf(gitDirAt(from.resolve(it))) }
   val ceilings = environment["GIT_CEILING_DIRECTORIES"].orEmpty().split(java.io.File.pathSeparatorChar).filter { it.isNotEmpty() }.map { real(Path.of(it)) }.toSet()
   var folder: Path? = real(from)
   while (folder != null) {
     val dotGit = folder.resolve(".git")
-    if (Files.isDirectory(dotGit)) return commonOf(dotGit)
-    if (Files.isRegularFile(dotGit)) {
-      val line = try { Files.readString(dotGit).trim() } catch (_: Exception) { "" }
-      if (line.startsWith("gitdir:")) return commonOf(folder.resolve(line.removePrefix("gitdir:").trim()))
-    }
+    if (Files.isDirectory(dotGit) && isRepository(dotGit)) return commonOf(dotGit)
+    if (Files.isRegularFile(dotGit)) gitDirAt(dotGit).takeIf { it != dotGit && isRepository(it) }?.let { return commonOf(it) }
     if (isRepository(folder)) return commonOf(folder)
     val parent = folder.parent
     if (parent != null && parent in ceilings) return null
@@ -77,47 +98,82 @@ internal fun repositoryOf(dir: Path, command: List<String>, environment: Map<Str
 internal fun startsGit(command: List<String>): Boolean = command.firstOrNull()?.substringAfterLast('/')?.removeSuffix(".exe") == "git"
 
 /**
- * Whether a git [command] only asks whose folder it is in: `rev-parse`, and `config` that lists. j3 has to ask that
- * of a folder before it knows the answer, and the answer may be "the repository around". Such a command writes nothing.
+ * Whether a git [command] only asks whose folder it is in: `rev-parse`, and `config` that lists and names no
+ * setting. j3 has to ask that of a folder before it knows the answer, and the answer may be "the repository
+ * around". Such a command writes nothing.
  */
 internal fun asksOnly(command: List<String>): Boolean {
-  val args = command.drop(1)
-  var at = 0
-  while (at < args.size && args[at].startsWith("-")) at += if (args[at] in setOf("-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path")) 2 else 1
-  val own = args.drop(at)
+  val own = gitStart(Path.of("."), command).own
   return when (own.firstOrNull()) {
     "rev-parse" -> true
-    "config" -> "--list" in own && own.none { it in WRITES_CONFIG }
+    // Every word an option, one of them the listing: a word that is no option names a setting, and a second one is its new value.
+    "config" -> own.drop(1).let { words -> words.all { it.startsWith("-") && it != "--" } && words.any { it == "--list" || it == "-l" } && words.none { it in WRITES_CONFIG } }
     else -> false
   }
 }
 
-private val WRITES_CONFIG = setOf("--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "--edit", "-e", "set", "unset", "edit")
+private val WRITES_CONFIG = setOf("--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "--edit", "-e")
 
 /**
- * Runs [block] and fails when a git command that j3 started in it worked in the repository [around], or was given
- * its objects to write to. A command that only asks whose folder it is in ([asksOnly]) may get that repository for
- * an answer. Only what [block] starts counts: what anyone else writes there meanwhile is not looked at.
+ * Whether a git [command] started in [dir] with [environment] strays into the repository [around], or into the
+ * checkout that repository is of: it works in that repository, unless it only asks whose folder it is in
+ * ([asksOnly]); or it is given the objects or an index in it, or the files of the checkout, whatever repository it names.
+ */
+internal fun straysInto(around: Path, dir: Path, command: List<String>, environment: Map<String, String>): Boolean {
+  val start = gitStart(dir, command)
+  // A path of the environment is read from the folder the command runs in after its `-C`.
+  fun at(path: String): Path = real(start.from.resolve(path))
+  val checkout = around.parent
+  fun inRepository(path: Path) = path.startsWith(around)
+  fun inCheckout(path: Path) = checkout != null && path.startsWith(checkout)
+  if (environment["GIT_OBJECT_DIRECTORY"]?.let { inRepository(at(it)) } == true) return true
+  if (environment["GIT_INDEX_FILE"]?.let { inCheckout(at(it)) } == true) return true
+  if ((start.workTree ?: environment["GIT_WORK_TREE"])?.let { inCheckout(at(it)) } == true) return true
+  return !asksOnly(command) && repositoryOf(dir, command, environment) == around
+}
+
+/** The tests that are guarded at this moment, each with the repository around it and what strayed into it. */
+private val guarded = java.util.concurrent.CopyOnWriteArrayList<Pair<Path, MutableList<String>>>()
+private val guardLock = Any()
+
+/** What stood in the seam before the first guarded test, to be put back after the last. */
+private var seamBefore: ((String, List<String>, Map<String, String>) -> Unit)? = null
+
+/** Told every command j3 starts while a test is guarded: each guarded test hears of it, whichever test started it. */
+private val watch: (String, List<String>, Map<String, String>) -> Unit = { dir, command, environment ->
+  seamBefore?.invoke(dir, command, environment)
+  if (startsGit(command)) for ((around, strayed) in guarded) {
+    if (straysInto(around, Path.of(dir), command, environment)) strayed += "git ${command.drop(1).joinToString(" ")} in $dir"
+  }
+}
+
+/**
+ * Runs [block] and fails when a git command that j3 started while it ran strayed into the repository [around]
+ * ([straysInto]). Only what j3 starts counts: what anyone else writes there meanwhile is not looked at. Tests that
+ * run at the same time each hear of every command, and the seam is as it was when the last of them ends.
  */
 internal fun <T> startingNoGitIn(around: Path?, block: () -> T): T {
   if (around == null) return block()
-  val strayed = java.util.Collections.synchronizedList(ArrayList<String>())
-  val before = j3.git.processStarting
-  j3.git.processStarting = { dir, command, environment ->
-    before?.invoke(dir, command, environment)
-    if (startsGit(command)) {
-      val objects = environment["GIT_OBJECT_DIRECTORY"]?.let { real(Path.of(dir).resolve(it)) }
-      if (objects == around.resolve("objects") || !asksOnly(command) && repositoryOf(Path.of(dir), command, environment) == around) {
-        strayed += "git ${command.drop(1).joinToString(" ")} in $dir"
-      }
+  val mine = around to java.util.Collections.synchronizedList(ArrayList<String>())
+  synchronized(guardLock) {
+    if (guarded.isEmpty()) {
+      seamBefore = j3.git.processStarting
+      j3.git.processStarting = watch
     }
+    guarded += mine
   }
   try {
     return block()
   }
   finally {
-    j3.git.processStarting = before
-    assertEquals(emptyList<String>(), strayed.toList(), "a test started git in the checkout around it: $around")
+    synchronized(guardLock) {
+      guarded.removeIf { it === mine }
+      if (guarded.isEmpty()) {
+        j3.git.processStarting = seamBefore
+        seamBefore = null
+      }
+    }
+    assertEquals(emptyList<String>(), mine.second.toList(), "a test started git in the checkout around it: $around")
   }
 }
 
