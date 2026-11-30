@@ -113,6 +113,8 @@ internal class DevCommands : ProjectActivity {
           "p8b guard" -> p8bGuard()
           "p8b build-refused" -> p8bBuildRefused(project)
           "p8b window" -> p8bWindow(project)
+          "p8c bar" -> p8cBar(project)
+          "p8c log-diff" -> p8cLogDiff(project)
           "plan-question" -> planQuestion(project)
           "wheel" -> wheel(project)
           "welcome" -> {
@@ -1047,27 +1049,29 @@ internal class DevCommands : ProjectActivity {
   }
 
   /** Renders the j3 window (only that window) to `~/.j3/dev-frame.png` and logs the state of the Threads tool window. */
-  private suspend fun frame(project: Project, name: String = "") = withContext(Dispatchers.EDT) {
+  private suspend fun frame(project: Project, name: String = "", quiet: Boolean = false) = withContext(Dispatchers.EDT) {
     val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Threads")
     val component = toolWindow?.component
-    LOG.info("j3 dev frame: threads toolWindow=${toolWindow != null} available=${toolWindow?.isAvailable} visible=${toolWindow?.isVisible} " +
+    // A command that draws the window on its way says one line of its own, at its end: the lines here are then not lines of a dev command.
+    val said = if (quiet) "j3 frame (quiet)" else "j3 dev frame"
+    LOG.info("$said: threads toolWindow=${toolWindow != null} available=${toolWindow?.isAvailable} visible=${toolWindow?.isVisible} " +
              "anchor=${toolWindow?.anchor} type=${toolWindow?.type} size=${component?.width}x${component?.height} showing=${component?.isShowing} " +
              "openProjects=${ProjectManager.getInstance().openProjects.map { it.basePath }}")
     // A window of j3 that is open over the main window, such as the settings, is what is drawn: it is what is in front.
     val over = java.awt.Window.getWindows().lastOrNull { it.isShowing && it !== WindowManager.getInstance().getFrame(project) && (it is java.awt.Dialog || it is java.awt.Frame) && it.width > 200 }
     val frame = over ?: WindowManager.getInstance().getFrame(project)
     if (frame == null) {
-      LOG.info("j3 dev frame: no frame")
+      LOG.info("$said: no frame")
       return@withContext
     }
-    if (over != null) LOG.info("j3 dev frame: drawing the window over the main one: ${(over as? java.awt.Dialog)?.title ?: (over as? java.awt.Frame)?.title}")
+    if (over != null) LOG.info("$said: drawing the window over the main one: ${(over as? java.awt.Dialog)?.title ?: (over as? java.awt.Frame)?.title}")
     val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
     val graphics = image.createGraphics()
     frame.paint(graphics)
     graphics.dispose()
     val file = J3Paths.home().resolve(if (name.isEmpty()) "dev-frame.png" else "dev-frame-$name.png")
     ImageIO.write(image, "png", file.toFile())
-    LOG.info("j3 dev frame: wrote $file ${frame.width}x${frame.height}")
+    LOG.info("$said: wrote $file ${frame.width}x${frame.height}")
   }
 
   /** Plays a turn with two permission requests on a full-access Replay thread: both must be answered without anyone clicking. */
@@ -3085,7 +3089,7 @@ internal class DevCommands : ProjectActivity {
     }
     val pictures = drawn.map { (name, image) -> p8bPicture("window-$name", image) }
     val said = states.joinToString(" | ") { (name, front) -> "$name: header='${front?.header}' foot=${front?.foot?.let { it::class.simpleName }} note='${front?.note}'" }
-    LOG.info("j3 dev p8b window: pictures=$pictures $said")
+    val sheets = "pictures=$pictures $said"
 
     // Live: on the stripe only while the thread in front has a plan.
     val sessions = ThreadSessions.getInstance()
@@ -3111,7 +3115,7 @@ internal class DevCommands : ProjectActivity {
     withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.PLAN.id)?.show() }
     delay(1500)
     val shown = onStripe()
-    frame(project, "p8b-window")
+    frame(project, "p8b-window", quiet = true)
     // Approved from the window, with the way it shows first: what the card gives for the same answer.
     val front = follow.front.value
     val foot = front?.foot as? j3.ui.chat.PlanFoot.Choose
@@ -3123,14 +3127,156 @@ internal class DevCommands : ProjectActivity {
     }
     val approved = onStripe()
     val mode = sessions.store.get(thread.id)?.let { it.permissionMode to it.modeBeforePlan }
-    frame(project, "p8b-window-approved")
+    frame(project, "p8b-window-approved", quiet = true)
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(plain.id), true) }
     delay(1200)
     val other = onStripe()
     // A word of the body of the plan that Replay plays: in the conversation, and in no line of the log.
     val word = listOf("expires", "at").joinToString("_")
     val inPlan = sessions.store.transcript(thread.id).any { (it as? TranscriptItem.ToolCall)?.output?.contains(word) == true }
-    LOG.info("j3 dev p8b window live: noPlan[$without] plan[$with] shown[$shown] way=${foot?.chosen?.mode} approved[$approved] modeAfter=$mode otherThread[$other] planWordInPlan=$inPlan planWordInLog=${linesInLog(word)}")
+    // One line, at the very end: whoever waits for this command goes on at its first line.
+    LOG.info("j3 dev p8b window: $sheets | live: noPlan[$without] plan[$with] shown[$shown] way=${foot?.chosen?.mode} approved[$approved] modeAfter=$mode otherThread[$other] planWordInPlan=$inPlan planWordInLog=${linesInLog(word)}")
+  }
+
+  /**
+   * `p8c bar`: W.2. A Replay thread plans and waits at the review of its plan; the review is approved, and the word
+   * of the run widget in the title bar is read every 50 ms from then on. The line says the word before the answer,
+   * the words it went through after it, and how long after the thread stopped waiting the bar stopped saying
+   * `needs approval`. The window is drawn to `dev-frame-p8c-bar.png` one second after the answer.
+   */
+  private suspend fun p8cBar(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val thread = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Bar follows")
+    rememberDevThread(thread.id)
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.AUTO_ACCEPT_EDITS) }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    val session = sessions.get(thread.id)
+    session.start("plan")
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20) }
+    val waited = System.currentTimeMillis()
+    suspend fun bar(): String = withContext(Dispatchers.EDT) { j3.ui.runBarNotes().joinToString("/") }
+    // The bar follows the thread into waiting, too: how long that took is said.
+    withTimeoutOrNull(8_000) { while ("needs approval" !in bar()) delay(50) }
+    val saidWaitingAfter = System.currentTimeMillis() - waited
+    val before = bar()
+    val review = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }
+    if (review == null) {
+      LOG.info("j3 dev p8c bar: no review waits, bar='$before'")
+      return
+    }
+    val choice = review.choices.first { it.allows }
+    val answered = System.currentTimeMillis()
+    CoroutineScope(Dispatchers.Default).launch { session.answer(review.key, choice.id, review.revision) }
+    var went: Long? = null
+    var followed: Long? = null
+    val words = ArrayList<String>()
+    while (System.currentTimeMillis() - answered < 4000) {
+      if (went == null && sessions.store.get(thread.id)?.state != ThreadState.WAITING) went = System.currentTimeMillis()
+      val now = bar()
+      if (words.lastOrNull() != now) words += now
+      if (followed == null && "needs approval" !in now) followed = System.currentTimeMillis()
+      if (System.currentTimeMillis() - answered in 1000..1060) frame(project, "p8c-bar", quiet = true)
+      delay(50)
+    }
+    LOG.info("j3 dev p8c bar: before='$before' (said ${saidWaitingAfter}ms after the thread waited) after=$words threadWentOnAfterMs=${went?.minus(answered)} barFollowedMsLater=${if (went != null && followed != null) followed - went else null} " +
+             "appActive=${ApplicationManager.getApplication().isActive}")
+  }
+
+  /** A file as it was in a commit, as the Git log hands one to a diff: its path, its bytes, and the name of its commit. */
+  private class CommitFile(private val path: com.intellij.openapi.vcs.FilePath, private val bytes: ByteArray, private val hash: String) : com.intellij.openapi.vcs.changes.ByteBackedContentRevision {
+    override fun getContentAsBytes(): ByteArray = bytes
+    override fun getContent(): String = bytes.decodeToString()
+    override fun getFile(): com.intellij.openapi.vcs.FilePath = path
+    override fun getRevisionNumber(): com.intellij.openapi.vcs.history.VcsRevisionNumber = object : com.intellij.openapi.vcs.history.VcsRevisionNumber {
+      override fun asString(): String = hash
+      override fun compareTo(other: com.intellij.openapi.vcs.history.VcsRevisionNumber?): Int = hash.compareTo(other?.asString().orEmpty())
+    }
+  }
+
+  /**
+   * `p8c log-diff`: Task X. In the dev repository a `.go` and a `.kt` file are added in one commit, changed in the
+   * next and removed in a third, so that no file of their paths is on disk: a diff of the middle commit is then
+   * made as the Git log makes it, by the platform's own producer from a path and the bytes of a commit. For each
+   * file the line says how many colours the platform alone gives a side (1 is plain), how many after j3 named its
+   * type, and, with the diff open in a tab, the colours of each editor, the tab's title and what its toolbar
+   * offers. The window with the `.go` diff is `dev-frame-p8c-log-diff.png`, with the `.kt` diff `dev-frame-p8c-log-diff-kt.png`.
+   */
+  private suspend fun p8cLogDiff(project: Project) {
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p8c log-diff: not the dev repository, nothing was done")
+      return
+    }
+    val go = "src/p8c/Parser.go"
+    val kt = "src/p8c/Reader.kt"
+    val hashes = withContext(Dispatchers.IO) {
+      val folder = java.nio.file.Path.of(repository)
+      fun git(vararg args: String) = j3.git.runGit(repository, "-c", "user.name=j3", "-c", "user.email=j3@example.invalid", "-c", "commit.gpgsign=false", *args,
+                                                  extraEnvironment = mapOf("GIT_CONFIG_GLOBAL" to "/dev/null", "GIT_CONFIG_NOSYSTEM" to "1"))
+      if (git("log", "--format=%H", "--grep=^p8c: change$", "-n", "1").output.isEmpty()) {
+        Files.createDirectories(folder.resolve("src/p8c"))
+        fun goText(limit: Int) = "package p8c\n\nimport \"strings\"\n\n// Parser reads words.\ntype Parser struct {\n\tlimit int\n}\n\nfunc (p *Parser) Words(text string) []string {\n\tif len(text) > $limit {\n\t\treturn nil\n\t}\n\treturn strings.Fields(text) // \"a b\"\n}\n"
+        fun ktText(limit: Int) = "package p8c\n\n/** Reads words. */\nclass Reader(private val limit: Int = $limit) {\n  fun words(text: String): List<String> {\n    if (text.length > limit) return emptyList()\n    return text.split(\" \") // \"a b\"\n  }\n}\n"
+        Files.writeString(folder.resolve(go), goText(10)); Files.writeString(folder.resolve(kt), ktText(10))
+        git("add", "--", go, kt); git("commit", "-q", "-m", "p8c: add", "--", go, kt)
+        Files.writeString(folder.resolve(go), goText(4000)); Files.writeString(folder.resolve(kt), ktText(4000))
+        git("add", "--", go, kt); git("commit", "-q", "-m", "p8c: change", "--", go, kt)
+        git("rm", "-q", "--", go, kt); git("commit", "-q", "-m", "p8c: remove", "--", go, kt)
+      }
+      val change = git("log", "--format=%H", "--grep=^p8c: change$", "-n", "1").output
+      val parent = git("rev-parse", "$change^").output
+      parent to change
+    }
+    val (parent, commit) = hashes
+    if (parent.length < 7 || commit.length < 7) {
+      LOG.info("j3 dev p8c log-diff: the commits could not be made")
+      return
+    }
+    val said = ArrayList<String>()
+    for ((path, name) in listOf(go to "p8c-log-diff", kt to "p8c-log-diff-kt")) {
+      val absolute = java.nio.file.Path.of(repository, path)
+      val filePath = com.intellij.vcsUtil.VcsUtil.getFilePath(absolute, false)
+      val (was, now, onDisk) = withContext(Dispatchers.IO) {
+        Triple(j3.git.runGit(repository, "show", "$parent:$path").stdout, j3.git.runGit(repository, "show", "$commit:$path").stdout, Files.exists(absolute))
+      }
+      // What the platform alone makes of a side, and what it makes once j3 named the type: no editor, no tab.
+      val alone = withContext(Dispatchers.EDT) {
+        val content = com.intellij.diff.DiffContentFactoryEx.getInstanceEx().createFromBytes(project, now, filePath) as? com.intellij.diff.contents.DocumentContent
+        if (content == null) "no text" else {
+          val text = content.document.immutableCharSequence
+          val type = content.contentType?.name
+          val before = j3.ui.diff.coloursOf(com.intellij.diff.util.DiffUtil.initEditorHighlighter(project, content, text))
+          val given = j3.ui.diff.colourByName(content)
+          "type=$type highlightFile=${content.highlightFile != null} coloursByPlatform=$before named=$given typeNow=${com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getFile(content.document)?.fileType?.name} " +
+          "coloursNow=${j3.ui.diff.coloursOf(com.intellij.diff.util.DiffUtil.initEditorHighlighter(project, content, text))}"
+        }
+      }
+      val change = com.intellij.openapi.vcs.changes.Change(CommitFile(filePath, was, parent), CommitFile(filePath, now, commit))
+      val producer = com.intellij.openapi.vcs.changes.actions.diff.ChangeDiffRequestProducer.create(project, change)
+      if (producer == null) {
+        said += "${path.substringAfterLast('/')}: onDisk=$onDisk alone[$alone] no diff could be made"
+        continue
+      }
+      val chain = com.intellij.diff.chains.SimpleDiffRequestChain.fromProducer(producer)
+      // Named as the Git log names the tab of its diff.
+      val file = object : com.intellij.diff.editor.ChainDiffVirtualFile(chain, "Repository Diff") {
+        override fun getEditorTabName(project: Project, editors: List<com.intellij.openapi.fileEditor.FileEditor>): String = "Repository Diff: ${filePath.name}"
+      }
+      withContext(Dispatchers.EDT) { com.intellij.diff.editor.DiffEditorTabFilesManager.getInstance(project).showDiffFile(file, true) }
+      delay(3000)
+      val tab = withContext(Dispatchers.EDT) {
+        val component = frontTab(project)
+        val editors = component?.let { com.intellij.util.ui.UIUtil.findComponentsOfType(it, com.intellij.openapi.editor.impl.EditorComponentImpl::class.java) }.orEmpty().map { it.editor as com.intellij.openapi.editor.Editor }
+          .filter { it.document.textLength > 0 }
+        val toolbars = component?.let { com.intellij.util.ui.UIUtil.findComponentsOfType(it, com.intellij.openapi.actionSystem.impl.ActionToolbarImpl::class.java) }.orEmpty()
+        val offers = toolbars.flatMap { bar -> bar.actions.mapNotNull { it.templatePresentation.text?.takeIf { text -> text.isNotBlank() } } }.distinct()
+        "title='${com.intellij.openapi.fileEditor.impl.EditorTabPresentationUtil.getEditorTabTitle(project, file)}' editors=${editors.map { "${j3.ui.diff.textColours(it)} colours" + if (j3.ui.diff.textColours(it) <= 1) " PLAIN" else "" }} toolbar=$offers"
+      }
+      frame(project, name, quiet = true)
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(file) }
+      said += "${path.substringAfterLast('/')}: onDisk=$onDisk alone[$alone] tab[$tab]"
+    }
+    LOG.info("j3 dev p8c log-diff: commit=${commit.take(7)} ${said.joinToString(" | ")}")
   }
 
   /** A Replay thread left waiting on two questions, so the open panel can be looked at. `dev-clean` stops and removes it. */
