@@ -62,13 +62,14 @@ private val WHITE_SPACE = Regex("\\s+")
 /** [text] with its ends trimmed and every run of white space as one space. */
 private fun folded(text: String): String = text.trim().replace(WHITE_SPACE, " ")
 
-/** [text] in one line of at most [RECENT_LABEL_CHARS] characters: cut at a word, with `…` when it is cut. */
+/** [text] in one line of at most [RECENT_LABEL_CHARS] characters, the `…` of a cut among them: cut at a word. */
 private fun recentLabel(text: String): String {
   val line = folded(text)
   if (line.length <= RECENT_LABEL_CHARS) return line
-  val taken = line.take(RECENT_LABEL_CHARS)
+  val room = RECENT_LABEL_CHARS - 1
+  val taken = line.take(room)
   // A word that does not fit whole is left out; one word longer than the line is cut.
-  val whole = if (line[RECENT_LABEL_CHARS].isWhitespace() || taken.last().isWhitespace() || ' ' !in taken) taken else taken.substring(0, taken.lastIndexOf(' '))
+  val whole = if (line[room].isWhitespace() || taken.last().isWhitespace() || ' ' !in taken) taken else taken.substring(0, taken.lastIndexOf(' '))
   return whole.trimEnd() + "…"
 }
 

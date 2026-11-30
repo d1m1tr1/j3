@@ -104,6 +104,12 @@ private val NAMED_QUOTE = Regex("(?i)$CREDENTIAL_NAME\\s*([\"'])")
 private val NAME_AT_END = Regex("(?i)$CREDENTIAL_NAME\\s*$")
 private val FIRST_QUOTE = Regex("^\\s*([\"'])")
 
+/**
+ * A line that reads as a new field, `name: value` or `name=value`, with a value after the sign: a value in quotes
+ * that nothing closed does not go on into it. A line of a key that ends in `=` is none.
+ */
+private val NEW_FIELD = Regex("^\\s*[\"']?[A-Za-z_][\\w.-]{0,63}[\"']?\\s*[:=]\\s*[^\\s=]")
+
 /** Where the [quote] that closes a value stands in [line] at or after [from]: one with a backslash before it closes nothing. -1 when the line has none. */
 private fun closingQuote(line: String, from: Int, quote: Char): Int {
   var at = from
@@ -119,8 +125,8 @@ private fun closingQuote(line: String, from: Int, quote: Char): Int {
 
 /**
  * [lines] without the values in quotes of what is named like a credential: each is `…` from its opening quote to
- * the quote that closes it, on its line or on a later one, or to the end of the lines when nothing closes it. The
- * value may begin on the line after its name.
+ * the quote that closes it, on its line or on a later one. A value that nothing closes goes on over the lines
+ * after it, up to one that reads as a new field ([NEW_FIELD]). The value may begin on the line after its name.
  */
 private fun withoutQuotedValues(lines: List<String>): List<String> {
   var open: Char? = null
@@ -129,6 +135,9 @@ private fun withoutQuotedValues(lines: List<String>): List<String> {
   return lines.map { line ->
     val out = StringBuilder()
     var at = 0
+    // A value that nothing closed ends before a line that reads as a new field: one quote without its pair, far
+    // above, does not take out all that follows.
+    if (open != null && NEW_FIELD.containsMatchIn(line)) open = null
     val quote = open
     if (quote != null) {
       val end = closingQuote(line, 0, quote)

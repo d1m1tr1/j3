@@ -86,8 +86,15 @@ class RunYourselfTest {
     hidden("token='x\ny\\' s3cr3t-value' done", kept = "done")
     // A value that began more lines before the end than any number j3 could pick.
     hidden("secret: \"begin\n" + (1..300).joinToString("\n") { "part $it" } + "\ns3cr3t-value\" over", kept = "over")
-    // A value that is never closed is taken out to the end of the tail.
+    // A value that is never closed is taken out with the lines that go on after it.
     assertEquals("out\npassword=\"…\n…\n…", runTail("out\npassword=\"begin\ns3cr3t-value\nmore"))
+    // It ends before a line that reads as a new field, `name: value` or `name=value`: what comes from there on is shown.
+    assertEquals("password=\"…\n…\nstatus: ok\nexit=1\ndone", runTail("password=\"begin\ns3cr3t-value\nstatus: ok\nexit=1\ndone"))
+    // A quote that nothing closes, above the lines that are kept, does not blank them.
+    val steps = (1..30).joinToString("\n") { "step$it: done" }
+    assertEquals((11..30).joinToString("\n") { "step$it: done" }, runTail("the token: 'was never closed\n$steps"))
+    // A line of a value that ends in `=`, as a key written in lines does, is no field: it stays out.
+    hidden("secret: \"begin\nQUJD=\ns3cr3t-value==\nQUJDQUJD=\" over", kept = "over")
     // The value in quotes begins on the line after its name.
     hidden("{\"password\":\n  \"s3cr3t-value\", \"user\": \"me\"}", kept = "user")
     hidden("token =\n'first\ns3cr3t-value' done", kept = "done")

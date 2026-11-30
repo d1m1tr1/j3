@@ -3,6 +3,7 @@ package j3.ui.chat
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
@@ -75,12 +76,17 @@ class StartFromTest {
 
   @Test
   fun `the card says the prompt, cut at a word, and how often or when it was used`() {
-    assertEquals(StartCard("Recent: “Write the follow-ups doc for…”", "Used 3 times this week", false), recentCard(RecentPrompt("Write the follow-ups doc for the phase", 3, now - day), now))
+    assertEquals(StartCard("Recent: “Write the follow-ups doc…”", "Used 3 times this week", false), recentCard(RecentPrompt("Write the follow-ups doc for the phase", 3, now - day), now))
+    // 28 characters at most between the quotes, the `…` among them: a prompt of 28 is whole, and one of 29 is cut.
+    fun label(text: String) = recentCard(RecentPrompt(text, 1, now), now).title.removePrefix("Recent: “").removeSuffix("”")
+    assertEquals("x".repeat(28), label("x".repeat(28)))
+    assertEquals("x".repeat(27) + "…", label("x".repeat(29)))
+    for (text in listOf("Write the follow-ups doc for the phase", "Add drag\nand  drop of images onto the composer", "ab ".repeat(30))) assertTrue(label(text).length <= 28, label(text))
     assertEquals(StartCard("Recent: “Fix the paste”", "Used once this week", false), recentCard(RecentPrompt("Fix the paste", 1, now - day), now))
     assertEquals(StartCard("Recent: “Fix the paste”", "Last used 9 days ago", false), recentCard(RecentPrompt("Fix the paste", 0, now - 9 * day), now))
     // Lines and runs of spaces are one space; a word that does not fit is left out, and one long word is cut.
     assertEquals("Recent: “Add drag and drop of images…”", recentCard(RecentPrompt("Add drag\nand  drop of images onto the composer", 1, now), now).title)
-    assertEquals("Recent: “" + "a".repeat(28) + "…”", recentCard(RecentPrompt("a".repeat(40), 1, now), now).title)
+    assertEquals("Recent: “" + "a".repeat(27) + "…”", recentCard(RecentPrompt("a".repeat(40), 1, now), now).title)
     assertEquals("Recent: “" + "b".repeat(28) + "”", recentCard(RecentPrompt("b".repeat(28), 1, now), now).title)
   }
 
