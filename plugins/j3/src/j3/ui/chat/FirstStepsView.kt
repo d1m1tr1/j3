@@ -53,11 +53,7 @@ internal fun FirstStepsHead(first: FirstStepsState) {
   val dim = shadeColor(J3Palette.dim)
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
     Text("What should the agent do in ${first.name}?", fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
-    val lead = when {
-      first.clone != null -> "Cloning into "
-      first.added != null -> "${first.added} · "
-      else -> ""
-    }
+    val lead = headLead(first.clone, first.added)
     Text(buildAnnotatedString {
       withStyle(SpanStyle(color = dim)) { append(lead) }
       withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = shadeColor(J3Palette.soft))) { append(first.folder) }

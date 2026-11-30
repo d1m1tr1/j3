@@ -295,4 +295,99 @@ class FirstStepsModelTest {
       assertTrue(Files.isDirectory(notes.resolve(".git")))
     }
   }
+
+  @Test
+  fun `Start after clone pressed, the tab closed, the clone done and the tab opened again, nothing is sent and the prompt is kept`() = withTempHome { home ->
+    agentTest { background ->
+      val target = home.toRealPath().resolve("cloned")
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source") }
+      val f = fixture(background, home, target, clone)
+      clone.setStartAfter(target.toString(), true, by = f.id)
+      f.model.await { it.firstSteps?.clone != null }
+      f.model.flushDraft("count").join()
+      // What the tab does when it closes.
+      f.model.closed()
+      assertFalse(clone.of(target.toString())!!.startAfter)
+      gitRepo(target)
+      clone.done(target.toString())
+      // The tab is opened again: another view of the same thread.
+      val again = ChatViewModel(f.id, f.store, f.session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background, firstSteps = f.steps, cloneTabs = clone).loaded()
+      again.await { it.firstSteps?.look?.worktrees == Found.Value(true) && it.firstSteps?.clone == null }
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      assertNull(f.store.get(f.id)!!.sessionId)
+      assertEquals("count", again.draft())
+    }
+  }
+
+  @Test
+  fun `a view that closed claims no start, also when its press was still on`() = withTempHome { home ->
+    agentTest { background ->
+      val target = home.toRealPath().resolve("cloned")
+      val clone = CloneTabs().apply { begin(target.toString(), "file:///source") }
+      val f = fixture(background, home, target, clone)
+      f.model.await { it.firstSteps?.clone != null }
+      f.model.flushDraft("count").join()
+      f.model.closed()
+      // Pressed again by a late click, after the close took the press back.
+      clone.setStartAfter(target.toString(), true, by = f.id)
+      gitRepo(target)
+      clone.done(target.toString())
+      // The closed view still hears of the clone here: its scope is the test's. It takes the folder and starts nothing.
+      f.model.await { it.firstSteps?.look?.worktrees == Found.Value(true) && it.firstSteps?.clone == null }
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      assertFalse(clone.of(target.toString())!!.startAfter)
+      assertEquals("count", f.model.draft())
+    }
+  }
+
+  @Test
+  fun `words typed after the automatic start read the prompt cancel it and are kept`() = withTempHome { home ->
+    agentTest { background ->
+      val app = gitRepo(home.toRealPath().resolve("app"))
+      val f = fixture(background, home, app)
+      f.model.flushDraft("count").join()
+      // What the automatic start read: the prompt, and which writing of it that was.
+      val (revision, read) = f.model.draftNow()
+      assertEquals("count", read!!.text)
+      // The user types on before the message leaves.
+      f.model.saveDraft("count the files")
+      assertFalse(f.model.startWith(revision, read))
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      assertNull(f.store.get(f.id)!!.sessionId)
+      assertEquals("count the files", f.model.draftNow().second!!.text)
+    }
+  }
+
+  @Test
+  fun `words typed after the message left are not wiped by the clearing of the prompt`() = withTempHome { home ->
+    agentTest { background ->
+      val app = gitRepo(home.toRealPath().resolve("app"))
+      val f = fixture(background, home, app)
+      f.model.flushDraft("count").join()
+      val (revision, _) = f.model.draftNow()
+      // Nothing typed since: the prompt that was sent is cleared.
+      assertTrue(f.model.clearDraftIf(revision)?.also { it.join() } != null)
+      assertEquals("", f.model.draft())
+      f.model.flushDraft("count").join()
+      val (second, _) = f.model.draftNow()
+      f.model.saveDraft("next thing")
+      // Typed since: nothing is cleared, here or on the disk.
+      assertNull(f.model.clearDraftIf(second))
+      assertEquals("next thing", f.model.draftNow().second!!.text)
+    }
+  }
+
+  @Test
+  fun `an automatic start with nothing typed since sends what the box held and clears it`() = withTempHome { home ->
+    agentTest { background ->
+      val app = gitRepo(home.toRealPath().resolve("app"))
+      val f = fixture(background, home, app)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      assertTrue(f.model.startWith(revision, read!!))
+      val done = f.model.await { s -> !s.running && s.items.lastOrNull() is TranscriptItem.AgentMessage }
+      assertEquals(listOf("count"), done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+      assertEquals("", f.model.draftNow().second!!.text)
+    }
+  }
 }

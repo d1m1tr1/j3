@@ -128,4 +128,95 @@ class FirstStepsTest {
     assertTrue(opened.isEmpty())
     assertEquals("t1", tabs.show("/p/a") { true })
   }
+
+  /** A chooser, a count of tab changes and the tabs, wired as the thread list wires them; [open] is the step on the UI thread. */
+  private class Wired(val create: suspend (Wired, String) -> Unit = { _, _ -> }) {
+    val chooser = j3.repos.ProjectChooser()
+    var tabChanges = 0L
+    val threads = ArrayList<J3Thread>()
+    val log = ArrayList<String>()
+    private val tabs = FirstTab(
+      openTabs = { threads.map { it.id } }, threadOf = { id -> threads.firstOrNull { it.id == id } }, isEmpty = { true },
+      create = { project ->
+        create(this, project)
+        J3Thread("t${threads.size + 1}", "New thread", project, "replay", null, ThreadState.IDLE, sessionId = null, createdAt = 1, updatedAt = 1).also { threads += it; log += "made ${it.id}" }.id
+      },
+      open = { id, wanted -> if (wanted()) { log += "opened $id with the chooser on ${chooser.filter.value}"; true } else false },
+    )
+    val opener = FirstOpener(chooser, { tabChanges }, tabs, front = { null }, picked = { log += "picked ${chooser.filter.value}" })
+  }
+
+  @Test
+  fun `a folder added moves the chooser and opens its tab in one step, the chooser first`() = runBlocking {
+    val w = Wired()
+    val shown = w.opener.show("/p/a", w.opener.asked())
+    assertEquals("t1", shown?.threadId)
+    assertEquals("/p/a", w.chooser.filter.value)
+    assertEquals(listOf("made t1", "picked /p/a", "opened t1 with the chooser on /p/a"), w.log)
+  }
+
+  @Test
+  fun `a project picked while the folder was being added wins, no tab opens and the chooser stays on the pick`() = runBlocking {
+    // The pick comes while the thread of the tab is made: between the ask and the step that would open the tab.
+    val w = Wired(create = { wired, _ -> wired.chooser.pick("/p/b", front = null) })
+    assertNull(w.opener.show("/p/a", w.opener.asked()))
+    assertEquals("/p/b", w.chooser.filter.value)
+    assertEquals(listOf("made t1"), w.log)
+  }
+
+  @Test
+  fun `a tab brought to the front while the folder was being added wins too`() = runBlocking {
+    val w = Wired(create = { wired, _ -> wired.tabChanges++ })
+    assertNull(w.opener.show("/p/a", w.opener.asked()))
+    assertNull(w.chooser.filter.value)
+    assertEquals(listOf("made t1"), w.log)
+  }
+
+  @Test
+  fun `a pick made before the folder was ready makes no thread at all`() = runBlocking {
+    val w = Wired()
+    val asked = w.opener.asked()
+    w.chooser.pick("/p/b", front = null)
+    assertNull(w.opener.show("/p/a", asked))
+    assertTrue(w.log.isEmpty())
+    assertTrue(w.threads.isEmpty())
+  }
+
+  @Test
+  fun `at the end of a clone the chooser is set again only while it is as the opening of the tab left it`() = runBlocking {
+    val stays = Wired()
+    val shown = stays.opener.show("/p/a", stays.opener.asked())!!
+    stays.log.clear()
+    assertTrue(stays.opener.again("/p/a", shown))
+    assertEquals(listOf("picked /p/a"), stays.log)
+
+    val moved = Wired()
+    val then = moved.opener.show("/p/a", moved.opener.asked())!!
+    // The user went to another project while the clone ran.
+    moved.chooser.pick("/p/b", front = null)
+    moved.log.clear()
+    assertFalse(moved.opener.again("/p/a", then))
+    assertEquals("/p/b", moved.chooser.filter.value)
+    assertTrue(moved.log.isEmpty())
+  }
+
+  @Test
+  fun `the line about when a project was added changes with the clock, and says when it changes next`() {
+    // Under a minute: at the end of that minute. Then each minute, each hour, each day.
+    assertEquals(59_000, addedChangesIn(0, 1_000))
+    assertEquals(60_000, addedChangesIn(0, 60_000))
+    assertEquals(30_000, addedChangesIn(0, 5 * 60_000 + 30_000))
+    assertEquals(3_600_000, addedChangesIn(0, 2 * 3_600_000))
+    assertEquals(1_800_000, addedChangesIn(0, 2 * 3_600_000 + 1_800_000))
+    assertEquals(86_400_000, addedChangesIn(0, 3 * 86_400_000L))
+    // A clock that went back: looked at again in a minute, never at once and never never.
+    assertEquals(60_000, addedChangesIn(10_000, 0))
+    for (now in listOf(0L, 59_999, 60_000, 3_599_999, 3_600_000, 86_399_999, 86_400_000, 90_000_000)) {
+      val wait = addedChangesIn(0, now)
+      assertTrue(wait in 1..86_400_000, "$now")
+      // Not a moment early and not a moment late.
+      assertFalse(addedWhen(0, now + wait) == addedWhen(0, now), "$now")
+      assertEquals(addedWhen(0, now), addedWhen(0, now + wait - 1), "$now")
+    }
+  }
 }

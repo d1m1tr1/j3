@@ -88,4 +88,82 @@ class CloneTabTest {
     assertTrue(tabs.claimStart("/p/a", "t-a"))
     assertFalse(tabs.claimStart("/p/a", "t-a"))
   }
+
+  @Test
+  fun `closing the tab that pressed Start after clone takes the press back`() {
+    val tabs = CloneTabs()
+    tabs.begin("/p/a", "file:///a")
+    tabs.setStartAfter("/p/a", true, by = "t-a")
+    tabs.revokeStart("/p/a", "t-a")
+    assertEquals(CloneTabState("/p/a", "file:///a"), tabs.of("/p/a"))
+    tabs.done("/p/a")
+    assertFalse(tabs.claimStart("/p/a", "t-a") { true })
+  }
+
+  @Test
+  fun `the press of one tab stays when another tab of the folder closes`() {
+    val tabs = CloneTabs()
+    tabs.begin("/p/a", "file:///a")
+    tabs.setStartAfter("/p/a", true, by = "t-a")
+    tabs.revokeStart("/p/a", "t-b")
+    tabs.revokeStart("/p/other", "t-a")
+    assertTrue(tabs.of("/p/a")!!.startAfter)
+    tabs.done("/p/a")
+    assertTrue(tabs.claimStart("/p/a", "t-a") { true })
+  }
+
+  @Test
+  fun `a start is claimed only by a tab that is open, asked in the step that claims`() {
+    val tabs = CloneTabs()
+    tabs.begin("/p/a", "file:///a")
+    tabs.setStartAfter("/p/a", true, by = "t-a")
+    tabs.done("/p/a")
+    // The tab closed and its press was not taken back in time: the claim itself refuses, and the press is over.
+    assertFalse(tabs.claimStart("/p/a", "t-a") { false })
+    assertFalse(tabs.of("/p/a")!!.startAfter)
+    assertFalse(tabs.claimStart("/p/a", "t-a") { true })
+  }
+
+  @Test
+  fun `the toggle is pressed only in the tab that owns it, and a press in another tab moves it there`() {
+    val tabs = CloneTabs()
+    tabs.begin("/p/a", "file:///a")
+    assertFalse(startPressedIn(tabs.of("/p/a")!!, "t-a"))
+    tabs.setStartAfter("/p/a", true, by = "t-a")
+    assertTrue(startPressedIn(tabs.of("/p/a")!!, "t-a"))
+    assertFalse(startPressedIn(tabs.of("/p/a")!!, "t-b"))
+    // A release that does not come from the owner releases nothing.
+    tabs.setStartAfter("/p/a", false, by = "t-b")
+    assertTrue(startPressedIn(tabs.of("/p/a")!!, "t-a"))
+    // Pressed in the tab of b: b owns it, and a no longer shows it pressed.
+    tabs.setStartAfter("/p/a", true, by = "t-b")
+    assertTrue(startPressedIn(tabs.of("/p/a")!!, "t-b"))
+    assertFalse(startPressedIn(tabs.of("/p/a")!!, "t-a"))
+    tabs.setStartAfter("/p/a", false, by = "t-b")
+    assertFalse(tabs.of("/p/a")!!.startAfter)
+    assertNull(tabs.of("/p/a")!!.startBy)
+  }
+
+  @Test
+  fun `a line of git hides a short token, a field that names a credential, and such a value in the query of an address`() {
+    assertEquals("Authentication failed for token …", safeLine("Authentication failed for token abcdefghijklmnopqrst"))
+    assertEquals("fatal: unable to access 'https://example.com/x.git?access_token=…': 403", safeLine("fatal: unable to access 'https://example.com/x.git?access_token=secret': 403"))
+    assertEquals("https://example.com/x?a=1&private_token=…&b=2", safeLine("https://example.com/x?a=1&private_token=abc&b=2"))
+    assertEquals("password: …", safeLine("password: hunter2"))
+    assertEquals("secret=… and api_key=…", safeLine("secret=abc and api_key=xyz"))
+    assertEquals("Authorization: …", safeLine("Authorization: Bearer abc.def"))
+    assertEquals("authorization: …", safeLine("authorization: Basic dXNlcjpwYXNz"))
+    assertEquals("the token … was refused", safeLine("the token abc123 was refused"))
+    assertEquals("https://…@example.com/x.git", safeLine("https://user:pw@example.com/x.git"))
+    assertEquals("https://…@example.com/x.git", safeLine("https://ghp123@example.com/x.git"))
+  }
+
+  @Test
+  fun `the ordinary words of git about keys and passwords stay as they are`() {
+    for (line in listOf(
+      "Host key verification failed.", "Permission denied (publickey).", "remote: Support for password authentication was removed.",
+      "remote: Invalid username or token. Password authentication is not supported for Git operations.", "fatal: could not read Password for the address: terminal prompts disabled",
+      "The token has expired.", "repository not found", "error: key does not contain a section",
+    )) assertEquals(line, safeLine(line), line)
+  }
 }

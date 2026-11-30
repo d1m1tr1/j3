@@ -392,6 +392,13 @@ fun Composer(
   LaunchedEffect(model.threadId) {
     suspend fun take(request: ComposerRequest) {
       request.text?.let { show(it) }
+      request.sent?.let { sent ->
+        // Asked here, where the box changes: what was typed while the message left is in the box by now.
+        if (attachments == sent.attachments) boxAfterSent(input.text.toString(), sent.text)?.let {
+          show(it)
+          attachments = emptyList()
+        }
+      }
       request.insert?.let { text ->
         draftShown.await()
         input.edit {
@@ -491,9 +498,11 @@ fun Composer(
   var boxWidth by remember { mutableStateOf(0) }
   val compact = composerCompact(with(androidx.compose.ui.platform.LocalDensity.current) { boxWidth.toDp().value.toInt() }.let { if (boxWidth == 0) 1_000 else it })
   val boxShape = RoundedCornerShape(10.dp)
+  // The outline is the accent while the caret is in the prompt, as the boards draw the box.
+  var boxFocused by remember { mutableStateOf(false) }
   // One quiet box: the chips, the text with no outline of its own, and one row of controls with no outlines.
   Column(
-    Modifier.fillMaxWidth().background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover), boxShape).border(1.dp, j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), boxShape)
+    Modifier.fillMaxWidth().background(j3.ui.themeColor(j3.ui.ThemeKeys.HOVER, j3.ui.J3Palette.hover), boxShape).border(1.dp, boxOutline(boxFocused)?.let { j3.ui.shadeColor(it) } ?: j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), boxShape)
       .dragAndDropTarget(shouldStartDragAndDrop = { event -> hasFiles(event) }, target = dropTarget)
       .onSizeChanged { boxWidth = it.width }.padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -549,7 +558,10 @@ fun Composer(
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
         .fillMaxWidth().heightIn(min = 56.dp, max = 220.dp).focusRequester(boxFocus)
         // The focus coming to the box is a touch of it: a key held down elsewhere is not a press for a request here.
-        .onFocusChanged { if (it.isFocused) quietSince = monotonicMs() else heldKey.letGo() }.onPreviewKeyEvent { event ->
+        .onFocusChanged {
+          boxFocused = it.isFocused
+          if (it.isFocused) quietSince = monotonicMs() else heldKey.letGo()
+        }.onPreviewKeyEvent { event ->
         // A key held down after it picked from a menu repeats; the repeats are not for the box.
         if (heldKey.swallows(event.key, released = event.type == KeyEventType.KeyUp)) return@onPreviewKeyEvent true
         // Any other key is a touch of the box, at once: Enter just after it was not meant for a request.
@@ -623,11 +635,13 @@ fun Composer(
       if (clone != null) {
         // The thread can start only when the folder is there: by itself then, when that was asked.
         if (clone.problem == null) {
-          if (clone.startAfter) Text("Starts when the clone is done", color = j3.ui.shadeColor(j3.ui.J3Palette.boxDim), fontSize = 12.sp, maxLines = 1, softWrap = false)
-          SmallButton("Start after clone", "Start this thread by itself when the clone is done", pressed = clone.startAfter) {
+          // Pressed only in the tab that owns the press: a press here, while another tab owns it, moves it here.
+          val pressedHere = j3.projects.startPressedIn(clone, model.threadId)
+          if (pressedHere) Text("Starts when the clone is done", color = j3.ui.shadeColor(j3.ui.J3Palette.boxDim), fontSize = 12.sp, maxLines = 1, softWrap = false)
+          SmallButton("Start after clone", "Start this thread by itself when the clone is done", pressed = pressedHere) {
             // What is in the box is what starts: it is written now, not half a second later.
             model.flushDraft(input.text.toString(), attachments)
-            startAfterClone(!clone.startAfter)
+            startAfterClone(!pressedHere)
           }
         }
       }
@@ -757,6 +771,8 @@ class ComposerRequest(
   val threadId: String, val text: String? = null, val openPicker: Boolean = false, val attach: List<Path> = emptyList(), val focus: Boolean = false,
   /** Put into the box at the caret; what is in the box stays. */
   val insert: String? = null,
+  /** What left by itself as a message: the box is emptied only if it still holds exactly this ([boxAfterSent]). */
+  val sent: Draft? = null,
 )
 
 private const val REFUSAL_SHOWN_MS = 6_000L
@@ -780,6 +796,11 @@ object ComposerRequests {
   /** Puts [text] in the box as if it had been typed, the caret after it. */
   fun type(threadId: String, text: String) {
     _requests.tryEmit(ComposerRequest(threadId, text))
+  }
+
+  /** [sent] left as a message without a press of Send: the box is emptied if it still holds it, and left alone if the user typed on. */
+  fun clearSent(threadId: String, sent: Draft) {
+    _requests.tryEmit(ComposerRequest(threadId, sent = sent))
   }
 
   /** Puts [text] into the box at the caret and keeps what is there. Nothing is sent. */

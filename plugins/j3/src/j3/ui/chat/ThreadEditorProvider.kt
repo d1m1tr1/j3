@@ -20,12 +20,13 @@ import javax.swing.JComponent
 internal class ThreadEditor(project: Project, private val threadFile: ThreadVirtualFile) : FileEditorBase() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val component: JComponent
+  private val model: ChatViewModel
 
   init {
     val sessions = ThreadSessions.getInstance()
     val thread = sessions.store.get(threadFile.threadId)
     val agent = AgentDefinitions.orMissing(thread?.agentId ?: "")
-    val model = ChatViewModel(threadFile.threadId, sessions.store, sessions.get(threadFile.threadId), agent.name, agent.modes, scope, sessions.comments,
+    model = ChatViewModel(threadFile.threadId, sessions.store, sessions.get(threadFile.threadId), agent.name, agent.modes, scope, sessions.comments,
                               agentNames = AgentDefinitions.all().map { it.name }, agents = AgentDefinitions.all(), allAgents = AgentDefinitions::all, agentsChanged = AgentDefinitions.revision,
                               // The switcher's own list, kept by the thread list's controller: no file system here.
                               projects = { project.service<j3.ui.ThreadsController>().projectChoices() },
@@ -41,6 +42,8 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
   override fun getFile(): VirtualFile = threadFile
 
   override fun dispose() {
+    // Before the view stops listening: a clone that ends after this starts nothing for this tab.
+    model.closed()
     scope.cancel()
     super.dispose()
   }

@@ -106,4 +106,27 @@ class FirstStepsRowsTest {
   fun `every colour of words of the first steps is readable on its ground in both themes`() {
     for (dark in listOf(true, false)) for (ink in firstStepsInks(dark)) assertTrue(ink.readable, ink.line())
   }
+
+  @Test
+  fun `the line under the head says what the folder is now, cloning, failed, cancelled or added`() {
+    val running = j3.projects.CloneTabState("/p/a", "file:///a")
+    assertEquals("Cloning into ", headLead(running, null))
+    assertEquals("Clone failed · ", headLead(running.copy(problem = "repository not found"), null))
+    assertEquals("Clone cancelled · ", headLead(running.copy(problem = j3.projects.CLONE_CANCELLED), null))
+    assertEquals("Added just now · ", headLead(null, "Added just now"))
+    assertEquals("", headLead(null, null))
+  }
+
+  @Test
+  fun `the outline of the box is the accent while the caret is in the prompt, and the quiet line otherwise`() {
+    assertEquals(j3.ui.J3Palette.accent, boxOutline(focused = true))
+    assertEquals(null, boxOutline(focused = false))
+  }
+
+  @Test
+  fun `after an automatic start the box is emptied only if it still holds what was sent`() {
+    assertEquals("", boxAfterSent(box = "count", sent = "count"))
+    assertEquals(null, boxAfterSent(box = "count and more", sent = "count"))
+    assertEquals(null, boxAfterSent(box = "", sent = "count"))
+  }
 }

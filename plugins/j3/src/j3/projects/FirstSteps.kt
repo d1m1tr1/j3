@@ -118,3 +118,66 @@ class FirstTab(
     if (open(id, wanted)) id else null
   }
 }
+
+/**
+ * In how many milliseconds what [addedWhen] says of [at] changes next, at [now]: at the end of the minute, of the
+ * hour, of the day it counts in. Never nothing: a clock that went back is looked at again in a minute.
+ */
+fun addedChangesIn(at: Long, now: Long): Long {
+  val since = (now - at).coerceAtLeast(0)
+  val step = when {
+    since < 3_600_000L -> 60_000L
+    since < 86_400_000L -> 3_600_000L
+    else -> 86_400_000L
+  }
+  return step - since % step
+}
+
+/**
+ * Opens the new-thread tab of a project that was just added or is being cloned, and moves the chooser to it, as one
+ * step: only while the chooser and the tab in front are as they were when the user asked ([asked]). A project picked
+ * or a tab brought forward meanwhile wins: then nothing opens and the chooser stays. [tabChanges] counts the changes
+ * of the tab in front; [front] is the thread in sight; [picked] runs after the chooser moved, in the same step.
+ */
+class FirstOpener(
+  private val chooser: j3.repos.ProjectChooser, private val tabChanges: () -> Long, private val tabs: FirstTab,
+  private val front: () -> String?, private val picked: () -> Unit,
+) {
+  /** The chooser and the count of tab changes when the user asked for a project. */
+  class Asked(val seen: j3.repos.ProjectChooser.Seen, val tabs: Long)
+
+  /** The thread whose tab was opened, and the chooser as that opening left it. */
+  class Shown(val threadId: String, val seen: j3.repos.ProjectChooser.Seen)
+
+  /** Taken when the user asks, before anything is read or made. */
+  fun asked(): Asked = Asked(chooser.seen(), tabChanges())
+
+  /**
+   * Moves the chooser to [project] and opens its tab, in the step [FirstTab] opens tabs in, while nothing changed
+   * since [asked]. Null when something did: nothing opened and the chooser is where the user left it. Not on the UI thread.
+   */
+  suspend fun show(project: String, asked: Asked): Shown? {
+    val key = project.trimEnd('/').ifEmpty { "/" }
+    // Looked at before anything is made: a pick that is known already makes no thread.
+    if (chooser.seen().revision != asked.seen.revision || tabChanges() != asked.tabs) return null
+    var after: j3.repos.ProjectChooser.Seen? = null
+    val id = tabs.show(key) {
+      // The check and the move of the chooser are one step of the chooser; the tab opens right after, in this same step.
+      val still = chooser.bring(asked.seen, asked.tabs, tabChanges) { after = chooser.pick(key, front()) }
+      if (still) picked()
+      still
+    } ?: return null
+    return after?.let { Shown(id, it) }
+  }
+
+  /**
+   * The chooser on [project] again, at the end of its clone, only while nobody picked or moved it since [shown].
+   * Returns whether it was set.
+   */
+  fun again(project: String, shown: Shown): Boolean {
+    val key = project.trimEnd('/').ifEmpty { "/" }
+    val still = chooser.bring(shown.seen, Unit, { Unit }) { chooser.pick(key, front()) }
+    if (still) picked()
+    return still
+  }
+}

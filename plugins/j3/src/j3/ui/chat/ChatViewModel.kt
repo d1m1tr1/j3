@@ -171,6 +171,9 @@ class Attached(val attachments: List<Attachment>, val facts: Map<String, Attachm
  * The chat tab without its drawing: turns the store and the session into one [ChatState] and passes the user's
  * actions on. Holds no Compose types, so it is tested without a window.
  */
+/** How often a view that shows no `Added …` line looks whether it does now. */
+private const val ADDED_LOOK_MS = 30_000L
+
 class ChatViewModel(
   val threadId: String,
   private val store: ThreadStore,
@@ -250,6 +253,11 @@ class ChatViewModel(
   private var draftSeen: Draft? = null
   private val pasteNumber = java.util.concurrent.atomic.AtomicInteger()
 
+  /** False once the tab of this view closed ([closed]). Declared before the listeners below: the clone's reads it. */
+  private val open = java.util.concurrent.atomic.AtomicBoolean(true)
+  /** The folder of the clone this view was last told of for its thread: where a press of `Start after clone` is kept. */
+  @Volatile private var cloneFolder: String? = null
+
   // The first read can load the transcript from its file under the store's lock: not in the constructor, which runs on
   // the UI thread. Until it is done the tab shows its empty ground.
   private val _state = MutableStateFlow(loadingChatState(agentName, modes))
@@ -296,11 +304,23 @@ class ChatViewModel(
       decideFirstSteps()
       refresh()
     }
+    // `Added just now` moves with the clock: drawn again when what it says changes next.
+    scope.launch {
+      while (true) {
+        val at = addedAt
+        if (at == null) delay(ADDED_LOOK_MS)
+        else {
+          delay(j3.projects.addedChangesIn(at, System.currentTimeMillis()))
+          if (_state.value.firstSteps?.added != null) refresh()
+        }
+      }
+    }
     // The clone of the folder: drawn as it goes, and taken when it is done.
     scope.launch {
       cloneTabs.state.collect { clones ->
         refresh()
         val clone = store.get(threadId)?.let { clones[it.projectPath.trimEnd('/')] }
+        if (clone != null) cloneFolder = clone.folder
         if (clone?.done == true) launch(rowQueue) { afterClone(clone) }
       }
     }
@@ -492,7 +512,7 @@ class ChatViewModel(
   private val deliveries = Dispatchers.IO.limitedParallelism(1)
 
   @OptIn(DelicateCoroutinesApi::class)
-  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean): Boolean {
+  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean, ifDraft: Long? = null): Boolean {
     // A thread that could not be read takes no message: the user has not seen what it holds.
     if (_state.value.readProblem != null) return false
     // A thread whose agent is gone takes no message: nobody would answer.
@@ -509,7 +529,7 @@ class ChatViewModel(
       GlobalScope.launch(deliveries) { deliverNow(text, attachments, steer = true) }
       return true
     }
-    return deliverNow(text, attachments, steer = false)
+    return deliverNow(text, attachments, steer = false, ifDraft = ifDraft)
   }
 
   private fun missingAgentNow(): Boolean {
@@ -518,11 +538,14 @@ class ChatViewModel(
   }
 
   /** False when the session took nothing: the thread was settled or deleted in this moment, and what was typed is the caller's to keep. */
-  private fun deliverNow(text: String, attachments: List<Attachment>, steer: Boolean): Boolean {
+  private fun deliverNow(text: String, attachments: List<Attachment>, steer: Boolean, ifDraft: Long? = null): Boolean {
+    // A message that leaves by itself is the writing [ifDraft] of the prompt: typed on since, it does not leave.
+    if (ifDraft != null && synchronized(draftLock) { draftNumber != ifDraft }) return false
     // The comments that wait go with the message: promised to it, formatted into it, and cleared when the agent has it.
     val sent = j3.review.sendPending(session, comments, threadId, text, attachments, steer)
-    // The session has the message from here on; what was typed is no longer a draft.
-    if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) flushDraft("")
+    // The session has the message from here on; what was typed is no longer a draft. After a message that left by
+    // itself, only the writing that was sent is cleared: words typed while it left stay.
+    if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) { if (ifDraft == null) flushDraft("") else clearDraftIf(ifDraft) }
     // The project has its first thread: the first steps go, for good.
     if (sent != j3.review.Sent.NOTHING && noThreadYet) {
       noThreadYet = false
@@ -1022,13 +1045,50 @@ class ChatViewModel(
     decideFirstSteps()
     refresh()
     // Once for the clone, whatever number of tabs of the folder are open.
-    if (!cloneTabs.claimStart(clone.folder, threadId)) return
+    // Only a tab that is still open starts: asked in the step that claims.
+    if (!cloneTabs.claimStart(clone.folder, threadId) { open.get() }) return
     // In this checkout, with what the box holds.
     applyRowChange(reload = false) { now -> if (now.wantsWorktree) RowChange({ it.copy(wantsWorktree = false, baseBranch = null) }) else null }
-    // What the box holds now: the newest the view was told, written to the disk or not yet.
-    val draft = synchronized(draftLock) { unsavedDraft?.second ?: draftSeen } ?: fullDraft()
+    // What the box holds now: the newest the view was told, written to the disk or not yet, and which writing it is.
+    val (revision, known) = draftNow()
+    val draft = known ?: fullDraft()
     if (draft.text.isBlank() && draft.attachments.isEmpty()) return
-    if (send(draft.text, draft.attachments)) ComposerRequests.type(threadId, "")
+    // Sent only if nothing was typed since that reading; the box is emptied only if it still holds what was sent.
+    if (startWith(revision, draft)) ComposerRequests.clearSent(threadId, draft)
+  }
+
+  /**
+   * The tab of this view closed. Its press of `Start after clone` is taken back, and from now on it claims no start:
+   * a clone that ends later starts nothing for a tab nobody looks at, and the prompt stays a draft.
+   */
+  fun closed() {
+    open.set(false)
+    cloneFolder?.let { cloneTabs.revokeStart(it, threadId) }
+  }
+
+  /** The prompt as this view knows it now, and which writing of it that is: one reading. Null when this view has seen none. */
+  internal fun draftNow(): Pair<Long, Draft?> = synchronized(draftLock) { draftNumber to (unsavedDraft?.second ?: draftSeen) }
+
+  /**
+   * Sends [draft], which was read as the writing [revision], as the message that starts the thread by itself. Only
+   * if nothing was typed since: the start sends what the user saw, and words typed after that cancel it and stay.
+   */
+  internal fun startWith(revision: Long, draft: Draft): Boolean = deliver(draft.text, draft.attachments, steer = false, ifDraft = revision)
+
+  /**
+   * Empties the draft, only if it is still the writing [revision]: what was typed after a message left by itself is
+   * not wiped. Null when nothing was cleared.
+   */
+  @OptIn(DelicateCoroutinesApi::class)
+  internal fun clearDraftIf(revision: Long): Job? {
+    val empty = Draft("", emptyList())
+    val number = synchronized(draftLock) {
+      if (draftNumber != revision) return null
+      unsavedDraft = null
+      draftSeen = empty
+      ++draftNumber
+    }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty) }
   }
 
   /** Answers the agent's open question. Null [answers] dismiss it without an answer. */

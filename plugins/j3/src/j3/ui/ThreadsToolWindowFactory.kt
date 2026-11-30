@@ -362,6 +362,24 @@ internal class ThreadsController(private val project: Project, private val scope
     },
   )
 
+  /**
+   * A project added or cloned: its tab opens and the chooser moves in one step, only while both are as they were
+   * when the user asked ([j3.projects.FirstOpener]).
+   */
+  private val firstOpener = j3.projects.FirstOpener(
+    chooser, { project.service<ThreadPanelController>().tabChanges() }, firstTab, front = { visibleId() },
+    picked = { choicesChanged() },
+  )
+
+  /** The thread list and the chooser's entries are read again; the entries off the UI thread. */
+  private fun choicesChanged() {
+    refresh()
+    scope.launch(Dispatchers.IO) { _choices.value = readChoices() }
+  }
+
+  /** What opening the tab of a clone left, by the clone's folder: for the end of that clone. */
+  private val cloneShown = java.util.concurrent.ConcurrentHashMap<String, j3.projects.FirstOpener.Shown>()
+
   /** An empty thread in [folder] with what a new thread starts with; in this checkout. Not on the UI thread. */
   private suspend fun createThreadIn(folder: String): j3.threads.J3Thread {
     val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
@@ -435,6 +453,9 @@ internal class ThreadsController(private val project: Project, private val scope
     // One clone at a time: the tab of the one that runs is not taken over.
     if (cloner.notice.value?.let { it.problem == null } == true) return false
     val folder = target.folder.toString()
+    // The chooser and the tab in front as they are at the ask: a pick or a tab change made meanwhile wins over this tab.
+    val asked = firstOpener.asked()
+    cloneShown.remove(folder)
     cloneCommandUsed = command
     // Said before the clone can say anything; taken back when it does not start.
     cloneTabs.begin(folder, target.url)
@@ -445,7 +466,8 @@ internal class ThreadsController(private val project: Project, private val scope
       J3Projects().add(done.toString())
       project.service<RootAttacher>().sync()
       cloneTabs.done(folder)
-      showProject(done.toString(), bring = false)
+      // The chooser is set again only while it is as the opening of the tab left it; the list knows the project either way.
+      if (cloneShown.remove(folder)?.let { firstOpener.again(done.toString(), it) } != true) choicesChanged()
     }
     if (!started) {
       cloneTabs.failed(folder, "Another repository is being cloned.")
@@ -454,8 +476,8 @@ internal class ThreadsController(private val project: Project, private val scope
     // The tab opens at once: the prompt can be written while the clone runs.
     scope.launch(Dispatchers.IO) {
       firstSteps.added(folder)
-      withContext(Dispatchers.EDT) { showProject(folder, bring = false) }
-      firstTab.show(folder)
+      val shown = firstOpener.show(folder, asked)
+      if (shown != null) cloneShown[folder] = shown
     }
     return true
   }
@@ -474,14 +496,15 @@ internal class ThreadsController(private val project: Project, private val scope
    * UI's; the project list is a file, and the roots ask the file system: this is done off the UI thread.
    */
   fun addFolder(folder: String) {
+    // The chooser and the tab in front as they are at the ask: a pick or a tab change made meanwhile wins over this tab.
+    val asked = firstOpener.asked()
     scope.launch(Dispatchers.IO) {
       J3Projects().add(folder)
       project.service<RootAttacher>().sync()
       val path = J3Projects.normalise(folder)
       firstSteps.added(path)
-      withContext(Dispatchers.EDT) { showProject(path, bring = false) }
-      // The new-thread tab of the project, with the caret in the prompt.
-      firstTab.show(path)
+      // The new-thread tab of the project, with the caret in the prompt, and the chooser on it: one step, or neither.
+      if (firstOpener.show(path, asked) == null) choicesChanged()
     }
   }
 

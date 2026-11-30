@@ -173,3 +173,24 @@ fun firstStepsInks(dark: Boolean): List<j3.ui.Ink> {
     j3.ui.Ink("box words", of(j3.ui.J3Palette.boxDim), of(j3.ui.J3Palette.hover)),
   )
 }
+
+/**
+ * What stands before the folder in the line under the head: that it is being cloned, that its clone failed or was
+ * cancelled ([clone]), or when it was [added]. Empty for a project j3 did not see being added.
+ */
+fun headLead(clone: j3.projects.CloneTabState?, added: String?): String = when {
+  clone?.problem == j3.projects.CLONE_CANCELLED -> "Clone cancelled · "
+  clone?.problem != null -> "Clone failed · "
+  clone != null -> "Cloning into "
+  added != null -> "$added · "
+  else -> ""
+}
+
+/** The outline of the box of the prompt: the accent while the caret is in it ([focused]); null for the quiet line of the theme. */
+fun boxOutline(focused: Boolean): j3.ui.Shade? = if (focused) j3.ui.J3Palette.accent else null
+
+/**
+ * What the box holds after a message that left by itself, when it held [box] and [sent] was sent: empty when it
+ * still holds what was sent, and null, nothing to change, when the user typed on since.
+ */
+fun boxAfterSent(box: String, sent: String): String? = if (box == sent) "" else null

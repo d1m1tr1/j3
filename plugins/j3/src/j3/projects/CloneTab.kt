@@ -66,18 +66,33 @@ class CloneTabs {
   /** The clone failed for [reason]: the thread does not start by itself any more. */
   fun failed(folder: String, reason: String) = change(folder) { it.copy(problem = safeLine(reason), startAfter = false, progress = null) }
 
-  /** Presses or releases `Start after clone`. Only while the clone runs: after it is done or failed there is nothing to wait for. */
-  fun setStartAfter(folder: String, on: Boolean, by: String? = null) = change(folder) { if (it.problem == null && !it.done) it.copy(startAfter = on, startBy = if (on) by else null) else it }
+  /**
+   * Presses or releases `Start after clone` in the tab of the thread [by]. Only while the clone runs: after it is
+   * done or failed there is nothing to wait for. A press makes [by] the one that starts. A release counts only from
+   * the tab that owns the press.
+   */
+  fun setStartAfter(folder: String, on: Boolean, by: String? = null) = change(folder) {
+    when {
+      it.problem != null || it.done -> it
+      on -> it.copy(startAfter = true, startBy = by)
+      by != null && it.startBy != null && it.startBy != by -> it
+      else -> it.copy(startAfter = false, startBy = null)
+    }
+  }
+
+  /** The tab of [threadId] closed: its press of `Start after clone` is taken back. The press of another tab stays. */
+  fun revokeStart(folder: String, threadId: String) = change(folder.trimEnd('/')) { if (it.startBy == threadId) it.copy(startAfter = false, startBy = null) else it }
 
   /**
-   * Whether the thread of the finished clone into [folder] is to start now: true once, for the first tab that asks,
-   * when the clone is done and `Start after clone` was on. A second tab of the same folder gets false.
+   * Whether the thread of the finished clone into [folder] is to start now: true once, for the tab that pressed,
+   * when the clone is done, `Start after clone` was on, and that tab is still [open], asked in this same step. A tab
+   * that closed gets false, and its press is over. A second tab of the same folder gets false.
    */
-  fun claimStart(folder: String, threadId: String): Boolean = synchronized(lock) {
+  fun claimStart(folder: String, threadId: String, open: () -> Boolean = { true }): Boolean = synchronized(lock) {
     val now = _state.value[folder] ?: return false
     if (!now.done || !now.startAfter || now.startBy != threadId) return false
     _state.value += folder to now.copy(startAfter = false)
-    true
+    open()
   }
 
   /** Nothing more to say about the clone into [folder]. */
@@ -90,11 +105,43 @@ class CloneTabs {
 }
 
 
+/** Whether `Start after clone` is pressed in the tab of [threadId]: only the tab that owns the press shows it. */
+fun startPressedIn(clone: CloneTabState, threadId: String): Boolean = clone.startAfter && clone.startBy == threadId
+
 private val CREDENTIALS = Regex("""([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@""")
 private val TOKEN = Regex("""[A-Za-z0-9_\-]{32,}""")
 
+/** A name that says its value is a credential: `token`, `access_token`, `api_key`, `client_secret`, `Authorization`. */
+private const val SECRET_NAME = """[A-Za-z0-9_.-]*(?:token|password|passwd|secret|key|authorization|credential)[A-Za-z0-9_.-]*"""
+private val QUERY_VALUE = Regex("""([?&]$SECRET_NAME=)[^&\s'"]*""", RegexOption.IGNORE_CASE)
+private val AUTHORIZATION = Regex("""(\bauthorization\s*[:=]\s*)(?:[A-Za-z]+\s+)?\S+""", RegexOption.IGNORE_CASE)
+private val FIELD_VALUE = Regex("""(\b$SECRET_NAME\s*[:=]\s*)[^\s&'"]+""", RegexOption.IGNORE_CASE)
+private val WORD_VALUE = Regex("""(\b(?:access_token|token|password|passwd|secret)\s+)(\S+)""", RegexOption.IGNORE_CASE)
+
+/** What git itself says after `password` or `token`: these words are no credential and stay. */
+private val ORDINARY = setOf(
+  "authentication", "is", "was", "has", "have", "had", "for", "not", "required", "expired", "invalid", "or", "and", "the", "a", "an", "to", "in", "of",
+  "on", "with", "that", "this", "does", "did", "could", "cannot", "can", "may", "must", "should", "will", "be", "been", "are", "were", "verification",
+  "helper", "prompt", "prompts", "file", "manager", "store", "type", "mismatch", "incorrect", "wrong", "rejected", "refused", "denied", "missing",
+  "changed", "at", "from", "by", "if", "when", "it", "no", "provided", "given", "supplied", "entered", "access", "based", "field", "value", "failed",
+  "…",
+)
+
 /**
- * A line of git as it may be shown: the user and password of an address are cut out, and anything as long as a token
- * is. git prints the address it was given in its errors, and an error may quote what a server said.
+ * A line of git as it may be shown. Cut out: the user and password of an address; the value of a field or of a part
+ * of an address's query whose name says credential (`token`, `password`, `secret`, `key`, `access_token`,
+ * `authorization` and names that hold one of them), whatever its length; the word after `token`, `password` or
+ * `secret` unless it is one of git's own ordinary words; and anything as long as a token. git prints the address it
+ * was given in its errors, and an error may quote what a server said.
  */
-fun safeLine(text: String): String = TOKEN.replace(CREDENTIALS.replace(text) { it.groupValues[1] + "…@" }, "…")
+fun safeLine(text: String): String {
+  var line = CREDENTIALS.replace(text) { it.groupValues[1] + "…@" }
+  line = QUERY_VALUE.replace(line) { it.groupValues[1] + "…" }
+  line = AUTHORIZATION.replace(line) { it.groupValues[1] + "…" }
+  line = FIELD_VALUE.replace(line) { it.groupValues[1] + "…" }
+  line = WORD_VALUE.replace(line) { found ->
+    val word = found.groupValues[2].trimEnd('.', ',', ':', ';', '!', '?', ')', '\'', '"').lowercase()
+    if (word in ORDINARY) found.value else found.groupValues[1] + "…"
+  }
+  return TOKEN.replace(line, "…")
+}

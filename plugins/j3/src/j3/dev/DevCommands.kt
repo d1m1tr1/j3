@@ -2135,7 +2135,8 @@ internal class DevCommands : ProjectActivity {
     controller.setStartAfterClone(target.folder.toString(), true, cloneId)
     delay(1500)
     val running = controller.cloneTabs.of(target.folder.toString())
-    said += ("j3 dev added clone: started=$started tabs=${tabsOf(target.folder)} progress='${running?.progress?.text}' startAfter=${running?.startAfter} foot='${controller.clone.value?.text}'")
+    said += ("j3 dev added clone: started=$started tabs=${tabsOf(target.folder)} chooser='${controller.currentProjectName()}' progress='${running?.progress?.text}' startAfter=${running?.startAfter} " +
+             "pressedHere=${running?.let { j3.projects.startPressedIn(it, cloneId) }} pressedElsewhere=${running?.let { j3.projects.startPressedIn(it, "another") }} foot='${controller.clone.value?.text}'")
     frameTab(project, "added-clone", say = false)
     // Released before the end: nothing starts.
     controller.setStartAfterClone(target.folder.toString(), false)
@@ -2154,7 +2155,7 @@ internal class DevCommands : ProjectActivity {
     withTimeoutOrNull(20_000) { while (controller.cloneTabs.of(broken.folder.toString())?.problem == null) delay(200) }
     delay(1500)
     val failed = controller.cloneTabs.of(broken.folder.toString())
-    said += ("j3 dev added clone-failed: problem='${failed?.problem}' startAfter=${failed?.startAfter} items=${sessions.store.transcript(brokenId).size} " +
+    said += ("j3 dev added clone-failed: head='${j3.ui.chat.headLead(failed, null)}' problem='${failed?.problem}' startAfter=${failed?.startAfter} items=${sessions.store.transcript(brokenId).size} " +
              "draft='${j3.ui.chat.Drafts().readDraft(brokenId).text}'")
     frameTab(project, "added-failed", say = false)
     for (line in said) LOG.info(line)
