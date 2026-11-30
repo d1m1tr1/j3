@@ -86,14 +86,14 @@ class CloneTabs {
 
   /**
    * Whether the thread of the finished clone into [folder] is to start now: true once, for the tab that pressed,
-   * when the clone is done, `Start after clone` was on, and that tab is still [open], asked in this same step. A tab
-   * that closed gets false, and its press is over. A second tab of the same folder gets false.
+   * when the clone is done and `Start after clone` was on. A second tab of the same folder gets false. Whether the
+   * tab is still open is the caller's to hold in the same step: it asks from inside its gate.
    */
-  fun claimStart(folder: String, threadId: String, open: () -> Boolean = { true }): Boolean = synchronized(lock) {
+  fun claimStart(folder: String, threadId: String): Boolean = synchronized(lock) {
     val now = _state.value[folder] ?: return false
     if (!now.done || !now.startAfter || now.startBy != threadId) return false
     _state.value += folder to now.copy(startAfter = false)
-    open()
+    true
   }
 
   /** Nothing more to say about the clone into [folder]. */

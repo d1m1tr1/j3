@@ -245,18 +245,21 @@ class ChatViewModel(
   // The draft: what was typed last and is not on disk yet, numbered so that writes can be told apart by age.
   private val draftLock = Any()
   private val draftWriteLock = Any()
-  /** Held while a message is handed to the session: see [deliverNow]. Never taken while [draftLock] is held. */
-  private val sendLock = Any()
   private var draftNumber = 0L
   private var draftWritten = 0L
   private var unsavedDraft: Pair<Long, Draft>? = null
   private var draftWriteWaiting = false
   /** The draft this view last read from the disk or handed over to be written; null before either. */
   private var draftSeen: Draft? = null
+  /** The writing the box was last known to hold, and its number: what a press of Send sends. Null when the box has a new one. */
+  private var boxSeen: Pair<Long, Draft>? = null
   private val pasteNumber = java.util.concurrent.atomic.AtomicInteger()
 
-  /** False once the tab of this view closed ([closed]). Declared before the listeners below: the clone's reads it. */
-  private val open = java.util.concurrent.atomic.AtomicBoolean(true)
+  /**
+   * Every writing of the prompt leaves through here: a press of Send, and a start by itself. Never taken while
+   * [draftLock] is held. Declared before the listeners below: the clone's uses it.
+   */
+  private val gate = SubmitGate { synchronized(draftLock) { draftNumber } }
   /** The folder of the clone this view was last told of for its thread: where a press of `Start after clone` is kept. */
   @Volatile private var cloneFolder: String? = null
 
@@ -498,15 +501,40 @@ class ChatViewModel(
 
   /**
    * Sends [text] together with the review comments collected so far; comments alone are enough to send. While a turn
-   * is running the message waits behind it.
+   * is running the message waits behind it. True also when this writing of the box left by itself a moment before:
+   * it is sent, and not a second time.
    */
-  fun send(text: String, attachments: List<Attachment> = emptyList()): Boolean = deliver(text, attachments, steer = false)
+  fun send(text: String, attachments: List<Attachment> = emptyList()): Boolean = pressed(text, attachments, steer = false)
 
   /**
    * Hands [text] to the agent now, into the turn it is in, with the review comments collected so far. If the agent
    * does not take it (no turn running any more, an agent that cannot be steered), it is sent as [send] would.
    */
-  fun steer(text: String, attachments: List<Attachment> = emptyList()): Boolean = deliver(text, attachments, steer = true)
+  fun steer(text: String, attachments: List<Attachment> = emptyList()): Boolean = pressed(text, attachments, steer = true)
+
+  private fun pressed(text: String, attachments: List<Attachment>, steer: Boolean): Boolean =
+    when (deliver(text, attachments, steer, boxWriting(Draft(text, attachments)), byItself = false)) {
+      Passed.SENT, Passed.ALREADY_SENT -> true
+      Passed.NOT_CURRENT -> {
+        // The box holds something this view was not told: the next press sends it as a new writing.
+        synchronized(draftLock) { boxSeen = null }
+        false
+      }
+      Passed.NOTHING, Passed.CLOSED -> false
+    }
+
+  /**
+   * Which writing [inBox] is: the one the box was last known to hold, or a new one when the box moved on and this
+   * view was not told yet. The box tells of a change a moment after it.
+   */
+  private fun boxWriting(inBox: Draft): Long = synchronized(draftLock) {
+    boxSeen?.takeIf { it.second == inBox }?.first ?: (++draftNumber).also { number ->
+      boxSeen = number to inBox
+      draftSeen = inBox
+      // A write that waits carries this writing.
+      if (unsavedDraft != null) unsavedDraft = number to inBox
+    }
+  }
 
   /** What the user does with the note about a limit happens in the order it was pressed, off the caller's thread. */
   private val limitActions = Dispatchers.IO.limitedParallelism(1)
@@ -514,47 +542,72 @@ class ChatViewModel(
   /** Messages leave in the order they were handed in, off the caller's thread. */
   private val deliveries = Dispatchers.IO.limitedParallelism(1)
 
+  /**
+   * Passes the writing [seen] of the prompt through the [gate]. [byItself] is a start nobody pressed for. [admit] is
+   * asked in the gate, before anything is handed over.
+   */
   @OptIn(DelicateCoroutinesApi::class)
-  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean, ifDraft: Long? = null): Boolean {
+  private fun deliver(text: String, attachments: List<Attachment>, steer: Boolean, seen: Long, byItself: Boolean, admit: () -> Boolean = { true }): Passed {
     // A thread that could not be read takes no message: the user has not seen what it holds.
-    if (_state.value.readProblem != null) return false
+    if (_state.value.readProblem != null) return Passed.NOTHING
     // A thread whose agent is gone takes no message: nobody would answer.
-    if (missingAgentNow()) return false
+    if (missingAgentNow()) return Passed.NOTHING
     // A thread whose folder a clone is still making takes none: there is no folder to start the agent in.
-    if (store.get(threadId)?.let { cloneOf(it.projectPath) } != null) return false
+    if (store.get(threadId)?.let { cloneOf(it.projectPath) } != null) return Passed.NOTHING
     // A settled or deleted thread takes none either: the caller keeps what was typed, and nothing is cleared.
-    if (store.get(threadId).let { it == null || it.state == ThreadState.SETTLED }) return false
-    if (steer) {
-      // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
-      flushDraft("")
-      // Steering asks the agent and waits for its answer, and reads the comments from disk first: none of that on
-      // the caller's thread. Not in this view's scope either: the tab may close before the agent has answered.
-      GlobalScope.launch(deliveries) { deliverNow(text, attachments, steer = true) }
-      return true
+    if (store.get(threadId).let { it == null || it.state == ThreadState.SETTLED }) return Passed.NOTHING
+    // The comments that wait go with the message. Their files are read here, before the gate. A steered message
+    // reads them when it leaves.
+    val taken = if (steer) null else j3.review.takePending(comments, threadId)
+    var handed = false
+    val afterwards = ArrayList<() -> Unit>()
+    val passed = try {
+      beforeSubmit?.invoke()
+      gate.submit(seen) {
+        whileSubmitting?.invoke()
+        if (!admit()) false
+        else if (steer) {
+          // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
+          clearDraft()
+          // Steering asks the agent and waits for its answer, and reads the comments from disk first: none of that
+          // in the gate. Not in this view's scope either: the tab may close before the agent has answered.
+          GlobalScope.launch(deliveries) { j3.review.sendPending(session, comments, threadId, text, attachments, steer = true) }
+          true
+        }
+        else {
+          handed = true
+          handOver(text, attachments, taken!!, seen, byItself) { afterwards += it }
+        }
+      }
     }
-    return deliverNow(text, attachments, steer = false, ifDraft = ifDraft)
+    finally {
+      // Not handed over: the comments wait for the next message.
+      if (!handed && taken != null) j3.review.giveBack(comments, taken)
+    }
+    afterwards.forEach { it() }
+    return passed
   }
+
+  /** For tests: runs after a message was checked and before it reaches the gate. */
+  internal var beforeSubmit: (() -> Unit)? = null
+
+  /** For tests: runs in the gate, before the message is handed over. */
+  internal var whileSubmitting: (() -> Unit)? = null
 
   private fun missingAgentNow(): Boolean {
     val agents = allAgents()
     return agents.isNotEmpty() && store.get(threadId)?.let { thread -> agents.none { it.id == thread.agentId } } == true
   }
 
-  /** False when the session took nothing: the thread was settled or deleted in this moment, and what was typed is the caller's to keep. */
-  private fun deliverNow(text: String, attachments: List<Attachment>, steer: Boolean, ifDraft: Long? = null): Boolean {
-    // One message at a time leaves this view: a press of Send and a start by itself never both go with the same words.
-    return synchronized(sendLock) { deliverLocked(text, attachments, steer, ifDraft) }
-  }
-
-  private fun deliverLocked(text: String, attachments: List<Attachment>, steer: Boolean, ifDraft: Long?): Boolean {
-    // A message that leaves by itself is the writing [ifDraft] of the prompt: typed on or sent since, it does not
-    // leave. Nor does it for a tab that closed after it claimed the start.
-    if (ifDraft != null && (!open.get() || synchronized(draftLock) { draftNumber != ifDraft })) return false
-    // The comments that wait go with the message: promised to it, formatted into it, and cleared when the agent has it.
-    val sent = j3.review.sendPending(session, comments, threadId, text, attachments, steer)
+  /**
+   * Hands the message to the session, in the gate. False when the session took nothing: the thread was settled or
+   * deleted in this moment, and what was typed is the caller's to keep. File work goes to [later].
+   */
+  private fun handOver(text: String, attachments: List<Attachment>, taken: j3.review.TakenComments, seen: Long, byItself: Boolean, later: (() -> Unit) -> Unit): Boolean {
+    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later)
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
     // itself, only the writing that was sent is cleared: words typed while it left stay.
-    if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) { if (ifDraft == null) flushDraft("") else clearDraftIf(ifDraft) }
+    if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) { if (byItself) clearDraftIf(seen) else clearDraft() }
     // The project has its first thread: the first steps go, for good.
     if (sent != j3.review.Sent.NOTHING && noThreadYet) {
       noThreadYet = false
@@ -569,7 +622,12 @@ class ChatViewModel(
   fun draft(): String = fullDraft().text
 
   /** What was left in this thread's box the last time, attachments included. Reads a file: not for the UI thread. */
-  fun fullDraft(): Draft = drafts.readDraft(threadId).also { synchronized(draftLock) { draftSeen = it } }
+  fun fullDraft(): Draft = drafts.readDraft(threadId).also {
+    synchronized(draftLock) {
+      draftSeen = it
+      boxSeen = draftNumber to it
+    }
+  }
 
   /**
    * Notes [text] and [attachments] as the draft. It reaches the disk within half a second, however fast the user
@@ -580,6 +638,7 @@ class ChatViewModel(
     synchronized(draftLock) {
       unsavedDraft = ++draftNumber to draft
       draftSeen = draft
+      boxSeen = draftNumber to draft
       if (draftWriteWaiting) return
       draftWriteWaiting = true
     }
@@ -603,9 +662,22 @@ class ChatViewModel(
     val number = synchronized(draftLock) {
       unsavedDraft = null
       draftSeen = draft
-      ++draftNumber
+      (++draftNumber).also { boxSeen = it to draft }
     }
     return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, draft) }
+  }
+
+  /** The message left with a press: the draft is empty, and what the box holds next is a new writing. */
+  @OptIn(DelicateCoroutinesApi::class)
+  private fun clearDraft(): Job {
+    val empty = Draft()
+    val number = synchronized(draftLock) {
+      unsavedDraft = null
+      draftSeen = empty
+      boxSeen = null
+      ++draftNumber
+    }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty) }
   }
 
   /**
@@ -1053,25 +1125,32 @@ class ChatViewModel(
     tidyRow()
     decideFirstSteps()
     refresh()
-    // Once for the clone, whatever number of tabs of the folder are open.
-    // Only a tab that is still open starts: asked in the step that claims.
-    if (!cloneTabs.claimStart(clone.folder, threadId) { open.get() }) return
-    // In this checkout, with what the box holds.
-    applyRowChange(reload = false) { now -> if (now.wantsWorktree) RowChange({ it.copy(wantsWorktree = false, baseBranch = null) }) else null }
+    // Only the tab that pressed starts. Asked again in the gate, where the press is taken.
+    if (cloneTabs.of(clone.folder)?.let { j3.projects.startPressedIn(it, threadId) } != true) return
     // What the box holds now: the newest the view was told, written to the disk or not yet, and which writing it is.
     val (revision, known) = draftNow()
-    val draft = known ?: fullDraft()
-    if (draft.text.isBlank() && draft.attachments.isEmpty()) return
+    val draft = known ?: drafts.readDraft(threadId)
+    val started = startWith(revision, draft) {
+      // Once for the clone, whatever number of tabs of the folder are open.
+      if (!cloneTabs.claimStart(clone.folder, threadId) || draft.isEmpty) false
+      else {
+        // In this checkout, with what the box holds.
+        applyRowChange(reload = false) { now -> if (now.wantsWorktree) RowChange({ it.copy(wantsWorktree = false, baseBranch = null) }) else null }
+        true
+      }
+    }
     // Sent only if nothing was typed since that reading; the box is emptied only if it still holds what was sent.
-    if (startWith(revision, draft)) ComposerRequests.clearSent(threadId, draft)
+    if (started) ComposerRequests.clearSent(threadId, draft)
+    // A start that did not happen is over: the press does not wait for another clone.
+    else cloneTabs.revokeStart(clone.folder, threadId)
   }
 
   /**
-   * The tab of this view closed. Its press of `Start after clone` is taken back, and from now on it claims no start:
-   * a clone that ends later starts nothing for a tab nobody looks at, and the prompt stays a draft.
+   * The tab of this view closed. From now on nothing leaves it: a clone that ends later starts nothing for a tab
+   * nobody looks at, and the prompt stays a draft. Its press of `Start after clone` is taken back.
    */
   fun closed() {
-    open.set(false)
+    gate.close()
     cloneFolder?.let { cloneTabs.revokeStart(it, threadId) }
   }
 
@@ -1082,7 +1161,8 @@ class ChatViewModel(
    * Sends [draft], which was read as the writing [revision], as the message that starts the thread by itself. Only
    * if nothing was typed since: the start sends what the user saw, and words typed after that cancel it and stay.
    */
-  internal fun startWith(revision: Long, draft: Draft): Boolean = deliver(draft.text, draft.attachments, steer = false, ifDraft = revision)
+  internal fun startWith(revision: Long, draft: Draft, admit: () -> Boolean = { true }): Boolean =
+    deliver(draft.text, draft.attachments, steer = false, seen = revision, byItself = true, admit = admit) == Passed.SENT
 
   /**
    * Empties the draft, only if it is still the writing [revision]: what was typed after a message left by itself is

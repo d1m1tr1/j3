@@ -97,7 +97,7 @@ class CloneTabTest {
     tabs.revokeStart("/p/a", "t-a")
     assertEquals(CloneTabState("/p/a", "file:///a"), tabs.of("/p/a"))
     tabs.done("/p/a")
-    assertFalse(tabs.claimStart("/p/a", "t-a") { true })
+    assertFalse(tabs.claimStart("/p/a", "t-a"))
   }
 
   @Test
@@ -109,19 +109,7 @@ class CloneTabTest {
     tabs.revokeStart("/p/other", "t-a")
     assertTrue(tabs.of("/p/a")!!.startAfter)
     tabs.done("/p/a")
-    assertTrue(tabs.claimStart("/p/a", "t-a") { true })
-  }
-
-  @Test
-  fun `a start is claimed only by a tab that is open, asked in the step that claims`() {
-    val tabs = CloneTabs()
-    tabs.begin("/p/a", "file:///a")
-    tabs.setStartAfter("/p/a", true, by = "t-a")
-    tabs.done("/p/a")
-    // The tab closed and its press was not taken back in time: the claim itself refuses, and the press is over.
-    assertFalse(tabs.claimStart("/p/a", "t-a") { false })
-    assertFalse(tabs.of("/p/a")!!.startAfter)
-    assertFalse(tabs.claimStart("/p/a", "t-a") { true })
+    assertTrue(tabs.claimStart("/p/a", "t-a"))
   }
 
   @Test

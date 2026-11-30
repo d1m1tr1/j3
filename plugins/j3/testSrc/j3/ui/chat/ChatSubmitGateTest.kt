@@ -1,0 +1,179 @@
+package j3.ui.chat
+
+import j3.agents.AgentDefinitions
+import j3.agents.agentTest
+import j3.projects.CloneTabs
+import j3.projects.FirstSteps
+import j3.sessions.ThreadSession
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withTempHome
+import j3.worktrees.gitRepo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+
+/** A press of Send and a start by itself at the view: each order of the two, and a tab that closes meanwhile. */
+class ChatSubmitGateTest {
+  private class Fixture(val store: ThreadStore, val id: String, val model: ChatViewModel, val session: ThreadSession)
+
+  private fun fixture(background: CoroutineScope, home: Path, clone: CloneTabs = CloneTabs()): Fixture {
+    val app = gitRepo(home.toRealPath().resolve("app"))
+    val store = ThreadStore()
+    val id = store.create(app.toString(), "replay", null, "New thread").id
+    val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+    val model = ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background,
+                              firstSteps = FirstSteps(home.resolve("first-steps.json")), cloneTabs = clone).loaded()
+    return Fixture(store, id, model, session)
+  }
+
+  /** What the user said in the thread, once nothing runs and nothing waits. A second message would wait behind the first. */
+  private suspend fun Fixture.userMessages(): List<String> {
+    val waiting = session.queued.value.map { it.text }
+    val done = withTimeout(20_000) { model.state.first { s -> !s.running && s.queued.isEmpty() && s.items.lastOrNull() is TranscriptItem.AgentMessage } }
+    assertEquals(emptyList<String>(), waiting)
+    return done.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
+  }
+
+  /** Waits, without a sleep, until [thread] stands at a lock. */
+  private fun awaitBlocked(thread: Thread) {
+    val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+    while (thread.state != Thread.State.BLOCKED) {
+      check(System.nanoTime() < end) { "The thread did not reach the gate: ${thread.state}" }
+      Thread.onSpinWait()
+    }
+  }
+
+  @Test
+  fun `the tab closes between the check and the handing over, and nothing is sent`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      val checked = CountDownLatch(1)
+      val go = CountDownLatch(1)
+      // The start has looked at the thread and the prompt, and has not handed the message over.
+      f.model.beforeSubmit = { checked.countDown(); go.await() }
+      val started = AtomicBoolean(true)
+      val starter = thread(isDaemon = true) { started.set(f.model.startWith(revision, read!!)) }
+      assertTrue(checked.await(20, TimeUnit.SECONDS))
+      f.model.closed()
+      go.countDown()
+      starter.join()
+      assertFalse(started.get())
+      assertTrue(f.store.transcript(f.id).isEmpty())
+      assertNull(f.store.get(f.id)!!.sessionId)
+      assertEquals("count", f.model.draft())
+    }
+  }
+
+  @Test
+  fun `a start by itself and then a press of Send of the same words send one message`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      val inside = CountDownLatch(1)
+      val go = CountDownLatch(1)
+      val first = AtomicBoolean(true)
+      // Only the start waits in the gate: the press comes while it is there.
+      f.model.whileSubmitting = { if (first.getAndSet(false)) { inside.countDown(); go.await() } }
+      val started = AtomicBoolean(false)
+      val starter = thread(isDaemon = true) { started.set(f.model.startWith(revision, read!!)) }
+      assertTrue(inside.await(20, TimeUnit.SECONDS))
+      val sender = thread(isDaemon = true) { f.model.send("count") }
+      awaitBlocked(sender)
+      go.countDown()
+      starter.join()
+      sender.join()
+      assertTrue(started.get())
+      assertEquals(listOf("count"), f.userMessages())
+      assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+    }
+  }
+
+  @Test
+  fun `a press of Send and then a start by itself of the same words send one message`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      val inside = CountDownLatch(1)
+      val go = CountDownLatch(1)
+      val first = AtomicBoolean(true)
+      f.model.whileSubmitting = { if (first.getAndSet(false)) { inside.countDown(); go.await() } }
+      val sent = AtomicBoolean(false)
+      val sender = thread(isDaemon = true) { sent.set(f.model.send("count")) }
+      assertTrue(inside.await(20, TimeUnit.SECONDS))
+      val started = AtomicBoolean(true)
+      val starter = thread(isDaemon = true) { started.set(f.model.startWith(revision, read!!)) }
+      awaitBlocked(starter)
+      go.countDown()
+      sender.join()
+      starter.join()
+      assertTrue(sent.get())
+      assertFalse(started.get())
+      assertEquals(listOf("count"), f.userMessages())
+      assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+    }
+  }
+
+  @Test
+  fun `Send of what the box still holds after it left by itself sends nothing more, and the box is emptied`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("count").join()
+      val (revision, read) = f.model.draftNow()
+      assertTrue(f.model.startWith(revision, read!!))
+      // The box was not emptied yet: the press sends the writing that left already. It counts as sent.
+      assertTrue(f.model.send("count"))
+      assertEquals(listOf("count"), f.userMessages())
+      assertEquals(1, f.store.transcript(f.id).count { it is TranscriptItem.UserMessage })
+    }
+  }
+
+  @Test
+  fun `the same words typed again after a message are a new message`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      assertTrue(f.model.send("count"))
+      f.userMessages()
+      assertTrue(f.model.send("count"))
+      withTimeout(20_000) { f.model.state.first { s -> !s.running && s.items.count { it is TranscriptItem.UserMessage } == 2 } }
+    }
+  }
+
+  @Test
+  fun `a press that nothing took can be pressed again`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.flushDraft("  ").join()
+      assertFalse(f.model.send("  "))
+      assertFalse(f.model.send("  "))
+      f.model.saveDraft("count")
+      assertTrue(f.model.send("count"))
+      assertEquals(listOf("count"), f.userMessages())
+    }
+  }
+
+  @Test
+  fun `nothing is sent from a tab that closed`() = withTempHome { home ->
+    agentTest { background ->
+      val f = fixture(background, home)
+      f.model.closed()
+      assertFalse(f.model.send("count"))
+      assertFalse(f.model.steer("count"))
+      assertTrue(f.store.transcript(f.id).isEmpty())
+    }
+  }
+}

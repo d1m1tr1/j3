@@ -23,6 +23,25 @@ enum class Sent {
 // messages never get the same comments.
 private val takeLock = Any()
 
+/** The comments of a thread that were promised to one message: nobody else takes them until they are sent or given back. */
+class TakenComments internal constructor(internal val pending: List<ReviewComment>) {
+  internal val ids: List<String> get() = pending.map { it.id }
+}
+
+/**
+ * Takes the comments of [threadId] that wait, and promises them to one message. With [only] it takes just the
+ * comments of those ids. Hand the result to [sendTaken], or give the comments back with [giveBack]. Reads the
+ * comments from disk: not for the UI thread, and not while a lock of a view is held.
+ */
+fun takePending(comments: ReviewComments, threadId: String, only: Set<String>? = null): TakenComments =
+  // Comments already promised to a message that is on its way are not offered to this one.
+  synchronized(takeLock) {
+    TakenComments(comments.pending(threadId).filter { only == null || it.id in only }.also { found -> comments.reserve(found.map { it.id }) })
+  }
+
+/** The message of [taken] does not leave: its comments wait again. */
+fun giveBack(comments: ReviewComments, taken: TakenComments) = comments.release(taken.ids)
+
 /**
  * Sends [text] and [attachments] to the thread [threadId] together with its review comments that wait, as one
  * message. With [only] it takes just the comments of those ids, and leaves the others waiting. Comments alone are
@@ -37,13 +56,20 @@ private val takeLock = Any()
 fun sendPending(
   session: ThreadSession, comments: ReviewComments, threadId: String, text: String, attachments: List<Attachment> = emptyList(),
   steer: Boolean = false, only: Set<String>? = null,
+): Sent = sendTaken(session, comments, threadId, takePending(comments, threadId, only), text, attachments, steer)
+
+/**
+ * [sendPending] with the comments [taken] before. Reads no file. Whatever comes of it, the promise of [taken] is
+ * settled here. With [later], the file work that is due at once is handed to it and not done here: the caller runs
+ * it when it holds no lock.
+ */
+fun sendTaken(
+  session: ThreadSession, comments: ReviewComments, threadId: String, taken: TakenComments, text: String, attachments: List<Attachment> = emptyList(),
+  steer: Boolean = false, later: ((() -> Unit) -> Unit)? = null,
 ): Sent {
-  // Comments already promised to a message that is on its way are not offered to this one.
-  val pending = synchronized(takeLock) {
-    comments.pending(threadId).filter { only == null || it.id in only }.also { found -> comments.reserve(found.map { it.id }) }
-  }
+  val pending = taken.pending
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return Sent.NOTHING
-  val ids = pending.map { it.id }
+  val ids = taken.ids
   val message = Message(formatReview(pending, text), attachments)
   // The session says whether the message is waiting or going out. Whatever happens to the file, the promise ends
   // there: a comment that could not be deleted shows up again instead of staying hidden for good.
@@ -62,7 +88,7 @@ fun sendPending(
     return Sent.NOTHING
   }
   // Part of a waiting message from here on. If that message is removed, the comments went with it.
-  if (submitted.waiting) gone()
+  if (submitted.waiting) later?.invoke(gone) ?: gone()
   return if (submitted.waiting) Sent.WAITING else Sent.STARTED
 }
 
