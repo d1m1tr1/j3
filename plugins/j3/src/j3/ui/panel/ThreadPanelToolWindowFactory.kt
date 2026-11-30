@@ -282,6 +282,12 @@ internal class ThreadPanelController(private val project: Project, private val s
   /** True while a read of the folder of the thread in front has been going on for a while: what is shown is the last known state. */
   val refreshing: StateFlow<Boolean> = _refreshing
 
+  /**
+   * Counts the changes of the tab in front, of a thread's tab or any other, and the first look: a choice made before a
+   * change is told by it. Declared above the block below, whose listener uses it at once.
+   */
+  private val tabChanges = java.util.concurrent.atomic.AtomicLong()
+
   init {
     // The tab in front changes on the UI thread. This is made on any thread: the first one to ask for it makes it.
     // Listening and the first look are one step on the UI thread, so no change of tab falls between them.
@@ -309,6 +315,8 @@ internal class ThreadPanelController(private val project: Project, private val s
           tabThread.value = j3.ui.windows.threadAfterTabChange(tabThread.value, thread, event.newFile != null)
         }
       })
+      // The first look counts as a change: a tab changed before the listener was there is not missed.
+      tabChanges.incrementAndGet()
       val first = (FileEditorManager.getInstance(project).selectedFiles.firstOrNull() as? ThreadVirtualFile)?.threadId
       tabThread.value = first
       _visible.value = first
@@ -437,9 +445,6 @@ internal class ThreadPanelController(private val project: Project, private val s
    * after its tab is closed or another kind of tab is selected: this is "what the user can see", not "what the panel shows".
    */
   val visible: StateFlow<String?> = _visible
-
-  /** Counts the changes of the tab in front, of a thread's tab or any other: a choice made before a change is told by it. */
-  private val tabChanges = java.util.concurrent.atomic.AtomicLong()
 
   /** The number of changes of the tab in front so far ([tabChanges]). */
   fun tabChanges(): Long = tabChanges.get()
