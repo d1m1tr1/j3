@@ -274,9 +274,14 @@ internal fun runBarNotes(): List<String> = runButtons.toList().filter { it.isSho
 
 internal fun runBarChanged() {
   for (button in runButtons.toList()) {
-    if (button.isShowing) com.intellij.openapi.actionSystem.ActionToolbar.findToolbarBy(button)?.updateActionsAsync()
+    if (button.isShowing) com.intellij.openapi.actionSystem.ActionToolbar.findToolbarBy(button)?.let { runToolbars += it }
   }
+  // Also a bar whose widget is not drawn now: with no thread in front the widget is taken off its bar, and comes back with a thread.
+  for (bar in runToolbars.toList()) if (bar.component.isShowing) bar.updateActionsAsync()
 }
+
+/** The title bars that have drawn a run widget. Held weakly. */
+private val runToolbars: MutableSet<com.intellij.openapi.actionSystem.ActionToolbar> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
 /**
  * The run widget: the thread in front with a word for where it stands. Its popup lists the threads that need the
@@ -319,6 +324,7 @@ internal class J3RunWidgetAction : DumbAwareAction(), CustomComponentAction {
 
   override fun updateCustomComponent(component: JComponent, presentation: Presentation) {
     val button = component as? BarButton ?: return
+    com.intellij.openapi.actionSystem.ActionToolbar.findToolbarBy(button)?.let { runToolbars += it }
     val widget = presentation.getClientProperty(RUN)
     button.isVisible = widget != null
     if (widget == null) return
