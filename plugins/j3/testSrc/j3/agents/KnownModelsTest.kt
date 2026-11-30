@@ -52,6 +52,10 @@ class KnownModelsTest {
     assertEquals(Known(models, efforts), KnownModels(file).of("custom-1", command))
     // The file is the user's alone to read, as the file that holds the command is: the number says no more to anybody else than that file does.
     assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+    // A file that others could read, as an earlier version wrote it, is the user's alone again when the same list is kept once more.
+    Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"))
+    KnownModels(file).put("custom-1", command, models, efforts)
+    assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
     // No word of the command is in the file: only which command it was, as a number nobody reads the command from.
     val text = Files.readString(file)
     assertFalse("/opt/agent" in text || "work-profile-name" in text || "--profile" in text)

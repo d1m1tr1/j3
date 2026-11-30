@@ -145,7 +145,8 @@ private fun withoutQuotedValues(lines: List<String>): List<String> {
     // A value that nothing closed ends before a line that reads as a new field: one quote without its pair, far
     // above, does not take out all that follows.
     // Only a value that nothing closes: one whose quote closes further on is taken out up to that quote, whatever its lines read like.
-    if (open != null && closes[open]?.get(index) != true && NEW_FIELD.containsMatchIn(line)) open = null
+    // A line that names a credential and opens its value is a new field whatever comes later: its opening quote is not the end of the value before.
+    if (open != null && NEW_FIELD.containsMatchIn(line) && (closes[open]?.get(index) != true || NAMED_QUOTE.containsMatchIn(line) || NAME_AT_END.containsMatchIn(line))) open = null
     val quote = open
     if (quote != null) {
       val end = closingQuote(line, 0, quote)

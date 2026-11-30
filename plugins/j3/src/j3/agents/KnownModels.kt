@@ -55,6 +55,8 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
         // Kept for the next run too, under the fingerprint of the command: a list of another command takes its place.
         val entry = CustomEntry(fingerprint(command), known.models.map { Choice(it.id, it.label) }, known.efforts.map { Choice(it.id, it.label) })
         if (kept.custom[agentId] != entry) write(kept.copy(custom = kept.custom + (agentId to entry)))
+        // A file that an earlier version wrote for others to read too is the user's alone from here on.
+        else ownerOnly(file)
         return
       }
       val entry = Entry(known.models.map { Choice(it.id, it.label) }, known.efforts.map { Choice(it.id, it.label) })
@@ -107,12 +109,27 @@ class KnownModels(private val file: Path = J3Paths.home().resolve("agent-models.
       val temp = file.resolveSibling(file.fileName.toString() + ".tmp")
       Files.deleteIfExists(temp)
       // The user's alone to read, as the file that holds the commands is: the fingerprint of a command says no more to anybody else than that file does.
-      Files.createFile(temp, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")))
+      try {
+        Files.createFile(temp, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")))
+      }
+      catch (_: UnsupportedOperationException) {
+        // A disk that knows no such permissions: the file is written as that disk writes files.
+        Files.createFile(temp)
+      }
       Files.writeString(temp, json.encodeToString(Kept.serializer(), kept), java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)
       Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
     catch (_: java.io.IOException) {
       // A disk that refuses: the picker says the list comes once the agent has started.
+    }
+  }
+
+  /** Makes [path] readable and writable by the user alone, where the disk knows such permissions. A link is not followed. */
+  private fun ownerOnly(path: Path) {
+    try {
+      if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+    }
+    catch (_: Exception) {
     }
   }
 

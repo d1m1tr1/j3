@@ -93,6 +93,8 @@ class RunYourselfTest {
     // Only a value that nothing closes ends so. One whose quote closes further on is taken out up to that quote, also over a line that reads as a field.
     hidden("password=\"begin\nregion: s3cr3t-value\nend\" over", kept = "over")
     hidden("token: 'a\nkey=s3cr3t-value\nb' done", kept = "done")
+    // A quote that nothing closed does not take the opening quote of a later credential for its end.
+    hidden("token: \"was never closed\npassword=\"begin\ns3cr3t-value\nend\" over", kept = "over")
     // A quote that nothing closes, above the lines that are kept, does not blank them.
     val steps = (1..30).joinToString("\n") { "step$it: done" }
     assertEquals((11..30).joinToString("\n") { "step$it: done" }, runTail("the token: 'was never closed\n$steps"))
