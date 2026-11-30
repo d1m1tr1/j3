@@ -2923,7 +2923,8 @@ internal class DevCommands : ProjectActivity {
     val steps = listOf("Add a `TransferHandler` on the composer.", "Send both through `attach()`.", "Show a drop outline.", "Tests.").map { j3.agents.PlanEntry(it, false) }
     val width = 764
     val drawn = withContext(Dispatchers.EDT) {
-      fun sheet(content: @androidx.compose.runtime.Composable () -> Unit) = StatesSheet.compose(width, 1400) { p7lGround { content() } }
+      // With what a thread's tab gives its Markdown: the cards draw the agent's words as a message does.
+      fun sheet(content: @androidx.compose.runtime.Composable () -> Unit) = StatesSheet.compose(width, 1400) { j3.ui.chat.ProvideChatMarkdown { p7lGround { content() } } }
       listOf(
         "plan-card" to sheet { j3.ui.chat.PlanCardView(card(boardPlan), answerable = true) {} },
         "plan-answered" to sheet { j3.ui.chat.PlanCardView(card(boardPlan, chosen = "exit-plan-accept-edits"), answerable = true) {} },
@@ -4587,15 +4588,16 @@ internal class DevCommands : ProjectActivity {
     }
     delay(1000)
     val picture = runCatching { p7lTab(project, "p8a-setup") }.getOrNull()
+    val wasSwapped = swapped
     back = putBack(turn, worktree, moved, swapped)
-    swapped = false
+    if (back) swapped = false
     withContext(Dispatchers.IO) {
       runCatching {
         val from = J3Paths.home().resolve("p7l-p8a-setup.png")
         if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("p8a-setup.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
       }
     }
-    LOG.info("j3 dev p8a setup: picture=${picture != null} waited=[$waitLine] swapped=$swapped notRunNotice=${notices.any { it == j3.worktrees.setupNotRun("touch p8a-setup-ran", j3.worktrees.SetupResult(false, 0, j3.ui.panel.RUN_GONE, ran = false)) }} " +
+    LOG.info("j3 dev p8a setup: picture=${picture != null} waited=[$waitLine] swapped=$wasSwapped notRunNotice=${notices.any { it == j3.worktrees.setupNotRun("touch p8a-setup-ran", j3.worktrees.SetupResult(false, 0, j3.ui.panel.RUN_GONE, ran = false)) }} " +
              "doneNotice=${notices.any { it.startsWith("Setup: ") && it.endsWith("done.") }} markerInNewFolder=$inNew markerInOldFolder=$inOld runFilesLeft=$runFiles foldersPutBack=$back leftEmpty=${holders.isEmpty()}")
     }
     finally {

@@ -1683,6 +1683,13 @@ class ChatViewModel(
     return true
   }
 
+  /**
+   * The words typed in the message box answer the question [key]. True when the agent was given them: only then the
+   * box is emptied. False while the thread could not be read, and for a question that waits no longer.
+   */
+  suspend fun answerInWords(key: String, answers: Map<String, List<String>>): Boolean =
+    if (!_state.value.takesAnswers) false else withContext(Dispatchers.Default) { session.answerQuestion(key, answers) }
+
   /** `Answer and build`: see [ThreadSession.answerAndBuild]. False, and nothing done, while the thread could not be read. */
   fun answerAndBuild(key: String, answers: Map<String, List<String>>): Boolean {
     if (!_state.value.takesAnswers) return false

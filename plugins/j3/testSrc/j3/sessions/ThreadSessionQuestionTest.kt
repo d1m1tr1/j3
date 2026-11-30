@@ -171,6 +171,31 @@ class ThreadSessionQuestionTest {
   }
 
   @Test
+  fun `Answer and build does not answer when the agent did not take the mode`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val (turn, open) = planning(f, PermissionMode.AUTO_ACCEPT_EDITS)
+      // The agent refuses every switch of its mode from here on.
+      val probe = ReplayAgent.ModeProbe().also { it.refusal = "no such mode"; it.release.complete(Unit) }
+      ReplayAgent.modeProbes[f.thread().sessionId!!] = probe
+      try {
+        f.session.answerAndBuild(open.key, mapOf("question_0" to listOf("refuse")))
+        assertEquals(listOf("edits"), probe.asked.toList())
+        // The agent is where it was, in its plan mode: it was not given an answer to go on with.
+        assertFalse(f.questions().single().resolved)
+        assertTrue(f.messages().none { it.startsWith("You answered") })
+      }
+      finally {
+        ReplayAgent.modeProbes.remove(f.thread().sessionId!!)
+      }
+      // The question still waits, and an answer that is given reaches the agent and says so.
+      assertTrue(f.session.answerQuestion(open.key, mapOf("question_0" to listOf("refuse"))))
+      assertFalse(f.session.answerQuestion(open.key, mapOf("question_0" to listOf("refuse"))))
+      turn.join()
+    }
+  }
+
+  @Test
   fun `Answer and build in a thread that is not in Plan mode changes nothing and answers nothing`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

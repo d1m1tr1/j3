@@ -233,4 +233,45 @@ class QuestionPanelTest {
     assertEquals(null, ownWordsAnswer(targets, "all of them"))
     assertEquals(null, ownWordsAnswer(library.copy(freeTextId = null), "words"))
   }
+
+  @Test
+  fun `the line beside the chip is the question itself, and nothing the agent wrote is left out`() {
+    // As Claude's adapter sends one: a short name, and the question as what the field is about and as the message.
+    val folder = QuestionField("question_0", "Folder", "What should happen when someone drops a folder?", options = library.options)
+    assertEquals(QuestionHead("What should happen when someone drops a folder?", "Folder", emptyList()), questionHead("What should happen when someone drops a folder?", folder))
+    // A form of several: the words over the whole form stay, under the line.
+    assertEquals(QuestionHead("What should happen when someone drops a folder?", "Folder", listOf("Please answer the following questions.")), questionHead("Please answer the following questions.", folder))
+    // A field with a name only: that is the question. The agent's own words are said once.
+    assertEquals(QuestionHead("Which date library?", null, emptyList()), questionHead("Which date library?", library))
+    assertEquals(QuestionHead("Which date library?", null, listOf("Pick **one**.")), questionHead("Pick **one**.", library))
+    // No field at all: the agent's words. Marks are taken off the one line, so the words with their marks stay under it.
+    assertEquals(QuestionHead("Go on with the plan?", null, emptyList()), questionHead("Go on with the plan?", null))
+    // A question of more than one line is shown whole under its first line, once: no warning is lost.
+    val warned = "Which migration?\nDo not delete existing rows."
+    assertEquals(QuestionHead("Which migration?", null, listOf(warned)), questionHead(warned, library.copy(title = warned)))
+    assertEquals(QuestionHead("Which migration?", "Migration", listOf(warned)), questionHead(warned, library.copy(title = "Migration", description = warned)))
+    // An option's second line is one plain line only when it is one line.
+    assertTrue(oneLine("Simplest. The plan as written."))
+    assertFalse(oneLine("Fast migration\n**Deletes existing data.**"))
+    assertTrue(oneLine("\n one \n"))
+  }
+
+  @Test
+  fun `the message box answers a question only when nothing else would go with the message`() {
+    fun box(text: String = "use the clock", attachments: Int = 0, comments: Int = 0, selection: Boolean = false, pasting: Boolean = false, steer: Boolean = false) =
+      boxAnswers(library, 1, j3.permissions.PermissionMode.PLAN, text, attachments, comments, selection, pasting, steer)
+    assertEquals(mapOf("q0_custom" to listOf("use the clock")), box())
+    // A file, a review comment, lines of a file, a paste that is still made, a steer: that is a message, and it goes its own way.
+    assertEquals(null, box(attachments = 1))
+    assertEquals(null, box(comments = 1))
+    assertEquals(null, box(selection = true))
+    assertEquals(null, box(pasting = true))
+    assertEquals(null, box(steer = true))
+    // A command of the agent is no answer.
+    assertEquals(null, box(text = "/compact"))
+    assertEquals(null, box(text = " "))
+    // A form the box cannot answer.
+    assertEquals(null, boxAnswers(targets, 1, j3.permissions.PermissionMode.PLAN, "all", 0, 0, false, false, false))
+    assertEquals(null, boxAnswers(library, 2, j3.permissions.PermissionMode.PLAN, "all", 0, 0, false, false, false))
+  }
 }

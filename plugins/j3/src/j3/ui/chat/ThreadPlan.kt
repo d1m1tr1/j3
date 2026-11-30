@@ -58,15 +58,19 @@ private fun stepsOfText(text: String): List<PlanEntry> = text.lineSequence()
 fun threadPlan(items: List<TranscriptItem>): ThreadPlan? {
   val draft = planDrafts(items).lastOrNull { it.state == DraftState.OPEN || it.state == DraftState.APPROVED }
   val reviewAt = draft?.let { d -> items.indexOfFirst { it.key == d.key } } ?: -1
-  // A step list is the draft's when it is not older than the draft: it came after the review, or in the turn of the review.
-  val from = if (reviewAt < 0) 0 else items.subList(0, reviewAt).indexOfLast { it is TranscriptItem.UserMessage && !it.steer }.coerceAtLeast(0)
+  // A step list is the draft's when it is not older than the draft: it came after the review, or in the turn of the
+  // review and after the review of the draft before, whose list it would be.
+  val from = if (reviewAt < 0) 0 else items.subList(0, reviewAt).indexOfLast { item ->
+    (item is TranscriptItem.UserMessage && !item.steer) || (item is TranscriptItem.Permission && planCard(item, toolOf(items, item)) != null)
+  }.coerceAtLeast(0)
   val own = (items.subList(from, items.size).lastOrNull { it is TranscriptItem.Plan } as? TranscriptItem.Plan)?.entries.orEmpty()
   if (draft == null && own.isEmpty()) return null
   val review = draft?.takeIf { it.state == DraftState.OPEN }?.let { items[reviewAt] as? TranscriptItem.Permission }
   return ThreadPlan(draft, draft?.let { planTitle(it.text).first }, own.ifEmpty { draft?.let { stepsOfText(it.text) }.orEmpty() }, ticked = own.isNotEmpty(), review = review)
 }
 
-private val HEADING = Regex("^#{1,6}\\s+(.*?)\\s*#*\\s*$")
+/** A heading, with or without the marks that close it: those stand apart from the words, so `C#` keeps its `#`. */
+private val HEADING = Regex("^#{1,6}\\s+(.*?)(?:\\s+#+)?\\s*$")
 private val PLAN_WORD = Regex("^Plan:\\s*", RegexOption.IGNORE_CASE)
 
 /**

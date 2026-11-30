@@ -152,8 +152,10 @@ fun chatBlocks(items: List<TranscriptItem>, turnRunning: Boolean, planMode: Bool
   if (planMode) {
     // The step list of a thread that plans and has no review of a plan: one card, after the work that holds the newest list.
     val plan = threadPlan(items)
-    if (plan != null && plan.draft == null && plan.steps.isNotEmpty()) {
-      val list = items.last { it is TranscriptItem.Plan }
+    val list = items.lastOrNull { it is TranscriptItem.Plan }
+    // No review waits, and the newest list is the agent's own and newer than the draft: a plan that was approved earlier hides no new planning.
+    val newer = list != null && (plan?.draft == null || items.indexOf(list) > items.indexOfFirst { it.key == plan.draft.key })
+    if (plan != null && list != null && plan.review == null && plan.ticked && newer && plan.steps.isNotEmpty()) {
       val at = blocks.indexOfLast { it is ChatBlock.Activity && it.steps.any { step -> step.key == list.key } }
       if (at >= 0) blocks.add(at + 1, ChatBlock.PlanSteps("plan-steps:${list.key}", plan.steps))
     }

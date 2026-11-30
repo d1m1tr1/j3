@@ -78,6 +78,9 @@ class ThreadPlanTest {
     // A list of an earlier turn is older than the draft: the draft's own text is read.
     val older = listOf(user(1), steps(1, "Old" to true), user(2)) + review(2, "- [ ] First\n- Second\n  more of it\n\n  * nested\n3) Third")
     assertEquals(listOf("First", "Second", "Third") to false, threadPlan(older)!!.let { it.steps.map { step -> step.text } to it.ticked })
+    // A list sent before a draft that was sent back, in the same turn, is not the next draft's: that one's own text is read.
+    val again = listOf(user(1), steps(1, "A" to false)) + review(1, chosen = "keep-planning", resolved = true) + review(2, "1. B one\n2. B two")
+    assertEquals(listOf("B one", "B two") to false, threadPlan(again)!!.let { it.steps.map { step -> step.text } to it.ticked })
     // A draft that was sent back, then a new one: the new one is the plan, as draft 2.
     val second = listOf(user(1)) + review(1, chosen = "keep-planning", resolved = true) + user(2) + review(2)
     assertEquals(2 to "review-2", threadPlan(second)!!.let { it.draft!!.number to it.review?.key })
@@ -109,6 +112,9 @@ class ThreadPlanTest {
     assertEquals(null to "1. One\n2. Two", planTitle("1. One\n2. Two"))
     assertEquals(null to "First do this.\n## Later", planTitle("First do this.\n## Later"))
     assertEquals(null to "#hashtag is no heading", planTitle("#hashtag is no heading"))
+    // Marks that close a heading stand apart from its words: a `#` at the end of a word is the word's.
+    assertEquals("Migrate to C#" to "", planTitle("## Plan: Migrate to C#"))
+    assertEquals("Migrate" to "", planTitle("## Migrate ##"))
     assertEquals(null to "", planTitle(""))
   }
 

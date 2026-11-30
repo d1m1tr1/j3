@@ -1697,8 +1697,15 @@ class ThreadSession(
    * Answers an open question of the agent's. Null [answers] dismiss it: the agent is told that nobody answered.
    * Does nothing for a question that is no longer open, so it is answered once and never after its turn.
    */
-  suspend fun answerQuestion(key: String, answers: Map<String, List<String>>?) = answerGate.withLock {
-    val requestId = openQuestions.remove(key) ?: return@withLock
+  suspend fun answerQuestion(key: String, answers: Map<String, List<String>>?): Boolean = answerQuestionIf(key, answers) { true }
+
+  /**
+   * [answerQuestion], when [allowed] says yes under the gate answers are given under: asked there, so that what it
+   * looks at is as it is when the answer goes. A no leaves the question open. True when the agent was given the answer.
+   */
+  private suspend fun answerQuestionIf(key: String, answers: Map<String, List<String>>?, allowed: () -> Boolean): Boolean = answerGate.withLock {
+    if (!allowed()) return@withLock false
+    val requestId = openQuestions.remove(key) ?: return@withLock false
     val connection = connection
     // After a Stop, or with nobody left to tell, an answer is refused: not sent, not recorded as given. The
     // question is shown as dismissed and the agent is told that nobody answered.
@@ -1717,6 +1724,7 @@ class ThreadSession(
     markQuestion(key, wanted.takeIf { delivered })
     workingIfNothingIsOpen()
     if (wanted == null) cancelQuestions(connection, listOf(requestId))
+    wanted != null && delivered
   }
 
   /** After an answer: the thread counts as a question only while one is open, and works again when nothing is. */
@@ -1730,8 +1738,8 @@ class ThreadSession(
 
   /**
    * `Answer and build`: the thread leaves Plan mode for the mode it had before, Supervised when none is known, and
-   * then the question [key] is answered with [answers]. Only when the thread then shows that mode and no Stop came:
-   * a question is never answered in a mode the thread does not show. j3 cannot make an agent build. It can stop
+   * then the question [key] is answered with [answers]. Only when the thread then shows that mode, the agent took
+   * it, and no Stop came: a question is never answered in a mode the thread does not show, or the agent is not in. j3 cannot make an agent build. It can stop
    * holding it to read-only. In a thread that is not in Plan mode nothing happens.
    */
   suspend fun answerAndBuild(key: String, answers: Map<String, List<String>>) {
@@ -1741,8 +1749,12 @@ class ThreadSession(
     val after = thread.modeBeforePlan?.takeIf { it != PermissionMode.PLAN } ?: PermissionMode.SUPERVISED
     // The one way a mode is written, and the agent is told its own matching mode there.
     selectPermissionMode(after)
-    if (stopRequested || store.get(threadId)?.permissionMode != after) return
-    answerQuestion(key, answers)
+    val told = modeTold
+    // Asked once more where the answer goes: the thread shows the mode, the agent took it, nothing told it another
+    // mode since, and no Stop came. Else the question stays open, and the thread says what the agent did not take.
+    answerQuestionIf(key, answers) {
+      !stopRequested && store.get(threadId)?.permissionMode == after && told != null && told.mode == after && told.taken && modeTold === told
+    }
   }
 
   /**
@@ -1777,13 +1789,21 @@ class ThreadSession(
 
   private suspend fun switchAgentMode(connection: AgentConnection, atStart: Boolean): Boolean = agentModeOrder.withLock { tellAgentTheMode(connection, atStart) }
 
+  /** The last time the agent was told a mode: which mode of the thread, and whether the agent took it. */
+  private class ModeTold(val mode: PermissionMode, val taken: Boolean)
+  @Volatile private var modeTold: ModeTold? = null
+
   /** Call under [agentModeOrder]. False when the agent did not take the mode at the start, or the thread is gone. */
   private suspend fun tellAgentTheMode(connection: AgentConnection, atStart: Boolean): Boolean {
     while (true) {
       // The mode is read under its lock and the agent is called outside it: an agent that takes its time over the
       // switch, or waits for an answer first, must not keep the mode from being written.
       val (mode, revision) = modeLock.withLock { store.get(threadId)?.let { it.permissionMode to modeRevision } } ?: return false
-      val agentMode = modeIdsNow()[mode] ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else true
+      val agentMode = modeIdsNow()[mode] ?: return if (agent.learnsModes) withoutAMatchingMode(mode, revision, atStart) ?: continue else {
+        // This agent has no mode of its own for it: there is nothing to tell, and nothing it could refuse.
+        modeTold = ModeTold(mode, taken = true)
+        true
+      }
       val before = switchStarts(agentMode)
       val switched = try {
         connection.selectMode(agentMode)
@@ -1797,6 +1817,7 @@ class ThreadSession(
       }
       // Noted also for a switch that was overtaken: the agent is where the switch left it, whatever the thread wants now.
       if (switched) agentIsIn(agentMode) else switchEnded(before)
+      modeTold = ModeTold(mode, switched)
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
       if (modeLock.withLock { modeRevision != revision }) continue
       // Not for Supervised itself: there is no stricter mode to fall back to, and the notice below says what holds.

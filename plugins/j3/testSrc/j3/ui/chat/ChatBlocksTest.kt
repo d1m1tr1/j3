@@ -51,6 +51,13 @@ class ChatBlocksTest {
       TranscriptItem.Permission("review-1", "t1-tool-r", "Ready?", listOf(PermissionChoice("yes", "Yes", true)), kind = "switch_mode"),
     )
     assertTrue(chatBlocks(reviewed, turnRunning = true, planMode = true).none { it is ChatBlock.PlanSteps })
+    // A plan that was approved earlier does not hide the step list of a new planning in a later turn.
+    val approved = items + listOf(
+      TranscriptItem.ToolCall("t1-tool-r", "Ready?", "switch_mode", ToolStatus.PENDING, output = "1. One"),
+      TranscriptItem.Permission("review-1", "t1-tool-r", "Ready?", listOf(PermissionChoice("yes", "Yes", true)), "yes", true, kind = "switch_mode"),
+      user(2), TranscriptItem.Plan("t2-plan", listOf(PlanEntry("New", false))), tool("2"),
+    )
+    assertEquals(listOf(PlanEntry("New", false)), chatBlocks(approved, turnRunning = true, planMode = true).filterIsInstance<ChatBlock.PlanSteps>().single().steps)
     // The words of the card: the steps, numbered.
     assertEquals("1. Read\n2. Write", planStepsMarkdown(listOf(PlanEntry("Read", true), PlanEntry("Write\nand more", false))))
   }

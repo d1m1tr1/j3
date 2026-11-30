@@ -126,6 +126,42 @@ fun answerButtons(mode: j3.permissions.PermissionMode, modeBefore: j3.permission
   return AnswerButtons(ANSWER_AND_BUILD, "Send the answer and leave Plan mode: the agent goes on in ${after.label}", ANSWER_KEEP_PLANNING, ownWords)
 }
 
+/**
+ * The head of the question card: the [line] beside the chip, which is the first line of the question itself; the
+ * short [label] of its field, when the agent named the field apart from the question; and [more], what the agent
+ * wrote that the line does not say in full, as its Markdown, each text once. [line] and [label] are plain.
+ */
+data class QuestionHead(val line: String, val label: String?, val more: List<String>)
+
+/** Whether [text] is one line of words: then it can stand as one plain line, with nothing left out. */
+fun oneLine(text: String): Boolean = text.lineSequence().count { it.isNotBlank() } <= 1
+
+/** The head for the agent's [message] and the question [field] in front. */
+fun questionHead(message: String, field: QuestionField?): QuestionHead {
+  // The question itself is what the field is about, when the agent says that, and else the name of the field.
+  val asked = field?.description?.takeIf { it.isNotBlank() } ?: field?.title?.takeIf { it.isNotBlank() } ?: message
+  val line = plainLine(asked)
+  val label = field?.title?.takeIf { it !== asked && it.isNotBlank() && oneLine(it) && plainLine(it) != line }?.let { plainLine(it) }
+  // Shown whole under the line: every text that the line and the label do not say in full.
+  val more = listOfNotNull(message, field?.description, field?.title).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    .filter { text -> !oneLine(text) || (plainLine(text) != line && plainLine(text) != label) || (text != line && plainLine(text) == line && text != asked.trim()) }
+  return QuestionHead(line, label, more)
+}
+
+/**
+ * What a press of Send in the message box answers the open question with, for the one [field] of a form of [fields]
+ * questions: the user's own words ([ownWordsAnswer]). Null when the box holds more than words for the answer (files,
+ * review comments, a selection of a file, a paste that is still made), a command of the agent, a steer, or when the
+ * box cannot answer this form: then the press is a message, as it always was.
+ */
+fun boxAnswers(
+  field: QuestionField?, fields: Int, mode: j3.permissions.PermissionMode, text: String, attachments: Int, comments: Int, selection: Boolean, pasting: Boolean, steer: Boolean,
+): Map<String, List<String>>? {
+  if (field == null || steer || pasting || selection || attachments > 0 || comments > 0 || text.trimStart().startsWith("/")) return null
+  if (!answerButtons(mode, null, field, fields).ownWords) return null
+  return ownWordsAnswer(field, text)
+}
+
 /** What the message box says while it answers a question in the user's own words. */
 fun ownWordsPlaceholder(plan: Boolean): String = if (plan) "Change the plan, or answer in your own words…" else "Answer in your own words…"
 
@@ -260,15 +296,16 @@ fun QuestionPanel(
       .padding(14.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
+    val head = questionHead(question.message, field)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
       Pill(questionChip(index + 1, fields.size.coerceAtLeast(1)), j3.ui.shadeColor(j3.ui.J3Palette.amberGround), j3.ui.shadeColor(j3.ui.J3Palette.amber))
-      // One line beside the chip: the question in front, or the agent's own words when the form has no question of its own.
-      Text(styled(plainLine(field?.title ?: question.message)), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+      // One line beside the chip: the question in front. The short name of its field, when it has one, is dim after it.
+      Text(head.line, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
+      head.label?.let { Text(it, color = dim, fontSize = 12.sp, maxLines = 1, softWrap = false) }
     }
-    // What the agent wrote beside the question, as markdown, as its messages are.
-    if (field == null || plainLine(question.message) != plainLine(field.title)) MarkdownMessage(question.message)
+    // What the agent wrote that the line does not say in full, as markdown, as its messages are.
+    for (text in head.more) key(text) { MarkdownMessage(text) }
     if (field != null) {
-      field.description?.takeIf { plainLine(it) != plainLine(question.message) && plainLine(it) != plainLine(field.title) }?.let { MarkdownMessage(it) }
       val chosen = draft.choices[field.id].orEmpty()
       if (field.options.isNotEmpty()) Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (option in field.options) {
@@ -283,8 +320,9 @@ fun QuestionPanel(
             OptionMark(field.multiple, on)
             Column(Modifier.weight(1f)) {
               // One line: the label without its marks. Its second line is dim and smaller, also without marks.
-              Text(plainLine(option.label))
-              option.description?.takeIf { it.isNotBlank() }?.let { Text(plainLine(it), color = dim, fontSize = 12.sp) }
+              // A label or a second line of several lines is shown whole, as markdown: nothing the agent wrote about a choice is cut.
+              if (oneLine(option.label)) Text(plainLine(option.label)) else MarkdownMessage(option.label)
+              option.description?.takeIf { it.isNotBlank() }?.let { if (oneLine(it)) Text(plainLine(it), color = dim, fontSize = 12.sp) else MarkdownMessage(it) }
             }
           }
         }

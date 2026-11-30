@@ -329,15 +329,27 @@ fun Composer(
   fun send(steer: Boolean = false) {
     // A message on its way is a touch of the box, whoever sends it: the key, a button, a click on Steer.
     touched()
-    // A question of one field that takes free text waits: what is typed answers it, in the user's own words. The mode is not touched.
+    // A question of one field that takes free text waits: what is typed answers it, in the user's own words. The mode
+    // is not touched. With anything else in the box, or a command, the press is a message as ever ([boxAnswers]).
     val asked = state.question
-    if (!steer && asked != null && state.takesAnswers && attachments.isEmpty()) {
-      val field = asked.fields.singleOrNull()
-      val words = field?.takeIf { answerButtons(state.permissionMode, state.modeBeforePlan, it, asked.fields.size).ownWords }?.let { ownWordsAnswer(it, input.text.toString()) }
+    if (asked != null && state.takesAnswers && !sending) {
+      val typed = input.text.toString()
+      val words = boxAnswers(asked.fields.singleOrNull(), asked.fields.size, state.permissionMode, typed, attachments.size, state.comments.size,
+                             state.selection != null || state.pinned.isNotEmpty(), model.pastePending, steer)
       if (words != null) {
-        if (model.answerQuestion(asked.key, words)) {
-          input.clearText()
-          model.boxEmptied()
+        sending = true
+        scope.launch {
+          try {
+            // Emptied only when the agent has the answer, and only if the box still holds what left.
+            if (model.answerInWords(asked.key, words)) boxAfterSent(input.text.toString(), typed)?.let {
+              input.clearText()
+              model.boxEmptied()
+            }
+            else refusal = "Not answered: the question waits no longer. What you typed is still here."
+          }
+          finally {
+            sending = false
+          }
         }
         return
       }
