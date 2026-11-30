@@ -90,6 +90,7 @@ internal class DevCommands : ProjectActivity {
         if (command.startsWith("states ")) return@watched states(project, command.removePrefix("states ").trim())
         when (command) {
           "details-boards" -> detailsBoards(project)
+          "p7k" -> p7k(project)
           "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -3971,6 +3972,63 @@ internal class DevCommands : ProjectActivity {
              "snapshots=${main.snapshots?.rows?.map { "${it.turn}|${it.what}" }} thread=${main.thread.map { "${it.name}=${it.value} ${it.dim}".trim() }} " +
              "setup=[${said(opened, setupFolded)}] cardAfterAnswer=${opened.needsYou != null} quiet=[${said(quiet, j3.ui.details.DEFAULT_FOLDED)}] foot=${quiet.footer != null} " +
              "none=[${said(none, emptySet())}] title='${none.title}' project=${none.project?.let { "${it.threads} ${it.threadsDim}|repos=${it.repos.map { repo -> repo.name + " " + repo.note }}|commands=${it.commands.map { c -> c.name }}" }}")
+  }
+
+  /**
+   * The pictures of the blocks of what the agents bring with them. `p7k-details-main.png` and
+   * `p7k-details-setup.png` are the Details window with the words of its boards, 360 wide, drawn off screen: the
+   * rows of the subagents and checks, the documents, and the skills that were used with their mark. Then a Replay
+   * thread in a worktree plays a turn that writes a document: `dev-tab-p7k-documents.png` is its tab with the card of
+   * the documents at the end of the turn, and `dev-tab-p7k-documents-removed.png` the same after the file was
+   * deleted. Nothing of the user's is read; `dev-clean` removes what was made.
+   */
+  private suspend fun p7k(project: Project) {
+    val drawn = withContext(Dispatchers.EDT) {
+      detailsSamples().filter { it.name == "main" || it.name == "setup" }.map { sample ->
+        sample.name to StatesSheet.compose(360, sample.height, whole = true) { j3.ui.details.DetailsView(sample.facts, sample.folded) }
+      }
+    }
+    val sizes = withContext(Dispatchers.IO) {
+      drawn.map { (name, image) ->
+        ImageIO.write(image, "png", J3Paths.home().resolve("p7k-details-$name.png").toFile())
+        "$name=${image.width}x${image.height}"
+      }
+    }
+    val sample = detailsSamples().first { it.name == "setup" }.facts.setup
+    val skills = sample?.groups?.firstOrNull { it.group == j3.setup.SetupGroup.SKILLS }?.rows.orEmpty()
+    val first = j3.ui.details.shownRows(j3.ui.details.usedFirst(skills, sample?.used.orEmpty()), expanded = false).first
+      .map { "${it.name}${if (j3.ui.details.skillUsed(it, sample?.used.orEmpty())) "*" else ""}|${j3.ui.details.sourceShown(j3.setup.SetupGroup.SKILLS, it.source)}" }
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "Paste images", wantsWorktree = true)
+    rememberDevThread(thread.id)
+    val session = sessions.get(thread.id)
+    session.send("details-1")
+    session.awaitSnapshots()
+    while (sessions.store.get(thread.id)?.state.let { it == ThreadState.WORKING || it == ThreadState.WAITING }) delay(20)
+    // The document the turn says it wrote is put where it says: Replay writes no file itself.
+    val folder = sessions.store.get(thread.id)?.worktreePath
+    val file = folder?.let { java.nio.file.Path.of(it, "docs/specs/2026-11-29-paste.md") }
+    if (file != null) withContext(Dispatchers.IO) {
+      Files.createDirectories(file.parent)
+      Files.writeString(file, "# Paste images: design\n")
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    fun card() = j3.threads.documentsOf(j3.threads.visibleItems(sessions.store.transcript(thread.id))).map { document ->
+      "${document.title}|${folder?.let { j3.threads.lookAt(java.nio.file.Path.of(it), document.path) }?.let { "${it.relative}|${it.state}" }}|turn ${document.turn}"
+    }
+    // The card looks at its files every few seconds: the picture is taken after a look.
+    delay(7_000)
+    frameTab(project, "p7k-documents", say = false)
+    val there = withContext(Dispatchers.IO) { card() }
+    if (file != null) withContext(Dispatchers.IO) { Files.deleteIfExists(file) }
+    delay(7_000)
+    frameTab(project, "p7k-documents-removed", say = false)
+    val removed = withContext(Dispatchers.IO) { card() }
+    val many = j3.threads.documentCard((1..12).map { j3.threads.TurnDocument("docs/d$it.md", "D$it", 1) })?.line
+    LOG.info("j3 dev p7k: details=$sizes skillsFirst=$first folder=${folder != null} card=$there afterDelete=$removed many='$many'")
   }
 
   /**
