@@ -495,7 +495,8 @@ class ThreadSession(
 
   fun queue(message: Message): QueuedMessage = submit(message)?.message ?: QueuedMessage("", message.text, message.attachments, message.selections, message.selectionsFolder)
 
-  fun removeQueued(id: String) {
+  /** Takes the waiting message [id] out of the queue. True when it was still waiting: then it never reaches the agent. */
+  fun removeQueued(id: String): Boolean {
     val removed = synchronized(gate) {
       val removed = pending.filter { it.message.id == id }
       pending.removeAll(removed)
@@ -504,6 +505,7 @@ class ThreadSession(
     }
     // It will never reach the agent: whoever sent it gets back what it was holding for it.
     for (message in removed) message.onDropped()
+    return removed.isNotEmpty()
   }
 
   /**

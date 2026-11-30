@@ -35,6 +35,38 @@ class ChatViewModelTest {
   }
 
   @Test
+  fun `Send result of a card sends the run that was shown, and a result taken out of the queue is the card's again`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val cards = j3.threads.RunYourselfCards.of(f.store)
+      val key = cards.offer(f.id, "echo j3", "/tmp", "why")!!
+      fun state() = j3.threads.runState(f.store.transcript(f.id).filterIsInstance<TranscriptItem.RunYourself>().single())
+      fun messages() = f.store.transcript(f.id).filterIsInstance<TranscriptItem.UserMessage>()
+      cards.apply(f.id, key, j3.threads.RunEvent.Run(1))
+      cards.apply(f.id, key, j3.threads.RunEvent.Finished(3, "first"))
+      cards.apply(f.id, key, j3.threads.RunEvent.Run(2))
+      cards.apply(f.id, key, j3.threads.RunEvent.Finished(0, "second"))
+      // A press that saw the first run sends nothing.
+      assertFalse(f.model.sendRunResult(key, 1))
+      assertEquals(j3.threads.RunYourself.Ended(0, "second"), state())
+      assertEquals(0, messages().size)
+      // Behind a turn that waits for the user the result waits in the queue, and the card says it was sent.
+      f.model.send("showcase")
+      f.model.await { s -> s.items.any { it is TranscriptItem.Permission && !it.resolved } }
+      assertTrue(f.model.sendRunResult(key, 2))
+      val queued = f.model.await { it.queued.isNotEmpty() }.queued.single()
+      assertTrue("second" in queued.text && "Exit code: 0" in queued.text)
+      assertEquals(j3.threads.RunYourself.Sent, state())
+      // The user takes it out of the queue: it was not sent, and the card has its result and its buttons again.
+      f.model.removeQueued(queued.id)
+      assertEquals(j3.threads.RunYourself.Ended(0, "second"), state())
+      assertEquals(emptyList<String>(), f.model.await { it.queued.isEmpty() }.queued.map { it.id })
+      assertTrue(f.model.sendRunResult(key, 2))
+      assertEquals(j3.threads.RunYourself.Sent, state())
+    }
+  }
+
+  @Test
   fun `a settled thread takes no message from its box, by Send or by Steer, and says so to the box`() = withTempHome {
     agentTest { background ->
       val f = fixture(background)

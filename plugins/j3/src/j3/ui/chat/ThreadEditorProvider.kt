@@ -44,7 +44,7 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
 
   /** For the dev commands: the presses of a card "Run this yourself" of this tab, as the card makes them. */
   internal fun runYourselfForDev(key: String) = model.runYourself(key)
-  internal fun sendRunResultForDev(key: String): Boolean = model.sendRunResult(key)
+  internal fun sendRunResultForDev(key: String, run: Int): Boolean = model.sendRunResult(key, run)
   internal fun dismissRunForDev(key: String) = model.dismissRun(key)
 
   override fun getComponent(): JComponent = component

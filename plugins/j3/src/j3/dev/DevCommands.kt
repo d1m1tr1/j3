@@ -4228,8 +4228,9 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     p7lTab(project, "run-ended")?.let { pictures += it }
     val unsent = messages()
-    val sent = withContext(Dispatchers.IO) { editor?.sendRunResultForDev(key) }
-    val again = withContext(Dispatchers.IO) { editor?.sendRunResultForDev(key) }
+    val shown = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.RunYourself>().firstOrNull { it.key == key }?.run ?: 0
+    val sent = withContext(Dispatchers.IO) { editor?.sendRunResultForDev(key, shown) }
+    val again = withContext(Dispatchers.IO) { editor?.sendRunResultForDev(key, shown) }
     withTimeoutOrNull(15_000) { while (sessions.store.get(thread.id)?.state != ThreadState.IDLE || messages() <= unsent) delay(50) }
     delay(1500)
     p7lTab(project, "run-sent")?.let { pictures += it }

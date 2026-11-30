@@ -147,6 +147,37 @@ class RunYourselfTest {
   }
 
   @Test
+  fun `Send result sends the run it saw, marked as sent in the same step, and no other`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "T").id
+    val cards = RunYourselfCards(store)
+    val key = cards.offer(id, "echo j3", "/repo", "why")!!
+    fun item() = store.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().single { it.key == key }
+    assertEquals(0, item().run)
+    // Nothing ran: nothing is sent.
+    assertNull(cards.takeForSend(id, key, 0))
+    cards.apply(id, key, RunEvent.Run(1_000))
+    assertEquals(1, item().run)
+    assertNull(cards.takeForSend(id, key, 1))
+    cards.apply(id, key, RunEvent.Finished(1, "first"))
+    // The user looks at run 1. `Run again` is pressed, and that run ends, before the press of `Send result` arrives.
+    cards.apply(id, key, RunEvent.Run(2_000))
+    cards.apply(id, key, RunEvent.Finished(0, "second"))
+    assertEquals(2, item().run)
+    assertNull(cards.takeForSend(id, key, 1))
+    // Nothing was sent, and the card shows the new result.
+    assertEquals(RunYourself.Ended(0, "second"), runState(item()))
+    // The press on what is shown takes that result and no other, once.
+    assertEquals(RunResult("echo j3", "/repo", 0, "second", 2), cards.takeForSend(id, key, 2))
+    assertEquals(RunYourself.Sent, runState(item()))
+    assertNull(cards.takeForSend(id, key, 2))
+    // The thread did not take the message: the same result is there again, under the same number.
+    assertTrue(cards.apply(id, key, RunEvent.NotSent(0, "second")))
+    assertEquals(RunYourself.Ended(0, "second") to 2, runState(item()) to item().run)
+    assertNull(cards.takeForSend(id, "no-such-card", 2))
+  }
+
+  @Test
   fun `the tab of a command is named after its first word`() {
     assertEquals("▶ git", j3.ui.panel.runTabName("git push origin j3/fix"))
     assertEquals("▶ dev-app.sh", j3.ui.panel.runTabName("tools/dev-app.sh frame"))

@@ -448,7 +448,7 @@ private fun RunYourselfView(item: TranscriptItem.RunYourself, model: ChatViewMod
   val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
   RunYourselfCard(item, now, j3.ui.panel.shortPath(item.folder, max = 200), RunYourselfActions(
     run = { model.runYourself(item.key) }, copy = { clipboard.setText(AnnotatedString(item.command)) }, dismiss = { model.dismissRun(item.key) },
-    send = { model.sendRunResultPressed(item.key) }, showTerminal = { model.showRunTerminal(item.key) },
+    send = { model.sendRunResultPressed(item.key, item.run) }, showTerminal = { model.showRunTerminal(item.key) },
   ))
 }
 

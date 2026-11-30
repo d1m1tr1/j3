@@ -146,6 +146,9 @@ fun runTail(output: String): String {
   return if (tail.length <= RUN_TAIL_CHARS) tail else tail.takeLast(RUN_TAIL_CHARS)
 }
 
+/** The result of the run with the number [run] of a card, as `Send result` takes it: what ran where, and how it ended. */
+data class RunResult(val command: String, val folder: String, val exit: Int?, val tail: String, val run: Int)
+
 /** `exit 0`, or `exit unknown` for a run whose end nobody saw. */
 fun exitWords(exit: Int?): String = "exit ${exit ?: "unknown"}"
 
@@ -201,7 +204,8 @@ fun runState(item: TranscriptItem.RunYourself): RunYourself = when (item.phase) 
 /** [item] in [state], reached at [now]: a run that ended says how long it took. */
 private fun withState(item: TranscriptItem.RunYourself, state: RunYourself, now: Long): TranscriptItem.RunYourself = when (state) {
   is RunYourself.Offered -> item.copy(phase = OFFERED, since = null, exit = null, tail = "", seconds = null)
-  is RunYourself.Running -> item.copy(phase = RUNNING, since = state.since, exit = null, tail = "", seconds = null)
+  // Each run has a number, one more than the run before: who sends a result says which run it saw.
+  is RunYourself.Running -> item.copy(phase = RUNNING, since = state.since, exit = null, tail = "", seconds = null, run = item.run + 1)
   is RunYourself.Ended -> item.copy(phase = ENDED, exit = state.exit, tail = state.tail, seconds = item.since?.takeIf { state.exit != null || state.tail.isNotEmpty() }?.let { ((now - it) / 1000).coerceAtLeast(0) })
   RunYourself.Sent -> item.copy(phase = SENT)
   RunYourself.Dismissed -> item.copy(phase = DISMISSED, tail = "")
@@ -251,6 +255,21 @@ class RunYourselfCards(private val store: ThreadStore) {
     if (after is RunYourself.Running) live += id else live -= id
     store.append(threadId, withState(item, after, now))
     true
+  }
+
+  /**
+   * `Send result`, pressed on the card [key] of [threadId] while it showed the result of the run with the number
+   * [run]. The result is read and the card is marked as sent in this one step: what is returned is what was marked,
+   * and it is for the caller to send. Null, with nothing changed, when the card has no result, or has the result of
+   * another run by now: then nothing is sent, and the card shows what it has.
+   */
+  fun takeForSend(threadId: String, key: String, run: Int): RunResult? = synchronized(lock) {
+    val item = find(threadId, key) ?: return null
+    val ended = runState(item) as? RunYourself.Ended ?: return null
+    if (item.run != run) return null
+    live -= "$threadId/$key"
+    store.append(threadId, withState(item, RunYourself.Sent, 0))
+    RunResult(item.command, item.folder, ended.exit, ended.tail, item.run)
   }
 
   /** The cards of [threadId] that say they run, and that this run of the app did not start: each has ended, with an exit nobody knows. */

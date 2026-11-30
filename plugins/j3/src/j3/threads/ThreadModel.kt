@@ -259,6 +259,8 @@ sealed interface TranscriptItem {
   data class RunYourself(
     override val key: String, val command: String, val folder: String, val why: String, val phase: String = "offered",
     val since: Long? = null, val exit: Int? = null, val tail: String = "", val seconds: Long? = null,
+    /** The number of the run the card is in or last had: 0 before the first. `Send result` names the run it saw. */
+    val run: Int = 0,
   ) : TranscriptItem
 
   /**
