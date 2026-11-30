@@ -54,6 +54,35 @@ class WorktreeManagerTest {
   }
 
   @Test
+  fun `a worktree says which folder it was the moment j3 made it, whatever stands in its place when git has answered`() = withRepo { home, repo ->
+    val manager = WorktreeManager(home.resolve("worktrees"))
+    val plain = manager.create(repo.toString(), "plain")
+    assertEquals(plain.path, plain.real)
+    assertEquals(j3.ui.panel.folderIdentity(Path.of(plain.path)), plain.identity)
+    // Another folder is put in the place of the worktree after git made it, before `create` has answered.
+    val place = home.resolve("worktrees/postplan/swapped")
+    var added = false
+    var first: String? = null
+    manager.beforeGit = { _, args ->
+      if (added && first == null) {
+        first = j3.ui.panel.folderIdentity(place)
+        Files.move(place, place.resolveSibling("swapped-away"))
+        Files.createDirectory(place)
+      }
+      if (args.take(2) == listOf("worktree", "add")) added = true
+      null
+    }
+    val made = manager.create(repo.toString(), "swapped")
+    assertTrue(first != null)
+    assertEquals(first, made.identity)
+    assertTrue(made.identity != j3.ui.panel.folderIdentity(place))
+    // A folder that is there already is not taken for a new worktree.
+    manager.beforeGit = null
+    Files.createDirectories(home.resolve("worktrees/postplan/taken"))
+    assertEquals(home.resolve("worktrees/postplan/taken-2").toString(), manager.create(repo.toString(), "taken").path)
+  }
+
+  @Test
   fun `a second thread with the same title gets a numbered worktree`() = withRepo { home, repo ->
     val manager = WorktreeManager(home.resolve("worktrees"))
     manager.create(repo.toString(), "Add share links")

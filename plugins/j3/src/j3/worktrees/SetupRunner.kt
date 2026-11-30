@@ -10,8 +10,18 @@ import java.util.concurrent.TimeUnit
  */
 data class SetupResult(val ok: Boolean, val seconds: Long, val tail: String, val ran: Boolean = true)
 
-/** What the thread says of a setup command that the guard did not run. */
-fun setupNotRun(command: String): String = "Setup: $command — not run: the worktree folder was replaced"
+/** What [SetupResult.tail] says when the folder of commands could not take the command. */
+const val SETUP_NOT_HANDED = "the command could not be handed over"
+
+/** What [SetupResult.tail] says when nobody knows which folder the worktree was when it was made. */
+const val SETUP_NOT_CHECKED = "the worktree folder could not be checked"
+
+/** What [SetupResult.tail] says when the process of the guard could not be started. */
+const val SETUP_NOT_STARTED = "the command could not be started"
+
+/** What the thread says of a setup command that did not run ([SetupResult.ran] is false): the folder was replaced, or the other reason the [result] gives. */
+fun setupNotRun(command: String, result: SetupResult): String =
+  "Setup: $command — not run: " + if (result.tail in setOf(SETUP_NOT_HANDED, SETUP_NOT_CHECKED, SETUP_NOT_STARTED)) result.tail else "the worktree folder was replaced"
 
 /**
  * Runs a project's setup script in a new worktree and waits for it, within a time limit: an agent should not start in
@@ -34,13 +44,13 @@ class SetupRunner(
    */
   fun run(command: String, dir: String, identity: String?, cancelled: () -> Boolean = { false }): SetupResult {
     val started = System.nanoTime()
-    if (identity == null) return SetupResult(false, 0, j3.ui.panel.RUN_GONE, ran = false)
+    if (identity == null) return SetupResult(false, 0, SETUP_NOT_CHECKED, ran = false)
     val file = try {
       j3.ui.panel.sweepRunFiles(runDir(), System.currentTimeMillis())
       j3.ui.panel.writeRunFile(runDir(), command)
     }
     catch (_: Exception) {
-      return SetupResult(false, 0, "The command could not be handed over; nothing was run", ran = false)
+      return SetupResult(false, 0, SETUP_NOT_HANDED, ran = false)
     }
     try {
       return guarded(file, dir, identity, started, cancelled)
@@ -60,7 +70,7 @@ class SetupRunner(
       builder.start()
     }
     catch (_: java.io.IOException) {
-      return SetupResult(false, 0, "The command could not be started; nothing was run", ran = false)
+      return SetupResult(false, 0, SETUP_NOT_STARTED, ran = false)
     }
     process.outputStream.close()
     val lines = ArrayDeque<String>()

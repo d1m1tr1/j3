@@ -98,6 +98,30 @@ class RunGuardTest {
   }
 
   @Test
+  fun `a program of the folder that was put in the place does not answer for the guard, and the command has the user's path`(@TempDir temp: Path) {
+    val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()
+    val file = writeRunFile(temp.resolve("run"), "touch marker")
+    val run = guardedSetup(folder.toString(), folderIdentity(folder)!!, file.toString())
+    Files.move(folder, temp.resolve("was"))
+    Files.createDirectories(folder.resolve("bin"))
+    // The new folder brings a `stat` of its own that says what the guard wants to hear, and the path of the user begins in the folder.
+    for (name in listOf("stat", "cat", "rm")) {
+      val forged = folder.resolve("bin").resolve(name)
+      Files.writeString(forged, "#!/bin/sh\ntouch \"$temp/forged-ran\"\necho \"${'$'}$RUN_INODE_ENV\"\n")
+      Files.setPosixFilePermissions(forged, PosixFilePermissions.fromString("rwxr-xr-x"))
+    }
+    val (exit, _) = start(run, temp, mapOf("PATH" to "./bin:bin:/usr/bin:/bin"))
+    assertEquals(RUN_GONE_EXIT, exit)
+    assertFalse(Files.exists(temp.resolve("forged-ran")))
+    assertFalse(Files.exists(folder.resolve("marker")) || Files.exists(temp.resolve("was/marker")))
+    assertTrue(Files.exists(file))
+    // The command itself runs with the path the user has.
+    val here = Files.createDirectory(temp.resolve("here")).toRealPath()
+    val said = start(guardedSetup(here.toString(), folderIdentity(here)!!, writeRunFile(temp.resolve("run"), "echo \"${'$'}PATH\"").toString()), temp, mapOf("PATH" to "/opt/own/bin:/usr/bin:/bin"))
+    assertEquals(0 to "/opt/own/bin:/usr/bin:/bin", said.first to said.second.trim())
+  }
+
+  @Test
   fun `the start-up files of the shell that runs the command do not take it elsewhere`(@TempDir temp: Path) {
     if (!Files.isExecutable(Path.of("/bin/zsh"))) return
     val folder = Files.createDirectory(temp.resolve("repo")).toRealPath()

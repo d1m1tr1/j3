@@ -34,7 +34,10 @@ class SetupRunnerTest {
   @Test
   fun `a folder that is gone, or one that nobody looked at, runs nothing`() {
     val marker = Files.createTempDirectory("j3-setup-marker").resolve("ran")
-    assertFalse(runner().run("touch $marker", dir, null).ran)
+    assertEquals(SetupResult(false, 0, SETUP_NOT_CHECKED, ran = false), runner().run("touch $marker", dir, null))
+    // A folder of commands that cannot be used: nothing runs, and the reason is that one.
+    val blocked = Files.createTempFile("j3-setup-blocked", "")
+    assertEquals(SetupResult(false, 0, SETUP_NOT_HANDED, ran = false), SetupRunner { blocked.resolve("run") }.run("touch $marker", dir, id))
     Files.delete(Path.of(dir))
     val result = runner().run("touch $marker", dir, id)
     assertFalse(result.ran)
@@ -55,7 +58,10 @@ class SetupRunnerTest {
     val run = j3.ui.panel.guardedSetup("/w/repo", "1:41", "/home/run/abc")
     assertEquals(listOf("/bin/sh", "-c", j3.ui.panel.RUN_GUARD), run.argv)
     assertEquals(mapOf(j3.ui.panel.RUN_FOLDER_ENV to "/w/repo", j3.ui.panel.RUN_INODE_ENV to "1:41", j3.ui.panel.RUN_FILE_ENV to "/home/run/abc", j3.ui.panel.RUN_SHELL_ENV to "/bin/sh"), run.env)
-    assertEquals("Setup: make deps — not run: the worktree folder was replaced", setupNotRun("make deps"))
+    assertEquals("Setup: make deps — not run: the worktree folder was replaced", setupNotRun("make deps", SetupResult(false, 0, j3.ui.panel.RUN_GONE, ran = false)))
+    // Another reason is said as it is, and not as a folder that was replaced.
+    assertEquals("Setup: make deps — not run: the command could not be handed over", setupNotRun("make deps", SetupResult(false, 0, SETUP_NOT_HANDED, ran = false)))
+    assertEquals("Setup: make deps — not run: the worktree folder could not be checked", setupNotRun("make deps", SetupResult(false, 0, SETUP_NOT_CHECKED, ran = false)))
   }
 
   @Test

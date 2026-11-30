@@ -2120,11 +2120,7 @@ class ThreadSession(
   }
 
   /** What came of making the worktree of a thread: the [worktree], or why there is none ([problem]); neither for a folder that is no repository. */
-  private class WorktreeMade(
-    val worktree: j3.worktrees.Worktree? = null, val problem: String? = null,
-    /** The folder of the worktree with every link resolved, and which folder it was ([j3.ui.panel.folderIdentity]), as it was made. Null when that could not be read. */
-    val real: String? = null, val identity: String? = null,
-  )
+  private class WorktreeMade(val worktree: j3.worktrees.Worktree? = null, val problem: String? = null)
 
   /**
    * Makes the worktree of a thread that asked for one and has none, named after [text]. Null when none is due.
@@ -2136,12 +2132,7 @@ class ThreadSession(
     return try {
       withContext(Dispatchers.IO) {
         when (worktrees.repositoryRead(thread.projectPath)) {
-          j3.worktrees.RepositoryRead.REPOSITORY -> {
-            val worktree = worktrees.create(thread.projectPath, text, thread.baseBranch)
-            // Which folder it is, noted the moment it is made: a setup command runs in this one or not at all.
-            val real = runCatching { Path.of(worktree.path).toRealPath() }.getOrNull()
-            WorktreeMade(worktree, real = real?.toString(), identity = real?.let { j3.ui.panel.folderIdentity(it) })
-          }
+          j3.worktrees.RepositoryRead.REPOSITORY -> WorktreeMade(worktrees.create(thread.projectPath, text, thread.baseBranch))
           j3.worktrees.RepositoryRead.NONE -> WorktreeMade()
           // Nobody knows whether the folder is a repository: the agent is not let into the folder itself.
           j3.worktrees.RepositoryRead.UNREAD -> WorktreeMade(problem = "The worktree could not be created: git could not be read in ${thread.projectPath}. Nothing was sent to the agent.")
@@ -2253,15 +2244,15 @@ class ThreadSession(
         }
       }
       val result = try {
-        // In the folder that was made, not in whatever has its name now: the guard of the process looks itself.
-        withContext(Dispatchers.IO) { setupRunner.run(command, made.real ?: worktree.path, made.real?.let { made.identity }) { stopRequested || stopThis.get() } }
+        // In the folder that j3 made, by what it was noted as then, not in whatever has its name now: the guard of the process looks itself.
+        withContext(Dispatchers.IO) { setupRunner.run(command, worktree.real ?: worktree.path, worktree.real?.let { worktree.identity }) { stopRequested || stopThis.get() } }
       }
       finally {
         // The process is gone: what the command held is free.
         if (held != null) holders.ended(owner, threadId, held)
       }
       if (stopRequested) return true
-      val notice = if (!result.ran) reducer.notice(j3.worktrees.setupNotRun(command), isError = true)
+      val notice = if (!result.ran) reducer.notice(j3.worktrees.setupNotRun(command, result), isError = true)
                    else if (result.ok) reducer.notice("Setup: $command — done.", isError = false)
                    else reducer.notice("Setup: $command — failed.\n${result.tail}".trimEnd(), isError = true)
       store.append(threadId, notice)

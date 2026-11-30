@@ -12,7 +12,14 @@ import java.nio.file.Path
  * A thread's own checkout: where it is, the branch made for it, and the commit it was cut from. [baseBranch] is the
  * local branch that was at that commit: the branch that was asked for, else the branch the checkout was on.
  */
-data class Worktree(val path: String, val branch: String, val baseCommit: String, val baseBranch: String? = null)
+data class Worktree(
+  val path: String, val branch: String, val baseCommit: String, val baseBranch: String? = null,
+  /**
+   * The folder with every link resolved, and which folder it was ([j3.ui.panel.folderIdentity]): both taken the
+   * moment j3 made the empty folder, before git put the checkout there. Null when that could not be read.
+   */
+  val real: String? = null, val identity: String? = null,
+)
 
 /**
  * What would be lost if a worktree were removed now. [ignoredEntries] are files and folders git ignores: usually build
@@ -255,11 +262,23 @@ class WorktreeManager(
       val candidate = if (attempt == 1) name else "$name-$attempt"
       val path = parent.resolve(candidate)
       val branch = "j3/$candidate"
-      if (Files.exists(path) || read(repository, "show-ref", "--verify", "--quiet", "refs/heads/$branch").ok) continue
+      if (Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) || read(repository, "show-ref", "--verify", "--quiet", "refs/heads/$branch").ok) continue
       Files.createDirectories(parent)
-      git(repository, "worktree", "add", "-b", branch, path.toString(), base).orThrow()
+      // j3 makes the empty folder itself and notes at once which folder it is: git puts the checkout into that one.
+      // A folder that somebody made in this moment is not taken.
+      try { Files.createDirectory(path) } catch (_: java.nio.file.FileAlreadyExistsException) { continue }
+      val identity = j3.ui.panel.folderIdentity(path)
+      val real = runCatching { path.toRealPath().toString() }.getOrNull()
+      try {
+        git(repository, "worktree", "add", "-b", branch, path.toString(), base).orThrow()
+      }
+      catch (e: Exception) {
+        // Only the empty folder that was made here goes: a folder with anything in it is left.
+        runCatching { Files.delete(path) }
+        throw e
+      }
       // The name is recorded only for a branch that is at the commit the worktree starts from.
-      return Worktree(path.toString(), branch, base, on?.takeIf { baseBranch != null || branchCommit(repository, it) == base })
+      return Worktree(path.toString(), branch, base, on?.takeIf { baseBranch != null || branchCommit(repository, it) == base }, real, identity)
     }
     throw WorktreeException("Could not find a free worktree name starting with \"$name\".")
   }
