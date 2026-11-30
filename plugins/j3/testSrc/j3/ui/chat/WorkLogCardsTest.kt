@@ -30,9 +30,9 @@ class WorkLogCardsTest {
   @Test
   fun `a check by another agent is a card that says who checks and for how long`() {
     val running = card(agent("a", "codex:codex-rescue", ToolStatus.RUNNING, output = "The prompt it was given"), running = true)!!
-    assertEquals(AgentCard("Codex check", "Co", "running 2m", null, null), running)
+    assertEquals(AgentCard("Codex check", "Cx", "running 2m", null, null), running)
     val done = card(agent("a", "codex:codex-rescue", output = findings))!!
-    assertEquals(AgentCard("Codex check", "Co", "3 findings · 4m", null, findings), done)
+    assertEquals(AgentCard("Codex check", "Cx", "3 findings · 4m", null, findings), done)
   }
 
   @Test
@@ -61,7 +61,7 @@ class WorkLogCardsTest {
 
   @Test
   fun `a subagent of any plugin, and one with a kind of its own, has a card by its role`() {
-    assertEquals("Superpowers · code reviewer" to "Su", card(agent("a", "superpowers:code-reviewer"))!!.let { it.title to it.mark })
+    assertEquals("Superpowers · code reviewer" to "Sp", card(agent("a", "superpowers:code-reviewer"))!!.let { it.title to it.mark })
     assertEquals("acme · lint" to null, card(agent("a", "acme:lint"))!!.let { it.title to it.mark })
     assertEquals("Explore" to null, card(agent("a", "Explore"))!!.let { it.title to it.mark })
   }

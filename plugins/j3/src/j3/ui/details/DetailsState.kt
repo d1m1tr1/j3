@@ -81,9 +81,10 @@ enum class Tone { RUNNING, ASK, FAILED, QUIET }
 /**
  * A subagent or a check as a row: j3's [mark] of a plugin it knows, what it is ([title]) and what it was given or
  * which turn it was in ([detail]), and how it stands. [copy] is what a finished check answered, for `Copy findings`.
+ * [check] says that it is a check by another agent, and no other subagent.
  * [key] is the key of its line in the conversation.
  */
-data class AgentRow(val key: String, val mark: String?, val title: String, val detail: String, val state: String, val tone: Tone, val copy: String?)
+data class AgentRow(val key: String, val mark: String?, val title: String, val detail: String, val state: String, val tone: Tone, val copy: String?, val check: Boolean = false)
 
 /** What the agent is doing: the turn and its time, the task list, the subagents ([more] are not listed), the skills of the turn. */
 data class Now(val head: String, val progress: TaskProgress?, val rows: List<AgentRow>, val more: Int, val skills: List<String>, val summary: String)
@@ -368,7 +369,7 @@ fun agentRows(items: List<TranscriptItem>, nowMs: Long, live: Boolean): List<Age
         Triple(findings ?: listOfNotNull("done", took).joinToString(" "), Tone.QUIET, 1)
       }
     }
-    val row = AgentRow(item.key, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, plain(title, ROW_TITLE, oneLine = true), detail, state, tone, result?.takeIf { check })
+    val row = AgentRow(item.key, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, plain(title, ROW_TITLE, oneLine = true), detail, state, tone, result?.takeIf { check }, check)
     rows += order to row
   }
   // Those that run first, in the order they started; then the others, the newest first.
@@ -392,7 +393,7 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): Now? {
   if (!live && progress == null && all.isEmpty() && skills.isEmpty()) return null
   val head = listOfNotNull("turn $turn", thread.turnStartedAt?.takeIf { live }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }).joinToString(" · ")
   val running = all.filter { it.tone == Tone.RUNNING || it.tone == Tone.ASK }
-  val checks = running.count { it.title.endsWith(" check") }
+  val checks = running.count { it.check }
   val others = running.size - checks
   val busy = listOfNotNull(
     checks.takeIf { it > 0 }?.let { "$it ${if (it == 1) "check" else "checks"} running" },

@@ -567,8 +567,12 @@ fun projectColor(name: String): Int = Math.floorMod(name.fold(7) { sum, c -> sum
 /** At most this many marks of checking agents stand on a row. */
 private const val CHECK_MARKS = 2
 
-/** The mark of the agent called [name]: its first two letters, the first one a capital. `?` for no name. */
+/**
+ * The mark of the agent called [name]: the one j3 has for the name ([j3.threads.knownMark]), else its first two
+ * letters, the first one a capital. `?` for no name.
+ */
 fun agentMark(name: String): String {
+  j3.threads.knownMark(name)?.let { return it }
   val letters = name.trim().take(2)
   return if (letters.isEmpty()) "?" else letters.replaceFirstChar { it.uppercase() }
 }

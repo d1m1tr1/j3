@@ -270,12 +270,12 @@ class DetailsStateTest {
     )
     val rows = agentRows(items, nowMs = 500_000, live = true)
     assertEquals(listOf("t3-a", "t3-b", "t2-a", "t1-a"), rows.map { it.key })
-    assertEquals(AgentRow("t3-a", "Co", "Codex check", "the paste handler", "running 2m", Tone.RUNNING, null), rows[0])
+    assertEquals(AgentRow("t3-a", "Cx", "Codex check", "the paste handler", "running 2m", Tone.RUNNING, null, check = true), rows[0])
     assertEquals(Triple("Subagent", "failed", Tone.FAILED), rows[1].let { Triple(it.title, it.state, it.tone) })
     // A finished check of an earlier turn says its turn and its findings, and they can be copied.
-    assertEquals(AgentRow("t2-a", "Co", "Codex check", "turn 2", "3 findings", Tone.QUIET, findings), rows[2])
+    assertEquals(AgentRow("t2-a", "Cx", "Codex check", "turn 2", "3 findings", Tone.QUIET, findings, check = true), rows[2])
     // A subagent that is no check has nothing to copy.
-    assertEquals(AgentRow("t1-a", "Su", "Superpowers", "code reviewer", "done 4m", Tone.QUIET, null), rows[3])
+    assertEquals(AgentRow("t1-a", "Sp", "Superpowers", "code reviewer", "done 4m", Tone.QUIET, null), rows[3])
     // A turn that j3 did not see end leaves nothing that still runs.
     assertEquals("interrupted", agentRows(items, 500_000, live = false).first { it.key == "t3-a" }.state)
   }
@@ -313,6 +313,12 @@ class DetailsStateTest {
     val folded = now(thread(ThreadState.WORKING).copy(turnStartedAt = 0), busy, 1_000)!!
     assertEquals("Task 2 of 2 · 1 check running", folded.summary)
     assertEquals(listOf("brainstorming"), folded.skills)
+    // A check is a subagent of another agent's plugin, whatever a subagent calls itself: one named `spell check` is a subagent.
+    val named = listOf(TranscriptItem.UserMessage("t1-u", "go"), call("t1-a", "spell check", ToolStatus.RUNNING, 0), call("t1-b", "codex:codex-rescue", ToolStatus.RUNNING, 0),
+                       call("t1-c", "codex:codex-rescue", ToolStatus.RUNNING, 0))
+    val counted = now(thread(ThreadState.WORKING).copy(turnStartedAt = 0), named, 1_000)!!
+    assertEquals("2 checks running · 1 subagent running", counted.summary)
+    assertEquals(listOf(false, true, true), counted.rows.map { it.check })
   }
 
   private fun group(group: SetupGroup, vararg names: String) = SetupGroupView(group, group.title, names.size, names.map { SetupRow(it, source = if (it == "brainstorming") "Plugin superpowers" else "User") }, collapsed = false)

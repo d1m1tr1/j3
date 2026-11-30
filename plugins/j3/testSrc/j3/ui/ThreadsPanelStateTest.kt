@@ -292,11 +292,11 @@ class ThreadsPanelStateTest {
   }
 
   @Test
-  fun `the agent's mark is two letters of its name, and its tooltip the agent and the model`() {
+  fun `the agent's mark is two letters of its name, the mark j3 has for the few names it knows, and its tooltip the agent and the model`() {
     val row = threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.IDLE).copy(modelId = "replay-slow")), now).groups.single().rows.single()
     assertEquals("Re" to "Replay · replay-slow", row.agentMark to row.agentTip)
     assertEquals("Replay", threadsPanelState(listOf(thread("A", "/x/alpha", ThreadState.IDLE)), now).groups.single().rows.single().agentTip)
-    assertEquals(listOf("Cl", "Co", "X", "?"), listOf("Claude Code", "codex", "x", "  ").map(::agentMark))
+    assertEquals(listOf("Cl", "Cx", "Cx", "Sp", "Co", "X", "?"), listOf("Claude Code", "codex", " Codex ", "Superpowers", "Copilot", "x", "  ").map(::agentMark))
   }
 
   @Test
@@ -948,12 +948,12 @@ class ThreadsPanelStateTest {
     val row = threadsPanelState(listOf(working)).groups.single().rows.single()
     assertEquals("Codex checking · 1 subagent · main", row.subtitle)
     assertEquals("Re", row.agentMark)
-    assertEquals(listOf("Co" to "Checked by Codex"), row.checkMarks)
+    assertEquals(listOf("Cx" to "Checked by Codex"), row.checkMarks)
     // When the check has ended the line says the count as before, and the marks stay.
     val done = working.copy(state = ThreadState.IDLE, subagents = emptyList(), subagentsRan = 1)
     val after = threadsPanelState(listOf(done)).groups.single().rows.single()
     assertEquals("1 subagent ran · main", after.subtitle)
-    assertEquals(listOf("Co" to "Checked by Codex"), after.checkMarks)
+    assertEquals(listOf("Cx" to "Checked by Codex"), after.checkMarks)
     // A thread nobody checked has its own mark only; a list left by a turn j3 did not see end says nothing of a check.
     assertEquals(emptyList<Pair<String, String>>(), threadsPanelState(listOf(thread("B", "/x/alpha", ThreadState.IDLE))).groups.single().rows.single().checkMarks)
     val left = working.copy(state = ThreadState.IDLE)

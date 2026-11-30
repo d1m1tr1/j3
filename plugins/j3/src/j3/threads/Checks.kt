@@ -14,16 +14,22 @@ data class PluginRef(val id: String, val name: String, val role: String, val kno
 data class CheckInfo(val agent: String, val role: String)
 
 /** What j3 calls a plugin it knows, and the agent whose plugin it is, when it is the plugin of another agent. */
-private class KnownPlugin(val name: String, val agent: String? = null)
+private class KnownPlugin(val name: String, val mark: String, val agent: String? = null)
 
 /**
  * The one thing j3 knows per plugin: its name, and for the plugin of another agent, that agent. Everything else
  * about what a plugin does is read from general signals. A plugin that is not here is shown by its own id.
  */
 private val PLUGINS = mapOf(
-  "codex" to KnownPlugin("Codex", agent = "Codex"),
-  "superpowers" to KnownPlugin("Superpowers"),
+  "codex" to KnownPlugin("Codex", "Cx", agent = "Codex"),
+  "superpowers" to KnownPlugin("Superpowers", "Sp"),
 )
+
+/**
+ * The mark j3 draws for the plugin or the agent called [name], when it is one of the few it knows: `Cx` for Codex,
+ * `Sp` for Superpowers. Null for any other name: its mark is made of its letters. Letters only, drawn by j3.
+ */
+fun knownMark(name: String): String? = PLUGINS[name.trim().lowercase()]?.mark
 
 private const val PLUGIN_SHOWN = 40
 private const val ROLE_SHOWN = 80

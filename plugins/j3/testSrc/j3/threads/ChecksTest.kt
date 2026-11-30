@@ -11,6 +11,8 @@ class ChecksTest {
     assertEquals(PluginRef("codex", "Codex", "codex-rescue", known = true), pluginOf("codex:codex-rescue"))
     assertEquals(PluginRef("superpowers", "Superpowers", "code-reviewer", known = true), pluginOf("superpowers:code-reviewer"))
     assertEquals(PluginRef("superpowers", "Superpowers", "a:b", known = true), pluginOf("Superpowers:a:b"))
+    // The marks j3 draws for the plugins it knows, by the id or by the name; none for another.
+    assertEquals(listOf("Cx", "Cx", "Sp", null, null), listOf("codex", " Codex ", "superpowers", "acme-tools", "").map(::knownMark))
     // A plugin j3 has no name for is shown by its own id, with no mark.
     assertEquals(PluginRef("acme-tools", "acme-tools", "lint", known = false), pluginOf(" acme-tools:lint "))
   }
