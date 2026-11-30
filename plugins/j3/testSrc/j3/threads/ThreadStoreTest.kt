@@ -816,4 +816,54 @@ class ThreadStoreTest {
     assertEquals("1 thread was not loaded: its record does not match its folder. It is kept in /h/threads.", notLoadedNotice(1, java.nio.file.Path.of("/h/threads")))
     assertEquals("3 threads were not loaded: their records do not match their folders. They are kept in /h/threads.", notLoadedNotice(3, java.nio.file.Path.of("/h/threads")))
   }
+
+  @Test
+  fun `a thread is deleted only if it is still what the caller took it for, asked in the step that deletes`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val folder = home.resolve("threads").resolve(id)
+    store.update(id) { it.copy(title = "Renamed") }
+    // Asked about the thread as it is now, not as it was listed.
+    var asked: String? = null
+    assertFalse(store.deleteIf(id) { asked = it.title; false })
+    assertEquals("Renamed", asked)
+    assertEquals("Renamed", store.get(id)?.title)
+    assertTrue(folder.resolve("thread.json").exists())
+    assertTrue(store.deleteIf(id) { true })
+    assertNull(store.get(id))
+    assertFalse(folder.exists())
+    // A thread that is not there is not asked about.
+    assertFalse(store.deleteIf(id) { error("asked") })
+  }
+
+  @Test
+  fun `a file written to the folder of a thread while its deletion asks is seen by it, or comes too late`() = withTempHome { home ->
+    val store = ThreadStore()
+    val id = store.create("/repo", "replay", null, "First").id
+    val folder = home.resolve("threads").resolve(id)
+    val inside = java.util.concurrent.CountDownLatch(1)
+    val go = java.util.concurrent.CountDownLatch(1)
+    // A draft is being written, as a view writes it: with the thread held in place.
+    val writer = kotlin.concurrent.thread(isDaemon = true) {
+      store.ifExists(id) {
+        inside.countDown()
+        go.await()
+        Files.writeString(folder.resolve("draft.json"), "{}")
+      }
+    }
+    assertTrue(inside.await(20, java.util.concurrent.TimeUnit.SECONDS))
+    val deleted = java.util.concurrent.CompletableFuture<Boolean>()
+    val deleter = kotlin.concurrent.thread(isDaemon = true) { deleted.complete(store.deleteIf(id) { !folder.resolve("draft.json").exists() }) }
+    // The deletion stands at the store's lock: it does not look at the folder between the write's check and its file.
+    val end = System.nanoTime() + 20_000_000_000L
+    while (deleter.state != Thread.State.BLOCKED) {
+      check(System.nanoTime() < end) { "The deletion did not reach the lock." }
+      Thread.onSpinWait()
+    }
+    go.countDown()
+    writer.join()
+    assertFalse(deleted.get())
+    assertTrue(folder.resolve("draft.json").exists())
+    assertEquals("First", store.get(id)?.title)
+  }
 }

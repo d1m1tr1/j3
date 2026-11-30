@@ -61,4 +61,31 @@ class WorktreeCleanRealTest {
     assertEquals(false, onlyItsRecord(dir.resolve("gone")))
     assertEquals(false, onlyItsRecord(bare.resolve("thread.json")))
   }
+
+  @Test
+  fun `a stray goes as one step, its tab closed, the draft of the close written, then asked again and deleted together`() = kotlinx.coroutines.runBlocking {
+    val steps = ArrayList<String>()
+    val listed = thread("stray", "/dev/many")
+    var now = listed
+    val gone = removeStray(
+      listed, closeTab = { steps += "close" }, draftWritten = { steps += "draft" },
+      deleteIf = { onlyIf -> steps += "ask"; onlyIf(now).also { if (it) steps += "delete" } }, stray = { true },
+    )
+    assertEquals(true, gone)
+    assertEquals(listOf("close", "draft", "ask", "delete"), steps)
+    // Typed in or started while its tab closed: it stays.
+    steps.clear()
+    assertEquals(false, removeStray(listed, { steps += "close" }, { steps += "draft" }, { onlyIf -> steps += "ask"; onlyIf(now) }, stray = { false }))
+    assertEquals(listOf("close", "draft", "ask"), steps)
+    // Moved to another project meanwhile: it is not the thread that was listed.
+    now = thread("stray", "/dev/other")
+    assertEquals(false, removeStray(listed, {}, {}, { onlyIf -> onlyIf(now) }, stray = { true }))
+  }
+
+  @Test
+  fun `the threads a dev command recorded are removed in the dev home only`() {
+    val threads = listOf(thread("recorded", "/dev/many"), thread("other", "/dev/many"))
+    assertEquals(listOf("recorded"), recordedDevThreads(threads, setOf("recorded"), inDevHome = true).map { it.id })
+    assertEquals(emptyList<String>(), recordedDevThreads(threads, setOf("recorded"), inDevHome = false).map { it.id })
+  }
 }

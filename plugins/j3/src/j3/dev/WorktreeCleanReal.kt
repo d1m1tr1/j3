@@ -64,6 +64,24 @@ catch (_: java.io.IOException) {
   false
 }
 
+/** The threads among [threads] that a dev command [recorded]: removed in the dev home only ([inDevHome]). */
+internal fun recordedDevThreads(threads: List<j3.threads.J3Thread>, recorded: Set<String>, inDevHome: Boolean): List<j3.threads.J3Thread> =
+  if (!inDevHome) emptyList() else threads.filter { it.id in recorded }
+
+/**
+ * Removes the stray [thread] as one step. Its tab closes ([closeTab]). The draft that the close wrote is on the
+ * disk ([draftWritten]). Then [deleteIf] asks about the thread as it is now and deletes it, with nothing between:
+ * it goes only if it is still in the project it was listed in and still a [stray]. False when it stays.
+ */
+internal suspend fun removeStray(
+  thread: j3.threads.J3Thread, closeTab: suspend () -> Unit, draftWritten: suspend () -> Unit,
+  deleteIf: ((j3.threads.J3Thread) -> Boolean) -> Boolean, stray: (j3.threads.J3Thread) -> Boolean,
+): Boolean {
+  closeTab()
+  draftWritten()
+  return deleteIf { now -> now.projectPath == thread.projectPath && stray(now) }
+}
+
 /** One of the three worktrees of the command. [label] is `a`, `b` or `c`. */
 private class Made(val label: String, val threadId: String, val path: String, val branch: String)
 

@@ -61,6 +61,28 @@ class Drafts(private val root: Path = J3Paths.threads()) {
   }
 }
 
+/**
+ * The writes of drafts that were scheduled and are not over, by thread. A view writes its draft off the caller's
+ * thread, also after its tab closed: whoever removes a thread waits here first.
+ */
+internal object DraftWrites {
+  private val waiting = java.util.concurrent.ConcurrentHashMap<String, MutableSet<kotlinx.coroutines.Job>>()
+
+  fun track(threadId: String, write: kotlinx.coroutines.Job) {
+    waiting.computeIfAbsent(threadId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(write)
+    write.invokeOnCompletion { waiting.computeIfPresent(threadId) { _, writes -> writes.apply { remove(write) }.takeIf { it.isNotEmpty() } } }
+  }
+
+  /** Returns when every write scheduled for [threadId] so far is over. */
+  suspend fun await(threadId: String) {
+    while (true) {
+      val writes = waiting[threadId]?.toList().orEmpty()
+      if (writes.isEmpty()) return
+      writes.forEach { it.join() }
+    }
+  }
+}
+
 private val REVIEW_HEADING = Regex("""\d+\. .* lines? \d+(-\d+)?""")
 
 /**

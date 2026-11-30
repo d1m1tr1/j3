@@ -664,7 +664,7 @@ class ChatViewModel(
       draftSeen = draft
       (++draftNumber).also { boxSeen = it to draft }
     }
-    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, draft) }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, draft) }.also { DraftWrites.track(threadId, it) }
   }
 
   /** The message left with a press: the draft is empty, and what the box holds next is a new writing. */
@@ -677,7 +677,7 @@ class ChatViewModel(
       boxSeen = null
       ++draftNumber
     }
-    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty) }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty) }.also { DraftWrites.track(threadId, it) }
   }
 
   /**
@@ -1177,7 +1177,7 @@ class ChatViewModel(
       draftSeen = empty
       ++draftNumber
     }
-    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty) }
+    return GlobalScope.launch(Dispatchers.IO) { writeDraft(number, empty) }.also { DraftWrites.track(threadId, it) }
   }
 
   /** Answers the agent's open question. Null [answers] dismiss it without an answer. */

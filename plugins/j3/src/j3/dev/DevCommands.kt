@@ -2411,19 +2411,32 @@ internal class DevCommands : ProjectActivity {
     fun straysAmong(threads: List<j3.threads.J3Thread>) =
       strayDevThreads(threads, ids, devHome, { liesIn(it, J3Paths.home().toString()) }) { id -> onlyItsRecord(J3Paths.threads().resolve(id)) }
     val strays = withContext(Dispatchers.IO) { straysAmong(sessions.store.list()) }
-    val mine = sessions.store.list().filter { it.id in ids } + strays
+    // The threads a dev command recorded go in the dev home only, as the strays do.
+    val mine = recordedDevThreads(sessions.store.list(), ids, devHome) + strays
     var removedStrays = 0
     for (thread in mine) {
-      // A stray is asked about again before its tab closes and again before it goes: one that was started or typed in meanwhile stays.
-      val stray = thread.id !in ids
-      suspend fun stillStray() = withContext(Dispatchers.IO) { sessions.store.get(thread.id)?.let { straysAmong(listOf(it)).isNotEmpty() } == true }
-      if (stray && !stillStray()) continue
-      withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
-      if (stray && !stillStray()) continue
-      if (stray) removedStrays++
-      sessions.close(thread.id)
-      thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } } }
-      sessions.store.delete(thread.id)
+      if (thread.id !in ids) {
+        // A stray goes as one step: one that was started, typed in or moved while its tab closed stays.
+        // The question under the store's lock reads the thread's folder: not on the UI thread.
+        val gone = withContext(Dispatchers.IO) { removeStray(
+          thread,
+          closeTab = {
+            withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
+            sessions.close(thread.id)
+          },
+          draftWritten = { j3.ui.chat.DraftWrites.await(thread.id) },
+          deleteIf = { onlyIf -> sessions.store.deleteIf(thread.id, onlyIf) },
+          stray = { now -> straysAmong(listOf(now)).isNotEmpty() },
+        ) }
+        if (!gone) continue
+        removedStrays++
+      }
+      else {
+        withContext(Dispatchers.EDT) { project.service<ThreadFiles>().close(thread.id) }
+        sessions.close(thread.id)
+        thread.worktreePath?.let { path -> withContext(Dispatchers.IO) { runCatching { WorktreeManager().remove(thread.projectPath, path, evenWithWork = true) } } }
+        sessions.store.delete(thread.id)
+      }
       // A dev thread's scratch folder was made for it and holds nothing else.
       // Not if any thread that stays works in it too.
       val shared = sessions.store.list().any { it.projectPath == thread.projectPath || it.workDir.startsWith(thread.projectPath + "/") }

@@ -457,17 +457,37 @@ open class ThreadStore(
    * in the store is taken: an [id] that names another place is refused.
    */
   fun delete(id: String) {
-    val thread = get(id)
-    val moved = deleteFiles(id)
-    if (moved != null) try { removeFolder(moved) } catch (_: Exception) {}
-    // After the thread's own files and outside the lock: git can take its time. Snapshots that cannot be removed
-    // stay in the repository as refs nobody reads.
-    if (thread != null) try { deleteCheckpoints(thread) } catch (_: Exception) {}
+    deleteIf(id, always = true) { true }
   }
 
-  /** Takes the thread out of the store. The folder its files were moved to; null when it had none. */
-  private fun deleteFiles(id: String): Path? {
+  /**
+   * [delete], only if [onlyIf] says yes about the thread as it is in the step that takes it out of the store. No
+   * write of the store, and no file written with [ifExists], falls between the question and the deletion. False
+   * when the thread is not there or [onlyIf] said no: nothing changed then.
+   */
+  fun deleteIf(id: String, onlyIf: (J3Thread) -> Boolean): Boolean = deleteIf(id, always = false, onlyIf)
+
+  /** With [always] the files of a thread that the store does not know go too, and nothing is asked about it. */
+  private fun deleteIf(id: String, always: Boolean, onlyIf: (J3Thread) -> Boolean): Boolean {
+    var thread: J3Thread? = null
+    val moved = deleteFiles(id) {
+      thread = threads[id]
+      thread?.let(onlyIf) ?: always
+    } ?: return false
+    moved.folder?.let { try { removeFolder(it) } catch (_: Exception) {} }
+    // After the thread's own files and outside the lock: git can take its time. Snapshots that cannot be removed
+    // stay in the repository as refs nobody reads.
+    thread?.let { try { deleteCheckpoints(it) } catch (_: Exception) {} }
+    return true
+  }
+
+  /** What a deletion moved out of the store: the [folder] its files were moved to; null when it had none. */
+  private class Moved(val folder: Path?)
+
+  /** Takes the thread out of the store, if [go] says so, asked under the lock. Null when it said no. */
+  private fun deleteFiles(id: String, go: () -> Boolean): Moved? {
     val moved = settled(id) {
+      if (!go()) return null
       val folder = folder(id)
       // The files first: when they cannot be moved, the thread is still known here. Only a folder that is not
       // there counts as none: one that cannot be reached fails the deletion.
@@ -504,7 +524,7 @@ open class ThreadStore(
       moved
     }
     changed(id)
-    return moved
+    return Moved(moved)
   }
 
   /**

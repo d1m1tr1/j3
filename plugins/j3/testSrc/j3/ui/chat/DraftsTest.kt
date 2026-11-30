@@ -8,7 +8,9 @@ import j3.sessions.ThreadSession
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.withTempHome
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -290,5 +292,18 @@ class DraftsTest {
       f.model.flushDraft("").join()
       assertEquals(Draft(), f.drafts.readDraft(f.id))
     }
+  }
+
+  @Test
+  fun `the writes of a draft that were scheduled for a thread are waited for`() = kotlinx.coroutines.runBlocking {
+    val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val written = java.util.concurrent.atomic.AtomicBoolean()
+    val write = launch(kotlinx.coroutines.Dispatchers.IO) { go.await(); written.set(true) }
+    DraftWrites.track("waited-for", write)
+    val waiter = async(kotlinx.coroutines.Dispatchers.IO) { DraftWrites.await("waited-for"); written.get() }
+    go.complete(Unit)
+    assertTrue(waiter.await())
+    // Nothing scheduled: nothing to wait for.
+    DraftWrites.await("no-such-thread")
   }
 }
