@@ -109,7 +109,8 @@ fun worktreesRoot(setting: String?): Path {
   catch (_: java.nio.file.InvalidPathException) {
     return J3Paths.worktrees()
   }
-  return if (text.isEmpty() || !named.isAbsolute) J3Paths.worktrees() else named.normalize()
+  // In a test a setting never leads into the home of the user: there it fails, as the home itself does.
+  return if (text.isEmpty() || !named.isAbsolute) J3Paths.worktrees() else J3Paths.checked(named.normalize())
 }
 
 /**

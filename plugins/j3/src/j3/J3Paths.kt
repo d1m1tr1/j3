@@ -24,9 +24,29 @@ object J3Paths {
     val live = Path.of(userHome, ".j3")
     if (!test) return if (override.isNullOrBlank()) live else Path.of(override)
     check(!override.isNullOrBlank()) { NO_TEST_HOME }
-    val named = Path.of(override).toAbsolutePath().normalize()
-    check(!named.startsWith(live.toAbsolutePath().normalize()) && !real(named).startsWith(real(live))) { NO_TEST_HOME }
-    return Path.of(override)
+    return checked(Path.of(override), userHome, test = true)
+  }
+
+  /**
+   * [path], which the product is about to use as a folder of its own. In a [test] one that lies in the `.j3` of the
+   * user of [userHome] is an [IllegalStateException] with [NO_TEST_HOME]; outside tests nothing is looked at.
+   */
+  fun checked(path: Path, userHome: String = System.getProperty("user.home"), test: Boolean = inTest()): Path {
+    if (test) check(!insideLive(path, userHome)) { NO_TEST_HOME }
+    return path
+  }
+
+  /**
+   * Whether [path] is the `.j3` of the user of [userHome] or lies in it: as it is written, and with every link
+   * resolved before two dots are, since `link/..` is the folder above what the link leads to. Capitals and small
+   * letters are not told apart: the disk of a Mac does not tell them apart either. Reads the disk: for tests only.
+   */
+  fun insideLive(path: Path, userHome: String): Boolean {
+    val live = Path.of(userHome, ".j3")
+    fun folded(it: Path) = Path.of(it.toString().lowercase())
+    val named = listOf(path.toAbsolutePath().normalize(), real(path)).map(::folded)
+    val lives = listOf(live.toAbsolutePath().normalize(), real(live)).map(::folded)
+    return named.any { name -> lives.any { name.startsWith(it) } }
   }
 
   /**
@@ -37,14 +57,17 @@ object J3Paths {
 
   fun testMarker(j3Test: String?, unitTest: String?): Boolean = j3Test.toBoolean() || unitTest.toBoolean()
 
-  /** [path] with every link resolved, as far as it exists; the part that does not exist is kept as written. */
+  /**
+   * [path] with every link resolved, as far as it exists; the part that does not exist is kept as written. The part
+   * that exists is asked of the disk as it is written, two dots and all: they are resolved after the links before them.
+   */
   private fun real(path: Path): Path {
-    val absolute = path.toAbsolutePath().normalize()
+    val absolute = path.toAbsolutePath()
     var existing: Path? = absolute
     while (existing != null && !Files.exists(existing)) existing = existing.parent
-    val base = existing ?: return absolute
-    val resolved = runCatching { base.toRealPath() }.getOrDefault(base)
-    return if (base == absolute) resolved else resolved.resolve(base.relativize(absolute))
+    val base = existing ?: return absolute.normalize()
+    val resolved = runCatching { base.toRealPath() }.getOrDefault(base.normalize())
+    return if (base == absolute) resolved else resolved.resolve(base.relativize(absolute)).normalize()
   }
 
   fun worktrees(): Path = home().resolve("worktrees")

@@ -45,6 +45,46 @@ class J3PathsTest {
   }
 
   @Test
+  fun `in a test a home that reaches the dot j3 of the user by a link and two dots, or in other letters, is refused`() {
+    val user = Files.createTempDirectory("j3-user").toRealPath()
+    try {
+      // With no `.j3` there yet: on a disk that does not tell capitals from small letters `.J3` would become it.
+      assertEquals("j3.home is not set in a test", assertThrows(IllegalStateException::class.java) { J3Paths.homeFor("$user/.J3", user.toString(), test = true) }.message)
+      assertEquals("j3.home is not set in a test", assertThrows(IllegalStateException::class.java) { J3Paths.homeFor("$user/.J3/Run", user.toString(), test = true) }.message)
+      val live = Files.createDirectories(user.resolve(".j3"))
+      val threads = Files.createDirectories(live.resolve("threads"))
+      val elsewhere = Files.createTempDirectory("j3-elsewhere").toRealPath()
+      try {
+        // The link leads into the home; the two dots after it lead to the home itself, not to the folder of the link.
+        val link = Files.createSymbolicLink(elsewhere.resolve("link"), threads)
+        for (inside in listOf("$link/..", "$link/../run", "$link/../not/there")) {
+          val thrown = assertThrows(IllegalStateException::class.java, { J3Paths.homeFor(inside, user.toString(), test = true) }, inside)
+          assertEquals("j3.home is not set in a test", thrown.message)
+        }
+        assertTrue(J3Paths.insideLive(Path.of("$link/.."), user.toString()))
+        assertFalse(J3Paths.insideLive(elsewhere, user.toString()))
+        assertFalse(J3Paths.insideLive(user.resolve(".j3-dev"), user.toString()))
+      }
+      finally {
+        elsewhere.toFile().deleteRecursively()
+      }
+    }
+    finally {
+      user.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `in a test the folder for worktrees that a setting names is never in the dot j3 of the user`() {
+    val thrown = assertThrows(IllegalStateException::class.java) { j3.worktrees.worktreesRoot("~/.j3/worktrees") }
+    assertEquals("j3.home is not set in a test", thrown.message)
+    assertThrows(IllegalStateException::class.java) { j3.worktrees.worktreesRoot(System.getProperty("user.home") + "/.j3/trees") }
+    // Outside tests the setting is taken as it is, and nothing is looked at.
+    assertEquals(Path.of("/Users/u/.j3/worktrees"), J3Paths.checked(Path.of("/Users/u/.j3/worktrees"), "/Users/u", test = false))
+    assertEquals(SuiteHome.dir.resolve("worktrees"), j3.worktrees.worktreesRoot(null))
+  }
+
+  @Test
   fun `a test run is known by the property of the listener or of the runner`() {
     assertTrue(J3Paths.testMarker("true", null))
     assertTrue(J3Paths.testMarker(null, "true"))
