@@ -114,8 +114,28 @@ fun firstBlock(blocks: List<Block>): Block? = blocks.filter { it.end > it.start 
 fun blockLines(startLine: Int, endLine: Int, endsAtLineStart: Boolean): Pair<Int, Int> =
   (startLine + 1) to (if (endsAtLineStart && endLine > startLine) endLine else endLine + 1)
 
-/** What a message took with it: the [payloads], of which the first [pinned] were pinned and the rest was the live selection. */
-class TakenSelections(val payloads: List<SelectionPayload>, val pinned: Int)
+/**
+ * What a message took with it: the [payloads], of which the first [pinned] were pinned and the rest was the live
+ * selection. It knows which selection that was, and where the pinned ones were pinned: only that is given back.
+ */
+class TakenSelections internal constructor(val payloads: List<SelectionPayload>, val pinned: Int, internal val hid: Pair<Long, Long>?, internal val folders: List<String>)
+
+/** The things that changed, each once, in the order of their last change. Safe to use from several threads at once. */
+class LatestLast<T : Any> {
+  private val items = LinkedHashSet<T>()
+
+  @Synchronized fun add(item: T) {
+    items.remove(item)
+    items.add(item)
+  }
+
+  @Synchronized fun remove(item: T) {
+    items.remove(item)
+  }
+
+  /** What changed since the last call, the latest last; nothing of it is kept. */
+  @Synchronized fun drain(): List<T> = items.toList().also { items.clear() }
+}
 
 /**
  * The selections of the threads: for each thread the one that is live in an editor, and those the user pinned.
@@ -123,140 +143,172 @@ class TakenSelections(val payloads: List<SelectionPayload>, val pinned: Int)
  *
  * A live selection is of one editor ([set] names it by anything that stays the same for that editor). A thread has
  * one, the newest. What a message took, and what the user closed, is not shown again until the selection changes.
+ * Each is of the folder its thread worked in when it was made: for a thread that works elsewhere by then it is
+ * neither shown nor sent.
  */
 class LiveSelections {
-  private class Live(val source: Any, val sel: LiveSelection, val read: () -> String?, val hidden: Boolean, val release: () -> Unit)
-  private data class Held(val live: Map<String, Live> = emptyMap(), val pinned: Map<String, List<SelectionPayload>> = emptyMap())
+  /** One selection as it was made: [id] is its own, and no later selection of the same lines has it. */
+  private class Live(val id: Long, val source: Any, val sel: LiveSelection, val folder: String, val block: Any?, val read: () -> String?, val release: () -> Unit)
+  private class Pinned(val payload: SelectionPayload, val folder: String)
+
+  /**
+   * [hidden] says, by thread, which live selection is not shown and what hid it: the number of the taking of a
+   * message, or [BY_USER] for the cross and for a pin of the same lines.
+   */
+  private data class Held(val live: Map<String, Live> = emptyMap(), val hidden: Map<String, Pair<Long, Long>> = emptyMap(), val pinned: Map<String, List<Pinned>> = emptyMap())
 
   private val lock = Any()
   private var held = Held()
+  private var made = 0L
   private val _changes = MutableStateFlow(0L)
 
   /** Counts up with every change: who draws from [shown] and [pinned] looks again. */
   val changes: StateFlow<Long> = _changes
 
-  private fun changed(how: (Held) -> Held): List<() -> Unit> {
+  private fun same(a: String, b: String) = a.trimEnd('/') == b.trimEnd('/')
+
+  /**
+   * Makes [how] of what is held, in one step. What a live selection held is let go when that selection is no longer
+   * held, once, and outside the lock: hiding a selection or showing it again keeps it, and what it holds.
+   */
+  private fun changed(how: (Held) -> Held) {
     val gone: List<Live>
     synchronized(lock) {
       val before = held
-      held = how(before)
+      val after = how(before)
+      // What is hidden is hidden of the selection that is there: of another one it says nothing.
+      held = after.copy(hidden = after.hidden.filter { (thread, of) -> after.live[thread]?.id == of.first })
       gone = before.live.values.filter { old -> held.live.values.none { it === old } }
     }
     _changes.update { it + 1 }
-    return gone.map { it.release }
+    gone.forEach { try { it.release() } catch (_: Exception) {} }
   }
 
-  private fun done(release: List<() -> Unit>) = release.forEach { try { it() } catch (_: Exception) {} }
-
   /**
-   * The editor [source] has the selection [sel] now; [read] gives its text when a message takes it, and [release]
-   * is called once when it is no longer held. The same selection said again changes nothing.
+   * The editor [source] has the selection [sel] now, made in the [folder] its thread works in. [block] says which
+   * characters it is: other characters of the same lines are another selection. [read] gives its text when a
+   * message takes it, and [release] is called once when it is no longer held. The same selection said again
+   * changes nothing, and what was made for saying it is let go at once.
    */
-  fun set(source: Any, sel: LiveSelection, release: () -> Unit = {}, read: () -> String?) {
-    var same = false
-    val gone = changed { now ->
+  fun set(source: Any, sel: LiveSelection, folder: String = "", block: Any? = null, release: () -> Unit = {}, read: () -> String?) {
+    var kept = false
+    changed { now ->
       val old = now.live[sel.threadId]
-      if (old != null && old.source == source && old.sel == sel) {
-        same = true
+      if (old != null && old.source == source && old.sel == sel && old.block == block && same(old.folder, folder)) {
+        kept = true
         return@changed now
       }
       // An editor has one selection: what it had for another thread is over.
       val others = now.live.filterValues { it.source != source }
+      val live = Live(++made, source, sel, folder, block, read, release)
       // Pinned already: not shown a second time.
-      val hidden = now.pinned[sel.threadId].orEmpty().any { it.key == sel.key }
-      now.copy(live = others + (sel.threadId to Live(source, sel, read, hidden, release)))
+      val pinned = now.pinned[sel.threadId].orEmpty().any { it.payload.key == sel.key }
+      now.copy(live = others + (sel.threadId to live), hidden = if (pinned) now.hidden + (sel.threadId to (live.id to BY_USER)) else now.hidden - sel.threadId)
     }
-    done(gone)
-    // What was not taken is let go by whoever made it.
-    if (same) done(listOf(release))
+    if (kept) try { release() } catch (_: Exception) {}
   }
 
   /** The editor [source] has no selection any more, or is closed. */
-  fun clear(source: Any) = done(changed { now -> now.copy(live = now.live.filterValues { it.source != source }) })
+  fun clear(source: Any) = changed { now -> now.copy(live = now.live.filterValues { it.source != source }) }
 
   /** Every live selection ends: the setting was turned off. What is pinned stays. */
-  fun clearLive() = done(changed { it.copy(live = emptyMap()) })
+  fun clearLive() = changed { it.copy(live = emptyMap()) }
 
-  /** The selection that goes with the next message of [threadId], as its chip shows it; null for none. */
-  fun shown(threadId: String): LiveSelection? = synchronized(lock) { held.live[threadId]?.takeIf { !it.hidden }?.sel }
+  private fun shownLive(now: Held, threadId: String, folder: String?): Live? =
+    now.live[threadId]?.takeIf { now.hidden[threadId]?.first != it.id && (folder == null || same(it.folder, folder)) }
+
+  /**
+   * The selection that goes with the next message of [threadId], as its chip shows it; null for none. With
+   * [folder], the folder the thread works in now, one that was made in another folder is none.
+   */
+  fun shown(threadId: String, folder: String? = null): LiveSelection? = synchronized(lock) { shownLive(held, threadId, folder)?.sel }
 
   /** The editor that holds the selection [shown] for [threadId]. */
-  fun sourceOf(threadId: String): Any? = synchronized(lock) { held.live[threadId]?.takeIf { !it.hidden }?.source }
+  fun sourceOf(threadId: String): Any? = synchronized(lock) { shownLive(held, threadId, null)?.source }
 
-  /** The selections the user pinned for [threadId], oldest first. */
-  fun pinned(threadId: String): List<SelectionPayload> = synchronized(lock) { held.pinned[threadId].orEmpty() }
-
-  private fun hide(threadId: String, key: String?, hidden: Boolean) = done(changed { now ->
-    val live = now.live[threadId] ?: return@changed now
-    if (live.hidden == hidden || (key != null && live.sel.key != key)) now
-    else now.copy(live = now.live + (threadId to Live(live.source, live.sel, live.read, hidden, live.release)))
-  })
+  /** The selections the user pinned for [threadId], oldest first; with [folder], those pinned in that folder. */
+  fun pinned(threadId: String, folder: String? = null): List<SelectionPayload> =
+    synchronized(lock) { held.pinned[threadId].orEmpty() }.filter { folder == null || same(it.folder, folder) }.map { it.payload }
 
   /** The cross of the chip: the selection does not go with the next message, until it changes. */
-  fun dismiss(threadId: String) = hide(threadId, null, hidden = true)
+  fun dismiss(threadId: String) = changed { now -> now.live[threadId]?.let { now.copy(hidden = now.hidden + (threadId to (it.id to BY_USER))) } ?: now }
 
-  /** A message that took the selection of [key] did not go: it is shown again, if it is still the selection. */
-  fun notSent(threadId: String, key: String) = hide(threadId, key, hidden = false)
-
-  /** Pins [payload] for [threadId]; false when the same lines are pinned already. */
-  fun pin(threadId: String, payload: SelectionPayload): Boolean {
+  /** Pins [payload] for [threadId], in the [folder] the thread works in; false when the same lines are pinned already. */
+  fun pin(threadId: String, payload: SelectionPayload, folder: String = ""): Boolean {
     var added = false
-    done(changed { now ->
+    changed { now ->
       val mine = now.pinned[threadId].orEmpty()
-      if (mine.any { it.key == payload.key }) return@changed now
+      if (mine.any { it.payload.key == payload.key && same(it.folder, folder) }) return@changed now
       added = true
-      val live = now.live[threadId]?.let { if (it.sel.key == payload.key) Live(it.source, it.sel, it.read, true, it.release) else it }
-      now.copy(pinned = now.pinned + (threadId to mine + payload), live = if (live == null) now.live else now.live + (threadId to live))
-    })
+      // The live one of the same lines is not shown beside it.
+      val live = now.live[threadId]?.takeIf { it.sel.key == payload.key }
+      now.copy(pinned = now.pinned + (threadId to mine.filter { it.payload.key != payload.key } + Pinned(payload, folder)), hidden = if (live == null) now.hidden else now.hidden + (threadId to (live.id to BY_USER)))
+    }
     return added
   }
 
-  fun unpin(threadId: String, key: String) = done(changed { now -> now.copy(pinned = now.pinned + (threadId to now.pinned[threadId].orEmpty().filter { it.key != key })) })
+  fun unpin(threadId: String, key: String) = changed { now -> now.copy(pinned = now.pinned + (threadId to now.pinned[threadId].orEmpty().filter { it.payload.key != key })) }
 
   /**
    * What goes with a message of [threadId] that leaves now: the pinned ones, then the live one with its text as
    * the editor holds it at this moment. They are gone from the box with it. Empty for a thread that has none: a
-   * message of one thread never takes what was selected for another.
+   * message of one thread never takes what was selected for another. With [folder], the folder the thread works in
+   * now: what was pinned or selected in another folder does not go, and what was pinned there is dropped.
    */
-  fun take(threadId: String): TakenSelections {
+  fun take(threadId: String, folder: String? = null): TakenSelections {
     var live: Live? = null
-    var pinned = emptyList<SelectionPayload>()
-    done(changed { now ->
-      pinned = now.pinned[threadId].orEmpty()
-      live = now.live[threadId]?.takeIf { !it.hidden }
-      val taken = live ?: return@changed now.copy(pinned = now.pinned - threadId)
-      now.copy(pinned = now.pinned - threadId, live = now.live + (threadId to Live(taken.source, taken.sel, taken.read, true, taken.release)))
-    })
-    val taken = live ?: return TakenSelections(pinned, pinned.size)
-    // Read outside the lock: the reader asks the editor. One that fails gives the path and the lines.
+    var pinned = emptyList<Pinned>()
+    var taking = 0L
+    changed { now ->
+      pinned = now.pinned[threadId].orEmpty().filter { folder == null || same(it.folder, folder) }
+      live = shownLive(now, threadId, folder)
+      taking = ++made
+      // Of another folder than the thread works in now: over, and not left to go later.
+      val elsewhere = now.live[threadId]?.takeIf { folder != null && !same(it.folder, folder) }
+      now.copy(pinned = now.pinned - threadId, live = if (elsewhere == null) now.live else now.live - threadId,
+               hidden = live?.let { now.hidden + (threadId to (it.id to taking)) } ?: now.hidden)
+    }
+    val taken = live ?: return TakenSelections(pinned.map { it.payload }, pinned.size, null, pinned.map { it.folder })
+    // Read outside the lock: the reader asks the editor. One that fails, or whose selection ended in this moment,
+    // gives the path and the lines.
     val text = if (taken.sel.endLine - taken.sel.startLine + 1 > SELECTION_MAX_LINES) null else try { taken.read() } catch (_: Exception) { null }
-    return TakenSelections(pinned + selectionPayload(taken.sel, text), pinned.size)
+    return TakenSelections(pinned.map { it.payload } + selectionPayload(taken.sel, text), pinned.size, taken.id to taking, pinned.map { it.folder })
   }
 
-  /** A message that took [taken] did not go: what was pinned is pinned again, and the live one is shown again if it is still the selection. */
+  /**
+   * A message that took [taken] did not go: what was pinned is pinned again, and the live one is shown again when
+   * it is still the selection that was taken, and nothing hid it since for another reason.
+   */
   fun giveBack(threadId: String, taken: TakenSelections) {
-    taken.payloads.take(taken.pinned).forEach { pin(threadId, it) }
-    taken.payloads.drop(taken.pinned).forEach { notSent(threadId, it.key) }
+    taken.payloads.take(taken.pinned).forEachIndexed { index, payload -> pin(threadId, payload, taken.folders.getOrElse(index) { "" }) }
+    val hid = taken.hid ?: return
+    // Hidden by this taking, and by nothing later: a cross pressed since, or a later message, keeps it hidden.
+    changed { now -> if (now.live[threadId]?.id == hid.first && now.hidden[threadId] == hid) now.copy(hidden = now.hidden - threadId) else now }
   }
 
   /** For the dev commands: what a message of [threadId] would take of the live selection now, and nothing is taken. */
   fun preview(threadId: String): SelectionPayload? {
-    val live = synchronized(lock) { held.live[threadId]?.takeIf { !it.hidden } } ?: return null
-    return selectionPayload(live.sel, try { live.read() } catch (_: Exception) { null })
+    val live = synchronized(lock) { shownLive(held, threadId, null) } ?: return null
+    val text = if (live.sel.endLine - live.sel.startLine + 1 > SELECTION_MAX_LINES) null else try { live.read() } catch (_: Exception) { null }
+    return selectionPayload(live.sel, text)
   }
 
   /** The selection that is shown for a thread and held by an editor that [where] says yes to; null for none. */
-  fun shownWhere(where: (Any) -> Boolean): LiveSelection? = synchronized(lock) { held.live.values.toList() }.firstOrNull { !it.hidden && where(it.source) }?.sel
+  fun shownWhere(where: (Any) -> Boolean): LiveSelection? =
+    synchronized(lock) { held.live.entries.filter { (thread, live) -> held.hidden[thread]?.first != live.id }.map { it.value } }.firstOrNull { where(it.source) }?.sel
 
   /** The threads something is kept for. */
-  fun threads(): Set<String> = synchronized(lock) { held.live.keys + held.pinned.keys }
+  fun threads(): Set<String> = synchronized(lock) { held.live.keys + held.pinned.filterValues { it.isNotEmpty() }.keys }
 
   /** Nothing of [threadId] is kept: the thread is gone. */
-  fun forget(threadId: String) = done(changed { now -> now.copy(live = now.live - threadId, pinned = now.pinned - threadId) })
+  fun forget(threadId: String) = changed { now -> now.copy(live = now.live - threadId, pinned = now.pinned - threadId) }
 
   companion object {
     /** The selections of this run of j3. */
     val shared = LiveSelections()
+
+    /** What hid a selection when no message took it. */
+    private const val BY_USER = 0L
   }
 }
 
@@ -264,7 +316,7 @@ class LiveSelections {
 internal val J3_DIFF_NOW: Key<Boolean> = Key.create("j3.diff.now")
 
 /** What is selected in [editor], as a selection of a thread, and the run of text it is; null for none that goes with a message. On the UI thread. */
-internal fun selectionIn(editor: Editor, enabled: Boolean): Pair<LiveSelection, Block>? {
+internal fun selectionIn(editor: Editor, enabled: Boolean): Triple<LiveSelection, Block, String>? {
   if (editor.isDisposed) return null
   val document = editor.document
   val diffThread = document.getUserData(J3_DIFF_THREAD)
@@ -288,7 +340,7 @@ internal fun selectionIn(editor: Editor, enabled: Boolean): Pair<LiveSelection, 
   val endLine = document.getLineNumber(block.end)
   val (first, last) = blockLines(document.getLineNumber(block.start), endLine, block.end == document.getLineStartOffset(endLine))
   val sel = liveSelection(owner, path, owner?.folder.orEmpty(), first, last, hasSelection = true, enabled = enabled) ?: return null
-  return sel to block
+  return Triple(sel, block, owner?.folder.orEmpty())
 }
 
 /** The text of [block] in [editor] as the editor holds it now; null when it is longer than what goes with a message. On the UI thread. */
@@ -304,7 +356,7 @@ internal fun blockText(editor: Editor, block: Block): String? =
 @Service(Service.Level.PROJECT)
 internal class LiveSelectionWatcher(private val project: Project, private val scope: CoroutineScope) {
   private val started = java.util.concurrent.atomic.AtomicBoolean(false)
-  private val changed: MutableSet<Editor> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+  private val changed = LatestLast<Editor>()
   private val ticks = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
 
   @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -317,22 +369,21 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
     factory.eventMulticaster.addSelectionListener(object : SelectionListener {
       override fun selectionChanged(e: SelectionEvent) {
         if (e.editor.project !== project) return
-        changed += e.editor
+        changed.add(e.editor)
         ticks.tryEmit(Unit)
       }
     }, parent)
     factory.addEditorFactoryListener(object : EditorFactoryListener {
       override fun editorReleased(event: EditorFactoryEvent) {
         // The tab closed: its selection is none.
-        changed -= event.editor
+        changed.remove(event.editor)
         held.clear(event.editor)
       }
     }, parent)
     scope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) {
       ticks.debounce(SELECTION_DEBOUNCE_MS).collect {
-        val editors = changed.toList()
-        changed.removeAll(editors.toSet())
-        for (editor in editors) look(editor)
+        // In the order of their last change: the newest selection of a thread is the one that stays.
+        for (editor in changed.drain()) look(editor)
       }
     }
     // Turned off: nothing follows by itself any more. What is pinned stays.
@@ -349,11 +400,12 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
     val held = LiveSelections.shared
     val found = try { selectionIn(editor, J3SettingsService.getInstance().values.value.selectionWithMessage) } catch (_: IndexOutOfBoundsException) { null }
     if (found == null) return held.clear(editor)
-    val (sel, block) = found
+    val sel = found.first
+    val block = found.second
     val document = editor.document
     // The text follows what the editor holds; a place that is gone gives the path and the lines alone.
     val marker = document.createRangeMarker(block.start, block.end)
-    held.set(editor, sel, release = { marker.dispose() }) {
+    held.set(editor, sel, folder = found.third, block = block, release = { marker.dispose() }) {
       com.intellij.openapi.application.ReadAction.compute<String?, RuntimeException> {
         if (!marker.isValid || marker.endOffset - marker.startOffset > SELECTION_MAX_CHARS) null
         else document.charsSequence.subSequence(marker.startOffset, marker.endOffset).toString()
@@ -400,7 +452,7 @@ internal fun showSelection(project: Project, threadId: String) {
 internal class AddSelectionToMessageAction : DumbAwareAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
-  private fun found(e: AnActionEvent): Pair<LiveSelection, Block>? {
+  private fun found(e: AnActionEvent): Triple<LiveSelection, Block, String>? {
     val project = e.project ?: return null
     if (!J3Workspace.isWorkspace(project)) return null
     val editor = e.getData(CommonDataKeys.EDITOR) ?: return null
@@ -417,8 +469,10 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
   override fun actionPerformed(e: AnActionEvent) {
     val project = e.project ?: return
     val editor = e.getData(CommonDataKeys.EDITOR) ?: return
-    val (sel, block) = found(e) ?: return
-    LiveSelections.shared.pin(sel.threadId, selectionPayload(sel, blockText(editor, block)))
+    val (sel, block, folder) = found(e) ?: return
+    // No text is read of more lines than go with a message.
+    val text = if (sel.endLine - sel.startLine + 1 > SELECTION_MAX_LINES) null else blockText(editor, block)
+    LiveSelections.shared.pin(sel.threadId, selectionPayload(sel, text), folder)
     // The caret goes into the box, also of a tab that is only on its way to the front.
     ComposerRequests.focusWhenShown(sel.threadId)
     project.service<j3.ui.ThreadsController>().actions.open(sel.threadId)

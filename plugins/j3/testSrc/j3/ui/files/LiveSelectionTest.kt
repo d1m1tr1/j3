@@ -111,14 +111,15 @@ class LiveSelectionTest {
     assertTrue(held.take("t2").payloads.isEmpty())
     assertEquals(a, held.shown("t1"))
     // Taken for a message: its text is read then, and the chip is gone.
-    assertEquals(listOf(SelectionPayload("src/a.kt", 3, 5, "text a")), held.take("t1").payloads)
+    val sent = held.take("t1")
+    assertEquals(listOf(SelectionPayload("src/a.kt", 3, 5, "text a")), sent.payloads)
     assertNull(held.shown("t1"))
     assertTrue(held.take("t1").payloads.isEmpty())
     // The same selection said again is no change.
     held.set("ed1", a) { "text a" }
     assertNull(held.shown("t1"))
     // A message that did not go has it back.
-    held.notSent("t1", a.key)
+    held.giveBack("t1", sent)
     assertEquals(a, held.shown("t1"))
     // Closed with its cross, it is away until the selection changes.
     held.dismiss("t1")
@@ -198,5 +199,89 @@ class LiveSelectionTest {
     assertTrue(takesSelection("fix this"))
     assertTrue(takesSelection(""))
     assertTrue(!takesSelection("  /usage"))
+  }
+
+  @Test
+  fun `what an editor's selection holds is let go once, when the selection is over, and not while a message that took it reads it`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "src/a.kt", 3, 5)
+    val released = java.util.concurrent.atomic.AtomicInteger()
+    // The reader gives the text only while what it reads from was not let go.
+    held.set("ed1", a, release = { released.incrementAndGet() }) { if (released.get() == 0) "text a" else null }
+    held.dismiss("t1")
+    assertTrue(held.take("t1").payloads.isEmpty())
+    assertEquals(0, released.get())
+    held.set("ed1", a.copy(endLine = 6), release = { released.incrementAndGet() }) { if (released.get() == 1) "text b" else null }
+    assertEquals(1, released.get())
+    held.pin("t1", SelectionPayload("src/other.kt", 1, 1, null))
+    assertEquals(listOf(null, "text b"), held.take("t1").payloads.map { it.text })
+    assertEquals(1, released.get())
+    held.clear("ed1")
+    assertEquals(2, released.get())
+    held.clear("ed1")
+    assertEquals(2, released.get())
+  }
+
+  @Test
+  fun `a message that did not go gives back only what it took itself - not the same lines selected anew and taken by a later message, and not over a later cross`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "src/a.kt", 3, 5)
+    held.set("ed1", a) { "a" }
+    val first = held.take("t1")
+    // Another selection, and the first lines again: a new selection, which the second message takes.
+    held.set("ed1", a.copy(endLine = 9)) { "b" }
+    held.set("ed1", a) { "a" }
+    assertEquals(a, held.shown("t1"))
+    val second = held.take("t1")
+    assertEquals(1, second.payloads.size)
+    held.giveBack("t1", first)
+    assertNull(held.shown("t1"))
+    assertTrue(held.take("t1").payloads.isEmpty())
+    // The second gives its own back; closed with the cross after that, a late return of it changes nothing.
+    held.giveBack("t1", second)
+    assertEquals(a, held.shown("t1"))
+    held.dismiss("t1")
+    held.giveBack("t1", second)
+    assertNull(held.shown("t1"))
+  }
+
+  @Test
+  fun `other characters of the same lines are another selection - shown again after one was sent, and read with its own text`() {
+    val held = LiveSelections()
+    val line = LiveSelection("t1", "src/a.kt", 12, 12)
+    held.set("ed1", line, block = Block(100, 110)) { "first()" }
+    assertEquals(listOf("first()"), held.take("t1").payloads.map { it.text })
+    // Said again as it is: no change.
+    held.set("ed1", line, block = Block(100, 110)) { "first()" }
+    assertNull(held.shown("t1"))
+    held.set("ed1", line, block = Block(120, 135)) { "second()" }
+    assertEquals(line, held.shown("t1"))
+    assertEquals(listOf("second()"), held.take("t1").payloads.map { it.text })
+  }
+
+  @Test
+  fun `what was selected or pinned in one folder does not go, and is not shown, for a thread that works in another by then`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "src/a.kt", 3, 5)
+    held.set("ed1", a, folder = "/code/app/") { "of project A" }
+    held.pin("t1", SelectionPayload("src/p.kt", 1, 1, "pinned in A"), folder = "/code/app")
+    assertEquals(a to 1, held.shown("t1", "/code/app") to held.pinned("t1", "/code/app/").size)
+    // The thread was moved to another project.
+    assertNull(held.shown("t1", "/code/other"))
+    assertTrue(held.pinned("t1", "/code/other").isEmpty())
+    assertTrue(held.take("t1", "/code/other").payloads.isEmpty())
+    // Nothing of it is left to go later, when the thread is back.
+    assertTrue(held.pinned("t1", "/code/app").isEmpty())
+    assertNull(held.shown("t1", "/code/app"))
+  }
+
+  @Test
+  fun `of the editors whose selection changed, each is looked at once, the one that changed last as the last`() {
+    val changed = LatestLast<String>()
+    changed.add("a"); changed.add("b"); changed.add("a"); changed.add("c"); changed.add("b")
+    assertEquals(listOf("a", "c", "b"), changed.drain())
+    assertTrue(changed.drain().isEmpty())
+    changed.add("x"); changed.remove("x")
+    assertTrue(changed.drain().isEmpty())
   }
 }

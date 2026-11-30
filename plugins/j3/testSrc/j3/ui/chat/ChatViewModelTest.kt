@@ -77,7 +77,7 @@ class ChatViewModelTest {
       val first = model(one)
       val second = model(two)
       val sel = j3.ui.files.LiveSelection(one, "src/Box.kt", 3, 5)
-      held.set("editor", sel) { "val a = 1" }
+      held.set("editor", sel, folder = "/tmp") { "val a = 1" }
       assertEquals(sel, first.await { it.selection != null }.selection)
       assertNull(second.state.value.selection)
       suspend fun idle(id: String, messages: Int) = withTimeout(10_000) {
@@ -103,12 +103,12 @@ class ChatViewModelTest {
       idle(one, 3)
       assertEquals("and the tests", heard.last())
       // Closed with its cross, a selection does not go; a pinned one does, and can be taken out before.
-      held.set("editor", sel.copy(endLine = 9)) { "more" }
+      held.set("editor", sel.copy(endLine = 9), folder = "/tmp") { "more" }
       first.await { it.selection != null }
       first.dismissSelection()
       first.await { it.selection == null }
-      held.pin(one, j3.sessions.SelectionPayload("src/Pinned.kt", 1, 2, "p"))
-      held.pin(one, j3.sessions.SelectionPayload("src/Gone.kt", 1, 1, null))
+      held.pin(one, j3.sessions.SelectionPayload("src/Pinned.kt", 1, 2, "p"), "/tmp")
+      held.pin(one, j3.sessions.SelectionPayload("src/Gone.kt", 1, 1, null), "/tmp")
       assertEquals(2, first.await { it.pinned.size == 2 }.pinned.size)
       first.unpinSelection(j3.sessions.SelectionPayload("src/Gone.kt", 1, 1, null).key)
       first.await { it.pinned.size == 1 }
@@ -126,12 +126,15 @@ class ChatViewModelTest {
       val held = j3.ui.files.LiveSelections()
       val model = ChatViewModel(f.id, f.store, ThreadSession(f.id, f.store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background, selections = held).loaded()
       val sel = j3.ui.files.LiveSelection(f.id, "src/Box.kt", 3, 5)
-      held.set("editor", sel) { "val a = 1" }
-      held.pin(f.id, j3.sessions.SelectionPayload("src/Pinned.kt", 1, 2, "p"))
+      held.set("editor", sel, folder = "/tmp") { "val a = 1" }
+      held.pin(f.id, j3.sessions.SelectionPayload("src/Pinned.kt", 1, 2, "p"), "/tmp")
       model.await { it.selection != null && it.pinned.size == 1 }
       f.store.update(f.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
       assertFalse(model.send("keep these words"))
       assertEquals(sel to 1, held.shown(f.id) to held.pinned(f.id).size)
+      // The thread works in another folder by now: what was selected and pinned in the first is not shown for it, and does not go.
+      f.store.update(f.id) { it.copy(state = j3.threads.ThreadState.IDLE, projectPath = "/tmp/elsewhere") }
+      assertEquals(null to 0, model.await { it.selection == null && it.pinned.isEmpty() }.let { it.selection to it.pinned.size })
     }
   }
 

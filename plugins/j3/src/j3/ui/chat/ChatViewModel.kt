@@ -225,6 +225,12 @@ class ChatViewModel(
   /** What is selected in the files of the threads, and what the user pinned of it. */
   private val selections: j3.ui.files.LiveSelections = j3.ui.files.LiveSelections.shared,
 ) {
+  /**
+   * Reads the review comments that wait, from their file, and promises them to one message. A seam for tests.
+   * Above `init`: a start after a clone, which a coroutine of `init` makes, uses it.
+   */
+  internal var takeComments: () -> j3.review.TakenComments = { j3.review.takePending(comments, threadId) }
+
   /** The cross of the chip of the selection: it does not go with the next message, until the selection changes. */
   fun dismissSelection() = selections.dismiss(threadId)
 
@@ -668,7 +674,7 @@ class ChatViewModel(
         if (!admit()) false
         else if (steer) {
           handed = true
-          if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId))
+          if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir))
           // Handed to the session in the gate: a tab that closes after this has sent it, and one that closed before sends
           // nothing. The session asks the agent and waits for its answer on its own.
           val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it },
@@ -680,7 +686,7 @@ class ChatViewModel(
         else {
           handed = true
           // A start nobody pressed for takes no selection with it, and neither does a command of the agent.
-          if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId))
+          if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir))
           handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), unpick) { afterwards += it }.also { if (!it) unpick() }
         }.also { sent ->
           // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
@@ -715,9 +721,6 @@ class ChatViewModel(
       if (problem != null) BoxPress(sent = false, problem = problem) else BoxPress(pressed(text, attachments, steer, seen))
     }
   }
-
-  /** Reads the review comments that wait, from their file, and promises them to one message. A seam for tests. */
-  internal var takeComments: () -> j3.review.TakenComments = { j3.review.takePending(comments, threadId) }
 
   /** The box was emptied for a message that left: what it holds next is a new writing, also the same words. */
   fun boxEmptied() {
@@ -1669,8 +1672,9 @@ class ChatViewModel(
         continueCard(it, it.branch != null && (if (chosen) row?.worktree == true && row.baseBranch == it.branch else facts?.branches?.contains(it.branch) == true), chosen)
       },
       continueSource = source?.id,
-      selection = if (thread == null) null else selections.shown(threadId),
-      pinned = if (thread == null) emptyList() else selections.pinned(threadId),
+      // Of the folder the thread works in now: what was selected in another, before the thread was moved, is not its.
+      selection = if (thread == null) null else selections.shown(threadId, thread.workDir),
+      pinned = if (thread == null) emptyList() else selections.pinned(threadId, thread.workDir),
       takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },
