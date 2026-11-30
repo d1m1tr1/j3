@@ -346,20 +346,22 @@ private class GoFile(private val text: String) {
     var guard = 0
     while (guard++ < 64 && closed[e] && kw(end[e] + 1, "else")) {
       var j = end[e] + 2
-      val stop = minOf(n, j + ELSE_SEARCH)
-      while (j < stop && !(p(j, '{') && !(t[j - 1].end == t[j].start && name(j - 1) && bracketBefore(j - 1)))) {
-        j = if (kw(j, "func")) afterLiteral(j, stop) else if (opener(j)) after(j) else j + 1
+      // Steps are counted, not tokens: a group or a function literal is one step however long it is.
+      var steps = 0
+      while (j < n && steps++ < ELSE_SEARCH && !(p(j, '{') && !(t[j - 1].end == t[j].start && name(j - 1) && bracketBefore(j - 1)))) {
+        j = if (kw(j, "func")) afterLiteral(j) else if (opener(j)) after(j) else j + 1
       }
-      if (j >= stop || !p(j, '{')) break
+      if (j >= n || !p(j, '{')) break
       e = j
     }
     return endOffset(e)
   }
 
   /** The index after the function literal whose `func` is at [i]: past its body, which is no body of the statement around it. */
-  private fun afterLiteral(i: Int, stop: Int): Int {
+  private fun afterLiteral(i: Int): Int {
     var k = i + 1
-    while (k < stop) {
+    var steps = 0
+    while (k < n && steps++ < ELSE_SEARCH) {
       if ((kw(k, "struct") || kw(k, "interface")) && p(k + 1, '{')) k = after(k + 1)
       else if (p(k, '{')) return after(k)
       else if (semi(k)) return k

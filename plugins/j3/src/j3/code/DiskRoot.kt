@@ -3,6 +3,7 @@ package j3.code
 import j3.repos.skippedByName
 import java.io.IOException
 import java.nio.channels.Channels
+import java.nio.file.DirectoryStream
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -129,19 +130,22 @@ class DiskReader(private val root: Path, private val listed: List<String>, priva
    * the system cannot open folders this way, [use] gets null and the checks before and after the read are what holds.
    */
   private fun <T> stepped(folder: String, use: (SecureDirectoryStream<Path>?) -> T): T {
-    var at = Files.newDirectoryStream(root) as? SecureDirectoryStream<Path>
+    var opened: DirectoryStream<Path> = Files.newDirectoryStream(root)
     try {
+      var at = opened as? SecureDirectoryStream<Path>
       if (at != null && folder.isNotEmpty()) {
         for (part in folder.split('/')) {
           val next = at!!.newDirectoryStream(Path.of(part), LinkOption.NOFOLLOW_LINKS)
-          at.close()
+          val before = opened
+          opened = next
           at = next
+          before.close()
         }
       }
       return use(at)
     }
     finally {
-      at?.close()
+      opened.close()
     }
   }
 

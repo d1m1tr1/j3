@@ -269,8 +269,9 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     else -> found.map { target(it.file, it.decl) }.let { Resolution.Candidates(name, ordered(it), it.size) }
   }
 
+  /** The file's own imports come before the package's names of other files: Go's file scope lies inside the package's. */
   fun plain(use: Use): Resolution? =
-    answer(use.name, topLevel(ownPackage(), use.name)) ?: qualifierImport(use.name) ?: if (use.name in PREDECLARED) Resolution.Outside(use.name) else null
+    qualifierImport(use.name) ?: answer(use.name, topLevel(ownPackage(), use.name)) ?: if (use.name in PREDECLARED) Resolution.Outside(use.name) else null
 
   /** The import a qualifier stands for when the package is named otherwise than the last element of its path: its line in this file. */
   private fun qualifierImport(name: String): Resolution? {
@@ -407,11 +408,20 @@ private class GoContext(private val views: List<IndexView>, private val from: St
   private fun members(type: TypeRef, name: String, depth: Int): List<Member> {
     val all = files(type.view, type.dir, type.unit)
     val own = ArrayList<Member>()
-    for (file in all) for (decl in file.symbols.decls) if (decl.owner == type.name && decl.name == name && decl.scope == null) own += Member(file, decl)
+    // What an interface embeds is no member of it under that name, as a struct's embedded type is.
+    val anInterface = all.any { file -> file.symbols.decls.any { it.name == type.name && it.scope == null && it.owner == null && it.kind == SymbolKind.INTERFACE } }
+    for (file in all) for (decl in file.symbols.decls) {
+      if (decl.owner == type.name && decl.name == name && decl.scope == null && !(anInterface && decl.kind == SymbolKind.FIELD)) own += Member(file, decl)
+    }
     // A type declared twice (under build constraints) is each of them: what one embeds counts beside what the other has itself.
     val twice = all.sumOf { file -> file.symbols.decls.count { it.name == type.name && it.scope == null && it.owner == null && (it.kind == SymbolKind.TYPE || it.kind == SymbolKind.INTERFACE) } } > 1
     if (twice) unsure = true
-    if ((own.isNotEmpty() && !twice) || depth >= EMBED_DEPTH) return own
+    if (own.isNotEmpty() && !twice) return own
+    if (depth >= EMBED_DEPTH) {
+      // What lies deeper is not looked at, so it is not known either.
+      unsure = true
+      return own
+    }
     val through = ArrayList<Member>(own)
     for (file in all) for (decl in file.symbols.decls) {
       val inner = decl.type ?: continue

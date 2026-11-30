@@ -227,4 +227,40 @@ class GoRulesTest {
     )
     assertEquals("import \"m/go-yaml\"", exactHead(click(files, "b/b.go", "yaml.Load()", "yaml")))
   }
+
+  @Test
+  fun `an interface that embeds one of its method's name still has the method`() {
+    val files = mapOf("a.go" to "package p\n\ntype Read interface {\n\tRead()\n}\n\ntype I interface {\n\tRead\n}\n\nfunc f(i I) { i.Read() }\n")
+    assertEquals("Read()", exactHead(click(files, "a.go", "i.Read()", "Read")))
+  }
+
+  @Test
+  fun `a long function literal in an else if is stepped over all the same`() {
+    val body = "_ = 0; ".repeat(700)
+    val files = mapOf("a.go" to "package p\n\nvar x int\n\nfunc f() {\n\tif x := 1; false {\n\t} else if func() bool {\n\t\t$body\n\t\treturn true\n\t}() {\n\t\tuse(x)\n\t}\n}\n")
+    assertEquals("if x := 1; false {", exactHead(click(files, "a.go", "use(x)", "x")))
+  }
+
+  @Test
+  fun `embedding deeper than is followed is not certain`() {
+    val files = mapOf(
+      "go.mod" to "module m\n",
+      "common.go" to "package p\n\nimport \"example.com/ext\"\n\ntype C struct{ F int }\n\ntype A struct{ X C }\n\ntype B struct{ B1 }\n\ntype B1 struct{ B2 }\n\n" +
+                     "type B2 struct{ B3 }\n\ntype B3 struct{ B4 }\n\ntype B4 struct{ ext.E }\n\nfunc f() { _ = v.X.F }\n",
+      "v_linux.go" to "package p\n\nvar v A\n",
+      "v_windows.go" to "package p\n\nvar v B\n",
+    )
+    assertTrue(click(files, "common.go", "_ = v.X.F", "F") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `the file's import is meant before a value of the package in another file`() {
+    val files = mapOf(
+      "go.mod" to "module m\n",
+      "go-yaml/y.go" to "package yaml\n\nfunc Load() {}\n",
+      "b/use_linux.go" to "package b\n\nimport \"m/go-yaml\"\n\nfunc B() { yaml.Load() }\n",
+      "b/value_windows.go" to "package b\n\nvar yaml int\n",
+    )
+    assertEquals("import \"m/go-yaml\"", exactHead(click(files, "b/use_linux.go", "yaml.Load()", "yaml")))
+  }
 }
