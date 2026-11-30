@@ -87,6 +87,8 @@ internal fun savePlan(folder: Path, name: String, text: String, afterLook: (() -
   if (!plainName(name)) return PlanSaved.NotSaved(PLAN_BAD_NAME)
   val root = try { folder.toRealPath() } catch (_: IOException) { return PlanSaved.NotSaved(PLAN_NO_FOLDER) }
   if (!Files.isDirectory(root)) return PlanSaved.NotSaved(PLAN_NO_FOLDER)
+  // Which folder this is, as the look finds it: what is opened below has to be this very folder.
+  val rootKey = try { Files.readAttributes(root, BasicFileAttributes::class.java).fileKey() } catch (_: IOException) { return PlanSaved.NotSaved(PLAN_NO_FOLDER) }
   // Where `docs/plans` is, links followed as far as it exists: it has to be inside the folder.
   val plans = when (val found = lookInside(root, PLANS_FOLDER)) {
     is Inside.Found -> found.file.file
@@ -97,11 +99,16 @@ internal fun savePlan(folder: Path, name: String, text: String, afterLook: (() -
   afterLook?.invoke()
   val opened = ArrayList<SecureDirectoryStream<Path>>()
   try {
-    val top = Files.newDirectoryStream(root) as? SecureDirectoryStream<Path>
-              // A system that cannot open a file from an open folder: by its path, with the place looked at again.
-              ?: return savePlanByPath(root, plans, name, text, beforeWrite)
+    val stream = Files.newDirectoryStream(root)
+    val top = stream as? SecureDirectoryStream<Path> ?: run {
+      // A system that cannot open a file from an open folder: by its path, with the place looked at again.
+      stream.close()
+      return savePlanByPath(root, plans, name, text, beforeWrite)
+    }
     opened += top
-    val ops = NativeFolders.open(root, keyOf(top) ?: return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)) ?: return savePlanByPath(root, plans, name, text, beforeWrite)
+    // The folder that is open is the one that was looked at: one put in its place meanwhile, by a link above it, is not written in.
+    if (rootKey == null || keyOf(top) != rootKey) return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
+    val ops = NativeFolders.open(root, rootKey) ?: return savePlanByPath(root, plans, name, text, beforeWrite)
     ops.use {
       var current = top
       val above = ArrayList<String>()
@@ -134,11 +141,15 @@ internal fun savePlan(folder: Path, name: String, text: String, afterLook: (() -
           current.getFileAttributeView(file, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes().fileKey()
         }
         // The file lies where its path says: else its folder was moved while it was written, and nothing is saved there.
-        val there = (lookInside(root, "$PLANS_FOLDER/$name") as? Inside.Found)?.file?.file
-        val same = there != null && made != null && try { Files.readAttributes(there, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() == made } catch (_: IOException) { false }
+        val looked = lookInside(root, "$PLANS_FOLDER/$name")
+        val there = (looked as? Inside.Found)?.file?.file
+        // By the folder's own path too: it is still the folder it was.
+        val rootIsRoot = try { folder.toRealPath() == root && Files.readAttributes(root, BasicFileAttributes::class.java).fileKey() == rootKey } catch (_: IOException) { false }
+        val same = rootIsRoot && there != null && made != null && try { Files.readAttributes(there, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey() == made } catch (_: IOException) { false }
         if (!same) {
           runCatching { current.deleteFile(file) }
-          return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
+          // A look that failed says nothing of where the file lies.
+          return PlanSaved.NotSaved(if (looked == Inside.Failed) PLAN_NOT_WRITABLE else PLAN_LEAVES_FOLDER)
         }
       }
       catch (e: IOException) {
@@ -154,9 +165,11 @@ internal fun savePlan(folder: Path, name: String, text: String, afterLook: (() -
   catch (_: java.nio.file.NotDirectoryException) {
     return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)
   }
-  catch (_: java.nio.file.FileSystemException) {
-    // A step of the way that is a link now, or is gone: it was a folder inside the thread's folder when it was looked at.
-    return PlanSaved.NotSaved(PLAN_LEAVES_FOLDER)
+  catch (e: java.nio.file.FileSystemException) {
+    // A step of the way that is a link now, or is gone: it was a folder inside the thread's folder when it was looked
+    // at. Any other refusal of the disk, a full one or one that is only read, is that it could not be written.
+    val link = e is NoSuchFileException || e.reason?.contains("symbolic link", ignoreCase = true) == true
+    return PlanSaved.NotSaved(if (link) PLAN_LEAVES_FOLDER else PLAN_NOT_WRITABLE)
   }
   catch (_: IOException) {
     return PlanSaved.NotSaved(PLAN_NOT_WRITABLE)

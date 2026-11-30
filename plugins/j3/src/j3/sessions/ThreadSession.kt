@@ -1580,8 +1580,12 @@ class ThreadSession(
     val accepted = if (isPlanReview(open.request.toolKind)) open.request.choices.firstOrNull { it.id == choiceId }?.takeIf { it.allows } else null
     var provisional: ProvisionalMode? = null
     var given: String? = null
+    var approved: PlanToSave? = null
     try {
       afterClaim?.invoke()
+      // The plan as it is approved, and the folder the thread works in now: taken before the agent hears of the
+      // answer, so that nothing it does with it, and nothing the thread is given after, is what gets written.
+      if (accepted != null && savesPlans) approved = planToSave(permissionKey)
       if (accepted != null) provisional = planAccepted(accepted, open.turn, modeSeen)
       // Writing the mode can wait for others. A Stop pressed meanwhile is the last word: nothing is sent.
       // This look at Stop, under the lock Stop sets its flag under, is where the answer is decided on. A Stop that
@@ -1612,9 +1616,8 @@ class ThreadSession(
         workingIfNothingIsOpen()
         // The agent has the approval of its plan: the plan is written to a file of the thread's folder, off this thread.
         // A plan that was refused, dismissed or stopped is written nowhere.
-        // What is written, and where, is what it was at the approval: the thread may be given another folder, and the agent may go on writing.
         // Started whatever becomes of the session: an approved plan gets its file, or the line that says why not.
-        if (accepted != null && given != null && savesPlans) planToSave(permissionKey)?.let { plan ->
+        if (accepted != null && given != null) approved?.let { plan ->
           planSave = scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.ATOMIC) { savePlanOf(permissionKey, plan) }
         }
       }
