@@ -363,4 +363,12 @@ class PhpRulesTest {
     assertEquals("c.php:3", place(click(files, "c.php", "m(2)", "m")))
     assertEquals(2, (click(files, "c.php", "M2(3)", "M2") as Resolution.Candidates).total)
   }
+
+  @Test
+  fun `a closure that takes an arrow function's parameter by reference leaves its type unknown`() {
+    val files = mapOf("a.php" to "<?php\nclass A { function m() {} }\nclass B { function m() {} }\n${d}f = fn(B ${d}x) => [\n    (function () use (&${d}x) { ${d}x = new A; })(),\n    ${d}x->m(1)\n];\n")
+    val found = click(files, "a.php", "m(1)", "m")
+    assertTrue(found is Resolution.Candidates, "found $found")
+    assertEquals(setOf(2, 3), (found as Resolution.Candidates).targets.map { it.decl.line }.toSet())
+  }
 }

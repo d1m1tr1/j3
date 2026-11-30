@@ -1344,7 +1344,8 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
     if (short && t[i].end - t[i].start <= 8 && w(i) in STATEMENT_HEADS) {
       // `if (x) {` in a block that was read as an object is a statement, not a method called `if`: its condition declares nothing.
       // Were it a method after all, its `this` would be its object: no other one is let into it.
-      val body = after(params)
+      var body = after(params)
+      if (p(body, ':')) body = typeEnd(body + 1, top.close)
       if (p(body, '{') && thisOwners.isNotEmpty()) {
         val start = t[i].start
         braces[body] = Brace(BLOCK, noThis = true)

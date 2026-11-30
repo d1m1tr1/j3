@@ -258,9 +258,11 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   }
 
   /** What the name [name], written at [at] of [file], is: by the file's scopes, then what it imports, then what the language brings. */
-  private fun named(name: String, file: Place, at: Int, call: Boolean, type: Boolean = false): List<Ref> {
+  private fun named(name: String, file: Place, at: Int, call: Boolean, type: Boolean = false, value: Boolean = false): List<Ref> {
     // Where a type is asked for, a type of that name comes before a value of it.
     val local = (if (type) resolveLocal(file.symbols, Use(name, at, null, false, SymbolKind.TYPE)) else null) ?: resolveLocal(file.symbols, Use(name, at, null, false))
+    // An interface is no value: where a value is asked for (`new A`), the value of that name is another declaration, not followed here.
+    if (local != null && value && local.kind == SymbolKind.INTERFACE) return unknown()
     if (local != null) return valueOf(Found(file.view, file.path, file.symbols, local), call)
     val brought = binding(file.symbols, name)
     if (brought != null) {
@@ -276,7 +278,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   private fun types(written: String, file: Place, at: Int, value: Boolean = false): List<Ref> {
     if (++followed > FOLLOWED_MAX) return unknown()
     val parts = written.split('.')
-    var refs = named(parts[0], file, at, false, type = parts.size == 1 && !value)
+    var refs = named(parts[0], file, at, false, type = parts.size == 1 && !value, value = value && parts.size == 1)
     for (part in parts.drop(1).take(CHAIN_STEPS)) refs = follow(refs, part)
     return refs
   }

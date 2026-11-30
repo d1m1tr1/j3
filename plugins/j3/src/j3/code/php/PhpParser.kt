@@ -120,6 +120,9 @@ private class PhpFile(private val text: String) {
 
   /** The names of the parameters of the arrow functions whose expression is being walked, each with how many of them have it. */
   private val arrowNames = HashMap<String, Int>()
+
+  /** The declarations of the parameters of the arrow functions being read, by name, the innermost last. */
+  private val arrowDecls = HashMap<String, ArrayList<Int>>()
   private val arrowEnds = ArrayList<Pair<Int, List<String>>>()
 
   /** For each of them: how many functions were open around it (so a closure inside it is not taken for it), and whether it is static. */
@@ -287,7 +290,10 @@ private class PhpFile(private val text: String) {
         if (gone.kind == FUNC) funcs.removeLast()
       }
       while (arrowEnds.isNotEmpty() && arrowEnds.last().first <= i) {
-        for (name in arrowEnds.removeLast().second) arrowNames[name] = (arrowNames[name] ?: 1) - 1
+        for (name in arrowEnds.removeLast().second) {
+          arrowNames[name] = (arrowNames[name] ?: 1) - 1
+          arrowDecls[name]?.removeLastOrNull()
+        }
         arrowDepths.removeLast()
         arrowStatic.removeLast()
       }
@@ -614,7 +620,10 @@ private class PhpFile(private val text: String) {
     }
     if (short) {
       if (ps(j, "=>")) {
-        for (name in names) arrowNames[name] = (arrowNames[name] ?: 0) + 1
+        for (name in names) {
+          arrowNames[name] = (arrowNames[name] ?: 0) + 1
+          arrowDecls.getOrPut(name) { ArrayList() } += own[name] ?: -1
+        }
         arrowEnds += exprEnd[minOf(n, j + 1)] to names
         arrowDepths += funcs.size
         arrowStatic += noThis
@@ -629,7 +638,11 @@ private class PhpFile(private val text: String) {
         // Taken in by reference it is the very variable around the closure: a value given to it inside is given to that one.
         // (Unless it is an arrow function's parameter, which no function's names hold: then it is as one taken in by value.)
         val ofArrow = arrowEnds.isNotEmpty() && arrowDepths.last() == funcs.size && (arrowNames[w(k)] ?: 0) > 0
-        if (variable(k)) own.putIfAbsent(w(k), if (p(k - 1, '&') && !ofArrow) around[w(k)] ?: -1 else -1)
+        if (variable(k)) {
+          // An arrow function's parameter taken in by reference may be given any value inside: its type is no longer known.
+          if (p(k - 1, '&') && ofArrow) arrowDecls[w(k)]?.lastOrNull()?.let { if (it >= 0) decls[it] = decls[it].copy(type = null) }
+          own.putIfAbsent(w(k), if (p(k - 1, '&') && !ofArrow) around[w(k)] ?: -1 else -1)
+        }
         k = if (opener(k)) after(k) else k + 1
       }
     }

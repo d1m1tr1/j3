@@ -228,4 +228,17 @@ class TsRulesTest {
     assertEquals("node_modules/dual/cjs.js:2", place(click(files, "e.js", "make(5)", "make")))
     assertEquals("node_modules/dual/cjs.js:2", place(click(files, "f.js", "made(6)", "made")))
   }
+
+  @Test
+  fun `an interface is no value after new, and a method named by a reserved word with a stated result keeps its own this`() {
+    val alias = mapOf("a.ts" to "class B { m() {} }\nconst A = B\ninterface A { m(): void }\nnew A().m()\n")
+    val found = click(alias, "a.ts", "new A().m()", "m")
+    assertTrue(found is Resolution.Candidates, "found $found")
+    assertEquals(setOf(1, 3), (found as Resolution.Candidates).targets.map { it.decl.line }.toSet())
+    val reserved = mapOf("a.ts" to "class Outer {\n  m() {}\n  f() {\n    return {\n      m() {},\n      if(): void { this.m(1) }\n    }\n  }\n}\n")
+    val inner = click(reserved, "a.ts", "this.m(1)", "m")
+    assertTrue(inner is Resolution.Candidates, "found $inner")
+    // The returned object has no name, so its own `m` is no member the index holds: the list is the class's, and it is a list.
+    assertEquals(setOf(2), (inner as Resolution.Candidates).targets.map { it.decl.line }.toSet())
+  }
 }
