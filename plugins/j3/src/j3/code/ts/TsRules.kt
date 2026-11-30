@@ -46,9 +46,35 @@ private val GLOBALS = setOf(
 object TsRules : CrossFile {
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
     if (views.isEmpty()) return null
-    val context = TsContext(views, from, symbols)
-    return if (use.member) context.member(use) else context.plain(use)
+    return TsContext(views, from, symbols, TsShared()).ask(use)
   }
+
+  override fun session(): CrossFile = TsSession()
+}
+
+/** The rules for one search: the context of the file that is being asked about is kept from one use to the next, and what was read of the roots for the whole search. */
+private class TsSession : CrossFile {
+  private val shared = TsShared()
+  private var last: TsContext? = null
+
+  override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
+    if (views.isEmpty()) return null
+    var context = last
+    if (context == null || !context.isFor(views, from, symbols)) {
+      context = TsContext(views, from, symbols, shared)
+      last = context
+    }
+    return context.ask(use)
+  }
+}
+
+/** What the rules read of the roots and may keep while the views do not change. Everything here is the same for whichever use asks. */
+private class TsShared {
+  val configs = java.util.IdentityHashMap<IndexView, Map<String, TsPaths>>()
+  val packages = java.util.IdentityHashMap<IndexView, Map<String, String>>()
+
+  /** The module a specifier names, by the view, the file it is written in, the specifier and whether a `require` asks; empty where it names none. */
+  val modules = java.util.IdentityHashMap<IndexView, HashMap<Triple<String, String, Boolean>, java.util.Optional<Place>>>()
 }
 
 /** A file of a root, and a declaration in one. */
@@ -64,9 +90,21 @@ private fun isType(kind: SymbolKind): Boolean = kind == SymbolKind.TYPE || kind 
 
 private fun relative(specifier: String): Boolean = specifier == "." || specifier == ".." || specifier.startsWith("./") || specifier.startsWith("../")
 
-private class TsContext(private val views: List<IndexView>, private val from: String, private val symbols: FileSymbols) {
+private class TsContext(private val views: List<IndexView>, private val from: String, private val symbols: FileSymbols, private val shared: TsShared) {
   private val home = views[0]
   private val here = Place(home, from, symbols)
+
+  fun isFor(views: List<IndexView>, from: String, symbols: FileSymbols): Boolean = this.views === views && this.from == from && this.symbols === symbols
+
+  /** The answer for one use; what the use before it found out is forgotten first. */
+  fun ask(use: Use): Resolution? {
+    lost = false
+    untyped = false
+    outsideSuper = null
+    followed = 0
+    passedFrom = null
+    return if (use.member) member(use) else plain(use)
+  }
 
   /** Set when something that could hold the name is not known: a type that is not stated, a re-export too deep, a name that is not exported. Then nothing is exact. */
   private var lost = false
@@ -82,8 +120,6 @@ private class TsContext(private val views: List<IndexView>, private val from: St
 
   /** A module outside the roots that a module on the way passes a name on from. */
   private var passedFrom: String? = null
-  private val configs = HashMap<String, Map<String, TsPaths>>()
-  private val packages = HashMap<String, Map<String, String>>()
 
   private fun target(found: Found): Target = Target(found.view.root, found.path, found.decl)
   private fun key(found: Found): Triple<String, String, Int> = Triple(found.view.root, found.path, found.decl.start)
@@ -108,7 +144,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   private fun folderOf(path: String): String = path.substringBeforeLast('/', "")
 
   /** The config files of a root: every `tsconfig.json` and `jsconfig.json`, and what they extend inside the root. */
-  private fun configsOf(view: IndexView): Map<String, TsPaths> = configs.getOrPut(view.root) {
+  private fun configsOf(view: IndexView): Map<String, TsPaths> = shared.configs.getOrPut(view) {
     val out = LinkedHashMap<String, TsPaths>()
     for (name in listOf("tsconfig.json", "jsconfig.json")) {
       for (path in view.find(name).take(CONFIGS_MAX)) view.read(path)?.let { tsPaths(it) }?.let { out[path] = it }
@@ -133,7 +169,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
   }
 
   /** The packages of a root by their names: the folders its `package.json` names as workspaces, else every folder with a named `package.json`. The root's own is not among them. */
-  private fun packagesOf(view: IndexView): Map<String, String> = packages.getOrPut(view.root) {
+  private fun packagesOf(view: IndexView): Map<String, String> = shared.packages.getOrPut(view) {
     val named = LinkedHashMap<String, String>()
     for (path in view.find("package.json").take(PACKAGES_MAX)) {
       val folder = folderOf(path)
@@ -149,7 +185,10 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     view.file(path) != null || (vendoredPath(path) && path.substringAfterLast('/') in view.list(folderOf(path)))
 
   /** The module a specifier written in [file] names, when it is a file of that root. */
-  private fun moduleOf(file: Place, specifier: String, required: Boolean = false): Place? {
+  private fun moduleOf(file: Place, specifier: String, required: Boolean = false): Place? =
+    shared.modules.getOrPut(file.view) { HashMap() }.getOrPut(Triple(file.path, specifier, required)) { java.util.Optional.ofNullable(moduleNow(file, specifier, required)) }.orElse(null)
+
+  private fun moduleNow(file: Place, specifier: String, required: Boolean): Place? {
     val view = file.view
     val path = moduleFile(file.path, specifier, tsConfigFor(file.path, configsOf(view)), packagesOf(view), { exists(view, it) }, { view.read(it) }, required) ?: return null
     val parsed = view.file(path) ?: (if (vendoredPath(path)) view.vendored(path) else null) ?: return null
@@ -215,7 +254,11 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     for (found in level(module, name)) if (found.decl.exported || name == TS_DEFAULT) out += found
     if (out.isNotEmpty() || name == TS_DEFAULT) return out
     for (import in module.symbols.imports) {
-      if (import.alias == TS_EXPORT_ALL) moduleOf(module, import.target)?.let { out += exports(it, name, depth + 1, seen) }
+      if (import.alias != TS_EXPORT_ALL) continue
+      val next = moduleOf(module, import.target)
+      if (next != null) out += exports(next, name, depth + 1, seen)
+      // All that a module which is not in the roots passes on may hold the name too: what is found beside it is not certain.
+      else lost = true
     }
     if (out.isNotEmpty()) return out
     // Declared there and not exported in a way that is read here: offered, not opened.

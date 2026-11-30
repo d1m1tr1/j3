@@ -185,6 +185,20 @@ class TsRulesTest {
   }
 
   @Test
+  fun `a name found beside everything a module outside the roots passes on is not certain`() {
+    val files = mapOf(
+      "barrel.ts" to "export * from './known'\nexport * from 'external-package'\n",
+      "known.ts" to "export const x = 1\n",
+      "sure.ts" to "export * from './known'\n",
+      "use.ts" to "import { x } from './barrel'\nimport { x as z } from './sure'\nx; z\n",
+    )
+    val found = click(files, "use.ts", "x; z", "x")
+    assertTrue(found is Resolution.Candidates, "the package may pass on a name x too: ${found}")
+    assertEquals(listOf("known.ts"), (found as Resolution.Candidates).targets.map { it.relative })
+    assertEquals("known.ts:1", place(click(files, "use.ts", "x; z", "z")))
+  }
+
+  @Test
   fun `many declarations of one interface take time in proportion`() {
     val text = "interface I { x: number }\n".repeat(20_000) + "function f(v: I) { return v.x }\n"
     val files = mapOf("a.ts" to text)

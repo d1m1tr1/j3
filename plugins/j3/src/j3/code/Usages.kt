@@ -167,6 +167,8 @@ fun usages(
   val folded = if (folds) names.mapTo(HashSet()) { asciiLower(it) } else null
 
   val raw = ArrayList<Raw>()
+  // One session of a language's rules for the whole search: what they read of a package is read once, not once for every use.
+  val sessions = HashMap<Lang, CrossFile?>()
   var looked = 0
   search@ for ((index, view) in seen.withIndex()) {
     if (local && view.root != wanted.root) continue
@@ -175,7 +177,7 @@ fun usages(
     for (path in paths) {
       if (!sameFamily(langOf(path), lang) || vendoredPath(path)) continue
       val symbols = view.file(path) ?: continue
-      val rules = rulesOf(symbols.lang)
+      val rules = if (symbols.lang in sessions) sessions[symbols.lang] else rulesOf(symbols.lang)?.session().also { sessions[symbols.lang] = it }
       val home = view.root == wanted.root && path == wanted.relative
       for (use in symbols.uses) {
         val name = written(use)

@@ -126,8 +126,15 @@ private fun condition(value: Any?, depth: Int, holds: Set<String>): String? {
   if (depth > 8) return null
   if (value == null) return CLOSED
   if (value is String) return value
-  // In a list what gives nothing is passed over for the next.
-  if (value is List<*>) return value.take(TARGETS_MAX).firstNotNullOfOrNull { open(condition(it, depth + 1, holds)) }
+  // In a list what gives nothing is passed over for the next; a list that gave nothing and held a null closes the export, as Node has it.
+  if (value is List<*>) {
+    var closed = false
+    for (item in value.take(TARGETS_MAX)) {
+      val found = condition(item, depth + 1, holds)
+      if (found == CLOSED) closed = true else if (found != null) return found
+    }
+    return if (closed) CLOSED else null
+  }
   if (value is Map<*, *>) {
     var looked = 0
     for ((name, inner) in value) {
@@ -154,10 +161,11 @@ fun packageEntry(packageJson: String, subpath: String, require: Boolean = false)
     if (!keyed) return if (subpath == ".") open(condition(exports, 0, order)) else null
     val map = exports as Map<*, *>
     if (subpath in map) return open(condition(map[subpath], 0, order))
-    // The pattern with the longest part before its star is the one; what it gives, or that it is closed, is the answer.
+    // The pattern with the longest part before its star is the one, of two such the longer pattern; what it gives, or that it is closed, is the answer.
     var best: Any? = null
     var bestMiddle = ""
     var bestPrefix = -1
+    var bestLength = -1
     var count = 0
     for ((key, value) in map) {
       if (key !is String || count++ > PATHS_MAX) continue
@@ -165,8 +173,10 @@ fun packageEntry(packageJson: String, subpath: String, require: Boolean = false)
       if (star < 0 || key.indexOf('*', star + 1) >= 0) continue
       val prefix = key.substring(0, star)
       val suffix = key.substring(star + 1)
-      if (subpath.length < prefix.length + suffix.length || !subpath.startsWith(prefix) || !subpath.endsWith(suffix) || prefix.length <= bestPrefix) continue
+      if (subpath.length < prefix.length + suffix.length || !subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue
+      if (prefix.length < bestPrefix || (prefix.length == bestPrefix && key.length <= bestLength)) continue
       best = value
+      bestLength = key.length
       bestMiddle = subpath.substring(prefix.length, subpath.length - suffix.length)
       bestPrefix = prefix.length
     }

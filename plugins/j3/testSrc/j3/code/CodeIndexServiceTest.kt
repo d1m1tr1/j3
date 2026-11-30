@@ -618,6 +618,52 @@ class CodeIndexServiceTest {
   }
 
   @Test
+  fun `names a main checkout keeps from before its file broke are not shared with a worktree`(@TempDir dir: Path) {
+    val main = root(dir, "api")
+    val worktree = root(dir, "worktrees/t1")
+    val broken = "package a\n\nfunc B() {\n"
+    write(main, "a.go", "package a\n\nfunc A() {}\n")
+    write(worktree, "a.go", broken)
+    val manual = Manual()
+    val service = CodeIndexService(tree(main, worktree), now::get, manual, Tracked())
+    service.refresh(main.toString())
+    manual.run()
+    write(main, "a.go", broken)
+    now.addAndGet(5_000)
+    service.refresh(main.toString(), force = true)
+    manual.run()
+    assertEquals(1, service.view(main.toString())!!.named("A").size, "the main checkout keeps the name for a while")
+    service.ready(worktree.toString())
+    manual.run()
+    val view = service.view(worktree.toString())!!
+    assertTrue(view.named("A").isEmpty(), "the worktree's file never held it")
+    assertEquals(1, view.named("B").size)
+  }
+
+  @Test
+  fun `a root forgotten while it is being asked for is not started again`(@TempDir dir: Path) {
+    val repo = root(dir, "repo")
+    write(repo, "a.go", "package a\n\nfunc A() {}\n")
+    val manual = Manual()
+    var asked = 0
+    lateinit var service: CodeIndexService
+    service = CodeIndexService({
+      // The second asking is that of the start, after the waiter was put down: there the root is forgotten by another.
+      if (++asked == 2) service.forget(repo.toString())
+      listOf(CodeRoot(repo.toString(), "/project", null, null))
+    }, now::get, manual)
+    val waiting = service.ready(repo.toString())
+    assertTrue(waiting.isCompletedExceptionally, "the one who asked is told")
+    assertEquals(0, manual.waiting(), "and nothing is read for it")
+    assertFalse(service.busy())
+    assertNull(service.view(repo.toString()))
+    // Asked for again, it is read as any root.
+    val again = service.ready(repo.toString())
+    manual.run()
+    assertEquals(1, again.get(1, TimeUnit.SECONDS).named("A").size)
+  }
+
+  @Test
   fun `a worktree that waits for its main checkout is told when both are taken away, and a changed main checkout gives it no names it never had`(@TempDir dir: Path) {
     val main = root(dir, "api")
     val worktree = root(dir, "worktrees/t1")

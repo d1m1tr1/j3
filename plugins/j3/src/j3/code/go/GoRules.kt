@@ -178,8 +178,78 @@ private const val VENDORED_FILES = 200
 object GoRules : CrossFile {
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
     if (views.isEmpty()) return null
-    val context = GoContext(views, from, symbols)
-    return if (use.member) context.member(use) else context.plain(use)
+    return GoContext(views, from, symbols, GoShared()).ask(use)
+  }
+
+  override fun session(): CrossFile = GoSession()
+}
+
+/** The rules for one search: the context of the file that is being asked about is kept from one use to the next, and what is known of the packages for the whole search. */
+private class GoSession : CrossFile {
+  private val shared = GoShared()
+  private var last: GoContext? = null
+
+  override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
+    if (views.isEmpty()) return null
+    var context = last
+    if (context == null || !context.isFor(views, from, symbols)) {
+      context = GoContext(views, from, symbols, shared)
+      last = context
+    }
+    return context.ask(use)
+  }
+}
+
+/** The names of one package's files, by what they are asked for; each list in the order of the files and of their declarations. */
+private class GoPackage(files: List<GoFileAt>) {
+  /** The names of the package level, imports apart. */
+  val top = HashMap<String, ArrayList<Member>>()
+
+  /** The fields and methods of a type, by the type's name. */
+  val owned = HashMap<String, ArrayList<Member>>()
+
+  /** What a type may take members through, by the type's name: its fields that state a type, and its own declaration when it states one. */
+  val through = HashMap<String, ArrayList<Member>>()
+
+  init {
+    for (file in files) for (decl in file.symbols.decls) {
+      val member = Member(file, decl)
+      if (decl.scope == null && decl.owner == null && decl.kind != SymbolKind.IMPORT) top.getOrPut(decl.name) { ArrayList() } += member
+      if (decl.scope == null && decl.owner != null) owned.getOrPut(decl.owner) { ArrayList() } += member
+      if (decl.type != null) {
+        if (decl.owner != null && decl.kind == SymbolKind.FIELD) through.getOrPut(decl.owner) { ArrayList() } += member
+        else if (decl.owner == null && decl.scope == null && decl.kind == SymbolKind.TYPE) through.getOrPut(decl.name) { ArrayList() } += member
+      }
+    }
+  }
+}
+
+/** The modules of the roots as one order of views finds them, and which folders hold a package. */
+private class GoRoots(val views: List<IndexView>) {
+  var found: List<Pair<String, GoModule>>? = null
+  val holds = HashMap<String, Boolean>()
+}
+
+/**
+ * What the rules work out of the roots and may keep while the views do not change: the files of each package, their
+ * names, the modules. Everything here is the same for whichever use asks; what one use alone finds out is in [GoContext].
+ */
+private class GoShared {
+  private val files = java.util.IdentityHashMap<IndexView, HashMap<Pair<String, String?>, List<GoFileAt>>>()
+  private val all = java.util.IdentityHashMap<IndexView, HashMap<String, List<GoFileAt>>>()
+  private val packages = java.util.IdentityHashMap<List<GoFileAt>, GoPackage>()
+  private val roots = ArrayList<GoRoots>()
+
+  fun files(view: IndexView, folder: String, unit: String?, gather: () -> List<GoFileAt>, pick: (List<GoFileAt>) -> List<GoFileAt>): List<GoFileAt> =
+    files.getOrPut(view) { HashMap() }.getOrPut(folder to unit) { pick(all.getOrPut(view) { HashMap() }.getOrPut(folder, gather)) }
+
+  fun packageOf(files: List<GoFileAt>): GoPackage = packages.getOrPut(files) { GoPackage(files) }
+
+  fun rootsOf(views: List<IndexView>): GoRoots {
+    for (known in roots) {
+      if (known.views.size == views.size && known.views.indices.all { known.views[it] === views[it] }) return known
+    }
+    return GoRoots(ArrayList(views)).also { roots += it }
   }
 }
 
@@ -194,8 +264,19 @@ private class OutsideRef(val path: String) : Ref
 private class TypeRef(val view: IndexView, val dir: String, val name: String, val unit: String?) : Ref
 private class Member(val file: GoFileAt, val decl: Decl)
 
-private class GoContext(private val views: List<IndexView>, private val from: String, private val symbols: FileSymbols) {
+private class GoContext(private val views: List<IndexView>, private val from: String, private val symbols: FileSymbols, private val shared: GoShared) {
   private val home = views[0]
+  private val roots = shared.rootsOf(views)
+  private val importedRefs = HashMap<String, Ref>()
+
+  fun isFor(views: List<IndexView>, from: String, symbols: FileSymbols): Boolean = this.views === views && this.from == from && this.symbols === symbols
+
+  /** The answer for one use; what the use before it found out is forgotten first. */
+  fun ask(use: Use): Resolution? {
+    unsure = false
+    return if (use.member) member(use) else plain(use)
+  }
+
   private val dir = from.substringBeforeLast('/', "")
   private val unit = symbols.unit ?: ""
 
@@ -208,12 +289,14 @@ private class GoContext(private val views: List<IndexView>, private val from: St
   }
 
   private val modules: Map<String, GoModule> by lazy {
-    val found = ArrayList<Pair<String, GoModule>>()
-    for (view in views) {
-      for (path in view.find("go.mod").take(MODULES_MAX)) {
-        val module = view.read(path)?.let { goModule(it) } ?: continue
-        found += under(view.root, path.substringBeforeLast('/', "")) to module
+    val found = roots.found ?: ArrayList<Pair<String, GoModule>>().also { all ->
+      for (view in views) {
+        for (path in view.find("go.mod").take(MODULES_MAX)) {
+          val module = view.read(path)?.let { goModule(it) } ?: continue
+          all += under(view.root, path.substringBeforeLast('/', "")) to module
+        }
       }
+      roots.found = all
     }
     // The importing file's own module first, the deepest folder that holds it; then the others as they came.
     val mine = under(home.root, from)
@@ -238,30 +321,27 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     if (!vendoredPath("$folder/")) emptyList()
     else view.list(folder).filter { it.endsWith(".go") && !it.endsWith("_test.go") }.take(VENDORED_FILES).map { under(folder, it) }
 
-  private fun holdsPackage(absolute: String): Boolean {
-    val (view, folder) = locate(absolute) ?: return false
-    return goFilesIn(view, folder).isNotEmpty() || vendoredFilesIn(view, folder).isNotEmpty()
+  private fun holdsPackage(absolute: String): Boolean = roots.holds.getOrPut(absolute) {
+    val (view, folder) = locate(absolute) ?: return@getOrPut false
+    goFilesIn(view, folder).isNotEmpty() || vendoredFilesIn(view, folder).isNotEmpty()
   }
 
   /** The files of one package of a folder. [unit] picks a package clause; null takes the package as an importer sees it, without its tests. */
-  private fun files(view: IndexView, folder: String, unit: String?): List<GoFileAt> {
+  private fun files(view: IndexView, folder: String, unit: String?): List<GoFileAt> = shared.files(view, folder, unit, {
     val indexed = goFilesIn(view, folder).mapNotNull { path -> view.file(path)?.let { GoFileAt(view, path, it) } }
-    val found = indexed.ifEmpty { vendoredFilesIn(view, folder).mapNotNull { path -> view.vendored(path)?.let { GoFileAt(view, path, it) } } }
-    return if (unit != null) found.filter { it.symbols.unit == unit }
+    indexed.ifEmpty { vendoredFilesIn(view, folder).mapNotNull { path -> view.vendored(path)?.let { GoFileAt(view, path, it) } } }
+  }) { found ->
+    if (unit != null) found.filter { it.symbols.unit == unit }
     else found.filter { !it.path.endsWith("_test.go") && it.symbols.unit?.endsWith("_test") != true }
   }
 
   private fun target(file: GoFileAt, decl: Decl): Target = Target(file.view.root, file.path, decl)
 
-  private fun ownPackage(): List<GoFileAt> = files(home, dir, unit).filter { it.path != from }
+  /** The names called [name] of the package level of [files], which must be a list [files] gave. */
+  private fun topLevel(files: List<GoFileAt>, name: String): List<Member> = shared.packageOf(files).top[name] ?: emptyList()
 
-  private fun topLevel(files: List<GoFileAt>, name: String): List<Member> {
-    val out = ArrayList<Member>()
-    for (file in files) for (decl in file.symbols.decls) {
-      if (decl.name == name && decl.scope == null && decl.owner == null && decl.kind != SymbolKind.IMPORT) out += Member(file, decl)
-    }
-    return out
-  }
+  /** Those of the file's own package that other files of it declare. */
+  private fun ownTop(name: String): List<Member> = topLevel(files(home, dir, unit), name).filter { it.file.path != from }
 
   private fun answer(name: String, found: List<Member>, certain: Boolean = true): Resolution? = when {
     found.isEmpty() -> null
@@ -271,7 +351,7 @@ private class GoContext(private val views: List<IndexView>, private val from: St
 
   /** The file's own imports come before the package's names of other files: Go's file scope lies inside the package's. */
   fun plain(use: Use): Resolution? =
-    qualifierImport(use.name) ?: answer(use.name, topLevel(ownPackage(), use.name)) ?: if (use.name in PREDECLARED) Resolution.Outside(use.name) else null
+    qualifierImport(use.name) ?: answer(use.name, ownTop(use.name)) ?: if (use.name in PREDECLARED) Resolution.Outside(use.name) else null
 
   /** The import a qualifier stands for when the package is named otherwise than the last element of its path: its line in this file. */
   private fun qualifierImport(name: String): Resolution? {
@@ -330,9 +410,8 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     return answer(use.name, distinct, certain && outside == null && !unsure)
   }
 
-  private fun declared(type: TypeRef): Boolean = files(type.view, type.dir, type.unit).any { file ->
-    file.symbols.decls.any { it.name == type.name && it.scope == null && it.owner == null && (it.kind == SymbolKind.TYPE || it.kind == SymbolKind.INTERFACE) }
-  }
+  private fun declared(type: TypeRef): Boolean =
+    topLevel(files(type.view, type.dir, type.unit), type.name).any { it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE }
 
   private fun keyAsName(use: Use): Resolution? {
     val plainUse = Use(use.name, use.start, null, false)
@@ -343,7 +422,9 @@ private class GoContext(private val views: List<IndexView>, private val from: St
   private fun importNamed(file: FileSymbols, name: String): Import? =
     file.imports.firstOrNull { it.alias == name } ?: file.imports.firstOrNull { it.alias == null && goImportName(it.target) == name }
 
-  private fun imported(import: Import): Ref {
+  private fun imported(import: Import): Ref = importedRefs.getOrPut(import.target) { importedNow(import) }
+
+  private fun importedNow(import: Import): Ref {
     val folder = goPackageDir(import.target, modules) { holdsPackage(it) } ?: return OutsideRef(import.target)
     val (view, relative) = locate(folder) ?: return OutsideRef(import.target)
     return PackageRef(view, relative)
@@ -366,7 +447,7 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     }
     // A package whose name is not the last element of its path is known by the package clause of its files.
     namedByClause(name)?.let { return listOf(imported(it)) }
-    return topLevel(ownPackage(), name).flatMap {
+    return ownTop(name).flatMap {
       if (it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE) listOf(TypeRef(home, dir, name, unit))
       else typeRefs(it.decl.type, home, dir, it.file.symbols, unit)
     }.let { followed(it) }
@@ -406,15 +487,16 @@ private class GoContext(private val views: List<IndexView>, private val from: St
 
   /** The fields and methods called [name] of a type: its own, else those of the types it embeds or is an alias of. */
   private fun members(type: TypeRef, name: String, depth: Int): List<Member> {
-    val all = files(type.view, type.dir, type.unit)
+    val all = shared.packageOf(files(type.view, type.dir, type.unit))
+    val declarations = all.top[type.name] ?: emptyList()
     val own = ArrayList<Member>()
     // What an interface embeds is no member of it under that name, as a struct's embedded type is.
-    val anInterface = all.any { file -> file.symbols.decls.any { it.name == type.name && it.scope == null && it.owner == null && it.kind == SymbolKind.INTERFACE } }
-    for (file in all) for (decl in file.symbols.decls) {
-      if (decl.owner == type.name && decl.name == name && decl.scope == null && !(anInterface && decl.kind == SymbolKind.FIELD)) own += Member(file, decl)
+    val anInterface = declarations.any { it.decl.kind == SymbolKind.INTERFACE }
+    for (member in all.owned[type.name] ?: emptyList()) {
+      if (member.decl.name == name && !(anInterface && member.decl.kind == SymbolKind.FIELD)) own += member
     }
     // A type declared twice (under build constraints) is each of them: what one embeds counts beside what the other has itself.
-    val twice = all.sumOf { file -> file.symbols.decls.count { it.name == type.name && it.scope == null && it.owner == null && (it.kind == SymbolKind.TYPE || it.kind == SymbolKind.INTERFACE) } } > 1
+    val twice = declarations.count { it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE } > 1
     if (twice) unsure = true
     if (own.isNotEmpty() && !twice) return own
     if (depth >= EMBED_DEPTH) {
@@ -423,11 +505,12 @@ private class GoContext(private val views: List<IndexView>, private val from: St
       return own
     }
     val through = ArrayList<Member>(own)
-    for (file in all) for (decl in file.symbols.decls) {
+    for (member in all.through[type.name] ?: emptyList()) {
+      val file = member.file
+      val decl = member.decl
       val inner = decl.type ?: continue
-      val embedded = decl.owner == type.name && decl.kind == SymbolKind.FIELD && inner.substringAfterLast('.') == decl.name
-      val alias = decl.owner == null && decl.scope == null && decl.kind == SymbolKind.TYPE && decl.name == type.name
-      if (!embedded && !alias) continue
+      // A field counts when it is embedded: named as its type is. The type's own declaration counts as what it is another name of.
+      if (decl.kind == SymbolKind.FIELD && decl.owner != null && inner.substringAfterLast('.') != decl.name) continue
       for (next in typeRefs(inner, file.view, type.dir, file.symbols, type.unit)) {
         // What an embedded type from outside the roots has is not known: then nothing found beside it is certain.
         if (next !is TypeRef) unsure = true

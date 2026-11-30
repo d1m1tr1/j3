@@ -698,10 +698,17 @@ private class PhpFile(private val text: String) {
 
   /** Whether the list the token [i] stands in (`[…]`, `list(…)`) is what a `=` gives values to. Looked for a few tokens back only; further off it is taken to be one. */
   private fun inAssignedList(i: Int): Boolean {
+    var inner = i
     var k = i - 1
     var steps = 0
     while (k >= 0 && steps++ < LIST_BACK) {
-      if ((p(k, '[') || p(k, '(')) && (!closed[k] || end[k] > i)) return p(after(k), '=')
+      if ((p(k, '[') || p(k, '(')) && (!closed[k] || end[k] > inner)) {
+        val next = after(k)
+        if (p(next, '=')) return true
+        // A list that is itself an element of a list around it: that one may be what is given values.
+        if (!closed[k] || !(p(next, ']') || p(next, ',') || p(next, ')'))) return false
+        inner = k
+      }
       k--
     }
     return true

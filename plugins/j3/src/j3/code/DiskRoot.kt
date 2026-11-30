@@ -94,8 +94,9 @@ private fun inside(root: Path, relative: String, file: Boolean): Path? {
 /**
  * Reads inside [root] only: never a link, never through a linked folder, never a path that steps out, nothing over
  * the size cap. [listed] are the root's files as its listing gave them; [find] answers from them without a walk.
+ * [stepwise] false makes it behave as on a system that cannot open folders step by step: it reads nothing.
  */
-class DiskReader(given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits()) : RootReader {
+class DiskReader(given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits(), private val stepwise: Boolean = true) : RootReader {
   /** However it was spelled (`link/.` is the link all the same). */
   private val root: Path = given.toAbsolutePath().normalize()
 
@@ -123,7 +124,8 @@ class DiskReader(given: Path, private val listed: List<String>, private val limi
       // Never more than the cap, however the file grows meanwhile; the last step is opened as itself, not as a link.
       val bytes = stepped(relative.substringBeforeLast('/', "")) { folder ->
         val name = Path.of(relative.substringAfterLast('/'))
-        if (folder == null) Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(cap) }
+        // Without folders opened step by step a folder on the way could be swapped for a link between the check and the read: nothing is read then.
+        if (folder == null) null
         else if (!folder.getFileAttributeView(name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes().isRegularFile) null
         else Channels.newInputStream(folder.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))).use { it.readNBytes(cap) }
       } ?: return null
@@ -140,12 +142,13 @@ class DiskReader(given: Path, private val listed: List<String>, private val limi
   /**
    * Runs [use] on [folder] opened step by step from the root, no step through a link: each folder is opened relative
    * to the one before it, so a folder swapped for a link between a check and the read is not walked through. Where
-   * the system cannot open folders this way, [use] gets null and the checks before and after the read are what holds.
+   * the system cannot open folders this way, [use] gets null and nothing is read or listed: a check before and one
+   * after cannot hold a folder that is swapped in between, so such a system has no index.
    */
   private fun <T> stepped(folder: String, use: (SecureDirectoryStream<Path>?) -> T): T {
     var opened: DirectoryStream<Path> = Files.newDirectoryStream(root)
     try {
-      var at = opened as? SecureDirectoryStream<Path>
+      var at = if (stepwise) opened as? SecureDirectoryStream<Path> else null
       // The folder that was opened must be the root as it was first seen: a root swapped for a link meanwhile is another folder, and nothing of it is read.
       if (at != null && rootKey != null && at.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() != rootKey) throw IOException("the root is no longer the folder it was")
       if (at != null && folder.isNotEmpty()) {
@@ -182,15 +185,11 @@ class DiskReader(given: Path, private val listed: List<String>, private val limi
     return try {
       val names = stepped(folder) { opened ->
         val found = ArrayList<String>()
-        val stream = opened ?: Files.newDirectoryStream(dir)
-        try {
-          for (entry in stream) {
+        if (opened != null) {
+          for (entry in opened) {
             if (found.size >= LIST_MAX) break
             found += entry.fileName.toString()
           }
-        }
-        finally {
-          if (opened == null) stream.close()
         }
         found
       }

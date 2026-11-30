@@ -340,4 +340,19 @@ class DiskRootTest {
       assertEquals(emptyList<String>(), DiskReader(spelled, emptyList()).list(""))
     }
   }
+
+  @Test
+  fun `where folders cannot be opened step by step nothing is read`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    write(root, "sub/a.go", "package a\n")
+    write(root, "top.go", "package a\n")
+    val listed = listOf("sub/a.go", "top.go")
+    assertEquals("package a\n", DiskReader(root, listed).read("sub/a.go"))
+    // A check before and one after cannot hold a folder that is swapped for a link in between: such a system gets no index.
+    val plain = DiskReader(root, listed, stepwise = false)
+    assertEquals(null, plain.read("sub/a.go"))
+    assertEquals(null, plain.read("top.go"))
+    assertEquals(emptyList<String>(), plain.list("sub"))
+    assertEquals(listOf("top.go"), plain.find("top.go"), "what the listing gave is still answered")
+  }
 }

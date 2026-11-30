@@ -208,9 +208,38 @@ private val BUILTIN_CONSTANTS = setOf(
 object PhpRules : CrossFile {
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
     if (views.isEmpty()) return null
-    val context = PhpContext(views, from, symbols)
-    return if (use.member && use.qualifier?.endsWith("\\") != true) context.member(use) else context.plain(use)
+    return PhpContext(views, from, symbols, PhpShared()).ask(use)
   }
+
+  override fun session(): CrossFile = PhpSession()
+}
+
+/** The rules for one search: the context of the file that is being asked about is kept from one use to the next, and what was read of the roots for the whole search. */
+private class PhpSession : CrossFile {
+  private val shared = PhpShared()
+  private var last: PhpContext? = null
+
+  override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
+    if (views.isEmpty()) return null
+    var context = last
+    if (context == null || !context.isFor(views, from, symbols)) {
+      context = PhpContext(views, from, symbols, shared)
+      last = context
+    }
+    return context.ask(use)
+  }
+}
+
+/** What the rules read of the roots and may keep while the views do not change. Everything here is the same for whichever use asks. */
+private class PhpShared {
+  /** The namespace statements of the files looked into, read once each: where they start and what they name. */
+  val namespaces = java.util.IdentityHashMap<FileSymbols, Pair<IntArray, List<String>>>()
+
+  /** The PSR-4 maps of the packages under a folder's `vendor`, by view and folder. */
+  val vendorMaps = java.util.IdentityHashMap<IndexView, HashMap<String, Map<String, List<String>>>>()
+
+  /** The PSR-4 prefixes a `composer.json` states, by view and path; null where it cannot be read. */
+  val prefixes = java.util.IdentityHashMap<IndexView, HashMap<String, java.util.Optional<Set<String>>>>()
 }
 
 /** A declaration with the file it stands in. */
@@ -248,8 +277,19 @@ private fun topLevel(file: FileSymbols, decl: Decl): Boolean {
   return decl.owner == null || decl.owner.startsWith(PHP_GLOBAL)
 }
 
-private class PhpContext(private val views: List<IndexView>, private val from: String, private val symbols: FileSymbols) {
+private class PhpContext(private val views: List<IndexView>, private val from: String, private val symbols: FileSymbols, private val shared: PhpShared) {
   private val home = views[0]
+
+  fun isFor(views: List<IndexView>, from: String, symbols: FileSymbols): Boolean = this.views === views && this.from == from && this.symbols === symbols
+
+  /** The answer for one use; what the use before it found out is forgotten first. */
+  fun ask(use: Use): Resolution {
+    lost = false
+    untyped = false
+    outside = null
+    vendorHolds = false
+    return if (use.member && use.qualifier?.endsWith("\\") != true) member(use) else plain(use)
+  }
 
   /** Set when something that could hold the member is not known: a type that is not stated, a class that is not in the roots. Then nothing is exact. */
   private var lost = false
@@ -263,12 +303,9 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
   /** Whether a vendored package claims the namespace of the class last looked for. */
   private var vendorHolds = false
 
-  /** The namespace statements of the files looked into, read once each: where they start and what they name. */
-  private val namespaces = java.util.IdentityHashMap<FileSymbols, Pair<IntArray, List<String>>>()
-
   /** As [namespaceAt], for a file whose many declarations are asked for one after another. */
   private fun namespaceOf(file: FileSymbols, offset: Int): String {
-    val (starts, names) = namespaces.getOrPut(file) {
+    val (starts, names) = shared.namespaces.getOrPut(file) {
       val marks = file.imports.filter { it.alias == PHP_NAMESPACE }.sortedBy { it.start }
       IntArray(marks.size) { marks[it].start } to marks.map { it.target }
     }
@@ -350,7 +387,10 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
   }
 
   /** PSR-4 prefix to folders (from the root, ending in `/`) of the packages under [folder]'s `vendor`: Composer's own map when it is there, else each package's `composer.json`. */
-  private fun vendorMaps(view: IndexView, folder: String): Map<String, List<String>> {
+  private fun vendorMaps(view: IndexView, folder: String): Map<String, List<String>> =
+    shared.vendorMaps.getOrPut(view) { HashMap() }.getOrPut(folder) { vendorMapsNow(view, folder) }
+
+  private fun vendorMapsNow(view: IndexView, folder: String): Map<String, List<String>> {
     val vendor = under(folder, "vendor")
     val out = LinkedHashMap<String, ArrayList<String>>()
     val generated = view.read("$vendor/composer/autoload_psr4.php")
@@ -390,8 +430,8 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     if (sameAsciiCase(namespace, namespaceAt(symbols, at))) return true
     for (view in views) {
       for (composer in view.find("composer.json").take(COMPOSERS_MAX)) {
-        val text = view.read(composer) ?: continue
-        if (psr4(text).keys.any { it.isNotEmpty() && fqn.startsWith(it, ignoreCase = true) }) return true
+        val prefixes = shared.prefixes.getOrPut(view) { HashMap() }.getOrPut(composer) { java.util.Optional.ofNullable(view.read(composer)?.let { psr4(it).keys.toSet() }) }.orElse(null) ?: continue
+        if (prefixes.any { it.isNotEmpty() && fqn.startsWith(it, ignoreCase = true) }) return true
       }
     }
     return false

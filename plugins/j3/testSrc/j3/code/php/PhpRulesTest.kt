@@ -416,4 +416,17 @@ class PhpRulesTest {
     val array = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => [${d}x, ${d}x->m(4), count([${d}x, 1])];\n")
     assertEquals("a.php:3", place(click(array, "a.php", "m(4)", "m")), "standing in a list that is given nothing it keeps its type")
   }
+
+  @Test
+  fun `an arrow function's parameter inside a list within the list that is taken apart loses its type`() {
+    val classes = "<?php\nclass A { function m() {} }\nclass B { function m() {} }\n"
+    val nested = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ([[${d}x]] = [[new A]]) ? ${d}x->m(5) : null;\n")
+    assertTrue(click(nested, "a.php", "m(5)", "m") is Resolution.Candidates)
+    val listed = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => (list(${d}y, list(${d}x, ${d}z)) = [1, [new A, 2]]) ? ${d}x->m(6) : null;\n")
+    assertTrue(click(listed, "a.php", "m(6)", "m") is Resolution.Candidates)
+    val mixed = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ([${d}y, [${d}x]] = [1, [new A]]) ? ${d}x->m(7) : null;\n")
+    assertTrue(click(mixed, "a.php", "m(7)", "m") is Resolution.Candidates)
+    val given = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => [[${d}x], [[${d}x, 1]], ${d}x->m(8), count([[${d}x]])];\n")
+    assertEquals("a.php:3", place(click(given, "a.php", "m(8)", "m")), "lists within lists that are given nothing leave it its type")
+  }
 }

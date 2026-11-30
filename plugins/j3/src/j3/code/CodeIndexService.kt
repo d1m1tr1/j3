@@ -230,14 +230,16 @@ class CodeIndexService(
   fun ready(root: String): CompletableFuture<IndexView> {
     if (known(root) == null) return CompletableFuture.failedFuture(IllegalArgumentException("not a root: $root"))
     val future = CompletableFuture<IndexView>()
+    val entry: Entry
     val have = synchronized(lock) {
-      val entry = touch(root)
+      entry = touch(root)
       val view = entry.view
       if (view == null) entry.waiters += future
       view
     }
     if (have != null) future.complete(have)
-    if (!refresh(root)) future.completeExceptionally(IllegalArgumentException("not a root: $root"))
+    // Only the entry the waiter was put down on is started: a root forgotten meanwhile has told its waiters and is not read again for them.
+    if (!start(root, false, entry)) future.completeExceptionally(CancellationException("the index of $root was dropped"))
     return future
   }
 
@@ -386,7 +388,8 @@ class CodeIndexService(
       // Shared is only what the main checkout parsed from the very file its listing names: one it could not read again keeps an older parse, which is not the committed text's.
       shared = sharedWithBase(base.blobs, base.dirty, blobs, listing.dirty).filterTo(HashSet()) {
         val held = baseIndex.entry(it)
-        held != null && held.stamp == base.stamps[it]
+        // Nor one that keeps names from before it broke (ruling 9): the worktree's file never held those.
+        held != null && !held.stale && held.stamp == base.stamps[it]
       }
     }
     val before = previous

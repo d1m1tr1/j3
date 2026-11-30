@@ -9,6 +9,14 @@ import kotlin.math.abs
  */
 fun interface CrossFile {
   fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution?
+
+  /**
+   * The same rules for one search that asks about many uses, file after file: what they work out of the roots
+   * (modules, configuration files, the files of a package) may be kept from one use to the next. It answers each
+   * use exactly as the rules themselves do. It is for one thread, and only for as long as the views it is asked
+   * with do not change; it must be thrown away with the search.
+   */
+  fun session(): CrossFile = this
 }
 
 private const val WORD_MAX = 200
