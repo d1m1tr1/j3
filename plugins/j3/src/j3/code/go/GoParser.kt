@@ -53,7 +53,7 @@ private class Frame(val kind: Int, val close: Int, val scopeEnd: Int, val litTyp
   var outer: HeaderState? = null
 }
 
-private class HeaderState(val depth: Int, val decls: List<Int>, val names: HashSet<String>?)
+private class HeaderState(val depth: Int, val decls: ArrayList<Int>, val names: HashSet<String>?)
 
 private class GoFile(private val text: String) {
   private val lexed = goLex(text)
@@ -206,7 +206,7 @@ private class GoFile(private val text: String) {
     val blocks = ArrayList<Frame>()
     // The depth at which the header of an if, for or switch is open, or -1; and what was declared in it.
     var header = -1
-    val headerDecls = ArrayList<Int>()
+    var headerDecls = ArrayList<Int>()
     var headerNames: HashSet<String>? = null
     var lastClosed = -1
     var lastClosedKind = -1
@@ -217,8 +217,7 @@ private class GoFile(private val text: String) {
         if (gone.kind == BLOCK) blocks.removeLast()
         gone.outer?.let {
           header = it.depth
-          headerDecls.clear()
-          headerDecls += it.decls
+          headerDecls = it.decls
           headerNames = it.names
         }
         lastClosed = gone.close
@@ -275,9 +274,10 @@ private class GoFile(private val text: String) {
           when {
             registered == FUNC_BODY -> Frame(BLOCK, end[i], endOffset(i), null, null, bodyNames[i] ?: HashSet()).let {
               if (header >= 0) {
-                it.outer = HeaderState(header, ArrayList(headerDecls), headerNames)
+                // Handed over, not copied: a header full of names around many literals stays in proportion.
+                it.outer = HeaderState(header, headerDecls, headerNames)
                 header = -1
-                headerDecls.clear()
+                headerDecls = ArrayList()
                 headerNames = null
               }
               stack += it
@@ -285,7 +285,7 @@ private class GoFile(private val text: String) {
             }
             registered == TYPE_DONE -> stack += Frame(TYPE_BODY, end[i], 0, null, null, null)
             kw(i - 1, "struct") -> {
-              structFields(i, null)
+              structFields(i, null, emptySet())
               stack += Frame(TYPE_BODY, end[i], 0, null, null, null)
             }
             kw(i - 1, "interface") -> {
@@ -347,11 +347,25 @@ private class GoFile(private val text: String) {
     while (guard++ < 64 && closed[e] && kw(end[e] + 1, "else")) {
       var j = end[e] + 2
       val stop = minOf(n, j + ELSE_SEARCH)
-      while (j < stop && !(p(j, '{') && !(t[j - 1].end == t[j].start && name(j - 1) && bracketBefore(j - 1)))) j = if (opener(j)) after(j) else j + 1
+      while (j < stop && !(p(j, '{') && !(t[j - 1].end == t[j].start && name(j - 1) && bracketBefore(j - 1)))) {
+        j = if (kw(j, "func")) afterLiteral(j, stop) else if (opener(j)) after(j) else j + 1
+      }
       if (j >= stop || !p(j, '{')) break
       e = j
     }
     return endOffset(e)
+  }
+
+  /** The index after the function literal whose `func` is at [i]: past its body, which is no body of the statement around it. */
+  private fun afterLiteral(i: Int, stop: Int): Int {
+    var k = i + 1
+    while (k < stop) {
+      if ((kw(k, "struct") || kw(k, "interface")) && p(k + 1, '{')) k = after(k + 1)
+      else if (p(k, '{')) return after(k)
+      else if (semi(k)) return k
+      else k = if (opener(k)) after(k) else k + 1
+    }
+    return k
   }
 
   private fun shortDecl(at: Int, block: Frame?, headerNames: HashSet<String>?, headerDecls: ArrayList<Int>?) {
@@ -480,10 +494,11 @@ private class GoFile(private val text: String) {
     if (p(k, '=')) k++
     val owner = w(j)
     val scope = scopeFrom(j, block)
+    val own = if (parameters >= 0) parameterNames(parameters).mapTo(HashSet()) { w(it.first) } else emptySet()
     when {
       kw(k, "struct") && p(k + 1, '{') -> {
         declare(j, SymbolKind.TYPE, null, scope, null)
-        structFields(k + 1, if (scope == null) owner else null)
+        structFields(k + 1, if (scope == null) owner else null, own)
         braceKind[k + 1] = TYPE_DONE
       }
       kw(k, "interface") && p(k + 1, '{') -> {
@@ -491,7 +506,7 @@ private class GoFile(private val text: String) {
         interfaceMethods(k + 1, if (scope == null) owner else null)
         braceKind[k + 1] = TYPE_DONE
       }
-      else -> declare(j, SymbolKind.TYPE, null, scope, typeName(k))
+      else -> declare(j, SymbolKind.TYPE, null, scope, typeName(k)?.takeIf { it !in own })
     }
     val next = skipSpec(k, stop)
     if (parameters >= 0) {
@@ -502,7 +517,8 @@ private class GoFile(private val text: String) {
     return next
   }
 
-  private fun structFields(open: Int, owner: String?) {
+  /** [own] are the type's own type parameters: a field of such a type has no type that can be named. */
+  private fun structFields(open: Int, owner: String?, own: Set<String>) {
     var j = open + 1
     val stop = end[open]
     while (j < stop) {
@@ -530,11 +546,11 @@ private class GoFile(private val text: String) {
           // An embedded type: a field under the type's own name, and a use of the type as well.
           if (owner != null) {
             val at = if (qualified) k + 1 else first
-            add(w(at), t[at].start, SymbolKind.FIELD, owner, null, if (qualified) w(first) + "." + w(at) else w(first))
+            if (qualified || w(first) !in own) add(w(at), t[at].start, SymbolKind.FIELD, owner, null, if (qualified) w(first) + "." + w(at) else w(first))
           }
         }
         else {
-          val type = typeName(k)
+          val type = typeName(k)?.takeIf { it !in own }
           for (index in names) if (owner != null) declare(index, SymbolKind.FIELD, owner, null, type) else declared[index] = true
         }
       }
@@ -558,6 +574,13 @@ private class GoFile(private val text: String) {
         for ((index, type) in parameterNames(j + 1)) declare(index, SymbolKind.PARAMETER, null, within, type)
         val results = after(j + 1)
         if (p(results, '(')) for ((index, type) in parameterNames(results)) declare(index, SymbolKind.PARAMETER, null, within, type)
+      }
+      else if (owner != null && name(j)) {
+        // An embedded interface, alone on its line (`Reader`, `io.Closer`, `Set[T]`): as a struct's embedded type, and a use of it too.
+        val qualified = p(j + 1, '.') && name(j + 2)
+        val last = if (qualified) j + 2 else j
+        val rest = if (p(last + 1, '[') && closed[last + 1]) after(last + 1) else last + 1
+        if (rest >= stop || semi(rest)) add(w(last), t[last].start, SymbolKind.FIELD, owner, null, if (qualified) w(j) + "." + w(last) else w(j))
       }
       j = next
     }

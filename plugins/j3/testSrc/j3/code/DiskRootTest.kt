@@ -302,4 +302,30 @@ class DiskRootTest {
     assertEquals(listOf("b.go"), second.index.paths().toList())
     assertEquals(1, second.index.named("B").size)
   }
+
+  @Test
+  fun `speed of a refresh from the disk`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    val samples = j3.code.go.GO_SHOP.filterKeys { it.endsWith(".go") }.values.map { it.replace("Save", "SaveNAME").replace("helper", "helperNAME") }
+    val count = 1_500
+    var bytes = 0L
+    for (i in 0 until count) {
+      val text = synthetic(samples, 8_000, i)
+      bytes += text.toByteArray().size
+      write(root, "pkg${i % 50}/sub${i % 7}/file$i.go", text)
+    }
+    val go: (String) -> LanguageParser? = { if (langOf(it) == Lang.GO) j3.code.go.GoParser else null }
+    val started = System.nanoTime()
+    val first = refreshDisk(root, null, go, limits, now = 1_000)
+    val seconds = (System.nanoTime() - started) / 1e9
+    val again = System.nanoTime()
+    val second = refreshDisk(root, first, go, limits, now = 2_000)
+    val unchanged = (System.nanoTime() - again) / 1_000_000
+    println("j3 nav speed disk: $count files, ${bytes / 1_000} kB, ${"%.0f".format(count / seconds)} files/s, ${"%.1f".format(bytes / 1e6 / seconds)} MB/s, unchanged again in $unchanged ms")
+    val stepwise = Files.newDirectoryStream(root).use { it is java.nio.file.SecureDirectoryStream<*> }
+    println("j3 nav disk: folders are opened step by step without links: $stepwise")
+    assertEquals(count, first.parsed)
+    assertEquals(0, second.parsed)
+    assertTrue(bytes / 1e6 / seconds > 0.5, "slower than 0.5 MB/s")
+  }
 }

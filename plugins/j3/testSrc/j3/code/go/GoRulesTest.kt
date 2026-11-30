@@ -170,4 +170,61 @@ class GoRulesTest {
     )
     assertTrue(click(files, "common.go", "_ = v.F", "F") is Resolution.Candidates)
   }
+
+  @Test
+  fun `a function literal in an else if is not taken for its body`() {
+    val files = mapOf("a.go" to "package p\n\nvar x int\n\nfunc f() {\n\tif x := 1; false {\n\t\t_ = x\n\t} else if func() bool { return true }() {\n\t\tuse(x)\n\t}\n}\n")
+    assertEquals("if x := 1; false {", exactHead(click(files, "a.go", "use(x)", "x")))
+  }
+
+  @Test
+  fun `a reading that leads through a type outside the roots is not certain`() {
+    val files = mapOf(
+      "go.mod" to "module m\n",
+      "common.go" to "package p\n\nimport \"example.com/ext\"\n\ntype C struct{ F int }\n\ntype A struct{ X C }\n\ntype B struct{ ext.B }\n\nfunc f() { _ = v.X.F }\n",
+      "v_linux.go" to "package p\n\nvar v A\n",
+      "v_windows.go" to "package p\n\nvar v B\n",
+    )
+    assertTrue(click(files, "common.go", "_ = v.X.F", "F") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `a type declared twice gives the members of both, what one embeds among them`() {
+    val files = mapOf(
+      "common.go" to "package p\n\ntype B struct{ F int }\n\nfunc f(v T) { _ = v.F }\n",
+      "t_linux.go" to "package p\n\ntype T struct{ F int }\n",
+      "t_windows.go" to "package p\n\ntype T struct{ B }\n",
+    )
+    val found = click(files, "common.go", "_ = v.F", "F") as Resolution.Candidates
+    assertEquals(setOf("common.go", "t_linux.go"), found.targets.map { it.relative }.toSet())
+  }
+
+  @Test
+  fun `a field of a type parameter's type is not the package's type of that name`() {
+    val files = mapOf("a.go" to "package p\n\ntype T struct{ F int }\n\ntype Actual struct{ F string }\n\ntype Box[T any] struct{ V T }\n\nfunc f(b Box[Actual]) { _ = b.V.F }\n")
+    assertTrue(click(files, "a.go", "_ = b.V.F", "F") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `an interface that embeds interfaces has their methods`() {
+    val files = mapOf(
+      "go.mod" to "module m\n",
+      "io/io.go" to "package io\n\ntype Closer interface {\n\tClose() error\n}\n",
+      "a.go" to "package p\n\nimport \"m/io\"\n\ntype Reader interface {\n\tRead() int\n}\n\ntype RW interface {\n\tReader\n\tio.Closer\n\tWrite() int\n}\n\nfunc f(rw RW) {\n\trw.Read()\n\trw.Close()\n\trw.Write()\n}\n",
+    )
+    assertEquals("Read() int", exactHead(click(files, "a.go", "rw.Read()", "Read")))
+    assertEquals("Close() error", exactHead(click(files, "a.go", "rw.Close()", "Close")))
+    assertEquals("Write() int", exactHead(click(files, "a.go", "rw.Write()", "Write")))
+    assertEquals("type Reader interface {", exactHead(click(files, "a.go", "\tReader\n", "Reader")))
+  }
+
+  @Test
+  fun `the qualifier of a package named otherwise than its folder is its import`() {
+    val files = mapOf(
+      "go.mod" to "module m\n",
+      "go-yaml/y.go" to "package yaml\n\nfunc Load() {}\n",
+      "b/b.go" to "package b\n\nimport \"m/go-yaml\"\n\nfunc B() { yaml.Load() }\n",
+    )
+    assertEquals("import \"m/go-yaml\"", exactHead(click(files, "b/b.go", "yaml.Load()", "yaml")))
+  }
 }

@@ -71,7 +71,7 @@ class GoParserTest {
     assertEquals(SymbolKind.TYPE, t.kind)
     assertNotNull(t.scope, "a type parameter is seen in its function only")
     assertEquals(listOf("Key", "Val"), file.names(SymbolKind.FIELD))
-    assertEquals("K", file.one("Key").type)
+    assertNull(file.one("Key").type, "a type parameter is no type that can be followed")
     assertEquals("string", file.one("ID").type)
     assertEquals("store.Store", file.one("Alias").type)
     assertNull(file.one("Grid").scope)
@@ -168,7 +168,8 @@ class GoParserTest {
     assertEquals("store.Store", file.one("Store").type)
     assertEquals("Logger", file.one("out").type)
     assertEquals(SymbolKind.INTERFACE, file.one("Saver").kind)
-    assertEquals(listOf("Save", "Load"), file.decls.filter { it.owner == "Saver" }.map { it.name })
+    assertEquals(listOf("Closer", "Save", "Load"), file.decls.filter { it.owner == "Saver" }.map { it.name })
+    assertEquals("io.Closer", file.one("Closer").type)
     assertTrue(file.decls.none { it.name == "deep" }, "a field of a nameless struct belongs to nothing that can be named")
     val used = file.uses.map { it.name }
     assertTrue(used.containsAll(listOf("store", "Store", "Logger", "io", "Closer", "Order")), used.toString())
@@ -306,5 +307,22 @@ class GoParserTest {
     assertEquals(1, file.uses.count { it.name == "L" }, "only the plain use is one")
     val key = file.uses.single { it.name == "K" }
     assertEquals("M{}" to true, key.qualifier to key.member)
+  }
+
+  @Test
+  fun `function literals in a header full of names take time in proportion`() {
+    val count = 120_000
+    val text = StringBuilder("package p\n\nfunc f() {\n\tif ")
+    for (i in 0 until count) text.append("a").append(i).append(" := 0; ")
+    for (i in 0 until count) text.append("func() {}(); ")
+    text.append("true {}\n}\n")
+    val source = text.toString()
+    parse("package p\n")
+    val started = System.nanoTime()
+    val file = parse(source)
+    val took = (System.nanoTime() - started) / 1_000_000
+    println("j3 nav header literals: $took ms")
+    assertTrue(file.decls.size >= count)
+    assertTrue(took <= 2_000) { "took $took ms" }
   }
 }

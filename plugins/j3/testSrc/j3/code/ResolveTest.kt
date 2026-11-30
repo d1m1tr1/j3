@@ -189,4 +189,14 @@ class ResolveTest {
     val old = symbols(local(30, 3), local(120, 8))
     assertNull(relocate(Target("/p", "a.go", old.decls[0]), symbols(local(120, 8)), old))
   }
+
+  @Test
+  fun `a local of a nameless function after a named one is not found again by guessing`() {
+    fun local(start: Int, line: Int) = Decl("x", SymbolKind.VARIABLE, null, start, line, start..start + 30, false, "x := 1")
+    val marker = decl("marker", start = 10, line = 2)
+    val a = decl("a", SymbolKind.VARIABLE, start = 40, line = 3)
+    val b = decl("b", SymbolKind.VARIABLE, start = 100, line = 4)
+    val old = symbols(marker, a, local(60, 3), b, local(120, 4))
+    assertNull(relocate(Target("/p", "a.go", old.decls[2]), symbols(marker, b, local(120, 4)), old))
+  }
 }

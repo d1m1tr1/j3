@@ -2,11 +2,15 @@ package j3.code
 
 import j3.repos.skippedByName
 import java.io.IOException
+import java.nio.channels.Channels
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
 import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
 
 /**
@@ -103,11 +107,41 @@ class DiskReader(private val root: Path, private val listed: List<String>, priva
     return try {
       val cap = minOf(limits.maxFileBytes + 1, Int.MAX_VALUE - 16L).toInt()
       // Never more than the cap, however the file grows meanwhile; the last step is opened as itself, not as a link.
-      val bytes = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(cap) }
+      val bytes = stepped(relative.substringBeforeLast('/', "")) { folder ->
+        val name = Path.of(relative.substringAfterLast('/'))
+        if (folder == null) Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(cap) }
+        else if (!folder.getFileAttributeView(name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes().isRegularFile) null
+        else Channels.newInputStream(folder.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))).use { it.readNBytes(cap) }
+      } ?: return null
       if (bytes.size > limits.maxFileBytes || !stillInside(file, relative)) null else String(bytes, Charsets.UTF_8)
     }
     catch (_: IOException) {
       null
+    }
+    catch (_: UnsupportedOperationException) {
+      null
+    }
+  }
+
+  /**
+   * Runs [use] on [folder] opened step by step from the root, no step through a link: each folder is opened relative
+   * to the one before it, so a folder swapped for a link between a check and the read is not walked through. Where
+   * the system cannot open folders this way, [use] gets null and the checks before and after the read are what holds.
+   */
+  private fun <T> stepped(folder: String, use: (SecureDirectoryStream<Path>?) -> T): T {
+    var at = Files.newDirectoryStream(root) as? SecureDirectoryStream<Path>
+    try {
+      if (at != null && folder.isNotEmpty()) {
+        for (part in folder.split('/')) {
+          val next = at!!.newDirectoryStream(Path.of(part), LinkOption.NOFOLLOW_LINKS)
+          at.close()
+          at = next
+        }
+      }
+      return use(at)
+    }
+    finally {
+      at?.close()
     }
   }
 
@@ -127,17 +161,26 @@ class DiskReader(private val root: Path, private val listed: List<String>, priva
   override fun list(folder: String): List<String> {
     val dir = inside(root, folder, file = false) ?: return emptyList()
     return try {
-      val names = Files.newDirectoryStream(dir).use { stream ->
+      val names = stepped(folder) { opened ->
         val found = ArrayList<String>()
-        for (entry in stream) {
-          if (found.size >= LIST_MAX) break
-          found += entry.fileName.toString()
+        val stream = opened ?: Files.newDirectoryStream(dir)
+        try {
+          for (entry in stream) {
+            if (found.size >= LIST_MAX) break
+            found += entry.fileName.toString()
+          }
+        }
+        finally {
+          if (opened == null) stream.close()
         }
         found
       }
       if (stillInside(dir, folder)) names.sorted() else emptyList()
     }
     catch (_: IOException) {
+      emptyList()
+    }
+    catch (_: UnsupportedOperationException) {
       emptyList()
     }
   }

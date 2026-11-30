@@ -167,7 +167,11 @@ fun relocate(target: Target, fresh: FileSymbols, old: FileSymbols? = null): Targ
   return Target(target.root, target.relative, nearest)
 }
 
-/** The function or method a local name stands in: the last one of the file level that starts before it. */
+/**
+ * The function or method a local name stands in: the last name of the file level that starts before it, when that is
+ * one. A local that follows a value of the file level stands in a nameless function, which cannot be told from another.
+ */
 private fun enclosing(symbols: FileSymbols, local: Decl): Decl? = symbols.decls
-  .filter { it.scope == null && (it.kind == SymbolKind.FUNCTION || it.kind == SymbolKind.METHOD) && it.start <= local.start }
+  .filter { it.scope == null && it.kind != SymbolKind.IMPORT && it.start <= local.start }
   .maxByOrNull { it.start }
+  ?.takeIf { it.kind == SymbolKind.FUNCTION || it.kind == SymbolKind.METHOD }

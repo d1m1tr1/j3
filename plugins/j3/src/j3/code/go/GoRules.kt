@@ -270,7 +270,24 @@ private class GoContext(private val views: List<IndexView>, private val from: St
   }
 
   fun plain(use: Use): Resolution? =
-    answer(use.name, topLevel(ownPackage(), use.name)) ?: if (use.name in PREDECLARED) Resolution.Outside(use.name) else null
+    answer(use.name, topLevel(ownPackage(), use.name)) ?: qualifierImport(use.name) ?: if (use.name in PREDECLARED) Resolution.Outside(use.name) else null
+
+  /** The import a qualifier stands for when the package is named otherwise than the last element of its path: its line in this file. */
+  private fun qualifierImport(name: String): Resolution? {
+    val import = namedByClause(name) ?: return null
+    val decl = symbols.decls.firstOrNull { it.kind == SymbolKind.IMPORT && it.start == import.start } ?: return null
+    return Resolution.Exact(Target(home.root, from, decl))
+  }
+
+  /** The import without an alias whose package clause, as its files state it, is [name]. */
+  private fun namedByClause(name: String): Import? {
+    for (import in symbols.imports.take(IMPORTS_MAX)) {
+      if (import.alias != null) continue
+      val ref = imported(import) as? PackageRef ?: continue
+      if (files(ref.view, ref.dir, null).firstOrNull()?.symbols?.unit == name) return import
+    }
+    return null
+  }
 
   /**
    * A name after a dot, or a key of a literal (`T{}` as its qualifier). Every reading of what stands before it is
@@ -347,11 +364,7 @@ private class GoContext(private val views: List<IndexView>, private val from: St
       }
     }
     // A package whose name is not the last element of its path is known by the package clause of its files.
-    for (import in symbols.imports) {
-      if (import.alias != null) continue
-      val ref = imported(import) as? PackageRef ?: continue
-      if (files(ref.view, ref.dir, null).firstOrNull()?.symbols?.unit == name) return listOf(ref)
-    }
+    namedByClause(name)?.let { return listOf(imported(it)) }
     return topLevel(ownPackage(), name).flatMap {
       if (it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE) listOf(TypeRef(home, dir, name, unit))
       else typeRefs(it.decl.type, home, dir, it.file.symbols, unit)
@@ -395,14 +408,19 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     val all = files(type.view, type.dir, type.unit)
     val own = ArrayList<Member>()
     for (file in all) for (decl in file.symbols.decls) if (decl.owner == type.name && decl.name == name && decl.scope == null) own += Member(file, decl)
-    if (own.isNotEmpty() || depth >= EMBED_DEPTH) return own
-    val through = ArrayList<Member>()
+    // A type declared twice (under build constraints) is each of them: what one embeds counts beside what the other has itself.
+    val twice = all.sumOf { file -> file.symbols.decls.count { it.name == type.name && it.scope == null && it.owner == null && (it.kind == SymbolKind.TYPE || it.kind == SymbolKind.INTERFACE) } } > 1
+    if (twice) unsure = true
+    if ((own.isNotEmpty() && !twice) || depth >= EMBED_DEPTH) return own
+    val through = ArrayList<Member>(own)
     for (file in all) for (decl in file.symbols.decls) {
       val inner = decl.type ?: continue
       val embedded = decl.owner == type.name && decl.kind == SymbolKind.FIELD && inner.substringAfterLast('.') == decl.name
       val alias = decl.owner == null && decl.scope == null && decl.kind == SymbolKind.TYPE && decl.name == type.name
       if (!embedded && !alias) continue
       for (next in typeRefs(inner, file.view, type.dir, file.symbols, type.unit)) {
+        // What an embedded type from outside the roots has is not known: then nothing found beside it is certain.
+        if (next !is TypeRef) unsure = true
         if (next !is TypeRef || (next.name == type.name && next.dir == type.dir && next.view === type.view)) continue
         through += members(next, name, depth + 1)
       }
