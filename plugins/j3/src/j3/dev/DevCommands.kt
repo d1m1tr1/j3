@@ -4254,6 +4254,11 @@ internal class DevCommands : ProjectActivity {
    * start: nothing may run, and no file may be made. Nothing of what a command prints is logged.
    */
   private suspend fun p7mRun(project: Project) {
+    // Only ever in the dev repository that a dev command made, as it really is on the disk.
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(devRepository()) }) {
+      LOG.info("j3 dev p7m run: not the dev repository, nothing was run")
+      return
+    }
     val sessions = ThreadSessions.getInstance()
     val thread = p7lThread(project, "Run with the guard")
     val cards = j3.threads.RunYourselfCards.of(sessions.store)
@@ -4262,7 +4267,11 @@ internal class DevCommands : ProjectActivity {
     fun state(key: String) = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.RunYourself>().firstOrNull { it.key == key }?.let { j3.threads.runState(it) }
     val editor = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).getEditors(project.service<ThreadFiles>().file(thread.id)).filterIsInstance<j3.ui.chat.ThreadEditor>().firstOrNull() }
     suspend fun run(key: String): j3.threads.RunYourself.Ended? {
+      fun number() = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.RunYourself>().firstOrNull { it.key == key }?.run
+      val was = number()
       editor?.runYourselfForDev(key)
+      // The press is taken off the UI thread: the run has begun when the card has its next number.
+      withTimeoutOrNull(10_000) { while (number() == was) delay(20) }
       withTimeoutOrNull(20_000) { while (state(key) !is j3.threads.RunYourself.Ended) delay(100) }
       return state(key) as? j3.threads.RunYourself.Ended
     }
@@ -4325,6 +4334,10 @@ internal class DevCommands : ProjectActivity {
   private suspend fun p7mResources(project: Project) {
     val sessions = ThreadSessions.getInstance()
     val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p7m resources: not the dev repository, nothing was written or run")
+      return
+    }
     val hold = (1..40).joinToString("; ") { "sleep 1" }
     val text = "{\n  \"resources\": {\"dev-app\": {\"exclusive\": true}},\n  \"scripts\": [\n    {\"name\": \"hold\", \"command\": \"$hold\", \"needs\": [\"dev-app\"]},\n" +
                "    {\"name\": \"Setup\", \"command\": \"touch p7m-setup-ran\", \"runOnWorktreeCreate\": true, \"needs\": [\"dev-app\"]}\n  ]\n}\n"
@@ -4364,6 +4377,10 @@ internal class DevCommands : ProjectActivity {
     val aliveBefore = process?.isAlive
     // The holder settles while its command runs. From here every few milliseconds: what the name is, and whether the waiter has it.
     sessions.store.update(holder.id) { it.copy(state = ThreadState.SETTLED) }
+    // What the app does for a thread that settled, done here at once so that the moment after it can be looked at:
+    // the command was told to stop, its process is not gone yet, and the name is nobody else's.
+    holders.retainThreads { it != holder.id }
+    val atSettle = "${holders.stateOf(owner, "dev-app")} waiterHolds=${holders.view(waiter.id).holds.isNotEmpty()}"
     var sawReleasing = false
     var servedWhileAlive: Boolean? = null
     withTimeoutOrNull(30_000) {
@@ -4394,7 +4411,7 @@ internal class DevCommands : ProjectActivity {
       }
     }
     LOG.info("j3 dev p7m resources: pictures=${pictures.map { it.replace("p7l-", "p7m-") }} holderProcess=${process != null} waiterWaits=$waiterWaits setupWaits=$setupWaits answeredWhileWaiting=$answeredWhileWaiting " +
-             "aliveBeforeSettle=$aliveBefore sawReleasing=$sawReleasing waiterHolds=$waiterHolds holderAliveWhenServed=$servedWhileAlive setupStillWaits=$setupStillWaits " +
+             "aliveBeforeSettle=$aliveBefore atSettle=[$atSettle] sawReleasing=$sawReleasing waiterHolds=$waiterHolds holderAliveWhenServed=$servedWhileAlive setupStillWaits=$setupStillWaits " +
              "setupRan=$setupRan setupDoneNotices=$notices answered=$answered leftEmpty=${holders.isEmpty()}")
   }
 
@@ -4429,15 +4446,31 @@ internal class DevCommands : ProjectActivity {
       Files.writeString(java.nio.file.Path.of(repository, ProjectActions.FILE_NAME), text)
       j3.actions.readCommandsTarget(repository, repository)
     }
+    var headerPicture: BufferedImage? = null
+    var headerWords: List<String> = emptyList()
     val (rows, problems, size) = withContext(Dispatchers.EDT) {
       val dialog = j3.actions.ProjectCommandsDialog(project, target)
+      // The header row by itself, as its own renderer draws it, and its words.
+      val header = dialog.headerForDev
+      header.setSize(760, header.preferredSize.height.coerceAtLeast(1))
+      header.doLayout()
+      val drawn = BufferedImage(760, header.height, BufferedImage.TYPE_INT_RGB)
+      drawn.createGraphics().let { graphics ->
+        graphics.color = header.background
+        graphics.fillRect(0, 0, drawn.width, drawn.height)
+        header.paint(graphics)
+        graphics.dispose()
+      }
+      headerPicture = drawn
+      headerWords = (0 until header.columnModel.columnCount).map { j3.actions.headerWords(header.columnModel.getColumn(it).headerValue.toString()) }
       Triple(dialog.rows.map { "${it.name}:${it.needs}" }, dialog.needsProblems, drawDialog(dialog, "p7l-resources-commands"))
     }
     withContext(Dispatchers.IO) {
       val made = J3Paths.home().resolve("dev-frame-p7l-resources-commands.png")
       if (Files.exists(made)) Files.move(made, J3Paths.home().resolve("p7l-resources-commands.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
-    pictures += "resources-commands=$size"
+    headerPicture?.let { withContext(Dispatchers.IO) { ImageIO.write(it, "png", J3Paths.home().resolve("p7m-commands-header.png").toFile()) } }
+    pictures += "resources-commands=$size header=$headerWords"
     val holder = p7lThread(project, "Fix paste")
     val waiter = p7lThread(project, "Tidy routes")
     val holders = j3.actions.ResourceHolders.shared

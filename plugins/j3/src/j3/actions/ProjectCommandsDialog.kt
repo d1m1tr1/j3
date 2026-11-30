@@ -247,6 +247,9 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
     isOKActionEnabled = target.actions.problem == null
   }
 
+  /** For a dev run: the header row of the table of commands, to draw it and to say its words. */
+  internal val headerForDev: javax.swing.table.JTableHeader get() = table.tableHeader
+
   /** The rows as they are now. */
   val rows: List<CommandRow> get() = model.items.map { CommandRow(it.name, it.command, it.run, it.was, it.include, it.needs) }
 

@@ -837,7 +837,9 @@ internal class ChangesTab(
     if (turn != null && changes != null && changes.problem == null) {
       val beside = besideOfTurn.flatMap { it.changes?.files.orEmpty() }
       val counted = changes.uncounted == 0 && besideOfTurn.all { (it.changes?.uncounted ?: 0) == 0 }
-      showSummary(filteredSummary(ownFiles + beside, changedFiles(changes) + j3.changes.repoFileCount(now.others), counted), busy)
+      // All that changed, each file once: one that another repository lists too is counted there, as it is shown.
+      val all = unfiltered.size + changes.notListed + changes.unnamed + j3.changes.repoFileCount(now.others)
+      showSummary(filteredSummary(ownFiles + beside, all, counted), busy)
     }
     val said = if (turn != null && ownFiles.isEmpty() && besideOfTurn.isEmpty() && !state.problem) filterEmpty(turn) else state.note
     note.text = said.orEmpty()

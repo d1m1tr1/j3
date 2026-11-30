@@ -191,6 +191,18 @@ class RunYourselfTest {
     assertTrue(cards.leftQueue(id, "Review comments:\n\n$message"))
     assertEquals(RunYourself.Ended(0, "second"), runState(item()))
     assertFalse(cards.leftQueue(id, message))
+    // Two cards with the same command and the same result: the first was sent and reached the agent, the second
+    // waits and is taken out of the queue. Only the second has its result again.
+    val one = cards.offer(id, "echo same", "/repo", "why")!!
+    val two = cards.offer(id, "echo same", "/repo", "why")!!
+    for (card in listOf(one, two)) {
+      cards.apply(id, card, RunEvent.Run(1))
+      cards.apply(id, card, RunEvent.Finished(0, "same"))
+      assertEquals(1, cards.takeForSend(id, card, 1)?.run)
+    }
+    assertTrue(cards.leftQueue(id, runResultMessage("echo same", "/repo", 0, "same")))
+    fun stateOf(card: String) = runState(store.transcript(id).filterIsInstance<TranscriptItem.RunYourself>().last { it.key == card })
+    assertEquals(RunYourself.Sent to RunYourself.Ended(0, "same"), stateOf(one) to stateOf(two))
   }
 
   @Test

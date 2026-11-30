@@ -246,7 +246,7 @@ class RunYourselfCards(private val store: ThreadStore) {
   private val live = HashSet<String>()
 
   /** The result of each card that was marked as sent, with the message that carries it, by thread and card: until the card changes again. */
-  private val onWay = HashMap<String, Pair<String, RunResult>>()
+  private val onWay = LinkedHashMap<String, Pair<String, RunResult>>()
 
   private fun find(threadId: String, key: String): TranscriptItem.RunYourself? =
     store.get(threadId)?.let { store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.RunYourself }
@@ -299,6 +299,7 @@ class RunYourselfCards(private val store: ThreadStore) {
     store.append(threadId, withState(item, RunYourself.Sent, 0))
     val result = RunResult(item.command, item.folder, ended.exit, ended.tail, item.run)
     // Noted before the message is made: it may wait in a queue, and leave it unsent ([leftQueue]).
+    onWay.remove("$threadId/$key")
     onWay["$threadId/$key"] = runResultMessage(result.command, result.folder, result.exit, result.tail) to result
     result
   }
@@ -310,13 +311,10 @@ class RunYourselfCards(private val store: ThreadStore) {
    * message can leave it in the moment it came in.
    */
   fun leftQueue(threadId: String, text: String): Boolean = synchronized(lock) {
-    val carried = onWay.entries.filter { (id, sent) -> id.startsWith("$threadId/") && sent.first in text }
-    var back = false
-    for ((id, sent) in carried) {
-      onWay.remove(id)
-      if (apply(threadId, id.removePrefix("$threadId/"), RunEvent.NotSent(sent.second.exit, sent.second.tail))) back = true
-    }
-    back
+    // One message carries one result: of the cards whose result reads the same, the one that was taken last.
+    val (id, sent) = onWay.entries.lastOrNull { (id, sent) -> id.startsWith("$threadId/") && sent.first in text } ?: return false
+    onWay.remove(id)
+    apply(threadId, id.removePrefix("$threadId/"), RunEvent.NotSent(sent.second.exit, sent.second.tail))
   }
 
   /** The cards of [threadId] that say they run, and that this run of the app did not start: each has ended, with an exit nobody knows. */
