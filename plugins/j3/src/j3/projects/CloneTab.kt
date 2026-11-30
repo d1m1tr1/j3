@@ -115,7 +115,13 @@ private val TOKEN = Regex("""[A-Za-z0-9_\-]{32,}""")
 /** A name that says its value is a credential: `token`, `access_token`, `api_key`, `client_secret`, `Authorization`. */
 private const val SECRET_NAME = """[A-Za-z0-9_.-]*(?:token|password|passwd|secret|key|authorization|credential|cookie)[A-Za-z0-9_.-]*"""
 private val QUERY_VALUE = Regex("""([?&]$SECRET_NAME=)[^&\s'"]*""", RegexOption.IGNORE_CASE)
-private val AUTHORIZATION = Regex("""(\bauthorization\s*[:=]\s*)(?:[A-Za-z]+\s+)?\S+""", RegexOption.IGNORE_CASE)
+private val AUTHORIZATION = Regex("""(\bauthorization\s*[:=]\s*)(?:[A-Za-z]+\s+)?[^\s'"]+""", RegexOption.IGNORE_CASE)
+/** A header whose whole value is a credential, and the quote it stands in when it is an argument. */
+private val HEADER = Regex("""(['"]?)(\b(?:set-cookie|cookie|proxy-authorization|authorization)\s*:[ \t]*)([^\r\n]*)""", RegexOption.IGNORE_CASE)
+/** The first quote that is not escaped. */
+private val CLOSING = Regex("""^(?:[^'"\\]|\\.)*(['"])""")
+/** A value in quotes after a name that says credential: to its closing quote, with what is escaped in it, or to the end of the line. */
+private val QUOTED_VALUE = Regex("""(\b$SECRET_NAME["']?\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\.)*("?)|'(?:[^'\\\r\n]|\\.)*('?))""", RegexOption.IGNORE_CASE)
 private val FIELD_VALUE = Regex("""(\b$SECRET_NAME["']?\s*[:=]\s*["']?)[^\s&'"]+""", RegexOption.IGNORE_CASE)
 private val WORD_VALUE = Regex("""(\b(?:access_token|token|password|passwd|secret)\s+)(\S+)""", RegexOption.IGNORE_CASE)
 
@@ -129,7 +135,9 @@ private val ORDINARY = setOf(
 )
 
 /**
- * A line of git as it may be shown. Cut out: the user and password of an address; the value of a field or of a part
+ * A line of git as it may be shown. Cut out: the user and password of an address; the whole value of a `Cookie`,
+ * `Set-Cookie` or `Authorization` header, to the end of its line; a quoted value after a name that says credential,
+ * to its closing quote; the value of a field or of a part
  * of an address's query whose name says credential (`token`, `password`, `secret`, `key`, `access_token`,
  * `authorization` and names that hold one of them), whatever its length; the word after `token`, `password` or
  * `secret` unless it is one of git's own ordinary words; and anything as long as a token. git prints the address it
@@ -138,7 +146,18 @@ private val ORDINARY = setOf(
 fun safeLine(text: String): String {
   var line = CREDENTIALS.replace(text) { it.groupValues[1] + "…@" }
   line = QUERY_VALUE.replace(line) { it.groupValues[1] + "…" }
+  line = HEADER.replace(line) { found ->
+    val (quote, name, value) = found.destructured
+    // As an argument in quotes the header ends at the closing quote. Anywhere else it ends with its line.
+    val rest = if (quote.isEmpty()) "" else CLOSING.find(value)?.takeIf { it.groupValues[1] == quote }?.let { value.substring(it.range.last) } ?: ""
+    quote + name.trimEnd() + " …" + rest
+  }
   line = AUTHORIZATION.replace(line) { it.groupValues[1] + "…" }
+  line = QUOTED_VALUE.replace(line) { found ->
+    val double = found.value.substring(found.groupValues[1].length).startsWith('"')
+    val quote = if (double) "\"" else "'"
+    found.groupValues[1] + quote + "…" + (if (double) found.groupValues[2] else found.groupValues[3])
+  }
   line = FIELD_VALUE.replace(line) { it.groupValues[1] + "…" }
   line = WORD_VALUE.replace(line) { found ->
     val word = found.groupValues[2].trimEnd('.', ',', ':', ';', '!', '?', ')', '\'', '"').lowercase()

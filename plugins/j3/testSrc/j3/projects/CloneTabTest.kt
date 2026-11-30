@@ -163,4 +163,27 @@ class CloneTabTest {
     assertEquals("//…@host/repo", safeLine("//u:abc@host/repo"))
     assertEquals("token …", cloneProgress("remote: token abc: 50%\r")!!.phase)
   }
+
+  @Test
+  fun `a header that carries a credential loses its whole value, to the end of its line`() {
+    assertEquals("Cookie: …", safeLine("Cookie: a=abc; sid=xyz"))
+    assertEquals("Set-Cookie: …", safeLine("Set-Cookie: sid=xyz; Path=/; HttpOnly"))
+    assertEquals("< set-cookie: …", safeLine("< set-cookie: a=1; b=2"))
+    assertEquals("Authorization: …", safeLine("Authorization: Digest username=bob, realm=x y, response=abc"))
+    assertEquals("Proxy-Authorization: …", safeLine("Proxy-Authorization: Basic abc def"))
+    // Only its own line, and inside quotes only to the closing quote.
+    assertEquals("Cookie: …\nfatal: repository not found", safeLine("Cookie: a=abc; sid=xyz\nfatal: repository not found"))
+    assertEquals("-c http.extraHeader='Cookie: …' clone", safeLine("-c http.extraHeader='Cookie: a=abc; sid=xyz' clone"))
+    assertEquals("-c http.extraHeader=\"Authorization: …\" clone", safeLine("-c http.extraHeader=\"Authorization: Bearer ab cd\" clone"))
+  }
+
+  @Test
+  fun `a quoted credential is cut to its closing quote, escapes and spaces included`() {
+    assertEquals("""{"token":"…"}""", safeLine("""{"token":"ab cd\"ef"}"""))
+    assertEquals(""""token":"…"""", safeLine(""""token":"ab cd\"ef""""))
+    assertEquals("""{"password": "…", "user": "bob"}""", safeLine("""{"password": "p w\\", "user": "bob"}"""))
+    assertEquals("secret='…' was refused", safeLine("secret='it\\'s a b' was refused"))
+    // A quote that never closes hides the rest of its line.
+    assertEquals("{\"api_key\":\"…\nnext line", safeLine("{\"api_key\":\"ab cd\nnext line"))
+  }
 }
