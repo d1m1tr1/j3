@@ -1,0 +1,276 @@
+package j3.actions
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+
+private val RESOURCE_NAME = Regex("[A-Za-z0-9_.-]{1,64}")
+
+/** Whether [name] can name a resource of a project: letters, digits, `_`, `.` and `-`, 64 at most. */
+fun resourceName(name: String): Boolean = RESOURCE_NAME.matches(name)
+
+const val RESOURCE_NAME_RULE = "letters, digits, _ . and -, 64 at most"
+
+/** Why the command [script] does not run: it needs a name that [declared], the resources of the file, does not have. Null when it can run. */
+fun needsProblem(script: ProjectScript, declared: List<String>): String? =
+  script.needs.firstOrNull { it !in declared }?.let { "${script.name} needs \"$it\", which \"resources\" does not declare. The command does not run." }
+
+/** What came of asking for resources. */
+sealed interface Grant {
+  /** The thread has all it wanted: [held] says who holds what now. */
+  data class Granted(val held: Map<String, String>) : Grant
+
+  /** Nothing was given: [on] is held by the thread [holder]. */
+  data class Waits(val on: String, val holder: String) : Grant
+}
+
+/**
+ * Gives the resources [wanted] to [thread], when none of them is held by another thread: all of them or none.
+ * [held] says which thread holds each resource. What the thread holds already is its own.
+ */
+fun grant(held: Map<String, String>, wanted: List<String>, thread: String): Grant {
+  for (name in wanted) held[name]?.takeIf { it != thread }?.let { return Grant.Waits(name, it) }
+  return Grant.Granted(held + wanted.distinct().associateWith { thread })
+}
+
+/** What [ResourceHolders.ask] says: the command was started, or it waits for [on], which the thread [holder] has. */
+sealed interface Asked {
+  data object Started : Asked
+  data class Waiting(val on: String, val holder: String) : Asked
+}
+
+/** A resource the thread holds: its [name], the [command] that holds it, and for how long. */
+data class HoldRow(val name: String, val command: String, val sinceMs: Long)
+
+/** A [command] of the thread that waits for [name], which [holder] has for [sinceMs] with its [holderCommand]. */
+data class WaitRow(val name: String, val holder: String, val holderCommand: String, val sinceMs: Long, val command: String)
+
+/** The thread [waiter] asked this thread to release [name], which the [command] of this thread holds for [sinceMs]. */
+data class AskedRow(val name: String, val waiter: String, val command: String, val sinceMs: Long)
+
+/** What a thread has to do with the resources of its project. */
+data class ThreadResources(val holds: List<HoldRow> = emptyList(), val waits: List<WaitRow> = emptyList(), val asked: List<AskedRow> = emptyList())
+
+/** `45s`, `3m`, `2h`: for how long something is held. */
+fun heldFor(ms: Long): String {
+  val seconds = (ms / 1000).coerceAtLeast(0)
+  return when {
+    seconds < 60 -> "${seconds}s"
+    seconds < 3_600 -> "${seconds / 60}m"
+    else -> "${seconds / 3_600}h"
+  }
+}
+
+/** The line of a thread that waits, around the name of the resource: `Waiting for ` and ` · held by “Fix paste” for 3m`. */
+fun waitingWords(holderTitle: String, heldMs: Long): Pair<String, String> = "Waiting for " to " · held by “$holderTitle” for ${heldFor(heldMs)}"
+
+/** The line of the holder after `Ask it to release`, around the name of the resource. */
+fun askedWords(waiterTitle: String, command: String, heldMs: Long): Pair<String, String> = "“$waiterTitle” waits for " to " · held here by ▶ $command for ${heldFor(heldMs)}"
+
+fun waitingNote(command: String): String = "The command ▶ $command starts by itself when it is free. j3 never takes it from the other thread."
+
+/**
+ * Who holds the resources of each project, in the memory of this app and nowhere else: when the app quits nothing
+ * is held. A resource is held from the start of a command that needs it to the end of that command's process, or
+ * until its thread settles or is deleted. j3 only ever asks: [stop] is the press of the holder's own user.
+ * Waiters are served in the order they asked. Safe to use from several threads at once.
+ */
+class ResourceHolders(private val now: () -> Long = System::currentTimeMillis) {
+  private class Run(val thread: String, val command: String, val wanted: List<String>, val since: Long, val stop: () -> Unit)
+  private class Waiter(val thread: String, val command: String, val wanted: List<String>, val start: () -> Unit, val stop: () -> Unit)
+  private class Project {
+    val runs = ArrayList<Run>()
+    val waiters = ArrayList<Waiter>()
+    /** By resource: the thread that asked for its release. */
+    val asked = LinkedHashMap<String, String>()
+  }
+
+  private val lock = Any()
+  private val projects = HashMap<String, Project>()
+  private val _revision = MutableStateFlow(0L)
+
+  /** Goes up with every change: who draws from [view] looks again. */
+  val revision: StateFlow<Long> = _revision
+
+  private fun holderOf(project: Project, name: String): Run? = project.runs.firstOrNull { name in it.wanted }
+
+  /** What stands in the way of [wanted] for [thread]: a resource and the run that holds it, or an earlier waiter that wants it. Null for nothing. Under the lock. */
+  private fun blocked(project: Project, thread: String, wanted: List<String>, before: Int): Pair<String, String>? {
+    for (name in wanted) holderOf(project, name)?.takeIf { it.thread != thread }?.let { return name to it.thread }
+    for (waiter in project.waiters.take(before)) wanted.firstOrNull { it in waiter.wanted && waiter.thread != thread }?.let { return it to waiter.thread }
+    return null
+  }
+
+  /**
+   * The thread [thread] wants to run [command], which needs [wanted], in the project at [project] (its real path).
+   * When all of it is free, [start] runs and the thread holds it until [ended]. Else the command waits, and [start]
+   * runs when its turn comes. [stop] stops the command once it runs: only [stop] of this class calls it, and
+   * [retainThreads] for a thread that is gone. The same command of the same thread asked again is the one asked before.
+   */
+  fun ask(project: String, thread: String, command: String, wanted: List<String>, start: () -> Unit, stop: () -> Unit): Asked {
+    val answer: Asked
+    synchronized(lock) {
+      val of = projects.getOrPut(project) { Project() }
+      if (of.runs.any { it.thread == thread && it.command == command }) return Asked.Started
+      val waiting = of.waiters.indexOfFirst { it.thread == thread && it.command == command }
+      val names = wanted.distinct()
+      val block = blocked(of, thread, names, if (waiting < 0) of.waiters.size else waiting)
+      if (waiting >= 0) return block?.let { Asked.Waiting(it.first, it.second) } ?: Asked.Waiting(names.firstOrNull().orEmpty(), thread)
+      if (block != null) {
+        of.waiters += Waiter(thread, command, names, start, stop)
+        answer = Asked.Waiting(block.first, block.second)
+      }
+      else {
+        of.runs += Run(thread, command, names, now(), stop)
+        answer = Asked.Started
+      }
+    }
+    _revision.update { it + 1 }
+    if (answer == Asked.Started) start()
+    return answer
+  }
+
+  /** Serves the waiters of [of] whose turn it is, in the order they asked. Under the lock. What is returned is started outside it. */
+  private fun serve(of: Project): List<() -> Unit> {
+    val starts = ArrayList<() -> Unit>()
+    var index = 0
+    while (index < of.waiters.size) {
+      val waiter = of.waiters[index]
+      if (blocked(of, waiter.thread, waiter.wanted, index) == null) {
+        of.waiters.removeAt(index)
+        of.runs += Run(waiter.thread, waiter.command, waiter.wanted, now(), waiter.stop)
+        starts += waiter.start
+      }
+      else index++
+    }
+    of.asked.keys.removeAll { name -> of.waiters.none { name in it.wanted } || holderOf(of, name) == null }
+    return starts
+  }
+
+  private fun change(project: String?, how: (Project) -> List<() -> Unit>) {
+    val after = synchronized(lock) { (if (project == null) projects.values.toList() else listOfNotNull(projects[project])).flatMap { how(it) } }
+    _revision.update { it + 1 }
+    after.forEach { it() }
+  }
+
+  /** The process of [command] of [thread] ended: what it held is free, and who waited for it is served. */
+  fun ended(project: String, thread: String, command: String) = change(project) { of ->
+    val run = of.runs.firstOrNull { it.thread == thread && it.command == command } ?: return@change emptyList()
+    of.runs -= run
+    run.wanted.forEach { of.asked.remove(it) }
+    serve(of)
+  }
+
+  /** `Cancel`: the [command] of [thread] waits no longer. */
+  fun cancel(project: String, thread: String, command: String) = change(project) { of ->
+    of.waiters.removeAll { it.thread == thread && it.command == command }
+    serve(of)
+  }
+
+  /** `Ask it to release`: the holder of what the [command] of [thread] waits for is told so. Nothing is stopped. */
+  fun askRelease(project: String, thread: String, command: String) = change(project) { of ->
+    val at = of.waiters.indexOfFirst { it.thread == thread && it.command == command }
+    if (at >= 0) blocked(of, thread, of.waiters[at].wanted, at)?.takeIf { holderOf(of, it.first) != null }?.let { of.asked[it.first] = thread }
+    emptyList()
+  }
+
+  /** `Not now`: the holder [thread] keeps [name], and the line about it goes. */
+  fun notNow(project: String, thread: String, name: String) = change(project) { of ->
+    if (holderOf(of, name)?.thread == thread) of.asked.remove(name)
+    emptyList()
+  }
+
+  /** `Stop <command>`, pressed in the holder's own thread: its command is stopped. What it holds is free when its process has ended ([ended]). */
+  fun stop(project: String, thread: String, command: String) {
+    synchronized(lock) { projects[project]?.runs?.firstOrNull { it.thread == thread && it.command == command } }?.stop?.invoke()
+  }
+
+  /** The threads that [alive] says no to are gone: settled or deleted. Their commands are stopped, what they held is free, and they wait for nothing. */
+  fun retainThreads(alive: (String) -> Boolean) {
+    val stops = ArrayList<() -> Unit>()
+    var gone = false
+    val starts = synchronized(lock) {
+      projects.values.flatMap { of ->
+        val dead = of.runs.filter { !alive(it.thread) }
+        val waited = of.waiters.removeAll { !alive(it.thread) }
+        if (dead.isEmpty() && !waited) return@flatMap emptyList()
+        gone = true
+        of.runs -= dead.toSet()
+        stops += dead.map { it.stop }
+        of.asked.values.removeAll { !alive(it) }
+        serve(of)
+      }
+    }
+    if (!gone) return
+    _revision.update { it + 1 }
+    stops.forEach { runCatching { it() } }
+    starts.forEach { it() }
+  }
+
+  /** Whether anything is held or waited for at all. */
+  fun isEmpty(): Boolean = synchronized(lock) { projects.values.all { it.runs.isEmpty() && it.waiters.isEmpty() } }
+
+  /** What [thread] holds, waits for, and was asked to release, in every project. */
+  fun view(thread: String): ThreadResources = synchronized(lock) {
+    val at = now()
+    val holds = ArrayList<HoldRow>()
+    val waits = ArrayList<WaitRow>()
+    val asked = ArrayList<AskedRow>()
+    for (of in projects.values) {
+      for (run in of.runs) if (run.thread == thread) for (name in run.wanted) {
+        holds += HoldRow(name, run.command, at - run.since)
+        of.asked[name]?.let { asked += AskedRow(name, it, run.command, at - run.since) }
+      }
+      of.waiters.forEachIndexed { index, waiter ->
+        if (waiter.thread != thread) return@forEachIndexed
+        val block = blocked(of, thread, waiter.wanted, index) ?: return@forEachIndexed
+        val holder = holderOf(of, block.first)
+        waits += WaitRow(block.first, holder?.thread ?: block.second, holder?.command.orEmpty(), holder?.let { at - it.since } ?: 0, waiter.command)
+      }
+    }
+    ThreadResources(holds, waits, asked)
+  }
+
+  /** The project and the command of what [thread] waits for with [command]; for the presses of its line. */
+  fun projectOf(thread: String, command: String): String? = synchronized(lock) {
+    projects.entries.firstOrNull { (_, of) -> of.waiters.any { it.thread == thread && it.command == command } || of.runs.any { it.thread == thread && it.command == command } }?.key
+  }
+
+  companion object {
+    /** The holders of this run of j3. */
+    val shared = ResourceHolders()
+  }
+}
+
+/** A chip of the cell `Needs`: the [name] from [x], and its cross from [crossX]. */
+data class NeedsChip(val name: String, val x: Int, val width: Int, val crossX: Int)
+
+/** Where the chips of a cell `Needs` and its `+ resource` stand. */
+data class NeedsLayout(val chips: List<NeedsChip>, val addX: Int, val addWidth: Int)
+
+const val NEEDS_ADD = "+ resource"
+const val NEEDS_CROSS = 16
+private const val NEEDS_GAP = 4
+
+/** Lays the chips of [names] out in a row, each with its cross, and `+ resource` after them. [measure] gives the width of words. */
+fun needsLayout(names: List<String>, measure: (String) -> Int): NeedsLayout {
+  var x = 0
+  val chips = names.map { name ->
+    val words = measure(name)
+    val width = 8 + words + NEEDS_GAP + NEEDS_CROSS + 4
+    NeedsChip(name, x, width, x + 8 + words + NEEDS_GAP).also { x += width + NEEDS_GAP }
+  }
+  return NeedsLayout(chips, x, 8 + measure(NEEDS_ADD) + 8)
+}
+
+/** What a click at [x] in a cell `Needs` is on. */
+sealed interface NeedsHit {
+  data class Remove(val name: String) : NeedsHit
+  data object Add : NeedsHit
+  data object None : NeedsHit
+}
+
+fun needsHit(layout: NeedsLayout, x: Int): NeedsHit {
+  layout.chips.firstOrNull { x >= it.crossX && x < it.crossX + NEEDS_CROSS }?.let { return NeedsHit.Remove(it.name) }
+  return if (x >= layout.addX && x < layout.addX + layout.addWidth) NeedsHit.Add else NeedsHit.None
+}

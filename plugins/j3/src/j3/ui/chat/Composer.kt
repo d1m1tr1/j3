@@ -560,6 +560,8 @@ fun Composer(
     return true
   }
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  // A command of this thread that waits for something another thread holds, and what this thread was asked to release.
+  ResourceLines(model.threadId) { id -> model.titleOf(id) }
   // What waits behind the running turn, over the box and not in it.
   for (message in state.queued) QueuedRow(message, state.takesAnswers, { model.sendNow(message.id) }, { editQueued(message.id) }, { model.removeQueued(message.id) })
   val switch = planSwitch(state.shownModes, state.permissionMode)

@@ -11,7 +11,11 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
 /** One entry of a repository's `j3.json`: a command the user can run from the thread's tab. */
-data class ProjectScript(val name: String, val command: String, val runOnWorktreeCreate: Boolean = false)
+data class ProjectScript(
+  val name: String, val command: String, val runOnWorktreeCreate: Boolean = false,
+  /** The resources of the project that only one thread may hold, and that this command needs while it runs. */
+  val needs: List<String> = emptyList(),
+)
 
 /**
  * The scripts a repository declares in `j3.json` at its root, for example
@@ -20,7 +24,11 @@ data class ProjectScript(val name: String, val command: String, val runOnWorktre
  * A file with anything wrong in it offers no scripts at all and says what is wrong in [problem]: running half of a
  * broken setup is worse than running none of it. Keys j3 does not know are ignored.
  */
-data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?, val copyToWorktree: List<String> = emptyList()) {
+data class ProjectActions(
+  val scripts: List<ProjectScript>, val problem: String?, val copyToWorktree: List<String> = emptyList(),
+  /** The names the file declares under `resources`: things only one thread may hold at a time. */
+  val resources: List<String> = emptyList(),
+) {
   /** What to run in a new worktree before the agent starts, in file order. */
   val setupCommands: List<String> get() = scripts.filter { it.runOnWorktreeCreate }.map { it.command }
 
@@ -71,7 +79,17 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
         is JsonArray -> listed.map { (it as? JsonPrimitive)?.takeIf { path -> path.isString }?.content?.takeIf { path -> path.isNotBlank() } ?: return broken(COPY_PROBLEM) }.distinct()
         else -> return broken(COPY_PROBLEM)
       }
-      val list = root["scripts"] ?: return ProjectActions(emptyList(), null, copy) to root
+      // The things only one thread may hold: names the project declares. Each is exclusive: there is no other kind.
+      val resources = when (val declared = root[RESOURCES_KEY]) {
+        null -> emptyList()
+        is JsonObject -> declared.entries.map { (name, about) ->
+          val exclusive = ((about as? JsonObject ?: return broken(RESOURCES_PROBLEM))["exclusive"] as? JsonPrimitive)?.content
+          if (!resourceName(name) || (exclusive != null && exclusive != "true")) return broken(RESOURCES_PROBLEM)
+          name
+        }
+        else -> return broken(RESOURCES_PROBLEM)
+      }
+      val list = root["scripts"] ?: return ProjectActions(emptyList(), null, copy, resources) to root
       if (list !is JsonArray) return broken("$FILE_NAME could not be read: \"scripts\" must be a list of scripts.")
       val scripts = ArrayList<ProjectScript>()
       for ((index, entry) in list.withIndex()) {
@@ -81,9 +99,14 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
         if (name.isEmpty() || command.isEmpty()) return broken("$FILE_NAME: script ${index + 1} needs a name and a command.")
         if (scripts.any { it.name == name }) return broken("$FILE_NAME: two scripts are called \"$name\".")
         val onCreate = (script?.get("runOnWorktreeCreate") as? JsonPrimitive)?.content == "true"
-        scripts += ProjectScript(name, command, onCreate)
+        val needs = when (val named = script?.get(NEEDS_KEY)) {
+          null -> emptyList()
+          is JsonArray -> named.map { (it as? JsonPrimitive)?.takeIf { need -> need.isString }?.content?.takeIf(::resourceName) ?: return broken("$FILE_NAME: \"$NEEDS_KEY\" of script ${index + 1} must be a list of names of resources.") }.distinct()
+          else -> return broken("$FILE_NAME: \"$NEEDS_KEY\" of script ${index + 1} must be a list of names of resources.")
+        }
+        scripts += ProjectScript(name, command, onCreate, needs)
       }
-      return ProjectActions(scripts, null, copy) to root
+      return ProjectActions(scripts, null, copy, resources) to root
     }
 
     /**
@@ -204,6 +227,9 @@ data class ProjectActions(val scripts: List<ProjectScript>, val problem: String?
 
     /** The key of the files that are copied into each new worktree: paths from the top of the repository. */
     const val COPY_KEY = "copyToWorktree"
+    const val RESOURCES_KEY = "resources"
+    const val NEEDS_KEY = "needs"
+    const val RESOURCES_PROBLEM = "$FILE_NAME could not be read: \"$RESOURCES_KEY\" must be an object of names, each with {\"exclusive\": true}. A name is $RESOURCE_NAME_RULE."
     const val COPY_PROBLEM = "$FILE_NAME could not be read: \"$COPY_KEY\" must be a list of paths."
   }
 }

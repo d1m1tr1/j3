@@ -101,6 +101,7 @@ internal class DevCommands : ProjectActivity {
           "p7l documents" -> p7lDocuments()
           "p7l changes" -> p7lChanges(project)
           "p7l run" -> p7lRun(project)
+          "p7l resources" -> p7lResources(project)
           "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -4234,6 +4235,72 @@ internal class DevCommands : ProjectActivity {
     val last = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.UserMessage>().lastOrNull()?.text.orEmpty()
     LOG.info("j3 dev p7l run: pictures=$pictures before=[$before] terminals=$terminals ended=${ended != null} exit=${ended?.exit} tailHasWord=${ended?.tail?.contains("j3-ran-this")} tailLength=${ended?.tail?.length} " +
              "messagesBeforeSend=$unsent sent=$sent secondPress=$again messagesAfter=${messages()} messageNamesCommand=${"echo j3-ran-this" in last} messageSaysExit=${"Exit code: 0" in last} state=${state()?.javaClass?.simpleName}")
+  }
+
+  /**
+   * `p7l resources`: the board `Resources`. The board's own words off screen: the line of a thread that waits, the
+   * line in the holder, and the rows of Details. The dialog "Project commands" on a `j3.json` of the dev repository
+   * that declares `dev-app`. Then two Replay threads of the dev repository: one holds `dev-app`, the other asks and
+   * waits, asks for its release, and is served when the first lets go. No command is run: the holder is told by
+   * this command when a command "starts" and "ends".
+   */
+  private suspend fun p7lResources(project: Project) {
+    val pictures = ArrayList<String>()
+    val waits = j3.actions.ThreadResources(waits = listOf(j3.actions.WaitRow("dev-app", "fix", "dev-app", 180_000, "dev-app")))
+    val asked = j3.actions.ThreadResources(holds = listOf(j3.actions.HoldRow("dev-app", "dev-app", 180_000)), asked = listOf(j3.actions.AskedRow("dev-app", "tidy", "dev-app", 180_000)))
+    val titles = mapOf("fix" to "Fix paste", "tidy" to "Tidy routes")
+    val details = detailsSamples().first { it.name == "main" }
+    val both = j3.actions.ThreadResources(holds = listOf(j3.actions.HoldRow("dev-app", "dev-app", 180_000)), waits = listOf(j3.actions.WaitRow("port-5173", "fix", "dev", 60_000, "preview")))
+    val drawn = withContext(Dispatchers.EDT) {
+      listOf(
+        "resources-board-waiting" to StatesSheet.compose(696, 300, whole = true) { p7lGround { j3.ui.chat.ResourceCards(waits, { titles[it] ?: it }, j3.ui.chat.ResourceActions()) } },
+        "resources-board-asked" to StatesSheet.compose(696, 300, whole = true) { p7lGround { j3.ui.chat.ResourceCards(asked, { titles[it] ?: it }, j3.ui.chat.ResourceActions()) } },
+        "resources-board-details" to StatesSheet.compose(360, details.height, whole = true) {
+          j3.ui.details.DetailsView(j3.ui.details.withResources(details.facts, both) { titles[it] ?: it }, details.folded)
+        },
+      )
+    }
+    for ((name, image) in drawn) pictures += p7lPicture(name, image)
+    val repository = devRepository()
+    val text = "{\n  \"resources\": {\"dev-app\": {\"exclusive\": true}},\n  \"scripts\": [\n    {\"name\": \"dev-app\", \"command\": \"echo dev-app\", \"needs\": [\"dev-app\"]},\n" +
+               "    {\"name\": \"odd\", \"command\": \"echo odd\", \"needs\": [\"nobody\"]}\n  ]\n}\n"
+    val target = withContext(Dispatchers.IO) {
+      Files.writeString(java.nio.file.Path.of(repository, ProjectActions.FILE_NAME), text)
+      j3.actions.readCommandsTarget(repository, repository)
+    }
+    val (rows, problems, size) = withContext(Dispatchers.EDT) {
+      val dialog = j3.actions.ProjectCommandsDialog(project, target)
+      Triple(dialog.rows.map { "${it.name}:${it.needs}" }, dialog.needsProblems, drawDialog(dialog, "p7l-resources-commands"))
+    }
+    withContext(Dispatchers.IO) {
+      val made = J3Paths.home().resolve("dev-frame-p7l-resources-commands.png")
+      if (Files.exists(made)) Files.move(made, J3Paths.home().resolve("p7l-resources-commands.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    pictures += "resources-commands=$size"
+    val holder = p7lThread(project, "Fix paste")
+    val waiter = p7lThread(project, "Tidy routes")
+    val holders = j3.actions.ResourceHolders.shared
+    val owner = withContext(Dispatchers.IO) { java.nio.file.Path.of(repository).toRealPath().toString() }
+    val started = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val stopped = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val first = holders.ask(owner, holder.id, "dev-app", listOf("dev-app"), { started += "holder" }, { stopped += "holder" })
+    val second = holders.ask(owner, waiter.id, "dev-app", listOf("dev-app"), { started += "waiter" }, { stopped += "waiter" })
+    delay(2000)
+    p7lTab(project, "resources-waiting")?.let { pictures += it }
+    holders.askRelease(owner, waiter.id, "dev-app")
+    val askedOf = holders.view(holder.id).asked.map { "${it.name} by ${if (it.waiter == waiter.id) "waiter" else it.waiter}" }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(holder.id), true) }
+    delay(2000)
+    p7lTab(project, "resources-asked")?.let { pictures += it }
+    val stoppedByAsking = stopped.toList()
+    // The holder's own press of `Stop dev-app`, and the end of its command.
+    holders.stop(owner, holder.id, "dev-app")
+    holders.ended(owner, holder.id, "dev-app")
+    val served = started.toList()
+    val nowHolds = holders.view(waiter.id).holds.map { it.name }
+    holders.ended(owner, waiter.id, "dev-app")
+    LOG.info("j3 dev p7l resources: pictures=$pictures dialogRows=$rows problems=$problems first=$first second=${(second as? j3.actions.Asked.Waiting)?.let { "Waiting(${it.on}, ${if (it.holder == holder.id) "holder" else it.holder})" } ?: second} " +
+             "asked=$askedOf stoppedByAsking=$stoppedByAsking stoppedByHolder=$stopped served=$served waiterHolds=$nowHolds leftEmpty=${holders.isEmpty()}")
   }
 
   /**

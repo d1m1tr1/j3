@@ -85,9 +85,9 @@ fun readCommandsTarget(folder: String, projectPath: String, tracked: (List<Strin
  * main checkout's file ([main]), and else what the repository's own files suggest, each ticked.
  */
 fun dialogRows(text: String?, actions: ProjectActions, suggestions: List<ProjectScript>, main: ProjectActions? = null): List<CommandRow> = when {
-  text != null -> actions.scripts.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate, was = it.name) }
+  text != null -> actions.scripts.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate, was = it.name, needs = it.needs) }
   // A worktree that has no file yet: the commands of the main checkout, as rows that are new here.
-  main != null && main.problem == null && main.scripts.isNotEmpty() -> main.scripts.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate) }
+  main != null && main.problem == null && main.scripts.isNotEmpty() -> main.scripts.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate, needs = it.needs) }
   else -> suggestions.map { CommandRow(it.name, it.command, it.runOnWorktreeCreate) }
 }
 
@@ -117,7 +117,85 @@ fun saveTarget(
 
 /** The dialog "Project commands": the commands of a `j3.json` as rows that can be added, removed, changed and moved. */
 internal class ProjectCommandsDialog(private val project: Project?, private val target: CommandsTarget) : DialogWrapper(project, true) {
-  private class Row(var include: Boolean, var name: String, var command: String, var run: Boolean, val was: String?)
+  private class Row(var include: Boolean, var name: String, var command: String, var run: Boolean, val was: String?, var needs: List<String> = emptyList())
+
+  /** The cell `Needs` of a row, as the board `Resources` draws it: a chip with a cross for each name, and `+ resource` in dashes. */
+  private class NeedsCell : javax.swing.JComponent() {
+    var names: List<String> = emptyList()
+    fun layoutNow(): NeedsLayout = getFontMetrics(font).let { metrics -> needsLayout(names) { metrics.stringWidth(it) } }
+    override fun paintComponent(g: java.awt.Graphics) {
+      val g2 = g.create() as java.awt.Graphics2D
+      g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+      g2.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+      g2.font = font
+      val metrics = g2.fontMetrics
+      val layout = layoutNow()
+      val top = (height - 20) / 2
+      val base = top + (20 - metrics.height) / 2 + metrics.ascent
+      for (chip in layout.chips) {
+        g2.color = j3.ui.J3Colors.strongLine
+        g2.drawRoundRect(chip.x, top, chip.width - 1, 19, 6, 6)
+        g2.color = com.intellij.util.ui.UIUtil.getLabelForeground()
+        g2.drawString(chip.name, chip.x + 8, base)
+        g2.color = j3.ui.J3Colors.dim
+        g2.drawString("×", chip.crossX + (NEEDS_CROSS - metrics.stringWidth("×")) / 2, base)
+      }
+      g2.color = j3.ui.J3Colors.strongLine
+      g2.stroke = java.awt.BasicStroke(1f, java.awt.BasicStroke.CAP_BUTT, java.awt.BasicStroke.JOIN_MITER, 10f, floatArrayOf(3f, 3f), 0f)
+      g2.drawRoundRect(layout.addX, top, layout.addWidth - 1, 19, 6, 6)
+      g2.color = j3.ui.J3Colors.dim
+      g2.drawString(NEEDS_ADD, layout.addX + 8, base)
+      g2.dispose()
+    }
+  }
+
+  private val needsCell = NeedsCell().apply { font = com.intellij.util.ui.JBUI.Fonts.create(java.awt.Font.MONOSPACED, 12) }
+
+  private val needsColumn = object : ColumnInfo<Row, String>("Needs") {
+    override fun valueOf(item: Row): String = item.needs.joinToString(" ")
+    override fun getRenderer(item: Row): javax.swing.table.TableCellRenderer = javax.swing.table.TableCellRenderer { _, _, _, _, _, _ ->
+      needsCell.names = item.needs
+      needsCell.toolTipText = "The resources this command needs: only one thread holds each at a time"
+      needsCell
+    }
+    override fun getPreferredStringValue(): String = "resource-name ×  + resource"
+  }
+
+  /** A click in the cell `Needs` of [row] at [x] from the left of the cell: a cross takes its name away, `+ resource` offers the names to add. */
+  private fun needsClicked(row: Row, x: Int, at: java.awt.event.MouseEvent) {
+    needsCell.names = row.needs
+    when (val hit = needsHit(needsCell.layoutNow(), x)) {
+      is NeedsHit.Remove -> {
+        row.needs = row.needs - hit.name
+        table.repaint()
+      }
+      NeedsHit.Add -> {
+        val known = (target.actions.resources + model.items.flatMap { it.needs }).distinct().filter { it !in row.needs }
+        val group = com.intellij.openapi.actionSystem.DefaultActionGroup()
+        for (name in known) group.add(object : com.intellij.openapi.project.DumbAwareAction(name) {
+          override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+            row.needs = row.needs + name
+            table.repaint()
+          }
+        })
+        group.add(object : com.intellij.openapi.project.DumbAwareAction("New Resource…") {
+          override fun actionPerformed(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+            val name = Messages.showInputDialog(table, "A name for something only one thread may hold at a time, such as dev-app or port-5173.", "New Resource", null, "",
+                                                object : com.intellij.openapi.ui.InputValidator {
+                                                  override fun checkInput(input: String?): Boolean = resourceName(input.orEmpty().trim())
+                                                  override fun canClose(input: String?): Boolean = checkInput(input)
+                                                })?.trim() ?: return
+            if (name !in row.needs) row.needs = row.needs + name
+            table.repaint()
+          }
+        })
+        com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
+          .createActionGroupPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(table), com.intellij.openapi.ui.popup.JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, true)
+          .show(com.intellij.ui.awt.RelativePoint(at))
+      }
+      NeedsHit.None -> {}
+    }
+  }
 
   /** No file yet, and commands were found: each row has a tick. */
   private val fromMain = target.text == null && target.main?.actions?.let { it.problem == null && it.scripts.isNotEmpty() } == true
@@ -141,6 +219,7 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
       tick("Use", { it.include }, { row, value -> row.include = value }).takeIf { suggested },
       text("Name", { it.name }, { row, value -> row.name = value }),
       text("Command", { it.command }, { row, value -> row.command = value }),
+      needsColumn,
       tick("Run in a new worktree before the agent starts", { it.run }, { row, value -> row.run = value }),
     ).toTypedArray(),
   )
@@ -158,13 +237,16 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
   init {
     title = "Project commands · ${java.nio.file.Path.of(target.files.folder.ifEmpty { target.folder }).fileName ?: target.folder}"
     setOKButtonText("Save")
-    model.items = dialogRows(target.text, target.actions, target.suggestions, target.main?.actions).map { Row(it.include, it.name, it.command, it.runOnWorktreeCreate, it.was) }.toMutableList()
+    model.items = dialogRows(target.text, target.actions, target.suggestions, target.main?.actions).map { Row(it.include, it.name, it.command, it.runOnWorktreeCreate, it.was, it.needs) }.toMutableList()
     init()
     isOKActionEnabled = target.actions.problem == null
   }
 
   /** The rows as they are now. */
-  val rows: List<CommandRow> get() = model.items.map { CommandRow(it.name, it.command, it.run, it.was, it.include) }
+  val rows: List<CommandRow> get() = model.items.map { CommandRow(it.name, it.command, it.run, it.was, it.include, it.needs) }
+
+  /** What is said under the rows of the commands that need a name the file does not declare: each such command does not run. */
+  val needsProblems: List<String> get() = target.actions.scripts.mapNotNull { needsProblem(it, target.actions.resources) }
 
   val writeMain: Boolean get() = target.main != null && alsoMain.isSelected
 
@@ -230,6 +312,15 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
     }
     table.setShowGrid(false)
     table.rowHeight = table.rowHeight + 4
+    table.addMouseListener(object : java.awt.event.MouseAdapter() {
+      override fun mouseClicked(e: java.awt.event.MouseEvent) {
+        val at = table.rowAtPoint(e.point)
+        val column = table.columnAtPoint(e.point)
+        if (at < 0 || column < 0 || table.getColumnName(column) != needsColumn.name) return
+        com.intellij.ui.TableUtil.stopEditing(table)
+        needsClicked(model.getItem(table.convertRowIndexToModel(at)), e.x - table.getCellRect(at, column, false).x, e)
+      }
+    })
     // Rows are moved by dragging, and with the arrows of the toolbar.
     RowsDnDSupport.install(table, model)
     val decorated = ToolbarDecorator.createDecorator(table).setAddAction {
@@ -243,6 +334,7 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
     val commands = panel {
       row { comment(heading, 90) }
       row { cell(decorated).align(Align.FILL) }.resizableRow()
+      for (problem in needsProblems) row { label(problem).applyToComponent { foreground = j3.ui.J3Colors.red } }
       row { comment("A command that is ticked for a new worktree runs there by itself, before the agent starts. Every other command runs when its button is pressed.", 90) }
       if (target.main != null) row { cell(alsoMain) }
     }

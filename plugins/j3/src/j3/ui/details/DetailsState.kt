@@ -592,6 +592,17 @@ fun withTerminals(facts: DetailsFacts, terminals: Map<String, Int>): DetailsFact
 )
 
 /**
+ * [facts] with the rows `Holds` and `Waits for` under Workspace: what the thread holds of the things only one thread
+ * may hold, and for how long, and what it waits for, with the thread that has it. [titleOf] names a thread.
+ */
+fun withResources(facts: DetailsFacts, resources: j3.actions.ThreadResources?, titleOf: (String) -> String): DetailsFacts {
+  if (resources == null || (resources.holds.isEmpty() && resources.waits.isEmpty())) return facts
+  val rows = resources.holds.map { FactRow("Holds", it.name, "· ${j3.actions.heldFor(it.sinceMs)}", FactStyle.MONO) } +
+             resources.waits.map { FactRow("Waits for", it.name, "· “${plain(titleOf(it.holder), 40, oneLine = true)}”", FactStyle.MONO) }
+  return facts.copy(workspace = facts.workspace?.let { it.copy(rows = it.rows + rows) })
+}
+
+/**
  * What the window shows for the thread [threadId] in front (null for none), when [made] is what was last made:
  * [made] only when it was made for that very thread. What was made for another thread is never shown for this one:
  * until its own is made, the window shows its [title] and nothing else. With [folder], the folder the thread works

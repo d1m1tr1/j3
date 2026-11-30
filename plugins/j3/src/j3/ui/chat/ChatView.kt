@@ -87,7 +87,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
   val tab = remember {
     ThreadTabActions(
       // A script runs in a new terminal of the thread, named after it.
-      runScript = { script -> project.service<j3.ui.panel.ThreadPanelController>().openTerminal(threadId, script.name, script.command) },
+      runScript = { script -> project.service<j3.ui.panel.ThreadPanelController>().runScript(threadId, script.name, script.command) },
       addQuickAction = { addQuickAction(project, model) },
       showPlace = { j3.ui.showBranchPopup(project) },
       settle = { project.service<j3.ui.ThreadsController>().actions.settle(threadId, true) },

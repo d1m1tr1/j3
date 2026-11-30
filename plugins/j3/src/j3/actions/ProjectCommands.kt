@@ -129,7 +129,11 @@ fun suggestScripts(files: Map<String, String>): List<ProjectScript> {
  * A row of the dialog "Project commands". [was] is the name the script has in the file, for a row that came from
  * the file: its other keys are kept under that name. [include] is the tick of a suggestion: a row without it is not written.
  */
-data class CommandRow(val name: String, val command: String, val runOnWorktreeCreate: Boolean = false, val was: String? = null, val include: Boolean = true)
+data class CommandRow(
+  val name: String, val command: String, val runOnWorktreeCreate: Boolean = false, val was: String? = null, val include: Boolean = true,
+  /** The resources the command needs. A name the file does not declare yet is declared when the rows are written. */
+  val needs: List<String> = emptyList(),
+)
 
 /**
  * The text of a `j3.json` with [rows] as its list of scripts, in their order. [json] is the file's text; null means
@@ -140,6 +144,7 @@ fun withScripts(json: String?, rows: List<CommandRow>): AddScript {
   val clean = rows.map { it.copy(name = it.name.trim(), command = it.command.trim()) }
   if (clean.any { it.name.isEmpty() || it.command.isEmpty() }) return AddScript.Refused("Every command needs a name and a command.")
   clean.groupBy { it.name }.entries.firstOrNull { it.value.size > 1 }?.let { return AddScript.Refused("Two commands are called \"${it.key}\".") }
+  clean.flatMap { it.needs }.firstOrNull { !resourceName(it) }?.let { return AddScript.Refused("\"$it\" is no name of a resource: $RESOURCE_NAME_RULE.") }
   val (actions, root) = if (json == null) ProjectActions(emptyList(), null) to null else ProjectActions.read(json)
   actions.problem?.let { return AddScript.Refused(it) }
   val old = HashMap<String, JsonObject>()
@@ -152,9 +157,20 @@ fun withScripts(json: String?, rows: List<CommandRow>): AddScript {
     keys["name"] = JsonPrimitive(row.name)
     keys["command"] = JsonPrimitive(row.command)
     if (row.runOnWorktreeCreate) keys["runOnWorktreeCreate"] = JsonPrimitive(true) else keys.remove("runOnWorktreeCreate")
+    if (row.needs.isNotEmpty()) keys[ProjectActions.NEEDS_KEY] = JsonArray(row.needs.distinct().map { JsonPrimitive(it) }) else keys.remove(ProjectActions.NEEDS_KEY)
     JsonObject(keys)
   }
-  return AddScript.Ok(printed(root, JsonArray(entries), json))
+  // A name that a command needs and the file does not declare yet is declared: exclusive, as every resource is.
+  val added = clean.flatMap { it.needs }.distinct().filter { it !in actions.resources }
+  val declared = if (added.isEmpty()) root else {
+    val resources = LinkedHashMap<String, JsonElement>((root?.get(ProjectActions.RESOURCES_KEY) as? JsonObject).orEmpty())
+    for (name in added) resources[name] = JsonObject(mapOf("exclusive" to JsonPrimitive(true)))
+    val keys = LinkedHashMap<String, JsonElement>()
+    if (root == null || ProjectActions.RESOURCES_KEY !in root) keys[ProjectActions.RESOURCES_KEY] = JsonObject(resources)
+    for ((key, value) in root.orEmpty()) keys[key] = if (key == ProjectActions.RESOURCES_KEY) JsonObject(resources) else value
+    JsonObject(keys)
+  }
+  return AddScript.Ok(printed(declared, JsonArray(entries), json))
 }
 
 /**

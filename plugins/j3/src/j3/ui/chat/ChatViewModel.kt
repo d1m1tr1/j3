@@ -283,6 +283,9 @@ class ChatViewModel(
   /** The press of `Send result`, off the UI thread. */
   fun sendRunResultPressed(key: String): Job = scope.launch(Dispatchers.IO) { sendRunResult(key) }
 
+  /** What the thread [id] is called, from what is kept in memory; its id when it is gone. */
+  fun titleOf(id: String): String = store.get(id)?.title ?: id
+
   /** `Dismiss`: the card [key] is over. Nothing is sent. */
   fun dismissRun(key: String) {
     scope.launch(Dispatchers.IO) { runCards.apply(threadId, key, j3.threads.RunEvent.Dismiss) }

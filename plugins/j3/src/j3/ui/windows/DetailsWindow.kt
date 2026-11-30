@@ -100,7 +100,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         copyPath = { state?.folder?.let { copyText(it) } },
         runCommand = { row ->
           val path = facts.project?.path
-          if (threadId != null) controller.openTerminal(threadId, row.name, row.command)
+          if (threadId != null) controller.runScript(threadId, row.name, row.command)
           else if (path != null) {
             controller.showTerminalWindow()
             terminals.runIn(projectOwner(path), path, row.name, row.command)
@@ -147,7 +147,10 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       )
       // A dev run can fold the blocks as a board has them.
       val forced by DetailsDev.folded.collectAsState()
-      j3.ui.details.DetailsView(j3.ui.details.withTerminals(facts, open), forced ?: folded, actions)
+      // What the thread holds and waits for, of the things only one thread may hold.
+      val held by j3.actions.ResourceHolders.shared.revision.collectAsState()
+      val resources = remember(held, facts.threadId) { facts.threadId?.let { j3.actions.ResourceHolders.shared.view(it) } }
+      j3.ui.details.DetailsView(j3.ui.details.withResources(j3.ui.details.withTerminals(facts, open), resources) { id -> sessions.store.get(id)?.title ?: id }, forced ?: folded, actions)
     }
     // Beside the title, dim: the thread the details are of, or the project.
     (toolWindow as? ToolWindowEx)?.setTabActions(DimTitleAction { beside.get() ?: controller.state.value?.title })

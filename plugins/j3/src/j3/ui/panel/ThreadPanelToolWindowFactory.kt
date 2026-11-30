@@ -519,6 +519,55 @@ internal class ThreadPanelController(private val project: Project, private val s
     },
   )
 
+  /**
+   * Runs the command [name] of the thread's `j3.json`, which the user pressed. A command that needs nothing runs in
+   * a terminal of the thread as before. One that needs resources runs when it has them all ([j3.actions.ResourceHolders]):
+   * until then it waits, and the thread says so. One that needs a name the file does not declare does not run, and
+   * the thread says why. The file is read off the UI thread.
+   */
+  fun runScript(threadId: String, name: String, command: String) {
+    scope.launch(Dispatchers.IO) {
+      val thread = sessions.store.get(threadId) ?: return@launch
+      val actions = runCatching { j3.actions.ProjectActions.load(thread.workDir) }.getOrNull()
+      val script = actions?.scripts?.firstOrNull { it.name == name && it.command == command }
+      val problem = script?.let { j3.actions.needsProblem(it, actions.resources) }
+      if (problem != null) {
+        sessions.store.append(threadId, j3.threads.TranscriptItem.Notice("needs-${System.nanoTime()}", problem, isError = true))
+        return@launch
+      }
+      if (script == null || script.needs.isEmpty()) return@launch openTerminal(threadId, name, command)
+      // The names are the project's: every thread of it, in whichever worktree, asks under the project folder as it really is.
+      val owner = runCatching { java.nio.file.Path.of(thread.projectPath).toRealPath().toString() }.getOrDefault(thread.projectPath)
+      val holders = j3.actions.ResourceHolders.shared
+      val terminals = project.service<ThreadTerminals>()
+      val key = "needs:$name"
+      holders.ask(owner, threadId, name, script.needs, start = {
+        val folder = sessions.store.get(threadId)?.workDir
+        if (folder == null) holders.ended(owner, threadId, name)
+        else {
+          showToolWindow(J3Window.TERMINAL.id)
+          terminals.runCommand(threadId, key, folder, command, started = { refused ->
+            if (refused != null) {
+              holders.ended(owner, threadId, name)
+              scope.launch(Dispatchers.IO) { sessions.store.append(threadId, j3.threads.TranscriptItem.Notice("needs-${System.nanoTime()}", "$name was not run: $refused.", isError = true)) }
+            }
+          }) { _, _ -> holders.ended(owner, threadId, name) }
+        }
+      }, stop = { terminals.closeRun(threadId, key) })
+    }
+  }
+
+  init {
+    // A thread that settled or was deleted holds nothing and waits for nothing.
+    scope.launch {
+      @OptIn(kotlinx.coroutines.FlowPreview::class)
+      sessions.store.revision.sample(500).collect {
+        val holders = j3.actions.ResourceHolders.shared
+        if (!holders.isEmpty()) holders.retainThreads { id -> sessions.store.get(id).let { it != null && it.state != j3.threads.ThreadState.SETTLED } && !sessions.isDeleting(id) }
+      }
+    }
+  }
+
   /** Brings the Terminal window up. */
   fun showTerminalWindow() = showToolWindow(J3Window.TERMINAL.id)
 

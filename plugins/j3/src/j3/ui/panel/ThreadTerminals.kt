@@ -211,6 +211,11 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     }
   }
 
+  /** Closes the terminal that [runCommand] started for [key] of [threadId]: its process ends with it. */
+  fun closeRun(threadId: String, key: String) {
+    scope.launch(Dispatchers.EDT) { runs.remove("$threadId/$key")?.let { book.close(threadId, it) } }
+  }
+
   /** Shows the terminal of the card [key] of [threadId], when it is still there. */
   fun showRun(threadId: String, key: String) {
     scope.launch(Dispatchers.EDT) { runs["$threadId/$key"]?.let { book.select(threadId, it) } }
