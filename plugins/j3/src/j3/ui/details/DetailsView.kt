@@ -366,7 +366,8 @@ private fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
 
 @Composable
 private fun GroupRows(group: SetupGroupView, setup: Setup, expanded: Boolean, moved: Set<Path>, onMore: () -> Unit, onMoved: (Path) -> Unit, actions: DetailsActions) {
-  val (rows, more) = shownRows(group.rows, expanded)
+  // The skills the thread used stand first: their mark is in sight before `Show N more`.
+  val (rows, more) = shownRows(if (group.group == SetupGroup.SKILLS) usedFirst(group.rows, setup.used) else group.rows, expanded)
   for (row in rows) {
     val gone = row.file != null && row.file in moved
     val file = row.file?.takeIf { !gone }
@@ -382,7 +383,7 @@ private fun GroupRows(group: SetupGroupView, setup: Setup, expanded: Boolean, mo
           }
           if (!twoLines && row.detail.isNotEmpty()) Text(row.detail, color = dim(), maxLines = 1, softWrap = false)
         }
-        Text(if (gone) "moved" else row.source, color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+        Text(if (gone) "moved" else sourceShown(group.group, row.source), color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
       }
       if (twoLines) Text(row.detail, color = dim(), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
