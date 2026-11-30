@@ -115,6 +115,7 @@ internal class DevCommands : ProjectActivity {
           "p8b window" -> p8bWindow(project)
           "p8c bar" -> p8cBar(project)
           "p8c log-diff" -> p8cLogDiff(project)
+          "p8c plan-file" -> p8cPlanFile(project)
           "plan-question" -> planQuestion(project)
           "wheel" -> wheel(project)
           "welcome" -> {
@@ -3182,6 +3183,77 @@ internal class DevCommands : ProjectActivity {
              "appActive=${ApplicationManager.getApplication().isActive}")
   }
 
+  /**
+   * `p8c plan-file`: Task 4, in the dev repository. A Replay thread plans; the Plan window is shown as a click on
+   * its stripe would show it. With the review open, "Open the plan as a file" opens the draft, which is in no file
+   * (`dev-frame-p8c-plan-draft.png`); the window with its note and header is `dev-frame-p8c-plan-review.png`. The
+   * review is approved from the window: the line says the file the plan went to, whether it is there, whether git
+   * lists it as new, as Changes would, the rows of Plan history, and what the action opens now
+   * (`dev-frame-p8c-plan-saved.png`). The text of the plan is in no line: the line says how often a word of its
+   * body stands in the log.
+   */
+  private suspend fun p8cPlanFile(project: Project) {
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p8c plan-file: not the dev repository, nothing was done")
+      return
+    }
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, "Plan as a file")
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.AUTO_ACCEPT_EDITS) }
+    val session = sessions.get(thread.id)
+    session.start("plan")
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20) }
+    val follow = project.service<j3.ui.windows.PlanWindowFollow>()
+    withTimeoutOrNull(5_000) { while (follow.front.value?.threadId != thread.id) delay(50) }
+    withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.PLAN.id)?.show() }
+    delay(1500)
+    val before = follow.front.value
+    val folder = java.nio.file.Path.of(repository)
+    val nothingYet = withContext(Dispatchers.IO) { !Files.exists(folder.resolve("docs/plans")) }
+    frame(project, "p8c-plan-review", quiet = true)
+    suspend fun inFront(): String = withContext(Dispatchers.EDT) {
+      val file = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+      val editor = FileEditorManager.getInstance(project).selectedEditor
+      "'${file?.name}' ${if (file?.isInLocalFileSystem == true) "file" else "no file"} ${if (file?.isWritable == true) "writable" else "read-only"} editor=${editor?.let { it::class.simpleName }}"
+    }
+    // "Open the plan as a file", before approval: the draft, in a tab that is no file.
+    before?.plan?.draft?.let { follow.open(thread.id, it) }
+    delay(1500)
+    val draftTab = inFront()
+    frame(project, "p8c-plan-draft", quiet = true)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(500)
+    // Approved from the window, with the way it shows first.
+    val foot = follow.front.value?.foot as? j3.ui.chat.PlanFoot.Choose
+    val review = follow.front.value?.plan?.review
+    if (foot == null || review == null) {
+      LOG.info("j3 dev p8c plan-file: no review waits in the window (front=${before != null}) draftTab[$draftTab]")
+      return
+    }
+    project.service<j3.ui.panel.ThreadPanelController>().answer(thread.id, review.key, foot.chosen.choiceId, review.revision).join()
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state == ThreadState.WAITING) delay(20) }
+    withTimeoutOrNull(10_000) { session.planSave?.join() }
+    delay(1500)
+    val after = follow.front.value
+    val saved = after?.plan?.draft?.savedAs
+    val (there, listed) = withContext(Dispatchers.IO) {
+      val there = saved != null && Files.isRegularFile(folder.resolve(saved))
+      val status = j3.git.runGit(repository, "status", "--porcelain", "--untracked-files=all").output.lines()
+      there to status.any { saved != null && it == "?? $saved" }
+    }
+    val notices = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Notice>().map { it.text }.filter { it.startsWith("The plan") }
+    val rows = after?.drafts?.let { j3.ui.chat.planHistory(it) }.orEmpty().map { j3.ui.chat.historyRow(it, java.time.ZoneId.systemDefault()) }
+    // The action again, after approval: the file.
+    after?.plan?.draft?.let { follow.open(thread.id, it) }
+    delay(2000)
+    val savedTab = inFront()
+    frame(project, "p8c-plan-saved", quiet = true)
+    val word = listOf("expires", "at").joinToString("_")
+    LOG.info("j3 dev p8c plan-file: nothingWrittenBeforeApproval=$nothingYet note='${before?.note}' actions=${j3.ui.windows.planActions(before)} draftTab[$draftTab] | approved: savedAs=$saved there=$there gitListsItNew=$listed " +
+             "notices=$notices note='${after?.note}' history=$rows savedTab[$savedTab] planWordInLog=${linesInLog(word)}")
+  }
+
   /** A file as it was in a commit, as the Git log hands one to a diff: its path, its bytes, and the name of its commit. */
   private class CommitFile(private val path: com.intellij.openapi.vcs.FilePath, private val bytes: ByteArray, private val hash: String) : com.intellij.openapi.vcs.changes.ByteBackedContentRevision {
     override fun getContentAsBytes(): ByteArray = bytes
@@ -5236,14 +5308,17 @@ internal class DevCommands : ProjectActivity {
       "selects" -> { dark -> j3.ui.selectInks(dark) }
       "added" -> { dark -> j3.ui.chat.firstStepsInks(dark) }
       "form" -> { dark -> j3.ui.chat.formInks(dark) }
+      "composer" -> { dark -> j3.ui.chat.suggestionInks(dark) }
       else -> {
-        LOG.info("j3 dev states: no family '$family'; the families are buttons, details, selects, added, form, popups")
+        LOG.info("j3 dev states: no family '$family'; the families are buttons, details, selects, added, form, composer, popups")
         return
       }
     }
     // The popups are shown in the window, one after the other, at the width each takes: there are no three widths of them.
     val popups = if (family == "popups") PopupStates.draw(project) else null
-    val size = popups?.first ?: withContext(Dispatchers.EDT) {
+    // The box with a suggested message is drawn live, in its three states, one under the other.
+    val suggested = if (family == "composer") composerSuggestStates(project) else null
+    val size = popups?.first ?: suggested?.first ?: withContext(Dispatchers.EDT) {
       // The form is drawn whole, 760 wide in its frame and in a narrow tab; its parts beside it.
       val columns = if (family == "form") wholeForms(listOf(FORM_FRAME, 520)) + formStates(520) else StatesSheet.WIDTHS.map { width ->
         when (family) {
@@ -5265,8 +5340,83 @@ internal class DevCommands : ProjectActivity {
       // Under its limit: said as a warning whose words begin with ERROR, so that whoever counts the errors of a run counts it.
       for (line in lines) if (line.startsWith("ERROR")) LOG.warn("j3 states $family: $line") else LOG.info("j3 states $family: $line")
     }
-    if (popups != null) LOG.info("j3 dev states popups: wrote dev-states-popups.png $size popups=${popups.second.size} inks=${inks(true).size} underLimit=$under opensAtForEnd=${popups.third} rows=${popups.second}")
+    if (suggested != null) LOG.info("j3 dev states composer: wrote dev-states-composer.png and composer-suggest.png $size inks=${inks(true).size} underLimit=$under ${suggested.second}")
+    else if (popups != null) LOG.info("j3 dev states popups: wrote dev-states-popups.png $size popups=${popups.second.size} inks=${inks(true).size} underLimit=$under opensAtForEnd=${popups.third} rows=${popups.second}")
     else LOG.info("j3 dev states $family: wrote dev-states-$family.png $size widths=${StatesSheet.WIDTHS} inks=${inks(true).size} underLimit=$under")
+  }
+
+  /**
+   * The three states of the board `Suggest`, live: a Replay thread of the dev repository whose plan was sent back,
+   * with a file nothing committed, so that two of j3's rules match (the turn ended, the prompt is empty: `Tab · 1 of 2`);
+   * the same box after Tab (ordinary text, `Tab · next, 2 of 2`); and a thread with nothing to suggest (the usual
+   * placeholder, no mark). The tabs are drawn one under the other to `dev-states-composer.png` and
+   * `composer-suggest.png`. Then Tab is pressed again and Esc: the words say what the rules gave and how long the
+   * prompt was after each key. Nothing is sent: the only messages are the scenarios Replay plays. The size of the
+   * picture, and what was seen.
+   */
+  private suspend fun composerSuggestStates(project: Project): Pair<String, String> {
+    // It makes threads and a repository of its own: in the dev home only, asked before anything is made.
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "0x0" to "not run: $it" }
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "0x0" to "not the dev repository, nothing was done"
+    val sessions = ThreadSessions.getInstance()
+    withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(repository, "p8c-suggest.txt"), "a file nothing committed\n") }
+    val thread = p7lThread(project, "Suggested message")
+    sessions.store.update(thread.id) { it.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = PermissionMode.SUPERVISED) }
+    val session = sessions.get(thread.id)
+    session.start("plan")
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state != ThreadState.WAITING) delay(20) }
+    delay(500)
+    sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.Permission>().firstOrNull { !it.resolved }?.let { review ->
+      review.choices.firstOrNull { !it.allows }?.let { session.answer(review.key, it.id, review.revision) }
+    }
+    withTimeoutOrNull(20_000) { while (sessions.store.get(thread.id)?.state != ThreadState.IDLE) delay(20) }
+    delay(2500)
+    suspend fun tab(): BufferedImage? = withContext(Dispatchers.EDT) {
+      frontTab(project)?.takeIf { it.width > 0 && it.height > 0 }?.let { tab ->
+        BufferedImage(tab.width, tab.height, BufferedImage.TYPE_INT_RGB).also { image ->
+          val graphics = image.createGraphics()
+          tab.paint(graphics)
+          graphics.dispose()
+        }
+      }
+    }
+    val now = sessions.store.get(thread.id)
+    val rules = if (now == null) emptyList() else withContext(Dispatchers.IO) {
+      j3.ui.chat.suggestionsFor(j3.ui.chat.suggestionInput(now, j3.threads.visibleItems(sessions.store.transcript(thread.id)), running = false, requests = 0, uncommitted = j3.git.hasUncommitted(now.workDir)))
+    }
+    val messages = sessions.store.transcript(thread.id).count { it is TranscriptItem.UserMessage }
+    val first = tab()
+    j3.ui.chat.ComposerRequests.press(thread.id, "tab")
+    delay(900)
+    val second = tab()
+    val drafts = j3.ui.chat.Drafts()
+    suspend fun prompt(): Int = withContext(Dispatchers.IO) { delay(700); drafts.read(thread.id).length }
+    val afterTab = prompt()
+    j3.ui.chat.ComposerRequests.press(thread.id, "tab")
+    val afterSecondTab = prompt()
+    j3.ui.chat.ComposerRequests.press(thread.id, "escape")
+    val afterEscape = prompt()
+    // A thread with nothing to suggest: no repository, a turn that ended well.
+    val plain = sessions.store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Nothing to suggest")
+    rememberDevThread(plain.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(plain.id), true) }
+    sessions.get(plain.id).start("markdown")
+    withTimeoutOrNull(20_000) { while (sessions.store.get(plain.id)?.let { it.state == ThreadState.IDLE && it.outcome != null } != true) delay(20) }
+    delay(2000)
+    val third = tab()
+    val none = sessions.store.get(plain.id)?.let { j3.ui.chat.suggestionsFor(j3.ui.chat.suggestionInput(it, sessions.store.transcript(plain.id), running = false, requests = 0, uncommitted = null)) }
+    withContext(Dispatchers.IO) { Files.deleteIfExists(java.nio.file.Path.of(repository, "p8c-suggest.txt")) }
+    val images = listOfNotNull(first, second, third)
+    val size = if (images.size < 3) "0x0" else withContext(Dispatchers.EDT) {
+      val sheet = StatesSheet.stack(images, listOf("1 · the turn ended, the prompt is empty", "2 · after Tab: ordinary text, not sent", "3 · no suggestion: the usual placeholder, no Tab mark"))
+      ImageIO.write(sheet, "png", J3Paths.home().resolve("dev-states-composer.png").toFile())
+      ImageIO.write(sheet, "png", J3Paths.home().resolve("composer-suggest.png").toFile())
+      "${sheet.width}x${sheet.height}"
+    }
+    val marks = j3.ui.chat.Suggesting(rules).let { it.mark("") to it.tab("").let { (next, take) -> next.mark(take.orEmpty()) } }
+    return size to "rules=${rules.size} marks=$marks promptAfterTab=$afterTab afterSecondTab=$afterSecondTab afterEsc=$afterEscape lengths=${rules.map { it.length }} " +
+                   "messagesSentByKeys=${sessions.store.transcript(thread.id).count { it is TranscriptItem.UserMessage } - messages} withNothingToSuggest=${none?.size}"
   }
 
   /** The parts of the form of a new thread in their states, in a panel [width] wide: the first line of the box, and Start. On the UI thread only. */
