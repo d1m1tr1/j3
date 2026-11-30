@@ -121,6 +121,14 @@ class CopyToWorktreeTest {
   }
 
   @Test
+  fun `names that differ from the list in the case of their letters, and folders with accents, are copied as files of the project`() {
+    write(project.resolve("Ünï/Notes.md"), "n")
+    val result = copyToWorktree(project, worktree, listOf("Ünï/Notes.md"))
+    assertEquals(listOf("Ünï/Notes.md"), result.copied)
+    assertEquals("n", Files.readString(worktree.resolve("Ünï/Notes.md")))
+  }
+
+  @Test
   fun `a folder of the worktree that becomes a link while a file is on its way is not written through`() {
     write(project.resolve("deep/b.json"), "inside")
     val elsewhere = Files.createDirectories(temp.resolve("elsewhere"))
@@ -130,9 +138,9 @@ class CopyToWorktreeTest {
       Files.move(worktree.resolve("deep"), worktree.resolve("deep-was"))
       Files.createSymbolicLink(worktree.resolve("deep"), elsewhere)
     }
-    assertTrue(Files.list(elsewhere).use { it.count() } == 0L, "nothing was written through the link: $result")
-    // The file is in the folder that was looked at, wherever that is called by now.
-    assertEquals(listOf("deep/b.json") to "inside", result.copied to Files.readString(worktree.resolve("deep-was/b.json")))
+    assertTrue(Files.list(elsewhere).use { it.count() } == 0L, "nothing was left behind the link: $result")
+    assertEquals(emptyList<String>() to listOf("deep/b.json" to NOT_COPIED), result.copied to result.refused)
+    assertFalse(Files.exists(worktree.resolve("deep-was/b.json")))
   }
 
   @Test
