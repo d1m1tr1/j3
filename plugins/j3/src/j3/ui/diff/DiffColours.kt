@@ -56,7 +56,10 @@ private class DiffSideFile(name: String, text: CharSequence) : LightVirtualFile(
  */
 internal fun nameToColourBy(content: DocumentContent): String? {
   val had = FileDocumentManager.getInstance().getFile(content.document)
-  val typed = !saysNothing(content.contentType) || (had != null && (had !is LightVirtualFile || !saysNothing(had.fileType)))
+  // Only the type a stand-in file was given is looked at: asking a file for its type tells it from its name, which
+  // may wait for the grammars to be read, and this runs on the UI thread. A stand-in that was given no type is
+  // told by the platform itself, from its name.
+  val typed = !saysNothing(content.contentType) || (had != null && (had !is LightVirtualFile || had.assignedFileType.let { it == null || !saysNothing(it) }))
   if (!namesSide(content.highlightFile?.isValid == true, typed, content.document.isWritable)) return null
   return highlightAs(had?.name ?: content.getUserData(com.intellij.diff.util.DiffUserDataKeysEx.FILE_NAME) ?: return null).takeIf { it.isNotEmpty() }
 }
