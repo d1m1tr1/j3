@@ -270,10 +270,26 @@ private fun printer(indent: String) = Json {
  * the file's text; null means there is no file. Every other key stays, in its order, and no list of scripts is
  * written into a file that had none. Only paths that name a file inside the project are added
  * ([j3.worktrees.copyNames]). A file with a problem is not changed: the problem is the refusal.
+ *
+ * With [replace] the list becomes [paths], in their order: a path that is not among them is taken out, an empty
+ * list takes the key away, and the same list gives the text back as it is.
  */
-fun withCopyPaths(json: String?, paths: List<String>): AddScript {
+fun withCopyPaths(json: String?, paths: List<String>, replace: Boolean = false): AddScript {
   val (actions, root) = if (json == null) ProjectActions(emptyList(), null) to null else ProjectActions.read(json)
   actions.problem?.let { return AddScript.Refused(it) }
+  if (replace) {
+    // What the file lists stays as it is written while it is still wanted; what is new must be a path of the project.
+    val list = paths.distinct().filter { it in actions.copyToWorktree || j3.worktrees.copyNames(it) != null }
+    if (json == null) {
+      if (list.isEmpty()) return AddScript.Refused("Nothing to write: no file is ticked.")
+    }
+    else if (list == actions.copyToWorktree) return AddScript.Ok(json)
+    val keys = LinkedHashMap<String, JsonElement>()
+    for ((key, value) in root.orEmpty()) if (key != ProjectActions.COPY_KEY) keys[key] = value else if (list.isNotEmpty()) keys[key] = JsonArray(list.map { JsonPrimitive(it) })
+    if (ProjectActions.COPY_KEY !in keys && list.isNotEmpty()) keys[ProjectActions.COPY_KEY] = JsonArray(list.map { JsonPrimitive(it) })
+    val text = printer(indentOf(json)).encodeToString(JsonObject.serializer(), JsonObject(keys))
+    return AddScript.Ok(if (json != null && json.isNotEmpty() && !json.endsWith("\n")) text else text + "\n")
+  }
   val wanted = paths.filter { j3.worktrees.copyNames(it) != null }.distinct()
   if (wanted.isEmpty()) return AddScript.Refused("Nothing to add: these paths are not files inside the project.")
   val added = wanted.filter { it !in actions.copyToWorktree }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.LazyColumn
@@ -122,6 +123,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
         setUp = { j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS) },
       ),
       showSelection = { j3.ui.files.showSelection(project, model.threadId) },
+      openLines = { ref -> j3.ui.files.LiveSelectionWatcher.of(project).openLines(model.threadId, ref.path, ref.startLine) },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
@@ -176,7 +178,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
     return
   }
   val sight = remember { ApprovalSight() }
-  androidx.compose.runtime.CompositionLocalProvider(LocalApprovalSight provides sight) {
+  androidx.compose.runtime.CompositionLocalProvider(LocalApprovalSight provides sight, LocalOpenLines provides tab.openLines) {
   ProvideChatMarkdown {
   Column(Modifier.fillMaxSize()) {
   ThreadBar(state, tab)
@@ -420,6 +422,9 @@ internal fun GoneFolderBar(gone: GoneFolder, model: ChatViewModel, settle: (() -
 /** Where the card of the request Enter is for says its place: see [ApprovalSight]. */
 internal val LocalApprovalSight = androidx.compose.runtime.compositionLocalOf<ApprovalSight?> { null }
 
+/** Opens the file of a selection that went with a message, at its lines; null where no file can be opened. */
+internal val LocalOpenLines = androidx.compose.runtime.compositionLocalOf<((j3.threads.SelectionRef) -> Unit)?> { null }
+
 /**
  * Opens the dialog "Project commands" on the thread's `j3.json`: its commands are the buttons of the tab. The
  * buttons are read again after a save.
@@ -509,11 +514,20 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
       )
     }
     if (item.selections.isNotEmpty()) {
-      // The lines of files that went with the message, as the chip in the box said them.
+      // The lines of files that went with the message, as the chip in the box said them: each opens its file at those lines.
+      val open = LocalOpenLines.current
+      val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
       Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (selection in item.selections) {
-          Text(j3.ui.files.selectionChip(selection.path, selection.startLine, selection.endLine), color = colors.text.info, maxLines = 1,
-               modifier = Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
+          org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(j3.ui.files.SENT_TIP) }) {
+            Row(
+              (if (open == null) Modifier else Modifier.clickable { open(selection) }),
+              horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+              androidx.compose.foundation.Canvas(Modifier.size(13.dp)) { selectionGlyph(dim) }
+              Text(j3.ui.files.selectionChip(selection.path, selection.startLine, selection.endLine), color = j3.ui.shadeColor(j3.ui.J3Palette.link), fontSize = 12.sp, maxLines = 1)
+            }
+          }
         }
       }
     }

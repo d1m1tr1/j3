@@ -42,15 +42,16 @@ import kotlinx.coroutines.flow.update
 
 /**
  * The lines that are selected in a file of the folder of the thread [threadId]: the [path] of the file from the top
- * of that folder, and the first and the last line, counted from 1.
+ * of that folder, and the first and the last line, counted from 1. [sentLines] says how many of the lines go with
+ * their text when the selection is too long to go whole: null for all of them.
  */
-data class LiveSelection(val threadId: String, val path: String, val startLine: Int, val endLine: Int) {
+data class LiveSelection(val threadId: String, val path: String, val startLine: Int, val endLine: Int, val sentLines: Int? = null) {
   /** What says that this is the same selection: the file and the lines. */
   val key: String get() = selectionKey(path, startLine, endLine)
 }
 
-/** The most lines and characters of a selection whose text goes with the message; over either only the path and the lines go. */
-const val SELECTION_MAX_LINES = 200
+/** The most lines and characters of a selection that go with the message as text; of a longer one the first whole lines go, and the rest is named. */
+const val SELECTION_MAX_LINES = 400
 const val SELECTION_MAX_CHARS = 20_000
 
 /**
@@ -69,33 +70,80 @@ fun liveSelection(owner: Owner?, path: String, folder: String, startLine: Int, e
   return LiveSelection(threadId, relative, first, last)
 }
 
-private fun linesText(startLine: Int, endLine: Int): String = if (startLine == endLine) "$startLine" else "$startLine–$endLine"
+private fun number(line: Int): String = "%,d".format(java.util.Locale.US, line)
+
+private fun linesText(startLine: Int, endLine: Int): String = if (startLine == endLine) number(startLine) else "${number(startLine)}–${number(endLine)}"
 
 /** The chip of a selection: `Composer.kt 12–20`, and `Composer.kt 12` for one line. */
 fun selectionChip(sel: LiveSelection): String = selectionChip(sel.path, sel.startLine, sel.endLine)
 
 fun selectionChip(path: String, startLine: Int, endLine: Int): String = "${path.substringAfterLast('/')} ${linesText(startLine, endLine)}"
 
-/** What the chip says under the pointer. */
-const val SELECTION_TIP = "Selected in the editor; goes with the next message"
+/** The chip of a selection in its parts: the [name] of the file, the [lines], and for a selection that is too long to go whole what of it goes ([note]). */
+data class ChipParts(val name: String, val lines: String, val note: String?)
+
+/** The parts of the chip of the lines [startLine] to [endLine] of [path]; [sentLines] as [LiveSelection.sentLines]. */
+fun chipParts(path: String, startLine: Int, endLine: Int, sentLines: Int?): ChipParts {
+  val note = when (sentLines) {
+    null -> null
+    0 -> "· named, not sent"
+    1 -> "· first line goes"
+    else -> "· first ${number(sentLines)} lines go"
+  }
+  return ChipParts(path.substringAfterLast('/'), linesText(startLine, endLine), note)
+}
+
+/** What the chip of a selection that is too long says under the pointer. */
+const val LIMIT_TIP = "A selection goes whole up to 400 lines or 20,000 characters; the rest is named, not sent"
+
+/** What the chip of the live selection says under the pointer: the whole path, the lines, and what a click does. */
+fun selectionTip(path: String, startLine: Int, endLine: Int, sentLines: Int?): String =
+  if (sentLines != null) LIMIT_TIP
+  else "$path, ${if (startLine == endLine) "line" else "lines"} ${linesText(startLine, endLine)}. Goes with your next message. Click to show it in the file."
 
 /** What the chip of a pinned selection says under the pointer. */
-const val PINNED_TIP = "Pinned with Add Selection to Message; goes with the next message"
+const val PINNED_TIP = "Pinned: these lines as they were when pinned"
 
-/** What the bottom bar says on the tab of the file: `12–20 → Fix paste`, the lines and the thread they go to, its title in two words. */
-fun selectionGoesTo(sel: LiveSelection, title: String): String {
-  val words = title.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(2).joinToString(" ").ifEmpty { "New thread" }
-  return "${linesText(sel.startLine, sel.endLine)} → $words"
+/** What the name of a selection under a sent message says under the pointer. */
+const val SENT_TIP = "Opens the file at these lines"
+
+private fun twoWords(title: String): String = title.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(2).joinToString(" ").ifEmpty { "New thread" }
+
+/** What the bottom bar says on the tab of the file, in its two parts: the lines, and `→ Fix paste`, the thread they go to, its title in two words. */
+fun goesToParts(sel: LiveSelection, title: String): Pair<String, String> = linesText(sel.startLine, sel.endLine) to "→ ${twoWords(title)}"
+
+/** `12–20 → Fix paste`: [goesToParts] in one line. */
+fun selectionGoesTo(sel: LiveSelection, title: String): String = goesToParts(sel, title).let { (lines, thread) -> "$lines $thread" }
+
+/** What the words of the bottom bar say under the pointer. */
+fun goesToTip(title: String): String = "These lines go with the next message of the thread “${twoWords(title)}”. Click to open its tab."
+
+/** What of a selection goes as text: the [text], and how many [lines] it holds when that is not all of them (null for all). */
+class Cut(val text: String?, val lines: Int?)
+
+/**
+ * What goes of a selection of [lines] lines and [whole] characters, of which [head] is the start: at most the first
+ * [maxChars] characters. A selection within both limits goes whole. Of a longer one the first whole lines go, at
+ * most [maxLines] of them and only those that end within [head]: no part of a line goes.
+ */
+fun cutSelection(head: String, whole: Int, lines: Int, maxLines: Int = SELECTION_MAX_LINES, maxChars: Int = SELECTION_MAX_CHARS): Cut {
+  val start = if (head.length > maxChars) head.substring(0, maxChars) else head
+  val cutByChars = whole > start.length
+  val pieces = start.split('\n')
+  if (!cutByChars && lines <= maxLines && pieces.size <= maxLines) return Cut(start, null)
+  // Cut in a line, or at its very end: what stands after the last line end is not a whole line.
+  val kept = (if (cutByChars) pieces.dropLast(1) else pieces).take(maxLines)
+  return if (kept.isEmpty()) Cut(null, 0) else Cut(kept.joinToString("\n"), kept.size)
 }
 
 /**
- * [sel] as it goes with a message. The [text] is what the editor holds of the lines, null when it could not be
- * read; it goes when the selection has at most [maxLines] lines and [maxChars] characters.
+ * [sel] as it goes with a message. [text] is the start of what the editor holds of the lines, null when it could
+ * not be read, and [whole] is how many characters the selection has. What goes of it is [cutSelection].
  */
-fun selectionPayload(sel: LiveSelection, text: String?, maxLines: Int = SELECTION_MAX_LINES, maxChars: Int = SELECTION_MAX_CHARS): SelectionPayload {
-  val lines = sel.endLine - sel.startLine + 1
-  val goes = text != null && text.isNotEmpty() && lines <= maxLines && text.length <= maxChars && text.lineSequence().take(maxLines + 1).count() <= maxLines
-  return SelectionPayload(sel.path, sel.startLine, sel.endLine, text.takeIf { goes })
+fun selectionPayload(sel: LiveSelection, text: String?, whole: Int = text?.length ?: 0, maxLines: Int = SELECTION_MAX_LINES, maxChars: Int = SELECTION_MAX_CHARS): SelectionPayload {
+  if (text == null || text.isEmpty()) return SelectionPayload(sel.path, sel.startLine, sel.endLine, null)
+  val cut = cutSelection(text, whole, sel.endLine - sel.startLine + 1, maxLines, maxChars)
+  return SelectionPayload(sel.path, sel.startLine, sel.endLine, cut.text, cut.lines)
 }
 
 /** [sel] after a message took the selection of the key [sentKey] with it: gone, until the selection is another. */
@@ -197,8 +245,8 @@ class ChangeOrder<T : Any> {
 /** [sel] when its file is known to be [inside] its thread's folder; none while that is not known, and for a file that is elsewhere. */
 fun admitted(sel: LiveSelection?, inside: Boolean?): LiveSelection? = sel?.takeIf { inside == true }
 
-/** A selection as its editor holds it at one moment: the lines, counted from 1, and their [text], null when that is too long to go. */
-class SelectionNow(val startLine: Int, val endLine: Int, val text: String?)
+/** A selection as its editor holds it at one moment: the lines, counted from 1, the start of their [text], and how many characters it has as a [whole]. */
+class SelectionNow(val startLine: Int, val endLine: Int, val text: String?, val whole: Int = text?.length ?: 0)
 
 /** A run of selected text in an editor, by its two offsets. */
 data class Block(val start: Int, val end: Int)
@@ -450,10 +498,9 @@ class LiveSelections {
    * fails, or says lines that are none, gives the path and the lines as they were shown, without text.
    */
   private fun payloadOf(live: Live): SelectionPayload {
-    if (live.sel.endLine - live.sel.startLine + 1 > SELECTION_MAX_LINES) return selectionPayload(live.sel, null)
     val now = try { live.read() } catch (_: Exception) { null }
     if (now == null || now.startLine < 1 || now.endLine < now.startLine) return selectionPayload(live.sel, null)
-    return selectionPayload(live.sel.copy(startLine = now.startLine, endLine = now.endLine), now.text)
+    return selectionPayload(live.sel.copy(startLine = now.startLine, endLine = now.endLine), now.text, now.whole)
   }
 
   /**
@@ -538,12 +585,18 @@ internal fun selectionIn(editor: Editor, enabled: Boolean): FoundSelection? {
   val endLine = document.getLineNumber(block.end)
   val (first, last) = blockLines(document.getLineNumber(block.start), endLine, block.end == document.getLineStartOffset(endLine))
   val sel = liveSelection(owner, path, owner?.folder.orEmpty(), first, last, hasSelection = true, enabled = enabled) ?: return null
-  return FoundSelection(sel, block, owner?.folder.orEmpty(), path)
+  // How much of it goes is said on the chip: counted from the start of the text, of which no more is looked at than can go.
+  val goes = cutSelection(headOf(document, block.start, block.end), block.end - block.start, last - first + 1).lines
+  return FoundSelection(sel.copy(sentLines = goes), block, owner?.folder.orEmpty(), path)
 }
 
-/** The text of [block] in [editor] as the editor holds it now; null when it is longer than what goes with a message. On the UI thread. */
+/** The start of the text from [start] to [end] of [document]: no more characters than can go with a message. Under a read lock. */
+internal fun headOf(document: com.intellij.openapi.editor.Document, start: Int, end: Int): String =
+  document.charsSequence.subSequence(start, minOf(end, start + SELECTION_MAX_CHARS)).toString()
+
+/** The start of the text of [block] in [editor] as the editor holds it now ([headOf]); null for a block that is not there. On the UI thread. */
 internal fun blockText(editor: Editor, block: Block): String? =
-  if (block.end - block.start > SELECTION_MAX_CHARS || block.end > editor.document.textLength) null else editor.document.charsSequence.subSequence(block.start, block.end).toString()
+  if (block.end > editor.document.textLength) null else headOf(editor.document, block.start, block.end)
 
 /**
  * Follows what is selected in the editors of the j3 window: a selection in a file of a thread's folder, or in the
@@ -641,7 +694,7 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
         else {
           val endLine = document.getLineNumber(end)
           val (first, last) = blockLines(document.getLineNumber(start), endLine, end == document.getLineStartOffset(endLine))
-          SelectionNow(first, last, if (end - start > SELECTION_MAX_CHARS) null else document.charsSequence.subSequence(start, end).toString())
+          SelectionNow(first, last, headOf(document, start, end), whole = end - start)
         }
       }
     }
@@ -653,6 +706,11 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
    */
   private fun lookSince(editor: Editor) {
     for (later in order.since(editor).ifEmpty { listOf(editor) }) if (!later.isDisposed) look(later)
+  }
+
+  /** A click of the name of a selection under a sent message of [threadId]: see [j3.ui.files.openLines]. */
+  fun openLines(threadId: String, path: String, startLine: Int) {
+    scope.launch(Dispatchers.EDT + ModalityState.any().asContextElement()) { openLines(project, threadId, path, startLine) }
   }
 
   /** Whether the file of [found] in [editor] is in its folder, as far as it was asked; null when it was not. The disk is not asked. */
@@ -668,8 +726,11 @@ internal class LiveSelectionWatcher(private val project: Project, private val sc
 
 const val SELECTION_DEBOUNCE_MS = 150L
 
+/** What the bottom bar says of the selection of a tab: the [lines], [where] they go (`→ Fix paste`), the words under the pointer, and the thread. */
+internal class TabSelection(val lines: String, val where: String, val tip: String, val threadId: String)
+
 /** The live selection that the tab of [file] shows, with the title of its thread: what the bottom bar says. Null for none. On the UI thread. */
-internal fun selectionOfTab(file: VirtualFile?): String? {
+internal fun selectionOfTab(file: VirtualFile?): TabSelection? {
   if (file == null) return null
   val diffOf = (file as? j3.ui.diff.DiffTabFile)?.threadId
   val store = ThreadSessions.getInstance().store
@@ -679,7 +740,26 @@ internal fun selectionOfTab(file: VirtualFile?): String? {
     else FileDocumentManager.getInstance().getFile(document) == file
   } ?: return null
   val title = store.get(sel.threadId)?.title ?: return null
-  return selectionGoesTo(sel, title)
+  val (lines, where) = goesToParts(sel, title)
+  return TabSelection(lines, where, goesToTip(title), sel.threadId)
+}
+
+/**
+ * A click of the name of a selection under a sent message: the file opens at those lines. [path] is from the top of
+ * the folder the thread works in now; a file that is gone, or that is not in that folder, is not opened.
+ */
+internal suspend fun openLines(project: Project, threadId: String, path: String, startLine: Int) {
+  val thread = ThreadSessions.getInstance().store.get(threadId) ?: return
+  val folder = thread.workDir
+  if (!j3.ui.right.openInEditor(project, folder, path, owner = Owner(thread.id, thread.projectPath, folder))) return
+  kotlinx.coroutines.withContext(Dispatchers.EDT) {
+    if (project.isDisposed) return@withContext
+    val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return@withContext
+    val shown = FileDocumentManager.getInstance().getFile(editor.document)?.path ?: return@withContext
+    if (relativeInFolder(shown, folder) != relativeInFolder(path, folder) || startLine < 1 || startLine > editor.document.lineCount) return@withContext
+    editor.caretModel.moveToLogicalPosition(com.intellij.openapi.editor.LogicalPosition(startLine - 1, 0))
+    editor.scrollingModel.scrollToCaret(com.intellij.openapi.editor.ScrollType.CENTER)
+  }
 }
 
 /** A click of the chip: the tab the selection of [threadId] is in comes to the front, at its lines. On the UI thread. */
@@ -722,12 +802,12 @@ internal class AddSelectionToMessageAction : DumbAwareAction() {
     val editor = e.getData(CommonDataKeys.EDITOR) ?: return
     val found = found(e) ?: return
     val (sel, block, folder) = found
-    // What the user sees now is what is pinned. No text is read of more lines than go with a message.
-    val text = if (sel.endLine - sel.startLine + 1 > SELECTION_MAX_LINES) null else blockText(editor, block)
+    // What the user sees now is what is pinned: of a long selection the start, as on the chip.
+    val text = blockText(editor, block)
     LiveSelectionWatcher.of(project).whenInside(editor, found) {
       // The disk was asked meanwhile: the thread may be gone, or work in another folder by now.
       if (project.isDisposed || ThreadSessions.getInstance().store.get(sel.threadId)?.workDir?.trimEnd('/') != folder.trimEnd('/')) return@whenInside
-      LiveSelections.shared.pin(sel.threadId, selectionPayload(sel, text), folder)
+      LiveSelections.shared.pin(sel.threadId, selectionPayload(sel, text, whole = block.end - block.start), folder)
       // The caret goes into the box, also of a tab that is only on its way to the front.
       ComposerRequests.focusWhenShown(sel.threadId)
       project.service<j3.ui.ThreadsController>().actions.open(sel.threadId)

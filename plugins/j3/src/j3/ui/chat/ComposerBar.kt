@@ -44,14 +44,19 @@ fun modelButtonLabel(agent: String, model: ModelChoice?, effort: ModelChoice?): 
  * What the empty box says: what a message does now, and what can be typed. `/ commands` only for an agent that
  * offers some ([commands]). With a question open, what is typed is a message of its own, which waits.
  */
-fun placeholder(running: Boolean, canSteer: Boolean, question: Boolean, commands: Boolean): String {
+fun placeholder(running: Boolean, canSteer: Boolean, question: Boolean, commands: Boolean, selection: Boolean = false): String {
   if (question) return "Answer above, or type a message to queue"
+  // Lines of a file go with the message: the box says what to do with them. While a turn runs, what a message does comes first.
+  if (selection && !running) return SELECTION_PLACEHOLDER
   val does = if (!running) "Ask for a change." else if (canSteer) "Steer or queue." else "Queue."
   return "$does @ files" + if (commands) ", / commands" else ""
 }
 
 /** What the empty prompt of the form of a new thread says. `/ commands` only for an agent that lists some ([commands]). */
-fun formPlaceholder(commands: Boolean): String = placeholder(running = false, canSteer = false, question = false, commands = commands)
+fun formPlaceholder(commands: Boolean, selection: Boolean = false): String = placeholder(running = false, canSteer = false, question = false, commands = commands, selection = selection)
+
+/** What the empty box says while a selection of a file goes with the next message. */
+const val SELECTION_PLACEHOLDER = "Ask about the selection, or for a change"
 
 /** The one main button of the composer's row. */
 enum class MainButton { SEND, QUEUE }

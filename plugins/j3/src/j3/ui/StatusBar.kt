@@ -115,7 +115,18 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
   private val readOnly = part()
 
   /** `12–20 → Fix paste`: the lines selected in the tab in front and the thread whose next message they go with. */
-  private val selection = part().apply { toolTipText = j3.ui.files.SELECTION_TIP }
+  private val selection = part().apply {
+    cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    addMouseListener(object : MouseAdapter() {
+      override fun mouseClicked(e: MouseEvent) {
+        // The tab of the thread the lines go to.
+        selectionThread?.let { project.service<ThreadsController>().actions.open(it) }
+      }
+    })
+  }
+
+  /** The thread the selection of the tab in front goes to; null while the bar says none. On the UI thread. */
+  private var selectionThread: String? = null
   private val panel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(14), 0)).apply {
     isOpaque = false
     add(selection)
@@ -219,12 +230,16 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     val where = breadcrumbText(breadcrumb(front))
     crumbs.text = where
     set(fileType, fileTypeText(front))
-    set(selection, j3.ui.files.selectionOfTab(file).orEmpty())
+    val lines = j3.ui.files.selectionOfTab(file)
+    selectionThread = lines?.threadId
+    selection.toolTipText = lines?.tip
+    // The lines in the colour of text, where they go in the colour of the bar.
+    set(selection, lines?.let { "<html><span style='color:${com.intellij.ui.ColorUtil.toHtmlColor(com.intellij.ui.JBColor(J3Palette.text.light, J3Palette.text.dark))}'>${it.lines}</span> ${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(it.where)}</html>" }.orEmpty())
     set(readOnly, j3.ui.files.readOnlyText(local, file, j3.ui.files.UnlockedFiles.of(project).unlocked.files()))
     set(needsYou, needsYouText(threads.needsYouCount))
     set(working, workingText(threads.workingCount))
     set(context, contextText(contextShown((file as? ThreadVirtualFile)?.threadId, thread)))
-    project.putUserData(SHOWN, "where='$where' right=${listOf(selection, fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { it.text }}")
+    project.putUserData(SHOWN, "where='$where' right=${listOf(selection, fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { com.intellij.openapi.util.text.StringUtil.removeHtmlTags(it.text) }}")
     panel.revalidate()
     panel.repaint()
   }

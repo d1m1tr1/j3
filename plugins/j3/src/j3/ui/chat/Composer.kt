@@ -591,12 +591,13 @@ fun Composer(
     }
     if (attachments.isNotEmpty() || state.selection != null || state.pinned.isNotEmpty()) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // What is selected in a file, left of what is attached: the live one first, then those that were pinned.
-        state.selection?.let { live ->
-          SelectionChip(j3.ui.files.selectionChip(live), j3.ui.files.SELECTION_TIP, "Do not send this selection", onClick = showSelection) { model.dismissSelection() }
-        }
+        // What is selected in a file, left of what is attached: those that were pinned, then the live one, as they go.
         for (pinned in state.pinned) {
-          SelectionChip(j3.ui.files.selectionChip(pinned.path, pinned.startLine, pinned.endLine), j3.ui.files.PINNED_TIP, "Remove selection", onClick = null) { model.unpinSelection(pinned.key) }
+          SelectionChip(j3.ui.files.chipParts(pinned.path, pinned.startLine, pinned.endLine, pinned.textLines), j3.ui.files.PINNED_TIP, "Remove selection", pinned = true, onClick = null) { model.unpinSelection(pinned.key) }
+        }
+        state.selection?.let { live ->
+          SelectionChip(j3.ui.files.chipParts(live.path, live.startLine, live.endLine, live.sentLines), j3.ui.files.selectionTip(live.path, live.startLine, live.endLine, live.sentLines),
+                        "Do not send this selection", pinned = false, onClick = showSelection) { model.dismissSelection() }
         }
         for (attachment in attachments) AttachmentChip(attachment, facts[attachment.path], model) { attachments = attachments - attachment }
       }
@@ -618,12 +619,13 @@ fun Composer(
       }
     }
     if (menu) ComposerMenu(rows, selected, { pick(it) }, noteAtEnd = !fileTrigger, status = status)
+    val withSelection = state.selection != null || state.pinned.isNotEmpty()
     TextArea(
       state = input,
       // A thread whose agent is gone takes nothing: not a message, and not a draft.
       enabled = state.missingAgent == null,
       // With a question open, what is typed here is a message of its own: it waits behind the turn.
-      placeholder = { Text(if (form) formPlaceholder(state.commands.isNotEmpty()) else placeholder(state.running, state.canSteer, state.question != null, state.commands.isNotEmpty()), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+      placeholder = { Text(if (form) formPlaceholder(state.commands.isNotEmpty(), withSelection) else placeholder(state.running, state.canSteer, state.question != null, state.commands.isNotEmpty(), withSelection), color = colors.text.info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
       undecorated = true,
       // Before everything that takes the focus, so that it is asked while the caret is in the box.
       modifier = Modifier.provideData { set(PlatformDataKeys.PASTE_PROVIDER.name, pasteProvider) }
@@ -698,7 +700,7 @@ fun Composer(
       // For a dev run: what the form draws now.
       val heading = formHeading(state.firstSteps?.name ?: projectNameOf(state.newThread))
       val where = state.newThread?.let { whereRow(it, it.checkoutBranch, namedFrom(text, state.comments)) }
-      val says = formPlaceholder(state.commands.isNotEmpty())
+      val says = formPlaceholder(state.commands.isNotEmpty(), state.selection != null || state.pinned.isNotEmpty())
       androidx.compose.runtime.SideEffect { FormSeen.at[model.threadId] = FormSeen.Said(heading, where, startable, text, boxFocused, says) }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -979,21 +981,26 @@ object ComposerRequests {
 
 /** Lines of a file that go with the next message: the file and the lines, what that means under the pointer, and a cross. */
 @Composable
-private fun SelectionChip(title: String, tip: String, removeTip: String, onClick: (() -> Unit)?, onRemove: () -> Unit) {
-  val dim = JewelTheme.globalColors.text.info
-  val shape = RoundedCornerShape(8.dp)
+private fun SelectionChip(parts: j3.ui.files.ChipParts, tip: String, removeTip: String, pinned: Boolean, onClick: (() -> Unit)?, onRemove: () -> Unit) {
+  val dim = j3.ui.shadeColor(j3.ui.J3Palette.dim)
+  val link = j3.ui.shadeColor(j3.ui.J3Palette.link)
+  val shape = RoundedCornerShape(6.dp)
   Row(
-    Modifier.widthIn(max = 360.dp).background(j3.ui.themeColor(j3.ui.ThemeKeys.PANEL, j3.ui.J3Palette.panel), shape).border(1.dp, j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), shape)
-      .padding(start = 8.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    Modifier.widthIn(max = 420.dp).background(j3.ui.themeColor(j3.ui.ThemeKeys.PANEL, j3.ui.J3Palette.panel), shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape)
+      .padding(horizontal = 8.dp, vertical = 3.dp),
+    horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
     org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) {
-      Row(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        androidx.compose.foundation.Canvas(Modifier.size(16.dp)) { linesGlyph(dim) }
-        Text(title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+      Row((if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)).weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        // A pinned one has the pin, in the colour of a link; the live one the lines of a file.
+        androidx.compose.foundation.Canvas(Modifier.size(13.dp)) { if (pinned) pinGlyph(link) else selectionGlyph(dim) }
+        Text(parts.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text(parts.lines, color = dim, maxLines = 1)
+        // Too long to go whole: what of it goes, as a warning.
+        parts.note?.let { Text(it, color = j3.ui.shadeColor(j3.ui.J3Palette.warnMark), maxLines = 1) }
       }
     }
-    IconBox(removeTip, onClick = onRemove, size = 22.dp) { ink -> crossGlyph(ink) }
+    IconBox(removeTip, onClick = onRemove, size = 18.dp, ink = dim) { ink -> crossGlyph(ink) }
   }
 }
 

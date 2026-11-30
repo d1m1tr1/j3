@@ -35,6 +35,19 @@ class CommandsTarget(
   val main: MainCheckout?,
   /** The repository whose new worktrees run the setup of this file; null when a new worktree reads another file. */
   val approveFor: String?,
+  /** What the tab "Files for worktrees" shows. */
+  val files: FilesTarget = FilesTarget(),
+)
+
+/**
+ * What the tab "Files for worktrees" is opened on. The list is the one of the project's own checkout ([folder]),
+ * whatever folder the commands are edited in: a new worktree is made from that checkout, and its files are copied
+ * from there. [listed] is the list as the file has it, [found] the files that could be added, by name, and
+ * [problem] why that file cannot be changed. [elsewhere] says where the list is kept when that is not the folder
+ * of the commands.
+ */
+class FilesTarget(
+  val folder: String = "", val listed: List<String> = emptyList(), val found: FoundFiles = FoundFiles(), val problem: String? = null, val elsewhere: String? = null,
 )
 
 private fun readFile(folder: String): Triple<FolderId?, String?, ProjectActions> {
@@ -48,13 +61,23 @@ private fun readFile(folder: String): Triple<FolderId?, String?, ProjectActions>
 
 /**
  * Reads [folder] for the dialog. [projectPath] is the project's own checkout: a new worktree runs the setup of its
- * file, so a save there counts as the approval of that setup. Reads files only: no command is run. Not for the UI thread.
+ * file, so a save there counts as the approval of that setup. For the tab of the files for worktrees the project's
+ * checkout is looked at for names ([findWorktreeFiles]), and [tracked] asks git which of them it tracks. Reads the
+ * `j3.json` files only: no other file is opened, and no command of the project is run. Not for the UI thread.
  */
-fun readCommandsTarget(folder: String, projectPath: String): CommandsTarget {
+fun readCommandsTarget(folder: String, projectPath: String, tracked: (List<String>) -> Set<String>? = { trackedByGit(projectPath, it) }): CommandsTarget {
   val (id, text, actions) = readFile(folder)
   val same = id != null && id == folderId(projectPath)
   val main = if (same) null else readFile(projectPath).let { (mainId, mainText, mainActions) -> MainCheckout(projectPath, mainText, mainId, mainActions) }
-  return CommandsTarget(folder, text, actions, id, if (text == null) suggestScripts(readSuggestionFiles(folder)) else emptyList(), main, projectPath.takeIf { same })
+  val project = main?.actions ?: actions
+  val files = FilesTarget(
+    projectPath, project.copyToWorktree,
+    // A file that cannot be changed gets no suggestion to change it with.
+    if (project.problem != null) FoundFiles() else findWorktreeFiles(Path.of(projectPath), tracked),
+    project.problem,
+    main?.let { "This list is kept in the j3.json of the main checkout, ${shortPath(it.folder, max = 60)}: new worktrees are made from there." },
+  )
+  return CommandsTarget(folder, text, actions, id, if (text == null) suggestScripts(readSuggestionFiles(folder)) else emptyList(), main, projectPath.takeIf { same }, files)
 }
 
 /**
@@ -70,15 +93,24 @@ fun dialogRows(text: String?, actions: ProjectActions, suggestions: List<Project
 
 /**
  * Saves the dialog's [rows] to the file of [target], and with [alsoMain] to the file of the project's own checkout
- * as well. A folder that could not be told when it was read is not written to. Not for the UI thread.
+ * as well. A folder that could not be told when it was read is not written to. [copy] is the list of files for
+ * worktrees as the tab leaves it, null for a list that was not changed: it is written to the file of the project's
+ * own checkout, whichever file the commands go to, in one step with the commands that go there. Not for the UI thread.
  */
-fun saveTarget(target: CommandsTarget, rows: List<CommandRow>, alsoMain: Boolean, created: CreatedCommands = CreatedCommands(), approvals: j3.worktrees.SetupApprovals = j3.worktrees.SetupApprovals()): CommandsSaved {
+fun saveTarget(
+  target: CommandsTarget, rows: List<CommandRow>, alsoMain: Boolean, created: CreatedCommands = CreatedCommands(),
+  approvals: j3.worktrees.SetupApprovals = j3.worktrees.SetupApprovals(), copy: List<String>? = null,
+): CommandsSaved {
   val unread = "${ProjectActions.FILE_NAME} could not be read, so it was not written."
   if (target.folderId == null) return CommandsSaved(unread, newFile = false)
-  val first = saveCommands(target.folder, target.text, target.folderId, rows, target.approveFor, created, approvals)
-  val main = target.main?.takeIf { alsoMain && first.problem == null } ?: return first
-  val second = if (main.folderId == null) CommandsSaved(unread, newFile = false)
-               else saveCommands(main.folder, main.text, main.folderId, rowsFor(rows, main.actions.scripts.map { it.name }.toSet()), approveFor = main.folder, created, approvals)
+  val first = saveCommands(target.folder, target.text, target.folderId, rows, target.approveFor, created, approvals, copy = copy.takeIf { target.main == null })
+  val main = target.main?.takeIf { (alsoMain || copy != null) && first.problem == null } ?: return first
+  val second = when {
+    main.folderId == null -> CommandsSaved(unread, newFile = false)
+    alsoMain -> saveCommands(main.folder, main.text, main.folderId, rowsFor(rows, main.actions.scripts.map { it.name }.toSet()), approveFor = main.folder, created, approvals, copy = copy)
+    // The list of files alone: the commands of the main checkout stay as they are.
+    else -> CommandsSaved(ProjectActions.write(main.folder, main.text, main.folderId) { withCopyPaths(it, copy.orEmpty(), replace = true) }, newFile = main.text == null)
+  }
   return if (second.problem != null) CommandsSaved("The worktree's ${ProjectActions.FILE_NAME} was saved. The main checkout's was not: ${second.problem}", first.newFile)
          else CommandsSaved(null, first.newFile || second.newFile)
 }
@@ -115,8 +147,16 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
   private val table = TableView(model)
   private val alsoMain = JBCheckBox(target.main?.let { "Also write to the main checkout (${shortPath(it.folder, max = 50)})" }.orEmpty())
 
+  /** The tab of the files for worktrees; null for a file that cannot be read, which has no tabs. */
+  private var files: WorktreeFilesPanel? = null
+  private val cards = java.awt.CardLayout()
+  private val shown = javax.swing.JPanel(cards)
+  private val south = com.intellij.ui.components.JBLabel(FILES_SOUTH)
+  private var onFiles = false
+  private val tabs = javax.swing.JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, com.intellij.util.ui.JBUI.scale(2), 0))
+
   init {
-    title = "Project Commands"
+    title = "Project commands · ${java.nio.file.Path.of(target.files.folder.ifEmpty { target.folder }).fileName ?: target.folder}"
     setOKButtonText("Save")
     model.items = dialogRows(target.text, target.actions, target.suggestions, target.main?.actions).map { Row(it.include, it.name, it.command, it.runOnWorktreeCreate, it.was) }.toMutableList()
     init()
@@ -127,6 +167,37 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
   val rows: List<CommandRow> get() = model.items.map { CommandRow(it.name, it.command, it.run, it.was, it.include) }
 
   val writeMain: Boolean get() = target.main != null && alsoMain.isSelected
+
+  /** The list of files for worktrees as the tab leaves it; null when it is the list the file has, and nothing of it is written. */
+  val copyList: List<String>? get() = files?.takeIf { target.files.problem == null }?.let { copyListToSave(it.tab, target.files.listed) }
+
+  /** The rows of the tab of the files as they are now; null for a file that cannot be read. */
+  val filesTab: FilesTab? get() = files?.tab
+
+  /** For a dev run: a click on the row of [path] in the tab of the files. On the UI thread. */
+  fun turnFile(path: String) {
+    files?.turn(path)
+  }
+
+  /** For a dev run: `Add path` with [typed]; what the tab says when it does not take it. On the UI thread. */
+  fun addFile(typed: String): String? = files?.add(typed)
+
+  /** Shows the tab of the files for worktrees ([files] true) or the one of the commands. On the UI thread. */
+  fun showTab(files: Boolean) {
+    onFiles = files
+    cards.show(shown, if (files) "files" else "commands")
+    south.isVisible = files
+    tabs.repaint()
+  }
+
+  /** Under the tabs, at the left of the buttons: what a save of the files does not do. Only with that tab. */
+  override fun createSouthAdditionalPanel(): javax.swing.JPanel = javax.swing.JPanel(java.awt.BorderLayout()).apply {
+    isOpaque = false
+    south.font = com.intellij.util.ui.JBUI.Fonts.label(12f)
+    south.foreground = j3.ui.J3Colors.dim
+    south.isVisible = onFiles
+    add(south, java.awt.BorderLayout.CENTER)
+  }
 
   /** What the dialog says over its rows: which file this is. */
   val heading: String
@@ -166,15 +237,36 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
       table.editCellAt(added, if (suggested) 1 else 0)
     }.createPanel()
     decorated.preferredSize = java.awt.Dimension(720, 260)
-    return panel {
+    val commands = panel {
       row { comment(heading, 90) }
       row { cell(decorated).align(Align.FILL) }.resizableRow()
       row { comment("A command that is ticked for a new worktree runs there by itself, before the agent starts. Every other command runs when its button is pressed.", 90) }
       if (target.main != null) row { cell(alsoMain) }
     }
+    commands.border = com.intellij.util.ui.JBUI.Borders.empty(12, 8, 0, 8)
+    val width = com.intellij.util.ui.JBUI.scale(760)
+    val filesPanel = WorktreeFilesPanel(target.files, width) { tabs.repaint() }
+    files = filesPanel
+    shown.add(commands, "commands")
+    shown.add(filesPanel, "files")
+    shown.preferredSize = java.awt.Dimension(width, com.intellij.util.ui.JBUI.scale(480))
+    // The row of tabs, as the board draws it: the one that is shown has the accent line, and a line runs under the row.
+    tabs.isOpaque = false
+    tabs.border = javax.swing.BorderFactory.createCompoundBorder(
+      com.intellij.util.ui.JBUI.Borders.customLineBottom(j3.ui.J3Colors.hover), com.intellij.util.ui.JBUI.Borders.empty(8, 20, 0, 20))
+    tabs.add(TabButton("Commands", { null }, { !onFiles }) { showTab(files = false) })
+    tabs.add(TabButton(filesTabTitle(filesPanel.tab).first, { filesTabTitle(filesPanel.tab).second }, { onFiles }) { showTab(files = true) })
+    return javax.swing.JPanel(java.awt.BorderLayout()).apply {
+      add(tabs, java.awt.BorderLayout.NORTH)
+      add(shown, java.awt.BorderLayout.CENTER)
+    }
   }
 
-  override fun doValidate(): ValidationInfo? = (withScripts(null, rows.filter { it.include }) as? AddScript.Refused)?.let { ValidationInfo(it.reason, table) }
+  override fun doValidate(): ValidationInfo? = (withScripts(null, rows.filter { it.include }) as? AddScript.Refused)?.let {
+    // What is wrong is among the commands: that tab comes to the front with the words.
+    if (onFiles) showTab(files = false)
+    ValidationInfo(it.reason, table)
+  }
 
   override fun doOKAction() {
     com.intellij.ui.TableUtil.stopEditing(table)
@@ -203,8 +295,9 @@ internal fun openProjectCommands(project: Project, folder: () -> Pair<String, St
       if (!dialog.showAndGet()) return@invokeLater
       val rows = dialog.rows
       val alsoMain = dialog.writeMain
+      val copy = dialog.copyList
       app.executeOnPooledThread {
-        val saved = try { saveTarget(target, rows, alsoMain) } catch (e: Exception) { CommandsSaved("${ProjectActions.FILE_NAME} could not be written.", newFile = false) }
+        val saved = try { saveTarget(target, rows, alsoMain, copy = copy) } catch (e: Exception) { CommandsSaved("${ProjectActions.FILE_NAME} could not be written.", newFile = false) }
         try { done() } catch (_: Exception) {}
         app.invokeLater {
           if (project.isDisposed) return@invokeLater

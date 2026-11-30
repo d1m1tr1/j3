@@ -5,8 +5,11 @@ import j3.ui.chat.mention
 /** What says that two selections are the same one: the file and the lines. */
 fun selectionKey(path: String, startLine: Int, endLine: Int): String = "$path:$startLine-$endLine"
 
-/** A selection as it goes with a message: the file, the lines, and their [text] when it is short enough to go. */
-data class SelectionPayload(val path: String, val startLine: Int, val endLine: Int, val text: String?) {
+/**
+ * A selection as it goes with a message: the file, the lines, and their [text]. Of a selection that is too long
+ * the text holds the first [textLines] lines only, none for 0; null means that it holds all of them.
+ */
+data class SelectionPayload(val path: String, val startLine: Int, val endLine: Int, val text: String?, val textLines: Int? = null) {
   val key: String get() = selectionKey(path, startLine, endLine)
 }
 
@@ -27,7 +30,8 @@ fun withSelections(selections: List<SelectionPayload>, text: String): String {
   val blocks = selections.map { sel ->
     val lines = if (sel.startLine == sel.endLine) "#L${sel.startLine}" else "#L${sel.startLine}-${sel.endLine}"
     val reference = mention(sel.path.replace(LINE_END, " ")) + lines
-    if (sel.text == null) reference else reference + "\n" + sel.text.split(LINE_END).joinToString("\n") { if (it.isEmpty()) ">" else "> $it" }
+    val said = if (sel.text != null && sel.textLines != null) " (only the first ${if (sel.textLines == 1) "line is" else "${sel.textLines} lines are"} quoted)" else ""
+    if (sel.text == null) reference else reference + said + "\n" + sel.text.split(LINE_END).joinToString("\n") { if (it.isEmpty()) ">" else "> $it" }
   }
   val typed = text.trim()
   return (listOf(head) + blocks + (if (typed.isEmpty()) emptyList() else listOf(typed))).joinToString("\n\n")

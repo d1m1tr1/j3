@@ -237,19 +237,23 @@ data class CommandsSaved(val problem: String?, val newFile: Boolean)
  *
  * When the file was written and [approveFor] names a repository, the commands that are ticked for a new worktree
  * are approved for it in [approvals], as exactly that list: the user has just written them. Nothing is approved
- * when nothing was written. Reads and writes files: not for the UI thread.
+ * when nothing was written. With [copy] the list of files for worktrees is written in the same step. Reads and
+ * writes files: not for the UI thread.
  */
 fun saveCommands(
   folder: String, readText: String?, expectedFolder: FolderId?, rows: List<CommandRow>, approveFor: String?,
   created: CreatedCommands = CreatedCommands(), approvals: SetupApprovals = SetupApprovals(),
+  /** The list of files for worktrees as it is to be from now on ([withCopyPaths], replacing); null leaves the list as it is. */
+  copy: List<String>? = null,
   /** A seam for tests: runs right after the file was written. */
   afterWrite: () -> Unit = {},
 ): CommandsSaved {
   val kept = rows.filter { it.include }
   val file = Path.of(folder, ProjectActions.FILE_NAME)
   if (kept.isEmpty()) {
-    if (readText == null) return CommandsSaved(null, newFile = false)
-    if (afterLastRow(created.isCreated(file, readText), hasOtherKeys(readText)) == LastRow.REMOVE_FILE) {
+    if (readText == null && copy.isNullOrEmpty()) return CommandsSaved(null, newFile = false)
+    // A file that is to list files for worktrees stays, also when its last command goes.
+    if (readText != null && copy.isNullOrEmpty() && afterLastRow(created.isCreated(file, readText), hasOtherKeys(readText)) == LastRow.REMOVE_FILE) {
       val problem = ProjectActions.remove(folder, readText, expectedFolder)
       if (problem == null) created.forget(file)
       return CommandsSaved(problem, newFile = false)
@@ -257,7 +261,16 @@ fun saveCommands(
   }
   // The text j3 writes, as it writes it: what is at the place a moment later may be somebody's.
   var written: String? = null
-  val problem = ProjectActions.write(folder, readText, expectedFolder) { text -> withScripts(text, kept).also { written = (it as? AddScript.Ok)?.text } }
+  val problem = ProjectActions.write(folder, readText, expectedFolder) { text ->
+    // One write for both lists. A file that is not there gets no list of scripts when there is no script.
+    val scripts = if (kept.isEmpty() && text == null) null else withScripts(text, kept)
+    val result = when {
+      scripts is AddScript.Refused -> scripts
+      copy == null -> scripts ?: AddScript.Refused("Nothing to write.")
+      else -> withCopyPaths(if (scripts == null) text else (scripts as AddScript.Ok).text, copy, replace = true)
+    }
+    result.also { written = (it as? AddScript.Ok)?.text }
+  }
   if (problem != null) return CommandsSaved(problem, newFile = false)
   afterWrite()
   // j3's own file stays j3's: the text it holds now is noted. A file somebody wrote does not become j3's.

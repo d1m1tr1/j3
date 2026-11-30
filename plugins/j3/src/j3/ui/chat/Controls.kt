@@ -197,6 +197,20 @@ internal fun DrawScope.linesGlyph(ink: Color) {
   stroke24(ink, 4f, 18f, 16f, 18f)
 }
 
+/** Lines of a file, as the chip of a selection has them: two long ones and a short one. */
+internal fun DrawScope.selectionGlyph(ink: Color) {
+  stroke24(ink, 4f, 6f, 20f, 6f, 2f)
+  stroke24(ink, 4f, 12f, 20f, 12f, 2f)
+  stroke24(ink, 4f, 18f, 14f, 18f, 2f)
+}
+
+/** A pin: the mark of a selection that stays. */
+internal fun DrawScope.pinGlyph(ink: Color) {
+  stroke24(ink, 12f, 17f, 12f, 22f, 2f)
+  val head = listOf(8f to 3f, 16f to 3f, 15f to 9f, 18f to 13f, 6f to 13f, 9f to 9f, 8f to 3f)
+  for ((from, to) in head.zipWithNext()) stroke24(ink, from.first, from.second, to.first, to.second, 2f)
+}
+
 /** A sheet. */
 internal fun DrawScope.fileGlyph(ink: Color) {
   val unit = size.width / 24f

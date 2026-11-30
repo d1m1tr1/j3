@@ -321,6 +321,8 @@ internal class DevCommands : ProjectActivity {
           "recent" -> recent(project)
           "selection" -> selection(project)
           "copy-setup" -> copySetup(project)
+          "selection-board" -> selectionBoard(project)
+          "worktree-files" -> worktreeFiles(project)
           "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
           "steer" -> steer(project)
@@ -3123,6 +3125,139 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev selection: opened=$opened chip='$chip' bar[$bar] payload[$shape] chipInThreadTab='$chipInTab'")
     LOG.info("j3 dev selection sent: sent=$sent chipAfter=${held.shown(thread.id)?.let { j3.ui.files.selectionChip(it) }} message='${last?.text}' " +
              "carries=${last?.selections?.map { j3.ui.files.selectionChip(it.path, it.startLine, it.endLine) }} agentGot[length=$sentLength head='$sentHead']")
+  }
+
+  /**
+   * The states of the board of the selection, each drawn to a file: lines selected in a file of a Replay thread
+   * (`dev-tab-selection-live.png`, and the bottom bar of the file's tab in `dev-frame-selection-bar.png`), the same
+   * lines pinned and others selected (`dev-tab-selection-pinned.png`), the message sent with both
+   * (`dev-tab-selection-sent.png`), and a selection that is too long to go whole (`dev-tab-selection-over.png`).
+   * The line says the chips and the shape of what goes: paths, lines and lengths, never the text.
+   */
+  private suspend fun selectionBoard(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("count")
+    withContext(Dispatchers.IO) {
+      val top = java.nio.file.Path.of(repository)
+      Files.createDirectories(top.resolve("src/share"))
+      Files.createDirectories(top.resolve("src/http"))
+      Files.createDirectories(top.resolve("db"))
+      Files.writeString(top.resolve("src/share/ShareLink.kt"), "package share\n\nclass ShareLink(val token: String) {\n  fun url(): String = \"https://example.test/s/\" + token\n}\n\nfun open(link: ShareLink) = link.url()\n")
+      Files.writeString(top.resolve("src/http/Routes.kt"), (1..70).joinToString("\n") { "// route $it" } + "\n")
+      Files.writeString(top.resolve("db/schema.sql"), (1..4_210).joinToString("\n") { "-- column $it" } + "\n")
+    }
+    val held = j3.ui.files.LiveSelections.shared
+    val threadFile = project.service<ThreadFiles>().file(thread.id)
+    val owner = sessions.store.get(thread.id)?.let { j3.ui.files.Owner(it.id, it.projectPath, it.workDir) }
+    suspend fun select(path: String, from: Int, to: Int) {
+      withContext(Dispatchers.EDT) { j3.ui.right.openInEditor(project, repository, path, owner = owner) }
+      delay(1500)
+      withContext(Dispatchers.EDT) {
+        val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return@withContext
+        val document = editor.document
+        if (document.lineCount >= to) editor.selectionModel.setSelection(document.getLineStartOffset(from - 1), document.getLineEndOffset(to - 1))
+      }
+      delay(1200)
+    }
+    suspend fun shot(name: String): String {
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(threadFile, true) }
+      delay(1200)
+      frameTab(project, name, say = false)
+      val live = held.shown(thread.id)?.let { j3.ui.files.chipParts(it.path, it.startLine, it.endLine, it.sentLines) }
+      val pinned = held.pinned(thread.id).map { j3.ui.files.chipParts(it.path, it.startLine, it.endLine, it.textLines) }
+      return "pinned=${pinned.map { listOfNotNull(it.name, it.lines, it.note).joinToString(" ") }} live=${live?.let { listOfNotNull(it.name, it.lines, it.note).joinToString(" ") }}"
+    }
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(threadFile, true) }
+    delay(1500)
+    select("src/share/ShareLink.kt", 3, 5)
+    // The bottom bar while the tab of the file is in front.
+    val bar = j3.ui.J3StatusWidgetFactory.describe(project)
+    withContext(Dispatchers.EDT) {
+      val component = WindowManager.getInstance().getStatusBar(project)?.component?.takeIf { it.width > 0 && it.height > 0 } ?: return@withContext
+      val image = BufferedImage(component.width, component.height, BufferedImage.TYPE_INT_RGB)
+      val graphics = image.createGraphics()
+      component.paint(graphics)
+      graphics.dispose()
+      ImageIO.write(image, "png", J3Paths.home().resolve("dev-frame-selection-bar.png").toFile())
+    }
+    val live = shot("selection-live")
+    // Pinned as the key does it, with what the editor holds; then other lines are selected in another file.
+    held.preview(thread.id)?.let { held.pin(thread.id, it, sessions.store.get(thread.id)?.workDir.orEmpty()) }
+    select("src/http/Routes.kt", 40, 62)
+    val pinned = shot("selection-pinned")
+    var sentLength: Int? = null
+    val session = sessions.get(thread.id)
+    session.sentToAgent = { sentLength = it.length }
+    val editor = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).getEditors(threadFile).filterIsInstance<j3.ui.chat.ThreadEditor>().firstOrNull() }
+    val sent = editor?.sendForDev("count")
+    withTimeoutOrNull(15_000) { while (sessions.store.get(thread.id)?.state != j3.threads.ThreadState.IDLE || sessions.store.transcript(thread.id).count { it is TranscriptItem.UserMessage } < 2) delay(50) }
+    session.sentToAgent = null
+    delay(800)
+    val after = shot("selection-sent")
+    val carried = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.UserMessage>().lastOrNull()?.selections?.map { j3.ui.files.selectionChip(it.path, it.startLine, it.endLine) }
+    select("db/schema.sql", 1, 4_210)
+    val shape = held.preview(thread.id)?.let { "lines=${it.startLine}-${it.endLine} textLines=${it.textLines} textLength=${it.text?.length}" }
+    val over = shot("selection-over")
+    LOG.info("j3 dev selection-board: bar[$bar] live[$live] pinned[$pinned] sent=$sent carried=$carried agentGotLength=$sentLength afterSend[$after] over[$over] overGoes[$shape]")
+  }
+
+  /**
+   * The tab "Files for worktrees" of the dialog "Project commands", on the dev repository: its `j3.json` lists two
+   * files, and four more that git does not track are there, two of them `.env` files with one made-up line that
+   * nothing reads. The tab is drawn to `dev-frame-worktree-files.png` as it opens, and to
+   * `dev-frame-worktree-files-ticked.png` with a suggestion and an `.env` file ticked and a path added; that state
+   * is saved. The line says the rows by name, tick and note, and the list of the file afterwards. Names only.
+   */
+  private suspend fun worktreeFiles(project: Project) {
+    val repository = devRepository()
+    if (!Files.exists(devRepositoryMarker())) {
+      LOG.info("j3 dev worktree-files: no dev repository, nothing was written")
+      return
+    }
+    val folder = java.nio.file.Path.of(repository)
+    val target = withContext(Dispatchers.IO) {
+      Files.createDirectories(folder.resolve(".claude"))
+      Files.createDirectories(folder.resolve(".codex"))
+      Files.writeString(folder.resolve(".claude/settings.local.json"), "{}\n")
+      Files.writeString(folder.resolve("CLAUDE.local.md"), "local rules of the dev fixture\n")
+      Files.writeString(folder.resolve(".mcp.json"), "{}\n")
+      Files.writeString(folder.resolve(".codex/config.toml"), "# dev fixture\n")
+      // A made-up line: nothing reads these two files, and nothing of them is logged.
+      Files.writeString(folder.resolve(".env"), "DUMMY=1\n")
+      Files.writeString(folder.resolve(".env.local"), "DUMMY=1\n")
+      Files.writeString(folder.resolve(ProjectActions.FILE_NAME), "{\n  \"copyToWorktree\": [\n    \"CLAUDE.local.md\",\n    \".claude/settings.local.json\"\n  ]\n}\n")
+      j3.actions.readCommandsTarget(repository, repository)
+    }
+    fun said(tab: j3.actions.FilesTab?) = tab?.let { "copied=${it.copied.map { row -> "${if (row.ticked) "[x]" else "[ ]"} ${row.path} (${row.note}${if (row.warns) ", amber" else ""})" }} " +
+                                                    "found=${it.found.map { row -> "${if (row.ticked) "[x]" else "[ ]"} ${row.path} (${row.note}${if (row.warns) ", amber" else ""})" }}" }
+    val (opened, size) = withContext(Dispatchers.EDT) {
+      val dialog = j3.actions.ProjectCommandsDialog(project, target)
+      dialog.showTab(files = true)
+      said(dialog.filesTab) to drawDialog(dialog, "worktree-files")
+    }
+    val (ticked, copy, rows) = withContext(Dispatchers.EDT) {
+      val dialog = j3.actions.ProjectCommandsDialog(project, target)
+      dialog.showTab(files = true)
+      dialog.turnFile(".mcp.json")
+      dialog.turnFile(".env")
+      val refused = dialog.addFile("../outside.txt")
+      val added = dialog.addFile("tools/local.cfg")
+      val copy = dialog.copyList
+      val rows = dialog.rows
+      val state = "${said(dialog.filesTab)} addOutside='$refused' addInside='$added'"
+      drawDialog(dialog, "worktree-files-ticked")
+      Triple(state, copy, rows)
+    }
+    val approvals = j3.worktrees.SetupApprovals(J3Paths.home().resolve("dev-approved-setup.json"))
+    val created = j3.actions.CreatedCommands(J3Paths.home().resolve("dev-created-commands.txt"))
+    val saved = withContext(Dispatchers.IO) { j3.actions.saveTarget(target, rows, alsoMain = false, created, approvals, copy = copy) }
+    val list = withContext(Dispatchers.IO) { ProjectActions.load(repository).copyToWorktree }
+    LOG.info("j3 dev worktree-files: dialog=$size problem=${target.files.found.problem} opened[$opened] ticked[$ticked] saved=$saved list=$list")
   }
 
   /**
