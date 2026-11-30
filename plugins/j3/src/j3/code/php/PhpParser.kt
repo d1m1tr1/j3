@@ -75,6 +75,9 @@ private const val CHAIN_MAX = 8
 private const val WORD_MAX = 13
 private const val LIST_BACK = 64
 
+/** The words of the language after which a bracket opens a list and not a subscript. */
+private val BEFORE_A_LIST = setOf("yield", "from", "return", "echo", "print", "and", "or", "xor", "as", "case", "throw", "else", "do", "in", "instanceof", "clone", "await")
+
 /** One open bracket while walking. For a class body its [owner]; for a function body the [names] it has and where its locals end. */
 private class Frame(
   val kind: Int,
@@ -704,6 +707,8 @@ private class PhpFile(private val text: String) {
     var k = i - 1
     var steps = 0
     while (k >= 0 && steps++ < LIST_BACK) {
+      // The braces around it are a body or the arms of a match: no list reaches over them.
+      if (p(k, '{') && (!closed[k] || end[k] > inner)) return false
       if ((p(k, '[') || p(k, '(')) && (!closed[k] || end[k] > inner)) {
         // Only a list written out is given values: the arguments of a call and what stands in a subscript are read.
         if (!listOpens(k)) return false
@@ -715,12 +720,15 @@ private class PhpFile(private val text: String) {
       }
       k--
     }
-    return true
+    // The start of the file reached with no list around it: it stands in none. Further off than is looked, it is taken to stand in one.
+    return k >= 0
   }
 
   /** Whether the bracket at [k] opens a list written out (`[…]` that is no subscript, `list(…)`). */
   private fun listOpens(k: Int): Boolean =
-    if (p(k, '(')) kw(k - 1, "list") else p(k, '[') && !(ident(k - 1) || variable(k - 1) || p(k - 1, ']') || p(k - 1, ')') || p(k - 1, '}'))
+    if (p(k, '(')) kw(k - 1, "list")
+    // After a name stands a subscript, after a word of the language (`yield [$x] = …`) a list.
+    else p(k, '[') && !((ident(k - 1) && lower(k - 1) !in BEFORE_A_LIST) || variable(k - 1) || p(k - 1, ']') || p(k - 1, ')') || p(k - 1, '}'))
 
   private fun property(i: Int, top: Frame) {
     var type: String?

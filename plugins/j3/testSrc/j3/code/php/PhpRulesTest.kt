@@ -438,6 +438,12 @@ class PhpRulesTest {
     assertEquals("a.php:3", place(click(made, "a.php", "m(13)", "m")), "a value under a key of a list that is made keeps its type")
     val offset = mapOf("a.php" to "$classes${d}f = fn(B ${d}x, array ${d}a) => (${d}a[${d}x] = 1) ? ${d}x->m(14) : null;\n")
     assertEquals("a.php:3", place(click(offset, "a.php", "m(14)", "m")), "what a place is counted by is read")
+    val arms = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => match(false) {\n  true => ${d}x,\n  default => ${d}x->m(15)\n};\n")
+    assertEquals("a.php:3", place(click(arms, "a.php", "m(15)", "m")), "what an arm of a match gives is read")
+    val first = mapOf("a.php" to "<?php\nclass A { function m() {} }\nclass B { function m() {} }\n${d}g = [1 => 2];\n${d}f = fn(B ${d}x) => [1 => ${d}x, 2 => ${d}x->m(16)];\n")
+    assertEquals("a.php:3", place(click(first, "a.php", "m(16)", "m")))
+    val yielded = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => (yield [${d}x] = [new A]) ? ${d}x->m(17) : null;\n")
+    assertTrue(click(yielded, "a.php", "m(17)", "m") is Resolution.Candidates, "a list after a word of the language is a list, not a place counted by something")
     val called = mapOf("a.php" to "$classes${d}f = fn(B ${d}x) => ([${d}y, ${d}z[key([${d}x])]] = [1, 2]) ? ${d}x->m(10) : null;\n")
     assertEquals("a.php:3", place(click(called, "a.php", "m(10)", "m")))
   }
