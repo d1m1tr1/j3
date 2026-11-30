@@ -1,0 +1,99 @@
+package j3.code.ts
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class TsConfigTest {
+  @Test
+  fun `tsconfig with comments`() {
+    val text = "{ // base\n \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"@app/*\": [\"src/*\"], }, }, \"extends\": \"./tsconfig.base.json\" }"
+    assertEquals(TsPaths(".", mapOf("@app/*" to listOf("src/*")), "./tsconfig.base.json"), tsPaths(text))
+    assertEquals("{\"a\": \"// not a comment\", \"b\": [1, 2 ] }", looseJson("{\"a\": \"// not a comment\", /* c */\"b\": [1, 2,] }").replace("  ", " ").replace("  ", " "))
+    assertEquals("{\"a\":\"x\\\"//y\"}", looseJson("{\"a\":\"x\\\"//y\"}"))
+    assertNull(tsPaths("not json"))
+    assertEquals(TsPaths(null, emptyMap(), null), tsPaths("{}"))
+    assertEquals(TsPaths(null, emptyMap(), "./a.json"), tsPaths("{\"extends\": [\"./a.json\", \"./b.json\"]}"))
+  }
+
+  @Test
+  fun `the config nearest above a file, with what it extends`() {
+    val configs = mapOf(
+      "tsconfig.json" to TsPaths(".", mapOf("@app/*" to listOf("src/*")), "./tsconfig.base.json"),
+      "tsconfig.base.json" to TsPaths(null, mapOf("@base/*" to listOf("base/*")), null),
+      "packages/ui/tsconfig.json" to TsPaths("src", emptyMap(), "../../tsconfig.json"),
+      "packages/ui/jsconfig.json" to TsPaths("js", emptyMap(), null),
+      "apps/web/jsconfig.json" to TsPaths(null, mapOf("~/*" to listOf("./lib/*", "../../outside/*", "../../../etc/*")), null),
+      "loop/tsconfig.json" to TsPaths(null, emptyMap(), "./tsconfig.json"),
+    )
+    assertEquals(TsPaths("", mapOf("@app/*" to listOf("src/*")), null), tsConfigFor("src/a/b.ts", configs))
+    assertEquals(TsPaths("packages/ui/src", mapOf("@app/*" to listOf("src/*")), null), tsConfigFor("packages/ui/src/x.tsx", configs))
+    assertEquals(TsPaths(null, mapOf("~/*" to listOf("apps/web/lib/*", "outside/*")), null), tsConfigFor("apps/web/pages/i.jsx", configs))
+    assertEquals(TsPaths(null, emptyMap(), null), tsConfigFor("loop/a.ts", configs))
+    assertNull(tsConfigFor("a.ts", emptyMap()))
+    assertEquals(TsPaths(null, mapOf("@base/*" to listOf("base/*")), null), tsConfigFor("a.ts", mapOf("tsconfig.json" to TsPaths(null, emptyMap(), "./tsconfig.base"), "tsconfig.base.json" to TsPaths(null, mapOf("@base/*" to listOf("base/*")), null))))
+  }
+
+  @Test
+  fun `exports of package json`() {
+    assertEquals("./src/feature/login.ts", packageEntry("{\"exports\": {\"./feature/*\": \"./src/feature/*.ts\"}}", "./feature/login"))
+    assertEquals("lib/i.js", packageEntry("{\"main\": \"lib/i.js\"}", "."))
+    assertNull(packageEntry("{\"exports\": {\"./feature/*\": \"./src/feature/*.ts\"}}", "./other"))
+    assertNull(packageEntry("{\"exports\": {\".\": \"./i.js\"}}", "./deep"))
+    assertEquals("./src/index.ts", packageEntry("{\"exports\": {\".\": {\"types\": \"./src/index.ts\", \"default\": \"./dist/i.js\"}}}", "."))
+    assertEquals("./esm/i.js", packageEntry("{\"exports\": {\"import\": \"./esm/i.js\", \"require\": \"./cjs/i.js\"}}", "."))
+    assertEquals("./i.js", packageEntry("{\"exports\": \"./i.js\", \"main\": \"old.js\"}", "."))
+    assertEquals("./n/i.js", packageEntry("{\"exports\": {\".\": {\"node\": {\"default\": \"./n/i.js\"}}}}", "."))
+    assertEquals("./a.js", packageEntry("{\"exports\": {\".\": [{\"unknown\": 1}, \"./a.js\"]}}", "."))
+    assertEquals("types/i.d.ts", packageEntry("{\"types\": \"types/i.d.ts\", \"module\": \"m.js\", \"main\": \"c.js\"}", "."))
+    assertEquals("m.js", packageEntry("{\"module\": \"m.js\", \"main\": \"c.js\"}", "."))
+    assertEquals("./deep/x", packageEntry("{\"main\": \"c.js\"}", "./deep/x"), "without exports a path into the package is that path")
+    assertNull(packageEntry("{}", "."))
+    assertNull(packageEntry("nope", "."))
+    assertNull(packageEntry("{\"exports\": {\"./a\": null}}", "./a"))
+  }
+
+  @Test
+  fun `the folders of a workspace`() {
+    val folders = listOf("packages/ui", "packages/core", "packages/deep/x", "apps/web", "tools/cli", "elsewhere")
+    assertEquals(listOf("packages/ui", "packages/core"), workspaceDirs("{\"workspaces\": [\"packages/*\"]}", folders))
+    assertEquals(listOf("packages/ui", "packages/core", "packages/deep/x", "tools/cli"), workspaceDirs("{\"workspaces\": {\"packages\": [\"packages/**\", \"tools/cli\", \"!x\"]}}", folders))
+    assertEquals(listOf("apps/web"), workspaceDirs("{\"workspaces\": [\"./apps/w*\", \"../out/*\"]}", folders))
+    assertEquals(emptyList<String>(), workspaceDirs("{}", folders))
+  }
+
+  @Test
+  fun `a specifier becomes a file`() {
+    val files = setOf(
+      "src/a/b.ts", "src/a/c.ts", "src/d/index.tsx", "src/x/y.ts", "packages/ui/src/index.ts", "packages/ui/package.json", "src/a/e.jsx", "src/a/types.d.ts",
+      "lib/z.js", "node_modules/tiny/index.js", "node_modules/tiny/package.json", "src/a/node_modules/near/main.js", "src/a/node_modules/near/package.json", "src/a/f.mjs",
+    )
+    val texts = mapOf(
+      "packages/ui/package.json" to "{\"name\": \"@acme/ui\", \"exports\": {\".\": {\"types\": \"./src/index.ts\"}}}",
+      "node_modules/tiny/package.json" to "{\"main\": \"index.js\"}",
+      "src/a/node_modules/near/package.json" to "{\"main\": \"../../../../outside.js\"}",
+    )
+    val config = TsPaths("", mapOf("@app/*" to listOf("src/*"), "exact" to listOf("lib/z.js")), null)
+    val packages = mapOf("@acme/ui" to "packages/ui")
+    fun file(specifier: String, from: String = "src/a/b.ts") = moduleFile(from, specifier, config, packages, { it in files }, { texts[it] })
+    assertEquals("src/a/c.ts", file("./c"))
+    assertEquals("src/a/c.ts", file("./c.js"))
+    assertEquals("src/a/e.jsx", file("./e.js"))
+    assertEquals("src/a/f.mjs", file("./f.mjs"))
+    assertEquals("src/a/types.d.ts", file("./types"))
+    assertEquals("src/d/index.tsx", file("../d"))
+    assertEquals("src/x/y.ts", file("@app/x/y"))
+    assertEquals("lib/z.js", file("exact"))
+    assertEquals("lib/z.js", file("lib/z"), "through the base folder")
+    assertEquals("packages/ui/src/index.ts", file("@acme/ui"))
+    assertNull(file("@acme/ui/hidden"), "what a package does not export")
+    assertEquals("node_modules/tiny/index.js", file("tiny"))
+    assertNull(file("near"), "an entry that leaves the root")
+    assertNull(file("react"))
+    assertNull(file("../../../outside"))
+    assertNull(file("/etc/passwd"))
+    assertNull(file("./missing"))
+    assertNull(file(""))
+    assertEquals("src/a/c.ts", moduleFile("src/a/b.ts", "./c", null, emptyMap(), { it in files }))
+  }
+}
