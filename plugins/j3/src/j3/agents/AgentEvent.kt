@@ -117,8 +117,11 @@ enum class AttachmentKind {
 @Serializable
 data class Attachment(val path: String, val name: String, val kind: AttachmentKind, val mimeType: String? = null)
 
-/** What the user sends: text and the files attached to it. */
-data class Message(val text: String, val attachments: List<Attachment> = emptyList())
+/**
+ * What the user sends: text and the files attached to it. [selections] is what was selected in files and goes with
+ * the text; the session writes it in front of the text, and a message that goes to an agent has none.
+ */
+data class Message(val text: String, val attachments: List<Attachment> = emptyList(), val selections: List<j3.sessions.SelectionPayload> = emptyList())
 
 /** What an agent takes in a message beside text. A link to a file is part of the protocol's base; images are not. */
 data class PromptCapabilities(val images: Boolean = false, val files: Boolean = true)

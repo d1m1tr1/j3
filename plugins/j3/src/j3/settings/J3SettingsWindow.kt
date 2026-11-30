@@ -122,6 +122,24 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
   private val worktree = j3.ui.J3ComboBox<Choice<Boolean?>>()
   private val note = JBLabel()
 
+  /** "Selection in a file goes with the next message": a setting of its own beside the defaults of a new thread. */
+  private val selection = com.intellij.ui.components.JBCheckBox(SELECTION_SETTING)
+  private val selectionModel = PageModel(
+    { J3SettingsService.getInstance().values.value.selectionWithMessage }, { J3SettingsService.getInstance().isLoaded },
+  ) { on -> J3SettingsService.getInstance().change { it.copy(selectionWithMessage = on) } }
+
+  override fun isModified(): Boolean = super.isModified() || selectionModel.isModified
+
+  override fun apply() {
+    super.apply()
+    selectionModel.apply()
+  }
+
+  override fun reset() {
+    selectionModel.reset()
+    super.reset()
+  }
+
   private fun modesOf(agentId: String?) = agentId?.let { AgentDefinitions.byId(it)?.modes }
 
   private var wired = false
@@ -138,6 +156,9 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
         row("Works in:") { cell(worktree).align(AlignX.FILL) }
         row { cell(note) }
       }
+      group("Composer") {
+        row { cell(selection) }
+      }
     }
   }
 
@@ -148,6 +169,7 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
     effort.addActionListener { if (!showing) change { it.copy(effortId = effort.chosen()) } }
     mode.addActionListener { if (!showing) change { it.copy(permissionMode = mode.chosen()) } }
     worktree.addActionListener { if (!showing) change { it.copy(worktree = worktree.chosen()) } }
+    selection.addActionListener { if (!showing) selectionModel.edited = selection.isSelected }
   }
 
   private fun change(how: (NewThreadDefaults) -> NewThreadDefaults) {
@@ -158,6 +180,9 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
 
   override fun show() {
     val defaults = model.edited
+    // What is stored, unless the user changed it on the page.
+    selectionModel.follow()
+    selection.isSelected = selectionModel.edited
     // The threads j3 has in memory. Not made here: making the store reads the disk, and this is the UI thread.
     val threads = com.intellij.openapi.application.ApplicationManager.getApplication().getServiceIfCreated(ThreadSessions::class.java)?.store?.list().orEmpty()
     agent.offer(agentChoices(AgentDefinitions.all().map { it.id to it.name }, defaults.agentId), defaults.agentId)

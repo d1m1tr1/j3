@@ -113,8 +113,12 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
 
   /** `read-only` for a file that is only read. Words, not a button. */
   private val readOnly = part()
+
+  /** `12–20 → Fix paste`: the lines selected in the tab in front and the thread whose next message they go with. */
+  private val selection = part().apply { toolTipText = j3.ui.files.SELECTION_TIP }
   private val panel = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(14), 0)).apply {
     isOpaque = false
+    add(selection)
     add(fileType)
     add(readOnly)
     add(needsYou)
@@ -175,7 +179,9 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
         claimLeft(statusBar)
         front.value = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
         val unlocked = j3.ui.files.UnlockedFiles.of(project).unlocked.flow
-        combine(front, panels.state, threads.state, unlocked) { file, thread, all, _ -> Triple(file, thread, all) }.collect { (file, thread, all) -> show(file, thread, all) }
+        // The window follows what is selected in its files from here on.
+        j3.ui.files.LiveSelectionWatcher.of(project).start()
+        combine(front, panels.state, threads.state, unlocked, j3.ui.files.LiveSelections.shared.changes) { file, thread, all, _, _ -> Triple(file, thread, all) }.collect { (file, thread, all) -> show(file, thread, all) }
       }
     }
   }
@@ -213,11 +219,12 @@ private class J3StatusWidget(private val project: Project, private val scope: Co
     val where = breadcrumbText(breadcrumb(front))
     crumbs.text = where
     set(fileType, fileTypeText(front))
+    set(selection, j3.ui.files.selectionOfTab(file).orEmpty())
     set(readOnly, j3.ui.files.readOnlyText(local, file, j3.ui.files.UnlockedFiles.of(project).unlocked.files()))
     set(needsYou, needsYouText(threads.needsYouCount))
     set(working, workingText(threads.workingCount))
     set(context, contextText(contextShown((file as? ThreadVirtualFile)?.threadId, thread)))
-    project.putUserData(SHOWN, "where='$where' right=${listOf(fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { it.text }}")
+    project.putUserData(SHOWN, "where='$where' right=${listOf(selection, fileType, readOnly, needsYou, working, context).filter { it.isVisible }.map { it.text }}")
     panel.revalidate()
     panel.repaint()
   }

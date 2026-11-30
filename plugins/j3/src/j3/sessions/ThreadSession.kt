@@ -57,7 +57,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** A follow-up message typed while the agent was working. */
-data class QueuedMessage(val id: String, val text: String, val attachments: List<Attachment> = emptyList())
+data class QueuedMessage(val id: String, val text: String, val attachments: List<Attachment> = emptyList(), val selections: List<SelectionPayload> = emptyList())
 
 /**
  * What differs between a snapshot and the folder as it was when they were compared: the snapshot [from], the snapshot
@@ -411,7 +411,7 @@ class ThreadSession(
   /** [submit] with attachments. Attachments alone are a message; blank text without any is not. */
   fun submit(message: Message, onAccepted: () -> Unit = {}, onDropped: () -> Unit = {}, onWaiting: () -> Unit = {}, onNotStarted: (String) -> Unit = {}): Submitted? {
     if (message.text.isBlank() && message.attachments.isEmpty()) return null
-    @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments)
+    @Suppress("NAME_SHADOWING") val message = QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections)
     val refused = Any()
     // Asked of the store before the gate: the store answers under a lock of its own.
     val takes = takesMessage(store.get(threadId))
@@ -473,7 +473,7 @@ class ThreadSession(
     val token = synchronized(gate) {
       check(!retired) { "The thread is being deleted." }
       check(!workerActive) { "A turn is already running." }
-      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments), onAccepted, immediate = true))
+      pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections), onAccepted, immediate = true))
       publishQueued()
       claim()
     }
@@ -483,7 +483,7 @@ class ThreadSession(
   /** Adds a follow-up to send when the running turn is over. With nothing running it is sent straight away. */
   fun queue(text: String): QueuedMessage = queue(Message(text))
 
-  fun queue(message: Message): QueuedMessage = submit(message)?.message ?: QueuedMessage("", message.text, message.attachments)
+  fun queue(message: Message): QueuedMessage = submit(message)?.message ?: QueuedMessage("", message.text, message.attachments, message.selections)
 
   fun removeQueued(id: String) {
     val removed = synchronized(gate) {
@@ -517,7 +517,8 @@ class ThreadSession(
     val turn = nextTurn(store.transcript(threadId)) - 1
     val outcome = if (connection == null || !running.get() || !_canSteer.value) SteerOutcome.NO_RUNNING_TURN else try {
       // No answer in time: the agent was asked, and whether it took the message is not known.
-      withTimeoutOrNull(steerTimeoutMs) { connection.steer(message) } ?: SteerOutcome.UNKNOWN
+      // What was selected in files goes in front of the words, as for a message that starts a turn.
+      withTimeoutOrNull(steerTimeoutMs) { connection.steer(Message(withSelections(selectionsOf(message.text, message.selections), message.text), message.attachments)) } ?: SteerOutcome.UNKNOWN
     }
     catch (_: CancellationException) {
       // Cut off while the agent was being asked, by whoever asked or by the connection closing: the agent may have
@@ -542,7 +543,7 @@ class ThreadSession(
       // The agent has it, or may have: it is recorded whatever else goes wrong, and never sent a second time by j3.
       val key = "t$turn-s${System.nanoTime()}"
       synchronized(transcriptOrder) {
-        store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, steer = true))
+        store.append(threadId, TranscriptItem.UserMessage(key, message.text, attachments = message.attachments, steer = true, selections = refs(selectionsOf(message.text, message.selections))))
         if (outcome == SteerOutcome.UNKNOWN) {
           store.append(threadId, TranscriptItem.Notice(
             "$key-n", "The agent did not say whether it took the message above. It was not sent again: send it again if the agent does not act on it.", isError = true,
@@ -788,7 +789,9 @@ class ThreadSession(
         return false
       }
       subagentTurn = "t$turn-"
-      store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
+      // What was selected in files goes with the words; the thread keeps the files and the lines, not the text.
+      val selections = selectionsOf(text, message.selections)
+      store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments, selections = refs(selections)))
       if (other?.gone == true) {
         // A thread that has messages keeps this one, with the reason under it.
         store.append(threadId, reducer.notice(continueGone(other.title), isError = true))
@@ -830,11 +833,12 @@ class ThreadSession(
         val now = store.get(threadId)
         handoffText(from.shown, head = continueHead(from.title, from.branch?.takeIf { now?.worktreePath != null && now.baseBranch == it }))
       }
+      val told = withSelections(selections, text)
       val outgoing = Message(
         when {
-          continued != null -> withHandoff(continued, text)
-          handsOver -> withHandoff(handoffText(visibleItems(before)), text)
-          else -> text
+          continued != null -> withHandoff(continued, told)
+          handsOver -> withHandoff(handoffText(visibleItems(before)), told)
+          else -> told
         },
         message.attachments,
       )
@@ -858,7 +862,12 @@ class ThreadSession(
       onAccepted()
       // What was typed first is kept with the thread: it is offered again without this conversation being read.
       // Only now: a first message that was refused is not in the conversation, and is not the thread's first prompt.
-      if (first) j3.ui.chat.keptFirstPrompt(text).takeIf { it.isNotEmpty() }?.let { typed -> store.update(threadId) { if (it.firstPrompt == null) it.copy(firstPrompt = typed) else it } }
+      // A write that fails does not hold the message back: the conversation still says the prompt.
+      if (first) try {
+        j3.ui.chat.keptFirstPrompt(text).takeIf { it.isNotEmpty() }?.let { typed -> store.update(threadId) { if (it.firstPrompt == null) it.copy(firstPrompt = typed) else it } }
+      }
+      catch (e: CancellationException) { throw e }
+      catch (_: Exception) {}
       if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
       // The conversation of the other thread is given once. It is no longer due from the moment it is sent: whether
       // an agent that goes away then had it cannot be known, and a second copy would be in front of the next message.
@@ -2056,6 +2065,11 @@ class ThreadSession(
       if (held) answerGate.unlock()
     }
   }
+
+  /** The selections that go with a message of [text]: none with a command of the agent, which must stand at the start. */
+  private fun selectionsOf(text: String, selections: List<SelectionPayload>): List<SelectionPayload> = if (takesSelection(text)) selections else emptyList()
+
+  private fun refs(selections: List<SelectionPayload>) = selections.map { j3.threads.SelectionRef(it.path, it.startLine, it.endLine) }
 
   /** The thread whose conversation goes with a message: its [id] and [title], what it [shown] said and its [branch]; or that it is [gone]. */
   private class Continued(val id: String, val title: String, val shown: List<TranscriptItem>, val branch: String?, val gone: Boolean)

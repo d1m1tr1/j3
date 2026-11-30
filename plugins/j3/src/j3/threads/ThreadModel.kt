@@ -130,6 +130,10 @@ data class J3Thread(
   val workDir: String get() = worktreePath ?: projectPath
 }
 
+/** Lines of a file that went with a message: the [path] from the top of the thread's folder, the first and the last line, counted from 1. */
+@Serializable
+data class SelectionRef(val path: String, val startLine: Int, val endLine: Int)
+
 /** The most characters of a first prompt that are kept with its thread. */
 const val FIRST_PROMPT_MAX_CHARS = 2_000
 
@@ -151,6 +155,8 @@ sealed interface TranscriptItem {
     val steer: Boolean = false,
     /** The number of the snapshot of the thread's folder taken just before this message went to the agent; null when none was taken. */
     val checkpoint: Int? = null,
+    /** What was selected in files and went with the message: the files and the lines. The selected text is not kept here. */
+    val selections: List<SelectionRef> = emptyList(),
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")

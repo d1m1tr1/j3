@@ -36,6 +36,9 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
     component = chatPanel(model, project, threadFile.threadId)
   }
 
+  /** For the dev commands: a press of Send in the box of this tab with [text] in it. */
+  internal suspend fun sendForDev(text: String): Boolean = model.sendFromBox(text)
+
   override fun getComponent(): JComponent = component
   override fun getPreferredFocusedComponent(): JComponent = component
   override fun getName(): String = "Thread"

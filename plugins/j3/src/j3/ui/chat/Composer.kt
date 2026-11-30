@@ -222,6 +222,8 @@ fun Composer(
   addProject: (String) -> Unit = {},
   /** What the picker knows of the agents and how it asks. */
   agents: AgentPickerActions = AgentPickerActions(),
+  /** A click of the chip of the selection: its tab comes forward at the lines. */
+  showSelection: () -> Unit = {},
 ) {
   val colors = JewelTheme.globalColors
   val input = rememberTextFieldState()
@@ -587,8 +589,15 @@ fun Composer(
       val count = state.comments.size
       Text("$count ${if (count == 1) "comment goes" else "comments go"} with your next message", color = colors.text.info)
     }
-    if (attachments.isNotEmpty()) {
+    if (attachments.isNotEmpty() || state.selection != null || state.pinned.isNotEmpty()) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // What is selected in a file, left of what is attached: the live one first, then those that were pinned.
+        state.selection?.let { live ->
+          SelectionChip(j3.ui.files.selectionChip(live), j3.ui.files.SELECTION_TIP, "Do not send this selection", onClick = showSelection) { model.dismissSelection() }
+        }
+        for (pinned in state.pinned) {
+          SelectionChip(j3.ui.files.selectionChip(pinned.path, pinned.startLine, pinned.endLine), j3.ui.files.PINNED_TIP, "Remove selection", onClick = null) { model.unpinSelection(pinned.key) }
+        }
         for (attachment in attachments) AttachmentChip(attachment, facts[attachment.path], model) { attachments = attachments - attachment }
       }
     }
@@ -932,6 +941,12 @@ object ComposerRequests {
     _requests.tryEmit(ComposerRequest(threadId))
   }
 
+  /** Puts the caret into the box of [threadId], also when its tab is only on its way to the front. Nothing is typed and nothing is sent. */
+  fun focusWhenShown(threadId: String, nowMs: Long = System.currentTimeMillis()) {
+    left[threadId] = ComposerRequest(threadId, focus = true) to nowMs
+    _requests.tryEmit(ComposerRequest(threadId))
+  }
+
   /** What was left for the box of [threadId], once: null after it was taken, and for what was left more than [LEFT_FOR_MS] ago. */
   fun takeLeft(threadId: String, nowMs: Long = System.currentTimeMillis()): ComposerRequest? =
     left.remove(threadId)?.takeIf { (_, at) -> nowMs - at in 0..LEFT_FOR_MS }?.first
@@ -959,6 +974,26 @@ object ComposerRequests {
   /** Opens the agent, model and effort picker. */
   fun openPicker(threadId: String) {
     _requests.tryEmit(ComposerRequest(threadId, openPicker = true))
+  }
+}
+
+/** Lines of a file that go with the next message: the file and the lines, what that means under the pointer, and a cross. */
+@Composable
+private fun SelectionChip(title: String, tip: String, removeTip: String, onClick: (() -> Unit)?, onRemove: () -> Unit) {
+  val dim = JewelTheme.globalColors.text.info
+  val shape = RoundedCornerShape(8.dp)
+  Row(
+    Modifier.widthIn(max = 360.dp).background(j3.ui.themeColor(j3.ui.ThemeKeys.PANEL, j3.ui.J3Palette.panel), shape).border(1.dp, j3.ui.themeColor(j3.ui.ThemeKeys.LINE, j3.ui.J3Palette.line), shape)
+      .padding(start = 8.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+  ) {
+    org.jetbrains.jewel.ui.component.Tooltip(tooltip = { Text(tip) }) {
+      Row(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.Canvas(Modifier.size(16.dp)) { linesGlyph(dim) }
+        Text(title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+      }
+    }
+    IconBox(removeTip, onClick = onRemove, size = 22.dp) { ink -> crossGlyph(ink) }
   }
 }
 

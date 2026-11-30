@@ -129,6 +129,8 @@ class ThreadTabActions(
   val openDocument: (String, String?, Boolean, () -> Unit) -> Unit = { _, _, _, _ -> },
   /** Brings the Changes window up: it lists what the thread in front changed. */
   val showChanges: () -> Unit = {},
+  /** Brings the tab forward in which the selection that goes with the next message was made, at its lines. */
+  val showSelection: () -> Unit = {},
   /** The line about the submodules of the thread's worktree; null while there is nothing to say. */
   val submodules: kotlinx.coroutines.flow.StateFlow<j3.repos.SubmoduleLine?> = kotlinx.coroutines.flow.MutableStateFlow(null),
   /** Runs `git submodule update --init` in the thread's worktree. Only ever the user's click. */

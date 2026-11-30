@@ -69,6 +69,8 @@ data class SettingsValues(
   val customAgents: List<CustomAgent> = emptyList(),
   /** The welcome page was shown and left. */
   val welcomed: Boolean = false,
+  /** What is selected in a file of a thread goes with the thread's next message by itself. Off: only the key attaches it. */
+  val selectionWithMessage: Boolean = true,
   /**
    * How many agents were taken out because their command names a key. A number only: a name can hold the key.
    * It stays, in the file too, until the user closes the warning about them.

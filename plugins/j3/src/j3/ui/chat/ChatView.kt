@@ -121,6 +121,7 @@ fun chatPanel(model: ChatViewModel, project: Project, threadId: String): JCompon
         refresh = { j3.settings.AgentStatesService.getInstance().states.refresh() },
         setUp = { j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS) },
       ),
+      showSelection = { j3.ui.files.showSelection(project, model.threadId) },
       // Read off the UI thread, through folders that are no links; what was read is shown, and the path is not opened again.
       openFile = { path ->
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
@@ -165,7 +166,7 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   // One box for the form and for the conversation: what it holds, and a message on its way out of it, stay when the
   // form gives way with the first message.
   val box = remember(model) {
-    androidx.compose.runtime.movableContentOf<BoxArgs> { args -> Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents) }
+    androidx.compose.runtime.movableContentOf<BoxArgs> { args -> Composer(args.state, model, chooseFiles, args.approvalSeenSince, args.startAfterClone, args.form, tab.addProject, tab.agents, tab.showSelection) }
   }
   // A thread with no message: the form. Also for a project that has had no thread yet, and one whose folder a clone makes.
   if (shows == TabShows.FORM) {
@@ -503,6 +504,15 @@ private fun UserMessageRow(item: TranscriptItem.UserMessage, model: ChatViewMode
         modifier = Modifier.widthIn(max = 520.dp).border(1.dp, ring, shape).background(j3.ui.shadeColor(j3.ui.J3Palette.hover), shape)
           .focusable().padding(horizontal = 12.dp, vertical = 10.dp),
       )
+    }
+    if (item.selections.isNotEmpty()) {
+      // The lines of files that went with the message, as the chip in the box said them.
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (selection in item.selections) {
+          Text(j3.ui.files.selectionChip(selection.path, selection.startLine, selection.endLine), color = colors.text.info, maxLines = 1,
+               modifier = Modifier.border(1.dp, colors.borders.normal, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
+        }
+      }
     }
     if (item.attachments.isNotEmpty()) {
       // What went with the message, by name. The files themselves stay where they are on disk.

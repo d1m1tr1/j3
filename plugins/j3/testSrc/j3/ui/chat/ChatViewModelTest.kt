@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -46,6 +47,91 @@ class ChatViewModelTest {
       f.store.update(f.id) { it.copy(state = j3.threads.ThreadState.IDLE) }
       assertEquals(true, f.model.send("count"))
       kotlinx.coroutines.withTimeout(10_000) { while (f.store.get(f.id)?.state != j3.threads.ThreadState.IDLE || f.store.transcript(f.id).isEmpty()) kotlinx.coroutines.delay(20) }
+    }
+  }
+
+  @Test
+  fun `the selection of a thread goes with its next message once, is shown until then, and a message of another thread or a command takes none`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val heard = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val agent = j3.agents.AgentDefinition("fake", "Fake") {
+        object : j3.agents.AgentConnection {
+          override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = j3.agents.SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String) = kotlinx.coroutines.flow.flow {
+            heard += text
+            emit(j3.agents.AgentEvent.TurnEnded("end_turn"))
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val held = j3.ui.files.LiveSelections()
+      fun model(id: String) = ChatViewModel(id, store, ThreadSession(id, store, agent, background), "Fake", emptyList(), background, selections = held).loaded()
+      val one = store.create("/tmp", "fake", null, "New thread").id
+      val two = store.create("/tmp", "fake", null, "New thread").id
+      val first = model(one)
+      val second = model(two)
+      val sel = j3.ui.files.LiveSelection(one, "src/Box.kt", 3, 5)
+      held.set("editor", sel) { "val a = 1" }
+      assertEquals(sel, first.await { it.selection != null }.selection)
+      assertNull(second.state.value.selection)
+      suspend fun idle(id: String, messages: Int) = withTimeout(10_000) {
+        while (store.get(id)?.state != j3.threads.ThreadState.IDLE || store.transcript(id).count { it is TranscriptItem.UserMessage } < messages) kotlinx.coroutines.delay(20)
+      }
+      // Sent from the other thread: nothing of this one goes, and the chip stays.
+      assertTrue(second.send("in the other thread"))
+      idle(two, 1)
+      assertEquals(listOf("in the other thread"), heard.toList())
+      assertEquals(sel, first.state.value.selection)
+      // A command of the agent goes alone, and the selection waits for the message after it.
+      assertTrue(first.send("/usage"))
+      idle(one, 1)
+      assertEquals("/usage", heard.last())
+      assertEquals(sel, first.state.value.selection)
+      // The message takes it, and the chip is gone.
+      assertTrue(first.send("rename these"))
+      idle(one, 2)
+      assertEquals(j3.sessions.withSelections(listOf(j3.sessions.SelectionPayload("src/Box.kt", 3, 5, "val a = 1")), "rename these"), heard.last())
+      assertNull(first.await { it.selection == null }.selection)
+      assertEquals(listOf(j3.threads.SelectionRef("src/Box.kt", 3, 5)), store.transcript(one).filterIsInstance<TranscriptItem.UserMessage>().last().selections)
+      assertTrue(first.send("and the tests"))
+      idle(one, 3)
+      assertEquals("and the tests", heard.last())
+      // Closed with its cross, a selection does not go; a pinned one does, and can be taken out before.
+      held.set("editor", sel.copy(endLine = 9)) { "more" }
+      first.await { it.selection != null }
+      first.dismissSelection()
+      first.await { it.selection == null }
+      held.pin(one, j3.sessions.SelectionPayload("src/Pinned.kt", 1, 2, "p"))
+      held.pin(one, j3.sessions.SelectionPayload("src/Gone.kt", 1, 1, null))
+      assertEquals(2, first.await { it.pinned.size == 2 }.pinned.size)
+      first.unpinSelection(j3.sessions.SelectionPayload("src/Gone.kt", 1, 1, null).key)
+      first.await { it.pinned.size == 1 }
+      assertTrue(first.send("with the pinned one"))
+      idle(one, 4)
+      assertEquals(j3.sessions.withSelections(listOf(j3.sessions.SelectionPayload("src/Pinned.kt", 1, 2, "p")), "with the pinned one"), heard.last())
+      assertTrue(first.await { it.pinned.isEmpty() }.pinned.isEmpty())
+    }
+  }
+
+  @Test
+  fun `a message that the thread does not take leaves the selection where it was`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      val held = j3.ui.files.LiveSelections()
+      val model = ChatViewModel(f.id, f.store, ThreadSession(f.id, f.store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background, selections = held).loaded()
+      val sel = j3.ui.files.LiveSelection(f.id, "src/Box.kt", 3, 5)
+      held.set("editor", sel) { "val a = 1" }
+      held.pin(f.id, j3.sessions.SelectionPayload("src/Pinned.kt", 1, 2, "p"))
+      model.await { it.selection != null && it.pinned.size == 1 }
+      f.store.update(f.id) { it.copy(state = j3.threads.ThreadState.SETTLED) }
+      assertFalse(model.send("keep these words"))
+      assertEquals(sel to 1, held.shown(f.id) to held.pinned(f.id).size)
     }
   }
 

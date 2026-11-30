@@ -225,3 +225,6 @@ enum class SettingsPage(val id: String, val title: String) {
       entries.firstOrNull { it.title.equals(name.trim(), ignoreCase = true) } ?: KEYS.takeIf { name.trim().equals("keys", ignoreCase = true) }
   }
 }
+
+/** The words of the setting that lets a selection in a file go with the next message by itself. */
+const val SELECTION_SETTING = "Selection in a file goes with the next message"

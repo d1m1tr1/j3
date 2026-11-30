@@ -72,11 +72,14 @@ fun sendTaken(
    * comments wait beside it again.
    */
   notStarted: (reason: String, whole: String?) -> Unit = { _, _ -> },
+  /** What was selected in files and goes with the message; [dropped] is called when the message will never reach the agent. */
+  selections: List<j3.sessions.SelectionPayload> = emptyList(),
+  dropped: () -> Unit = {},
 ): Sent {
   val pending = taken.pending
   if (text.isBlank() && pending.isEmpty() && attachments.isEmpty()) return Sent.NOTHING
   val ids = taken.ids
-  val message = Message(formatReview(pending, text), attachments)
+  val message = Message(formatReview(pending, text), attachments, selections)
   // The session says whether the message is waiting or going out. Whatever happens to the file, the promise ends
   // there: a comment that could not be deleted shows up again instead of staying hidden for good.
   val inText = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -84,7 +87,10 @@ fun sendTaken(
     inText.set(pending.isNotEmpty())
     try { comments.clear(threadId, ids) } catch (_: Exception) {} finally { comments.release(ids) }
   }
-  val back = { comments.release(ids) }
+  val back = {
+    comments.release(ids)
+    dropped()
+  }
   if (steer) {
     // It reaches the agent now, or is queued; it does not come back.
     session.steer(message, onAccepted = gone, onDropped = back, onWaiting = gone)

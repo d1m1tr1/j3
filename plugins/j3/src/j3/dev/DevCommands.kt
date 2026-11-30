@@ -319,6 +319,7 @@ internal class DevCommands : ProjectActivity {
           "picker" -> picker(project)
           "continue" -> continueThread(project)
           "recent" -> recent(project)
+          "selection" -> selection(project)
           "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
           "steer" -> steer(project)
@@ -3030,6 +3031,63 @@ internal class DevCommands : ProjectActivity {
     val box = j3.ui.chat.FormSeen.at[thread.id]?.prompt
     val untouched = sessions.store.get(thread.id)?.sessionId == null && sessions.store.transcript(thread.id).isEmpty()
     LOG.info("j3 dev recent: cards=${cards.map { it.title + " / " + it.line }} box after the press='$box' cards then=${j3.ui.chat.StartFromSeen.at[thread.id]?.map { it.title }} nothingSent=$untouched")
+  }
+
+  /**
+   * The selection in a file goes with the next message: a Kotlin file of a Replay thread is opened from its folder,
+   * its lines 3 to 5 are selected, and the line says the chip, the words of the bottom bar and the shape of what
+   * would go (the path, the lines and the length of the text, never the text). `dev-tab-selection.png` is the
+   * thread's tab with the chip. Then the box sends `count` through Replay, and a second line says that the chip is gone,
+   * what the message in the conversation carries, and how long what Replay was sent is. The thread's tab is left in
+   * front, for `frame selection`.
+   */
+  private suspend fun selection(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    sessions.get(thread.id).send("count")
+    withContext(Dispatchers.IO) {
+      Files.createDirectories(java.nio.file.Path.of(repository, "src", "share"))
+      Files.writeString(java.nio.file.Path.of(repository, "src", "share", "ShareLink.kt"),
+                        "package share\n\nclass ShareLink(val token: String) {\n  fun url(): String = \"https://example.test/s/\" + token\n}\n\nfun open(link: ShareLink) = link.url()\n")
+    }
+    val held = j3.ui.files.LiveSelections.shared
+    val threadFile = project.service<ThreadFiles>().file(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(threadFile, true) }
+    delay(1500)
+    val owner = sessions.store.get(thread.id)?.let { j3.ui.files.Owner(it.id, it.projectPath, it.workDir) }
+    val opened = withContext(Dispatchers.EDT) { j3.ui.right.openInEditor(project, repository, "src/share/ShareLink.kt", owner = owner) }
+    delay(1500)
+    withContext(Dispatchers.EDT) {
+      val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return@withContext
+      val document = editor.document
+      if (document.lineCount >= 5) editor.selectionModel.setSelection(document.getLineStartOffset(2), document.getLineEndOffset(4))
+    }
+    delay(1000)
+    val chip = held.shown(thread.id)?.let { j3.ui.files.selectionChip(it) }
+    val bar = j3.ui.J3StatusWidgetFactory.describe(project)
+    val shape = held.preview(thread.id)?.let { "path=${it.path} lines=${it.startLine}-${it.endLine} textLength=${it.text?.length}" }
+    // The thread's tab, with the chip in its box; the file's tab stays open behind it, with its selection.
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(threadFile, true) }
+    delay(1200)
+    val chipInTab = held.shown(thread.id)?.let { j3.ui.files.selectionChip(it) }
+    frameTab(project, "selection", say = false)
+    var sentLength: Int? = null
+    var sentHead: String? = null
+    val session = sessions.get(thread.id)
+    session.sentToAgent = { sentLength = it.length; sentHead = it.lineSequence().take(3).filter { line -> !line.startsWith(">") }.joinToString(" | ") }
+    val editor = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).getEditors(threadFile).filterIsInstance<j3.ui.chat.ThreadEditor>().firstOrNull() }
+    val sent = editor?.sendForDev("count")
+    withTimeoutOrNull(15_000) { while (sessions.store.get(thread.id)?.state != j3.threads.ThreadState.IDLE || sessions.store.transcript(thread.id).count { it is TranscriptItem.UserMessage } < 2) delay(50) }
+    session.sentToAgent = null
+    delay(800)
+    val last = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.UserMessage>().lastOrNull()
+    LOG.info("j3 dev selection: opened=$opened chip='$chip' bar[$bar] payload[$shape] chipInThreadTab='$chipInTab'")
+    LOG.info("j3 dev selection sent: sent=$sent chipAfter=${held.shown(thread.id)?.let { j3.ui.files.selectionChip(it) }} message='${last?.text}' " +
+             "carries=${last?.selections?.map { j3.ui.files.selectionChip(it.path, it.startLine, it.endLine) }} agentGot[length=$sentLength head='$sentHead']")
   }
 
   /**

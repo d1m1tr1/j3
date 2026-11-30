@@ -123,6 +123,10 @@ data class ChatState(
   val notStarted: String? = null,
   /** Why a press of Start did not start the thread; null when there is nothing to say. The prompt is back in the box. */
   val startProblem: String? = null,
+  /** What is selected in a file of the thread and goes with its next message; null for none. */
+  val selection: j3.ui.files.LiveSelection? = null,
+  /** The selections the user pinned for the next message, oldest first. */
+  val pinned: List<j3.sessions.SelectionPayload> = emptyList(),
   /** The card that hands over the conversation of another thread of the project; null when there is none to offer. */
   val continueCard: StartCard? = null,
   /** The thread [continueCard] is about. */
@@ -218,7 +222,15 @@ class ChatViewModel(
   private val cloneTabs: j3.projects.CloneTabs = j3.projects.CloneTabs(),
   /** What each agent listed the last time it ran; null for a view that shows none of it. */
   private val known: j3.agents.KnownModels? = null,
+  /** What is selected in the files of the threads, and what the user pinned of it. */
+  private val selections: j3.ui.files.LiveSelections = j3.ui.files.LiveSelections.shared,
 ) {
+  /** The cross of the chip of the selection: it does not go with the next message, until the selection changes. */
+  fun dismissSelection() = selections.dismiss(threadId)
+
+  /** The cross of a pinned selection. */
+  fun unpinSelection(key: String) = selections.unpin(threadId, key)
+
   /** What `j3.json` declares for the thread, read for the folder [workDir] the thread worked in then. Off the UI thread. */
   private class Quick(val workDir: String, val scratch: Boolean, val actions: j3.actions.ProjectActions?, val stamp: String?)
   @Volatile private var quick: Quick? = null
@@ -345,6 +357,7 @@ class ChatViewModel(
     scope.launch { session.promptCapabilities.collect { refresh() } }
     scope.launch { session.canSteer.collect { refresh() } }
     scope.launch { session.startProblem.collect { refresh() } }
+    scope.launch { selections.changes.collect { refresh() } }
     if (agentsChanged != null) scope.launch {
       agentsChanged.collect {
         refresh()
@@ -645,6 +658,9 @@ class ChatViewModel(
     val taken = takeComments()
     var handed = false
     val afterwards = ArrayList<() -> Unit>()
+    // What is selected in the files of this thread, taken in the gate with the message and given back when it does not go.
+    val picked = java.util.concurrent.atomic.AtomicReference<j3.ui.files.TakenSelections?>(null)
+    val unpick = { picked.getAndSet(null)?.let { selections.giveBack(threadId, it) }; Unit }
     val passed = try {
       beforeSubmit?.invoke()
       gate.submit(seen) {
@@ -652,16 +668,20 @@ class ChatViewModel(
         if (!admit()) false
         else if (steer) {
           handed = true
+          if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId))
           // Handed to the session in the gate: a tab that closes after this has sent it, and one that closed before sends
           // nothing. The session asks the agent and waits for its answer on its own.
-          val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it })
+          val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it },
+                                         selections = picked.get()?.payloads.orEmpty(), dropped = unpick)
           // The box is emptied by whoever called; what was typed is the session's from here on and no longer a draft.
-          if (sent != j3.review.Sent.NOTHING) clearDraft()
+          if (sent != j3.review.Sent.NOTHING) clearDraft() else unpick()
           sent != j3.review.Sent.NOTHING
         }
         else {
           handed = true
-          handOver(text, attachments, taken, seen, byItself) { afterwards += it }
+          // A start nobody pressed for takes no selection with it, and neither does a command of the agent.
+          if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId))
+          handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), unpick) { afterwards += it }.also { if (!it) unpick() }
         }.also { sent ->
           // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
           if (sent) synchronized(draftLock) { leftBox = Draft(text, attachments) }
@@ -722,11 +742,15 @@ class ChatViewModel(
    * Hands the message to the session, in the gate. False when the session took nothing: the thread was settled or
    * deleted in this moment, and what was typed is the caller's to keep. File work goes to [later].
    */
-  private fun handOver(text: String, attachments: List<Attachment>, taken: j3.review.TakenComments, seen: Long, byItself: Boolean, later: (() -> Unit) -> Unit): Boolean {
+  private fun handOver(
+    text: String, attachments: List<Attachment>, taken: j3.review.TakenComments, seen: Long, byItself: Boolean,
+    picked: List<j3.sessions.SelectionPayload>, unpick: () -> Unit, later: (() -> Unit) -> Unit,
+  ): Boolean {
     // A first message whose worktree cannot be made comes back: to the draft, and to the box when there is one.
     // Asked before the message is handed over: it can come back at any moment after that.
     val firstOfProject = noThreadYet
-    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, notStarted = { _, whole -> cameBack(Draft(whole ?: text, attachments), firstOfProject) })
+    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = unpick,
+                                   notStarted = { _, whole -> unpick(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
     // itself, only the writing that was sent is cleared: words typed while it left stay.
     if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) { if (byItself) clearDraftIf(seen) else clearDraft() }
@@ -1645,6 +1669,8 @@ class ChatViewModel(
         continueCard(it, it.branch != null && (if (chosen) row?.worktree == true && row.baseBranch == it.branch else facts?.branches?.contains(it.branch) == true), chosen)
       },
       continueSource = source?.id,
+      selection = if (thread == null) null else selections.shown(threadId),
+      pinned = if (thread == null) emptyList() else selections.pinned(threadId),
       takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },
