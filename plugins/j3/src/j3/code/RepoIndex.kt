@@ -75,7 +75,7 @@ internal fun safeRelative(path: String): Boolean {
 
 /**
  * The index of one repository root: an immutable value, so a click reads one consistent state while a refresh builds
- * the next with [applyParsed]. It lives in memory only (ruling 4) and holds names and offsets, never file contents.
+ * the next with [applyParsed]. It lives in memory only (ruling 4) and holds names, offsets and declaring lines, never a file's text.
  */
 class RepoIndex private constructor(
   override val root: String,
@@ -101,7 +101,6 @@ class RepoIndex private constructor(
   ) : this(root, HashMap(entries), capped, reader, limits, parserOf, namesOf(root, entries.values), foldersOf(entries.keys))
 
   private val vendoredFiles = ConcurrentHashMap<String, Any>()
-  private val texts = ConcurrentHashMap<String, Any>()
 
   override fun file(relative: String): FileSymbols? = entries[relative]?.symbols
 
@@ -116,13 +115,10 @@ class RepoIndex private constructor(
   /** The stamp of every indexed file: what the next [indexPlan] compares the listing with. */
   fun stamps(): Map<String, FileStamp> = entries.mapValues { it.value.stamp }
 
+  /** Read anew each time: the index keeps no text of any file. */
   override fun read(relative: String): String? {
     if (relative.isEmpty() || !safeRelative(relative)) return null
-    val known = texts[relative]
-    if (known != null) return known as? String
-    val text = reader.read(relative)?.takeIf { it.length <= limits.maxFileBytes }
-    if (texts.size < MEMO_MAX) texts[relative] = text ?: NONE
-    return text
+    return reader.read(relative)?.takeIf { it.length <= limits.maxFileBytes }
   }
 
   override fun list(folder: String): List<String> = if (safeRelative(folder)) reader.list(folder) else emptyList()
@@ -162,11 +158,19 @@ class RepoIndex private constructor(
     }
     for ((name, targets) in added) names[name] = ((names[name] ?: emptyList()) + targets).sortedWith(TARGET_ORDER)
 
+    val gained = HashMap<String, ArrayList<String>>()
     val changedFolders = HashSet<String>()
-    for (path in touched) if ((path in entries) != (path in nextEntries)) changedFolders += folderOf(path)
+    for (path in touched) {
+      val was = path in entries
+      val isNow = path in nextEntries
+      if (was == isNow) continue
+      val folder = folderOf(path)
+      changedFolders += folder
+      if (isNow) gained.getOrPut(folder) { ArrayList() } += path
+    }
     for (folder in changedFolders) {
-      val here = (folders[folder] ?: emptyList()).filter { it in nextEntries }.toMutableList()
-      for (path in touched) if (path in nextEntries && path !in entries && folderOf(path) == folder) here += path
+      val here = (folders[folder] ?: emptyList()).filterTo(ArrayList()) { it in nextEntries }
+      gained[folder]?.let { here += it }
       here.sort()
       if (here.isEmpty()) folders.remove(folder) else folders[folder] = here
     }
@@ -181,7 +185,6 @@ class RepoIndex private constructor(
   private companion object {
     val NONE = Any()
     const val VENDORED_MAX = 2_000
-    const val MEMO_MAX = 256
 
     fun namesOf(root: String, entries: Collection<FileEntry>): Map<String, List<Target>> {
       val names = HashMap<String, ArrayList<Target>>()
@@ -202,7 +205,7 @@ class RepoIndex private constructor(
 
 /**
  * The index after a refresh: [parsed] files replace or join, [dropped] ones leave. The given [index] is not changed.
- * What it remembered of configuration files and vendored packages is not carried over, so those are read anew.
+ * The vendored packages it had parsed are not carried over, so those are read anew.
  */
 fun applyParsed(index: RepoIndex, parsed: List<FileEntry>, dropped: Collection<String>, capped: Boolean = index.capped): RepoIndex {
   val next = index.next(parsed, dropped)

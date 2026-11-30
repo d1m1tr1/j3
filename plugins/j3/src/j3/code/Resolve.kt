@@ -25,6 +25,8 @@ fun wordAt(text: String, offset: Int): IntRange? {
   while (first > 0 && at - first < WORD_MAX && namePart(text[first - 1])) first--
   var last = at
   while (last + 1 < text.length && last - at < WORD_MAX && namePart(text[last + 1])) last++
+  // A name longer than the bound is not a name worth looking for, and a part of it is another name.
+  if ((first > 0 && namePart(text[first - 1])) || (last + 1 < text.length && namePart(text[last + 1]))) return null
   return first..last
 }
 
@@ -82,7 +84,8 @@ private fun closer(candidate: Decl, best: Decl, at: Int): Boolean {
 
 /**
  * The answer to a click at [offset] in the file [from] of the first of [views]: the file's own scopes, then the
- * language's [rules], then every declaration of that name in the language. One certain target is [Resolution.Exact];
+ * language's [rules] (whose list keeps their order), then every declaration of that name in the language, nearest
+ * first. One certain target is [Resolution.Exact];
  * whatever is found by name alone is a list, even of one, and never opened as if it were certain.
  */
 fun resolve(views: List<IndexView>, from: String, symbols: FileSymbols, offset: Int, rules: CrossFile, limits: IndexLimits): Resolution {
@@ -97,18 +100,20 @@ fun resolve(views: List<IndexView>, from: String, symbols: FileSymbols, offset: 
     null -> {
       val found = views.flatMap { it.named(use.name) }
         .filter { sameFamily(langOf(it.relative), symbols.lang) && (use.member || it.decl.owner == null) }
-      listed(use.name, found, found.size, from, own, limits)
+      listed(use.name, found, found.size, from, own, limits, sort = true)
     }
-    is Resolution.Candidates -> listed(ruled.name, ruled.targets, ruled.total, from, own, limits)
+    is Resolution.Candidates -> listed(ruled.name, ruled.targets, ruled.total, from, own, limits, sort = false)
     else -> ruled
   }
 }
 
-private fun listed(name: String, targets: List<Target>, total: Int, from: String, own: String, limits: IndexLimits): Resolution {
+/** A list as it is shown: each place once, cut at the cap, counted whole. A language's rules order their own list; names found by name alone are ordered here. */
+private fun listed(name: String, targets: List<Target>, total: Int, from: String, own: String, limits: IndexLimits, sort: Boolean): Resolution {
   val distinct = targets.distinctBy { Triple(it.root, it.relative, it.decl.start) }
   if (distinct.isEmpty()) return Resolution.Nothing
   val count = maxOf(distinct.size, total - (targets.size - distinct.size))
-  return Resolution.Candidates(name, nearestFirst(from, distinct, own).take(limits.maxCandidates), count)
+  val ordered = if (sort) nearestFirst(from, distinct, own) else distinct
+  return Resolution.Candidates(name, ordered.take(limits.maxCandidates), count)
 }
 
 private fun folders(relative: String): List<String> = relative.split('/').dropLast(1)
@@ -141,12 +146,14 @@ fun candidatesTitle(found: Resolution.Candidates): String {
 /**
  * Where [target] is now, given the [fresh] symbols of its file read just before it is opened (ruling 8): the
  * declaration of the same name, kind and owner, the nearest to the old line when there are several; null when the
- * file no longer declares it.
+ * file no longer declares it. A local name is the same one only when its declaring line reads the same, so another
+ * function's local of that name is not taken for it.
  */
 fun relocate(target: Target, fresh: FileSymbols): Target? {
   val old = target.decl
   val found = fresh.decls
     .filter { it.name == old.name && it.kind == old.kind && it.owner == old.owner && (it.scope == null) == (old.scope == null) }
+    .filter { old.scope == null || it.head == old.head }
     .minByOrNull { abs(it.line - old.line) } ?: return null
   return Target(target.root, target.relative, found)
 }

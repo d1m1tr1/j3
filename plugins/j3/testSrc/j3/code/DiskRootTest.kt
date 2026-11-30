@@ -76,7 +76,7 @@ class DiskRootTest {
     assumeTrue(link(root.resolve("linked"), outside))
     assumeTrue(link(root.resolve("inner.go"), root.resolve("a.go")))
 
-    val listed = listDisk(root)
+    val listed = listDisk(root).files
     assertEquals(listOf("a.go" to false, "inner.go" to true, "link.go" to true, "linked" to true), listed.map { it.relative to it.link })
 
     val state = refreshDisk(root, null, parserOf, limits, now = 1)
@@ -125,7 +125,7 @@ class DiskRootTest {
     write(root, "package.json", "{}")
     write(root, "web/package.json", "{}")
     write(root, ".git/config.js", "def Git\n")
-    val listed = listDisk(root).map { it.relative }
+    val listed = listDisk(root).files.map { it.relative }
     assertEquals(listOf("package.json", "src/a.js", "web/package.json"), listed)
     val state = refreshDisk(root, null, parserOf, limits, now = 1)
     assertEquals(listOf("src/a.js"), parsed)
@@ -163,6 +163,91 @@ class DiskRootTest {
   fun `a root that is not there gives an empty index`(@TempDir dir: Path) {
     val state = refreshDisk(dir.resolve("none"), null, parserOf, limits, now = 1)
     assertEquals(emptyList<String>(), state.index.paths().toList())
-    assertEquals(emptyList<Listed>(), listDisk(dir.resolve("none")))
+    assertEquals(emptyList<Listed>(), listDisk(dir.resolve("none")).files)
+  }
+
+  @Test
+  fun `a root that is itself a link is not read`(@TempDir dir: Path) {
+    val outside = Files.createDirectories(dir.resolve("outside"))
+    write(outside, "secret.go", "def OutsideMarker\n")
+    write(outside, "sub/more.go", "def More\n")
+    val root = dir.resolve("repo")
+    assumeTrue(link(root, outside))
+    assertEquals(emptyList<Listed>(), listDisk(root).files)
+    val reader = DiskReader(root, listOf("secret.go"))
+    assertNull(reader.read("secret.go"))
+    assertEquals(emptyList<String>(), reader.list(""))
+    assertEquals(emptyList<String>(), reader.list("sub"))
+    val state = refreshListed(root, listOf(Listed("secret.go", 10, 1, false, null)), null, parserOf, limits, now = 1)
+    assertEquals(emptyList<Target>(), state.index.named("OutsideMarker"))
+  }
+
+  @Test
+  fun `a listing that was cut says so and drops nothing`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    for (name in listOf("a.go", "b.go", "c.go")) write(root, name, "def ${name.first().uppercase()}\n", 1_000)
+    val cut = listDisk(root, limit = 2)
+    assertFalse(cut.complete)
+    assertEquals(2, cut.files.size)
+    for (i in 1..30) Files.createDirectories(root.resolve("empty/d$i"))
+    assertFalse(listDisk(root, limit = 10).complete, "folders count against the limit too")
+    val whole = listDisk(root)
+    assertTrue(whole.complete)
+
+    val first = refreshDisk(root, null, parserOf, limits, now = 1)
+    assertEquals(3, first.index.paths().size)
+    val partial = refreshListed(root, whole.files.filter { it.relative != "c.go" }, first, parserOf, limits, now = 2, complete = false)
+    assertEquals(1, partial.index.named("C").size, "a file missing from a cut listing is not taken for deleted")
+    assertTrue(partial.index.capped)
+    val full = refreshListed(root, whole.files.filter { it.relative != "c.go" }, partial, parserOf, limits, now = 3, complete = true)
+    assertEquals(emptyList<Target>(), full.index.named("C"))
+    assertFalse(full.index.capped)
+  }
+
+  @Test
+  fun `a file that cannot be read keeps what was known of it and is tried again`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    write(root, "a.go", "def A\n", 1_000)
+    val first = refreshDisk(root, null, parserOf, limits, now = 1)
+    write(root, "a.go", "def A2\n", 2_000)
+    val file = root.resolve("a.go").toFile()
+    assumeTrue(file.setReadable(false) && !Files.isReadable(root.resolve("a.go")))
+    val second = try {
+      refreshDisk(root, first, parserOf, limits, now = 2)
+    }
+    finally {
+      file.setReadable(true)
+    }
+    assertEquals(1, second.index.named("A").size, "the earlier names stay while the file cannot be read")
+    Files.setLastModifiedTime(root.resolve("a.go"), FileTime.fromMillis(2_000))
+    val third = refreshDisk(root, second, parserOf, limits, now = 3)
+    assertEquals(emptyList<Target>(), third.index.named("A"))
+    assertEquals(1, third.index.named("A2").size, "read again once it can be, though its stamp did not change")
+  }
+
+  @Test
+  fun `a language without a parser does not use up the cap`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    write(root, "a.java", "def J\n")
+    write(root, "b.go", "def G\n")
+    val onlyGo: (String) -> LanguageParser? = { if (langOf(it) == Lang.GO) parser else null }
+    val state = refreshDisk(root, null, onlyGo, IndexLimits(maxFiles = 1), now = 1)
+    assertEquals(listOf("b.go"), state.index.paths().toList())
+    assertFalse(state.index.capped)
+  }
+
+  @Test
+  fun `each file is parsed as it is read, none is held back for later`(@TempDir dir: Path) {
+    val root = Files.createDirectories(dir.resolve("repo"))
+    write(root, "a.go", "def A\n")
+    write(root, "b.go", "def B\n")
+    // The parser of a.go removes b.go: a refresh that had read every text beforehand would still parse it.
+    val deleting = LanguageParser { text, name ->
+      if (name == "a.go") Files.deleteIfExists(root.resolve("b.go"))
+      parser.parse(text, name)
+    }
+    val state = refreshDisk(root, null, { deleting }, limits, now = 1)
+    assertEquals(listOf("a.go"), parsed)
+    assertEquals(emptyList<Target>(), state.index.named("B"))
   }
 }

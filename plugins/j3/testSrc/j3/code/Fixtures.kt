@@ -43,7 +43,7 @@ internal class MapReader(private val files: Map<String, String>) : RootReader {
 internal fun indexOfTexts(root: String, files: Map<String, String>, parserOf: (String) -> LanguageParser?): RepoIndex {
   val entries = LinkedHashMap<String, FileEntry>()
   for ((path, text) in files.toSortedMap()) {
-    if (skipReason(path, text.length.toLong(), false, text.take(4_000), IndexLimits()) != null) continue
+    if (skipReason(path, text.toByteArray().size.toLong(), false, text, IndexLimits()) != null) continue
     val parser = parserOf(path) ?: continue
     entries[path] = FileEntry(path, FileStamp(text.length.toLong(), 1, null), parser.parse(text, path))
   }

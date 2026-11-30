@@ -44,4 +44,24 @@ class TextDefinitionsTest {
     assertTrue(matches("Max", "a.go", "const Max = 3"))
     assertTrue(matches("a\$b", "a.js", "let a\$b = 1"), "a dollar in a name is not a pattern character")
   }
+
+  @Test
+  fun `a long line of blanks does not send a shape into endless retries`() {
+    val blanks = " ".repeat(200_000)
+    val lines = listOf("function$blanks!", "fun$blanks!", "public$blanks!", "func$blanks!", "def$blanks!", "const$blanks!", "class$blanks!", "fn$blanks!", "let$blanks!")
+    for (file in listOf("a.js", "a.ts", "a.php", "a.kt", "a.java", "a.go", "a.py", "a.rs", "a.swift", "a.unknown")) {
+      val patterns = definitionPatterns("run", file)
+      org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(4), {
+        for (line in lines) for (pattern in patterns) assertFalse(pattern.containsMatchIn(line))
+      }, file)
+    }
+  }
+
+  @Test
+  fun `a line over the cap is not searched`() {
+    val patterns = definitionPatterns("run", "a.js")
+    assertTrue(definesOn("function run() {", patterns))
+    assertFalse(definesOn("x = 1", patterns))
+    assertFalse(definesOn("function run() {" + " ".repeat(5_000), patterns))
+  }
 }

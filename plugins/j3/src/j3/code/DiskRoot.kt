@@ -16,24 +16,38 @@ import java.nio.file.attribute.BasicFileAttributes
  */
 class IndexState(val index: RepoIndex, val seenClean: Map<String, Long>, val skipped: Map<String, Skip>, val parsed: Int)
 
+/** What a walk found: [files] in the order of their paths, and whether that is all there is ([complete]) or the walk stopped at its limit. */
+class DiskListing(val files: List<Listed>, val complete: Boolean)
+
 /**
- * The files of [root] by a walk of the folder, in the order of their paths: no link is followed (a link is listed as
- * one and its target is never looked at), and no folder of dependencies or build output is entered. At most [limit]
- * entries. A listing through git (tracked and untracked files with their blob ids) gives the same shape with more in it.
+ * The files of [root] by a walk of the folder: no link is followed (a link is listed as one and its target is never
+ * looked at; a root that is itself a link is not entered), and no folder of dependencies or build output is entered.
+ * The walk stops after [limit] files or [limit] folders and then says it is not complete. A listing through git
+ * (tracked and untracked files with their blob ids) gives the same shape with more in it.
  */
-fun listDisk(root: Path, limit: Int = 200_000): List<Listed> {
+fun listDisk(root: Path, limit: Int = 200_000): DiskListing {
   val out = ArrayList<Listed>()
-  if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return out
+  if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return DiskListing(out, true)
+  var complete = true
+  var folders = 0
   try {
     Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
-      override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult =
-        if (dir != root && skippedByName(dir.fileName.toString())) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
+      override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+        if (dir != root && skippedByName(dir.fileName.toString())) return FileVisitResult.SKIP_SUBTREE
+        if (++folders > limit) {
+          complete = false
+          return FileVisitResult.TERMINATE
+        }
+        return FileVisitResult.CONTINUE
+      }
 
       override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-        if (out.size >= limit) return FileVisitResult.TERMINATE
-        if (attrs.isSymbolicLink || attrs.isRegularFile) {
-          out += Listed(relativeOf(root, file), attrs.size(), attrs.lastModifiedTime().toMillis(), attrs.isSymbolicLink, null)
+        if (!attrs.isSymbolicLink && !attrs.isRegularFile) return FileVisitResult.CONTINUE
+        if (out.size >= limit) {
+          complete = false
+          return FileVisitResult.TERMINATE
         }
+        out += Listed(relativeOf(root, file), attrs.size(), attrs.lastModifiedTime().toMillis(), attrs.isSymbolicLink, null)
         return FileVisitResult.CONTINUE
       }
 
@@ -41,20 +55,20 @@ fun listDisk(root: Path, limit: Int = 200_000): List<Listed> {
     })
   }
   catch (_: IOException) {
-    // What was listed before the failure is what there is.
+    complete = false
   }
   out.sortBy { it.relative }
-  return out
+  return DiskListing(out, complete)
 }
 
 private fun relativeOf(root: Path, file: Path): String = root.relativize(file).joinToString("/") { it.toString() }
 
 /**
  * The path of [relative] under [root] when nothing on the way is a link and it is a regular file ([file]) or a
- * folder; else null. Every step is checked, so a linked folder is not walked through either.
+ * folder; else null. Every step is checked, the root itself too, so a linked folder is not walked through either.
  */
 private fun inside(root: Path, relative: String, file: Boolean): Path? {
-  if (!safeRelative(relative)) return null
+  if (!safeRelative(relative) || Files.isSymbolicLink(root)) return null
   var at = root
   if (relative.isNotEmpty()) {
     for (part in relative.split('/')) {
@@ -75,24 +89,40 @@ class DiskReader(private val root: Path, private val listed: List<String>, priva
     if (relative.isEmpty()) return null
     val file = inside(root, relative, file = true) ?: return null
     return try {
-      if (Files.size(file) > limits.maxFileBytes) null else String(Files.readAllBytes(file), Charsets.UTF_8)
+      val cap = minOf(limits.maxFileBytes + 1, Int.MAX_VALUE - 16L).toInt()
+      // Never more than the cap, however the file grows meanwhile; the last step is opened as itself, not as a link.
+      val bytes = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(cap) }
+      if (bytes.size > limits.maxFileBytes || !stillInside(file, relative)) null else String(bytes, Charsets.UTF_8)
     }
     catch (_: IOException) {
       null
     }
   }
 
+  /**
+   * Whether [file] is still the plain path it was checked to be: a folder on the way that was swapped for a link
+   * between the check and the read shows as another real path, and what was read is thrown away.
+   */
+  private fun stillInside(file: Path, relative: String): Boolean = try {
+    val real = root.toRealPath()
+    file.toRealPath() == (if (relative.isEmpty()) real else real.resolve(relative))
+  }
+  catch (_: IOException) {
+    false
+  }
+
   override fun list(folder: String): List<String> {
     val dir = inside(root, folder, file = false) ?: return emptyList()
     return try {
-      Files.newDirectoryStream(dir).use { stream ->
-        val names = ArrayList<String>()
+      val names = Files.newDirectoryStream(dir).use { stream ->
+        val found = ArrayList<String>()
         for (entry in stream) {
-          if (names.size >= LIST_MAX) break
-          names += entry.fileName.toString()
+          if (found.size >= LIST_MAX) break
+          found += entry.fileName.toString()
         }
-        names.sorted()
+        found
       }
+      if (stillInside(dir, folder)) names.sorted() else emptyList()
     }
     catch (_: IOException) {
       emptyList()
@@ -108,15 +138,21 @@ class DiskReader(private val root: Path, private val listed: List<String>, priva
 
 /**
  * The index of [root] brought up to date from the disk: only files that are new or changed since [previous] are read
- * and parsed, each read whole at most once and never past the caps. A file that parses broken keeps the names of its
- * last clean parse for a while (ruling 9). Runs on the calling thread, which must not be the UI's.
+ * and parsed, one at a time, so no more than one file's text is held; none is read past the caps. A file that parses
+ * broken keeps the names of its last clean parse for a while (ruling 9). Runs on the calling thread, which must not be the UI's.
  */
-fun refreshDisk(root: Path, previous: IndexState?, parserOf: (String) -> LanguageParser?, limits: IndexLimits, now: Long): IndexState =
-  refreshListed(root, listDisk(root), previous, parserOf, limits, now)
+fun refreshDisk(root: Path, previous: IndexState?, parserOf: (String) -> LanguageParser?, limits: IndexLimits, now: Long): IndexState {
+  val listing = listDisk(root)
+  return refreshListed(root, listing.files, previous, parserOf, limits, now, listing.complete)
+}
 
 private val RUN_OUT = FileStamp(-1, -1, null)
 
-/** As [refreshDisk], from a listing the caller already has (git's, with blob ids). */
+/**
+ * As [refreshDisk], from a listing the caller already has (git's, with blob ids). When the listing is not [complete]
+ * a file it lacks is not taken for deleted, and the index says it is capped. A file that cannot be read keeps what
+ * was known of it and is tried again at the next refresh. Files of a language [parserOf] has no parser for do not count.
+ */
 fun refreshListed(
   root: Path,
   listed: List<Listed>,
@@ -124,6 +160,7 @@ fun refreshListed(
   parserOf: (String) -> LanguageParser?,
   limits: IndexLimits,
   now: Long,
+  complete: Boolean = true,
 ): IndexState {
   val reader = DiskReader(root, listed.map { it.relative }, limits)
   val old = previous?.index
@@ -132,21 +169,25 @@ fun refreshListed(
   val known = (old?.stamps() ?: emptyMap()).mapValues { (path, stamp) ->
     if (old?.entry(path)?.stale == true && now - (seen[path] ?: 0L) > STALE_MILLIS) RUN_OUT else stamp
   }
-  val texts = HashMap<String, String>()
-  val plan = indexPlan(listed, known, { path -> (reader.read(path) ?: "").also { texts[path] = it } }, limits)
-  val stamps = listed.associateBy({ it.relative }, { FileStamp(it.size, it.modified, it.blob) })
+  val parsable = listed.filter { it.link || langOf(it.relative) == null || parserOf(it.relative) != null }
+  val stamps = parsable.associateBy({ it.relative }, { FileStamp(it.size, it.modified, it.blob) })
   val parsed = ArrayList<FileEntry>()
-  for (path in plan.parse) {
-    val parser = parserOf(path) ?: continue
-    val text = texts.remove(path) ?: continue
-    val stamp = stamps[path] ?: continue
-    val fresh = FileEntry(path, stamp, parser.parse(text, path))
-    if (!fresh.symbols.broken) seen[path] = now
-    parsed += mergeBroken(old?.entry(path), fresh, now, seen[path])
-  }
-  val parsedPaths = parsed.mapTo(HashSet()) { it.relative }
-  val dropped = plan.drop + plan.parse.filter { it !in parsedPaths }
+  val plan = indexPlan(parsable, known, { path ->
+    val text = reader.read(path)
+    val parser = parserOf(path)
+    val stamp = stamps[path]
+    if (text != null && parser != null && stamp != null && !longLine(text, limits.maxLine) && !generatedByHead(text)) {
+      val fresh = FileEntry(path, stamp, parser.parse(text, path))
+      if (!fresh.symbols.broken) seen[path] = now
+      parsed += mergeBroken(old?.entry(path), fresh, now, seen[path])
+    }
+    text ?: ""
+  }, limits)
+  val listedPaths = if (complete) null else listed.mapTo(HashSet()) { it.relative }
+  // What the plan wanted parsed but could not be read stays as it was; what a cut listing lacks is not dropped.
+  val dropped = plan.drop.filter { listedPaths == null || it in listedPaths }
   for (path in dropped) seen.remove(path)
-  val base = old ?: RepoIndex(root.toString(), emptyMap(), plan.capped, reader, limits, parserOf)
-  return IndexState(applyParsed(base, parsed, dropped, plan.capped).withReader(reader), seen, plan.skipped, parsed.size)
+  val capped = plan.capped || !complete
+  val base = old ?: RepoIndex(root.toString(), emptyMap(), capped, reader, limits, parserOf)
+  return IndexState(applyParsed(base, parsed, dropped, capped).withReader(reader), seen, plan.skipped, parsed.size)
 }

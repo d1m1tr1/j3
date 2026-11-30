@@ -83,4 +83,31 @@ class RepoIndexTest {
     assertNull(index.read("/etc/passwd"))
     assertEquals(listOf("big.go", "y.go"), index.list("vendor/x"))
   }
+
+  @Test
+  fun `a configuration file is read each time, its text is not kept`() {
+    var reads = 0
+    val reader = object : RootReader {
+      override fun read(relative: String): String? { reads++; return "module a" }
+      override fun list(folder: String): List<String> = emptyList()
+      override fun find(fileName: String): List<String> = emptyList()
+    }
+    val index = RepoIndex("/p", emptyMap(), false, reader)
+    assertEquals("module a", index.read("go.mod"))
+    assertEquals("module a", index.read("go.mod"))
+    assertEquals(2, reads)
+  }
+
+  @Test
+  fun `many folders at once take time in proportion to their number`() {
+    val count = 40_000
+    val parsed = (1..count).map { entry("d$it/a.go", symbols(decl("N$it"))) }
+    val empty = RepoIndex("/p", emptyMap(), false)
+    val built = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(8), org.junit.jupiter.api.function.ThrowingSupplier { applyParsed(empty, parsed, emptyList()) })
+    assertEquals(count, built.paths().size)
+    assertEquals(listOf("d7/a.go"), built.inFolder("d7").toList())
+    val less = applyParsed(built, emptyList(), (1..count step 2).map { "d$it/a.go" })
+    assertEquals(emptyList<String>(), less.inFolder("d7").toList())
+    assertEquals(listOf("d8/a.go"), less.inFolder("d8").toList())
+  }
 }

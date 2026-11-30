@@ -20,6 +20,9 @@ class ResolveTest {
     assertNull(wordAt(text, -1))
     assertNull(wordAt(text, 999))
     assertNull(wordAt("", 0))
+    val long = "a".repeat(450) + "b"
+    assertNull(wordAt(long, 0), "a name too long to take whole is not taken in part")
+    assertNull(wordAt(long, 300))
   }
 
   @Test
@@ -123,20 +126,6 @@ class ResolveTest {
   }
 
   @Test
-  fun `a rule's list is ordered, cut and counted like any other`() {
-    val main = symbols(uses = listOf(Use("Get", 10, "s", true)))
-    val view = index("/p", "a/b/c.go" to main)
-    val far = Target("/p", "x/y.go", decl("Get"))
-    val near = Target("/p", "a/b/d.go", decl("Get"))
-    val rule = CrossFile { _, _, _, _ -> Resolution.Candidates("Get", listOf(far, near, far), 3) }
-    val found = resolve(listOf(view), "a/b/c.go", main, 10, rule, limits) as Resolution.Candidates
-    assertEquals(listOf("a/b/d.go", "x/y.go"), found.targets.map { it.relative }, "nearest first, the same place once")
-    assertEquals(2, found.total)
-    val none = CrossFile { _, _, _, _ -> Resolution.Candidates("Get", emptyList(), 0) }
-    assertEquals(Resolution.Nothing, resolve(listOf(view), "a/b/c.go", main, 10, none, limits))
-  }
-
-  @Test
   fun `nearest package first`() {
     val targets = listOf("x/y.go", "a/b/d.go", "a/z.go", "a/b/e/f.go").map { Target("/p", it, decl("Save")) }
     assertEquals(listOf("a/b/d.go", "a/b/e/f.go", "a/z.go", "x/y.go"), nearestFirst("a/b/c.go", targets).map { it.relative })
@@ -154,5 +143,29 @@ class ResolveTest {
     assertNull(relocate(target, symbols(decl("Save", SymbolKind.FUNCTION))))
     val twice = symbols(decl("Save", SymbolKind.METHOD, "Store", line = 2), decl("Save", SymbolKind.METHOD, "Store", line = 14))
     assertEquals(14, relocate(target, twice)?.decl?.line, "of two alike, the one nearest to where it was")
+  }
+
+  @Test
+  fun `a local that is gone is not taken for another function's local of that name`() {
+    val inF = Decl("x", SymbolKind.VARIABLE, null, 30, 3, 20..60, false, "x := load()")
+    val inG = Decl("x", SymbolKind.VARIABLE, null, 90, 8, 80..120, false, "x := other()")
+    val target = Target("/p", "a.go", inF)
+    assertNull(relocate(target, symbols(inG)))
+    val moved = inF.copy(start = 50, line = 5, scope = 40..80)
+    assertEquals(5, relocate(target, symbols(inG, moved))?.decl?.line)
+  }
+
+  @Test
+  fun `a rule's list keeps the rule's order`() {
+    val main = symbols(uses = listOf(Use("Get", 10, "s", true)))
+    val view = index("/p", "a/b/c.go" to main)
+    val far = Target("/p", "x/y.go", decl("Get"))
+    val near = Target("/p", "a/b/d.go", decl("Get"))
+    val rule = CrossFile { _, _, _, _ -> Resolution.Candidates("Get", listOf(far, near, far), 3) }
+    val found = resolve(listOf(view), "a/b/c.go", main, 10, rule, limits) as Resolution.Candidates
+    assertEquals(listOf("x/y.go", "a/b/d.go"), found.targets.map { it.relative }, "the rule knows which is nearer; the same place is listed once")
+    assertEquals(2, found.total)
+    val none = CrossFile { _, _, _, _ -> Resolution.Candidates("Get", emptyList(), 0) }
+    assertEquals(Resolution.Nothing, resolve(listOf(view), "a/b/c.go", main, 10, none, limits))
   }
 }
