@@ -245,6 +245,9 @@ class RunYourselfCards(private val store: ThreadStore) {
   /** The cards whose command this run of the app started and has not seen end. */
   private val live = HashSet<String>()
 
+  /** The result of each card that was marked as sent, with the message that carries it, by thread and card: until the card changes again. */
+  private val onWay = HashMap<String, Pair<String, RunResult>>()
+
   private fun find(threadId: String, key: String): TranscriptItem.RunYourself? =
     store.get(threadId)?.let { store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.RunYourself }
 
@@ -277,6 +280,7 @@ class RunYourselfCards(private val store: ThreadStore) {
     if (after == before) return false
     val id = "$threadId/$key"
     if (after is RunYourself.Running) live += id else live -= id
+    if (after != RunYourself.Sent) onWay.remove(id)
     store.append(threadId, withState(item, after, now))
     true
   }
@@ -293,7 +297,26 @@ class RunYourselfCards(private val store: ThreadStore) {
     if (item.run != run) return null
     live -= "$threadId/$key"
     store.append(threadId, withState(item, RunYourself.Sent, 0))
-    RunResult(item.command, item.folder, ended.exit, ended.tail, item.run)
+    val result = RunResult(item.command, item.folder, ended.exit, ended.tail, item.run)
+    // Noted before the message is made: it may wait in a queue, and leave it unsent ([leftQueue]).
+    onWay["$threadId/$key"] = runResultMessage(result.command, result.folder, result.exit, result.tail) to result
+    result
+  }
+
+  /**
+   * A waiting message with [text] left the queue of [threadId] by the user's hand, unsent. When it carried the
+   * result of a card that is marked as sent, that card has its result again. True when it did. The results on their
+   * way are kept here, for the store and not for a tab: the queue outlives the tab it was filled from, and a
+   * message can leave it in the moment it came in.
+   */
+  fun leftQueue(threadId: String, text: String): Boolean = synchronized(lock) {
+    val carried = onWay.entries.filter { (id, sent) -> id.startsWith("$threadId/") && sent.first in text }
+    var back = false
+    for ((id, sent) in carried) {
+      onWay.remove(id)
+      if (apply(threadId, id.removePrefix("$threadId/"), RunEvent.NotSent(sent.second.exit, sent.second.tail))) back = true
+    }
+    back
   }
 
   /** The cards of [threadId] that say they run, and that this run of the app did not start: each has ended, with an exit nobody knows. */

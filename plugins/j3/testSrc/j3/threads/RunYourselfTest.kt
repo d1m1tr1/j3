@@ -182,6 +182,15 @@ class RunYourselfTest {
     assertTrue(cards.apply(id, key, RunEvent.NotSent(0, "second")))
     assertEquals(RunYourself.Ended(0, "second") to 2, runState(item()) to item().run)
     assertNull(cards.takeForSend(id, "no-such-card", 2))
+    // The result is taken again and waits in the queue behind a turn. The message that carries it leaves the queue
+    // by the user's hand: the card has its result again, whichever tab the queue was shown in. Once.
+    assertEquals(2, cards.takeForSend(id, key, 2)?.run)
+    val message = runResultMessage("echo j3", "/repo", 0, "second")
+    assertFalse(cards.leftQueue(id, "another message"))
+    assertFalse(cards.leftQueue("no-such-thread", message))
+    assertTrue(cards.leftQueue(id, "Review comments:\n\n$message"))
+    assertEquals(RunYourself.Ended(0, "second"), runState(item()))
+    assertFalse(cards.leftQueue(id, message))
   }
 
   @Test
@@ -194,5 +203,8 @@ class RunYourselfTest {
     assertTrue(j3.ui.chat.runAgainOffered(RunYourself.Ended(128, "")) && j3.ui.chat.runAgainOffered(RunYourself.Ended(null, "")))
     assertFalse(j3.ui.chat.runAgainOffered(RunYourself.Ended(0, "")) || j3.ui.chat.runAgainOffered(offered))
     assertEquals("Result sent · exit 0 · ", j3.ui.chat.sentLine(0))
+    // A run that failed has its buttons in its head, as the board draws it: one that ended well has them under its lines.
+    assertTrue(j3.ui.chat.runButtonsInHead(RunYourself.Ended(128, "fatal")) && j3.ui.chat.runButtonsInHead(RunYourself.Ended(null, "")))
+    assertFalse(j3.ui.chat.runButtonsInHead(RunYourself.Ended(0, "ok")) || j3.ui.chat.runButtonsInHead(offered))
   }
 }

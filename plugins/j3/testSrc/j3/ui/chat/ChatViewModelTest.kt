@@ -25,13 +25,13 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ChatViewModelTest {
-  private class Fixture(val store: ThreadStore, val id: String, val model: ChatViewModel)
+  private class Fixture(val store: ThreadStore, val id: String, val model: ChatViewModel, val session: ThreadSession)
 
   private fun fixture(background: CoroutineScope): Fixture {
     val store = ThreadStore()
     val id = store.create("/tmp", "replay", null, "New thread").id
     val session = ThreadSession(id, store, AgentDefinitions.replay, background)
-    return Fixture(store, id, ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background).loaded())
+    return Fixture(store, id, ChatViewModel(id, store, session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background).loaded(), session)
   }
 
   @Test
@@ -58,7 +58,9 @@ class ChatViewModelTest {
       assertTrue("second" in queued.text && "Exit code: 0" in queued.text)
       assertEquals(j3.threads.RunYourself.Sent, state())
       // The user takes it out of the queue: it was not sent, and the card has its result and its buttons again.
-      f.model.removeQueued(queued.id)
+      // In a tab that was opened after the result was queued, as after the first was closed.
+      val reopened = ChatViewModel(f.id, f.store, f.session, AgentDefinitions.replay.name, AgentDefinitions.replay.modes, background).loaded()
+      reopened.removeQueued(queued.id)
       assertEquals(j3.threads.RunYourself.Ended(0, "second"), state())
       assertEquals(emptyList<String>(), f.model.await { it.queued.isEmpty() }.queued.map { it.id })
       assertTrue(f.model.sendRunResult(key, 2))

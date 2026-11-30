@@ -242,7 +242,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
           // No process is known to this terminal. One may have been made all the same and be on its way here: when it
           // arrives its end is waited for below. When none arrives in the time a start may take, there is none.
           if (entry.widget.widget.ttyConnector == null) {
-            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({ processGone() }, 2 * SHELL_START_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({ if (entry.widget.widget.ttyConnector == null) processGone() }, 2 * SHELL_START_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
           }
         }
         scope.launch {

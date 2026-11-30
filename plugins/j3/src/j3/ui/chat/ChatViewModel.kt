@@ -263,9 +263,6 @@ class ChatViewModel(
     }
   }
 
-  /** The results of cards that wait in the queue behind a turn, by the id of the message that carries each. */
-  private val queuedResults = java.util.concurrent.ConcurrentHashMap<String, Pair<String, j3.threads.RunResult>>()
-
   /**
    * `Send result`: the exit code and the last lines of the card [key] go to the agent as the user's next message,
    * through the gate every message goes through. Only this press sends them. [run] is the number of the run whose
@@ -276,23 +273,10 @@ class ChatViewModel(
    */
   fun sendRunResult(key: String, run: Int): Boolean {
     val result = runCards.takeForSend(threadId, key, run) ?: return false
-    val message = j3.threads.runResultMessage(result.command, result.folder, result.exit, result.tail)
-    val before = session.queued.value.map { it.id }.toSet()
-    if (send(message)) {
-      // It waits behind a turn: taken out of the queue there, it was not sent ([resultLeftQueue]).
-      queuedResults.keys.retainAll(session.queued.value.map { it.id }.toSet())
-      session.queued.value.lastOrNull { it.id !in before && message in it.text }?.let { queuedResults[it.id] = key to result }
-      return true
-    }
+    if (send(j3.threads.runResultMessage(result.command, result.folder, result.exit, result.tail))) return true
     // The thread took nothing: the result is there to send again.
     runCards.apply(threadId, key, j3.threads.RunEvent.NotSent(result.exit, result.tail))
     return false
-  }
-
-  /** The waiting message [id] left the queue by the user's hand, unsent: when it carried the result of a card, the card has that result again. */
-  private fun resultLeftQueue(id: String) {
-    val (key, result) = queuedResults.remove(id) ?: return
-    runCards.apply(threadId, key, j3.threads.RunEvent.NotSent(result.exit, result.tail))
   }
 
   /** The press of `Send result`, off the UI thread. */
@@ -1403,12 +1387,15 @@ class ChatViewModel(
   fun editQueued(id: String): QueuedMessage? = if (!_state.value.takesAnswers) null else session.takeQueued(id)?.also {
     // The box gets the message back: what it holds from here on is a draft, also the words that left.
     synchronized(draftLock) { leftBox = null }
-    resultLeftQueue(id)
+    // When it carried the result of a card, it was not sent: the card has its result again.
+    runCards.leftQueue(threadId, it.text)
   }
 
   fun removeQueued(id: String) {
-    // Only a message that was still waiting: one that left for the agent in this moment was sent.
-    if (session.removeQueued(id)) resultLeftQueue(id)
+    // Only a message that was still waiting: one that left for the agent in this moment was sent. When it carried
+    // the result of a card, the card has that result again.
+    val text = session.queued.value.firstOrNull { it.id == id }?.text
+    if (session.removeQueued(id) && text != null) runCards.leftQueue(threadId, text)
   }
 
   /** Removes the review comment [id]. It writes a file: off the caller's thread. */
