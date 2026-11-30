@@ -44,6 +44,10 @@ enum class J3Window(val id: String, val title: String, val anchor: Anchor, val s
       Anchor.BOTTOM -> BOTTOM_WEIGHT
     })
 
+  /** The window the boards draw right before this one on its stripe; null for the first, and in a bottom group, which the platform counts the other way. */
+  val drawnAfter: J3Window?
+    get() = if (anchor == Anchor.BOTTOM) null else entries.firstOrNull { it.anchor == anchor && it.secondary == secondary && it.order == order - 1 }
+
   companion object {
     fun of(id: String): J3Window? = entries.firstOrNull { it.id == id }
   }
@@ -98,14 +102,21 @@ fun toPlace(saved: Int?, placed: Set<String>, registered: List<String>): List<St
 }
 
 /**
- * The number in its row for each window among [registered] that shares a stripe with one that gets its place now
- * ([placedNow]) and is not placed itself: a window that comes later stands where the boards draw it, and what stood
- * there moves on. Nothing else of those windows changes: where the user put them, and whether they are open.
+ * The numbers in the row of a stripe after the window [new] came to it later than the others, whose numbers are
+ * [actual] as the user has them. It goes right behind [after], the window the boards draw before it; where that one
+ * is not on the stripe, to [fallback], its number on the boards. What stands there or behind moves one on. Only the
+ * numbers that change are given: the order the user gave the others among themselves is kept.
  */
-fun ordersBeside(placedNow: List<String>, registered: List<String>): Map<String, Int> {
-  val stripes = placedNow.mapNotNull { J3Window.of(it) }.map { it.anchor to it.secondary }.toSet()
-  return registered.filter { it !in placedNow }.mapNotNull { J3Window.of(it) }.filter { (it.anchor to it.secondary) in stripes }.associate { it.id to platformOrder(it) }
+fun insertedOrders(actual: Map<String, Int>, new: String, after: String?, fallback: Int): Map<String, Int> {
+  val at = after?.let { actual[it] }?.plus(1) ?: fallback
+  return mapOf(new to at) + actual.filter { it.key != new && it.value >= at }.mapValues { it.value + 1 }
 }
+
+/**
+ * Whether placing windows says how wide the windows of a stripe are: when the layout saved under [saved] is applied
+ * for the first time, or anew. A window that comes later is placed alone and leaves the width the user set.
+ */
+fun setsStripeWidth(saved: Int?): Boolean = needsLayout(saved)
 
 /** What is read from git and the disk about the folder of the thread in front. */
 data class FolderReads(

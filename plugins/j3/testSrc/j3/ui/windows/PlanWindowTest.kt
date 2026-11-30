@@ -65,4 +65,16 @@ class PlanWindowTest {
     assertEquals(emptyList<String>(), mono("Ticks fill in as the agent works."))
     assertEquals("Saved as docs/plans/a.md.", noteText("Saved as docs/plans/a.md.").text)
   }
+
+  @Test
+  fun `what the window holds is shown, and can be approved, only for the thread whose tab is in front`() = withTempHome {
+    val store = ThreadStore()
+    val thread = store.create("/repo", AgentDefinitions.replay.id, null, "Drop files").let { made -> store.update(made.id) { it.copy(permissionMode = PermissionMode.PLAN) }; store.get(made.id)!! }
+    val held = planFront(thread, listOf(user) + review(), AgentDefinitions.replay)!!
+    assertEquals(held, frontFor(thread.id, held))
+    // Another thread came to the front, a file, or nothing: what was read for the thread before is not this one's, also for the moment before the new one is read.
+    assertNull(frontFor("another-thread", held))
+    assertNull(frontFor(null, held))
+    assertNull(frontFor(thread.id, null))
+  }
 }

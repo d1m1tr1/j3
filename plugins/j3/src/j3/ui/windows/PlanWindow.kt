@@ -116,6 +116,12 @@ fun planFront(thread: J3Thread?, items: List<TranscriptItem>, agent: AgentDefini
 }
 
 /**
+ * What the window shows of [held] while the tab of the thread [visible] is in front: only what was read for that
+ * very thread. What was read for the thread before is not shown, and not approved, in the moment before this one's is read.
+ */
+fun frontFor(visible: String?, held: PlanFront?): PlanFront? = held?.takeIf { it.threadId == visible }
+
+/**
  * Follows the thread whose tab is in front and keeps what the Plan window shows of it ([front]). The window is on
  * its stripe only while that is something: with a file or a diff in front, with no tab, and for a thread with no
  * plan, it is not, and it holds nothing of the thread before. j3 never opens it.
@@ -132,6 +138,11 @@ internal class PlanWindowFollow(private val project: Project, private val scope:
     scope.launch {
       // The conversation changes many times a second while an agent writes; a change of the tab is followed at once.
       combine(controller.visible, sessions.store.revision.sample(PLAN_EVERY_MS).onStart { emit(0L) }) { id, _ -> id }.collectLatest { id ->
+        // Another tab came to the front: what is held is of the thread before, and goes before anything is read.
+        if (_front.value?.threadId != id) {
+          _front.value = null
+          withContext(Dispatchers.EDT) { showOnStripe() }
+        }
         val made = withContext(Dispatchers.Default) {
           val thread = id?.let { sessions.store.get(it) }
           planFront(thread, if (thread == null) emptyList() else sessions.store.peekTranscript(thread.id), thread?.let { AgentDefinitions.byId(it.agentId) })
@@ -164,9 +175,17 @@ internal class PlanWindowFactory : ToolWindowFactory, DumbAware {
     val follow = project.service<PlanWindowFollow>()
     val controller = project.service<ThreadPanelController>()
     toolWindow.addJ3ComposeTab("") {
-      val front by follow.front.collectAsState()
-      // Nothing of a thread that is no longer in front.
-      front?.let { now -> PlanWindowView(now) { key, choice, revision -> controller.answer(now.threadId, key, choice, revision) } }
+      val held by follow.front.collectAsState()
+      val visible by controller.visible.collectAsState()
+      // Nothing of a thread that is no longer in front. What is picked and pressed is one thread's: another thread starts anew.
+      frontFor(visible, held)?.let { now ->
+        androidx.compose.runtime.key(now.threadId) {
+          PlanWindowView(now) { key, choice, revision ->
+            // Asked once more at the press: the answer goes to the thread that is in front, or nowhere.
+            if (frontFor(controller.visible.value, follow.front.value)?.threadId == now.threadId) controller.answer(now.threadId, key, choice, revision)
+          }
+        }
+      }
     }
     // Beside the title, dim: `draft 1 · 0 of 4`.
     (toolWindow as? ToolWindowEx)?.setTabActions(DimTitleAction { follow.front.value?.header })
@@ -233,7 +252,7 @@ private fun PlanWindowBody(front: PlanFront, soft: Color, dim: Color, onApprove:
     ) {
       Text("When it builds", color = dim, fontSize = 12.sp)
       // The way that is picked, for this review: another review starts from its own first way.
-      var picked by remember(review.key, foot) { mutableStateOf((foot as? PlanFoot.Choose)?.chosen) }
+      var picked by remember(front.threadId, review.key, review.revision, foot) { mutableStateOf((foot as? PlanFoot.Choose)?.chosen) }
       when (foot) {
         is PlanFoot.Choose -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Text("Permissions", color = soft)
@@ -252,7 +271,7 @@ private fun PlanWindowBody(front: PlanFront, soft: Color, dim: Color, onApprove:
       }
       if (answer != null) {
         // One press for a review as it is drawn: a second one answers nothing, and says nothing either.
-        var pressed by remember(review.key, review.revision) { mutableStateOf(false) }
+        var pressed by remember(front.threadId, review.key, review.revision) { mutableStateOf(false) }
         val accent = j3.ui.shadeColor(j3.ui.J3Palette.accent)
         val shape = RoundedCornerShape(6.dp)
         Tooltip(tooltip = { Text("Approve the plan and switch to Normal mode") }) {
