@@ -25,9 +25,13 @@ class OverlayIndex(override val root: String, val base: RepoIndex, val own: Repo
 
   override fun file(relative: String): FileSymbols? = own.file(relative) ?: if (relative in shared) base.file(relative) else null
 
-  override fun named(name: String): List<Target> {
-    val mine = own.named(name).map { if (it.root == root) it else Target(root, it.relative, it.decl) }
-    val theirs = base.named(name).filter { fromBase(it.relative) }.map { Target(root, it.relative, it.decl) }
+  override fun named(name: String): List<Target> = merged(own.named(name), base.named(name))
+
+  override fun namedAnyCase(name: String): List<Target> = merged(own.namedAnyCase(name), base.namedAnyCase(name))
+
+  private fun merged(ofOwn: List<Target>, ofBase: List<Target>): List<Target> {
+    val mine = ofOwn.map { if (it.root == root) it else Target(root, it.relative, it.decl) }
+    val theirs = ofBase.filter { fromBase(it.relative) }.map { Target(root, it.relative, it.decl) }
     if (theirs.isEmpty()) return mine
     return (mine + theirs).sortedWith(compareBy({ it.relative }, { it.decl.start }))
   }

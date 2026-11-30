@@ -207,4 +207,25 @@ class TsRulesTest {
     val barrel = mapOf("barrel.ts" to "export { x } from 'external-package'\n", "use.ts" to "import { x } from './barrel'\nx\n")
     assertEquals(Resolution.Outside("external-package"), click(barrel, "use.ts", "{ x }", "x"))
   }
+
+  @Test
+  fun `require takes the require condition of a package's exports, import the import one`() {
+    val files = mapOf(
+      "node_modules/dual/package.json" to "{\"name\": \"dual\", \"exports\": {\".\": {\"import\": \"./esm.js\", \"require\": \"./cjs.js\"}}}",
+      "node_modules/dual/esm.js" to "export function make() {}\n",
+      "node_modules/dual/cjs.js" to "// the CommonJS build\nfunction make() {}\nmodule.exports = { make }\n",
+      "a.js" to "const { make } = require('dual')\nmake(1)\n",
+      "b.js" to "import { make } from 'dual'\nmake(2)\n",
+      "c.js" to "require('dual').make(3)\n",
+      "d.ts" to "import d = require('dual')\nd.make(4)\n",
+      "e.js" to "const dual = require('dual')\ndual.make(5)\n",
+      "f.js" to "const made = require('dual').make\nmade(6)\n",
+    )
+    assertEquals("node_modules/dual/cjs.js:2", place(click(files, "a.js", "make(1)", "make")))
+    assertEquals("node_modules/dual/esm.js:1", place(click(files, "b.js", "make(2)", "make")))
+    assertEquals("node_modules/dual/cjs.js:2", place(click(files, "c.js", "make(3)", "make")))
+    assertEquals("node_modules/dual/cjs.js:2", place(click(files, "d.ts", "make(4)", "make")))
+    assertEquals("node_modules/dual/cjs.js:2", place(click(files, "e.js", "make(5)", "make")))
+    assertEquals("node_modules/dual/cjs.js:2", place(click(files, "f.js", "made(6)", "made")))
+  }
 }

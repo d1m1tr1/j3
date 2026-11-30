@@ -52,3 +52,24 @@ private const val HEAD_SEARCH = 5_000
 internal fun nameStart(c: Char): Boolean = c == '_' || c == '$' || Character.isLetter(c)
 
 internal fun namePart(c: Char): Boolean = c == '_' || c == '$' || Character.isLetterOrDigit(c)
+
+/** [name] with its ASCII letters made small: how PHP compares the names of classes, functions and namespaces. Other letters stay as they are. */
+internal fun asciiLower(name: String): String {
+  var at = 0
+  while (at < name.length && name[at] !in 'A'..'Z') at++
+  if (at == name.length) return name
+  val out = StringBuilder(name.length)
+  for (c in name) out.append(if (c in 'A'..'Z') c + 32 else c)
+  return out.toString()
+}
+
+/** Whether two names are one in a language that takes no note of the case of ASCII letters. */
+internal fun sameAsciiCase(a: String, b: String): Boolean {
+  if (a.length != b.length) return false
+  for (i in a.indices) {
+    val x = a[i]
+    val y = b[i]
+    if (x != y && (if (x in 'A'..'Z') x + 32 else x) != (if (y in 'A'..'Z') y + 32 else y)) return false
+  }
+  return true
+}

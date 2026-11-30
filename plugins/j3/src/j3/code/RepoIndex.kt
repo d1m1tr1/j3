@@ -38,6 +38,12 @@ interface IndexView {
 
   fun named(name: String): List<Target>
 
+  /**
+   * As [named], whatever the case of the ASCII letters of [name] and of the declared names: for a language that
+   * takes no note of it (PHP's classes, functions and methods). A view that cannot tell gives the names as written.
+   */
+  fun namedAnyCase(name: String): List<Target> = named(name)
+
   fun paths(): Collection<String>
 
   /** The indexed files that lie directly in [folder] ("" is the root). */
@@ -107,6 +113,16 @@ class RepoIndex private constructor(
   fun entry(relative: String): FileEntry? = entries[relative]
 
   override fun named(name: String): List<Target> = byName[name] ?: emptyList()
+
+  /** The names by their small letters, made when first asked for: only a language that ignores case asks. */
+  private val byLower: Map<String, List<Target>> by lazy {
+    val folded = HashMap<String, ArrayList<Target>>()
+    for ((name, targets) in byName) folded.getOrPut(asciiLower(name)) { ArrayList() } += targets
+    for (targets in folded.values) targets.sortWith(TARGET_ORDER)
+    folded
+  }
+
+  override fun namedAnyCase(name: String): List<Target> = byLower[asciiLower(name)] ?: emptyList()
 
   override fun paths(): Collection<String> = entries.keys
 

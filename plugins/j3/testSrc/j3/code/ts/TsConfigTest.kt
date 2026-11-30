@@ -43,6 +43,13 @@ class TsConfigTest {
     assertEquals("./src/index.ts", packageEntry("{\"exports\": {\".\": {\"types\": \"./src/index.ts\", \"default\": \"./dist/i.js\"}}}", "."))
     assertEquals("./esm/i.js", packageEntry("{\"exports\": {\"import\": \"./esm/i.js\", \"require\": \"./cjs/i.js\"}}", "."))
     assertEquals("./i.js", packageEntry("{\"exports\": \"./i.js\", \"main\": \"old.js\"}", "."))
+    val dual = "{\"exports\": {\"import\": \"./esm/i.js\", \"require\": \"./cjs/i.js\", \"default\": \"./d.js\"}}"
+    assertEquals("./cjs/i.js", packageEntry(dual, ".", require = true))
+    assertEquals("./esm/i.js", packageEntry(dual, ".", require = false))
+    assertEquals("./d.js", packageEntry("{\"exports\": {\".\": {\"import\": \"./esm/i.js\", \"default\": \"./d.js\"}}}", ".", require = true))
+    assertEquals("./t.d.ts", packageEntry("{\"exports\": {\".\": {\"types\": \"./t.d.ts\", \"require\": \"./c.js\"}}}", ".", require = true))
+    assertEquals("./c/x.js", packageEntry("{\"exports\": {\"./f/*\": {\"import\": \"./e/*.js\", \"require\": \"./c/*.js\"}}}", "./f/x", require = true))
+    assertEquals("./n/c.js", packageEntry("{\"exports\": {\".\": {\"node\": {\"import\": \"./n/e.js\", \"require\": \"./n/c.js\"}}}}", ".", require = true))
     assertEquals("./n/i.js", packageEntry("{\"exports\": {\".\": {\"node\": {\"default\": \"./n/i.js\"}}}}", "."))
     assertEquals("./a.js", packageEntry("{\"exports\": {\".\": [{\"unknown\": 1}, \"./a.js\"]}}", "."))
     assertEquals("types/i.d.ts", packageEntry("{\"types\": \"types/i.d.ts\", \"module\": \"m.js\", \"main\": \"c.js\"}", "."))

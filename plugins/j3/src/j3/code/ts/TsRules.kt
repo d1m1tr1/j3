@@ -149,19 +149,21 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     view.file(path) != null || (vendoredPath(path) && path.substringAfterLast('/') in view.list(folderOf(path)))
 
   /** The module a specifier written in [file] names, when it is a file of that root. */
-  private fun moduleOf(file: Place, specifier: String): Place? {
+  private fun moduleOf(file: Place, specifier: String, required: Boolean = false): Place? {
     val view = file.view
-    val path = moduleFile(file.path, specifier, tsConfigFor(file.path, configsOf(view)), packagesOf(view), { exists(view, it) }, { view.read(it) }) ?: return null
+    val path = moduleFile(file.path, specifier, tsConfigFor(file.path, configsOf(view)), packagesOf(view), { exists(view, it) }, { view.read(it) }, required) ?: return null
     val parsed = view.file(path) ?: (if (vendoredPath(path)) view.vendored(path) else null) ?: return null
     return Place(view, path, parsed)
   }
 
   private fun missing(specifier: String): Resolution = if (relative(specifier)) Resolution.Nothing else Resolution.Outside(specifier)
 
-  /** What a file brings in under [name]: the module's specifier and the name it has there. */
-  private fun binding(file: FileSymbols, name: String): Pair<String, String>? {
+  /** What a file brings in under [name]: the module's specifier ([first]), the name it has there ([second]), and whether a `require` brought it. */
+  private class Brought(val first: String, val second: String, val required: Boolean)
+
+  private fun binding(file: FileSymbols, name: String): Brought? {
     val import = file.imports.lastOrNull { it.alias != TS_EXPORT && it.alias != TS_EXPORT_ALL && name in it.names } ?: return null
-    return import.target to import.names.getValue(name)
+    return Brought(import.target, import.names.getValue(name), import.required)
   }
 
   private fun level(file: Place, name: String): List<Found> {
@@ -187,6 +189,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
       val local = import.names[name] ?: continue
       var specifier = import.target
       var imported = local
+      var required = false
       if (specifier.isEmpty()) {
         val own = level(module, local)
         if (own.isNotEmpty()) {
@@ -197,10 +200,11 @@ private class TsContext(private val views: List<IndexView>, private val from: St
         val brought = binding(module.symbols, local) ?: continue
         specifier = brought.first
         imported = brought.second
+        required = brought.required
       }
       said = true
       if (imported == "*") continue
-      val next = moduleOf(module, specifier)
+      val next = moduleOf(module, specifier, required)
       if (next != null) out += exports(next, imported, depth + 1, seen)
       else {
         lost = true
@@ -239,8 +243,9 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     return when {
       decl.kind == SymbolKind.IMPORT -> {
         if (call) return unknown()
-        val specifier = found.symbols.imports.lastOrNull { it.alias == decl.name }?.target ?: return unknown()
-        val module = moduleOf(found, specifier)
+        val import = found.symbols.imports.lastOrNull { it.alias == decl.name } ?: return unknown()
+        val specifier = import.target
+        val module = moduleOf(found, specifier, import.required)
         if (module != null) listOf(ModuleRef(module)) else if (relative(specifier)) unknown() else listOf(OutsideRef(specifier))
       }
       isType(decl.kind) -> if (call) unknown() else listOf(TypeRef(found))
@@ -259,7 +264,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     if (local != null) return valueOf(Found(file.view, file.path, file.symbols, local), call)
     val brought = binding(file.symbols, name)
     if (brought != null) {
-      val module = moduleOf(file, brought.first) ?: return if (relative(brought.first)) unknown() else listOf(OutsideRef(brought.first))
+      val module = moduleOf(file, brought.first, brought.required) ?: return if (relative(brought.first)) unknown() else listOf(OutsideRef(brought.first))
       val found = exports(module, brought.second)
       if (found.isEmpty()) return unknown()
       return found.flatMap { valueOf(it, call) }
@@ -396,7 +401,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
       var close = before.indexOf(").")
       if (close < 0) close = before.length - 1
       val specifier = before.substring(8, maxOf(8, close))
-      val module = moduleOf(here, specifier) ?: return missing(specifier)
+      val module = moduleOf(here, specifier, required = true) ?: return missing(specifier)
       refs = listOf(ModuleRef(module))
       steps = if (close + 2 < before.length) before.substring(close + 2).split('.') else emptyList()
     }
@@ -460,7 +465,7 @@ private class TsContext(private val views: List<IndexView>, private val from: St
     if (use.name == "this") return Resolution.Nothing
     val brought = binding(symbols, use.name)
     if (brought != null) {
-      val module = moduleOf(here, brought.first) ?: return missing(brought.first)
+      val module = moduleOf(here, brought.first, brought.required) ?: return missing(brought.first)
       return exported(use.name, exports(module, brought.second))
     }
     return if (use.name in GLOBALS) Resolution.Outside(use.name) else null

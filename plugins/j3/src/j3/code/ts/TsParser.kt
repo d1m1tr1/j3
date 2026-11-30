@@ -637,7 +637,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
     if (name(j) && p(j + 1, '=')) {
       // import x = require('y')
       if (kw(j + 2, "require") && p(j + 3, '(') && string(j + 4)) {
-        imports += Import(w(j), spec(j + 4), emptyMap(), start)
+        imports += Import(w(j), spec(j + 4), emptyMap(), start, required = true)
         declare(j, SymbolKind.IMPORT, null, null, null)
         declared[j + 2] = true
       }
@@ -1134,11 +1134,11 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
         val rest = value + 4
         when {
           required && single >= 0 && (semi(rest) || rest >= n || p(rest, ',')) -> {
-            imports += Import(w(single), spec(value + 2), emptyMap(), t[i].start)
+            imports += Import(w(single), spec(value + 2), emptyMap(), t[i].start, required = true)
             kind = SymbolKind.IMPORT
           }
           required && single >= 0 && dot(rest) && ident(rest + 1) && (semi(rest + 2) || rest + 2 >= n) -> {
-            imports += Import(null, spec(value + 2), mapOf(w(single) to w(rest + 1)), t[i].start)
+            imports += Import(null, spec(value + 2), mapOf(w(single) to w(rest + 1)), t[i].start, required = true)
             brought = true
           }
           required && pattern >= 0 && p(pattern, '{') && (semi(rest) || rest >= n) -> {
@@ -1157,7 +1157,7 @@ private class TsFile(private val text: String, private val lang: Lang, jsx: Bool
               }
               else k = if (opener(k)) after(k) else k + 1
             }
-            imports += Import(null, spec(value + 2), names, t[i].start)
+            imports += Import(null, spec(value + 2), names, t[i].start, required = true)
             brought = true
           }
           single < 0 -> Unit

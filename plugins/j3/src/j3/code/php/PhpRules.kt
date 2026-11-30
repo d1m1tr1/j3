@@ -10,6 +10,7 @@ import j3.code.Resolution
 import j3.code.SymbolKind
 import j3.code.Target
 import j3.code.Use
+import j3.code.asciiLower
 import j3.code.fitsRole
 import j3.code.jsonMap
 import j3.code.jsonObject
@@ -17,6 +18,7 @@ import j3.code.jsonStrings
 import j3.code.langOf
 import j3.code.nearestFirst
 import j3.code.resolveLocal
+import j3.code.sameAsciiCase
 import j3.code.vendoredPath
 
 /** [relative] as a folder inside the folder it is written in, ending in `/` ("" is that folder itself); null when it is absolute or climbs out. */
@@ -77,7 +79,7 @@ private fun inNamespace(namespace: String?, name: String): String = if (namespac
  * gives them): a leading backslash is the full name already, `namespace\` is the namespace itself, the first part of
  * a name with backslashes may be the alias of a class's or namespace's `use`, and a single name may be brought by a
  * `use` of its [kind]. Anything else is the namespace's own. A function or constant that is not found there is
- * PHP's global one, which the rules try next.
+ * PHP's global one, which the rules try next. An alias is met in any case, as PHP has it, but a constant's only as written.
  */
 fun phpFqn(name: String, namespace: String?, uses: List<Import>, kind: SymbolKind): String {
   if (name.startsWith("\\")) return name.trimStart('\\')
@@ -85,17 +87,38 @@ fun phpFqn(name: String, namespace: String?, uses: List<Import>, kind: SymbolKin
   val cut = name.indexOf('\\')
   if (cut >= 0) {
     val first = name.substring(0, cut)
-    val alias = uses.lastOrNull { it.alias == null && first in it.names } ?: return inNamespace(namespace, name)
-    return alias.names.getValue(first) + name.substring(cut)
+    val full = broughtAs(uses, null, first, anyCase = true) ?: return inNamespace(namespace, name)
+    return full + name.substring(cut)
   }
   val wanted = when (kind) {
     SymbolKind.FUNCTION -> "function"
     SymbolKind.CONSTANT -> "const"
     else -> null
   }
-  val use = uses.lastOrNull { it.alias == wanted && name in it.names } ?: return inNamespace(namespace, name)
-  return use.names.getValue(name)
+  return broughtAs(uses, wanted, name, anyCase = kind != SymbolKind.CONSTANT) ?: inNamespace(namespace, name)
 }
+
+/** The full name the last `use` of the kind [wanted] gives the local name [local], or null. */
+private fun broughtAs(uses: List<Import>, wanted: String?, local: String, anyCase: Boolean): String? {
+  for (k in uses.indices.reversed()) {
+    val use = uses[k]
+    if (use.alias != wanted) continue
+    use.names[local]?.let { return it }
+    if (anyCase) for ((name, full) in use.names) if (sameAsciiCase(name, local)) return full
+  }
+  return null
+}
+
+/** Whether a declaration of [kind] is met by its name in any case: PHP's classes, functions and methods are, its constants and properties are not. */
+private fun anyCase(kind: SymbolKind): Boolean = kind == SymbolKind.TYPE || kind == SymbolKind.INTERFACE || kind == SymbolKind.FUNCTION || kind == SymbolKind.METHOD
+
+private fun sameName(kind: SymbolKind, declared: String, written: String): Boolean =
+  declared == written || (anyCase(kind) && sameAsciiCase(declared, written))
+
+private val BUILTIN_FUNCTIONS_LOWER: Set<String> by lazy { BUILTIN_FUNCTIONS.mapTo(HashSet()) { asciiLower(it) } }
+private val BUILTIN_CLASSES_LOWER: Set<String> by lazy { BUILTIN_CLASSES.mapTo(HashSet()) { asciiLower(it) } }
+
+private fun builtinClass(name: String): Boolean = asciiLower(name) in BUILTIN_CLASSES_LOWER
 
 private fun isType(kind: SymbolKind): Boolean = kind == SymbolKind.TYPE || kind == SymbolKind.INTERFACE
 
@@ -178,8 +201,9 @@ private val BUILTIN_CONSTANTS = setOf(
  * where the files state that (`$this`, `self`, `static`, `parent`, a stated type, `new X`, a declared result),
  * through the class's own members, then its traits, what it extends, what it implements. Where the type is not
  * stated every member of that name is listed; where the class is wholly known and has no such member, nothing is.
- * A class PHP itself brings, or one whose namespace no root holds, is said to be outside. Names are taken as
- * written: PHP's indifference to the case of a class's or function's name is not followed.
+ * A class PHP itself brings, or one whose namespace no root holds, is said to be outside. The names of classes,
+ * functions, methods and namespaces are met in any case of their ASCII letters, as PHP meets them; where two
+ * declarations differ only in that, both are listed. Constants, properties and variables are met as written.
  */
 object PhpRules : CrossFile {
   override fun targets(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Resolution? {
@@ -255,10 +279,10 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
   private fun named(name: String, namespace: String?, wanted: (SymbolKind) -> Boolean): List<Found> {
     val out = ArrayList<Found>()
     for (view in views) {
-      for (target in view.named(name)) {
-        if (langOf(target.relative) != Lang.PHP || !wanted(target.decl.kind)) continue
+      for (target in view.namedAnyCase(name)) {
+        if (langOf(target.relative) != Lang.PHP || !wanted(target.decl.kind) || !sameName(target.decl.kind, target.decl.name, name)) continue
         val file = view.file(target.relative) ?: continue
-        if (topLevel(file, target.decl) && (namespace == null || namespaceAt(file, target.decl.start) == namespace)) out += Found(view, target.relative, file, target.decl)
+        if (topLevel(file, target.decl) && (namespace == null || sameAsciiCase(namespaceAt(file, target.decl.start), namespace))) out += Found(view, target.relative, file, target.decl)
       }
     }
     return out
@@ -282,7 +306,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     for (view in views) {
       for (composer in view.find("composer.json").take(COMPOSERS_MAX)) {
         val maps = vendorMaps(view, composer.substringBeforeLast('/', ""))
-        if (maps.keys.any { it.isNotEmpty() && fqn.startsWith(it) }) vendorHolds = true
+        if (maps.keys.any { it.isNotEmpty() && fqn.startsWith(it, ignoreCase = true) }) vendorHolds = true
         val name = fqn.substringAfterLast('\\')
         val namespace = fqn.substringBeforeLast('\\', "")
         val paths = phpClassFiles(fqn, maps) { exists(view, it) }
@@ -294,7 +318,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
         for (path in paths) {
           val file = view.vendored(path) ?: continue
           for (decl in file.decls) {
-            if (decl.name == name && isType(decl.kind) && topLevel(file, decl) && namespaceAt(file, decl.start) == namespace) out += Found(view, path, file, decl)
+            if (sameAsciiCase(decl.name, name) && isType(decl.kind) && topLevel(file, decl) && sameAsciiCase(namespaceAt(file, decl.start), namespace)) out += Found(view, path, file, decl)
           }
         }
       }
@@ -340,11 +364,11 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
   /** Whether a class of the full name [fqn] would be the project's own: under a PSR-4 prefix of a root's `composer.json`, or in the clicked file's namespace. */
   private fun own(fqn: String, at: Int): Boolean {
     val namespace = fqn.substringBeforeLast('\\', "")
-    if (namespace == namespaceAt(symbols, at)) return true
+    if (sameAsciiCase(namespace, namespaceAt(symbols, at))) return true
     for (view in views) {
       for (composer in view.find("composer.json").take(COMPOSERS_MAX)) {
         val text = view.read(composer) ?: continue
-        if (psr4(text).keys.any { it.isNotEmpty() && fqn.startsWith(it) }) return true
+        if (psr4(text).keys.any { it.isNotEmpty() && fqn.startsWith(it, ignoreCase = true) }) return true
       }
     }
     return false
@@ -419,7 +443,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
           else -> implemented += decl
         }
       }
-      else if (decl.name == name && fitsRole(decl.kind, role) && !topLevel(file, decl)) own += Found(of.view, of.path, file, decl)
+      else if (sameName(decl.kind, decl.name, name) && fitsRole(decl.kind, role) && !topLevel(file, decl)) own += Found(of.view, of.path, file, decl)
     }
     if (own.isNotEmpty()) return own
     for (group in listOf(traits, extended, implemented)) {
@@ -511,7 +535,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     if (classes.isEmpty()) {
       val known = outside
       if (known == null || untyped) return every(use)
-      return if (known in BUILTIN_CLASSES || !(vendorHolds || own(known, use.start))) Resolution.Outside(known) else every(use)
+      return if (builtinClass(known) || !(vendorHolds || own(known, use.start))) Resolution.Outside(known) else every(use)
     }
     val name = use.name.removePrefix("$")
     val found = ArrayList<Found>()
@@ -535,8 +559,8 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     val name = use.name.removePrefix("$")
     val found = ArrayList<Found>()
     for (view in views) {
-      for (target in view.named(name)) {
-        if (langOf(target.relative) != Lang.PHP || target.decl.owner == null || !fitsRole(target.decl.kind, use.role)) continue
+      for (target in view.namedAnyCase(name)) {
+        if (langOf(target.relative) != Lang.PHP || target.decl.owner == null || !fitsRole(target.decl.kind, use.role) || !sameName(target.decl.kind, target.decl.name, name)) continue
         val file = view.file(target.relative) ?: continue
         if (!topLevel(file, target.decl)) found += Found(view, target.relative, file, target.decl)
       }
@@ -568,7 +592,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
         val found = callables(written, at, kind)
         if (found.isNotEmpty()) return answer(use.name, found)
         val bare = '\\' !in written
-        if (bare && written in (if (kind == SymbolKind.FUNCTION) BUILTIN_FUNCTIONS else BUILTIN_CONSTANTS)) return Resolution.Outside(written)
+        if (bare && (if (kind == SymbolKind.FUNCTION) asciiLower(written) in BUILTIN_FUNCTIONS_LOWER else written in BUILTIN_CONSTANTS)) return Resolution.Outside(written)
         if (kind == SymbolKind.CONSTANT) {
           // A bare name where the parser saw no sign of a type may still be one.
           val types = classes(phpFqn(written, namespaceAt(symbols, at), usesAt(symbols, at), SymbolKind.TYPE))
@@ -588,7 +612,7 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
         val found = parents(of)
         if (found.isNotEmpty()) return answer(written, found, !lost)
         val known = outside ?: return Resolution.Nothing
-        return if (known in BUILTIN_CLASSES || !(vendorHolds || own(known, at))) Resolution.Outside(known) else Resolution.Nothing
+        return if (builtinClass(known) || !(vendorHolds || own(known, at))) Resolution.Outside(known) else Resolution.Nothing
       }
     }
     val uses = usesAt(symbols, at)
@@ -596,10 +620,10 @@ private class PhpContext(private val views: List<IndexView>, private val from: S
     val found = classes(fqn)
     if (found.isNotEmpty()) return answer(fqn.substringAfterLast('\\'), found, !lost)
     val held = vendorHolds
-    if (fqn in BUILTIN_CLASSES) return Resolution.Outside(fqn)
-    val bare = '\\' !in written && uses.none { it.alias == null && written in it.names }
+    if (builtinClass(fqn)) return Resolution.Outside(fqn)
+    val bare = '\\' !in written && broughtAs(uses, null, written, anyCase = true) == null
     if (!bare) return if (held || own(fqn, at)) Resolution.Nothing else Resolution.Outside(fqn)
-    if (written in BUILTIN_CLASSES) return Resolution.Outside(written)
+    if (builtinClass(written)) return Resolution.Outside(written)
     // Nowhere under its own namespace: every class of that name is listed, none is opened.
     return answer(written, named(written, null, ::isType), certain = false)
   }

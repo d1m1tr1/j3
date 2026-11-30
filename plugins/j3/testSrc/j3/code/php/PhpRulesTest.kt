@@ -320,4 +320,47 @@ class PhpRulesTest {
     many["other/vendor/w/q/src/C.php"] = "<?php\nnamespace P;\nclass C {}\n"
     assertTrue(click(many, "a.php", "new parent()", "parent") !is Resolution.Exact)
   }
+
+  @Test
+  fun `class, function, method and namespace names in another case are the same names`() {
+    val files = mapOf(
+      "src/Repo.php" to "<?php\nnamespace App\\Store;\nclass Repo {\n  const LIMIT = 5;\n  public ${d}rows;\n  function save() {}\n}\nfunction slug() {}\nconst VERSION = 1;\n",
+      "a.php" to "<?php\nnamespace App\\Orders;\nuse app\\store\\REPO;\nuse function App\\Store\\Slug;\n${d}r = new repo();\n${d}r->SAVE();\nRepo::LIMIT;\nSLUG();\n\\APP\\STORE\\slug(1);\n" +
+        "new \\app\\STORE\\rEPO(2);\nSTRLEN('a');\nnew EXCEPTION();\nfunction f(REPO ${d}p) { ${d}p->Save(3); }\n",
+    )
+    assertEquals("src/Repo.php:3", place(click(files, "a.php", "new repo()", "repo")))
+    assertEquals("src/Repo.php:6", place(click(files, "a.php", "SAVE()", "SAVE")))
+    assertEquals("src/Repo.php:4", place(click(files, "a.php", "Repo::LIMIT", "LIMIT")))
+    assertEquals("src/Repo.php:8", place(click(files, "a.php", "SLUG();", "SLUG")))
+    assertEquals("src/Repo.php:8", place(click(files, "a.php", "slug(1)", "slug")))
+    assertEquals("src/Repo.php:3", place(click(files, "a.php", "rEPO(2)", "rEPO")))
+    assertEquals("src/Repo.php:6", place(click(files, "a.php", "Save(3)", "Save")))
+    assertEquals(Resolution.Outside("STRLEN"), click(files, "a.php", "STRLEN('a')", "STRLEN"))
+    assertEquals(Resolution.Outside("EXCEPTION"), click(files, "a.php", "new EXCEPTION()", "EXCEPTION"))
+    assertEquals("App\\Store\\Repo", phpFqn("repo", "App\\Orders", listOf(Import(null, "App\\Store\\Repo", mapOf("Repo" to "App\\Store\\Repo"), 0)), SymbolKind.TYPE))
+    assertEquals("App\\Store\\slug", phpFqn("SLUG", "App\\Orders", listOf(Import("function", "App\\Store\\slug", mapOf("slug" to "App\\Store\\slug"), 0)), SymbolKind.FUNCTION))
+    assertEquals("App\\Orders\\version", phpFqn("version", "App\\Orders", listOf(Import("const", "App\\Store\\VERSION", mapOf("VERSION" to "App\\Store\\VERSION"), 0)), SymbolKind.CONSTANT))
+  }
+
+  @Test
+  fun `constants and variables keep their case, and two names that differ only in case are a list`() {
+    val files = mapOf(
+      "src/Repo.php" to "<?php\nnamespace App\\Store;\nclass Repo {\n  const LIMIT = 5;\n  public ${d}rows;\n  function save() {}\n}\nconst VERSION = 1;\n",
+      "a.php" to "<?php\nnamespace App\\Orders;\nuse App\\Store\\Repo;\nuse const App\\Store\\version;\n${d}r = new Repo();\n${d}r->ROWS;\nRepo::limit;\nversion;\n\\App\\Store\\version;\n\\app\\store\\VERSION;\n",
+      "x/Foo.php" to "<?php\nnamespace N;\nclass Foo { function Run() {} }\nfunction go() {}\n",
+      "y/foo.php" to "<?php\nnamespace n;\nclass foo { function run() {} }\nfunction GO() {}\n",
+      "b.php" to "<?php\nnew \\N\\Foo(1);\n\\N\\go(2);\n",
+      "c.php" to "<?php\nclass A { function m() {} }\nclass B { function m() {} function M2() {} function m2() {} }\n${d}a = new A;\n${d}A = new B;\n${d}a->m(1);\n${d}A->m(2);\n${d}A->M2(3);\n",
+    )
+    assertTrue(click(files, "a.php", "ROWS;", "ROWS") !is Resolution.Exact)
+    assertTrue(click(files, "a.php", "Repo::limit", "limit") !is Resolution.Exact)
+    assertTrue(click(files, "a.php", "version;\n\\App", "version") !is Resolution.Exact)
+    assertTrue(click(files, "a.php", "\\App\\Store\\version", "version") !is Resolution.Exact)
+    assertEquals("src/Repo.php:8", place(click(files, "a.php", "\\app\\store\\VERSION", "VERSION")), "a constant's namespace is in any case, its own name is not")
+    assertEquals(2, (click(files, "b.php", "Foo(1)", "Foo") as Resolution.Candidates).total)
+    assertEquals(2, (click(files, "b.php", "go(2)", "go") as Resolution.Candidates).total)
+    assertEquals("c.php:2", place(click(files, "c.php", "m(1)", "m")))
+    assertEquals("c.php:3", place(click(files, "c.php", "m(2)", "m")))
+    assertEquals(2, (click(files, "c.php", "M2(3)", "M2") as Resolution.Candidates).total)
+  }
 }

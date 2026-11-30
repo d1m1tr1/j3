@@ -64,8 +64,11 @@ internal fun fitsRole(kind: SymbolKind, role: SymbolKind?): Boolean = when (role
   else -> kind == role
 }
 
-/** One import: where it points ([target], as written), under which [alias], and which [names] it brings (local to imported). */
-data class Import(val alias: String?, val target: String, val names: Map<String, String>, val start: Int)
+/**
+ * One import: where it points ([target], as written), under which [alias], and which [names] it brings (local to
+ * imported). [required] says it is a CommonJS `require`, which finds a package's file by other conditions than `import`.
+ */
+data class Import(val alias: String?, val target: String, val names: Map<String, String>, val start: Int, val required: Boolean = false)
 
 /**
  * What a parser found in one file. [unit] is the language's unit of the file (the Go package, the PHP namespace).

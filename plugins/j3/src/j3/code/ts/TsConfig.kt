@@ -115,11 +115,14 @@ fun tsConfigFor(file: String, configs: Map<String, TsPaths>): TsPaths? {
 
 private val CONDITIONS = listOf("types", "import", "default", "require", "node", "browser", "module")
 
-private fun condition(value: Any?, depth: Int): String? = when {
+/** What a `require` takes: its own condition before the general one, and what is said for `import` only when nothing else is there. */
+private val REQUIRE_CONDITIONS = listOf("types", "require", "default", "node", "browser", "module", "import")
+
+private fun condition(value: Any?, depth: Int, order: List<String>): String? = when {
   depth > 8 -> null
   value is String -> value
-  value is List<*> -> value.take(TARGETS_MAX).firstNotNullOfOrNull { condition(it, depth + 1) }
-  value is Map<*, *> -> CONDITIONS.firstNotNullOfOrNull { name -> if (name in value) condition(value[name], depth + 1) else null }
+  value is List<*> -> value.take(TARGETS_MAX).firstNotNullOfOrNull { condition(it, depth + 1, order) }
+  value is Map<*, *> -> order.firstNotNullOfOrNull { name -> if (name in value) condition(value[name], depth + 1, order) else null }
   else -> null
 }
 
@@ -127,16 +130,18 @@ private fun condition(value: Any?, depth: Int): String? = when {
  * The file a `package.json` gives for [subpath] (`.` for the package itself, `./feature/x` for a path into it), as
  * written there: through `exports` (a string, the subpaths, one `*`, the conditions `types`, `import`, `default`
  * and their like), else `types`, `module`, `main`. With `exports`, a subpath that is not exported is null; without,
- * a path into the package is that path.
+ * a path into the package is that path. For a CommonJS `require` ([require]) the condition `require` comes before
+ * `default`, and `import` last; the fields outside `exports` are then `types`, `main`, `module`.
  */
-fun packageEntry(packageJson: String, subpath: String): String? {
+fun packageEntry(packageJson: String, subpath: String, require: Boolean = false): String? {
   val root = jsonObject(packageJson) ?: return null
+  val order = if (require) REQUIRE_CONDITIONS else CONDITIONS
   if ("exports" in root) {
     val exports = root["exports"]
     val keyed = exports is Map<*, *> && exports.keys.any { it is String && it.startsWith(".") }
-    if (!keyed) return if (subpath == ".") condition(exports, 0) else null
+    if (!keyed) return if (subpath == ".") condition(exports, 0, order) else null
     val map = exports as Map<*, *>
-    if (subpath in map) return condition(map[subpath], 0)
+    if (subpath in map) return condition(map[subpath], 0, order)
     var best: String? = null
     var bestPrefix = -1
     var count = 0
@@ -147,14 +152,15 @@ fun packageEntry(packageJson: String, subpath: String): String? {
       val prefix = key.substring(0, star)
       val suffix = key.substring(star + 1)
       if (subpath.length < prefix.length + suffix.length || !subpath.startsWith(prefix) || !subpath.endsWith(suffix) || prefix.length <= bestPrefix) continue
-      val target = condition(value, 0) ?: continue
+      val target = condition(value, 0, order) ?: continue
       best = target.replace("*", subpath.substring(prefix.length, subpath.length - suffix.length))
       bestPrefix = prefix.length
     }
     return best
   }
   if (subpath != ".") return subpath
-  return listOf("types", "typings", "module", "main").firstNotNullOfOrNull { root[it] as? String }
+  val fields = if (require) listOf("types", "typings", "main", "module") else listOf("types", "typings", "module", "main")
+  return fields.firstNotNullOfOrNull { root[it] as? String }
 }
 
 private fun segmentFits(pattern: String, name: String): Boolean {
@@ -204,10 +210,10 @@ private fun probe(path: String, exists: (String) -> Boolean): String? {
 }
 
 /** The file of [subpath] of the package in [folder], through its `package.json` when [read] gives one. */
-private fun inPackage(folder: String, subpath: String, exists: (String) -> Boolean, read: (String) -> String?): String? {
+private fun inPackage(folder: String, subpath: String, exists: (String) -> Boolean, read: (String) -> String?, require: Boolean): String? {
   val text = read("$folder/package.json")
   if (text != null) {
-    val entry = packageEntry(text, subpath)
+    val entry = packageEntry(text, subpath, require)
     if (entry != null) joinInside(folder, entry)?.let { inside -> probe(inside, exists)?.let { return it } }
     if (jsonObject(text)?.containsKey("exports") == true) return null
   }
@@ -219,7 +225,8 @@ private fun inPackage(folder: String, subpath: String, exists: (String) -> Boole
  * of the root. Tried in order: a relative path; the `paths` and the base folder of [config] (as [tsConfigFor] gives
  * it); a package of the root by its name ([packages]: name to folder); `node_modules/<name>` in the folders above
  * [from] (ruling 6). [exists] says whether a path is a file of the root and [read] gives a `package.json`'s text;
- * both answer only inside the root, so nothing found here lies outside it.
+ * both answer only inside the root, so nothing found here lies outside it. [require] says the specifier stands in a
+ * CommonJS `require`, which reads a package's `exports` in its own order.
  */
 fun moduleFile(
   from: String,
@@ -228,6 +235,7 @@ fun moduleFile(
   packages: Map<String, String>,
   exists: (String) -> Boolean,
   read: (String) -> String? = { null },
+  require: Boolean = false,
 ): String? {
   if (specifier.isEmpty() || specifier.length > 500 || specifier.startsWith("/") || specifier.indexOf('\\') >= 0) return null
   val folder = folderOf(from)
@@ -267,11 +275,11 @@ fun moduleFile(
   val name = parts.take(nameParts).joinToString("/")
   val subpath = if (parts.size == nameParts) "." else "./" + parts.drop(nameParts).joinToString("/")
   val own = packages[name]
-  if (own != null) return inPackage(own, subpath, exists, read)
+  if (own != null) return inPackage(own, subpath, exists, read, require)
   var above = folder
   while (true) {
     val home = if (above.isEmpty()) "node_modules/$name" else "$above/node_modules/$name"
-    if (exists("$home/package.json")) inPackage(home, subpath, exists, read)?.let { return it }
+    if (exists("$home/package.json")) inPackage(home, subpath, exists, read, require)?.let { return it }
     else if (subpath != ".") probe("$home/${subpath.substring(2)}", exists)?.let { return it }
     else probe(home, exists)?.let { return it }
     if (above.isEmpty()) return null
