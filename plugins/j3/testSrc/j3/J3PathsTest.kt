@@ -79,6 +79,18 @@ class J3PathsTest {
     val thrown = assertThrows(IllegalStateException::class.java) { j3.worktrees.worktreesRoot("~/.j3/worktrees") }
     assertEquals("j3.home is not set in a test", thrown.message)
     assertThrows(IllegalStateException::class.java) { j3.worktrees.worktreesRoot(System.getProperty("user.home") + "/.j3/trees") }
+    // Also by a link and two dots after it: looked at as it is written, before the two dots are taken out.
+    val elsewhere = Files.createTempDirectory("j3-elsewhere").toRealPath()
+    try {
+      val user = Files.createDirectories(elsewhere.resolve("user"))
+      val link = Files.createSymbolicLink(elsewhere.resolve("link"), Files.createDirectories(user.resolve(".j3/child")))
+      assertThrows(IllegalStateException::class.java) { j3.worktrees.worktreesRootFor("$link/../worktrees", user.toString(), test = true) }
+      assertEquals(elsewhere.resolve("trees"), j3.worktrees.worktreesRootFor("$elsewhere/x/../trees", user.toString(), test = true))
+      assertEquals(user.resolve("trees"), j3.worktrees.worktreesRootFor("~/trees", user.toString(), test = true))
+    }
+    finally {
+      elsewhere.toFile().deleteRecursively()
+    }
     // Outside tests the setting is taken as it is, and nothing is looked at.
     assertEquals(Path.of("/Users/u/.j3/worktrees"), J3Paths.checked(Path.of("/Users/u/.j3/worktrees"), "/Users/u", test = false))
     assertEquals(SuiteHome.dir.resolve("worktrees"), j3.worktrees.worktreesRoot(null))
