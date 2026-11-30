@@ -1715,7 +1715,9 @@ class ThreadSession(
    * Answers an open question of the agent's. Null [answers] dismiss it: the agent is told that nobody answered.
    * Does nothing for a question that is no longer open, so it is answered once and never after its turn.
    */
-  suspend fun answerQuestion(key: String, answers: Map<String, List<String>>?): Boolean = answerQuestionIf(key, answers) { true }
+  suspend fun answerQuestion(key: String, answers: Map<String, List<String>>?): Boolean =
+    // After an `Answer and build` that is under way, never in the middle of it: there the thread shows a mode the agent may not be in yet.
+    selectionOrder.withLock { answerQuestionIf(key, answers) { true } }
 
   /**
    * [answerQuestion], when [allowed] says yes under the gate answers are given under: asked there, so that what it
@@ -1770,21 +1772,26 @@ class ThreadSession(
     _buildRefused.value = null
     val after = thread.modeBeforePlan?.takeIf { it != PermissionMode.PLAN } ?: PermissionMode.SUPERVISED
     var answered = false
+    var wrote: Long? = null
     try {
       // The one way a mode is written, and the agent is told its own matching mode there. A refusal is this step's to say.
-      select(after, quietRefusal = true)
+      // What else waits is not decided under the new mode yet: not before the agent has taken it and has its answer.
+      wrote = select(after, quietRefusal = true, decideOpen = false)
       val told = modeTold
       // Asked once more where the answer goes: the thread shows the mode, the agent took it, nothing told it another
       // mode since, and no Stop came. Nor was the mode written again since the agent took it: by the agent itself,
-      // or by an answer to a plan.
-      answered = answerQuestionIf(key, answers) {
-        !stopRequested && store.get(threadId)?.permissionMode == after && told != null && told.mode == after && told.taken && modeTold === told &&
-        modeLock.withLock { modeRevision == told.revision }
+      // or by an answer to a plan. Not cut off between the agent having the answer and this knowing so.
+      answered = withContext(NonCancellable) {
+        answerQuestionIf(key, answers) {
+          !stopRequested && store.get(threadId)?.permissionMode == after && told != null && told.mode == after && told.taken && modeTold === told &&
+          modeLock.withLock { modeRevision == told.revision }
+        }
       }
+      if (answered) connection?.let { answerWhatTheModeCovers(it) }
     }
     finally {
       // Also when this was cut off: a thread that left Plan mode for an answer that did not go is not left there.
-      if (!answered) withContext(NonCancellable) { backToPlan(key, after, thread.modeBeforePlan) }
+      if (!answered) withContext(NonCancellable) { backToPlan(key, wrote, thread.modeBeforePlan) }
     }
   }
 
@@ -1792,43 +1799,54 @@ class ThreadSession(
   fun answerAndBuildInSession(key: String, answers: Map<String, List<String>>): Job = scope.launch { answerAndBuild(key, answers) }
 
   /**
-   * `Answer and build` did not answer the question [key]: the thread, which went to [after] for it, plans again, with
-   * [before] as its mode from before, and so does the agent. An agent that refused [after] is in its plan mode
-   * still and is told nothing. A mode that somebody else wrote meanwhile stands. Call under [selectionOrder].
+   * `Answer and build` did not answer the question [key]: the thread, whose mode it wrote as the writing [wrote],
+   * plans again, with [before] as its mode from before, and so does the agent. An agent that refused the mode is in
+   * its plan mode still and is told nothing. A mode that somebody else wrote meanwhile stands, also the same mode:
+   * it is theirs. Call under [selectionOrder].
    */
-  private suspend fun backToPlan(key: String, after: PermissionMode, before: PermissionMode?) {
+  private suspend fun backToPlan(key: String, wrote: Long?, before: PermissionMode?) {
     val written = modeLock.withLock {
-      if (store.get(threadId)?.permissionMode != after) return@withLock null
+      if (wrote == null || modeRevision != wrote) return@withLock null
       modeRevision++
       store.update(threadId) { it.copy(permissionMode = PermissionMode.PLAN, modeBeforePlan = before) }
       modeRevision
     }
     if (written != null) {
       val told = modeTold
-      if (told != null && told.mode == after && !told.taken) modeTold = ModeTold(PermissionMode.PLAN, taken = true, revision = written)
+      if (told != null && told.revision == wrote && !told.taken) modeTold = ModeTold(PermissionMode.PLAN, taken = true, revision = written)
       else connection?.let { applyMode(it, atStart = false) }
     }
-    if (openQuestions.containsKey(key)) _buildRefused.value = BuildRefused(key, BUILD_REFUSED)
+    // In one step with an answer or a close of the question: a question that is gone gets no line.
+    answerGate.withLock { if (openQuestions.containsKey(key)) _buildRefused.value = BuildRefused(key, BUILD_REFUSED) }
   }
 
   /**
    * Changes how much the agent may do without asking. Takes effect at once: the agent is switched to its own matching
    * mode if it has one, and requests that are already waiting are decided again under the new mode.
    */
-  suspend fun selectPermissionMode(mode: PermissionMode) = selectionOrder.withLock { select(mode, quietRefusal = false) }
+  suspend fun selectPermissionMode(mode: PermissionMode) {
+    selectionOrder.withLock { select(mode, quietRefusal = false) }
+  }
 
-  /** Call under [selectionOrder]. With [quietRefusal] an agent that does not take the mode is the caller's to deal with: nothing is said, and the mode stays written. */
-  private suspend fun select(mode: PermissionMode, quietRefusal: Boolean) {
-    modeLock.withLock {
+  /**
+   * Call under [selectionOrder]. Gives the writing of the mode, null when nothing was written. With [quietRefusal]
+   * an agent that does not take the mode is the caller's to deal with: nothing is said, the mode stays written, and
+   * nothing that waits is decided under it. Without [decideOpen] the agent is told the mode and what waits is left
+   * for the caller to decide.
+   */
+  private suspend fun select(mode: PermissionMode, quietRefusal: Boolean, decideOpen: Boolean = true): Long? {
+    val wrote = modeLock.withLock {
       // An agent the user added takes only a mode its session has. Ahead of a session only a mode is taken back.
       if (agent.learnsModes) {
         val reported = _reportedModes.value
-        if (if (reported == null) mode != PermissionMode.SUPERVISED else mode !in reported.ids) return
+        if (if (reported == null) mode != PermissionMode.SUPERVISED else mode !in reported.ids) return null
       }
       modeRevision++
       store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
+      modeRevision
     }
-    connection?.let { applyMode(it, atStart = false, quietRefusal = quietRefusal) }
+    connection?.let { if (decideOpen) applyMode(it, atStart = false, quietRefusal = quietRefusal) else switchAgentMode(it, atStart = false, quietRefusal = quietRefusal) }
+    return wrote
   }
 
   /**
@@ -1879,7 +1897,7 @@ class ThreadSession(
       // The mode was written again meanwhile: what the agent said about the older one no longer counts.
       if (modeLock.withLock { modeRevision != revision }) continue
       // Who asked for the mode puts the thread back themselves and says so ([answerAndBuild]).
-      if (!switched && quietRefusal) return true
+      if (!switched && quietRefusal) return false
       // Not for Supervised itself: there is no stricter mode to fall back to, and the notice below says what holds.
       if (!switched && agent.learnsModes && !atStart && mode != PermissionMode.SUPERVISED) {
         // Nothing but its session says which mode this agent is in. The thread does not keep a mode the agent
