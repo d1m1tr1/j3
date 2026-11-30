@@ -313,7 +313,8 @@ internal object StartFromSeen {
  */
 @Composable
 internal fun StartFrom(state: ChatState, model: ChatViewModel) {
-  val cards = listOfNotNull(state.continueCard?.let { it to { model.toggleContinue(); Unit } })
+  // One card to continue a thread, and up to two prompts used before.
+  val cards = listOfNotNull(state.continueCard?.let { it to { model.toggleContinue(state.continueSource); Unit } }) + state.recent.map { (card, text) -> card to { model.useRecent(text) } }
   androidx.compose.runtime.SideEffect { StartFromSeen.at[model.threadId] = cards.map { it.first } }
   if (cards.isEmpty()) return
   StartFromCards(cards)

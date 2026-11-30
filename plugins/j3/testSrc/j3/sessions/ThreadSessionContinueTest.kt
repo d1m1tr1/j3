@@ -26,12 +26,18 @@ class ThreadSessionContinueTest {
     fun notices() = store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
   }
 
-  private fun fixture(background: CoroutineScope, project: String = "/tmp", manager: WorktreeManager = WorktreeManager(), worktreeFrom: String? = null): Fixture {
+  private fun fixture(background: CoroutineScope, project: String = "/tmp", manager: WorktreeManager = WorktreeManager(), worktreeFrom: String? = null, failFirst: Boolean = false): Fixture {
     val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+    val lost = java.util.concurrent.atomic.AtomicBoolean(false)
     val fake = AgentDefinition("fake", "Fake") {
       object : AgentConnection {
         override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
-        override fun prompt(text: String) = flow { prompts += text; emit(AgentEvent.TurnEnded("end_turn")) }
+        override fun prompt(text: String) = flow {
+          // The agent goes away before it has the message.
+          if (failFirst && lost.compareAndSet(false, true)) throw IllegalStateException("the agent ended")
+          prompts += text
+          emit(AgentEvent.TurnEnded("end_turn"))
+        }
         override suspend fun answerPermission(requestId: String, choiceId: String?) {}
         override suspend fun selectModel(modelId: String) {}
         override suspend fun selectEffort(effortId: String) {}
@@ -119,6 +125,38 @@ class ThreadSessionContinueTest {
       assertEquals("j3/add-drag-and-drop", f.thread().branch)
       assertEquals(handed("j3/paste-fix") + "\n\nAdd drag and drop", f.prompts.single())
       assertEquals("Add drag and drop", f.thread().title)
+    }
+  }
+
+  @Test
+  fun `a thread that left the project, and the thread itself, are not continued - nothing is sent and the thread says so`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background)
+      f.store.update(f.source) { it.copy(projectPath = "/tmp/elsewhere") }
+      runCatching { f.session.send("now add drag and drop") }
+      assertTrue(f.prompts.isEmpty() && f.store.transcript(f.id).isEmpty(), "${f.prompts}")
+      assertEquals(continueGone("Fix paste into composer"), f.session.startProblem.value)
+      assertNull(f.thread().continues)
+      // Its own conversation is none to hand over either.
+      f.store.update(f.id) { it.copy(continues = f.id, continuesTitle = "New thread") }
+      f.session.send("now add drag and drop")
+      assertTrue(f.prompts.isEmpty(), "${f.prompts}")
+      assertEquals(continueGone("New thread"), f.session.startProblem.value)
+    }
+  }
+
+  @Test
+  fun `a conversation that did not reach the agent is not said to be given, and goes with the next message`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background, failFirst = true)
+      runCatching { f.session.send("now add drag and drop") }
+      assertTrue(f.prompts.isEmpty())
+      assertEquals(f.source, f.thread().continues)
+      assertTrue(f.notices().none { "was given the conversation" in it }, "${f.notices()}")
+      f.session.send("again")
+      assertEquals(handed() + "\n\nagain", f.prompts.single())
+      assertNull(f.thread().continues)
+      assertEquals(1, f.notices().count { "was given the conversation" in it })
     }
   }
 }

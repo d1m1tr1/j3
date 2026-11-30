@@ -125,6 +125,10 @@ data class ChatState(
   val startProblem: String? = null,
   /** The card that hands over the conversation of another thread of the project; null when there is none to offer. */
   val continueCard: StartCard? = null,
+  /** The thread [continueCard] is about. */
+  val continueSource: String? = null,
+  /** The prompts of the project that are offered again under the box, each with its card. */
+  val recent: List<Pair<StartCard, String>> = emptyList(),
   /** [models] and [efforts] are what the agent listed the last time it ran: its session has not started and listed none. */
   val modelsKept: Boolean = false,
 ) {
@@ -230,6 +234,10 @@ class ChatViewModel(
     val unread: Boolean = false,
   )
   @Volatile private var rowFacts: RowFacts? = null
+
+  /** The first prompts of the threads of the project [firstsOf], as they were typed: read off the UI thread ([loadFirsts]). */
+  @Volatile private var firsts: List<FirstPrompt> = emptyList()
+  @Volatile private var firstsOf: String? = null
 
   /** What the agent with this id listed the last time it ran, as far as it was read: off the UI thread ([loadKnown]). */
   @Volatile private var knownNow: KnownOf? = null
@@ -357,6 +365,8 @@ class ChatViewModel(
       loadRowFacts()
       tidyRow()
       decideFirstSteps()
+      refresh()
+      loadFirsts()
       refresh()
     }
     // The folder can be added again while this tab is open: the line then says that add.
@@ -814,6 +824,8 @@ class ChatViewModel(
       draftWriteWaiting = true
     }
     wroteOn()
+    // A prompt that is in the box is not offered under it.
+    if (firsts.isNotEmpty() && _state.value.newThread?.locked == false) scope.launch { refresh() }
     scope.launch(Dispatchers.IO) {
       delay(DRAFT_WRITE_MS)
       val (number, newest) = synchronized(draftLock) {
@@ -1099,6 +1111,11 @@ class ChatViewModel(
     refresh()
     // Outside the session's hold: whoever listens may take its time.
     if (store.get(threadId)?.projectPath != seen.projectPath) try { projectChanged() } catch (_: Exception) {}
+    // Another project has prompts of its own.
+    if (store.get(threadId)?.projectPath != firstsOf) {
+      loadFirsts()
+      refresh()
+    }
   }
 
   /**
@@ -1162,6 +1179,34 @@ class ChatViewModel(
     else RowChange({ if (it.wantsWorktree) it.copy(baseBranch = branch) else null })
   }
 
+  /**
+   * Reads the first message of the [RECENT_THREADS] newest threads of the project that have begun, for the prompts
+   * that are offered again. Only what was typed: the review comments in front of a message are not part of it, and
+   * an attachment is not read. A thread without a project is offered none. It reads transcripts: on [rowQueue].
+   */
+  private fun loadFirsts() {
+    val thread = store.get(threadId) ?: return
+    val facts = rowFacts?.takeIf { it.path == thread.projectPath }
+    val project = thread.projectPath.trimEnd('/')
+    val found = if (facts == null || facts.scratch || hasMessages(thread, store.transcript(threadId))) emptyList() else {
+      store.list().asSequence()
+        .filter { it.id != threadId && it.projectPath.trimEnd('/') == project && j3.projects.threadStarted(it) }
+        .sortedByDescending { it.createdAt }.take(RECENT_THREADS).toList()
+        .mapNotNull { other ->
+          // A transcript that cannot be read gives no prompt.
+          val first = try { visibleItems(store.peekTranscript(other.id)).firstOrNull { it is TranscriptItem.UserMessage && !it.steer } as? TranscriptItem.UserMessage } catch (_: Exception) { null }
+          first?.let { FirstPrompt(typedPart(it.text), other.createdAt) }
+        }
+    }
+    firstsOf = thread.projectPath
+    firsts = found
+  }
+
+  /** A press of a card `Recent: …`: the prompt goes into the box, as its text when the box is empty and at the caret otherwise. Nothing is sent. */
+  fun useRecent(text: String) {
+    ComposerRequests.prompt(threadId, text)
+  }
+
   /** A thread has a message when it has ever begun to work: asked of the store's memory only. */
   private fun hasBegun(id: String): Boolean = store.get(id)?.let { j3.projects.threadStarted(it) } == true
 
@@ -1170,10 +1215,11 @@ class ChatViewModel(
    * names, in a new worktree from that thread's branch while the repository has it. A press of the chosen card takes
    * the conversation back and leaves the row as it is. Nothing is sent to an agent.
    */
-  fun toggleContinue() = changeRow { thread ->
+  fun toggleContinue(shown: String? = _state.value.continueSource) = changeRow { thread ->
     if (thread.continues != null) RowChange({ it.copy(continues = null, continuesTitle = null) })
     else {
-      val source = continueCandidate(store.list(), thread, ::hasBegun) ?: return@changeRow null
+      // The thread the card named at the press, if it is still one to continue: never another that came up since.
+      val source = shown?.let { store.get(it) }?.takeIf { it.id == continueCandidate(listOf(it), thread, ::hasBegun)?.id } ?: return@changeRow null
       val branch = source.branch?.takeIf { runCatching { worktrees.branchExists(thread.projectPath, it) }.getOrDefault(false) }
       RowChange({
         val continued = it.copy(continues = source.id, continuesTitle = source.title)
@@ -1584,7 +1630,14 @@ class ChatViewModel(
       continueLabel = thread?.let { continueLabel(it) },
       agentNames = if (agents.isEmpty()) agentNames else agents.map { it.name },
       newThread = row,
-      continueCard = source?.let { continueCard(it, it.branch != null && facts?.branches?.contains(it.branch) == true, chosen = thread?.continues == it.id) },
+      recent = if (thread == null || row?.locked != false || first != null || firstsOf != thread.projectPath) emptyList()
+               else System.currentTimeMillis().let { at -> recentPrompts(firsts, draftNow().second?.text.orEmpty(), at).map { recentCard(it, at) to it.text } },
+      // A chosen card names the branch only while the row starts the worktree from it.
+      continueCard = source?.let {
+        val chosen = thread?.continues == it.id
+        continueCard(it, it.branch != null && (if (chosen) row?.worktree == true && row.baseBranch == it.branch else facts?.branches?.contains(it.branch) == true), chosen)
+      },
+      continueSource = source?.id,
       takes = session.promptCapabilities.value ?: PromptCapabilities(images = true),
       filesListing = synchronized(fileLock) { filesLoading && fileList == null },
       filesRevision = synchronized(fileLock) { filesRevision },

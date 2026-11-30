@@ -318,6 +318,7 @@ internal class DevCommands : ProjectActivity {
           "new-form" -> newForm(project)
           "picker" -> picker(project)
           "continue" -> continueThread(project)
+          "recent" -> recent(project)
           "selects" -> selects(project)
           "queue-edit" -> queueEdit(project)
           "steer" -> steer(project)
@@ -2981,7 +2982,7 @@ internal class DevCommands : ProjectActivity {
     J3Projects().add(repository)
     // The first steps are for a project that has had no thread: this one is said to have had one.
     withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
-    fun said(id: String) = j3.ui.chat.FormSeen.at[id]?.let { "heading='${it.heading}' where=${it.where} start=${it.start} focused=${it.focused} prompt='${it.prompt}' placeholder='${it.placeholder}'" } ?: "no form drawn"
+    fun said(id: String) = j3.ui.chat.FormSeen.at[id]?.let { "heading='${it.heading}' where=${it.where} start=${it.start} focused=${it.focused} prompt='${it.prompt}' placeholder='${it.placeholder}' cards=${j3.ui.chat.StartFromSeen.at[id]?.map { card -> card.title + " / " + card.line }}" } ?: "no form drawn"
     suspend fun open(worktree: Boolean): String {
       val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread", wantsWorktree = worktree)
       rememberDevThread(thread.id)
@@ -3000,6 +3001,35 @@ internal class DevCommands : ProjectActivity {
     frameTab(project, "form-worktree", say = false)
     val untouched = listOf(checkout, worktree).all { sessions.store.get(it)?.sessionId == null && sessions.store.transcript(it).isEmpty() }
     LOG.info("j3 dev new-form: checkout[$first] worktree[$empty] typed[$typed] nothingSent=$untouched")
+  }
+
+  /**
+   * Recent prompts: two Replay threads of the dev repository are started with the same prompt, and a new thread is
+   * opened. `dev-tab-recent.png` is its form with the cards. Then the first `Recent` card is pressed, as a click
+   * does. The line says the cards, what the box holds after the press, and that nothing was sent.
+   */
+  private suspend fun recent(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    J3Projects().add(repository)
+    withContext(Dispatchers.IO) { project.service<j3.ui.ThreadsController>().firstSteps.markStarted(repository.trimEnd('/')) }
+    repeat(2) {
+      val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+      rememberDevThread(thread.id)
+      sessions.get(thread.id).send("count")
+    }
+    val thread = sessions.store.create(repository, AgentDefinitions.replay.id, null, "New thread")
+    rememberDevThread(thread.id)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(thread.id), true) }
+    delay(3000)
+    val cards = j3.ui.chat.StartFromSeen.at[thread.id].orEmpty()
+    frameTab(project, "recent", say = false)
+    // The press of the card of the prompt that both threads began with.
+    j3.ui.chat.ComposerRequests.prompt(thread.id, "count")
+    delay(1200)
+    val box = j3.ui.chat.FormSeen.at[thread.id]?.prompt
+    val untouched = sessions.store.get(thread.id)?.sessionId == null && sessions.store.transcript(thread.id).isEmpty()
+    LOG.info("j3 dev recent: cards=${cards.map { it.title + " / " + it.line }} box after the press='$box' cards then=${j3.ui.chat.StartFromSeen.at[thread.id]?.map { it.title }} nothingSent=$untouched")
   }
 
   /**

@@ -857,8 +857,12 @@ class ThreadSession(
       // Not earlier: a turn that ends before this point (no worktree, agent would not start, stopped) delivered nothing.
       onAccepted()
       if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
-      if (other != null && !other.gone) {
-        // It went, or there was nothing in it to go: either way it is not due any more.
+      // Said, and no longer due, once the agent shows that it has the message: a message that never reached the
+      // agent leaves the conversation to go with the next one.
+      var handOverDue = other != null && !other.gone
+      fun handedOver() {
+        if (!handOverDue || other == null) return
+        handOverDue = false
         store.update(threadId) { if (it.continues == other.id) it.copy(continues = null, continuesTitle = null) else it }
         if (continued != null) store.append(threadId, reducer.notice(continuedNotice(other.title), isError = false))
       }
@@ -866,6 +870,7 @@ class ThreadSession(
       var stopRepeated = false
       sentToAgent?.invoke(outgoing.text)
       connection.prompt(outgoing).collect { event ->
+        if (event !is AgentEvent.Failed) handedOver()
         // A Stop can reach the agent before the message does, and an agent ignores a cancel for a turn it has not
         // got yet. Something the agent sends while a Stop is asked for shows it is working on this turn: the cancel
         // is sent once more, for this turn only.
@@ -2055,7 +2060,10 @@ class ThreadSession(
     val id = thread.continues ?: return null
     return withContext(Dispatchers.IO) {
       val source = store.get(id)
-      if (source == null) Continued(id, thread.continuesTitle ?: "The other thread", emptyList(), null, gone = true)
+      // A thread of another project by now, and this thread itself, are not ones to continue.
+      val same = source != null && id != threadId && source.projectPath.trimEnd('/') == thread.projectPath.trimEnd('/')
+      if (source != null && !same) Continued(id, thread.continuesTitle ?: source.title, emptyList(), null, gone = true)
+      else if (source == null) Continued(id, thread.continuesTitle ?: "The other thread", emptyList(), null, gone = true)
       else {
         // Read once; a thread deleted in this moment is gone.
         val shown = try { visibleItems(store.peekTranscript(id)) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }

@@ -970,8 +970,18 @@ class ChatViewModelTest {
       val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background, manager), "Replay", AgentDefinitions.replay.modes, background, worktrees = manager)
       val offered = model.await { it.continueCard != null }.continueCard
       assertEquals(StartCard("Continue “Fix paste into composer”", "Hands over the conversation and the branch j3/paste-fix", chosen = false), offered)
-      model.toggleContinue()
+      // Another thread of the project comes up after the card was drawn: the press is for the thread the card named.
+      val later = store.create(repo.toString(), "replay", null, "Came up later").id
+      store.update(later) { it.copy(sessionId = "s", finishedAt = 9) }
+      model.toggleContinue(source)
       val chosen = model.await { it.continueCard?.chosen == true && it.newThread?.baseBranch == "j3/paste-fix" }
+      assertEquals("Hands over the conversation and the branch j3/paste-fix", chosen.continueCard!!.line)
+      // In This checkout the worktree does not start from that branch, and the card does not say it does.
+      model.setWorktree(false)
+      assertEquals("Hands over the conversation", model.await { it.newThread?.worktree == false }.continueCard!!.line)
+      model.setWorktree(true)
+      model.setBaseBranch("j3/paste-fix")
+      model.await { it.newThread?.baseBranch == "j3/paste-fix" }
       assertEquals(true, chosen.newThread!!.worktree)
       assertEquals(listOf(source, "Fix paste into composer", true, "j3/paste-fix"), store.get(id)!!.let { listOf(it.continues, it.continuesTitle, it.wantsWorktree, it.baseBranch) })
       // Nothing was sent, and nothing is recorded.
@@ -980,11 +990,45 @@ class ChatViewModelTest {
       model.await { it.continueCard?.chosen == false }
       assertEquals(listOf(null, null, true, "j3/paste-fix"), store.get(id)!!.let { listOf(it.continues, it.continuesTitle, it.wantsWorktree, it.baseBranch) })
       // Another project: the thread of this one is not continued there.
-      model.toggleContinue()
+      model.toggleContinue(source)
       model.await { it.continueCard?.chosen == true }
       model.setProject(j3.ui.SCRATCH_PROJECT)
       val moved = model.await { it.newThread?.project == j3.ui.SCRATCH_PROJECT }
       assertEquals(null to null, moved.continueCard to store.get(id)!!.continues)
+    }
+  }
+
+  @Test
+  fun `the first prompts of the project's threads are offered again as they were typed, and not the one that is in the box`() = withTempHome { home ->
+    agentTest { background ->
+      val folder = java.nio.file.Files.createDirectories(home.toRealPath().resolve("code").resolve("app")).toString()
+      val store = ThreadStore()
+      fun started(project: String, vararg said: TranscriptItem): String {
+        val id = store.create(project, "replay", null, "A thread").id
+        said.forEach { store.append(id, it) }
+        store.flush(id)
+        store.update(id) { it.copy(sessionId = "s", finishedAt = 5) }
+        return id
+      }
+      val comment = j3.review.ReviewComment("c1", "src/Box.kt", 3, 3, "val a = 1", "rename this")
+      // Typed text only: no review comment, no attachment, and the first message, not a later or a steered one.
+      started(folder, TranscriptItem.UserMessage("t1-u", j3.review.formatReview(listOf(comment), "Write the follow-ups doc"),
+                                                 attachments = listOf(j3.agents.Attachment("/tmp/secret.txt", "secret.txt", j3.agents.AttachmentKind.FILE))),
+              TranscriptItem.UserMessage("t2-u", "a later message"))
+      started(folder, TranscriptItem.UserMessage("t1-u", "Fix the paste"))
+      started(folder, TranscriptItem.UserMessage("t1-u", "/usage"))
+      started("/tmp/elsewhere", TranscriptItem.UserMessage("t1-u", "of another project"))
+      val id = store.create(folder, "replay", null, "New thread").id
+      val model = ChatViewModel(id, store, ThreadSession(id, store, AgentDefinitions.replay, background), "Replay", AgentDefinitions.replay.modes, background)
+      val offered = model.await { it.recent.size == 2 }.recent
+      assertEquals(setOf("Write the follow-ups doc", "Fix the paste"), offered.map { it.second }.toSet())
+      assertTrue(offered.all { it.first.title.startsWith("Recent: “") && it.first.line == "Used once this week" }, "$offered")
+      assertTrue(offered.none { "rename this" in it.second || "secret" in it.second })
+      // What is in the box is not offered beside it.
+      model.saveDraft("Fix the paste")
+      assertEquals(listOf("Write the follow-ups doc"), model.await { it.recent.size == 1 }.recent.map { it.second })
+      // Nothing of this sends anything.
+      assertTrue(store.transcript(id).isEmpty() && store.get(id)!!.sessionId == null)
     }
   }
 

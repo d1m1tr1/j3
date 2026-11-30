@@ -23,3 +23,62 @@ fun continueCard(source: J3Thread, branchThere: Boolean, chosen: Boolean): Start
   if (source.branch != null && branchThere) "Hands over the conversation and the branch ${source.branch}" else "Hands over the conversation",
   chosen,
 )
+
+/** The first message of a thread, as it was typed, and when ([at], in milliseconds). */
+data class FirstPrompt(val text: String, val at: Long)
+
+/** A prompt that was used before: its [text], how often it was used in the last seven days, and when last. */
+data class RecentPrompt(val text: String, val uses: Int, val lastAt: Long)
+
+/** The longest prompt that is offered again. */
+const val RECENT_MAX_CHARS = 4_000
+
+/**
+ * The prompts to offer again, of [firsts]: at most [limit], ordered by the uses in the seven days before [now],
+ * then by the latest use. Prompts that are equal after trimming and folding white space are one. Left out: a blank
+ * one, one that begins with `/`, one longer than [RECENT_MAX_CHARS], and the one that is in the [box].
+ */
+fun recentPrompts(firsts: List<FirstPrompt>, box: String, now: Long, limit: Int = 2): List<RecentPrompt> {
+  val inBox = folded(box)
+  return firsts.asSequence()
+    .filter { first -> first.text.trim().let { it.isNotEmpty() && !it.startsWith("/") && it.length <= RECENT_MAX_CHARS } && folded(first.text) != inBox }
+    .groupBy { folded(it.text) }.values
+    .map { same ->
+      val newest = same.maxBy { it.at }
+      RecentPrompt(newest.text.trim(), same.count { now - it.at in 0 until WEEK_MS }, newest.at)
+    }
+    .sortedWith(compareByDescending<RecentPrompt> { it.uses }.thenByDescending { it.lastAt })
+    .take(limit)
+}
+
+private const val DAY_MS = 24L * 60 * 60 * 1000
+private const val WEEK_MS = 7 * DAY_MS
+private const val RECENT_LABEL_CHARS = 28
+private val WHITE_SPACE = Regex("\\s+")
+
+/** [text] with its ends trimmed and every run of white space as one space. */
+private fun folded(text: String): String = text.trim().replace(WHITE_SPACE, " ")
+
+/** [text] in one line of at most [RECENT_LABEL_CHARS] characters: cut at a word, with `…` when it is cut. */
+private fun recentLabel(text: String): String {
+  val line = folded(text)
+  if (line.length <= RECENT_LABEL_CHARS) return line
+  val taken = line.take(RECENT_LABEL_CHARS)
+  // A word that does not fit whole is left out; one word longer than the line is cut.
+  val whole = if (line[RECENT_LABEL_CHARS].isWhitespace() || taken.last().isWhitespace() || ' ' !in taken) taken else taken.substring(0, taken.lastIndexOf(' '))
+  return whole.trimEnd() + "…"
+}
+
+/** The card of [prompt]: `Recent: “Write the follow-ups doc for…”`, and how often or when it was used. */
+fun recentCard(prompt: RecentPrompt, now: Long): StartCard = StartCard(
+  "Recent: “${recentLabel(prompt.text)}”",
+  when {
+    prompt.uses > 1 -> "Used ${prompt.uses} times this week"
+    prompt.uses == 1 -> "Used once this week"
+    else -> ((now - prompt.lastAt).coerceAtLeast(0) / DAY_MS).let { days -> if (days == 1L) "Last used 1 day ago" else "Last used $days days ago" }
+  },
+  chosen = false,
+)
+
+/** How many threads of a project are read for their first prompt: the newest. */
+const val RECENT_THREADS = 50

@@ -435,6 +435,16 @@ fun Composer(
           selection = TextRange(caret)
         }
       }
+      request.prompt?.let { text ->
+        draftShown.await()
+        if (input.text.isEmpty()) show(text)
+        else input.edit {
+          val (next, caret) = j3.ui.right.insertIntoDraft(toString(), selection.end, text)
+          replace(0, length, next)
+          selection = TextRange(caret)
+        }
+        runCatching { boxFocus.requestFocus() }
+      }
       request.back?.takeIf { request.owner == null || request.owner === model }?.let { back ->
         draftShown.await()
         // After the press that sent it is over: the box is emptied for that press first, and holds the message after.
@@ -859,6 +869,8 @@ class ComposerRequest(
   val insert: String? = null,
   /** What left by itself as a message: the box is emptied only if it still holds exactly this ([boxAfterSent]). */
   val sent: Draft? = null,
+  /** A prompt used before: the text of an empty box, or put in at the caret of a box that holds something. */
+  val prompt: String? = null,
   /** A first message that did not start the thread: it goes back into the box ([backInBox]). */
   val back: Draft? = null,
   /** The view whose box [back] is for; null when that view is closed: then any box of the thread takes it. */
@@ -923,6 +935,11 @@ object ComposerRequests {
   /** What was left for the box of [threadId], once: null after it was taken, and for what was left more than [LEFT_FOR_MS] ago. */
   fun takeLeft(threadId: String, nowMs: Long = System.currentTimeMillis()): ComposerRequest? =
     left.remove(threadId)?.takeIf { (_, at) -> nowMs - at in 0..LEFT_FOR_MS }?.first
+
+  /** Puts the prompt [text] in the box: as its text when it is empty, at the caret otherwise. Nothing is sent. */
+  fun prompt(threadId: String, text: String) {
+    _requests.tryEmit(ComposerRequest(threadId, prompt = text))
+  }
 
   /** A first message [back] did not start its thread: the box takes it back ([backInBox]). */
   fun back(threadId: String, back: Draft, owner: Any? = null) {
