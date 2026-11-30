@@ -1,0 +1,120 @@
+package j3.projects
+
+import j3.permissions.PermissionMode
+import j3.threads.J3Thread
+import j3.threads.ThreadState
+import j3.withTempHome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+
+class FirstStepsTest {
+  private fun thread(id: String, project: String, started: Boolean = false) = J3Thread(
+    id, "New thread", project, "replay", null, ThreadState.IDLE, sessionId = if (started) "s-$id" else null, createdAt = 1, updatedAt = 1,
+    permissionMode = PermissionMode.SUPERVISED, finishedAt = if (started) 2 else null,
+  )
+
+  @Test
+  fun `a project has no thread yet until its first thread starts, and keeps one after that thread is deleted`() = withTempHome { home ->
+    val steps = FirstSteps(home.resolve("first-steps.json"))
+    assertTrue(steps.hasNoThreadYet("/p/a", emptyList()))
+    // An empty thread, the tab of the form, is no thread yet.
+    assertTrue(steps.hasNoThreadYet("/p/a", listOf(thread("t1", "/p/a"))))
+    // A thread of another project changes nothing.
+    assertTrue(steps.hasNoThreadYet("/p/a", listOf(thread("t2", "/p/b", started = true))))
+    assertFalse(steps.hasNoThreadYet("/p/a", listOf(thread("t1", "/p/a", started = true))))
+    // The thread is deleted: the project has had its first thread all the same.
+    assertFalse(steps.hasNoThreadYet("/p/a", emptyList()))
+    assertFalse(FirstSteps(home.resolve("first-steps.json")).hasNoThreadYet("/p/a", emptyList()))
+  }
+
+  @Test
+  fun `a first message marks the project at once, before anybody looks`() = withTempHome { home ->
+    val steps = FirstSteps(home.resolve("first-steps.json"))
+    steps.markStarted("/p/a")
+    assertFalse(steps.hasNoThreadYet("/p/a", emptyList()))
+    assertTrue(steps.hasNoThreadYet("/p/b", emptyList()))
+  }
+
+  @Test
+  fun `a file that cannot be read says the project may have had its thread, the block is not drawn`() = withTempHome { home ->
+    val file = home.resolve("first-steps.json")
+    Files.writeString(file, "{ not json")
+    assertFalse(FirstSteps(file).hasNoThreadYet("/p/a", emptyList()))
+    // And the file is left as it is: nothing is written over what could not be read.
+    FirstSteps(file).markStarted("/p/a")
+    assertEquals("{ not json", Files.readString(file))
+  }
+
+  @Test
+  fun `when a project was added is kept, the first time only`() = withTempHome { home ->
+    val steps = FirstSteps(home.resolve("first-steps.json"))
+    assertNull(steps.addedAt("/p/a"))
+    steps.added("/p/a", 100)
+    steps.added("/p/a", 200)
+    assertEquals(100L, steps.addedAt("/p/a"))
+  }
+
+  @Test
+  fun `the added line says how long ago, with the home as a tilde`() {
+    assertEquals("Added just now", addedWhen(1_000, 31_000))
+    assertEquals("Added just now", addedWhen(0, 59_000))
+    assertEquals("Added 1 minute ago", addedWhen(0, 60_000))
+    assertEquals("Added 5 minutes ago", addedWhen(0, 5 * 60_000))
+    assertEquals("Added 2 hours ago", addedWhen(0, 2 * 3_600_000))
+    assertEquals("Added 3 days ago", addedWhen(0, 3 * 86_400_000L))
+    assertEquals("~/GolandProjects/sintick", homeAsTilde("/Users/me/GolandProjects/sintick", "/Users/me"))
+    assertEquals("/Users/meet/x", homeAsTilde("/Users/meet/x", "/Users/me"))
+    assertEquals("~", homeAsTilde("/Users/me", "/Users/me"))
+  }
+
+  @Test
+  fun `two asks for the tab of a project, one quickly after the other, make one tab and bring it forward twice`() = runBlocking {
+    val made = ArrayList<String>()
+    val opened = ArrayList<String>()
+    val creating = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val threads = ArrayList<J3Thread>()
+    val tabs = FirstTab(
+      openTabs = { threads.map { it.id } },
+      threadOf = { id -> threads.firstOrNull { it.id == id } },
+      isEmpty = { true },
+      create = { project ->
+        creating.complete(Unit)
+        release.await()
+        thread("t${made.size + 1}", project).also { made += it.id; threads += it }.id
+      },
+      open = { opened += it },
+    )
+    val first = async { tabs.show("/p/a") }
+    creating.await()
+    // The second ask comes while the first tab is being made.
+    val second = async { tabs.show("/p/a") }
+    release.complete(Unit)
+    first.await()
+    second.await()
+    assertEquals(listOf("t1"), made)
+    assertEquals(listOf("t1", "t1"), opened)
+  }
+
+  @Test
+  fun `an open tab of the project that already has a message is not the form, a new one is made`() = runBlocking {
+    val threads = arrayListOf(thread("t1", "/p/a", started = true), thread("t2", "/p/b"))
+    val opened = ArrayList<String>()
+    val tabs = FirstTab(
+      openTabs = { threads.map { it.id } }, threadOf = { id -> threads.firstOrNull { it.id == id } }, isEmpty = { id -> id != "t1" },
+      create = { project -> thread("t3", project).also { threads += it }.id }, open = { opened += it },
+    )
+    tabs.show("/p/a")
+    assertEquals(listOf("t3"), opened)
+    // The empty tab of the other project is its form.
+    tabs.show("/p/b")
+    assertEquals(listOf("t3", "t2"), opened)
+  }
+}
