@@ -104,6 +104,10 @@ internal class DevCommands : ProjectActivity {
           "p7l resources" -> p7lResources(project)
           "p7m run" -> p7mRun(project)
           "p7m resources" -> p7mResources(project)
+          "p8a setup" -> p8aSetup(project)
+          "p8a queue" -> p8aQueue(project)
+          "p8a detached" -> p8aDetached()
+          "p8a commands-window" -> p8aCommandsWindow(project)
           "wheel" -> wheel(project)
           "welcome" -> {
             // The welcome page as on a first run. Nothing is pressed: no terminal is opened and no agent is started.
@@ -4413,6 +4417,191 @@ internal class DevCommands : ProjectActivity {
     LOG.info("j3 dev p7m resources: pictures=${pictures.map { it.replace("p7l-", "p7m-") }} holderProcess=${process != null} waiterWaits=$waiterWaits setupWaits=$setupWaits answeredWhileWaiting=$answeredWhileWaiting " +
              "aliveBeforeSettle=$aliveBefore atSettle=[$atSettle] sawReleasing=$sawReleasing waiterHolds=$waiterHolds holderAliveWhenServed=$servedWhileAlive setupStillWaits=$setupStillWaits " +
              "setupRan=$setupRan setupDoneNotices=$notices answered=$answered leftEmpty=${holders.isEmpty()}")
+  }
+
+  /** Writes [image] as `p8a-<name>.png` into the dev home, and says its size. */
+  private suspend fun p8aPicture(name: String, image: BufferedImage): String {
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("p8a-$name.png").toFile()) }
+    return "$name=${image.width}x${image.height}"
+  }
+
+  /**
+   * `p8a setup`: Task T.1 and T.4 with a real worktree. The `j3.json` of the dev repository has one command for new
+   * worktrees, which makes one empty file there and needs `dev-app`. This command holds `dev-app` itself, with no
+   * process. A Replay thread with a worktree is sent its first message and waits with its setup command. The folder
+   * of the worktree is moved aside and an empty folder is put in its place. Then `dev-app` is let go: the setup
+   * command must not run, in neither folder, and the thread must say so. The folders are put back afterwards.
+   */
+  private suspend fun p8aSetup(project: Project) {
+    val sessions = ThreadSessions.getInstance()
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p8a setup: not the dev repository, nothing was written or run")
+      return
+    }
+    val text = "{\n  \"resources\": {\"dev-app\": {\"exclusive\": true}},\n  \"scripts\": [\n" +
+               "    {\"name\": \"Setup\", \"command\": \"touch p8a-setup-ran\", \"runOnWorktreeCreate\": true, \"needs\": [\"dev-app\"]}\n  ]\n}\n"
+    withContext(Dispatchers.IO) { Files.writeString(java.nio.file.Path.of(repository, ProjectActions.FILE_NAME), text) }
+    val holders = j3.actions.ResourceHolders.shared
+    val owner = withContext(Dispatchers.IO) { java.nio.file.Path.of(repository).toRealPath().toString() }
+    holders.ask(owner, "p8a-holder", "held by the dev command", listOf("dev-app"), {}, title = "Holds dev-app")
+    val fresh = p7lThread(project, "Setup in a replaced folder", worktree = true)
+    sessions.store.update(fresh.id) { it.copy(permissionMode = j3.permissions.PermissionMode.FULL_ACCESS) }
+    val turn = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default).launch { runCatching { sessions.get(fresh.id).send("pwd") } }
+    withTimeoutOrNull(20_000) { while (holders.view(fresh.id).waits.isEmpty()) delay(50) }
+    val wait = holders.view(fresh.id).waits.firstOrNull()
+    val waitLine = wait?.let { "${it.name} held by '${j3.actions.holderShown(it) { id -> id }}'" }
+    val worktree = sessions.store.get(fresh.id)?.worktreePath?.let { java.nio.file.Path.of(it) }
+    val moved = worktree?.resolveSibling(worktree.fileName.toString() + "-p8a-moved")
+    // Only ever a worktree of the dev home.
+    val swapped = withContext(Dispatchers.IO) {
+      if (worktree == null || moved == null || !liesIn(worktree.toString(), J3Paths.home().toString()) || Files.exists(moved)) false
+      else {
+        Files.move(worktree, moved)
+        Files.createDirectory(worktree)
+        true
+      }
+    }
+    holders.ended(owner, "p8a-holder", "held by the dev command")
+    withTimeoutOrNull(30_000) { turn.join() }
+    val notices = sessions.store.transcript(fresh.id).filterIsInstance<TranscriptItem.Notice>().map { it.text }
+    val (inNew, inOld, runFiles) = withContext(Dispatchers.IO) {
+      Triple(worktree != null && Files.exists(worktree.resolve("p8a-setup-ran")), moved != null && Files.exists(moved.resolve("p8a-setup-ran")),
+             runCatching { Files.list(J3Paths.run()).use { it.count() } }.getOrDefault(0))
+    }
+    delay(1000)
+    val picture = p7lTab(project, "p8a-setup")
+    // The folders as they were: the empty one goes only when it is empty, and the worktree comes back to its place.
+    val back = withContext(Dispatchers.IO) {
+      if (!swapped || worktree == null || moved == null) false
+      else runCatching { Files.delete(worktree); Files.move(moved, worktree); true }.getOrDefault(false)
+    }
+    withContext(Dispatchers.IO) {
+      val from = J3Paths.home().resolve("p7l-p8a-setup.png")
+      if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("p8a-setup.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+    LOG.info("j3 dev p8a setup: picture=${picture != null} waited=[$waitLine] swapped=$swapped notRunNotice=${notices.any { it == j3.worktrees.setupNotRun("touch p8a-setup-ran", j3.worktrees.SetupResult(false, 0, j3.ui.panel.RUN_GONE, ran = false)) }} " +
+             "doneNotice=${notices.any { it.startsWith("Setup: ") && it.endsWith("done.") }} markerInNewFolder=$inNew markerInOldFolder=$inOld runFilesLeft=$runFiles foldersPutBack=$back leftEmpty=${holders.isEmpty()}")
+  }
+
+  /**
+   * `p8a queue`: Task T.2 and T.5. A Replay thread of the dev repository and two cards with the same command and
+   * the same result, which this command gives them: nothing is run. Behind a turn that waits for the user both
+   * results wait in the queue, and their messages read the same. The first is removed: its card, and not the other,
+   * must have its result again.
+   */
+  private suspend fun p8aQueue(project: Project) {
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(devRepository()) }) {
+      LOG.info("j3 dev p8a queue: not the dev repository, nothing was done")
+      return
+    }
+    val sessions = ThreadSessions.getInstance()
+    val thread = p7lThread(project, "Two results that read the same")
+    val cards = j3.threads.RunYourselfCards.of(sessions.store)
+    val workDir = sessions.store.get(thread.id)?.workDir.orEmpty()
+    fun state(key: String) = sessions.store.transcript(thread.id).filterIsInstance<TranscriptItem.RunYourself>().lastOrNull { it.key == key }?.let { j3.threads.runState(it) }?.javaClass?.simpleName
+    val keys = (1..2).mapNotNull { cards.offer(thread.id, "echo same", workDir, "The same command twice.") }
+    for (key in keys) {
+      cards.apply(thread.id, key, j3.threads.RunEvent.Run(System.currentTimeMillis()))
+      cards.apply(thread.id, key, j3.threads.RunEvent.Finished(0, "same"))
+    }
+    val editor = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).getEditors(project.service<ThreadFiles>().file(thread.id)).filterIsInstance<j3.ui.chat.ThreadEditor>().firstOrNull() }
+    val session = sessions.get(thread.id)
+    // A Replay turn that waits for the user: what is sent meanwhile waits in the queue.
+    editor?.sendForDev("showcase")
+    withTimeoutOrNull(15_000) { while (sessions.store.transcript(thread.id).none { it is TranscriptItem.Permission && !it.resolved }) delay(50) }
+    val sent = withContext(Dispatchers.IO) { keys.map { editor?.sendRunResultForDev(it, 1) } }
+    withTimeoutOrNull(10_000) { while (session.queued.value.size < 2) delay(50) }
+    val queued = session.queued.value
+    val sameText = queued.size == 2 && queued[0].text == queued[1].text
+    val names = queued.map { it.runCard?.card }
+    val again = withContext(Dispatchers.IO) { keys.firstOrNull()?.let { editor?.sendRunResultForDev(it, 1) } }
+    delay(1000)
+    val before = p7lTab(project, "p8a-queue-two")
+    queued.firstOrNull()?.let { first -> withContext(Dispatchers.EDT) { editor?.removeQueuedForDev(first.id) } }
+    withTimeoutOrNull(10_000) { while (keys.firstOrNull()?.let { state(it) } == "Sent") delay(50) }
+    val after = keys.map { state(it) }
+    delay(1000)
+    val then = p7lTab(project, "p8a-queue-removed")
+    session.stop()
+    withTimeoutOrNull(15_000) { while (sessions.store.get(thread.id)?.state == ThreadState.WORKING) delay(50) }
+    withContext(Dispatchers.IO) {
+      for (name in listOf("p8a-queue-two", "p8a-queue-removed")) {
+        val from = J3Paths.home().resolve("p7l-$name.png")
+        if (Files.exists(from)) Files.move(from, J3Paths.home().resolve("$name.png"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      }
+    }
+    LOG.info("j3 dev p8a queue: pictures=${before != null},${then != null} cards=${keys.size} sent=$sent queued=${queued.size} sameText=$sameText namesItsCard=${names == keys} sentAgainWhileQueued=$again " +
+             "afterRemoveOfFirst=$after queuedLeft=${session.queued.value.size}")
+  }
+
+  /**
+   * `p8a detached`: Task T.7, off screen. The first line of the form of a new thread for a checkout that is on a
+   * branch and for one that is on none, where the thread asked for a worktree: the second must say This checkout,
+   * with no base and no branch, and `New worktree` must be dim.
+   */
+  private suspend fun p8aDetached() {
+    val thread = j3.threads.J3Thread(id = "p8a", title = "New thread", projectPath = "/Users/me/app", agentId = AgentDefinitions.replay.id, modelId = null,
+                                     state = ThreadState.IDLE, sessionId = null, createdAt = 0, updatedAt = 0, wantsWorktree = true)
+    val switcher = listOf(j3.ui.ProjectChoice("/Users/me/app", "app", 2))
+    fun row(detached: Boolean) = j3.ui.chat.newThreadChoices(thread, false, switcher, true, listOf("main", "release"), false, listOf(AgentDefinitions.replay.id to "Replay"), detached = detached)
+      .copy(checkoutBranch = if (detached) null else "main")
+    val image = withContext(Dispatchers.EDT) {
+      StatesSheet.compose(760, 200) {
+        p7lGround {
+          androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+            j3.ui.chat.WhereLine(row(false), cloning = false, prompt = "Fix the paste", onProject = {}, onWorktree = {}, onBase = {})
+            j3.ui.chat.WhereLine(row(true), cloning = false, prompt = "Fix the paste", onProject = {}, onWorktree = {}, onBase = {})
+          }
+        }
+      }
+    }
+    val picture = p8aPicture("detached", image)
+    val where = j3.ui.chat.whereRow(row(true), null, "Fix the paste")
+    LOG.info("j3 dev p8a detached: picture=$picture onBranch=${j3.ui.chat.whereRow(row(false), "main", "Fix the paste")} detached=$where worktreeHalf=${j3.ui.chat.worktreeHalf(row(true))}")
+  }
+
+  /**
+   * `p8a commands-window`: Task T.11. The dialog "Project commands" on the `j3.json` of the dev repository, shown
+   * as a real window of the app, and drawn as that window draws itself: the header row `Name`, `Command`, `Needs`
+   * is looked for among its components. The window is closed again by this command; nothing is saved or run.
+   */
+  private suspend fun p8aCommandsWindow(project: Project) {
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) {
+      LOG.info("j3 dev p8a commands-window: not the dev repository, nothing was written")
+      return
+    }
+    val text = "{\n  \"resources\": {\"dev-app\": {\"exclusive\": true}},\n  \"scripts\": [\n    {\"name\": \"dev-app\", \"command\": \"echo dev-app\", \"needs\": [\"dev-app\"]}\n  ]\n}\n"
+    val target = withContext(Dispatchers.IO) {
+      Files.writeString(java.nio.file.Path.of(repository, ProjectActions.FILE_NAME), text)
+      j3.actions.readCommandsTarget(repository, repository)
+    }
+    var line = "the window did not show"
+    var drawn: BufferedImage? = null
+    withContext(Dispatchers.EDT) {
+      val dialog = j3.actions.ProjectCommandsDialog(project, target)
+      // The dialog holds the UI thread while it is shown: what looks at it and closes it is asked for first, to run in its own loop.
+      val look = javax.swing.Timer(1500) {
+        val window = dialog.window
+        val header = dialog.headerForDev
+        if (window.isShowing && window.width > 0 && window.height > 0) {
+          val image = BufferedImage(window.width, window.height, BufferedImage.TYPE_INT_RGB)
+          val graphics = image.createGraphics()
+          window.paint(graphics)
+          graphics.dispose()
+          drawn = image
+          val words = (0 until header.columnModel.columnCount).map { j3.actions.headerWords(header.columnModel.getColumn(it).headerValue.toString()) }
+          line = "window=${window.width}x${window.height} showing=true headerShowing=${header.isShowing} headerHeight=${header.height} headerWords=$words"
+        }
+        dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+      }
+      look.isRepeats = false
+      look.start()
+      dialog.show()
+    }
+    val picture = drawn?.let { p8aPicture("commands-window", it) }
+    LOG.info("j3 dev p8a commands-window: picture=$picture $line")
   }
 
   /**
