@@ -214,4 +214,27 @@ class PermissionPolicyTest {
     java.nio.file.Files.createSymbolicLink(tmp.toRealPath().resolve("repo/n.md"), home.resolve("notes.md"))
     assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit("$repo/n.md"), repo, listOf(notes)))
   }
+
+  // --- Codex on the notes ----------------------------------------------------------------------------------------
+
+  @Test
+  fun `notes that are a link, or lie in a folder that is one, are nobody's to write without the user`(@org.junit.jupiter.api.io.TempDir tmp: java.nio.file.Path) {
+    val root = tmp.toRealPath()
+    val home = java.nio.file.Files.createDirectories(root.resolve("home/threads/a"))
+    val other = java.nio.file.Files.createDirectories(root.resolve("home/threads/b"))
+    val settings = java.nio.file.Files.writeString(root.resolve("home/settings.json"), "{}")
+    java.nio.file.Files.writeString(other.resolve("notes.md"), "theirs")
+    val repo = java.nio.file.Files.createDirectories(root.resolve("repo")).toString()
+    val notes = home.resolve("notes.md").toString()
+    // The notes were replaced by a link to another file of j3's home: neither name of that file is approved.
+    java.nio.file.Files.createSymbolicLink(home.resolve("notes.md"), settings)
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo, listOf(notes)))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(settings.toString()), repo, listOf(notes)))
+    // The folder of the thread was replaced by a link to another thread's: its notes are not this thread's.
+    java.nio.file.Files.delete(home.resolve("notes.md"))
+    java.nio.file.Files.delete(home)
+    java.nio.file.Files.createSymbolicLink(home, other)
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo, listOf(notes)))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(other.resolve("notes.md").toString()), repo, listOf(notes)))
+  }
 }

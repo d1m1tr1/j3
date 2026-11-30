@@ -94,7 +94,8 @@ private fun isInside(path: String, folder: String): Boolean {
 
 /**
  * True when [path] can be shown to be one of [files], each a single file: the same place once links are followed,
- * by the rules of [isInside]. A file beside it, a folder above it, and a path with `..` in it are not.
+ * by the rules of [isInside]. A file beside it, a folder above it, and a path with `..` in it are not; and none
+ * of [files] counts that is itself a link, is no plain file, or lies in a folder that is a link.
  */
 private fun isOneOf(path: String, files: List<String>): Boolean {
   if (files.isEmpty()) return false
@@ -102,7 +103,14 @@ private fun isOneOf(path: String, files: List<String>): Boolean {
     val target = Path.of(path)
     if (!target.isAbsolute || target.any { it.toString() == ".." }) return false
     val real = real(target.normalize())
-    return files.any { file -> Path.of(file).let { it.isAbsolute && real(it.normalize()) == real } }
+    return files.any { file ->
+      val named = Path.of(file)
+      // The file itself, where it is said to be: one that is a link, or lies in a folder that is one, could be any
+      // file of the disk by now, and is not written without the user. Above that folder links are the user's own.
+      val folder = named.parent
+      named.isAbsolute && folder != null && !Files.isSymbolicLink(named) && !Files.isSymbolicLink(folder) &&
+      (!Files.exists(named, LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(named, LinkOption.NOFOLLOW_LINKS)) && real(named.normalize()) == real
+    }
   }
   catch (_: InvalidPathException) {
     return false

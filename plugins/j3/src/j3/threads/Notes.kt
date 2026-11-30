@@ -21,10 +21,14 @@ const val NOTES_MAX_BYTES = 1_048_576
 
 /**
  * Makes the notes file in [folder], the thread's own folder, with the four headings: as a new file only, never
- * through a link at its name, never over one that is there. True when it was made now. j3 writes nothing into it
+ * through a link at its name, never over one that is there, and not in a folder that is a link. A link put in
+ * the folder's place in the moment between that look and the making is not seen: whoever can do that in j3's own
+ * home can write there anyway. True when it was made now. j3 writes nothing into it
  * afterwards. Writes a file: not for the UI thread.
  */
 fun makeNotes(folder: Path): Boolean = try {
+  // The thread's own folder, and no other that a link put in its place leads to.
+  if (Files.isSymbolicLink(folder)) throw IOException("the folder of the thread is a link")
   Files.createDirectories(folder)
   Files.newByteChannel(folder.resolve(NOTES_FILE), setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use {
     it.write(java.nio.ByteBuffer.wrap(notesTemplate().toByteArray()))
@@ -40,7 +44,7 @@ catch (_: IOException) {
 
 /** The text of the notes file [file], bounded; null when it is not there, is a link or no plain file, is too large, or cannot be read. Not for the UI thread. */
 fun readNotes(file: Path): String? = try {
-  if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
+  if (file.parent?.let { Files.isSymbolicLink(it) } != false || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null
   else Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(NOTES_MAX_BYTES + 1) }.takeIf { it.size <= NOTES_MAX_BYTES }?.let { String(it, Charsets.UTF_8) }
 }
 catch (_: IOException) {
@@ -104,7 +108,8 @@ fun notesChangedIn(items: List<TranscriptItem>, notes: String): Int? {
   for (item in items) {
     if (item is TranscriptItem.UserMessage && !item.steer) turn++
     val call = item as? TranscriptItem.ToolCall ?: continue
-    if (call.kind == "edit" && (call.paths.any { it == notes } || call.diff?.path == notes)) last = turn
+    // Only an edit that was done: one that failed, was refused or still runs changed nothing.
+    if (call.kind == "edit" && call.status == j3.agents.ToolStatus.DONE && (call.paths.any { it == notes } || call.diff?.path == notes)) last = turn
   }
   return last
 }

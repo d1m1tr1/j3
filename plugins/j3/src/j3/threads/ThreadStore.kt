@@ -126,7 +126,12 @@ open class ThreadStore(
   fun notesFile(id: String): Path = folder(id).resolve(NOTES_FILE)
 
   /** Makes the notes of the thread [id] with their four headings, when it has none and is there: see [j3.threads.makeNotes]. Writes a file. */
-  fun makeNotes(id: String): Boolean = if (seen.containsKey(id)) makeNotes(folder(id)) else false
+  fun makeNotes(id: String): Boolean {
+    var made = false
+    // In one step with a deletion of the thread: nothing is made in the place of a folder that went to the trash.
+    ifExists(id) { made = makeNotes(folder(id)) }
+    return made
+  }
 
   fun create(
     projectPath: String, agentId: String, modelId: String?, title: String, wantsWorktree: Boolean = false,

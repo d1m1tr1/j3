@@ -106,4 +106,38 @@ class NotesTest {
     assertFalse(summarised(null, 2_000))
     assertFalse(summarised(150_000, null))
   }
+
+  // --- Codex on the notes ----------------------------------------------------------------------------------------
+
+  @Test
+  fun `a thread folder that is a link has no notes made or read through it`(@TempDir tmp: Path) {
+    val theirs = Files.createDirectories(tmp.resolve("b"))
+    Files.writeString(theirs.resolve(NOTES_FILE), "## Decisions\n- theirs\n")
+    val linked = Files.createSymbolicLink(tmp.resolve("a"), theirs)
+    assertNull(readNotes(linked.resolve(NOTES_FILE)))
+    Files.delete(theirs.resolve(NOTES_FILE))
+    assertFalse(makeNotes(linked))
+    assertFalse(Files.exists(theirs.resolve(NOTES_FILE)))
+  }
+
+  @Test
+  fun `an edit that failed, or still runs, changed nothing`() {
+    val notes = "/home/.j3/threads/t/notes.md"
+    fun user(n: Int) = TranscriptItem.UserMessage("t$n-u", "go")
+    fun edit(key: String, status: ToolStatus) = TranscriptItem.ToolCall(key, "Edit", "edit", status, paths = listOf(notes))
+    val items = listOf(user(1), edit("a", ToolStatus.DONE), user(2), edit("b", ToolStatus.FAILED), edit("c", ToolStatus.RUNNING), edit("d", ToolStatus.PENDING))
+    assertEquals(1, notesChangedIn(items, notes))
+  }
+
+  @Test
+  fun `a thread that is gone gets no notes, and its folder is not made again`() = j3.withTempHome {
+    val store = ThreadStore()
+    val id = store.create("/tmp", "replay", null, "Gone").id
+    val file = store.notesFile(id)
+    store.delete(id)
+    assertFalse(store.makeNotes(id))
+    assertFalse(Files.exists(file.parent))
+    val kept = store.create("/tmp", "replay", null, "Kept").id
+    assertTrue(store.makeNotes(kept))
+  }
 }

@@ -657,6 +657,8 @@ internal class ThreadPanelController(private val project: Project, private val s
       val (thread, folder) = withContext(Dispatchers.IO) {
         val thread = sessions.store.get(threadId) ?: return@withContext null
         val file = runCatching { sessions.store.notesFile(threadId) }.getOrNull() ?: return@withContext null
+        // The thread's own folder: one that is a link leads to another thread's notes, which are not opened as these.
+        if (java.nio.file.Files.isSymbolicLink(file.parent)) return@withContext null
         thread to file.parent.toString()
       } ?: return@launch
       project.service<j3.ui.files.NotesTabs>()

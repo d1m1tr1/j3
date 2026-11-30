@@ -59,6 +59,8 @@ class ThreadSessionNotesTest {
       val f = fixture(background)
       f.session.send("markdown")
       val notes = f.store.notesFile(f.id).toString()
+      // What the agent wrote meanwhile: none of it ever goes back to it from j3.
+      Files.writeString(f.store.notesFile(f.id), "## Decisions\n- a word nobody sends\n")
       f.store.update(f.id) { it.copy(notesDue = NOTES_DUE_SUMMARY) }
       // A command of the agent's own takes nothing in front of it: the path waits for the message after.
       f.session.send("/compact")
@@ -71,6 +73,7 @@ class ThreadSessionNotesTest {
       f.session.send("markdown")
       assertEquals("markdown", f.sent.last())
       assertEquals(1, notices(f).count { it == NOTES_AFTER_SUMMARY })
+      assertTrue(f.sent.none { "nobody sends" in it })
     }
   }
 
@@ -81,10 +84,12 @@ class ThreadSessionNotesTest {
       first.session.send("markdown")
       val notes = first.store.notesFile(first.id).toString()
       // The app was started again: another session object for the same thread.
+      Files.writeString(first.store.notesFile(first.id), "## Decisions\n- a word nobody sends\n")
       val again = fixture(background, first.store, first.id)
       again.session.send("markdown")
       assertEquals(notesAgain(notes) + "\n\nmarkdown", again.sent.single())
       assertEquals(1, notices(again).count { it == NOTES_AFTER_RESUME })
+      assertTrue(again.sent.none { "nobody sends" in it })
       // A session that keeps no notes makes none and says nothing of them.
       val plain = ThreadStore().let { store -> store to store.create("/tmp", AgentDefinitions.replay.id, null, "Plain").id }
       val sentPlain = CopyOnWriteArrayList<String>()
