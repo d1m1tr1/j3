@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.file.Files
 
 /** The selection in a file that goes with the next message of its thread. */
 class LiveSelectionTest {
@@ -112,8 +113,13 @@ class LiveSelectionTest {
   fun `of a long selection the holder sends the first lines, read as the editor holds them then`() {
     val held = LiveSelections()
     val many = (1..5_000).joinToString("\n") { "l$it" }
+    // The text as the document of an editor holds it: the reader takes the start of the selection from it, and no more than can go.
+    val document: CharSequence = StringBuilder(many)
+    val head = headOf(document, 0, document.length)
+    assertEquals(SELECTION_MAX_CHARS to many.take(SELECTION_MAX_CHARS), head.length to head)
+    assertEquals("l2\nl3", headOf(document, 3, 8))
     var reads = 0
-    held.setRead("ed1", LiveSelection("t1", "db/schema.sql", 1, 5_000, sentLines = 400)) { reads++; SelectionNow(1, 5_000, many.take(SELECTION_MAX_CHARS), whole = many.length) }
+    held.setRead("ed1", LiveSelection("t1", "db/schema.sql", 1, 5_000, sentLines = 400)) { reads++; SelectionNow(1, 5_000, headOf(document, 0, document.length), whole = document.length) }
     assertEquals(400, held.shown("t1")?.sentLines)
     val sent = held.take("t1").payloads.single()
     assertEquals(Triple(1, 400, "l400"), Triple(reads, sent.textLines, sent.text?.substringAfterLast('\n')))
@@ -633,6 +639,139 @@ class LiveSelectionTest {
     assertNull(other.threadOf("B"))
     other.set("B", LiveSelection("t1", "B.kt", 1, 2)) { "B" }
     assertEquals("B.kt" to null, other.shown("t1")?.path to other.threadOf("A"))
+  }
+
+  @Test
+  fun `an editor whose selection changes holds its thread until it is looked at again - an older editor's answer in that moment gives no selection`() {
+    val held = LiveSelections()
+    val order = ChangeOrder<String>()
+    // As the watcher looks at an editor whose file is known to be in the folder.
+    fun look(editor: String) {
+      if (order.since(editor).drop(1).any { held.threadOf(it) == "t1" }) return held.clear(editor)
+      held.set(editor, LiveSelection("t1", "$editor.kt", 1, 2)) { editor }
+    }
+    order.touch("A")
+    look("A")
+    order.touch("B")
+    look("B")
+    assertEquals("B.kt", held.shown("t1")?.path)
+    // The selection of the newer editor changes: what was held is gone at once, and the thread is that editor's still.
+    order.touch("B")
+    held.reselected("B")
+    assertNull(held.shown("t1"))
+    assertEquals("t1", held.threadOf("B"))
+    // The answer about the older editor comes before the newer one is looked at: nothing of the older one is held or sent.
+    look("A")
+    assertNull(held.shown("t1"))
+    assertNull(held.threadOf("A"))
+    assertTrue(held.take("t1").payloads.isEmpty())
+    // Looked at, the newer editor has a selection: it is the thread's.
+    look("B")
+    assertEquals("B.kt", held.shown("t1")?.path)
+    // Its selection changes again and, looked at, is none: the thread is nobody's, and the older editor can have it.
+    held.reselected("B")
+    held.clear("B")
+    assertNull(held.threadOf("B"))
+    look("A")
+    assertEquals("A.kt", held.shown("t1")?.path)
+    // An editor that held nothing holds no thread after a change of its selection.
+    held.reselected("C")
+    assertNull(held.threadOf("C"))
+    // A hidden selection that a change of its file took away is another one once the selection itself changes.
+    val hidden = LiveSelections()
+    hidden.set("A", LiveSelection("t1", "A.kt", 1, 2)) { "A" }
+    hidden.dismiss("t1")
+    hidden.edited("A")
+    hidden.reselected("A")
+    hidden.set("A", LiveSelection("t1", "A.kt", 1, 2)) { "A" }
+    assertEquals("A.kt", hidden.shown("t1")?.path)
+  }
+
+  @Test
+  fun `the text of a selection goes only as the document was when its file was found in the folder - a document that changed since is asked about again, twice at most`() {
+    val held = LiveSelections()
+    val a = LiveSelection("t1", "link/a.kt", 3, 5)
+    var stamp = 1L
+    var inside = true
+    var checks = 0
+    var text = "inside"
+    // After the look at the disk the document is loaded anew, from a file that is elsewhere by then.
+    held.setRead("ed1", a, stamp = { stamp }, still = { checks++; (inside).also { if (checks == 1) { stamp = 2; text = "outside"; inside = false } } }) { SelectionNow(3, 5, text, stamp = stamp) }
+    val taken = held.take("t1")
+    assertTrue(taken.payloads.isEmpty(), taken.payloads.toString())
+    assertEquals(2, checks)
+    assertNull(held.shown("t1"))
+    // A document that changes at every look and stays in the folder: its path and its lines go, and no text.
+    checks = 0
+    inside = true
+    held.setRead("ed1", a.copy(endLine = 6), stamp = { stamp }, still = { checks++; stamp++; true }) { SelectionNow(3, 6, "text", stamp = stamp) }
+    assertEquals(SelectionPayload("link/a.kt", 3, 6, null), held.preview("t1"))
+    assertEquals(2, checks)
+    checks = 0
+    assertEquals(listOf(SelectionPayload("link/a.kt", 3, 6, null)), held.take("t1").payloads)
+    assertEquals(2, checks)
+    // Changed once between the look and the reading, and not again: the second look counts, and the text goes.
+    checks = 0
+    held.setRead("ed1", a.copy(endLine = 7), stamp = { stamp }, still = { checks++; if (checks == 1) stamp++; true }) { SelectionNow(3, 7, "text", stamp = stamp) }
+    assertEquals(listOf(SelectionPayload("link/a.kt", 3, 7, "text")), held.take("t1").payloads)
+    assertEquals(2, checks)
+    // A stamp that cannot be asked gives no text.
+    held.setRead("ed1", a.copy(endLine = 8), stamp = { throw IllegalStateException("gone") }) { SelectionNow(3, 8, "text") }
+    assertEquals(listOf(SelectionPayload("link/a.kt", 3, 8, null)), held.take("t1").payloads)
+  }
+
+  @Test
+  fun `a pin goes only while its file is the file it was pinned from - one that is another by then is dropped, and named`() {
+    val held = LiveSelections()
+    var same = true
+    var asked = 0
+    val pin = SelectionPayload("src/p.kt", 1, 2, "p")
+    assertTrue(held.pin("t1", pin, "/f", same = { asked++; same }))
+    held.pin("t1", SelectionPayload("src/q.kt", 4, 4, "q"), "/f")
+    // Shown without asking the disk.
+    assertEquals(2 to 0, held.pinned("t1").size to asked)
+    val sent = held.take("t1", "/f")
+    assertEquals(listOf("src/p.kt", "src/q.kt") to emptyList<String>(), sent.payloads.map { it.path } to sent.dropped)
+    assertEquals(1, asked)
+    // A message that did not go pins it again, with what says whether the file is the same.
+    held.giveBack("t1", sent)
+    same = false
+    val later = held.take("t1", "/f")
+    assertEquals(listOf("src/q.kt") to listOf("src/p.kt"), later.payloads.map { it.path } to later.dropped)
+    assertEquals(1, later.pinned)
+    // What was dropped is not pinned again.
+    held.giveBack("t1", later)
+    assertEquals(listOf("src/q.kt"), held.pinned("t1").map { it.path })
+    // A question that fails is a no.
+    held.pin("t1", pin, "/f", same = { throw java.io.IOException("the disk is gone") })
+    assertEquals(listOf("src/p.kt"), held.take("t1", "/f").dropped)
+    assertEquals("The pinned lines of p.kt were not sent: the file is another one than when they were pinned.", pinsDropped(listOf("src/p.kt")))
+    assertEquals("The pinned lines of p.kt and bad?name.kt were not sent: these files are other ones than when they were pinned.", pinsDropped(listOf("src/p.kt", "x/bad\nname.kt")))
+    assertNull(pinsDropped(emptyList()))
+  }
+
+  @Test
+  fun `what the disk knows a file by is said only of a regular file inside the folder, and is another for another file under the same name`() {
+    val top = Files.createDirectories(temp.resolve("id/app"))
+    val outside = Files.createDirectories(temp.resolve("id/outside"))
+    Files.writeString(top.resolve("a.kt"), "a")
+    Files.writeString(outside.resolve("o.kt"), "o")
+    val first = fileIdentity("$top/a.kt", top.toString())
+    assertTrue(first != null)
+    assertEquals(first, fileIdentity("$top/a.kt", top.toString()))
+    assertEquals(first, fileIdentity("a.kt", top.toString()))
+    // Written anew in its place: the same file to the disk. Another file moved to its name: another.
+    Files.writeString(top.resolve("a.kt"), "b")
+    assertEquals(first, fileIdentity("$top/a.kt", top.toString()))
+    Files.writeString(top.resolve("other.kt"), "c")
+    Files.move(top.resolve("other.kt"), top.resolve("a.kt"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    assertTrue(first != fileIdentity("$top/a.kt", top.toString()))
+    // Outside through a link, a folder, and nothing: none.
+    Files.createSymbolicLink(top.resolve("link"), outside)
+    assertNull(fileIdentity("$top/link/o.kt", top.toString()))
+    assertNull(fileIdentity("$top", top.toString()))
+    assertNull(fileIdentity("$top/none.kt", top.toString()))
+    assertNull(fileIdentity("", top.toString()))
   }
 
   private var asking: String? = null

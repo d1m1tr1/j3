@@ -1,6 +1,7 @@
 package j3.actions
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -200,5 +201,33 @@ class WorktreeFilesTest {
     // What was found is offered: names only.
     Files.delete(file)
     assertEquals(listOf(".env"), read().files.found.names)
+  }
+
+  @Test
+  fun `Add path takes no path that leads out of the project through a link, however it is spelled`() {
+    val project = Files.createDirectories(temp.resolve("add/app"))
+    val outside = Files.createDirectories(temp.resolve("add/outside"))
+    write(outside.resolve("secret"))
+    write(project.resolve("cfg/there.json"))
+    Files.createSymbolicLink(project.resolve("link"), outside)
+    Files.createSymbolicLink(project.resolve("inner"), project.resolve("cfg"))
+    Files.createSymbolicLink(project.resolve("out.txt"), outside.resolve("secret"))
+    Files.createSymbolicLink(project.resolve("broken"), temp.resolve("add/nowhere"))
+    for (bad in listOf("link/secret", "link/not/there/yet", "out.txt", "broken", "broken/x", "../outside/secret", "")) assertFalse(staysInside(project, bad), bad)
+    // A file that is not there yet is one of the project when the folders that are there are.
+    for (good in listOf("cfg/there.json", "cfg/local.json", "new/folder/file", "inner/there.json")) assertTrue(staysInside(project, good), good)
+    // A project that is not there holds nothing.
+    assertFalse(staysInside(temp.resolve("add/none"), "a.txt"))
+    val tab = filesTab(listOf("link/secret"), listOf("out.txt"))
+    assertEquals(AddPath.No(ADD_PATH_REFUSED), addPath(filesTab(emptyList(), emptyList()), "link/secret") { staysInside(project, it) })
+    // A row that is there is not ticked through it either.
+    assertEquals(AddPath.No(ADD_PATH_REFUSED), addPath(toggled(tab, "link/secret"), "link/secret") { staysInside(project, it) })
+    assertEquals(AddPath.No(ADD_PATH_REFUSED), addPath(tab, "out.txt") { staysInside(project, it) })
+    var asked = 0
+    assertTrue(addPath(tab, "cfg/local.json") { asked++; staysInside(project, it) } is AddPath.Added)
+    // What the text already says no to is not asked of the disk.
+    assertEquals(AddPath.No(ADD_PATH_REFUSED), addPath(tab, "../x") { asked++; true })
+    assertEquals(AddPath.No(ADD_PATH_EMPTY), addPath(tab, " ") { asked++; true })
+    assertEquals(1, asked)
   }
 }

@@ -66,16 +66,44 @@ const val ADD_PATH_REFUSED = "Not a file inside this project: a path from its to
 
 /**
  * `Add path` with what was [typed]: a new ticked row at the end of the files that are copied. A path that has a
- * row is ticked there. Only the text is looked at ([copyNames]): the disk is not asked, and a file that is not
- * there when a worktree is made is skipped then.
+ * row is ticked there. The text is looked at first ([copyNames]). A path it lets through is given to [inside],
+ * which says whether the path stays in the project as the disk has it ([staysInside]). A file that is not there
+ * when a worktree is made is skipped then.
  */
-fun addPath(tab: FilesTab, typed: String): AddPath {
+fun addPath(tab: FilesTab, typed: String, inside: (String) -> Boolean = { true }): AddPath {
   val path = typed.trim()
   if (path.isEmpty()) return AddPath.No(ADD_PATH_EMPTY)
-  if (copyNames(path) == null) return AddPath.No(ADD_PATH_REFUSED)
+  if (copyNames(path) == null || !inside(path)) return AddPath.No(ADD_PATH_REFUSED)
   fun tick(rows: List<FileRow>) = rows.map { if (it.path == path) it.copy(ticked = true) else it }
   if ((tab.copied + tab.found).any { it.path == path }) return AddPath.Added(FilesTab(tick(tab.copied), tick(tab.found)))
   return AddPath.Added(tab.copy(copied = tab.copied + row(path, ticked = true)))
+}
+
+/**
+ * Whether [path], from the top of the [project] folder, stays in that folder as the disk has it: as far as the path
+ * is there, with every link resolved, it lies in the project folder as it really is. A file that is not there yet
+ * is asked by the folders that are. A path through a link that leads out is no path of the project, however it is
+ * spelled. Only what stands at the names is asked: no file is opened. Asks the disk: not for the UI thread.
+ */
+fun staysInside(project: Path, path: String): Boolean {
+  val names = copyNames(path) ?: return false
+  return try {
+    val top = project.toRealPath()
+    var there = top
+    var at = top
+    for (name in names) {
+      at = at.resolve(name)
+      if (!Files.exists(at, LinkOption.NOFOLLOW_LINKS)) break
+      there = at
+    }
+    there.toRealPath().startsWith(top)
+  }
+  catch (_: IOException) {
+    false
+  }
+  catch (_: SecurityException) {
+    false
+  }
 }
 
 /** The files that were found for the tab, by name, and why none could be found ([problem]; null when the look worked). */

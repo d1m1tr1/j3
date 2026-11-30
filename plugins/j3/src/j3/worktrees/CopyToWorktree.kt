@@ -118,7 +118,7 @@ const val NOT_COPIED = "could not be copied"
  */
 fun copyToWorktree(
   project: Path, worktree: Path, paths: List<String>, maxBytes: Long = COPY_MAX_BYTES,
-  remove: (Path) -> Unit = { Files.deleteIfExists(it) }, beforeOpen: (String) -> Unit = {},
+  remove: (Path) -> Unit = { Files.deleteIfExists(it) }, onFolder: (FolderStep, Path) -> Unit = { _, _ -> }, beforeOpen: (String) -> Unit = {},
 ): CopyResult {
   val copied = ArrayList<String>()
   val had = ArrayList<String>()
@@ -159,7 +159,7 @@ fun copyToWorktree(
             had += path
             continue
           }
-          val folder = foldersFor(target, names.dropLast(1))
+          val folder = foldersFor(target, names.dropLast(1), onFolder)
           if (folder == null) {
             refused += path to THROUGH_A_LINK
             continue
@@ -213,10 +213,19 @@ private fun lookAt(root: Path, names: List<String>): Looked {
   return Looked.OTHER
 }
 
-/** The folder at [names] below [top], made where it is not there; null when a step of it is a link or no folder, or [top] is no longer the folder it was. */
-private fun foldersFor(top: Top, names: List<String>): Path? {
+/**
+ * The folder at [names] below [top], made where it is not there; null when a step of it is a link or no folder, or
+ * [top] is no longer the folder it was. Before a folder is made, the folder above it is looked at again: it must be
+ * the folder the walk saw, as the disk knows it. A folder that was made must then be in the worktree as it really
+ * is, in that folder above: one that a link took elsewhere in that moment is taken away again, and nothing goes
+ * into it.
+ */
+private fun foldersFor(top: Top, names: List<String>, onFolder: (FolderStep, Path) -> Unit): Path? {
   var at = top.path
+  // What the disk knew the folder above by when the walk saw it.
+  var above = top.key
   for (name in names) {
+    val parent = at
     at = at.resolve(name)
     val attributes = try {
       Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
@@ -224,18 +233,59 @@ private fun foldersFor(top: Top, names: List<String>): Path? {
     catch (_: NoSuchFileException) {
       // Nothing is made under a name that is no longer the worktree: a link there would take the folder elsewhere.
       if (!isStill(top)) return null
-      try {
+      onFolder(FolderStep.BEFORE_LOOK, at)
+      if (!isFolderSeen(parent, above)) return null
+      onFolder(FolderStep.BEFORE_MAKE, at)
+      val made = try {
         Files.createDirectory(at)
+        true
       }
       catch (_: FileAlreadyExistsException) {
         // Made by someone else in this moment: looked at as any other.
+        false
+      }
+      if (made && !isMadeInside(at, parent, above, top)) {
+        removeEmptyFolder(at)
+        return null
       }
       Files.readAttributes(at, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
     }
     if (attributes.isSymbolicLink || !attributes.isDirectory) return null
+    above = attributes.fileKey()
   }
   return at
 }
+
+/** Whether [folder] is a folder and no link, and the folder the disk knew by [key]. */
+private fun isFolderSeen(folder: Path, key: Any?): Boolean = try {
+  val now = Files.readAttributes(folder, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+  now.isDirectory && !now.isSymbolicLink && now.fileKey() == key
+}
+catch (_: IOException) {
+  false
+}
+
+/** Whether the folder that was made as [made] really is in [parent], the folder the disk knew by [key], and in [top] as it really is. */
+private fun isMadeInside(made: Path, parent: Path, key: Any?, top: Top): Boolean = try {
+  val real = made.toRealPath()
+  val realParent = real.parent
+  real.startsWith(top.path) && real != top.path && realParent != null && isFolderSeen(parent, key) && Files.isSameFile(realParent, parent) && isStill(top)
+}
+catch (_: IOException) {
+  false
+}
+
+/** Takes away the folder at [path] that was made a moment ago, when a folder stands there and is empty. Anything else is left as it is. */
+private fun removeEmptyFolder(path: Path) {
+  try {
+    if (kindAt(path) == StepKind.FOLDER) Files.delete(path)
+  }
+  catch (_: IOException) {
+  }
+}
+
+/** The moments of the making of a folder that a test can step into: before the folder above is looked at again, and between that look and the making. */
+enum class FolderStep { BEFORE_LOOK, BEFORE_MAKE }
 
 private enum class Copied { DONE, THERE, CHANGED, TOO_LARGE }
 

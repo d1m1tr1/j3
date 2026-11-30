@@ -227,7 +227,21 @@ internal class TabButton(private val name: String, private val count: () -> Stri
  * tick, the files that were found in the project and that git does not track, and a field to add a path. Shows
  * names only. [onChange] runs after every change of a tick. On the UI thread.
  */
-internal class WorktreeFilesPanel(private val files: FilesTarget, width: Int, private val onChange: () -> Unit) : JPanel(BorderLayout()) {
+internal class WorktreeFilesPanel(
+  private val files: FilesTarget, width: Int,
+  /** Asks the disk whether a path stays in the project ([staysInside]), off the UI thread, and gives the answer on it. Null: asked as the dialog does. */
+  askInside: ((path: String, then: (Boolean) -> Unit) -> Unit)? = null,
+  private val onChange: () -> Unit,
+) : JPanel(BorderLayout()) {
+  private val askInside: (String, (Boolean) -> Unit) -> Unit = askInside ?: { path, then ->
+    val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+    val modality = com.intellij.openapi.application.ModalityState.stateForComponent(this)
+    application.executeOnPooledThread {
+      val inside = staysInside(java.nio.file.Path.of(files.folder), path)
+      application.invokeLater({ then(inside) }, modality)
+    }
+  }
+
   /** The rows as they are now. */
   var tab: FilesTab = filesTab(files.listed, files.found.names)
     private set
@@ -292,22 +306,44 @@ internal class WorktreeFilesPanel(private val files: FilesTarget, width: Int, pr
     onChange()
   }
 
-  /** `Add path` with [typed]; what is said when it is not taken, null when it is. */
+  /** `Add path` with [typed]; what the text of it is refused for, null when the text is taken: the disk is asked then, and [refused] says its answer. */
   fun add(typed: String): String? {
     field.text = typed
     addTyped()
-    return refusal.text.takeIf { refusal.isVisible }
+    return refused
   }
 
+  /** What is said of the last `Add path`; null when the path was taken, and while the disk is asked. */
+  val refused: String? get() = refusal.text.takeIf { refusal.isVisible }
+
+  /** The path that the disk is asked about; null when none is. */
+  private var asking: String? = null
+
   private fun addTyped() {
-    when (val added = addPath(tab, field.text)) {
+    val typed = field.text
+    // What the text already says no to is said at once. The disk is asked about the rest, off the UI thread.
+    val first = addPath(tab, typed)
+    if (first is AddPath.No) return said(first, typed)
+    asking = typed
+    askInside(typed.trim()) { inside ->
+      // Another path was asked about meanwhile: this answer is of the older one.
+      if (asking != typed) return@askInside
+      asking = null
+      said(addPath(tab, typed) { inside }, typed)
+    }
+  }
+
+  /** Shows what came of `Add path` with [typed]. */
+  private fun said(added: AddPath, typed: String) {
+    when (added) {
       is AddPath.No -> {
         refusal.text = added.reason
         refusal.isVisible = true
       }
       is AddPath.Added -> {
         tab = added.tab
-        field.text = ""
+        // What was typed after the press stays in the field.
+        if (field.text == typed) field.text = ""
         refusal.isVisible = false
         fill()
         onChange()

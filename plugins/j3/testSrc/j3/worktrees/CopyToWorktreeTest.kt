@@ -308,4 +308,44 @@ class CopyToWorktreeTest {
     assertEquals(emptyList<String>() to listOf("c.txt" to NOT_COPIED), from.copied to from.refused)
     assertFalse(Files.exists(tree.resolve("c.txt")))
   }
+
+  @Test
+  fun `no folder is made through a folder of the worktree that is a link or another folder by then, and one that was made elsewhere is taken away again`() {
+    write(project.resolve("a/b/c.txt"), "inside")
+    val outside = Files.createDirectories(temp.resolve("outside"))
+    val tree = worktree
+    Files.createDirectories(tree.resolve("a"))
+    fun swapAt(step: FolderStep, with: () -> Unit): (FolderStep, Path) -> Unit = { at, folder -> if (at == step && folder.fileName.toString() == "b") with() }
+    fun link() {
+      Files.move(tree.resolve("a"), temp.resolve("a-was"))
+      Files.createSymbolicLink(tree.resolve("a"), outside)
+    }
+    fun back() {
+      Files.delete(tree.resolve("a"))
+      Files.move(temp.resolve("a-was"), tree.resolve("a"))
+    }
+    // After the walk reached the folder above, and before that folder is looked at again: a link stands under its name.
+    val early = copyToWorktree(project, tree, listOf("a/b/c.txt"), onFolder = swapAt(FolderStep.BEFORE_LOOK) { link() })
+    assertEquals(emptyList<String>() to listOf("a/b/c.txt" to THROUGH_A_LINK), early.copied to early.refused)
+    assertEquals(0L, Files.list(outside).use { it.count() }, "no folder was made behind the link")
+    assertFalse(Files.exists(temp.resolve("a-was/b")))
+    back()
+    // In the very moment between that look and the making: the folder is made behind the link, and is taken away again.
+    val late = copyToWorktree(project, tree, listOf("a/b/c.txt"), onFolder = swapAt(FolderStep.BEFORE_MAKE) { link() })
+    assertEquals(emptyList<String>() to listOf("a/b/c.txt" to THROUGH_A_LINK), late.copied to late.refused)
+    assertEquals(0L, Files.list(outside).use { it.count() }, "the folder behind the link was taken away")
+    back()
+    // Another folder under the name of the folder above: nothing is made in it.
+    val other = copyToWorktree(project, tree, listOf("a/b/c.txt"), onFolder = swapAt(FolderStep.BEFORE_LOOK) {
+      Files.move(tree.resolve("a"), temp.resolve("a-was"))
+      Files.createDirectories(tree.resolve("a"))
+    })
+    assertEquals(emptyList<String>() to listOf("a/b/c.txt" to THROUGH_A_LINK), other.copied to other.refused)
+    assertFalse(Files.exists(tree.resolve("a/b")) || Files.exists(temp.resolve("a-was/b")))
+    back()
+    // Nothing in the way: the folders are made, and the file is copied.
+    val plain = copyToWorktree(project, tree, listOf("a/b/c.txt"))
+    assertEquals(listOf("a/b/c.txt"), plain.copied)
+    assertEquals("inside", Files.readString(tree.resolve("a/b/c.txt")))
+  }
 }

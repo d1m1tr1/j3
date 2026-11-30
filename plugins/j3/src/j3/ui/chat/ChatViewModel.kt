@@ -676,7 +676,7 @@ class ChatViewModel(
         if (!admit()) false
         else if (steer) {
           handed = true
-          if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }))
+          if (j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
           // Handed to the session in the gate: a tab that closes after this has sent it, and one that closed before sends
           // nothing. The session asks the agent and waits for its answer on its own.
           val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, steer = true, later = { afterwards += it },
@@ -688,7 +688,7 @@ class ChatViewModel(
         else {
           handed = true
           // A start nobody pressed for takes no selection with it, and neither does a command of the agent.
-          if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }))
+          if (!byItself && j3.sessions.takesSelection(text)) picked.set(selections.take(threadId, store.get(threadId)?.workDir.also { pickedIn = it }).also(::sayDropped))
           handOver(text, attachments, taken, seen, byItself, picked.get()?.payloads.orEmpty(), pickedIn, unpick) { afterwards += it }.also { if (!it) unpick() }
         }.also { sent ->
           // In the gate: a box that goes away before it was emptied still holds this, and it is not a draft again ([closeDraft]).
@@ -702,6 +702,11 @@ class ChatViewModel(
     }
     afterwards.forEach { it() }
     return passed
+  }
+
+  /** Says in the thread which pins did not go with the message, by the names of their files: their file is another one by now. */
+  private fun sayDropped(taken: j3.ui.files.TakenSelections) {
+    j3.ui.files.pinsDropped(taken.dropped)?.let { store.append(threadId, TranscriptItem.Notice("pin-${System.nanoTime()}", it, isError = false)) }
   }
 
   /**

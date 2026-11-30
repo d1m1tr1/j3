@@ -182,6 +182,9 @@ internal class ProjectCommandsDialog(private val project: Project?, private val 
   /** For a dev run: `Add path` with [typed]; what the tab says when it does not take it. On the UI thread. */
   fun addFile(typed: String): String? = files?.add(typed)
 
+  /** For a dev run: what the tab of the files says of the last `Add path`, once the disk has answered; null when the path was taken. On the UI thread. */
+  val filesRefusal: String? get() = files?.refused
+
   /** Shows the tab of the files for worktrees ([files] true) or the one of the commands. On the UI thread. */
   fun showTab(files: Boolean) {
     onFiles = files

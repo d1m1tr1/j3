@@ -3240,16 +3240,32 @@ internal class DevCommands : ProjectActivity {
       dialog.showTab(files = true)
       said(dialog.filesTab) to drawDialog(dialog, "worktree-files")
     }
-    val (ticked, copy, rows) = withContext(Dispatchers.EDT) {
+    // A link out of the project: a path through it is spelled as one of the project, and is not taken.
+    withContext(Dispatchers.IO) {
+      val out = Files.createDirectories(J3Paths.home().resolve("dev-outside"))
+      val link = java.nio.file.Path.of(repository, "leads-out")
+      if (!Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.createSymbolicLink(link, out)
+    }
+    val (dialog, refused) = withContext(Dispatchers.EDT) {
       val dialog = j3.actions.ProjectCommandsDialog(project, target)
       dialog.showTab(files = true)
       dialog.turnFile(".mcp.json")
       dialog.turnFile(".env")
-      val refused = dialog.addFile("../outside.txt")
-      val added = dialog.addFile("tools/local.cfg")
+      dialog to dialog.addFile("../outside.txt")
+    }
+    // The disk is asked off the UI thread: each answer is waited for.
+    withContext(Dispatchers.EDT) { dialog.addFile("leads-out/file.cfg") }
+    delay(700)
+    val throughLink = withContext(Dispatchers.EDT) { dialog.filesRefusal }
+    // The link is of this command alone: the other commands see the repository without it.
+    withContext(Dispatchers.IO) { Files.deleteIfExists(java.nio.file.Path.of(repository, "leads-out")) }
+    withContext(Dispatchers.EDT) { dialog.addFile("tools/local.cfg") }
+    delay(700)
+    val (ticked, copy, rows) = withContext(Dispatchers.EDT) {
+      val added = dialog.filesRefusal
       val copy = dialog.copyList
       val rows = dialog.rows
-      val state = "${said(dialog.filesTab)} addOutside='$refused' addInside='$added'"
+      val state = "${said(dialog.filesTab)} addOutside='$refused' addThroughLink='$throughLink' addInside='$added'"
       drawDialog(dialog, "worktree-files-ticked")
       Triple(state, copy, rows)
     }
