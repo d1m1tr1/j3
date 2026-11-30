@@ -98,6 +98,8 @@ class StartFromTest {
     assertEquals("a" + "\uD83D\uDE00".repeat(999), keptFirstPrompt("a" + "\uD83D\uDE00".repeat(1_200)))
     val comment = j3.review.ReviewComment("c1", "src/Box.kt", 3, 3, "val a = 1", "rename this")
     assertEquals("Write the doc", keptFirstPrompt(j3.review.formatReview(listOf(comment), "Write the doc")))
+    // The first line of a handed-over conversation anywhere in what was typed, also behind the cut: nothing is kept.
+    assertEquals("", keptFirstPrompt("a".repeat(2_100) + j3.sessions.HANDOFF_START))
   }
 
   @Test

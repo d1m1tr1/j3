@@ -86,9 +86,11 @@ fun recentCard(prompt: RecentPrompt, now: Long): StartCard = StartCard(
 /** How many threads of a project are read for their first prompt: the newest. */
 const val RECENT_THREADS = 50
 
-/** The first [message] of a thread as it is kept with the thread: what was typed, [FIRST_PROMPT_MAX_CHARS] characters at most. */
+/** The first [message] of a thread as it is kept with the thread: what was typed, [FIRST_PROMPT_MAX_CHARS] characters at most; empty for what is not kept. */
 fun keptFirstPrompt(message: String): String {
   val typed = typedPart(message).trim()
+  // What holds the first line of a handed-over conversation is not offered again: looked for in all of it, before the cut.
+  if (HANDOFF_START in typed) return ""
   if (typed.length <= FIRST_PROMPT_MAX_CHARS) return typed
   // No half of a character of two code units.
   val end = if (typed[FIRST_PROMPT_MAX_CHARS - 1].isHighSurrogate()) FIRST_PROMPT_MAX_CHARS - 1 else FIRST_PROMPT_MAX_CHARS

@@ -18,8 +18,9 @@ const val HANDOFF_HEAD = "You are in a new session and have not seen this conver
  * thread, when the folder of this one was started from it.
  */
 fun continueHead(title: String, branch: String?): String =
-  "You are in a new session. This is the conversation of another j3 thread, “$title”, given to you as text." +
-  (if (branch == null) "" else " Its work is on the branch $branch, which this folder was started from.") +
+  // One line whatever the title holds: a title is the start of a message, and a line of it must not stand by itself.
+  "You are in a new session. This is the conversation of another j3 thread, “${title.replace(LINE_END, " ")}”, given to you as text." +
+  (if (branch == null) "" else " Its work is on the branch ${branch.replace(LINE_END, " ")}, which this folder was started from.") +
   " The files of the folder may have changed since: read them before you rely on what is said here."
 
 /** What the thread says under the message that the conversation of the thread called [title] went with. */
@@ -42,17 +43,26 @@ private fun quoted(entry: String): String = entry.split(LINE_END).joinToString("
 
 /** The end of [entry] behind `…`, as a quote of at most [room] characters, with no half of a character; null when nothing fits. */
 private fun quotedEnd(entry: String, room: Int): String? {
-  // `> ` and `…` take three; every further line of the end takes two more, which is found by trying.
-  var take = minOf(entry.length, room - 3)
-  while (take > 0) {
+  /** The last [take] characters as a quote, without the half of a character at their start. */
+  fun made(take: Int): String? {
     var end = entry.takeLast(take)
-    if (end[0].isLowSurrogate()) end = end.drop(1)
-    if (end.isEmpty()) return null
-    val made = quoted("…$end")
-    if (made.length <= room) return made
-    take -= made.length - room
+    if (end.isNotEmpty() && end[0].isLowSurrogate()) end = end.drop(1)
+    return if (end.isEmpty()) null else quoted("…$end")
   }
-  return null
+  // A longer end is never a shorter quote: the longest that fits is found by halving. `> ` and `…` take three.
+  var low = 1
+  var high = minOf(entry.length, room - 3)
+  var best: String? = null
+  while (low <= high) {
+    val middle = (low + high) ushr 1
+    val quote = made(middle)
+    if (quote == null || quote.length <= room) {
+      if (quote != null) best = quote
+      low = middle + 1
+    }
+    else high = middle - 1
+  }
+  return best
 }
 
 /**

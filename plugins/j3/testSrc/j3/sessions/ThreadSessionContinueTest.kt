@@ -180,4 +180,39 @@ class ThreadSessionContinueTest {
       assertEquals("Write the doc! " + "\uD83D\uDE00".repeat(992), f.thread().firstPrompt)
     }
   }
+
+  @Test
+  fun `a first message that the agent does not take leaves no first prompt, and the message that does start the thread is its first`() = withTempHome { home ->
+    agentTest { background ->
+      val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val picky = AgentDefinition("fake", "Fake") {
+        object : AgentConnection {
+          override suspend fun start(cwd: java.nio.file.Path, resumeSessionId: String?, onStatus: (String) -> Unit) = SessionInfo("s", emptyList(), null)
+          override fun prompt(text: String) = flow {
+            prompts += text
+            emit(AgentEvent.TurnEnded("end_turn"))
+          }
+          override suspend fun check(message: j3.agents.Message): String? = "This agent does not take this file."
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val store = ThreadStore()
+      val id = store.create("/tmp", "fake", null, "New thread").id
+      val session = ThreadSession(id, store, picky, background)
+      val file = java.nio.file.Files.writeString(home.toRealPath().resolve("note.txt"), "x")
+      val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+      session.submit(j3.agents.Message("Inspect this private file", listOf(j3.agents.Attachment(file.toString(), "note.txt", j3.agents.AttachmentKind.FILE))), onWaiting = { held.complete(Unit) })
+      kotlinx.coroutines.withTimeout(10_000) { while (store.transcript(id).none { it is TranscriptItem.Notice } || store.get(id)!!.state == j3.threads.ThreadState.WORKING) kotlinx.coroutines.delay(20) }
+      assertTrue(prompts.isEmpty() && store.transcript(id).none { it is TranscriptItem.UserMessage })
+      assertNull(store.get(id)!!.firstPrompt)
+      session.queued.value.forEach { session.removeQueued(it.id) }
+      session.send("Fix the tests")
+      assertEquals("Fix the tests", store.get(id)!!.firstPrompt)
+    }
+  }
 }

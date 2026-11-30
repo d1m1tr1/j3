@@ -789,8 +789,6 @@ class ThreadSession(
       }
       subagentTurn = "t$turn-"
       store.append(threadId, TranscriptItem.UserMessage("t$turn-u", text, attachments = message.attachments))
-      // What was typed first is kept with the thread: it is offered again without this conversation being read.
-      if (first) j3.ui.chat.keptFirstPrompt(text).takeIf { it.isNotEmpty() }?.let { typed -> store.update(threadId) { if (it.firstPrompt == null) it.copy(firstPrompt = typed) else it } }
       if (other?.gone == true) {
         // A thread that has messages keeps this one, with the reason under it.
         store.append(threadId, reducer.notice(continueGone(other.title), isError = true))
@@ -858,6 +856,9 @@ class ThreadSession(
       // From here the message is on its way to the agent: whoever sent it may let go of what it was built from.
       // Not earlier: a turn that ends before this point (no worktree, agent would not start, stopped) delivered nothing.
       onAccepted()
+      // What was typed first is kept with the thread: it is offered again without this conversation being read.
+      // Only now: a first message that was refused is not in the conversation, and is not the thread's first prompt.
+      if (first) j3.ui.chat.keptFirstPrompt(text).takeIf { it.isNotEmpty() }?.let { typed -> store.update(threadId) { if (it.firstPrompt == null) it.copy(firstPrompt = typed) else it } }
       if (handsOver) store.update(threadId) { it.copy(handoffDue = false) }
       // The conversation of the other thread is given once. It is no longer due from the moment it is sent: whether
       // an agent that goes away then had it cannot be known, and a second copy would be in front of the next message.
