@@ -236,9 +236,10 @@ class ThreadSession(
   private val modeLock = Mutex()
 
   /**
-   * Held for the whole of a mode the user picks, the agent being told it included, and for the whole of
-   * `Answer and build` ([answerAndBuild]): the one is wholly before the other. Taken first, before every other lock
-   * here, and by nothing that the agent or an answer sets off.
+   * Held for the whole of `Answer and build` ([answerAndBuild]), and while a mode the user picks is written, and
+   * while an answer of the user's to a question goes: each is wholly before or wholly after a build. A pick does not
+   * hold it while the agent is told the mode. Taken first, before every other lock here, and by nothing that the
+   * agent sets off.
    */
   private val selectionOrder = Mutex()
 
@@ -1782,11 +1783,12 @@ class ThreadSession(
     var answered = false
     var wrote: Long? = null
     try {
-      // The one way a mode is written, and the agent is told its own matching mode there. A refusal is this step's to say.
+      // The agent is told its own matching mode; a refusal is this step's to say.
       // What else waits is not decided under the new mode yet: not before the agent has taken it and has its answer.
       // The writing of the mode is known before the agent is asked: a step that is cut off there still takes it back.
       // An agent that does not say in time whether it took the mode has not taken it.
-      withTimeoutOrNull(buildSwitchWaitMs) { select(after, quietRefusal = true, decideOpen = false) { wrote = it } }
+      wrote = writeMode(after)
+      if (wrote != null) connection?.let { withTimeoutOrNull(buildSwitchWaitMs) { switchAgentMode(it, atStart = false, quietRefusal = true) } }
       val told = modeTold
       // Asked once more where the answer goes: the thread shows the mode, the agent took it, nothing told it another
       // mode since, and no Stop came. Nor was the mode written again since the agent took it: by the agent itself,
@@ -1836,28 +1838,22 @@ class ThreadSession(
    * mode if it has one, and requests that are already waiting are decided again under the new mode.
    */
   suspend fun selectPermissionMode(mode: PermissionMode) {
-    selectionOrder.withLock { select(mode, quietRefusal = false) }
+    // Written after an `Answer and build` that is under way, never in the middle of it. Not held while the agent is
+    // told: a mode picked while the agent takes its time over the one before is written at once, and told next.
+    selectionOrder.withLock { writeMode(mode) } ?: return
+    connection?.let { applyMode(it, atStart = false) }
   }
 
-  /**
-   * Call under [selectionOrder]. Gives the writing of the mode, null when nothing was written. With [quietRefusal]
-   * an agent that does not take the mode is the caller's to deal with: nothing is said, the mode stays written, and
-   * nothing that waits is decided under it. Without [decideOpen] the agent is told the mode and what waits is left
-   * for the caller to decide.
-   */
-  private suspend fun select(mode: PermissionMode, quietRefusal: Boolean, decideOpen: Boolean = true, written: (Long) -> Unit = {}): Long? {
-    val wrote = modeLock.withLock {
-      // An agent the user added takes only a mode its session has. Ahead of a session only a mode is taken back.
-      if (agent.learnsModes) {
-        val reported = _reportedModes.value
-        if (if (reported == null) mode != PermissionMode.SUPERVISED else mode !in reported.ids) return null
-      }
-      modeRevision++
-      store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
-      modeRevision.also(written)
+  /** Writes [mode] as the thread's. Gives the writing, null when nothing was written: an agent the user added takes only a mode its session has. */
+  private suspend fun writeMode(mode: PermissionMode): Long? = modeLock.withLock {
+    // Ahead of a session only a mode is taken back.
+    if (agent.learnsModes) {
+      val reported = _reportedModes.value
+      if (if (reported == null) mode != PermissionMode.SUPERVISED else mode !in reported.ids) return@withLock null
     }
-    connection?.let { if (decideOpen) applyMode(it, atStart = false, quietRefusal = quietRefusal) else switchAgentMode(it, atStart = false, quietRefusal = quietRefusal) }
-    return wrote
+    modeRevision++
+    store.update(threadId) { it.copy(permissionMode = mode, modeBeforePlan = beforePlan(it, mode)) }
+    modeRevision
   }
 
   /**
