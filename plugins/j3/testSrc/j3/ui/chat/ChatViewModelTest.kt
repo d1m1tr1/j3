@@ -93,7 +93,14 @@ class ChatViewModelTest {
       f.model.removeQueued(queued[0].id)
       withTimeout(5_000) { while (state(keys[0]) == j3.threads.RunYourself.Sent) kotlinx.coroutines.delay(10) }
       assertEquals(j3.threads.RunYourself.Ended(0, "same") to j3.threads.RunYourself.Sent, state(keys[0]) to state(keys[1]))
-      // Taken back for editing, the other has its result again too. A message nobody made from a card restores none.
+      // The session drops a message by other ways than the two buttons (a Stop before it reached the agent, a thread
+      // that settles): whoever drops it, the card has its result again. Here the session is asked itself.
+      assertTrue(f.model.sendRunResult(keys[0], 1))
+      val again = f.model.await { it.queued.size == 2 }.queued.last()
+      assertEquals(j3.threads.RunRef(keys[0], 1), again.runCard)
+      assertTrue(f.session.removeQueued(again.id))
+      withTimeout(5_000) { while (state(keys[0]) == j3.threads.RunYourself.Sent) kotlinx.coroutines.delay(10) }
+      // Taken back for editing, the other has its result again too.
       assertEquals(queued[1].text, f.model.editQueued(queued[1].id)?.text)
       withTimeout(5_000) { while (state(keys[1]) == j3.threads.RunYourself.Sent) kotlinx.coroutines.delay(10) }
       assertEquals(j3.threads.RunYourself.Ended(0, "same"), state(keys[1]))

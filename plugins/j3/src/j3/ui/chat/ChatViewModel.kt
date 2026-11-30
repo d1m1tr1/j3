@@ -855,8 +855,10 @@ class ChatViewModel(
     // A first message whose worktree cannot be made comes back: to the draft, and to the box when there is one.
     // Asked before the message is handed over: it can come back at any moment after that.
     val firstOfProject = noThreadYet
-    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = unpick, selectionsFolder = pickedIn, runCard = runCard,
-                                   notStarted = { _, whole -> unpick(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
+    // A message that carries the result of a card and never reaches the agent, whoever drops it: the card has its result again.
+    val back = { unpick(); runCard?.let { runCards.leftQueue(threadId, it.card, it.run) }; Unit }
+    val sent = j3.review.sendTaken(session, comments, threadId, taken, text, attachments, later = later, selections = picked, dropped = back, selectionsFolder = pickedIn, runCard = runCard,
+                                   notStarted = { _, whole -> back(); cameBack(Draft(whole ?: text, attachments), firstOfProject) })
     // The session has the message from here on; what was typed is no longer a draft. After a message that left by
     // itself, only the writing that was sent is cleared: words typed while it left stay.
     if (sent == j3.review.Sent.STARTED || sent == j3.review.Sent.WAITING) { if (byItself) clearDraftIf(seen) else clearDraft() }
@@ -1388,15 +1390,13 @@ class ChatViewModel(
   fun editQueued(id: String): QueuedMessage? = if (!_state.value.takesAnswers) null else session.takeQueued(id)?.also {
     // The box gets the message back: what it holds from here on is a draft, also the words that left.
     synchronized(draftLock) { leftBox = null }
-    // When it carried the result of a card, it was not sent: the card has its result again.
-    it.runCard?.let { from -> runCards.leftQueue(threadId, from.card, from.run) }
+    // When it carried the result of a card, it was not sent: the card has its result again, through what the session calls for a message it drops.
   }
 
   fun removeQueued(id: String) {
     // Only a message that was still waiting: one that left for the agent in this moment was sent. When it carried
-    // the result of a card, the card has that result again.
-    val from = session.queued.value.firstOrNull { it.id == id }?.runCard
-    if (session.removeQueued(id) && from != null) runCards.leftQueue(threadId, from.card, from.run)
+    // the result of a card, the card has that result again: the session says so to who sent it, for every message it drops.
+    session.removeQueued(id)
   }
 
   /** Removes the review comment [id]. It writes a file: off the caller's thread. */
