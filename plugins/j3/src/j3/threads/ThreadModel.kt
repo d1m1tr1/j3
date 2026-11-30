@@ -226,6 +226,8 @@ sealed interface TranscriptItem {
      * ([requestContent]). An answer names the revision it saw.
      */
     val revision: Int = 0,
+    /** For the review of a plan that was approved: the file the plan was written to, from the top of the thread's folder. Null when none was. */
+    val savedAs: String? = null,
   ) : TranscriptItem
 
   /**

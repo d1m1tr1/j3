@@ -38,7 +38,110 @@ class ThreadSessionModesTest {
     val store = ThreadStore()
     val id = store.create("/repo", "replay", null, "New thread").id
     if (mode != null) store.update(id) { it.copy(permissionMode = mode) }
-    return Fixture(store, id, ThreadSession(id, store, AgentDefinitions.replay, background))
+    // The folder of these threads is not there: where a plan goes when it is approved has tests of its own, below.
+    return Fixture(store, id, ThreadSession(id, store, AgentDefinitions.replay, background).also { it.savesPlans = false })
+  }
+
+  /** A thread that plans in a folder that is there: `work` in [home]. */
+  private fun planning(background: CoroutineScope, home: java.nio.file.Path): Pair<Fixture, java.nio.file.Path> {
+    val folder = java.nio.file.Files.createDirectories(home.resolve("work"))
+    val store = ThreadStore()
+    val id = store.create(folder.toString(), "replay", null, "New thread").id
+    store.update(id) { it.copy(permissionMode = PermissionMode.PLAN) }
+    val session = ThreadSession(id, store, AgentDefinitions.replay, background)
+    session.planDay = { java.time.LocalDate.of(2026, 11, 28) }
+    return Fixture(store, id, session) to folder
+  }
+
+  @Test
+  fun `an approved plan is written to a new file in docs-plans of the thread's folder, the conversation says where, and a second one gets a file of its own`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, folder) = planning(background, home)
+      val turn = launch { f.session.send("plan") }
+      val open = f.awaitOpenPermission()
+      // Nothing is written for a plan that nobody approved yet.
+      assertFalse(java.nio.file.Files.exists(folder.resolve("docs")))
+      val tool = f.store.transcript(f.id).first { it.key == open.toolCallKey } as TranscriptItem.ToolCall
+      f.session.answer(open.key, "exit-plan-accept-edits")
+      turn.join()
+      f.session.planSave!!.join()
+      val first = folder.resolve("docs/plans/2026-11-28-links-that-expire.md")
+      // The agent's text, nothing added.
+      assertEquals(tool.output, java.nio.file.Files.readString(first))
+      assertEquals(listOf("The plan is saved as docs/plans/2026-11-28-links-that-expire.md."), f.notices())
+      assertEquals("docs/plans/2026-11-28-links-that-expire.md", f.permissions().single().savedAs)
+      assertTrue(f.permissions().single().let { it.resolved && it.chosenId == "exit-plan-accept-edits" })
+      // On disk as in memory.
+      assertEquals(f.permissions(), ThreadStore().transcript(f.id).filterIsInstance<TranscriptItem.Permission>())
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.mode())
+
+      // The thread plans again, and that plan is approved too: a second file, and the first as it was.
+      f.session.selectPermissionMode(PermissionMode.PLAN)
+      val again = launch { f.session.send("plan") }
+      val second = withTimeout(10_000) { var p: TranscriptItem.Permission?; do { p = f.permissions().firstOrNull { !it.resolved }; if (p == null) delay(20) } while (p == null); p }
+      f.session.answer(second.key, "exit-plan-default")
+      again.join()
+      f.session.planSave!!.join()
+      assertEquals(listOf("2026-11-28-links-that-expire-2.md", "2026-11-28-links-that-expire.md"), java.nio.file.Files.list(folder.resolve("docs/plans")).use { all -> all.map { it.fileName.toString() }.sorted().toList() })
+      assertEquals(tool.output, java.nio.file.Files.readString(first))
+      assertEquals(listOf("docs/plans/2026-11-28-links-that-expire.md", "docs/plans/2026-11-28-links-that-expire-2.md"), f.permissions().map { it.savedAs })
+      assertEquals(listOf("The plan is saved as docs/plans/2026-11-28-links-that-expire.md.", "The plan is saved as docs/plans/2026-11-28-links-that-expire-2.md."), f.notices())
+    }
+  }
+
+  @Test
+  fun `the plan goes to the folder the thread worked in when it was approved, whatever the thread is given after`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, folder) = planning(background, home)
+      val other = java.nio.file.Files.createDirectories(home.resolve("other"))
+      // Between the approval and the writing the thread is moved to another folder.
+      f.session.planSaveStarts = { f.store.update(f.id) { it.copy(projectPath = other.toString(), title = "Another title") } }
+      val turn = launch { f.session.send("plan") }
+      f.session.answer(f.awaitOpenPermission().key, "exit-plan-accept-edits")
+      turn.join()
+      f.session.planSave!!.join()
+      assertTrue(java.nio.file.Files.isRegularFile(folder.resolve("docs/plans/2026-11-28-links-that-expire.md")))
+      assertFalse(java.nio.file.Files.exists(other.resolve("docs")))
+    }
+  }
+
+  @Test
+  fun `a plan that is sent back, dismissed or stopped is written nowhere`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, folder) = planning(background, home)
+      val back = launch { f.session.send("plan") }
+      f.session.answer(f.awaitOpenPermission().key, "keep-planning")
+      back.join()
+      val dismissed = launch { f.session.send("plan") }
+      f.session.answer(f.awaitOpenPermission().key, null)
+      dismissed.join()
+      val stopped = launch { f.session.send("plan") }
+      f.awaitOpenPermission()
+      f.session.stop()
+      stopped.join()
+      assertEquals(null, f.session.planSave)
+      assertFalse(java.nio.file.Files.exists(folder.resolve("docs")))
+      assertEquals(emptyList<String>(), f.notices().filter { "plan" in it.lowercase() && "saved" in it })
+      assertEquals(listOf(null, null, null), f.permissions().map { it.savedAs })
+    }
+  }
+
+  @Test
+  fun `a plan that cannot be written where it belongs leaves the approval standing, writes nothing elsewhere, and the conversation says why`() = withTempHome { home ->
+    agentTest { background ->
+      val (f, folder) = planning(background, home)
+      val outside = java.nio.file.Files.createDirectories(home.resolve("outside"))
+      java.nio.file.Files.createSymbolicLink(folder.resolve("docs"), outside)
+      val turn = launch { f.session.send("plan") }
+      f.session.answer(f.awaitOpenPermission().key, "exit-plan-accept-edits")
+      turn.join()
+      f.session.planSave!!.join()
+      assertEquals(PermissionMode.AUTO_ACCEPT_EDITS, f.mode())
+      assertEquals("Going ahead in edits mode.", f.lastMessage())
+      assertEquals(listOf("The plan was not saved: docs/plans leads out of the thread's folder."), f.notices())
+      assertEquals(null, f.permissions().single().savedAs)
+      assertEquals(emptyList<java.nio.file.Path>(), java.nio.file.Files.list(outside).use { it.toList() })
+    }
   }
 
   /** Records every state the thread passes through. */
@@ -237,7 +340,7 @@ class ThreadSessionModesTest {
     val store = ThreadStore()
     val id = store.create("/repo", agent.id, null, "New thread").id
     store.update(id) { it.copy(permissionMode = mode) }
-    return Fixture(store, id, ThreadSession(id, store, agent, background))
+    return Fixture(store, id, ThreadSession(id, store, agent, background).also { it.savesPlans = false })
   }
 
   @Test
@@ -445,7 +548,7 @@ class ThreadSessionModesTest {
     val store = ThreadStore()
     val id = store.create("/repo", agent.id, null, "New thread").id
     store.update(id) { it.copy(permissionMode = mode) }
-    return Fixture(store, id, ThreadSession(id, store, agent, background)) to connection
+    return Fixture(store, id, ThreadSession(id, store, agent, background).also { it.savesPlans = false }) to connection
   }
 
   private fun reviewAnnounced(kind: String = "switch_mode") = AgentEvent.ToolCallStarted("p1", "Ready to code?", kind)
@@ -677,7 +780,7 @@ class ThreadSessionModesTest {
         val store = ThreadStore()
         val id = store.create("/repo", agent.id, null, "New thread").id
         store.update(id) { it.copy(permissionMode = mode) }
-        val f = Fixture(store, id, ThreadSession(id, store, agent, background))
+        val f = Fixture(store, id, ThreadSession(id, store, agent, background).also { it.savesPlans = false })
         val turn = launch { f.session.send("go") }
         f.session.answer(f.awaitOpenPermission().key, "implement_plan")
         turn.join()
@@ -842,7 +945,7 @@ class ThreadSessionModesTest {
     val store = ThreadStore()
     val id = store.create("/repo", agent.id, null, "New thread").id
     store.update(id) { it.copy(permissionMode = mode) }
-    return Fixture(store, id, ThreadSession(id, store, agent, background))
+    return Fixture(store, id, ThreadSession(id, store, agent, background).also { it.savesPlans = false })
   }
 
   @Test
@@ -992,7 +1095,7 @@ class ThreadSessionModesTest {
       val store = ThreadStore()
       val id = store.create("/repo", agent.id, null, "New thread").id
       store.update(id) { it.copy(permissionMode = PermissionMode.PLAN) }
-      val f = Fixture(store, id, ThreadSession(id, store, agent, background))
+      val f = Fixture(store, id, ThreadSession(id, store, agent, background).also { it.savesPlans = false })
       val turn = launch { f.session.send("go") }
       f.session.answer(f.awaitOpenPermission().key, "accept-edits")
       turn.join()

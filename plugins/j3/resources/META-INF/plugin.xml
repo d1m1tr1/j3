@@ -82,6 +82,9 @@
     <applicationService serviceInterface="com.intellij.openapi.keymap.impl.DefaultKeymap" serviceImplementation="j3.ui.J3DefaultKeymap" overrides="true"/>
     <editorEmptyStateComponentProvider implementation="j3.welcome.J3EmptyStateProvider" order="first"/>
     <diff.DiffExtension implementation="j3.ui.right.J3DiffExtension"/>
+    <!-- A diff that the platform makes (Git log, the files of a commit, a comparison of branches, the preview of a push) is coloured as j3's own are. -->
+    <diff.DiffExtension implementation="j3.ui.diff.DiffColoursExtension"/>
+    <editorTabTitleProvider implementation="j3.ui.diff.LogDiffTitleProvider" order="first"/>
     <!-- One tool window per panel, as on the boards. j3.ui.windows.J3WindowShell places them and names their stripe buttons. -->
     <toolWindow id="Threads" anchor="left" secondary="false" icon="/icons/j3/threads.svg" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
     <toolWindow id="Files" anchor="left" secondary="false" icon="/icons/j3/files.svg" factoryClass="j3.ui.windows.FilesWindowFactory"/>

@@ -537,6 +537,63 @@ class ThreadSessionQuestionTest {
   }
 
   @Test
+  fun `a mode the agent wrote itself while Answer and build waited for it stands - the build that failed takes back only its own writing`() = withTempHome {
+    agentTest { background ->
+      val gate = CompletableDeferred<Unit>()
+      val says = CompletableDeferred<Unit>()
+      // Asked to leave its plan mode, the agent says that it plans, and only then answers that it took the other mode.
+      val connection = Asks(modeGate = gate, after = { cancelled ->
+        says.await()
+        emit(AgentEvent.ModeChanged("plan"))
+        cancelled.await()
+        emit(AgentEvent.TurnEnded("cancelled"))
+      })
+      val (f, turn, open) = planningWithARequest(background, connection)
+      val build = launch { f.session.answerAndBuild(open.key, mapOf("q" to listOf("a"))) }
+      withTimeout(10_000) { connection.modeReached.await() }
+      assertEquals(PermissionMode.FULL_ACCESS, f.thread().permissionMode)
+      says.complete(Unit)
+      // The thread follows the agent into planning: that writing is the agent's, made after the build's.
+      withTimeout(10_000) { while (f.thread().permissionMode != PermissionMode.PLAN) delay(10) }
+      val toldBefore = connection.order.toList()
+      gate.complete(Unit)
+      build.join()
+      // The build did not answer: the thread shows another mode than the one it wrote.
+      assertEquals(emptyList<Pair<String, Map<String, List<String>>?>>(), connection.answered.toList())
+      assertEquals(open.key, f.session.buildRefused.value?.key)
+      // And it took nothing back: the mode is the one the agent wrote, with what that writing kept as the mode from before.
+      assertEquals(PermissionMode.PLAN to PermissionMode.FULL_ACCESS, f.thread().permissionMode to f.thread().modeBeforePlan)
+      // The agent, which took the mode of the build after it said it plans, is told once the mode the thread shows.
+      // A build that took the writing for its own would write the mode again, and tell it a second time.
+      assertEquals(toldBefore + "mode:full" + "mode:plan", connection.order.toList())
+      f.session.stop()
+      turn.join()
+    }
+  }
+
+  @Test
+  fun `a question that was closed while Answer and build waited gets no line that it was not answered`() = withTempHome {
+    agentTest { background ->
+      val gate = CompletableDeferred<Unit>()
+      val connection = Asks(modeGate = gate)
+      val (f, turn, open) = planningWithARequest(background, connection)
+      val build = launch { f.session.answerAndBuild(open.key, mapOf("q" to listOf("a"))) }
+      withTimeout(10_000) { connection.modeReached.await() }
+      // Stop closes the question while the agent is still asked for the mode.
+      f.session.stop()
+      withTimeout(10_000) { while (!f.questions().single().resolved) delay(10) }
+      gate.complete(Unit)
+      build.join()
+      turn.join()
+      // Nothing was answered, the thread plans again, and the card that is gone is given no line.
+      assertEquals(listOf<Pair<String, Map<String, List<String>>?>>("q1" to null), connection.answered.toList())
+      assertTrue(f.questions().single().dismissed)
+      assertEquals(PermissionMode.PLAN to PermissionMode.FULL_ACCESS, f.thread().permissionMode to f.thread().modeBeforePlan)
+      assertNull(f.session.buildRefused.value)
+    }
+  }
+
+  @Test
   fun `an agent that never says whether it took the mode does not hold the question for ever`() = withTempHome {
     agentTest { background ->
       val connection = Asks(modeGate = CompletableDeferred())

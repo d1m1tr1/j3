@@ -35,7 +35,8 @@ internal class ThreadEditor(project: Project, private val threadFile: ThreadVirt
                               cloneTabs = project.service<j3.ui.ThreadsController>().cloneTabs, known = sessions.knownModels,
                               // The scan that Details makes for "Agent setup": names and descriptions of the skills only.
                               readSkills = { agentId, folder -> j3.setup.readSetupSkills(agentId, folder) },
-                              runTerminal = project.service<j3.ui.panel.ThreadPanelController>().runTerminal)
+                              runTerminal = project.service<j3.ui.panel.ThreadPanelController>().runTerminal,
+                              uncommitted = { folder -> j3.git.hasUncommitted(folder) })
     component = chatPanel(model, project, threadFile.threadId)
   }
 

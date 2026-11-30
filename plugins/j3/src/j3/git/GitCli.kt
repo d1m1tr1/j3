@@ -140,6 +140,10 @@ internal fun startsNothing(): Boolean = ALONE_HERE && aloneLauncherNow() != null
  */
 private val ALONE_HERE = System.getProperty("os.name").startsWith("Mac", ignoreCase = true)
 
+/** A seam for tests: told each command just before it is started, with the folder it runs in and the environment it gets. */
+@Volatile
+internal var processStarting: ((dir: String, command: List<String>, environment: Map<String, String>) -> Unit)? = null
+
 /** A seam for tests: the launcher counts as one that could not be made. */
 @Volatile
 internal var noAloneLauncher = false
@@ -467,6 +471,7 @@ internal fun runProcess(
     if (stdoutTo != null) builder.redirectOutput(java.io.File(stdoutTo.toString()))
     builder.environment().putAll(environment)
     for (name in unset) builder.environment().remove(name)
+    processStarting?.invoke(dir, command, builder.environment())
     val process = try {
       builder.start()
     }

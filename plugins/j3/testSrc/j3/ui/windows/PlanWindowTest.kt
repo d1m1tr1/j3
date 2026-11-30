@@ -37,14 +37,14 @@ class PlanWindowTest {
     // An open review with the agent's own steps: the header counts them, and the foot offers the agent's ways, the mode from before first.
     val front = planFront(thread, listOf(user, steps) + review(), AgentDefinitions.replay)!!
     assertEquals(thread.id to "draft 1 · 1 of 2", front.threadId to front.header)
-    assertEquals("Ticks fill in as the agent builds.", front.note)
+    assertEquals("Ticks fill in as the agent builds. The plan is saved to docs/plans/ when you approve it.", front.note)
     assertEquals(
       PlanFoot.Choose(listOf(BuildChoice(PermissionMode.SUPERVISED, "exit-plan-default"), BuildChoice(PermissionMode.AUTO_ACCEPT_EDITS, "exit-plan-accept-edits")), BuildChoice(PermissionMode.AUTO_ACCEPT_EDITS, "exit-plan-accept-edits")),
       front.foot,
     )
     // Steps read from the text: nothing is ticked, and the note says why.
     val fromText = planFront(thread, listOf(user) + review(), AgentDefinitions.replay)!!
-    assertEquals("draft 1 · 0 of 2" to "This agent reports no steps of its own, so nothing is ticked.", fromText.header to fromText.note)
+    assertEquals("draft 1 · 0 of 2" to "This agent reports no steps of its own, so nothing is ticked. The plan is saved to docs/plans/ when you approve it.", fromText.header to fromText.note)
     // Approved: the steps stay, the foot goes.
     val approved = planFront(thread, listOf(user, steps) + review("exit-plan-default", resolved = true), AgentDefinitions.replay)!!
     assertEquals(PlanFoot.None to "draft 1 · 1 of 2", approved.foot to approved.header)
@@ -76,5 +76,31 @@ class PlanWindowTest {
     assertNull(frontFor("another-thread", held))
     assertNull(frontFor(null, held))
     assertNull(frontFor(thread.id, null))
+  }
+
+  @Test
+  fun `the header offers the plan as a file and its history for a thread with a draft, and neither for steps only`() = withTempHome {
+    val store = ThreadStore()
+    val made = store.create("/repo", AgentDefinitions.replay.id, null, "Drop files")
+    val thread = store.get(made.id)!!
+    assertEquals(PlanActions(open = false, history = false), planActions(null))
+    assertEquals(PlanActions(open = false, history = false), planActions(planFront(thread, listOf(user, steps), AgentDefinitions.replay)))
+    val open = planFront(thread, listOf(user, steps) + review(), AgentDefinitions.replay)!!
+    assertEquals(PlanActions(open = true, history = true), planActions(open))
+    assertEquals(listOf("review-1"), open.drafts.map { it.key })
+    assertEquals("/repo" to "/repo", open.folder to open.project)
+    // A draft that was sent back is no plan of the thread any more, and still a row of its history.
+    val back = planFront(thread, listOf(user, steps) + review("keep-planning", resolved = true), AgentDefinitions.replay)!!
+    assertEquals(PlanActions(open = false, history = true), planActions(back))
+    // The approved draft says where it is, in the note and for the action.
+    val saved = review("exit-plan-default", resolved = true).map { if (it is TranscriptItem.Permission) it.copy(savedAs = "docs/plans/2026-11-28-drop-files.md") else it }
+    val approved = planFront(thread, listOf(user, steps) + saved, AgentDefinitions.replay)!!
+    assertEquals("Ticks fill in as the agent builds. Saved as docs/plans/2026-11-28-drop-files.md.", approved.note)
+    assertEquals(OpenPlan.Saved("docs/plans/2026-11-28-drop-files.md"), openPlan(approved.plan.draft!!))
+    // Before approval, and for a draft that was sent back: the text, in a tab that is no file.
+    assertEquals(OpenPlan.Text("Plan · draft 1.md", "## Plan: drop files\n\n1. One\n2. Two"), openPlan(open.plan.draft!!))
+    assertEquals(OpenPlan.Text("Plan · draft 1.md", "## Plan: drop files\n\n1. One\n2. Two"), openPlan(back.drafts.single()))
+    // Approved and written nowhere: its text too.
+    assertEquals(OpenPlan.Text("Plan · draft 1.md", "## Plan: drop files\n\n1. One\n2. Two"), openPlan(planFront(thread, listOf(user) + review("exit-plan-default", resolved = true), AgentDefinitions.replay)!!.plan.draft!!))
   }
 }

@@ -147,4 +147,40 @@ class ThreadPlanTest {
     assertEquals(PlanBody("$list\n\n```\ncode\n\nmore code\n```", null), planBody("$list\n\n```\ncode\n\nmore code\n```"))
     assertEquals(PlanBody("$list\n\n```\ncode\n\nstill code", null), planBody("$list\n\n```\ncode\n\nstill code"))
   }
+
+  @Test
+  fun `each row of the history says the draft, when it came, what became of it, and the file of an approved one`() {
+    val zone = java.time.ZoneId.of("Europe/Berlin")
+    fun at(hour: Int, minute: Int) = java.time.ZonedDateTime.of(2026, 11, 28, hour, minute, 30, 0, zone).toInstant().toEpochMilli()
+    assertEquals("draft 2 · 14:02 · open", historyRow(PlanDraft(2, "k", "text", DraftState.OPEN, at(14, 2), null), zone))
+    assertEquals("draft 1 · 13:40 · sent back", historyRow(PlanDraft(1, "k", "text", DraftState.SENT_BACK, at(13, 40), null), zone))
+    assertEquals("draft 1 · 13:12 · approved · docs/plans/2026-11-28-links.md", historyRow(PlanDraft(1, "k", "text", DraftState.APPROVED, at(13, 12), "docs/plans/2026-11-28-links.md"), zone))
+    assertEquals("draft 3 · 09:05 · dismissed", historyRow(PlanDraft(3, "k", "text", DraftState.DISMISSED, at(9, 5), null), zone))
+    // An approved draft that was written nowhere names no file, and a draft with no time has none.
+    assertEquals("draft 1 · 13:12 · approved", historyRow(PlanDraft(1, "k", "text", DraftState.APPROVED, at(13, 12), null), zone))
+    assertEquals("draft 1 · dismissed", historyRow(PlanDraft(1, "k", "text", DraftState.DISMISSED, null, null), zone))
+    // By the clock of the place: the same moment elsewhere.
+    assertEquals("draft 2 · 13:02 · open", historyRow(PlanDraft(2, "k", "text", DraftState.OPEN, at(14, 2), null), java.time.ZoneId.of("Europe/London")))
+  }
+
+  @Test
+  fun `the history lists the newest draft first, and a draft with no file opens under its own name`() {
+    val drafts = listOf(PlanDraft(1, "a", "one", DraftState.SENT_BACK, 1, null), PlanDraft(2, "b", "two", DraftState.APPROVED, 2, "docs/plans/x.md"), PlanDraft(1, "c", "three", DraftState.OPEN, 3, null))
+    assertEquals(listOf("c", "b", "a"), planHistory(drafts).map { it.key })
+    assertEquals("Plan · draft 1.md", draftTabName(drafts[0]))
+    assertEquals("Plan · draft 2.md", draftTabName(drafts[1]))
+  }
+
+  @Test
+  fun `a draft says the file its approved review was written to, and no other draft says one`() {
+    val text = "## Plan: links that expire\n\n1. One"
+    fun review(key: String, chosen: String?, saved: String?) = listOf(
+      TranscriptItem.ToolCall("tool-$key", "Ready to code?", "switch_mode", j3.agents.ToolStatus.PENDING, output = text),
+      TranscriptItem.Permission(key, "tool-$key", "Ready to code?", listOf(j3.agents.PermissionChoice("yes", "Yes", allows = true, once = true), j3.agents.PermissionChoice("no", "No", allows = false, once = true)),
+                                chosen, resolved = chosen != null, kind = "switch_mode", savedAs = saved),
+    )
+    val drafts = planDrafts(review("r1", "no", "docs/plans/never.md") + review("r2", "yes", "docs/plans/2026-11-28-links-that-expire.md") + review("r3", null, null))
+    assertEquals(listOf(null, "docs/plans/2026-11-28-links-that-expire.md", null), drafts.map { it.savedAs })
+    assertEquals("docs/plans/2026-11-28-links-that-expire.md", threadPlan(review("r2", "yes", "docs/plans/2026-11-28-links-that-expire.md"))?.draft?.savedAs)
+  }
 }

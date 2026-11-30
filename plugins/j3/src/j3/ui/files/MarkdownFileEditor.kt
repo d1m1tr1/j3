@@ -91,10 +91,20 @@ private fun ownLayout(layout: TextEditorWithPreview.Layout?) = when (layout) {
   else -> PreviewLayout.BOTH
 }
 
+/**
+ * The text of a draft of a plan that is in no file, for a tab: a draft the user has not approved is written nowhere.
+ * It has no place on disk, and it is never written to.
+ */
+internal class PlanDraftFile(name: String, val draft: String) : com.intellij.testFramework.LightVirtualFile(name, draft) {
+  init {
+    isWritable = false
+  }
+}
+
 /** A Markdown file in the j3 window: the platform's text editor beside a preview that j3 draws as it draws a message. */
 internal class MarkdownFileEditorProvider : FileEditorProvider, DumbAware {
   override fun accept(project: Project, file: VirtualFile): Boolean =
-    file.isInLocalFileSystem && !file.isDirectory && isMarkdown(file.name) && J3Workspace.isWorkspace(project)
+    (file.isInLocalFileSystem || file is PlanDraftFile) && !file.isDirectory && isMarkdown(file.name) && J3Workspace.isWorkspace(project)
 
   override fun acceptRequiresReadAction(): Boolean = false
 

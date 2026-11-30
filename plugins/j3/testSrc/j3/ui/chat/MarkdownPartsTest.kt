@@ -85,24 +85,55 @@ class MarkdownPartsTest {
   }
 
   @Test
-  fun `a picture in a plan is read as a picture and drawn as its own words - nothing that draws markdown here loads one`() {
-    // The text of a plan card, as the agent may write it: one picture from the web, one from the disk.
-    val plan = "1. Look at ![the web](http://example.invalid/a.png)\n2. And at ![the disk](file:///etc/hosts)\n\n<img src=\"http://example.invalid/b.png\">"
+  fun `a picture in a plan is drawn as a link that says its words, and nothing that draws markdown here loads one`() {
+    // The text of a plan card, as the agent may write it: one picture from the web, one from the disk, one with no words.
+    val plan = "1. Look at ![the web](http://example.invalid/a.png)\n2. And at ![the disk](file:///etc/hosts)\n3. ![](https://example.invalid/c.png) and ![**bold** `code`](x.png \"said\")\n\n" +
+               "<img src=\"http://example.invalid/b.png\">"
     fun inlines(block: MarkdownBlock): List<org.jetbrains.jewel.markdown.InlineMarkdown> = when (block) {
       is MarkdownBlock.Paragraph -> block.inlineContent
       is MarkdownBlock.ListBlock -> block.children.flatMap { item -> item.children.flatMap(::inlines) }
       else -> emptyList()
     }
+    fun words(link: org.jetbrains.jewel.markdown.InlineMarkdown.Link) = link.inlineContent.joinToString("") { (it as org.jetbrains.jewel.markdown.InlineMarkdown.Text).content }
     val blocks = parts(plan).flatMap { (it as MarkdownPart.Blocks).blocks }
-    val pictures = blocks.flatMap(::inlines).filterIsInstance<org.jetbrains.jewel.markdown.InlineMarkdown.Image>()
-    // Known as pictures by the parser, with their addresses: so what follows is what decides that none is loaded.
-    assertEquals(listOf("http://example.invalid/a.png", "file:///etc/hosts"), pictures.map { it.source })
-    // The renderer draws a picture only through an extension made for it, and writes `![words](address)` otherwise. j3 gives it none, in a message, a card or a page.
+    val all = blocks.flatMap(::inlines)
+    // No picture is left for a renderer to draw: each is a link to its address, with its words, or its address when it has none.
+    assertEquals(emptyList<Any>(), all.filterIsInstance<org.jetbrains.jewel.markdown.InlineMarkdown.Image>())
+    val links = all.filterIsInstance<org.jetbrains.jewel.markdown.InlineMarkdown.Link>()
+    assertEquals(
+      listOf("http://example.invalid/a.png" to "the web", "file:///etc/hosts" to "the disk", "https://example.invalid/c.png" to "https://example.invalid/c.png", "x.png" to "bold code"),
+      links.map { it.destination to words(it) },
+    )
+    assertEquals("said", links.last().title)
+    // And should a picture reach the renderer all the same, it draws one only through an extension made for it. j3 gives it none, in a message, a card or a page.
     val drawn = chatRendererExtensions(object : org.jetbrains.jewel.markdown.extensions.MarkdownRendererExtension {})
     assertEquals(2, drawn.size)
     assertTrue(drawn.all { it.imageRendererExtension == null })
     // A link is followed only by a click, and then only one to the web ([opensInBrowser]).
     assertTrue(opensInBrowser("https://example.invalid/x") && opensInBrowser("http://example.invalid/x"))
     for (address in listOf("file:///etc/hosts", "FILE:///etc/hosts", "/etc/hosts", "javascript:alert(1)", "j3://open", " http://example.invalid", "")) assertTrue(!opensInBrowser(address), address)
+  }
+
+  @Test
+  fun `a picture is a link in a quote, a heading and a table too, and stays as written in code`() {
+    val text = "# Head ![h](http://example.invalid/h.png)\n\n> quoted ![q](http://example.invalid/q.png)\n\n| a | b |\n|---|---|\n| ![t](http://example.invalid/t.png) | x |\n\n" +
+               "Inline `![c](http://example.invalid/c.png)` stays.\n\n```\n![f](http://example.invalid/f.png)\n```"
+    val all = parts(text)
+    val said = all.filterIsInstance<MarkdownPart.Blocks>().joinToString(" ") { it.blocks.toString() }
+    assertTrue("Image(" !in said, said)
+    for (letter in listOf("h", "q", "t")) assertTrue("Link(destination='http://example.invalid/$letter.png'" in said, "$letter: $said")
+    assertTrue("Code(content='![c](http://example.invalid/c.png)')" in said, said)
+    assertEquals(listOf("![f](http://example.invalid/f.png)"), all.filterIsInstance<MarkdownPart.Code>().map { it.code })
+  }
+
+  @Test
+  fun `a picture says its words, its address when it has none, and a plain word when it has neither`() {
+    assertEquals("a chart", pictureWords(" a chart ", "http://example.invalid/a.png"))
+    assertEquals("http://example.invalid/a.png", pictureWords("", "http://example.invalid/a.png"))
+    assertEquals("http://example.invalid/a.png", pictureWords("  ", " http://example.invalid/a.png "))
+    assertEquals("picture", pictureWords("", ""))
+    // Words nobody can see are no words: the address is said.
+    assertEquals("http://example.invalid/a.png", pictureWords("\u200B", "http://example.invalid/a.png"))
+    assertEquals("http://example.invalid/a.png", pictureWords("a\u202Eb", "http://example.invalid/a.png"))
   }
 }
