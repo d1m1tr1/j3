@@ -100,6 +100,9 @@ private const val CREDENTIAL_NAME = "(?:token|password|passwd|secret|key|authori
 /** Such a name, and the quote its value begins with. */
 private val NAMED_QUOTE = Regex("(?i)$CREDENTIAL_NAME\\s*([\"'])")
 
+/** Such a name and the quote its value begins with, at the end of what is looked at. */
+private val NAMED_OPENING = Regex("(?i)$CREDENTIAL_NAME\\s*[\"']$")
+
 /** Such a name at the end of a line: its value may begin on the next. */
 private val NAME_AT_END = Regex("(?i)$CREDENTIAL_NAME\\s*$")
 private val FIRST_QUOTE = Regex("^\\s*([\"'])")
@@ -125,8 +128,10 @@ private fun closingQuote(line: String, from: Int, quote: Char): Int {
 
 /**
  * [lines] without the values in quotes of what is named like a credential: each is `…` from its opening quote to
- * the quote that closes it, on its line or on a later one. A value that nothing closes anywhere goes on over the
- * lines after it, up to one that reads as a new field ([NEW_FIELD]). The value may begin on the line after its name.
+ * the quote that closes it, on its line or on a later one, whatever stands between them: also the name of another
+ * credential with a value in quotes of the other kind. A value that no quote of its kind closes anywhere after it
+ * goes on over the lines after it, up to one that reads as a new field ([NEW_FIELD]). The value may begin on the
+ * line after its name.
  */
 private fun withoutQuotedValues(lines: List<String>): List<String> {
   var open: Char? = null
@@ -145,12 +150,15 @@ private fun withoutQuotedValues(lines: List<String>): List<String> {
     // A value that nothing closed ends before a line that reads as a new field: one quote without its pair, far
     // above, does not take out all that follows.
     // Only a value that nothing closes: one whose quote closes further on is taken out up to that quote, whatever its lines read like.
-    // A line that names a credential and opens its value is a new field whatever comes later: its opening quote is not the end of the value before.
-    if (open != null && NEW_FIELD.containsMatchIn(line) && (closes[open]?.get(index) != true || NAMED_QUOTE.containsMatchIn(line) || NAME_AT_END.containsMatchIn(line))) open = null
+    // Inside a value nothing but its own closing quote ends it: a credential named in it, in quotes of the other kind, is part of it.
+    if (open != null && NEW_FIELD.containsMatchIn(line) && closes[open]?.get(index) != true) open = null
     val quote = open
     if (quote != null) {
-      val end = closingQuote(line, 0, quote)
+      var end = closingQuote(line, 0, quote)
       out.append('…')
+      // The quote that ends it is the one a credential named here begins with: the value before ends and that one
+      // begins, with nothing shown between them. It ends at its own closing quote, on this line or on a later one.
+      while (end >= 0 && NAMED_OPENING.containsMatchIn(line.substring(0, end + 1))) end = closingQuote(line, end + 1, quote)
       if (end < 0) return@mapIndexed out.toString()
       open = null
       at = end + 1

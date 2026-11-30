@@ -95,6 +95,16 @@ class RunYourselfTest {
     hidden("token: 'a\nkey=s3cr3t-value\nb' done", kept = "done")
     // A quote that nothing closed does not take the opening quote of a later credential for its end.
     hidden("token: \"was never closed\npassword=\"begin\ns3cr3t-value\nend\" over", kept = "over")
+    // Inside a value nothing but its own closing quote ends it: not a credential that is named in it with quotes of the other kind.
+    assertEquals("password=\"…\n…\n…\n…", runTail("password=\"begin\ntoken='inner'\ns3cr3t-value\nend\""))
+    hidden("password=\"begin\ntoken='inner'\ns3cr3t-value\nend\" over", kept = "over")
+    hidden("secret: 'begin\n\"api_key\": \"inner\",\ns3cr3t-value\nend' over", kept = "over")
+    hidden("password=\"begin\ntoken:\n'inner'\ns3cr3t-value\nend\" over", kept = "over")
+    // A credential named in it with a quote of its own kind ends it and begins the next, with nothing shown between them.
+    assertEquals("password=\"…\n…\n…\n… over", runTail("password=\"begin\ntoken=\"inner\ns3cr3t-value\nend\" over"))
+    hidden("password=\"begin\nx token=\"inner\" key=\"s3cr3t-value\nend\" over", kept = "over")
+    // With no closing quote of its kind anywhere after, a value still ends before a line that reads as a new field, also one that names a credential.
+    assertEquals("password=\"…\n…\ntoken='…'\ndone", runTail("password=\"begin\ns3cr3t-value\ntoken='inner'\ndone"))
     // A quote that nothing closes, above the lines that are kept, does not blank them.
     val steps = (1..30).joinToString("\n") { "step$it: done" }
     assertEquals((11..30).joinToString("\n") { "step$it: done" }, runTail("the token: 'was never closed\n$steps"))
