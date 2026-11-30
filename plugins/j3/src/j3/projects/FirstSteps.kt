@@ -26,6 +26,11 @@ class FirstSteps(private val file: Path = J3Paths.home().resolve("first-steps.js
   private val json = Json { ignoreUnknownKeys = true }
   private val lock = Any()
 
+  private val _revision = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+  /** Goes up when an add was noted: a tab that is open on the project reads its time again. */
+  val revision: kotlinx.coroutines.flow.StateFlow<Int> = _revision
+
   /** Null when the file is there and cannot be read: nothing is known then, and nothing is written over it. */
   private fun read(): Kept? = try {
     if (!Files.exists(file)) Kept() else json.decodeFromString(Kept.serializer(), Files.readString(file))
@@ -44,7 +49,10 @@ class FirstSteps(private val file: Path = J3Paths.home().resolve("first-steps.js
   /** Notes that [key] was added at [at]. The newest add counts: a project that was removed and added again says this add. */
   fun added(key: String, at: Long = System.currentTimeMillis()) = synchronized(lock) {
     val kept = read() ?: return@synchronized
-    if (kept.added[key] != at) write(kept.copy(added = kept.added + (key to at)))
+    if (kept.added[key] != at) {
+      write(kept.copy(added = kept.added + (key to at)))
+      _revision.value++
+    }
   }
 
   /** When [key] was added; null when j3 did not note it (a project from before) or the file cannot be read. */

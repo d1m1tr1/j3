@@ -79,7 +79,17 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
   }
 
   // Asked by the platform while this popup is being made: the renderer reads this popup only when it draws.
-  override fun getListElementRenderer(): ListCellRenderer<*> = SelectPopupRenderer(this)
+  override fun getListElementRenderer(): ListCellRenderer<*> = SelectPopupRenderer(this, super.getListElementRenderer())
+
+  /** How the list opens, when a key on a closed select opened it: applied when the popup is shown. */
+  private var opening: OpenHow? = null
+
+  // After the platform has put the keys on its own first row.
+  override fun afterShowSync() {
+    super.afterShowSync()
+    opening?.let { place(it) }
+    opening = null
+  }
 
   override fun createPopup(parent: WizardPopup?, step: PopupStep<*>?, parentValue: Any?): WizardPopup =
     if (step is ListPopupStep<*>) SelectActionPopup(parent, step, context, multi) else super.createPopup(parent, step, parentValue)
@@ -97,6 +107,11 @@ private class SelectActionPopup : PopupFactoryImpl.ActionGroupPopup {
 
   /** Puts the keys' row where the key that opened the list asks for it: see [rowOnOpen] and [rowOnTyped]. */
   fun openAt(how: OpenHow) {
+    opening = how
+    place(how)
+  }
+
+  private fun place(how: OpenHow) {
     @Suppress("UNCHECKED_CAST") val step = listStep as ListPopupStep<Any?>
     val values = step.values
     val current = values.indexOfFirst { chosenRow(it) }
@@ -125,11 +140,15 @@ private class PopupLine(private val rgb: Int, private val radius: Int) : Abstrac
  * A row of a popup, drawn from [popupRowLook]: rounded, the chosen row filled, the row under the pointer or the
  * keys with the hover colour. A separator, and its heading when it has one, stand above the row they belong to.
  */
-private class SelectPopupRenderer(private val popup: SelectActionPopup) : ListCellRenderer<Any?> {
+private class SelectPopupRenderer(private val popup: SelectActionPopup, private val platform: ListCellRenderer<*>) : ListCellRenderer<Any?> {
   override fun getListCellRendererComponent(list: JList<out Any?>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean): Component {
     @Suppress("UNCHECKED_CAST") val step = popup.listStep as ListPopupStep<Any?>
     val dark = darkTheme()
     val item = value as? PopupFactoryImpl.ActionItem
+    // A row with buttons of its own is the platform's to draw: its buttons take clicks, and must be seen.
+    if (item != null && item.inlineItems.isNotEmpty()) {
+      @Suppress("UNCHECKED_CAST") return (platform as ListCellRenderer<Any?>).getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+    }
     val enabled = rowEnabled(step, value)
     val chosen = chosenRow(value)
     val multi = popup.multi

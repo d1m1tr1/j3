@@ -316,13 +316,28 @@ class ChatViewModel(
       decideFirstSteps()
       refresh()
     }
+    // The folder can be added again while this tab is open: the line then says that add.
+    firstSteps?.let { steps ->
+      scope.launch {
+        steps.revision.collect {
+          launch(rowQueue) {
+            val key = store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }
+            if (noThreadYet && key != null) {
+              addedAt = steps.addedAt(key)
+              refresh()
+            }
+          }
+        }
+      }
+    }
     // `Added just now` moves with the clock: drawn again when what it says changes next.
     scope.launch {
       while (true) {
         val at = addedAt
         if (at == null) delay(ADDED_LOOK_MS)
         else {
-          delay(j3.projects.addedChangesIn(at, System.currentTimeMillis()))
+          // Never longer than a look: the time can be replaced by a newer add meanwhile.
+          delay(minOf(j3.projects.addedChangesIn(at, System.currentTimeMillis()), ADDED_LOOK_MS))
           if (_state.value.firstSteps?.added != null) refresh()
         }
       }

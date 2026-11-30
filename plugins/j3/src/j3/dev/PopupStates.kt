@@ -121,13 +121,16 @@ internal object PopupStates {
       }
       delay(150)
     }
-    // A closed select that was given End: its list opens at the last row.
-    val atEnd = withContext(Dispatchers.EDT) {
-      val root = WindowManager.getInstance().getFrame(project)?.rootPane ?: return@withContext -2
+    // A closed select that was given End: its list opens at the last row, and is there once it is shown.
+    val shown = withContext(Dispatchers.EDT) {
+      val root = WindowManager.getInstance().getFrame(project)?.rootPane ?: return@withContext null
       j3.ui.NextOpening.next = j3.ui.OpenHow(j3.ui.ClosedKey.END, null)
-      val popup = j3.ui.selectPopup(null, samples(project).first().group(), DataManager.getInstance().getDataContext(root))
-      val at = (popup as? com.intellij.ui.popup.list.ListPopupImpl)?.list?.selectedIndex ?: -2
-      com.intellij.openapi.util.Disposer.dispose(popup)
+      j3.ui.selectPopup(null, samples(project).first().group(), DataManager.getInstance().getDataContext(root)).also { it.showInCenterOf(root) }
+    }
+    delay(400)
+    val atEnd = withContext(Dispatchers.EDT) {
+      val at = (shown as? com.intellij.ui.popup.list.ListPopupImpl)?.list?.selectedIndex ?: -2
+      shown?.cancel()
       at
     }
     val size = withContext(Dispatchers.EDT) {

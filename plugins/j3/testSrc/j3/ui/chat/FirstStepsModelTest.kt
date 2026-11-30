@@ -491,4 +491,17 @@ class FirstStepsModelTest {
       assertEquals("{ not a draft", Files.readString(file))
     }
   }
+
+  @Test
+  fun `a folder added again while its tab is open says the time of this add`() = withTempHome { home ->
+    agentTest { background ->
+      val app = gitRepo(home.toRealPath().resolve("app"))
+      FirstSteps(home.resolve("first-steps.json")).added(app.toString(), System.currentTimeMillis() - 3 * 24 * 3_600_000L)
+      val f = fixture(background, home, app)
+      f.model.await { it.firstSteps?.added == "Added 3 days ago" }
+      // Removed and added again, with the tab of its empty thread still open.
+      f.steps.added(app.toString())
+      f.model.await { it.firstSteps?.added == "Added just now" }
+    }
+  }
 }
