@@ -83,6 +83,21 @@ class PhpRulesTest {
   private fun place(found: Resolution): String? = (found as? Resolution.Exact)?.target?.let { "${it.relative}:${it.decl.line}" }
 
   @Test
+  fun `a class's doc comment gives members to that class alone, never beside a real one`() {
+    val twoNamespaces = "<?php\nnamespace A;\nclass C {}\nnamespace B;\n/** @method void magic() */\nclass C {}\n" +
+      "function test(\\A\\C ${d}a, \\B\\C ${d}b) {\n  ${d}a->magic();\n  ${d}b->magic();\n}\n"
+    assertTrue(click(mapOf("a.php" to twoNamespaces), "a.php", "${d}a->magic()", "magic") !is Resolution.Exact, "A's class has no magic")
+    val real = "<?php\n/**\n * @method void touch()\n * @property int ${d}id\n */\nclass C {\n  public int ${d}id = 0;\n  public function touch() {}\n}\nfunction test(C ${d}c) { ${d}c->touch(); ${d}c->id; }\n"
+    assertEquals("a.php:8", place(click(mapOf("a.php" to real), "a.php", "${d}c->touch()", "touch")), "the real method, once")
+    assertEquals("a.php:7", place(click(mapOf("a.php" to real), "a.php", "${d}c->id", "id")), "the real property, once")
+    val attributed = "<?php\n/**\n * @method void touch ()\n * @method Collection<int, User> all()\n */\n#[Example]\nfinal class C {}\nfunction test(C ${d}c) { ${d}c->touch(); ${d}c->all(); }\n"
+    assertEquals("a.php:3", place(click(mapOf("a.php" to attributed), "a.php", "${d}c->touch()", "touch")), "across an attribute, a space before the brackets")
+    assertEquals("a.php:4", place(click(mapOf("a.php" to attributed), "a.php", "${d}c->all()", "all")), "a generic result with a space in it")
+    val cut = "<?php\n/**" + "\n".repeat(19_979) + "@property int ${d}foobar\n*/\nclass C {}\nfunction test(C ${d}c) { ${d}c->foo; }\n"
+    assertTrue(click(mapOf("a.php" to cut), "a.php", "${d}c->foo;", "foo") !is Resolution.Exact, "a name cut at the comment's limit is no name")
+  }
+
+  @Test
   fun `a function is the namespace's, else the global one, else PHP's own`() {
     val files = mapOf(
       "a.php" to "<?php\nnamespace A;\n\nfunction f() { g(); h(); strlen('x'); gone(); }\n",

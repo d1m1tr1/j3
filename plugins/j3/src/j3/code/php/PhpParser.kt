@@ -132,6 +132,9 @@ private class PhpFile(private val text: String) {
   private val braces = HashMap<Int, Frame>()
   private val catchTypes = HashMap<Int, String>()
   private val headings = ArrayList<Decl>()
+
+  /** The members classes' doc comments give, by the class's name: added when the file is read, see [parse]. */
+  private val docMembers = ArrayList<Pair<String, List<DocMember>>>()
   private var unit: String? = null
   private var namespaces = 0
 
@@ -194,6 +197,7 @@ private class PhpFile(private val text: String) {
   fun parse(): FileSymbols {
     match()
     walk()
+    addDocMembers()
     var found: List<Decl> = decls
     if (namespaces > 1) {
       // The namespace that holds a declaration: the last `namespace` statement before it.
@@ -217,6 +221,23 @@ private class PhpFile(private val text: String) {
       }
     }
     return FileSymbols(Lang.PHP, unit, found, uses(), imports, broken, headings)
+  }
+
+  /**
+   * The members of the classes' doc comments. Only for a class whose name no other type of the file has (the comment
+   * stands before the class, where another class of that name could be taken for its owner), and never beside a real
+   * member of that name and kind: the real one is the member.
+   */
+  private fun addDocMembers() {
+    for ((owner, members) in docMembers) {
+      if (decls.count { it.name.equals(owner, ignoreCase = true) && it.owner == null && it.scope == null && (it.kind == SymbolKind.TYPE || it.kind == SymbolKind.INTERFACE) } != 1) continue
+      for (member in members) {
+        val real = decls.any {
+          it.owner == owner && it.kind == member.kind && (if (member.kind == SymbolKind.METHOD) it.name.equals(member.name, ignoreCase = true) else it.name == member.name)
+        }
+        if (!real) add(member.name, member.start, member.kind, owner, null, member.type)
+      }
+    }
   }
 
   /** Pairs the brackets. A closer that fits no open bracket is passed over; a bracket left open ends at the end of the text. */
@@ -514,8 +535,14 @@ private class PhpFile(private val text: String) {
     if (body >= 0 && !anonymous) {
       // The members its doc comment gives it by magic, as phpactor reads them: at their line of the comment.
       var first = i
-      while (first > 0 && (kw(first - 1, "final") || kw(first - 1, "abstract") || kw(first - 1, "readonly"))) first--
-      docs[first]?.members?.forEach { add(it.name, it.start, it.kind, name, null, it.type) }
+      var steps = 0
+      while (first > 0 && steps++ < 64) {
+        if (kw(first - 1, "final") || kw(first - 1, "abstract") || kw(first - 1, "readonly")) first--
+        // An attribute `#[…]` between the comment and the class.
+        else if (p(first - 1, ']') && openOf[first - 1] >= 0 && ps(openOf[first - 1], "#[")) first = openOf[first - 1]
+        else break
+      }
+      docs[first]?.members?.let { if (it.isNotEmpty()) docMembers += name to it }
     }
     if (body >= 0) {
       braces[body] = Frame(CLASS, 0, name, word == "enum")
@@ -821,9 +848,16 @@ private class PhpFile(private val text: String) {
       while (k < stop && (text[k] == ' ' || text[k] == '\t')) k++
       return k
     }
+    // A word ends at a space or a bracket, but not inside a generic's `<…>`, which may hold spaces.
     fun word(from: Int): Int {
       var k = from
-      while (k < stop && !text[k].isWhitespace() && text[k] != '(' && k - from < 200) k++
+      var depth = 0
+      while (k < stop && k - from < 200) {
+        val c = text[k]
+        if (c == '<') depth++ else if (c == '>' && depth > 0) depth--
+        else if (depth == 0 && (c.isWhitespace() || c == '(')) break
+        k++
+      }
       return k
     }
     // Looked for inside the comment only: a search that ran on to the end of the text would be done once for every comment.
@@ -847,7 +881,8 @@ private class PhpFile(private val text: String) {
           val nameFrom = k + 1
           k += 2
           while (k < stop && phpNamePart(text[k])) k++
-          (members ?: ArrayList<DocMember>().also { members = it }) += DocMember(text.substring(nameFrom, k), nameFrom, SymbolKind.FIELD, type)
+          // A name cut at the comment's limit is no name.
+          if (k < stop) (members ?: ArrayList<DocMember>().also { members = it }) += DocMember(text.substring(nameFrom, k), nameFrom, SymbolKind.FIELD, type)
         }
       }
       else if (tag == "method") {
@@ -859,16 +894,17 @@ private class PhpFile(private val text: String) {
           from = k
           k = word(k)
         }
-        // `@method name(…)` has no result written; `@method Type name(…)` has.
+        // `@method name(…)` has no result written; `@method Type name(…)` has, its type maybe generic with spaces in it.
         var type: String? = null
         var nameFrom = from
         var nameEnd = k
-        if (k >= stop || text[k] != '(') {
+        if (spaces(k) >= stop || text[spaces(k)] != '(') {
           type = docType(text.substring(from, k))
           nameFrom = spaces(k)
           nameEnd = word(nameFrom)
         }
-        if (nameEnd < stop && text[nameEnd] == '(' && nameEnd > nameFrom && phpNameStart(text[nameFrom]) && (nameFrom until nameEnd).all { phpNamePart(text[it]) }) {
+        val open = spaces(nameEnd)
+        if (open < stop && text[open] == '(' && nameEnd > nameFrom && phpNameStart(text[nameFrom]) && (nameFrom until nameEnd).all { phpNamePart(text[it]) }) {
           (members ?: ArrayList<DocMember>().also { members = it }) += DocMember(text.substring(nameFrom, nameEnd), nameFrom, SymbolKind.METHOD, type)
         }
         k = maxOf(k, nameEnd)

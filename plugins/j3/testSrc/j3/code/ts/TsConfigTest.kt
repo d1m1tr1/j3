@@ -141,5 +141,8 @@ class TsConfigTest {
     assertEquals("sub/inner.ts", file("#in", "sub/a.ts"), "the nearest package.json above the file")
     assertNull(file("#up", "sub/a.ts"), "an entry that leaves the package")
     assertNull(file("#loop", "sub/a.ts"), "an entry that is another # name")
+    val nested = setOf("src/use.ts", "node_modules/dep/index.d.ts", "src/node_modules/dep/index.d.ts", "src/node_modules/dep/package.json", "node_modules/dep/package.json")
+    val broken = mapOf("src/node_modules/dep/package.json" to "{\"types\":", "node_modules/dep/package.json" to "{\"types\": \"./index.d.ts\"}")
+    assertNull(moduleFile("src/use.ts", "dep", null, emptyMap(), { it in nested }, { broken[it] }), "a half-written nearer package hides the outer one")
   }
 }

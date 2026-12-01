@@ -346,7 +346,11 @@ fun moduleFile(
   var above = folder
   while (true) {
     val home = if (above.isEmpty()) "node_modules/$name" else "$above/node_modules/$name"
-    if (exists("$home/package.json")) inPackage(home, subpath, exists, read, require)?.let { return it }
+    if (exists("$home/package.json")) {
+      // A half-written package.json of the nearer package hides the outer ones: nothing is certain there.
+      if (read("$home/package.json")?.let { jsonObject(it) } == null && read("$home/package.json") != null) return null
+      inPackage(home, subpath, exists, read, require)?.let { return it }
+    }
     else if (subpath != ".") probe("$home/${subpath.substring(2)}", exists)?.let { return it }
     else probe(home, exists)?.let { return it }
     if (above.isEmpty()) return null
