@@ -79,7 +79,11 @@ fun pullReviewPrompt(pull: Pull, body: String, diff: String, folderAtHead: Boole
     val shown = quoted(text.take(REVIEW_BODY_MAX))
     val bodyMax = minOf(max / 4, 2 * REVIEW_BODY_MAX)
     if (shown.length <= bodyMax && text.length <= REVIEW_BODY_MAX && body.length <= 2 * REVIEW_BODY_MAX) head.append(shown).append('\n')
-    else head.append(shown.take(bodyMax).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }).append("\n> ").append(CUT_MARK).append('\n')
+    else {
+      // Cut with its note inside the quarter, and never at an empty line: every line between the marks starts with `>`.
+      val kept = shown.take(bodyMax - CUT_MARK.length - 4).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }.trimEnd('\n')
+      head.append(kept).append("\n> ").append(CUT_MARK).append('\n')
+    }
   }
   head.append("> \n")
   val last = pullReviewLast(number)

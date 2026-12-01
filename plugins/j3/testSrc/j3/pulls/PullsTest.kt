@@ -102,4 +102,14 @@ class PullsTest {
     assertEquals("Fix paste" to "", pullDraft("    ", "", " Fix paste "))
     assertEquals("" to "", pullDraft(" ", "", " "))
   }
+
+  @Test
+  fun `Codex on 55df7b2 - a body cut at a line's end leaves no empty line between the marks`() {
+    for (body in listOf("x".repeat(997) + "\ny", "x".repeat(996) + "\n\n\ny", "\n".repeat(3) + "a\n".repeat(2_000))) {
+      val lines = pullReviewPrompt(pull, body, "", folderAtHead = true, maxChars = 4_000).lines()
+      val inside = lines.subList(lines.indexOf(first) + 1, lines.size - 1)
+      assertTrue(inside.all { it.startsWith(">") }, "an empty line at ${inside.indexOfFirst { !it.startsWith(">") }}")
+      assertTrue("> [cut]" in inside)
+    }
+  }
 }

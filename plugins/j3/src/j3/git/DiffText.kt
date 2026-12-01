@@ -48,7 +48,7 @@ fun diffWithin(diff: String, maxChars: Int, prefix: String = ""): CutDiff {
   // In long numbers: a limit near the smallest number there is must not come out as room.
   val room = maxChars.toLong() - NOTE_ROOM - prefix.length
   if (n == 0 || maxChars <= 0 || room <= 0 || diff.isBlank()) return CutDiff("", 0, false)
-  val out = StringBuilder(minOf(n + n / 8, maxOf(maxChars, 16)))
+  val out = StringBuilder(minOf(n.toLong() + n / 8, maxOf(maxChars, 16).toLong(), 1L shl 20).toInt())
   var files = 0
   var kept = 0
   var keptEnd = 0
