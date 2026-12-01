@@ -458,7 +458,7 @@ class CommandRulesTest {
     assertEquals(RuleVerdict.None, atHome("rm -rf /Users/x/.j3", home = null))
     assertEquals(RuleVerdict.Ask(""), atHome("rm -rf \$HOME/.j3", home = null), "a substitution that is not followed is asked")
     // What is not the home folder stays what it is.
-    assertEquals(RuleVerdict.None, atHome("rm -rf ~other/.j3"))
+    assertEquals(RuleVerdict.Ask(""), atHome("rm -rf ~other/.j3"), "another user's home is not known")
     assertEquals(RuleVerdict.None, atHome("rm -rf /Users/y/.j3"))
     assertEquals(RuleVerdict.None, atHome("rm -rf a~/.j3"))
     assertEquals(RuleVerdict.Ask(""), atHome("rm -rf \$HOMER/.j3"), "another variable is still not followed")
@@ -549,5 +549,41 @@ class CommandRulesTest {
     assertTrue(took < 10_000, "took $took ms")
     // A rule that does hit is still found before the work runs out.
     assertEquals(RuleVerdict.Never("git push*"), verdict("git pus? ; " + "a ".repeat(990) + "*b;", never = push + never(20)))
+  }
+
+  @Test
+  fun `Codex on 589036c - a home that the command changes, a tilde of another kind, and a pattern that names the tilde itself`() {
+    for (command in listOf("HOME=/tmp; rm -rf \"\$HOME/.j3\"", "export HOME=/tmp && rm -rf \$HOME/.j3", "HOME=/tmp rm -rf ~/.j3", "read HOME; rm -rf ~/.j3", "unset HOME; rm -rf \${HOME}/.j3")) {
+      assertEquals(RuleVerdict.Ask(""), atHome(command, never = listOf("rm -rf /tmp/.j3*")), command)
+    }
+    assertEquals(RuleVerdict.Never("rm -rf ~/.j3*"), atHome("HOME=/tmp; rm -rf ~/.j3"), "the pattern as written still names it")
+    assertEquals(RuleVerdict.None, atHome("ls HOMEWORK \$HOME/src"), "a word that only holds the letters changes nothing")
+    for (command in listOf("cd /Users/x; rm -rf ~+/.j3", "rm -rf ~-/.j3", "rm -rf ~root/.j3", "rm -rf ~+")) {
+      assertEquals(RuleVerdict.Ask(""), atHome(command), command)
+      assertEquals(RuleVerdict.Ask(""), atHome(command, home = null), command)
+    }
+    assertEquals(RuleVerdict.None, atHome("ls a~+ 'x' \"~+\" '~root'"), "inside a word or in quotes it is a tilde")
+    // The command as it is written is still tried.
+    assertEquals(RuleVerdict.Never("ls ~*"), ruleVerdict("execute", "ls ~/src", rules(listOf("ls ~*")), listOf("ls*"), "/Users/x"))
+    assertEquals(RuleVerdict.Never("echo ~"), atHome("echo ~", never = listOf("echo ~")))
+    assertEquals(RuleVerdict.Ask("cat ~/*"), ruleVerdict("execute", "cat ~/a", rules(ask = listOf("cat ~/*")), emptyList(), "/Users/x"))
+  }
+
+  @Test
+  fun `Codex on 589036c - a comment in a comment, a file's name that ends as a shell's, and work that is counted before it is done`() {
+    assertEquals(RuleVerdict.Ask(""), verdict("echo ok # echo \"# # # \$CMD\"", never = push))
+    assertEquals(RuleVerdict.Ask(""), verdict("ls # a # b # c # d # e \$CMD", never = push), "deeper than j3 reads is not followed")
+    assertEquals(RuleVerdict.None, verdict("ls #### a heading\nls ## it's another", never = push))
+    assertEquals(RuleVerdict.None, verdict("ls # one # two", never = push))
+    for (command in listOf("ls *sh", "ls *.sh *python", "cat */xargs", "wc -l *bash")) assertEquals(RuleVerdict.None, verdict(command, never = push), command)
+    assertEquals(RuleVerdict.Ask(""), verdict("env *sh", never = push))
+    val began = System.nanoTime()
+    val home = "/" + "h".repeat(1_023)
+    assertEquals(RuleVerdict.Ask(""), ruleVerdict("execute", "/*" + "a".repeat(1_997), rules((1..100).map { "~ ".repeat(98) + "z$it" }), emptyList(), home))
+    assertTrue(ruleMatches("ls", "A=1 ".repeat(49_999) + "ls", "/Users/x"))
+    assertFalse(ruleMatches("ls", "A=1 ".repeat(49_999) + "lsx", "/Users/x"))
+    assertTrue(ruleMatches("rm -rf ~/.j3*", "A=1 B=2  rm   -rf \$HOME/.j3", "/Users/x"))
+    val took = (System.nanoTime() - began) / 1_000_000
+    assertTrue(took < 3_000, "took $took ms")
   }
 }

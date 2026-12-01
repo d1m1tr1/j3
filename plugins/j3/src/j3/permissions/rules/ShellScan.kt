@@ -316,6 +316,8 @@ internal fun scanShell(command: String, home: String? = null): ShellScan {
       '~' -> {
         val next = if (i + 1 < n) command[i + 1] else ' '
         val alone = next == '/' || next == ' ' || next == '\t' || next == '\n' || next == '\r' || next == ';' || next == '&' || next == '|' || next == ')' || next == '<' || next == '>'
+        // `~+`, `~-`, `~name` at the start of a word are folders j3 does not know.
+        if (!level.started && !alone) followed = false
         if (home == null || level.started || !alone) put(c)
         else if (home.length > homeLeft) {
           // More homes than j3 writes out: what the word becomes is not followed.
@@ -381,7 +383,12 @@ internal fun scanShell(command: String, home: String? = null): ShellScan {
           endSegment()
           var end = i + 1
           while (end < n && command[end] != '\n' && command[end] != '\r') end++
-          if (end > i + 1 && comments.size < SEGMENTS_MAX) comments += command.substring(i + 1, end)
+          // `###` is one comment, not three in each other.
+          var from = i + 1
+          while (from < end && command[from] == '#') from++
+          if (end > from) {
+            if (comments.size < SEGMENTS_MAX) comments += command.substring(from, end) else followed = false
+          }
           i = end - 1
         }
       }

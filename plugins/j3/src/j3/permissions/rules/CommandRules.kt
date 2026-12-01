@@ -158,11 +158,12 @@ internal fun assignment(word: String): Boolean {
 fun ruleMatches(pattern: String, segment: String, home: String? = null): Boolean {
   if (pattern.isEmpty()) return false
   var text = squeezed(segment)
+  var at = 0
   while (true) {
-    val space = text.indexOf(' ')
-    if (space > 0 && assignment(text.substring(0, space))) text = text.substring(space + 1) else break
+    val space = text.indexOf(' ', at)
+    if (space > at && assignment(text.substring(at, space))) at = space + 1 else break
   }
-  text = text.removePrefix("./")
+  text = text.substring(at).removePrefix("./")
   if (starMatches(pattern, text)) return true
   val folder = homePath(home) ?: return false
   return starMatches(withHome(pattern, folder), withHome(text, folder))
@@ -236,6 +237,9 @@ private class Tried(val head: String, val joined: String, val from: Int, val wil
 private class Reading {
   /** How many places of pattern against text the comparisons with wildcards have gone through. */
   var work = 0L
+
+  /** A comparison was left out: too long, or past the work that is done for one command. */
+  var skipped = false
   val tried = ArrayList<Tried>()
   var followed = true
   var namesRules = false
@@ -250,6 +254,8 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
   if (!scan.followed) into.followed = false
   if (lowerAscii(command).contains(RULES_FILE)) into.namesRules = true
   // A shell that takes no comments would run what stands after the mark: it is tried too, though whether it can be followed does not count.
+  // A comment in a comment in a comment is not read: what it would run is not followed.
+  if (depth >= NESTED_MAX && scan.comments.isNotEmpty()) into.followed = false
   if (depth < NESTED_MAX) for (comment in scan.comments) {
     val before = into.followed
     read(comment, depth + 1, into, home)
@@ -318,6 +324,8 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
           if (subcommand < count) into.tried += Tried("git ", joined, offsets[subcommand], wildFrom[subcommand]) else into.tried += Tried("git", joined, joined.length, false)
         }
       }
+      // A file's name that ends as a program's (`ls *sh`) is taken for no shell: behind a program that runs another the line is not followed anyway.
+      if (starred) continue
       if (lower in RUNS_TEXT) runsText = true
       if (lower in UNFOLLOWED) into.followed = false
       if (lower in SHELLS || interpreter(lower)) {
@@ -350,6 +358,25 @@ private fun read(command: String, depth: Int, into: Reading, home: String?) {
   }
 }
 
+/**
+ * Whether [command] says `HOME` as a word of its own other than in `$HOME` and `${HOME}`: `HOME=/tmp`, `export
+ * HOME`, `read HOME`, `${HOME:=/tmp}`. Then the folder the caller knows may not be the one the command means.
+ */
+internal fun namesHome(command: String): Boolean {
+  var at = command.indexOf("HOME")
+  while (at >= 0) {
+    val before = if (at > 0) command[at - 1] else ' '
+    val after = if (at + 4 < command.length) command[at + 4] else ' '
+    val inName = nameLetter(before) || nameLetter(after)
+    val read = before == '$' || (before == '{' && at >= 2 && command[at - 2] == '$' && after == '}')
+    if (!inName && !read) return true
+    at = command.indexOf("HOME", at + 4)
+  }
+  return false
+}
+
+private fun nameLetter(c: Char): Boolean = c == '_' || c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9'
+
 private fun hits(pattern: String, reading: Reading): Boolean {
   val space = pattern.indexOf(' ')
   val program = if (space < 0) pattern else pattern.substring(0, space)
@@ -360,12 +387,22 @@ private fun hits(pattern: String, reading: Reading): Boolean {
   val foldedPrefix = if (first < 0) folded else folded.substring(0, first)
   for (tried in reading.tried) {
     if (tried.wild) {
-      if (tried.length > WILD_MAX || reading.work > WORK_MAX) reading.followed = false
+      if (tried.length > WILD_MAX) {
+        reading.followed = false
+        reading.skipped = true
+      }
       else {
         val text = tried.text()
         for (form in if (folded != pattern) listOf(pattern, folded) else listOf(pattern)) {
           if (!mayStart(form, text)) continue
-          reading.work += form.length.toLong() * text.length
+          // Counted before it is done: one comparison alone can be more than the whole.
+          val cost = form.length.toLong() * text.length
+          if (reading.work + cost > WORK_MAX) {
+            reading.followed = false
+            reading.skipped = true
+            continue
+          }
+          reading.work += cost
           if (mayMatch(form, text)) return true
         }
       }
@@ -405,12 +442,20 @@ fun ruleVerdict(kind: String, command: String?, rules: ProjectRules, allow: List
   if (command == null || command.isBlank()) return if (any) RuleVerdict.Ask("") else RuleVerdict.None
   if (any) {
     val reading = Reading()
-    val folder = homePath(home)
+    val whole = homePath(home)
+    // A command that says `HOME` itself may change it: nothing is put in, and what `~` and `$HOME` become is not followed.
+    val changed = whole != null && namesHome(command)
+    val folder = if (changed) null else whole
     read(command, 0, reading, folder)
+    if (changed && command.indexOf('~') >= 0) reading.followed = false
+    // The command is also tried as it is written, for a pattern that names the tilde itself (`ls ~*`).
+    val written = if (folder != null && (command.indexOf('~') >= 0 || command.contains("HOME"))) Reading().also { read(command, 0, it, null) } else null
     // The pattern is tried as written and with its own `~` and `$HOME` made the folder: a quoted `'~'` of the command stays what it is.
-    fun hit(pattern: String): Boolean = hits(pattern, reading) || (folder != null && withHome(pattern, folder).let { it != pattern && hits(it, reading) })
+    fun hit(pattern: String): Boolean =
+      hits(pattern, reading) || (folder != null && withHome(pattern, folder).let { it != pattern && hits(it, reading) }) || (written != null && hits(pattern, written))
     for (pattern in rules.never) if (hit(pattern)) return RuleVerdict.Never(pattern)
     for (pattern in rules.ask) if (hit(pattern)) return RuleVerdict.Ask(pattern)
+    if (written != null && written.skipped) reading.followed = false
     if (!reading.followed || reading.namesRules) return RuleVerdict.Ask("")
   }
   if (alwaysRule(command) != null) for (pattern in allow) if (allowCovers(pattern, command)) return RuleVerdict.Allow(pattern)
