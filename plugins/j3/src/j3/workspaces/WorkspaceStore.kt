@@ -23,6 +23,9 @@ private const val RECORD_MAX = 1L shl 20
 
 private const val RECORD = "workspace.json"
 
+/** How far ahead of the clock a record's time of use may be: [WorkspaceStore.setCurrent] goes one past the latest, a few at a time. */
+private const val FUTURE_SLACK_MS = 24L * 60 * 60 * 1000
+
 /** What a record file held. */
 private sealed interface Read {
   data object Missing : Read
@@ -216,11 +219,21 @@ class WorkspaceStore(
       if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > RECORD_MAX) return Read.Broken
       val record = FORMAT.decodeFromString(Record.serializer(), Files.readString(file))
       if (record.id != id || record.name.isBlank()) Read.Broken
-      else Read.Ok(Workspace(record.id, record.name.trim(), record.projects.mapNotNull { projectPath(it) }.distinct(), record.lastUsed))
+      else Read.Ok(Workspace(record.id, record.name.trim(), record.projects.mapNotNull { projectPath(it) }.distinct(), usedAt(record.lastUsed)))
     }
     catch (_: Exception) {
       Read.Broken
     }
+  }
+
+  /**
+   * When a record says it was used, as this store takes it: a time more than a day ahead of the clock (a clock that was
+   * set ahead, a hand-made record) is taken as now, so [setCurrent] can always go past it.
+   */
+  private fun usedAt(written: Long?): Long? {
+    if (written == null) return null
+    val now = clock()
+    return if (written > now && written - now > FUTURE_SLACK_MS) now else written
   }
 
   /** Writes the record of [workspace]; false, with the file as it was, when it would be too large to be read again. */

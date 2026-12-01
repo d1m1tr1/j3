@@ -282,6 +282,16 @@ class WorkspaceStoreTest {
   }
 
   @Test
+  fun `a record used at the end of time does not stay current`() = withTempHome { home ->
+    val store = WorkspaceStore(home, clock = { 1000L })
+    val a = store.create("A").id
+    val b = store.create("B").id
+    Files.writeString(home.resolve("workspaces/a/workspace.json"), """{"id":"a","name":"A","projects":[],"lastUsed":${Long.MAX_VALUE}}""")
+    assertTrue(store.setCurrent(b))
+    assertEquals(b, store.current().id)
+  }
+
+  @Test
   fun `delete of Default is refused`() = withTempHome { home ->
     projectsFile(home, "/x/alpha")
     val store = WorkspaceStore(home)
