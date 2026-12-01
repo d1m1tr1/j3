@@ -40,10 +40,67 @@ private class Level(val close: Char, val substitution: Boolean) {
 private fun notInList(q: Char): Boolean =
   q == ' ' || q == '\t' || q == '\n' || q == '\r' || q == ';' || q == '&' || q == '|' || q == '$' || q == '`' || q == '\'' || q == '"' || q == '\\' || q == '(' || q == ')' || q == '<' || q == '>'
 
-/** Reads [command] once, in time in proportion to its length. Never throws. */
-internal fun scanShell(command: String): ShellScan {
+/** A home folder as it is put in the place of `~` and `$HOME`: a whole path of plain characters without its last `/`; null for anything else, and then nothing is put in. */
+internal fun homePath(home: String?): String? {
+  if (home == null || home.length > HOME_MAX || !home.startsWith("/")) return null
+  if (home.any { it < ' ' || it == '\u007f' || it == '*' }) return null
+  return home.trimEnd('/').ifEmpty { null }
+}
+
+private const val HOME_MAX = 1_024
+private const val HOME_NAME = "HOME"
+
+private fun nameChar(c: Char): Boolean = c == '_' || c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9'
+
+/** How far `$HOME` or `${HOME}` reaches when it stands at [at] (the `$`); -1 when something else stands there. */
+private fun homeVariableEnd(text: String, at: Int): Int {
+  if (text.startsWith(HOME_NAME, at + 1)) {
+    val end = at + 1 + HOME_NAME.length
+    return if (end < text.length && nameChar(text[end])) -1 else end
+  }
+  return if (text.startsWith("{$HOME_NAME}", at + 1)) at + 3 + HOME_NAME.length else -1
+}
+
+/**
+ * [text] with `~` and `$HOME` at the start of each of its words (the parts between blanks) made [home]: `~` alone or
+ * before a `/`, `$HOME` and `${HOME}` before anything that is not part of a name. For a pattern, and for a segment
+ * that is given as text. [home] as [homePath] gives it.
+ */
+internal fun withHome(text: String, home: String): String {
+  if (text.indexOf('~') < 0 && text.indexOf('$') < 0) return text
+  val out = StringBuilder(text.length + home.length)
+  var start = true
+  var i = 0
+  val n = text.length
+  while (i < n) {
+    val c = text[i]
+    if (start && c == '~' && (i + 1 >= n || text[i + 1] == '/' || text[i + 1] == ' ' || text[i + 1] == '\t')) {
+      out.append(home)
+      i++
+    }
+    else if (start && c == '$' && homeVariableEnd(text, i) >= 0) {
+      out.append(home)
+      i = homeVariableEnd(text, i)
+    }
+    else {
+      out.append(c)
+      i++
+    }
+    start = c == ' ' || c == '\t'
+    if (out.length > COMMAND_MAX) return text
+  }
+  return out.toString()
+}
+
+/**
+ * Reads [command] once, in time in proportion to its length. Never throws. With a [home] (as [homePath] gives it),
+ * a `~` that starts a word alone or before a `/`, and `$HOME` or `${HOME}` at the start of a word, are that folder,
+ * as the shell would make them.
+ */
+internal fun scanShell(command: String, home: String? = null): ShellScan {
   if (command.length > COMMAND_MAX) return ShellScan(emptyList(), false)
   val n = command.length
+  var homeLeft = COMMAND_MAX
   val segments = ArrayList<ShellSegment>()
   val comments = ArrayList<String>()
   var followed = true
@@ -110,7 +167,14 @@ internal fun scanShell(command: String): ShellScan {
     }
     if (c == '$') {
       val next = if (i + 1 < n) command[i + 1] else ' '
+      val homeEnd = if (home != null && level.word.isEmpty()) homeVariableEnd(command, i) else -1
       when {
+        homeEnd >= 0 && home != null && home.length <= homeLeft -> {
+          homeLeft -= home.length
+          level.word.append(home)
+          level.started = true
+          i = homeEnd
+        }
         next == '(' -> {
           followed = false
           if (!open(')', true)) put(SUBSTITUTED)
@@ -249,6 +313,21 @@ internal fun scanShell(command: String): ShellScan {
         put(ANY_RUN)
         level.wild = true
       }
+      '~' -> {
+        val next = if (i + 1 < n) command[i + 1] else ' '
+        val alone = next == '/' || next == ' ' || next == '\t' || next == '\n' || next == '\r' || next == ';' || next == '&' || next == '|' || next == ')' || next == '<' || next == '>'
+        if (home == null || level.started || !alone) put(c)
+        else if (home.length > homeLeft) {
+          // More homes than j3 writes out: what the word becomes is not followed.
+          followed = false
+          put(SUBSTITUTED)
+        }
+        else {
+          homeLeft -= home.length
+          level.word.append(home)
+          level.started = true
+        }
+      }
       '?' -> {
         put(ANY_ONE)
         level.wild = true
@@ -344,16 +423,21 @@ internal fun starMatches(pattern: String, text: String): Boolean {
   return true
 }
 
+/** Whether [pattern] and [text] agree up to the first wildcard of either. Most texts differ from a pattern in their first letters: said before anything is set up. */
+internal fun mayStart(pattern: String, text: String): Boolean {
+  var k = 0
+  while (k < pattern.length && k < text.length && pattern[k] != '*' && text[k] != ANY_RUN) {
+    if (text[k] != ANY_ONE && text[k] != pattern[k]) return false
+    k++
+  }
+  return true
+}
+
 /** Whether some text fits both [pattern] (`*` any run) and [text], in which [ANY_RUN] stands for any run and [ANY_ONE] for any one character: whether what the shell makes of a word with wildcards may be what the pattern names. */
 internal fun mayMatch(pattern: String, text: String): Boolean {
   val n = pattern.length
   val m = text.length
-  // Most texts differ from a pattern in their first letters: said before anything is set up.
-  var k = 0
-  while (k < n && k < m && pattern[k] != '*' && text[k] != ANY_RUN) {
-    if (text[k] != ANY_ONE && text[k] != pattern[k]) return false
-    k++
-  }
+  if (!mayStart(pattern, text)) return false
   var now = BooleanArray(m + 1)
   var next = BooleanArray(m + 1)
   now[0] = true

@@ -152,16 +152,20 @@ internal fun assignment(word: String): Boolean {
 /**
  * Whether [pattern] names all of [segment]: `*` is any run of characters, everything else literal, case kept.
  * Blanks of the segment are made one, and its leading `NAME=value` words and a leading `./` of the program are
- * dropped first.
+ * dropped first. With a [home] folder, a `~` or `$HOME` that starts a word of either is that folder, so that
+ * `rm -rf ~/.j3*` names `rm -rf /Users/x/.j3` and the other way round.
  */
-fun ruleMatches(pattern: String, segment: String): Boolean {
+fun ruleMatches(pattern: String, segment: String, home: String? = null): Boolean {
   if (pattern.isEmpty()) return false
   var text = squeezed(segment)
   while (true) {
     val space = text.indexOf(' ')
     if (space > 0 && assignment(text.substring(0, space))) text = text.substring(space + 1) else break
   }
-  return starMatches(pattern, text.removePrefix("./"))
+  text = text.removePrefix("./")
+  if (starMatches(pattern, text)) return true
+  val folder = homePath(home) ?: return false
+  return starMatches(withHome(pattern, folder), withHome(text, folder))
 }
 
 /** How many words of one part of a command are tried as the start of a command: a program that runs another takes few words before it. */
@@ -171,6 +175,9 @@ private const val STARTS_MAX = 256
 private const val WILD_MAX = 2_000
 private const val NESTED_MAX = 3
 private const val TRIED_MAX = 200_000
+
+/** More comparing than this for one command is not done: the command is asked. */
+private const val WORK_MAX = 40_000_000L
 
 internal val SHELLS: Set<String> = setOf("sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "ash")
 
@@ -182,6 +189,9 @@ private val RUNS_TEXT = SHELLS + setOf("eval", "alias", "env", "su", "sudo", "do
 internal val INTERPRETERS: Set<String> = setOf("python", "python2", "python3", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "osascript", "awk", "gawk", "tclsh", "expect", "swift", "groovy", "jshell")
 private val INLINE_CODE = setOf("-c", "-e", "-E", "-r", "-p", "--eval", "--print", "--execute", "-")
 /** Whether an interpreter's argument may carry code to run: `-c`, `-e` and their like, alone, with other letters, or with the code attached (`-c'…'`, `-pe`). */
+/** Whether a program's last name in small letters is an interpreter's, with or without its version (`python3.11`, `php8.2`). */
+internal fun interpreter(lower: String): Boolean = lower in INTERPRETERS || lower.trimEnd { it in '0'..'9' || it == '.' || it == '-' } in INTERPRETERS
+
 internal fun inlineFlag(arg: String): Boolean {
   if (arg == "-" || arg.startsWith("--eval") || arg.startsWith("--print") || arg.startsWith("--execute")) return true
   if (arg.length < 2 || arg[0] != '-' || arg[1] == '-') return false
@@ -202,7 +212,8 @@ internal fun gitCommandAt(words: List<String>, at: Int): Pair<Int, Boolean> {
   var configured = false
   while (k < words.size && words[k].startsWith("-")) {
     val option = words[k]
-    if (option == "-c" || option.startsWith("--config-env")) configured = true
+    // `-calias.p=push` is `-c alias.p=push`, and git looks for its subcommands' programs where `--exec-path` says.
+    if (option.startsWith("-c") || option.startsWith("--config-env") || option.startsWith("--exec-path")) configured = true
     k += if (option in GIT_TAKES_VALUE) 2 else 1
   }
   return k to configured
@@ -223,6 +234,8 @@ private class Tried(val head: String, val joined: String, val from: Int, val wil
 }
 
 private class Reading {
+  /** How many places of pattern against text the comparisons with wildcards have gone through. */
+  var work = 0L
   val tried = ArrayList<Tried>()
   var followed = true
   var namesRules = false
@@ -232,15 +245,20 @@ internal fun lowerAscii(text: String): String = text.lowercase(java.util.Locale.
 
 private const val RULES_FILE = "j3.json"
 
-private fun read(command: String, depth: Int, into: Reading) {
-  val scan = scanShell(command)
+private fun read(command: String, depth: Int, into: Reading, home: String?) {
+  val scan = scanShell(command, home)
   if (!scan.followed) into.followed = false
   if (lowerAscii(command).contains(RULES_FILE)) into.namesRules = true
   // A shell that takes no comments would run what stands after the mark: it is tried too, though whether it can be followed does not count.
   if (depth < NESTED_MAX) for (comment in scan.comments) {
     val before = into.followed
-    read(comment, depth + 1, into)
-    into.followed = before
+    read(comment, depth + 1, into, home)
+    // Only a quote left open in it is forgiven (`# it's fine`): what else in it is not followed would not be followed if it ran.
+    if (before && !into.followed) {
+      val bare = Reading()
+      read(comment.replace("'", "").replace("\"", ""), depth + 1, bare, home)
+      if (bare.followed) into.followed = true
+    }
   }
   for (segment in scan.segments) {
     val words = segment.words
@@ -269,18 +287,26 @@ private fun read(command: String, depth: Int, into: Reading) {
     for (k in 0 until limit) {
       val word = words[k]
       val head = word.text
-      // A word with white space in it is no program's name, and one that starts with `*` after the first is a file's (`ls *.kt`).
-      if (head.isEmpty() || word.spaced || (k > 0 && head[0] == ANY_RUN)) continue
+      // A word with white space in it is no program's name.
+      if (head.isEmpty() || word.spaced) continue
+      var name = programName(head)
+      // One that starts with `*` after the first is most often a file's (`ls *.kt`): it is not tried as it stands, where it could be anything, but by its last
+      // name without the wildcards before it (`*/bin/git`, `*git`). Behind a program that runs another, what it becomes is not followed.
+      val starred = k > 0 && head[0] == ANY_RUN
+      if (starred) {
+        if (runsText) into.followed = false
+        name = name.trimStart(ANY_RUN)
+        if (name.isEmpty()) continue
+      }
       if (into.tried.size > TRIED_MAX) {
         into.followed = false
         break
       }
       val rest = minOf(joined.length, offsets[k] + head.length)
       val plain = head.removePrefix("./")
-      val name = programName(head)
       val lower = lowerAscii(name)
       val wild = wildFrom[k]
-      into.tried += Tried(plain, joined, rest, wild)
+      if (!starred) into.tried += Tried(plain, joined, rest, wild)
       // A later word whose last name starts with `*` (`build/*`) is a file's, as above.
       val named = name.isNotEmpty() && (k == 0 || name[0] != ANY_RUN)
       if (named && name != plain) into.tried += Tried(name, joined, rest, wild)
@@ -294,7 +320,7 @@ private fun read(command: String, depth: Int, into: Reading) {
       }
       if (lower in RUNS_TEXT) runsText = true
       if (lower in UNFOLLOWED) into.followed = false
-      if (lower in SHELLS || lower in INTERPRETERS) {
+      if (lower in SHELLS || interpreter(lower)) {
         var named = false
         var inline = false
         for (m in k + 1 until minOf(count, k + 1 + STARTS_MAX)) {
@@ -303,7 +329,7 @@ private fun read(command: String, depth: Int, into: Reading) {
           if (arg.isNotEmpty() && !arg.startsWith("-")) named = true
         }
         // With no file and no text of its own it runs what comes on its input; another language's text is not read.
-        if (!named || (inline && lower in INTERPRETERS)) into.followed = false
+        if (!named || (inline && interpreter(lower))) into.followed = false
       }
     }
     if (runsText) {
@@ -316,9 +342,9 @@ private fun read(command: String, depth: Int, into: Reading) {
           continue
         }
         val written = text.replace(ANY_RUN, '*').replace(ANY_ONE, '?').replace(SUBSTITUTED.toString(), "\$x").replace(CONTROL, '\u0000')
-        if (word.spaced) read(written, depth + 1, into)
+        if (word.spaced) read(written, depth + 1, into, home)
         // `alias name='command'`, `VAR='command'`
-        if (equals > 0) read(written.substring(written.indexOf('=') + 1), depth + 1, into)
+        if (equals > 0) read(written.substring(written.indexOf('=') + 1), depth + 1, into, home)
       }
     }
   }
@@ -334,10 +360,14 @@ private fun hits(pattern: String, reading: Reading): Boolean {
   val foldedPrefix = if (first < 0) folded else folded.substring(0, first)
   for (tried in reading.tried) {
     if (tried.wild) {
-      if (tried.length > WILD_MAX) reading.followed = false
+      if (tried.length > WILD_MAX || reading.work > WORK_MAX) reading.followed = false
       else {
         val text = tried.text()
-        if (mayMatch(pattern, text) || (folded != pattern && mayMatch(folded, text))) return true
+        for (form in if (folded != pattern) listOf(pattern, folded) else listOf(pattern)) {
+          if (!mayStart(form, text)) continue
+          reading.work += form.length.toLong() * text.length
+          if (mayMatch(form, text)) return true
+        }
       }
     }
     else {
@@ -363,18 +393,24 @@ private fun hits(pattern: String, reading: Reading): Boolean {
  * It matches text. A program that runs another under a name j3 does not know, an alias or a script, is not seen
  * through, and j3 does not claim to: it is no sandbox.
  *
+ * With a [home] folder (the user's, given by the caller), a `~` and a `$HOME` at the start of a word, of the command
+ * and of a pattern, are that folder: `rm -rf ~/.j3*` names `rm -rf /Users/x/.j3`.
+ *
  * An allow rule is honoured only for one plain command ([isPlainCommand]) for which j3 would offer a rule itself
  * ([alwaysRule]): never for a line with a second command, and never for one that pushes, posts or runs other text.
  */
-fun ruleVerdict(kind: String, command: String?, rules: ProjectRules, allow: List<String>): RuleVerdict {
+fun ruleVerdict(kind: String, command: String?, rules: ProjectRules, allow: List<String>, home: String? = null): RuleVerdict {
   if (!kind.equals("execute", ignoreCase = true)) return RuleVerdict.None
   val any = rules.never.isNotEmpty() || rules.ask.isNotEmpty()
   if (command == null || command.isBlank()) return if (any) RuleVerdict.Ask("") else RuleVerdict.None
   if (any) {
     val reading = Reading()
-    read(command, 0, reading)
-    for (pattern in rules.never) if (hits(pattern, reading)) return RuleVerdict.Never(pattern)
-    for (pattern in rules.ask) if (hits(pattern, reading)) return RuleVerdict.Ask(pattern)
+    val folder = homePath(home)
+    read(command, 0, reading, folder)
+    // The pattern is tried as written and with its own `~` and `$HOME` made the folder: a quoted `'~'` of the command stays what it is.
+    fun hit(pattern: String): Boolean = hits(pattern, reading) || (folder != null && withHome(pattern, folder).let { it != pattern && hits(it, reading) })
+    for (pattern in rules.never) if (hit(pattern)) return RuleVerdict.Never(pattern)
+    for (pattern in rules.ask) if (hit(pattern)) return RuleVerdict.Ask(pattern)
     if (!reading.followed || reading.namesRules) return RuleVerdict.Ask("")
   }
   if (alwaysRule(command) != null) for (pattern in allow) if (allowCovers(pattern, command)) return RuleVerdict.Allow(pattern)

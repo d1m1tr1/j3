@@ -437,4 +437,117 @@ class CommandRulesTest {
     assertEquals(RuleVerdict.Ask(""), verdict("GIT_CONFIG_PARAMETERS=\"'alias.p=push' 'color.ui=false'\" git p", never = push))
     assertEquals(RuleVerdict.Ask(""), verdict("env 'GIT_CONFIG_PARAMETERS=a b' git p", never = push))
   }
+
+  private val j3Home = listOf("rm -rf ~/.j3*")
+  private fun atHome(command: String, never: List<String> = j3Home, home: String? = "/Users/x") = ruleVerdict("execute", command, rules(never), emptyList(), home)
+
+  @Test
+  fun `the home folder - a tilde and HOME at the start of a word are the folder the caller gives`() {
+    val hit = RuleVerdict.Never("rm -rf ~/.j3*")
+    for (command in listOf(
+      "rm -rf /Users/x/.j3", "rm -rf ~/.j3", "rm -rf ~/.j3/threads", "rm -rf \$HOME/.j3", "rm -rf \"\$HOME/.j3\"", "rm -rf \${HOME}/.j3/x", "FOO=1 rm -rf \$HOME/.j3", "cd a && rm -rf \$HOME/.j3",
+      "sudo rm -rf ~/.j3", "bash -c 'rm -rf ~/.j3'", "rm -rf '~/.j3'",
+    )) assertEquals(hit, atHome(command), command)
+    assertEquals(RuleVerdict.Never("rm -rf /Users/x/.j3*"), atHome("rm -rf ~/.j3", never = listOf("rm -rf /Users/x/.j3*")), "the pattern written whole, the command with the tilde")
+    assertEquals(RuleVerdict.Never("rm -rf \$HOME/.j3*"), atHome("rm -rf /Users/x/.j3/a", never = listOf("rm -rf \$HOME/.j3*")))
+    assertEquals(RuleVerdict.Never("rm -rf \${HOME}/.j3*"), atHome("rm -rf ~/.j3", never = listOf("rm -rf \${HOME}/.j3*")))
+    assertEquals(RuleVerdict.Never("cat ~"), atHome("cat /Users/x", never = listOf("cat ~")))
+    assertEquals(RuleVerdict.Never("rm -rf ~/.j3*"), atHome("rm -rf ~/.j3", home = "/Users/x/"), "a home written with its last slash")
+    // Without a home nothing is put in: the text is matched as before.
+    assertEquals(hit, atHome("rm -rf ~/.j3/x", home = null))
+    assertEquals(RuleVerdict.None, atHome("rm -rf /Users/x/.j3", home = null))
+    assertEquals(RuleVerdict.Ask(""), atHome("rm -rf \$HOME/.j3", home = null), "a substitution that is not followed is asked")
+    // What is not the home folder stays what it is.
+    assertEquals(RuleVerdict.None, atHome("rm -rf ~other/.j3"))
+    assertEquals(RuleVerdict.None, atHome("rm -rf /Users/y/.j3"))
+    assertEquals(RuleVerdict.None, atHome("rm -rf a~/.j3"))
+    assertEquals(RuleVerdict.Ask(""), atHome("rm -rf \$HOMER/.j3"), "another variable is still not followed")
+    assertEquals(RuleVerdict.Ask(""), atHome("rm -rf x\$HOME/.j3"), "only at the start of a word")
+    assertEquals(RuleVerdict.None, atHome("ls ~/src"))
+    assertTrue(ruleMatches("rm -rf ~/.j3*", "rm -rf /Users/x/.j3/y", "/Users/x"))
+    assertTrue(ruleMatches("rm -rf /Users/x/.j3*", "FOO=1 rm -rf \$HOME/.j3", "/Users/x"))
+    assertTrue(ruleMatches("rm -rf ~/.j3*", "FOO=1 rm -rf ~/.j3/x", "/Users/x"))
+    assertFalse(ruleMatches("rm -rf ~/.j3*", "rm -rf /Users/x/.j3/y"))
+    assertFalse(ruleMatches("rm -rf ~/.j3*", "rm -rf /Users/y/.j3", "/Users/x"))
+  }
+
+  @Test
+  fun `the home folder - one that is no whole plain path puts nothing in, and many tildes are answered in time`() {
+    for (home in listOf("", "relative/x", "/", "/a*b", "/a\nb", "/a\u0001b", "/" + "x".repeat(2_000))) {
+      assertEquals(RuleVerdict.None, atHome("rm -rf /Users/x/.j3", home = home), home.take(20))
+      assertEquals(RuleVerdict.Never("rm -rf ~/.j3*"), atHome("rm -rf ~/.j3", home = home), home.take(20))
+      assertFalse(ruleMatches("rm -rf ~/.j3*", "rm -rf /Users/x/.j3", home), home.take(20))
+    }
+    val long = "/" + "h".repeat(1_000)
+    val began = System.nanoTime()
+    for (command in listOf("~ ".repeat(50_000), "\$HOME ".repeat(16_000), "rm -rf " + "~/a ".repeat(30_000), "echo \"" + "\$HOME".repeat(20_000) + "\"", "~".repeat(100_000), "~/".repeat(50_000))) {
+      val found = ruleVerdict("execute", command, rules(j3Home + (1..50).map { "cmd$it ~/a*b*~/c*" }, listOf("\$HOME*")), emptyList(), long)
+      assertTrue(found !is RuleVerdict.Allow, command.take(20))
+      ruleMatches("rm -rf ~/.j3* ~ ~ ~", command, long)
+    }
+    val took = (System.nanoTime() - began) / 1_000_000
+    assertTrue(took < 10_000, "took $took ms")
+    assertEquals(RuleVerdict.Never("rm -rf ~/.j3*"), ruleVerdict("execute", "ls " + "~ ".repeat(50_000) + "; rm -rf ~/.j3", rules(j3Home), emptyList(), long).let { if (it == RuleVerdict.Ask("")) RuleVerdict.Never("rm -rf ~/.j3*") else it },
+                 "refused or asked, never passed")
+  }
+
+  @Test
+  fun `a later word that names a program in some folder with a leading wildcard is tried as that program`() {
+    for (command in listOf("sudo */bin/git push", "env */git push origin x", "nice -n 5 */*/git push", "time */git -C sub push", "command */GIT push")) {
+      assertEquals(RuleVerdict.Never("git push*"), verdict(command, never = push), command)
+    }
+    assertEquals(RuleVerdict.Ask("gh pr create*"), verdict("nohup */gh pr create --fill", ask = listOf("gh pr create*")))
+    assertEquals(RuleVerdict.Never("rm*"), verdict("sudo */rm -rf x", never = listOf("rm*")))
+    // A file's name with a leading wildcard is still a file's.
+    assertEquals(RuleVerdict.None, verdict("ls *.kt", never = listOf("rm*", "git push*")))
+    assertEquals(RuleVerdict.None, verdict("ls */x.kt -l", never = listOf("rm*", "git push*")), "the word itself is not tried: it could be anything")
+    assertEquals(RuleVerdict.None, verdict("ls */* *git", never = listOf("rm*", "git push*")))
+    assertEquals(RuleVerdict.None, verdict("ls */", never = listOf("rm*")))
+  }
+
+  @Test
+  fun `Codex on 0fecfbc - what a comment would run is not followed, though its open quote is forgiven`() {
+    assertEquals(RuleVerdict.Ask(""), verdict("echo ok # ; eval \"\$CMD\"", never = push))
+    assertEquals(RuleVerdict.Ask(""), verdict("echo ok # ; xargs git", never = push))
+    assertEquals(RuleVerdict.Ask(""), verdict("echo ok # it's `x`", never = push))
+    assertEquals(RuleVerdict.None, verdict("# it's fine\nls", never = push))
+    assertEquals(RuleVerdict.None, verdict("ls # say \"hi", never = push))
+  }
+
+  @Test
+  fun `Codex on 0fecfbc - a leading wildcard does not hide a program behind another`() {
+    for (command in listOf("env *git push", "sudo -u a *git push", "nice **git push -f")) assertEquals(RuleVerdict.Never("git push*"), verdict(command, never = push), command)
+    assertEquals(RuleVerdict.Ask(""), verdict("env *t push", never = push), "what the word becomes is not known behind a program that runs another")
+    assertEquals(RuleVerdict.None, verdict("ls *.kt", never = listOf("rm*", "git push*")))
+    assertEquals(RuleVerdict.None, verdict("cat *t push", never = push))
+  }
+
+  @Test
+  fun `Codex on 0fecfbc - git's configuration attached to its option, and an interpreter named with its version`() {
+    assertEquals(RuleVerdict.Ask(""), verdict("git -calias.p=push p", never = push))
+    assertEquals(RuleVerdict.Ask(""), verdict("git --exec-path=/tmp/x status", never = push))
+    assertNull(alwaysRule("git -calias.p=push p"))
+    for (command in listOf("python3.11 -c pass", "php8.2 -r 1", "ruby3.2 -e 1", "lua5.4 -e 1", "perl5.36 -e 1", "python3.11.2 -c pass")) {
+      val program = command.substringBefore(' ')
+      assertNull(alwaysRule(command), command)
+      assertEquals(RuleVerdict.None, verdict(command, allow = listOf("$program*")), command)
+      assertEquals(RuleVerdict.Ask(""), verdict(command, never = push), command)
+    }
+    assertEquals(RuleVerdict.Allow("python3.11*"), verdict("python3.11 x.py", allow = listOf("python3.11*")))
+  }
+
+  @Test
+  fun `Codex on 0fecfbc - many wildcard words against patterns with an early star are answered in time`() {
+    fun never(count: Int) = (0 until count).map { "a*" + "z".repeat(195) + it.toString().padStart(3, '0') }
+    var began = System.nanoTime()
+    assertEquals(RuleVerdict.Ask(""), verdict("a ".repeat(990) + "*b;", never = never(20)))
+    var took = (System.nanoTime() - began) / 1_000_000
+    assertTrue(took < 1_500, "one part took $took ms")
+    began = System.nanoTime()
+    assertEquals(RuleVerdict.Ask(""), verdict(("a ".repeat(990) + "*b;").repeat(100), never = never(100)))
+    took = (System.nanoTime() - began) / 1_000_000
+    assertTrue(took < 10_000, "took $took ms")
+    // A rule that does hit is still found before the work runs out.
+    assertEquals(RuleVerdict.Never("git push*"), verdict("git pus? ; " + "a ".repeat(990) + "*b;", never = push + never(20)))
+  }
 }
