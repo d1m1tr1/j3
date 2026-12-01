@@ -58,7 +58,7 @@ fun artifactFacts(
     val check = item.subject?.takeIf { it.isNotBlank() }?.let { checkOf(SubagentInfo(item.key, "", it.trim())) } ?: return@mapNotNull null
     // Only a check that ended and gave its answer back: one that failed, was refused or was cut off checked nothing.
     val result = item.output?.takeIf { callEnd(item, answered[item.key]) == CallEnd.DONE && item.answered == true && it.isNotBlank() } ?: return@mapNotNull null
-    CheckFacts(check.agent, findingsCount(result) ?: 0, turnAt[item.key] ?: 0)
+    CheckFacts(check.agent, findingsCount(result), turnAt[item.key] ?: 0)
   }
   return ArtifactFacts(
     threadId, title, notes = notes?.takeIf { !it.empty }?.let { NotesFacts(it.decisions, it.open, notesTurn ?: 0) },
@@ -137,3 +137,9 @@ fun artifactsEmpty(place: ArtifactPlace): String = when (place) {
   is ArtifactPlace.Project -> ARTIFACTS_EMPTY.replace("of this thread", "of the threads of ${projectName(place.project)}")
   ArtifactPlace.All -> ARTIFACTS_EMPTY.replace("of this thread", "of every thread")
 }
+
+/** Rows, and the place they were made for. */
+data class RowsMade(val place: ArtifactPlace, val rows: List<ArtifactRow>)
+
+/** The rows to show at [place]: those that were [made] for it. Null while the rows of this place are not made yet: rows of another place are not shown under its name. */
+fun rowsAt(made: RowsMade?, place: ArtifactPlace): List<ArtifactRow>? = made?.takeIf { it.place == place }?.rows

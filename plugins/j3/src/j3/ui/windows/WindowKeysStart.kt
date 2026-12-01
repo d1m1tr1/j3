@@ -27,16 +27,21 @@ private const val KEYMAP_MAC = "Mac OS X 10.5+"
 internal object WindowKeysStart {
   private fun shortcut(key: WindowKey, mac: Boolean) = KeyboardShortcut(KeyStroke.getKeyStroke(keyStroke(key, mac)), null)
 
-  /** Whether the keymap in use has the keys as a Mac's keymap does (`⌘3`); false for `Ctrl+3`, null when it has neither: the user took them off. */
+  /** Whether the keymap in use has the keys as a Mac's keymap does (`⌘3`); false for `Ctrl+3`, null when it has none of them: the user took them all off. Each key is looked at: one that was taken off hides no other. */
   internal fun macKeys(): Boolean? {
     val active = KeymapManager.getInstance().activeKeymap
-    val probe = WINDOW_KEYS.first { it.window == J3Window.DETAILS }
-    val has = active.getShortcuts(probe.action).toSet()
-    return when {
-      shortcut(probe, mac = true) in has -> true
-      shortcut(probe, mac = false) in has -> false
-      else -> null
+    for (probe in WINDOW_KEYS) {
+      val has = active.getShortcuts(probe.action).toSet()
+      if (shortcut(probe, mac = true) in has) return true
+      if (shortcut(probe, mac = false) in has) return false
     }
+    return null
+  }
+
+  /** The added keys the keymap in use still has for j3's windows: after the keys were taken off, those a keymap of the user's own holds for itself. */
+  internal fun stillBound(mac: Boolean): List<WindowKey> {
+    val active = KeymapManager.getInstance().activeKeymap
+    return WINDOW_KEYS.filter { it.added && shortcut(it, mac) in active.getShortcuts(it.action) }
   }
 
   /** The keys that came with the numbers and that the keymap in use gives to something that is not j3's as well. */
@@ -93,7 +98,7 @@ internal object WindowKeysStart {
   internal fun revert(project: Project, mac: Boolean): Notification {
     J3SettingsService.getInstance().change { it.copy(windowKeys = false, windowKeysSaid = true) }
     set(on = false)
-    val notice = group().createNotification(windowKeysReverted(mac), NotificationType.INFORMATION)
+    val notice = group().createNotification(windowKeysReverted(mac, stillBound(mac)), NotificationType.INFORMATION)
     notice.addAction(NotificationAction.createSimpleExpiring("Undo") {
       J3SettingsService.getInstance().change { it.copy(windowKeys = true) }
       set(on = true)

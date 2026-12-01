@@ -79,6 +79,7 @@ import org.jetbrains.jewel.ui.component.Text
 import javax.swing.JComponent
 
 private const val ARTIFACTS_EVERY_MS = 1_000L
+private const val ARTIFACTS_AGAIN_MS = 20_000L
 
 /** Where the user is, as the Artifacts window names it. */
 internal fun artifactPlaceOf(place: j3.repos.Place?): ArtifactPlace = when (place) {
@@ -125,6 +126,8 @@ internal class ArtifactsWindowFactory : ToolWindowFactory, DumbAware {
         showing.value = toolWindow.isVisible
       }
     })
+    // The rows this window shows now: what a press is checked against, whatever another window shows.
+    val local = MutableStateFlow<j3.artifacts.RowsMade?>(null)
     toolWindow.addJ3ComposeTab("") {
       val view by follow.view.collectAsState()
       val picked by pick.collectAsState()
@@ -133,22 +136,40 @@ internal class ArtifactsWindowFactory : ToolWindowFactory, DumbAware {
       // The conversation changes many times a second while an agent writes: looked at once a second at most.
       val revision by remember { sessions.store.revision.sample(ARTIFACTS_EVERY_MS) }.collectAsState(0L)
       // Made off the UI thread: it reads conversations and notes, and looks at files.
-      val rows by produceState<List<ArtifactRow>?>(null, place, revision, visible) {
+      // A file can go, and what was read is kept for a while, with nothing changing in the store: looked at again now and then.
+      val tick by produceState(0L) {
+        while (true) {
+          kotlinx.coroutines.delay(ARTIFACTS_AGAIN_MS)
+          value++
+        }
+      }
+      // A pick holds while the user stays where it was made: once they are elsewhere it is over, also when they come back.
+      val at = artifactPlaceOf(view?.place)
+      androidx.compose.runtime.LaunchedEffect(at) { pick.value?.let { if (it.at != at) pick.value = null } }
+      // Made off the UI thread: it reads conversations and notes, and looks at files. A look whose place, or whose
+      // window, is no longer the one on show is given up between two threads.
+      val made by produceState<j3.artifacts.RowsMade?>(null, place, revision, visible, tick) {
         if (!visible) return@produceState
-        value = withContext(Dispatchers.IO) { reader.rows(place) }
+        val job = coroutineContext[kotlinx.coroutines.Job]
+        val read = withContext(Dispatchers.IO) { reader.rows(place) { job?.isActive != false } } ?: return@produceState
+        value = j3.artifacts.RowsMade(place, read)
+        local.value = value
         ArtifactsShown.place.value = place
-        ArtifactsShown.rows.value = value.orEmpty()
-        ArtifactsShown.chips.value = artifactChips(value.orEmpty())
+        ArtifactsShown.rows.value = read
+        ArtifactsShown.chips.value = artifactChips(read)
         ArtifactsShown.made.value++
       }
+      // Rows that were made for another place are not shown under this one's name, and cannot be pressed.
+      val rows = j3.artifacts.rowsAt(made, place)
       var kind by remember(place) { mutableStateOf<ArtifactKind?>(null) }
-      ArtifactsContent(place, rows, kind, { kind = it }, open = { row -> act(project, reader, row, "Open") }) { row -> showRowMenu(project, reader, row) }
+      val shownHere = { row: ArtifactRow -> toolWindow.isVisible && j3.artifacts.rowsAt(local.value, placeShown(here(), pick.value))?.any { it.id == row.id } == true }
+      ArtifactsContent(place, rows, kind, { kind = it }, open = { row -> act(project, reader, row, "Open", shownHere) }) { row -> showRowMenu(project, reader, row, shownHere) }
     }
   }
 }
 
 /** Does what the entry [action] of a row's menu says ([artifactActions]). On the UI thread. */
-internal fun act(project: Project, reader: ArtifactsReader, row: ArtifactRow, action: String) {
+internal fun act(project: Project, reader: ArtifactsReader, row: ArtifactRow, action: String, /** Whether the window still shows the row, asked when a list for it is ready to open. */ shown: (ArtifactRow) -> Boolean = { true }) {
   val controller = project.service<ThreadPanelController>()
   val path = row.path
   val application = com.intellij.openapi.application.ApplicationManager.getApplication()
@@ -164,24 +185,24 @@ internal fun act(project: Project, reader: ArtifactsReader, row: ArtifactRow, ac
   }
   when (action) {
     "Open" -> when {
-      path != null -> controller.openDocument(row.threadId, path, reader.folderOf(row.threadId))
+      path != null -> controller.openDocument(row.threadId, path, row.folder)
       row.kind == ArtifactKind.NOTES -> controller.openNotes(row.threadId)
       // A result and a check are cards of the conversation: they are opened where they stand.
       else -> inThread()
     }
-    "Open Source" -> if (path != null) controller.openDocument(row.threadId, path, reader.folderOf(row.threadId), source = true)
+    "Open Source" -> if (path != null) controller.openDocument(row.threadId, path, row.folder, source = true)
     "Show in Thread" -> inThread()
     j3.ui.chat.SEND_TO_THREAD, j3.ui.chat.ASK_ANOTHER_THREAD ->
       // The list opens for the row that was pressed, while the window still shows it.
       j3.ui.chat.showSendPopup(project, j3.ui.chat.SendFrom(row.threadId), artifactPiece(row), null, ask = action == j3.ui.chat.ASK_ANOTHER_THREAD) {
-        ArtifactsShown.rows.value.any { it.id == row.id }
+        shown(row)
       }
     "Copy Path" -> if (path != null) j3.ui.chat.copyToClipboard(path)
   }
 }
 
 /** The menu of a row (board `Artifacts`, 2), at the pointer. On the UI thread. */
-internal fun rowMenuPopup(project: Project, reader: ArtifactsReader, row: ArtifactRow): com.intellij.openapi.ui.popup.ListPopup? {
+internal fun rowMenuPopup(project: Project, reader: ArtifactsReader, row: ArtifactRow, shown: (ArtifactRow) -> Boolean = { true }): com.intellij.openapi.ui.popup.ListPopup? {
   val group = DefaultActionGroup()
   for (action in artifactActions(row)) {
     // As the board draws it: a line before the two that go to another thread.
@@ -191,15 +212,15 @@ internal fun rowMenuPopup(project: Project, reader: ArtifactsReader, row: Artifa
         if (action == "Open") shortcutSet = com.intellij.openapi.actionSystem.CustomShortcutSet(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0))
       }
       override fun getActionUpdateThread() = ActionUpdateThread.EDT
-      override fun actionPerformed(e: AnActionEvent) = act(project, reader, row, action)
+      override fun actionPerformed(e: AnActionEvent) = act(project, reader, row, action, shown)
     })
   }
   val component = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)?.rootPane ?: return null
   return j3.ui.selectPopup(null, group, com.intellij.ide.DataManager.getInstance().getDataContext(component))
 }
 
-private fun showRowMenu(project: Project, reader: ArtifactsReader, row: ArtifactRow) {
-  val popup = rowMenuPopup(project, reader, row) ?: return
+private fun showRowMenu(project: Project, reader: ArtifactsReader, row: ArtifactRow, shown: (ArtifactRow) -> Boolean) {
+  val popup = rowMenuPopup(project, reader, row, shown) ?: return
   java.awt.MouseInfo.getPointerInfo()?.location?.let { popup.show(com.intellij.ui.awt.RelativePoint(it)) } ?: popup.showCenteredInCurrentWindow(project)
 }
 

@@ -663,6 +663,13 @@ class ThreadsPanelStateTest {
   }
 
   @Test
+  fun `a branch that could not be looked up is not called gone`() {
+    assertEquals(branchGoneBar("A", "j3/x"), branchBar("A", "j3/x", exists = false))
+    assertEquals(SettleBar("A", "j3 could not tell whether branch j3/x is still there.", canUndo = false), branchBar("A", "j3/x", exists = null))
+    assertEquals(null, branchBar("A", "j3/x", exists = true))
+  }
+
+  @Test
   fun `a line the bar only says is no settling - news of the thread's settling still comes after it`() {
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
     try {

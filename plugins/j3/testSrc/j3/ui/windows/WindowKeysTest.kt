@@ -83,4 +83,18 @@ class WindowKeysTest {
     assertEquals(KeysStep.TAKE_OFF, keysStep(on = false, said = true, replaced = 0))
     assertEquals(KeysStep.TAKE_OFF, keysStep(on = false, said = false, replaced = 3))
   }
+
+  @Test
+  fun `Revert says which keys a keymap of the user's own still has`() {
+    fun keys(vararg digits: Int) = WINDOW_KEYS.filter { it.digit in digits }
+    assertEquals("j3's number keys for windows are off. \u23181 and \u23182 stay.", windowKeysReverted(mac = true, still = emptyList()))
+    assertEquals(
+      "j3's number keys for windows are off, but \u23183 and \u23186 are set in your own keymap and stay: take them off in Settings, Keymap. \u23181 and \u23182 stay.",
+      windowKeysReverted(mac = true, still = keys(3, 6)),
+    )
+    assertEquals(
+      "j3's number keys for windows are off, but Ctrl+4 is set in your own keymap and stays: take it off in Settings, Keymap. Ctrl+1 and Ctrl+2 stay.",
+      windowKeysReverted(mac = false, still = keys(4)),
+    )
+  }
 }

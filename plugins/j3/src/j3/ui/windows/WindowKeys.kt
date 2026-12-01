@@ -54,9 +54,15 @@ fun windowKeysNotice(replaced: List<WindowKey>, mac: Boolean): String? {
 }
 
 /** What is said after Revert. */
-fun windowKeysReverted(mac: Boolean): String {
+fun windowKeysReverted(mac: Boolean, still: List<WindowKey> = emptyList()): String {
   val (one, two) = WINDOW_KEYS.filter { !it.added }.map { keyShown(it, mac) }
-  return "j3's number keys for windows are off. $one and $two stay."
+  val stay = "$one and $two stay."
+  if (still.isEmpty()) return "j3's number keys for windows are off. $stay"
+  // Keys the user's own keymap holds for itself: j3 writes no keymap of the user's, and says so.
+  val names = still.map { keyShown(it, mac) }
+  val list = if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " and " + names.last()
+  val one1 = names.size == 1
+  return "j3's number keys for windows are off, but $list ${if (one1) "is" else "are"} set in your own keymap and stay${if (one1) "s" else ""}: take ${if (one1) "it" else "them"} off in Settings, Keymap. $stay"
 }
 
 /** What is done about the keys at a start. */

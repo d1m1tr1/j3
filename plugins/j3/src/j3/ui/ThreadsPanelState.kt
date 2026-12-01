@@ -476,6 +476,19 @@ fun branchGoneBar(threadId: String, branch: String): SettleBar {
 }
 
 /**
+ * What the list's bar says after `New Thread on This Branch` when no thread was made: the branch is gone ([exists]
+ * false), or it could not be looked up (null): then j3 does not know, and does not call it gone. Null for a branch that is there.
+ */
+fun branchBar(threadId: String, branch: String, exists: Boolean?): SettleBar? = when (exists) {
+  true -> null
+  false -> branchGoneBar(threadId, branch)
+  null -> branchGoneBar(threadId, branch).let { gone ->
+    fun said(text: String) = text.replace("Branch ", "j3 could not tell whether branch ").replace(" is no longer there.", " is still there.")
+    gone.copy(text = said(gone.text), full = said(gone.full))
+  }
+}
+
+/**
  * The bar after news of a settling that came some time after it, [update]. The news is shown while the bar is still
  * of that thread, or gone. A bar of a thread that was settled meanwhile stays: its Undo is the newer offer.
  */

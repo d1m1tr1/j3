@@ -126,4 +126,31 @@ class ArtifactFactsTest {
     assertEquals("Nothing yet. Documents, plans, test and build results and checks of the threads of j3 appear here.", artifactsEmpty(ArtifactPlace.Project("/w/j3")))
     assertEquals("Nothing yet. Documents, plans, test and build results and checks of every thread appear here.", artifactsEmpty(ArtifactPlace.All))
   }
+
+  @Test
+  fun `a row knows the folder its thread worked in when it was made`() {
+    val rows = artifactsOf(listOf(facts().copy(folder = "/w/site")))
+    assertEquals(setOf<String?>("/w/site"), rows.map { it.folder }.toSet())
+    assertEquals(setOf<String?>(null), artifactsOf(listOf(facts())).map { it.folder }.toSet())
+  }
+
+  @Test
+  fun `a check whose findings could not be counted says no number - never that there were none`() {
+    val uncounted = items.map { if (it.key == "t5-a") check("t5-a", "Critical: one thing is wrong.") else it }
+    val facts = artifactFacts("t1", "Fix paste", uncounted, scripts, null, null, { false }, nowMs = 0)
+    assertEquals(listOf(CheckFacts("Codex", null, 5)), facts.checks)
+    assertEquals(listOf("Checked by Codex"), artifactsOf(listOf(facts)).filter { it.mark == "Check" }.map { it.title })
+    // Counted, and none: said.
+    assertEquals(listOf("Checked by Codex · no findings"), artifactsOf(listOf(facts.copy(checks = listOf(CheckFacts("Codex", 0, 5))))).filter { it.mark == "Check" }.map { it.title })
+  }
+
+  @Test
+  fun `rows made for another place are not shown at this one`() {
+    val a = ArtifactPlace.Thread("a", "/w/j3")
+    val rows = artifactsOf(listOf(facts()))
+    assertEquals(rows, rowsAt(RowsMade(a, rows), a))
+    assertNull(rowsAt(RowsMade(a, rows), ArtifactPlace.Thread("b", "/w/j3")))
+    assertNull(rowsAt(RowsMade(a, rows), ArtifactPlace.All))
+    assertNull(rowsAt(null, a))
+  }
 }

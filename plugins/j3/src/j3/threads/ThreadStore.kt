@@ -183,6 +183,9 @@ open class ThreadStore(
    */
   open fun transcript(id: String): List<TranscriptItem> = shown[id] ?: synchronized(lock) { loaded(id).values.toList() }
 
+  /** The transcript of [id] as it is in memory, the very list; null for one that is only on the disk. Another list means it changed. */
+  fun transcriptInMemory(id: String): List<TranscriptItem>? = shown[id]
+
   /**
    * The transcript for one look at it. Unlike [transcript] it does not keep in memory a transcript that was not
    * there already: a reader that goes through every thread must not leave them all in memory.

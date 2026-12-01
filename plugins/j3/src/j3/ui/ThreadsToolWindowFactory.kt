@@ -808,10 +808,14 @@ internal class ThreadsController(private val project: Project, private val scope
       if (Scratch.isScratch(folder) || !java.nio.file.Files.isDirectory(java.nio.file.Path.of(folder))) return@launch
       val chosen = j3.settings.J3SettingsService.getInstance().loadedValues().defaults
       val defaults = newThreadDefaults(sessions.store.list(), folder, AgentDefinitions.all().map { it.id }.toSet(), chosen = chosen)
-      val branch = source.branch?.takeIf { runCatching { WorktreeManager().branchExists(folder, it) }.getOrDefault(false) }
-      // On this branch, and the branch is gone: no thread is made on another one in its name, and the list's bar says why.
+      // Whether the branch is there; null when git could not be asked: the folder is no repository now, or the look failed.
+      val exists = source.branch?.let { name ->
+        runCatching { WorktreeManager().let { git -> if (git.isRepository(folder)) git.branchExists(folder, name) else null } }.getOrNull()
+      }
+      val branch = source.branch?.takeIf { exists == true }
+      // On this branch, and the branch is gone or not known: no thread is made on another one in its name, and the list's bar says why.
       if (!continues && branch == null) {
-        source.branch?.let { bars.say(branchGoneBar(source.id, it)) }
+        source.branch?.let { name -> branchBar(source.id, name, exists)?.let { bars.say(it) } }
         return@launch
       }
       val created = sessions.store.create(

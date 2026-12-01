@@ -23,12 +23,14 @@ data class FileFacts(val path: String, val title: String, val turn: Int, val app
 data class TestFacts(val passing: Int, val failing: Int, val command: String, val turn: Int, val seconds: Long?, val words: String? = null, val mark: String = "Test")
 
 /** A check of the thread's work: who checked ([by], an agent's name) and how many findings it gave. */
-data class CheckFacts(val by: String, val findings: Int, val turn: Int)
+data class CheckFacts(val by: String, /** Null when they could not be counted: then no number is said. */ val findings: Int?, val turn: Int)
 
 /** What the window needs to know of one thread. */
 data class ArtifactFacts(
   val threadId: String, val threadTitle: String, val notes: NotesFacts? = null, val documents: List<FileFacts> = emptyList(), val plans: List<FileFacts> = emptyList(),
   val tests: List<TestFacts> = emptyList(), val checks: List<CheckFacts> = emptyList(),
+  /** The folder the thread worked in when these facts were read; null when that is not said. */
+  val folder: String? = null,
 )
 
 /**
@@ -36,7 +38,7 @@ data class ArtifactFacts(
  * at its right (`turn 2 · approved`); the thread it is of (named on the row where the window shows more than one);
  * the file's [path] where it is a file; [dim] for a file that was removed.
  */
-data class ArtifactRow(val id: String, val kind: ArtifactKind, val mark: String, val title: String, val detail: String, val tail: String, val threadId: String, val threadTitle: String, val turn: Int, val path: String?, val dim: Boolean)
+data class ArtifactRow(val id: String, val kind: ArtifactKind, val mark: String, val title: String, val detail: String, val tail: String, val threadId: String, val threadTitle: String, val turn: Int, val path: String?, val dim: Boolean, val folder: String? = null)
 
 /** A filter chip: `All 9`, `Documents 3`. [kind] null is all. */
 data class ArtifactChip(val kind: ArtifactKind?, val label: String, val count: Int)
@@ -73,7 +75,7 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     val id = thread.threadId
     val name = line(thread.threadTitle, 120)
     fun add(key: String, kind: ArtifactKind, mark: String, title: String, detail: String, tail: String, turn: Int, path: String?, dim: Boolean) {
-      if (out.size < ARTIFACT_ROWS_MAX) out += ArtifactRow("$id:$key", kind, mark, title, detail, tail, id, name, maxOf(turn, 0), path, dim)
+      if (out.size < ARTIFACT_ROWS_MAX) out += ArtifactRow("$id:$key", kind, mark, title, detail, tail, id, name, maxOf(turn, 0), path, dim, thread.folder)
     }
     thread.notes?.takeIf { it.decisions > 0 || it.open > 0 }?.let {
       add("notes", ArtifactKind.NOTES, "Notes", "Notes of this thread", "${plural(maxOf(it.decisions, 0), "decision")} · ${grouped(it.open)} open", turn(it.turn), it.turn, null, false)
@@ -100,7 +102,11 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     }
     for ((k, check) in thread.checks.take(PER_THREAD).withIndex()) {
       val by = line(check.by, 60).let { if (it.isEmpty()) "Checked" else "Checked by $it" }
-      add("check:${maxOf(check.turn, 0)}:$k", ArtifactKind.RESULT, "Check", by + " · " + if (check.findings > 0) plural(check.findings, "finding") else "no findings", "", turn(check.turn), check.turn, null, false)
+      add("check:${maxOf(check.turn, 0)}:$k", ArtifactKind.RESULT, "Check", when (val count = check.findings) {
+        // Not counted is not none: the row says who checked, and nothing of how much was found.
+        null -> by
+        else -> by + " · " + if (count > 0) plural(count, "finding") else "no findings"
+      }, "", turn(check.turn), check.turn, null, false)
     }
   }
   return out
