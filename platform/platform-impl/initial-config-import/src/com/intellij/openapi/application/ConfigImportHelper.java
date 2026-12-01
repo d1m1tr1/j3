@@ -1345,7 +1345,7 @@ public final class ConfigImportHelper {
         if (name.equals(field)) found = value == tools.jackson.core.JsonToken.VALUE_TRUE;
         else if (value == tools.jackson.core.JsonToken.START_OBJECT || value == tools.jackson.core.JsonToken.START_ARRAY) parser.skipChildren();
       }
-      return token == tools.jackson.core.JsonToken.END_OBJECT && found;
+      return token == tools.jackson.core.JsonToken.END_OBJECT && found && parser.nextToken() == null;
     }
     catch (RuntimeException e) {
       return false;

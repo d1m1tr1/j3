@@ -56,6 +56,33 @@ fun signInStart(argv: List<String>, env: Map<String, String>, folder: String): S
   return found?.let { SignInStart(listOf(it) + argv.drop(1), env, folder) }
 }
 
+/**
+ * Waits, on the calling thread, until [running] says the sign-in program has ended, at most [timeoutMs]: the agent is
+ * asked again only then, so that its answer is not one of before the sign-in ended. False when it was given up.
+ */
+fun awaitEnd(running: () -> Boolean, timeoutMs: Long, stepMs: Long): Boolean {
+  val until = System.nanoTime() + timeoutMs * 1_000_000
+  while (running()) {
+    if (System.nanoTime() >= until) return false
+    Thread.sleep(stepMs)
+  }
+  return true
+}
+
+/** The logger the platform writes the start of a terminal to: its words, its folder and its environment. */
+const val TERMINAL_START_LOGGER: String = "#org.jetbrains.plugins.terminal.LocalTerminalDirectRunner"
+
+/** Held: the log keeps a logger's level only while someone holds the logger. */
+private var quietLogger: java.util.logging.Logger? = null
+
+/**
+ * The platform writes each terminal's start to the log with its words and the variables of its environment that
+ * differ from the app's: for a sign-in, what the user's shell holds. Only warnings of it are kept from now on.
+ */
+fun quietTerminalStarts() {
+  quietLogger = java.util.logging.Logger.getLogger(TERMINAL_START_LOGGER).apply { level = java.util.logging.Level.WARNING }
+}
+
 /** What the user does in the tab when the command alone does not sign in. */
 fun signInHint(agent: AgentKind): String? = if (agent == AgentKind.CLAUDE) "Claude Code starts in the terminal. Type /login there." else null
 

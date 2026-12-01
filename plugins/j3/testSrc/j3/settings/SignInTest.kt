@@ -79,4 +79,22 @@ class SignInTest {
     assertEquals(start.argv, signInStart(listOf(bin.resolve("codex").toString(), "login"), mapOf("PATH" to "/usr/bin"), dir.toString())!!.argv)
     assertTrue(Files.notExists(dir.resolve("x")))
   }
+
+  @Test
+  fun `the agent is asked again only once the sign-in program has ended, or after a wait`() {
+    var checks = 0
+    val running = ArrayDeque(listOf(true, true, false))
+    assertTrue(awaitEnd({ checks++; running.removeFirstOrNull() ?: false }, timeoutMs = 5_000, stepMs = 1))
+    assertEquals(3, checks)
+    // A program that does not end: given up after the wait, and the agent is asked all the same.
+    assertEquals(false, awaitEnd({ true }, timeoutMs = 30, stepMs = 5))
+  }
+
+  @Test
+  fun `the platform does not write the start of a sign-in terminal, its words and environment, to the log`() {
+    quietTerminalStarts()
+    val logger = java.util.logging.Logger.getLogger(TERMINAL_START_LOGGER)
+    assertTrue(!logger.isLoggable(java.util.logging.Level.INFO))
+    assertTrue(logger.isLoggable(java.util.logging.Level.WARNING))
+  }
 }

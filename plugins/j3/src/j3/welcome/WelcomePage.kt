@@ -175,18 +175,6 @@ private fun EmptyArea(project: Project) {
   }
 }
 
-/**
- * Opens a terminal and types the agent's own sign-in command into it. Only a press of "Sign in…" comes here, on
- * the welcome page or in `Configure` of the Agents page. j3
- * reads nothing of what happens in the terminal.
- */
-internal fun openSignIn(project: Project, signIn: SignIn, located: String? = null) {
-  @Suppress("DEPRECATION")
-  val terminal = org.jetbrains.plugins.terminal.TerminalToolWindowManager.getInstance(project)
-    .createShellWidget(System.getProperty("user.home"), "Sign in", true, true)
-  terminal.sendCommandToExecute(signInLine(signIn, located))
-}
-
 /** Puts [EmptyArea] where the j3 window has no thread open. Any other project keeps the platform's empty area. */
 internal class J3EmptyStateProvider : EditorEmptyStateComponentProvider {
   override fun isAvailable(splitters: EditorsSplitters): Boolean = J3Workspace.isWorkspace(splitters.manager.project)

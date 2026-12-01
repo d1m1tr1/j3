@@ -22,5 +22,8 @@ class ImportSwitchTest {
     assertEquals(false, on("""{"pluginMarketplace":true"""))
     assertEquals(false, on("not json"))
     assertEquals(false, on(""))
+    // Something after the object: not a settings file j3 wrote.
+    assertEquals(false, on("""{"pluginMarketplace":true} garbage"""))
+    assertEquals(false, on("""{"pluginMarketplace":true}{}"""))
   }
 }

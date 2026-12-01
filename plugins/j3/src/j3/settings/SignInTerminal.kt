@@ -43,10 +43,18 @@ internal object SignInTerminal {
     }
     val states = AgentStatesService.getInstance()
     val before = signedIn((states.states.checks.value[agentId] as? AgentCheck.Known)?.state?.signedIn)
-    SignInWindow(project, parent, agentName, start, signInHint(agentKindOf(agentId))).show()
+    quietTerminalStarts()
+    val window = SignInWindow(project, parent, agentName, start, signInHint(agentKindOf(agentId)))
+    window.show()
     states.signedInBefore(agentId, before)
-    states.states.refresh(agentId, anew = true)
+    // The terminal's program ends with the window, a moment later: the agent is asked once it has.
+    com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+      awaitEnd({ window.widget?.ttyConnector?.isConnected == true }, END_WAIT_MS, 100)
+      states.states.refresh(agentId, anew = true)
+    }
   }
+
+  private const val END_WAIT_MS = 5_000L
 
   private fun lineOfName(name: String) = j3.git.lineOf(name.take(400), 80)
 
