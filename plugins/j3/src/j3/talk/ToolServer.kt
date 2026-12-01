@@ -352,7 +352,7 @@ class ToolServer(private val home: Path, private val host: TalkHost) : AutoClose
       runCatching { client.close() }
     }
     runCatching { Files.deleteIfExists(opened.path) }
-    // A call that was in the host before the close ends before the close does, for a while: after it nothing is delivered.
+    // A call that was in the host before the close is waited for, at most 5 s (less when this thread is interrupted): a host that ignores the interruption longer can still deliver after the close.
     synchronized(opened) {
       val until = System.nanoTime() + CLOSE_WAIT_NANOS
       while (opened.calls > 0) {
