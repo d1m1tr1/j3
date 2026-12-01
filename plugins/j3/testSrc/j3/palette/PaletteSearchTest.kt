@@ -504,4 +504,18 @@ class PaletteSearchTest {
     assertEquals("shop moved; reattach the project", fileRefusal("a b.kt", "/x/shop", moved = true))
     assertEquals(cannotOpen("a b.kt"), fileRefusal("a b.kt", "/x/shop", moved = false))
   }
+
+  @Test
+  fun `the end of a reading of the code is told once each time`() {
+    val ends = IndexEnds(j3.code.IndexPhase.NONE)
+    assertEquals(false, ends.at(j3.code.IndexPhase.NONE))
+    assertEquals(false, ends.at(j3.code.IndexPhase.INDEXING))
+    assertEquals(false, ends.at(j3.code.IndexPhase.INDEXING))
+    assertEquals(true, ends.at(j3.code.IndexPhase.READY))
+    assertEquals(false, ends.at(j3.code.IndexPhase.READY))
+    assertEquals(false, ends.at(j3.code.IndexPhase.INDEXING))
+    assertEquals(true, ends.at(j3.code.IndexPhase.READY))
+    // An index that was there when the palette opened has nothing new to tell.
+    assertEquals(false, IndexEnds(j3.code.IndexPhase.READY).at(j3.code.IndexPhase.READY))
+  }
 }

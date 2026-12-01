@@ -230,6 +230,20 @@ const val TEXT_QUERY_MIN = 3
 /** What the palette's last line says of a file row that did not open: the folder [moved] ([j3.code.rootMovedLine]), or the file cannot be opened ([cannotOpen]). */
 fun fileRefusal(path: String, folder: String, moved: Boolean): String = if (moved) j3.code.rootMovedLine(folder) else cannotOpen(path)
 
+/**
+ * Tells once each time the reading of a folder's code ended: the names it found can be asked for then. [phase] is
+ * where the index stood when the watch began.
+ */
+class IndexEnds(private var phase: j3.code.IndexPhase) {
+  /** The index stands at [now]: true when a reading ended with this step. */
+  @Synchronized
+  fun at(now: j3.code.IndexPhase): Boolean {
+    val ended = phase != j3.code.IndexPhase.READY && now == j3.code.IndexPhase.READY
+    phase = now
+    return ended
+  }
+}
+
 /** What the palette's last line says when a file row could not be opened. */
 fun cannotOpen(path: String): String = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
 

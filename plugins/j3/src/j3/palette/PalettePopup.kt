@@ -66,6 +66,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.jewel.foundation.theme.JewelTheme
@@ -216,7 +218,17 @@ internal object PalettePopup {
     val where = whereNow(project)
     // What the folder was when the window attached it; a folder that is no root of the code is held to what it is now, at this opening.
     val files = where.folder?.let { folder -> service.listing(folder, scope) { j3.nav.CodeNav.of(project).identityOf(folder) } }
-    val model = PaletteModel(scope, PaletteAsk(initialQuery, initialScope), service.revision) { ask -> service.search(ask, where, commands, files) { folder, query, limit -> j3.nav.CodeNav.of(project).engine.symbols(folder, query, limit) } }
+    // The names of the code are asked for from an index that may still be read: when a reading ends, the same ask is made once more.
+    val nav = j3.nav.CodeNav.of(project)
+    val readings = MutableStateFlow(0L)
+    val ends = ConcurrentHashMap<String, IndexEnds>()
+    where.folder?.trimEnd('/')?.let { ends[it] = IndexEnds(nav.index.status(it).phase) }
+    val unwatch = if (where.folder == null) null else nav.index.onChange { root ->
+      if (ends.computeIfAbsent(root.trimEnd('/')) { IndexEnds(j3.code.IndexPhase.NONE) }.at(nav.index.status(root).phase)) readings.update { it + 1 }
+    }
+    val model = PaletteModel(scope, PaletteAsk(initialQuery, initialScope), service.revision.combine(readings) { messages, code -> messages + code }) { ask ->
+      service.search(ask, where, commands, files) { folder, query, limit -> nav.engine.symbols(folder, query, limit) }
+    }
     val ui = Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()
     var popup: JBPopup? = null
 
@@ -303,7 +315,10 @@ internal object PalettePopup {
       // The board's outline; the corners are the window's own, which the system rounds.
       .setBorderColor(com.intellij.ui.JBColor(PALETTE_LINE.light, PALETTE_LINE.dark))
       .createPopup()
-    Disposer.register(popup) { scope.cancel() }
+    Disposer.register(popup) {
+      unwatch?.invoke()
+      scope.cancel()
+    }
     val root = frame?.rootPane
     if (root != null && root.isShowing) popup.show(com.intellij.ui.awt.RelativePoint(root, java.awt.Point((root.width - width) / 2, JBUI.scale(PALETTE_TOP))))
     else popup.showCenteredInCurrentWindow(project)
