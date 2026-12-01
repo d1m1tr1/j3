@@ -161,6 +161,33 @@ class GoRulesTest {
   }
 
   @Test
+  fun `a result of a type parameter is not the package's type of that name`() {
+    val files = mapOf("a.go" to "package p\n\ntype T struct{}\n\nfunc (T) Save() {}\n\ntype B struct{}\n\nfunc (B) Save() {}\n\n" +
+      "func identity[T any](v T) T { return v }\n\ntype Box[T any] struct{ v T }\n\nfunc (b *Box[T]) Get() []T { return nil }\n\n" +
+      "type Getter[T any] interface {\n\tOne() T\n}\n\n" +
+      "func use(g Getter[B]) {\n\tx := identity(B{})\n\tx.Save()\n\tbox := &Box[B]{}\n\tfor _, y := range box.Get() {\n\t\ty.Save()\n\t}\n\tys := box.Get()\n\tfor _, z := range ys {\n\t\tz.Save()\n\t}\n\to := g.One()\n\to.Save()\n}\n")
+    for (at in listOf("x.Save()", "z.Save()", "o.Save()")) {
+      assertTrue(click(files, "a.go", at, "Save") !is Resolution.Exact, "$at is a type parameter's value")
+    }
+  }
+
+  @Test
+  fun `a named result of a slice is a slice`() {
+    val files = mapOf("a.go" to "package p\n\ntype A struct{}\n\nfunc (A) Save() {}\n\ntype B struct{}\n\nfunc (B) Save() {}\n\n" +
+      "func items() (out []A) { return nil }\n\nfunc use() {\n\txs := items()\n\tfor _, x := range xs {\n\t\tx.Save()\n\t}\n}\n")
+    assertEquals("func (A) Save() {}", exactHead(click(files, "a.go", "x.Save()", "Save")))
+  }
+
+  @Test
+  fun `a type switch read only in part says nothing of the clauses it did not read`() {
+    val filler = "\t\t_ = 0\n".repeat(6_000)
+    val files = mapOf("a.go" to "package p\n\ntype A struct{}\n\nfunc (A) Save() {}\n\ntype B struct{}\n\nfunc (B) Save() {}\n\n" +
+      "func use(x any) {\n\tswitch v := x.(type) {\n\tcase A:\n$filler\tcase B:\n\t\tv.Save()\n\t}\n}\n")
+    val found = click(files, "a.go", "\t\tv.Save()", "Save")
+    assertTrue(exactHead(found) != "func (A) Save() {}", "found $found")
+  }
+
+  @Test
   fun `values made of each other are not followed for ever`() {
     val files = mapOf("a.go" to "package p\n\ntype T struct{}\n\nfunc (T) Get() T { return T{} }\n\nvar p = q.Get()\n\nvar q = p.Get()\n\nfunc f() { _ = p.Get() }\n")
     val found = click(files, "a.go", "_ = p.Get()", "Get")

@@ -284,7 +284,8 @@ private class GoFile(private val text: String) {
       }
       else j = if (opener(j)) after(j) else j + 1
     }
-    close(stop)
+    // Read only in part: the last clause read ends where reading stopped, and what follows has no type.
+    close(minOf(j, stop))
     return out.toString()
   }
 
@@ -624,7 +625,7 @@ private class GoFile(private val text: String) {
       }
       kw(k, "interface") && p(k + 1, '{') -> {
         declare(j, SymbolKind.INTERFACE, null, scope, null)
-        interfaceMethods(k + 1, if (scope == null) owner else null)
+        interfaceMethods(k + 1, if (scope == null) owner else null, own)
         braceKind[k + 1] = TYPE_DONE
       }
       else -> declare(j, SymbolKind.TYPE, null, scope, typeName(k)?.takeIf { it !in own })
@@ -679,7 +680,7 @@ private class GoFile(private val text: String) {
     }
   }
 
-  private fun interfaceMethods(open: Int, owner: String?) {
+  private fun interfaceMethods(open: Int, owner: String?, own: Set<String> = emptySet()) {
     var j = open + 1
     val stop = end[open]
     while (j < stop) {
@@ -689,7 +690,7 @@ private class GoFile(private val text: String) {
       }
       val next = skipSpec(j, stop)
       if (name(j) && p(j + 1, '(')) {
-        if (owner != null) declare(j, SymbolKind.METHOD, owner, null, resultTypes(after(j + 1))) else declared[j] = true
+        if (owner != null) declare(j, SymbolKind.METHOD, owner, null, resultTypes(after(j + 1), own)) else declared[j] = true
         val last = minOf(n, next) - 1
         val within = t[j].start..maxOf(t[j].start, t[maxOf(j, last)].end)
         for ((index, type) in parameterNames(j + 1)) declare(index, SymbolKind.PARAMETER, null, within, type)
@@ -744,7 +745,13 @@ private class GoFile(private val text: String) {
    * A function's results from [k], just after its parameters: the type of each, joined by commas, one that is no
    * named type being empty (`Store,error`, `,error`); null when it has none or they cannot be read.
    */
-  private fun resultTypes(k: Int): String? {
+  private fun resultTypes(k: Int, own: Set<String> = emptySet()): String? = resultsRead(k)?.let { results ->
+    if (own.isEmpty()) results
+    // A result of the function's own type parameter is of the type the call gives it, which is not read: unknown.
+    else results.split(',').joinToString(",") { slot -> if (slot in own || elementsOf(slot).any { it in own }) "" else slot }
+  }
+
+  private fun resultsRead(k: Int): String? {
     if (k >= n || semi(k) || p(k, '{')) return null
     if (!p(k, '(')) return typeName(k, composite = true)
     if (!closed[k]) return null
@@ -763,7 +770,10 @@ private class GoFile(private val text: String) {
     if (a < stop) groups += intArrayOf(a, stop)
     if (groups.isEmpty() || groups.size > 16) return null
     // Either every result has a name or none has; `a, b int` gives both the type of the last.
-    val named = groups.any { name(it[0]) && it[1] - it[0] >= 2 && !p(it[0] + 1, '.') && !p(it[0] + 1, '[') }
+    // `out []A` and `out [4]A` are named; `Box[int]` alone is a generic type without a name.
+    val named = groups.any {
+      name(it[0]) && it[1] - it[0] >= 2 && !p(it[0] + 1, '.') && !(p(it[0] + 1, '[') && after(it[0] + 1) >= it[1])
+    }
     val out = arrayOfNulls<String>(groups.size)
     var type: String? = null
     for (g in groups.indices.reversed()) {
@@ -815,7 +825,20 @@ private class GoFile(private val text: String) {
     }
     val params = k
     k = after(k)
-    val results = resultTypes(k)
+    // The function's own type parameters, and those its receiver names (`func (b *Box[T])`).
+    val own = HashSet<String>()
+    if (typeParams >= 0) for ((index, _) in parameterNames(typeParams)) own += w(index)
+    if (receiver >= 0) {
+      var r = receiver + 1
+      while (r < end[receiver]) {
+        if (p(r, '[') && closed[r]) {
+          for (x in r + 1 until end[r]) if (name(x)) own += w(x)
+          r = after(r)
+        }
+        else r++
+      }
+    }
+    val results = resultTypes(k, own)
     var resultGroup = -1
     if (p(k, '(')) {
       resultGroup = k
