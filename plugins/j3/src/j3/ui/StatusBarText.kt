@@ -81,3 +81,13 @@ private val PLATFORM_WIDGETS = setOf("Position", "LineSeparator", "Encoding", "R
 
 /** Whether the bottom bar of the j3 window has the widget [id]: j3's own, and the few of the platform that the boards draw. */
 fun keptWidget(id: String): Boolean = id.startsWith("j3.") || id in PLATFORM_WIDGETS
+
+/**
+ * A file on disk in front, at [path], of the kind [type]. It says the project and the folder of whom its tab
+ * belongs to ([owner]), not of whatever thread the windows are about ([thread], with its [project] name and
+ * [folder]; [aboutThread] is false when they are about none).
+ */
+fun fileFront(path: String, type: String?, thread: String?, project: String?, folder: String?, aboutThread: Boolean, owner: j3.ui.files.Owner?): Front.File =
+  // With the windows about no thread, a file opened for a project alone is of no thread either: the two are not the same nobody.
+  if (owner != null && (!aboutThread || owner.threadId != thread)) Front.File(owner.project.trimEnd('/').substringAfterLast('/').ifEmpty { owner.project }, owner.folder, path, type = type)
+  else Front.File(project, folder, path, type = type)

@@ -6054,6 +6054,7 @@ internal class DevCommands : ProjectActivity {
         "notes" -> p9Notes(project)
         "notes-gone" -> p9NotesGone(project)
         "notes-close" -> p9NotesClose(project)
+        "crumb" -> p9Crumb(project)
         else -> "no such command"
       }
     }
@@ -6187,7 +6188,22 @@ internal class DevCommands : ProjectActivity {
       FileEditorManager.getInstance(project).closeFile(file)
       com.intellij.openapi.application.runWriteAction { file.rename(this, j3.threads.NOTES_FILE) }
     }
-    return "before[strips=${before.first} heldBack=${before.second} waits=${before.third}] renamed[strips=${after.first} heldBack=${after.second} waits=${after.third}]"
+    // `Take the agent's` is pressed and the notes are renamed before the disk was read: the reading asks nothing about a file that is no notes any more.
+    val (again, notesAgain, _) = p9Conflict(project, "Notes renamed while they are read") ?: return "the second notes did not open"
+    val reading = withContext(Dispatchers.EDT) {
+      val job = tabs.takeFromDisk(again)
+      com.intellij.openapi.application.runWriteAction { again.rename(this, "notes-was.md") }
+      job
+    }
+    reading?.join()
+    delay(1200)
+    val raced = withContext(Dispatchers.EDT) { Triple(tabs.stripsOf(again), tabs.holdsBack(notesAgain.toString()), tabs.waits(notesAgain.toString()) || tabs.waits(again.path)) }
+    withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).closeFile(again)
+      com.intellij.openapi.application.runWriteAction { again.rename(this, j3.threads.NOTES_FILE) }
+    }
+    return "before[strips=${before.first} heldBack=${before.second} waits=${before.third}] renamed[strips=${after.first} heldBack=${after.second} waits=${after.third}] " +
+           "renamedWhileRead[strips=${raced.first} heldBack=${raced.second} waits=${raced.third}]"
   }
 
   /**
@@ -6217,5 +6233,22 @@ internal class DevCommands : ProjectActivity {
     delay(800)
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).closeFile(file) }
     return "strips=$strips written=$first typedTextBeside=$holds notesStillTheAgents=$agents onceForAText=$once afterMoreTyped=$second stillWaits=${tabs.waits(notes.toString())}"
+  }
+
+  /**
+   * `p9 crumb` (N0.7): every tab is closed, so that no thread is in front, and a file of the dev repository is
+   * opened for the project alone. The bottom bar says the project first, not the path from the home folder.
+   */
+  private suspend fun p9Crumb(project: Project): String {
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "not the dev repository, nothing was done"
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).let { manager -> manager.openFiles.forEach(manager::closeFile) } }
+    delay(1500)
+    val opened = withContext(Dispatchers.EDT) { j3.ui.right.openInEditor(project, repository, "README.md", owner = j3.ui.files.Owner(null, repository, repository)) }
+    delay(2000)
+    val said = j3.ui.J3StatusWidgetFactory.describe(project).orEmpty().substringAfter("where='").substringBefore("'")
+    val name = repository.trimEnd('/').substringAfterLast('/')
+    frame(project, "p9b-crumb", quiet = true)
+    return "opened=$opened threadInFront=${project.service<j3.ui.panel.ThreadPanelController>().visible.value != null} startsWithTheProject=${said.startsWith("$name ›") || said.startsWith(name)} parts=${said.split(" › ").size} fromHome=${said.startsWith("~")}"
   }
 }

@@ -103,4 +103,22 @@ class StatusBarTextTest {
     assertEquals(listOf("j3", "Commit 1a2b3c4 · a∕b.go"),
                  breadcrumb(Front.File("j3", "/work/j3", "/work/j3/" + pageName("Repository Diff", "Commit 1a2b3c4 · a/b.go")), home = "/Users/me"))
   }
+
+  // --- N0.7 -------------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `a file with no thread says its project, also when the windows are about no thread`() {
+    val owner = j3.ui.files.Owner(null, "/work/shop/", "/work/shop")
+    val path = "/work/shop/store/store.go"
+    // Nothing in front but the file of a project that has no thread: the project, not the path from the home.
+    assertEquals(Front.File("shop", "/work/shop", path, "Go"), fileFront(path, "Go", null, null, null, aboutThread = false, owner = owner))
+    // The windows are about a thread, and the file was opened for the project alone, or for another thread: the file's own.
+    assertEquals(Front.File("shop", "/work/shop", path), fileFront(path, null, "t1", "other", "/work/other", aboutThread = true, owner = owner))
+    assertEquals(Front.File("shop", "/wt/a", path), fileFront(path, null, "t1", "other", "/work/other", aboutThread = true, owner = j3.ui.files.Owner("t2", "/work/shop", "/wt/a")))
+    // The file of the thread the windows are about: that thread's.
+    assertEquals(Front.File("shop", "/wt/b", path), fileFront(path, null, "t1", "shop", "/wt/b", aboutThread = true, owner = j3.ui.files.Owner("t1", "/work/shop", "/wt/a")))
+    // Nobody's file: what the windows are about, or nothing.
+    assertEquals(Front.File("shop", "/wt/b", path), fileFront(path, null, "t1", "shop", "/wt/b", aboutThread = true, owner = null))
+    assertEquals(Front.File(null, null, path), fileFront(path, null, null, null, null, aboutThread = false, owner = null))
+  }
 }

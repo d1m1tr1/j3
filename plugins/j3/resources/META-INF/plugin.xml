@@ -59,7 +59,6 @@
     <fileDocumentSynchronizationVetoer implementation="j3.ui.files.NotesSaveVetoer"/>
     <!-- Code navigation: the click that follows a name in a file j3 parses, and the mark of a vendored file's tab. -->
     <editorFactoryListener implementation="j3.nav.NavEditorListener"/>
-    <editorTabTitleProvider implementation="j3.nav.VendoredTabTitleProvider" order="first"/>
     <actionPromoter implementation="j3.nav.NavActionPromoter"/>
     <!-- At the right of the bottom bar, as the boards draw it: needs you, working, context, then the agents' limits. -->
     <themeProvider id="j3 Dark" path="/themes/j3Dark.theme.json" targetUi="islands"/>
@@ -268,4 +267,8 @@
     <listener class="j3.ui.files.LoadedFromListener" topic="com.intellij.openapi.fileEditor.FileDocumentManagerListener"/>
     <listener class="j3.ui.files.LoadedFromListener" topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>
   </applicationListeners>
+  <projectListeners>
+    <!-- The tab of a file in a vendored or installed package carries the mark `vendored`. -->
+    <listener class="j3.nav.VendoredTabs" topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
+  </projectListeners>
 </idea-plugin>

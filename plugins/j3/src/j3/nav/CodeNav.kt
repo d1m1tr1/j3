@@ -44,7 +44,7 @@ internal class CodeNav(private val project: Project, internal val scope: Corouti
   private val movedListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
 
   val index = CodeIndexService({ roots.get() }, System::currentTimeMillis, pool, j3.code.KeptRootFiles(
-    { identities[it] }, GitFiles(fallback = JdkRootFiles),
+    { identities[it] }, GitFiles(),
     moved = { root -> if (movedRoots.add(root)) for (listener in movedListeners) listener(root) },
     found = { root -> if (movedRoots.remove(root)) for (listener in movedListeners) listener(root) },
   ))

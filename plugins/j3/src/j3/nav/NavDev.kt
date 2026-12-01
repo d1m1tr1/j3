@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 
 /** The dev commands of navigation: `nav-boards`, `code-go`, `code-php`, `code-ts`, `code-usages`. */
-internal val NAV_DEV_COMMANDS = setOf("nav-boards", "code-go", "code-php", "code-ts", "code-usages", "code-moved")
+internal val NAV_DEV_COMMANDS = setOf("nav-boards", "code-go", "code-php", "code-ts", "code-usages", "code-moved", "code-diff")
 
 internal fun navFixtureMarker(): Path = J3Paths.home().resolve("nav-fixture.marker")
 internal fun navFixtureFolder(): Path = J3Paths.home().resolve("nav-fixture")
@@ -181,6 +181,12 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     val thread = j3.sessions.ThreadSessions.getInstance().store.create(root, j3.agents.AgentDefinitions.replay.id, null, "New thread")
     remember(thread.id)
     val asks = listOf(Click("go/store/store.go", "Save(id", ""), Click("php/src/Store/Repo.php", "save(", ""), Click("ts/src/repo.ts", "save(o", ""))
+    // The Terminal window is up before anything is searched: Usages is a window of its own beside it, and takes nothing of it.
+    val windows = com.intellij.openapi.wm.ToolWindowManager.getInstance(project)
+    fun terminal() = windows.getToolWindow(j3.ui.windows.J3Window.TERMINAL.id)
+    withContext(Dispatchers.EDT) { terminal()?.show() }
+    delay(1500)
+    val terminalBefore = withContext(Dispatchers.EDT) { terminal()?.let { "${it.isAvailable}/${it.contentManager.contentCount}" } }
     val said = ArrayList<String>()
     for (ask in asks) {
       val (editor, file) = open(project, root, ask.file) ?: return "not run: ${ask.file.substringBefore('/')} file did not open"
@@ -191,6 +197,18 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     }
     val shown = project.service<UsagesShown>()
     val name = picture(project, "usages")
+    val beside = withContext(Dispatchers.EDT) {
+      val usages = windows.getToolWindow(USAGES_WINDOW)
+      val stripe = j3.ui.windows.J3Window.entries.filter { it.anchor == j3.ui.windows.Anchor.BOTTOM && !it.secondary }.map { it.title + "=" + (windows.getToolWindow(it.id)?.let { w -> w.isAvailable && w.isShowStripeButton } == true) }
+      "usages[visible=${usages?.isVisible} anchor=${usages?.anchor} tabs=${usages?.contentManager?.contentCount}] terminal[before=$terminalBefore now=${terminal()?.let { "${it.isAvailable}/${it.contentManager.contentCount}" }}] stripe=$stripe"
+    }
+    // Back to the Terminal and to Usages again: each is as it was left.
+    withContext(Dispatchers.EDT) { terminal()?.show() }
+    delay(900)
+    val terminalAgain = withContext(Dispatchers.EDT) { terminal()?.isVisible == true && windows.getToolWindow(USAGES_WINDOW)?.isAvailable == true }
+    withContext(Dispatchers.EDT) { windows.getToolWindow(USAGES_WINDOW)?.show() }
+    delay(900)
+    val usagesAgain = withContext(Dispatchers.EDT) { windows.getToolWindow(USAGES_WINDOW)?.isVisible == true && shown.result != null }
     // `Add to message`, as its button does: into the box of the thread in front or of the file's thread, and nothing is sent.
     val before = j3.sessions.ThreadSessions.getInstance().store.transcript(thread.id).size
     withContext(Dispatchers.EDT) {
@@ -219,10 +237,11 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     withContext(Dispatchers.EDT) { com.intellij.openapi.ui.popup.JBPopupFactory.getInstance().getChildPopups(WindowManager.getInstance().getFrame(project) ?: return@withContext).forEach { it.cancel() } }
     j3.sessions.ThreadQuotes.shared.of(thread.id).forEach { j3.sessions.ThreadQuotes.shared.remove(thread.id, it.id) }
     return "${said.joinToString(" ")}; add to message: thread=${added?.first == thread.id} chars=${added?.second} sent=$sent blocks=${blocks.size} headed=$headed ofProject=${block?.fromProject == root}; " +
-           "other project in front: off='$off' added=$elsewhere; $files; pictures $name $box $offPicture"
+           "other project in front: off='$off' added=$elsewhere; $beside terminalAgain=$terminalAgain usagesAgain=$usagesAgain; $files; pictures $name $box $offPicture"
   }
 
   if (command == "code-moved") return codeMoved(project, nav, folder, root) + "; $files"
+  if (command == "code-diff") return codeDiff(project, nav, root, remember) + "; $files"
 
   val (first, table) = TABLES[command] ?: return "not run: no such command"
   var exact = 0; var lists = 0; var says = 0; var nothing = 0; var wrong = 0
@@ -276,15 +295,28 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
         }
         withContext(Dispatchers.EDT) { goToDefinition(project, editor, file, text.indexOf("Do()"), null) }.join()
         delay(900)
-        val title = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.let { vendoredTitle(it.name, nav.engine.place(it.path)?.second) != null } }
+        // The mark is a chip in the tab, and the tab is called by the file's name alone.
+        val tab = withContext(Dispatchers.EDT) {
+          FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.let {
+            "chip=${vendoredTabMarked(project, it)} title=${com.intellij.openapi.fileEditor.impl.EditorTabPresentationUtil.getEditorTabTitle(project, it) == it.name} of=${it.name}"
+          }
+        }
         pictures += picture(project, "go-vendored")
-        extra += " vendoredTab=$title"
+        val plain = withContext(Dispatchers.EDT) { open(project, root, first)?.let { vendoredTabMarked(project, FileDocumentManager.getInstance().getFile(it.first.document) ?: return@let null) } }
+        extra += " vendoredTab[$tab] plainTabChip=$plain"
       }
       open(project, root, "go/store/big.go")
-      delay(1500)
+      // Longer than the looks for the platform's strip about long lines last.
+      delay(6500)
       val strip = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedTextEditor?.headerComponent != null }
+      val banners = withContext(Dispatchers.EDT) {
+        val editor = FileEditorManager.getInstance(project).selectedTextEditor
+        val area = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project).component
+        val shown = if (area == null) -1 else com.intellij.util.ui.UIUtil.findComponentsOfType(area, com.intellij.ui.EditorNotificationPanel::class.java).count { it.isShowing }
+        "platformStrips=$shown wrapped=${editor?.settings?.isUseSoftWraps}"
+      }
       pictures += picture(project, "go-not-indexed")
-      extra += " strip=$strip bar='${IndexLineShown.last}' capNotices=${IndexLineShown.notices}"
+      extra += " strip=$strip $banners bar='${IndexLineShown.last}' capNotices=${IndexLineShown.notices}"
     }
     "code-ts" -> open(project, root, "ts/src/repo.ts")?.let { (editor, file) ->
       withContext(Dispatchers.EDT) { showStructure(project, editor, file) }.join()
@@ -295,6 +327,44 @@ internal suspend fun navDev(project: Project, command: String, remember: (String
     }
   }
   return "$exact exact, $lists lists, $says said, $nothing nothing, $wrong wrong${if (wrongRows.isEmpty()) "" else " (rows $wrongRows)"};$extra $files; pictures ${pictures.joinToString(" ")}"
+}
+
+/**
+ * `code-diff` (N0.7): a Replay thread with a worktree of the fixture changes a Go file, and its diff tab is opened.
+ * The side that shows the file as it is now follows a name as a tab of the file does, into the thread's own
+ * worktree; the side that shows a revision follows nothing. The line says each in a word and a number.
+ */
+private suspend fun codeDiff(project: Project, nav: CodeNav, root: String, remember: (String) -> Unit): String {
+  val sessions = j3.sessions.ThreadSessions.getInstance()
+  val thread = sessions.store.create(root, j3.agents.AgentDefinitions.replay.id, null, "New thread", wantsWorktree = true)
+  remember(thread.id)
+  sessions.get(thread.id).send("pwd")
+  val folder = sessions.store.get(thread.id)?.worktreePath ?: return "not run: the thread got no worktree"
+  withContext(Dispatchers.IO) { Files.writeString(Path.of(folder, "go/cmd/main.go"), GO_MAIN + "\n// changed in the worktree\n") }
+  withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<j3.ui.chat.ThreadFiles>().file(thread.id), true) }
+  delay(1500)
+  val controller = project.service<j3.ui.panel.ThreadPanelController>()
+  controller.right.choose(thread.id) { it.copy(selected = "go/cmd/main.go", notice = null) }
+  controller.refresh()
+  delay(3000)
+  withContext(Dispatchers.EDT) { project.service<j3.ui.diff.DiffTabs>().open(thread.id) }
+  delay(4500)
+  val sides = withContext(Dispatchers.EDT) { com.intellij.openapi.editor.EditorFactory.getInstance().allEditors.filter { it.project == project && it.document.getUserData(j3.ui.chat.J3_DIFF_THREAD) == thread.id } }
+  val now = sides.firstOrNull { it.document.getUserData(j3.ui.files.J3_DIFF_NOW) == true } ?: return "not run: the diff tab shows no side of the file as it is now (sides=${sides.size})"
+  val where = withContext(Dispatchers.EDT) { navWhere(project, now) }
+  val others = withContext(Dispatchers.EDT) { sides.filter { it !== now }.count { navWhere(project, it) != null } }
+  var got = "not clicked"
+  var inWorktree = false
+  if (where != null) {
+    val offset = withContext(Dispatchers.EDT) { now.document.immutableCharSequence.indexOf("New()") }
+    withContext(Dispatchers.EDT) { goToDefinition(project, now, where, offset, null) }.join()
+    delay(1200)
+    got = NavShown.last
+    inWorktree = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.path?.startsWith(folder.trimEnd('/') + "/") == true }
+  }
+  val name = picture(project, "diff")
+  closePopup()
+  return "sides=${sides.size} nowSideFollows=${where != null} otherSidesThatFollow=$others click[$got] openedInTheWorktree=$inWorktree; picture $name"
 }
 
 /**
