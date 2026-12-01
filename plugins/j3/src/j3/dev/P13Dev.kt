@@ -154,7 +154,7 @@ internal suspend fun p13PictureTab(project: com.intellij.openapi.project.Project
   val editor = withContext(Dispatchers.EDT) { manager.openFile(file, true).firstOrNull() }
   kotlinx.coroutines.delay(1200)
   val (tab, line) = withContext(Dispatchers.EDT) {
-    val panel = editor?.component as? j3.ui.files.PictureTabPanel
+    val panel = (editor as? j3.ui.files.PictureFileEditor)?.picturePanel
     // As it stands in the window, at its own size.
     val image = panel?.takeIf { it.width > 0 && it.height > 0 }?.let { drawnAt(it, it.width, it.height) }
     if (image != null) ImageIO.write(image, "png", pictures.resolve("p13b-picture-tab.png").toFile())
@@ -162,7 +162,7 @@ internal suspend fun p13PictureTab(project: com.intellij.openapi.project.Project
     (editor?.javaClass?.simpleName to words)
   }
   val sides = withContext(Dispatchers.EDT) {
-    val pair = j3.ui.diff.PicturePair(before, after)
+    val pair = j3.ui.diff.PicturePair(before, after).drawn()
     val shown = j3.ui.diff.beforeAfter(pair, "paste-flow.png")
     ImageIO.write(drawnAt(shown, 760, 320), "png", pictures.resolve("p13b-picture-diff.png").toFile())
     (shown as java.awt.Container).componentCount

@@ -25,7 +25,17 @@ internal data class DiffKey(
 internal class LoadedDiff(val key: DiffKey, val before: String, val after: String, val problem: String?, val afterFrom: Any? = null, val pictures: PicturePair? = null)
 
 /** A changed picture as its two sides: [before] is null for a picture the thread added, [after] for one it removed. */
-internal class PicturePair(val before: ByteArray?, val after: ByteArray?)
+internal class PicturePair(val before: ByteArray?, val after: ByteArray?, val beforeThere: Boolean = before != null, val afterThere: Boolean = after != null) {
+  /** Each side drawn, off the UI thread ([drawn]); null for a side that is not there or is no picture. */
+  var beforeShown: Pair<java.awt.image.BufferedImage, j3.ui.chat.Picture>? = null
+  var afterShown: Pair<java.awt.image.BufferedImage, j3.ui.chat.Picture>? = null
+
+  /** Draws both sides. Off the UI thread. */
+  fun drawn(): PicturePair = apply {
+    beforeShown = before?.let { j3.ui.files.pictureImage(it) }
+    afterShown = after?.let { j3.ui.files.pictureImage(it) }
+  }
+}
 
 /**
  * Reads both sides of the diff of [key]. [beforeText] is the file as it was when it is [beforeKnown] already. Both
@@ -48,8 +58,9 @@ internal fun loadDiff(key: DiffKey, beforeKnown: Boolean, beforeText: String?): 
     val max = j3.ui.chat.PICTURE_MAX_BYTES
     val before = if (change.kind == ChangeKind.ADDED) null else ChangesReader().beforeBytes(key.root, key.base, key.rel, max)
     val after = if (change.kind == ChangeKind.DELETED) null else j3.ui.chat.readLocalPicture(Path.of(key.workDir), change.path, max)
-    if (before == null && after == null) return problem("$name cannot be read as a picture.")
-    return LoadedDiff(key, "", "", null, pictures = PicturePair(before, after))
+    val pair = PicturePair(before, after, beforeThere = change.kind != ChangeKind.ADDED, afterThere = change.kind != ChangeKind.DELETED)
+    // Drawn by the caller, off the UI thread: see [PicturePair.drawn].
+    return LoadedDiff(key, "", "", null, pictures = pair)
   }
   if (change.binary) return problem("$name is a binary file, so it cannot be shown as a text diff.")
   val before = when {

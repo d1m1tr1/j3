@@ -518,7 +518,8 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
         val place = beforePlace(key)
         val kept = beforeKept?.takeIf { it.first == place }
         // Interruptible: a file that the tab leaves stops the git command that reads for it.
-        val read = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { loadDiff(key, kept != null, kept?.second) }
+        // A picture's two sides are drawn here too, off the UI thread.
+        val read = kotlinx.coroutines.runInterruptible(Dispatchers.IO) { loadDiff(key, kept != null, kept?.second).also { it.pictures?.drawn() } }
         if (read.problem == null) beforeKept = place to read.before
         show(read)
       }
@@ -1272,12 +1273,17 @@ internal fun coloursOf(highlighter: com.intellij.openapi.editor.highlighter.Edit
 internal fun beforeAfter(pair: PicturePair, name: String): JComponent = JPanel(GridLayout(1, 2, JBUI.scale(10), 0)).apply {
   isOpaque = false
   border = JBUI.Borders.empty(8)
-  for ((words, bytes) in listOf("Before" to pair.before, "After" to pair.after)) {
+  for ((words, side) in listOf("Before" to Triple(pair.beforeThere, pair.before, pair.beforeShown), "After" to Triple(pair.afterThere, pair.after, pair.afterShown))) {
+    val (there, bytes, shown) = side
     add(JPanel(BorderLayout()).apply {
       isOpaque = false
       add(JBLabel(words).apply { foreground = UIUtil.getContextHelpForeground(); border = JBUI.Borders.empty(0, 2, 4, 0) }, BorderLayout.NORTH)
-      val missing = if (words == "Before") "Not there before" else "Removed"
-      add(if (bytes == null) j3.ui.files.PicturePane(null, missing) else j3.ui.files.PictureTabPanel(bytes, name), BorderLayout.CENTER)
+      // Not there is said apart from there but not read: a picture past the cap is not a removed one.
+      val content = when {
+        !there -> j3.ui.files.PicturePane(null, if (words == "Before") "Not there before" else "Removed")
+        else -> j3.ui.files.PictureTabPanel(shown, j3.ui.files.pictureMissing(name, bytes != null))
+      }
+      add(content, BorderLayout.CENTER)
     })
   }
 }

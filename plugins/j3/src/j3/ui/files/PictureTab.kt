@@ -69,6 +69,19 @@ private val ZOOM_STEPS = listOf(10, 25, 33, 50, 67, 75, 100, 125, 150, 200, 300,
 fun zoomStep(percent: Int, up: Boolean): Int =
   if (up) ZOOM_STEPS.firstOrNull { it > percent } ?: ZOOM_STEPS.last() else ZOOM_STEPS.lastOrNull { it < percent } ?: ZOOM_STEPS.first()
 
+/** The bytes of the picture file [path], at most [max]; null for a link on the way, a file past [max], or one that cannot be read. */
+fun readPictureFile(path: java.nio.file.Path, max: Int): ByteArray? = try {
+  val whole = path.toAbsolutePath().normalize()
+  // No link anywhere on the way: the path as written is the place it names.
+  if (whole.toRealPath() != whole) null
+  else java.nio.file.Files.newByteChannel(whole, java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { channel ->
+    java.nio.channels.Channels.newInputStream(channel).readNBytes(max + 1).takeIf { it.size <= max }
+  }
+}
+catch (_: Exception) {
+  null
+}
+
 /** [bytes] as a picture j3 draws, with what the bar says of it; null when they are no picture j3 reads. */
 internal fun pictureImage(bytes: ByteArray): Pair<BufferedImage, j3.ui.chat.Picture>? {
   val picture = j3.ui.chat.decodePicture(bytes) ?: return null
@@ -100,7 +113,11 @@ internal class PicturePane(private val image: BufferedImage?, private val missin
       val dark = !com.intellij.ui.JBColor.isBright()
       val a = if (dark) Color(0x26272B) else Color(0xF0F0F2)
       val b = if (dark) Color(0x1E1F22) else Color(0xFFFFFF)
-      for (y in 0 until height step square) for (x in 0 until width step square) {
+      // Only what is to be painted: a picture zoomed far in is a large pane.
+      val clip = g2.clipBounds ?: java.awt.Rectangle(0, 0, width, height)
+      val fromX = clip.x / square * square
+      val fromY = clip.y / square * square
+      for (y in fromY until minOf(height, clip.y + clip.height) step square) for (x in fromX until minOf(width, clip.x + clip.width) step square) {
         g2.color = if (((x / square) + (y / square)) % 2 == 0) a else b
         g2.fillRect(x, y, square, square)
       }
@@ -139,9 +156,8 @@ private fun pressWord(text: String, tip: String, onPress: () -> Unit): JLabel = 
 }
 
 /** The picture tab's panel: the bar with Fit / 100 % and the zoom, the picture, and the size line under it. */
-internal class PictureTabPanel(bytes: ByteArray?, name: String) : JPanel(BorderLayout()) {
-  private val read = bytes?.let { pictureImage(it) }
-  val pane = PicturePane(read?.first, if (bytes == null) "$name cannot be read." else "$name is no picture j3 can draw.")
+internal class PictureTabPanel(private val read: Pair<BufferedImage, j3.ui.chat.Picture>?, missing: String) : JPanel(BorderLayout()) {
+  val pane = PicturePane(read?.first, missing)
   private val tabs = j3.ui.J3Tabs { pick(it) }
   private val zoom = JLabel("100 %").apply { foreground = shade(J3Palette.dim); font = JBUI.Fonts.smallFont() }
 
@@ -190,17 +206,35 @@ internal class PictureTabPanel(bytes: ByteArray?, name: String) : JPanel(BorderL
   }
 }
 
-/** The tab of a picture file: read off the UI thread at most [j3.ui.chat.PICTURE_MAX_BYTES]. */
+/** The words of a picture that was not read ([bytes] null) or is no picture j3 draws. */
+internal fun pictureMissing(name: String, read: Boolean): String = if (!read) "$name cannot be read." else "$name is no picture j3 can draw."
+
+/**
+ * The tab of a picture file. The file is read (at most [j3.ui.chat.PICTURE_MAX_BYTES], through no link) and drawn
+ * off the UI thread; the tab says `Reading…` until then.
+ */
 internal class PictureFileEditor(private val file: VirtualFile) : UserDataHolderBase(), FileEditor {
-  private val panel: PictureTabPanel = PictureTabPanel(
-    try {
-      file.toNioPath().let { path -> java.nio.file.Files.newInputStream(path).use { it.readNBytes(j3.ui.chat.PICTURE_MAX_BYTES + 1) } }.takeIf { it.size <= j3.ui.chat.PICTURE_MAX_BYTES }
+  private val panel = JPanel(BorderLayout()).apply {
+    background = shade(J3Palette.panel)
+    add(JLabel("Reading…", SwingConstants.CENTER).apply { foreground = shade(J3Palette.dim) }, BorderLayout.CENTER)
+  }
+
+  init {
+    com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+      val bytes = try { readPictureFile(file.toNioPath(), j3.ui.chat.PICTURE_MAX_BYTES) } catch (_: Exception) { null }
+      val drawn = bytes?.let { pictureImage(it) }
+      val missing = pictureMissing(file.name, bytes != null)
+      com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+        panel.removeAll()
+        panel.add(PictureTabPanel(drawn, missing), BorderLayout.CENTER)
+        panel.revalidate()
+        panel.repaint()
+      }
     }
-    catch (_: Exception) {
-      null
-    },
-    file.name,
-  )
+  }
+
+  /** The picture panel once the file is read; null before. For the dev command. */
+  val picturePanel: PictureTabPanel? get() = panel.components.firstOrNull() as? PictureTabPanel
 
   override fun getComponent(): JComponent = panel
   override fun getPreferredFocusedComponent(): JComponent = panel
@@ -223,5 +257,6 @@ internal class PictureFileEditorProvider : FileEditorProvider, DumbAware {
   override fun acceptRequiresReadAction(): Boolean = false
   override fun createEditor(project: Project, file: VirtualFile): FileEditor = PictureFileEditor(file)
   override fun getEditorTypeId(): String = "J3PictureEditor"
-  override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_DEFAULT_EDITOR
+  // No other editor of the platform opens a picture beside this one, nor reads it past j3's cap.
+  override fun getPolicy(): FileEditorPolicy = FileEditorPolicy.HIDE_OTHER_EDITORS
 }

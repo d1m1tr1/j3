@@ -107,4 +107,23 @@ class DiffLoadTest {
     assertNull(added.pictures?.before)
     assertEquals(after.toList(), added.pictures?.after?.toList())
   }
+
+  @Test
+  fun `M3 Codex - a side that is there and cannot be read is not taken for an added or a removed picture`() = withTempHome { home ->
+    val folder = gitRepo(home.toRealPath().resolve("app"))
+    Files.write(folder.resolve("shot.png"), png(8))
+    git(folder, "add", "shot.png")
+    git(folder, "commit", "-q", "-m", "shot")
+    val head = git(folder, "rev-parse", "HEAD")
+    // Still there, but no picture any more.
+    Files.writeString(folder.resolve("shot.png"), "not a picture")
+    val change = FileChange("shot.png", ChangeKind.MODIFIED, 0, 0, binary = false, committed = false)
+    val read = loadDiff(DiffKey("t", folder.toString(), head, change, 0, ChangeScope.SINCE_START), beforeKnown = false, beforeText = null)
+    assertEquals(true, read.pictures?.afterThere)
+    assertNull(read.pictures?.after)
+    assertEquals(true, read.pictures?.beforeThere)
+    // An added one has no Before, and says so.
+    val added = loadDiff(DiffKey("t", folder.toString(), head, change.copy(kind = ChangeKind.ADDED), 0, ChangeScope.SINCE_START), false, null)
+    assertEquals(false, added.pictures?.beforeThere)
+  }
 }

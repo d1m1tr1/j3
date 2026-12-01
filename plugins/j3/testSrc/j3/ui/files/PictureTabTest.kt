@@ -39,4 +39,19 @@ class PictureTabTest {
     for (name in listOf("a.png", "b.JPG", "c.jpeg", "d.gif", "e.webp", "f.svg")) assertTrue(isPictureName(name), name)
     for (name in listOf("a.txt", "png", "a.pdf", "a.png.md")) assertFalse(isPictureName(name), name)
   }
+
+  @Test
+  fun `M3 Codex - a picture is read only from the file itself, never through a link, and never past the cap`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val dir = dir.toRealPath()
+    val outside = java.nio.file.Files.write(dir.resolve("outside.png"), byteArrayOf(1, 2, 3))
+    val folder = java.nio.file.Files.createDirectories(dir.resolve("thread"))
+    val link = java.nio.file.Files.createSymbolicLink(folder.resolve("shot.png"), outside)
+    org.junit.jupiter.api.Assertions.assertNull(readPictureFile(link, 100))
+    // A folder on the way that is a link is no way either.
+    val linked = java.nio.file.Files.createSymbolicLink(dir.resolve("via"), folder)
+    java.nio.file.Files.write(folder.resolve("own.png"), byteArrayOf(4, 5))
+    org.junit.jupiter.api.Assertions.assertNull(readPictureFile(linked.resolve("own.png"), 100))
+    assertEquals(listOf<Byte>(4, 5), readPictureFile(folder.resolve("own.png"), 100)?.toList())
+    org.junit.jupiter.api.Assertions.assertNull(readPictureFile(folder.resolve("own.png"), 1))
+  }
 }
