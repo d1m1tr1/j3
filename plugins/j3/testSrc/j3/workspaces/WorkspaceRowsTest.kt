@@ -58,4 +58,13 @@ class WorkspaceRowsTest {
     assertEquals("agents keep working while this window is the only one open", workingNote(listOf(thread("a", "/p", ThreadState.WORKING))))
     assertNull(workingNote(listOf(thread("a", "/p", ThreadState.WAITING), thread("b", "/p"))))
   }
+
+  @Test
+  fun `Default's row names the projects of j3 that are in no workspace, as its window has them`() {
+    val work = Workspace("work", "Work", listOf("/p/a"), null)
+    val all = listOf(Workspace(DEFAULT_ID, DEFAULT_NAME, emptyList(), null), work)
+    val rows = workspaceRows(all, emptyList(), open = emptySet(), now = now, noProject = noProject, registered = listOf("/p/a", "/p/left"))
+    assertEquals("left", rows[0].projects)
+    assertEquals("a", rows[1].projects)
+  }
 }

@@ -11,13 +11,20 @@ data class WorkspaceRow(
   val id: String, val name: String, val mark: Char, val open: Boolean, val projects: String, val working: Int, val rest: String, val button: String,
 )
 
-/** The rows of [workspaces] in their order, with the threads of [threads] each shows; [open] are the ids with a window. */
-fun workspaceRows(workspaces: List<Workspace>, threads: List<J3Thread>, open: Set<String>, now: Long, noProject: (String) -> Boolean): List<WorkspaceRow> =
+/**
+ * The rows of [workspaces] in their order, with the threads of [threads] each shows; [open] are the ids with a window.
+ * [registered] is `projects.json`, for the projects Default has ([projectsOf]).
+ */
+fun workspaceRows(
+  workspaces: List<Workspace>, threads: List<J3Thread>, open: Set<String>, now: Long, noProject: (String) -> Boolean, registered: List<String> = emptyList(),
+): List<WorkspaceRow> =
   workspaces.map { workspace ->
     val shown = threadsIn(threads, workspace, workspaces, noProject)
     val isOpen = workspace.id in open
-    val projects = if (workspace.projects.isEmpty()) "no projects · threads without a project"
-                   else workspace.projects.joinToString(" · ") { samePlace(it).substringAfterLast('/').ifEmpty { it } }
+    // As its window has them: Default's also the projects of j3 that are in no workspace.
+    val has = projectsOf(workspace, workspaces, registered, noProject)
+    val projects = if (has.isEmpty()) "no projects · threads without a project"
+                   else has.joinToString(" · ") { samePlace(it).substringAfterLast('/').ifEmpty { it } }
     val working = shown.count { it.state == j3.threads.ThreadState.WORKING }
     val waiting = shown.count { it.state == j3.threads.ThreadState.WAITING }
     val rest = listOfNotNull(

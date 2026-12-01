@@ -113,7 +113,7 @@ internal class J3ProjectAction : com.intellij.openapi.wm.impl.ExpandableComboAct
       for (workspace in others) add(lineAction(workspace.name, "stack") { j3.workspace.J3Workspace.openWorkspace(workspace.id) })
       templatePresentation.isEnabled = others.isNotEmpty()
     })
-    sub.add(lineAction("All Workspaces…", "grid") { com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame.showNow() })
+    sub.add(lineAction("All Workspaces…", "grid") { showWorkspacesWindow() })
     sub.add(lineAction("New Workspace…", "plus") {
       val made = j3.workspaces.ui.NewWorkspaceDialog(project).takeIf { it.showAndGet() }?.made ?: return@lineAction
       j3.workspace.J3Workspace.openWorkspace(made.id)
@@ -205,4 +205,17 @@ internal class ProjectDotIcon(name: String) : javax.swing.Icon {
     g2.fillOval(x + (iconWidth - dot) / 2, y + (iconHeight - dot) / 2, dot, dot)
     g2.dispose()
   }
+}
+
+/** Shows the Workspaces window: brought to the front when it is open already, behind a window or made small. */
+internal fun showWorkspacesWindow() {
+  val open = com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame.getInstance() as? java.awt.Frame
+  if (open == null) {
+    com.intellij.openapi.wm.impl.welcomeScreen.WelcomeFrame.showNow()
+    return
+  }
+  if (open.extendedState and java.awt.Frame.ICONIFIED != 0) open.extendedState = open.extendedState and java.awt.Frame.ICONIFIED.inv()
+  open.isVisible = true
+  open.toFront()
+  open.requestFocus()
 }

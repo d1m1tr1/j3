@@ -48,8 +48,12 @@ internal class NewWorkspaceDialog(project: Project?) : DialogWrapper(project, tr
     nameProblem(nameField.text, WorkspacesService.getInstance().all().map { it.name })?.let { ValidationInfo(it, nameField) }
 
   override fun doOKAction() {
+    val wanted = nameField.text
+    // The store writes files: off the UI thread, with the dialog's own wait.
     made = try {
-      WorkspacesService.getInstance().let { service -> service.store.create(nameField.text).also { service.reload() } }
+      com.intellij.openapi.progress.ProgressManager.getInstance().runProcessWithProgressSynchronously<Workspace, IllegalArgumentException>(
+        { WorkspacesService.getInstance().let { service -> service.store.create(wanted).also { service.reload() } } }, "Creating the workspace", false, null,
+      )
     }
     catch (e: IllegalArgumentException) {
       setErrorText(e.message, nameField)
