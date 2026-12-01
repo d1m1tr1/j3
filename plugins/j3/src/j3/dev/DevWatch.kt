@@ -6,6 +6,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
+ * [read] once [work] is done, as a dev command looks at what the work changed; null when it is not done within
+ * [timeoutMs].
+ */
+internal suspend fun <T> settled(work: kotlinx.coroutines.Job, timeoutMs: Long, read: () -> T): T? =
+  if (withTimeoutOrNull(timeoutMs) { work.join() } == null) null else read()
+
+/**
  * Runs the dev command [name] so that it never looks like silence. A command that throws is given to [report].
  * A command that still runs after [limitMs] is given to [report] too, and is left running in [scope]: the caller
  * goes on to the next command.

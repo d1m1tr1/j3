@@ -6627,20 +6627,14 @@ internal class DevCommands : ProjectActivity {
     delay(1500)
     project.service<j3.ui.panel.ThreadPanelController>().markUnread(other)
     delay(1500)
-    // The list is read off the UI thread after a choice: looked at a moment later.
-    suspend fun rows(): Int {
-      delay(400)
-      return controller.state.value.groups.sumOf { it.rows.size }
-    }
-    val all = rows()
-    controller.filterLabel("Green", true)
-    val label = rows()
-    controller.filterUnread(true)
-    val both = rows()
-    controller.filterLabel("Green", false)
-    val unread = rows()
-    controller.filterLabel("Purple", true)
-    val none = rows()
+    // The list is read off the UI thread after a choice: looked at once that reading is done, 5 s at most.
+    suspend fun rows(choice: kotlinx.coroutines.Job): String =
+      settled(choice, 5_000) { controller.state.value.groups.sumOf { it.rows.size } }?.toString() ?: "notRead"
+    val all = rows(kotlinx.coroutines.Job().apply { complete() })
+    val label = rows(controller.filterLabel("Green", true))
+    val both = rows(controller.filterUnread(true))
+    val unread = rows(controller.filterLabel("Green", false))
+    val none = rows(controller.filterLabel("Purple", true))
     val saidEmpty = controller.state.value.let { it.groups.isEmpty() && it.filtered }
     val popup = withContext(Dispatchers.EDT) { controller.filterPopup().also { it.showCenteredInCurrentWindow(project) } }
     delay(900)
@@ -6648,9 +6642,8 @@ internal class DevCommands : ProjectActivity {
     frame(project, "p9c-filter-empty", quiet = true)
     withContext(Dispatchers.EDT) { popup.cancel() }
     controller.filterLabel("Purple", false)
-    controller.filterUnread(false)
-    delay(300)
-    return "rows[all=$all label=$label labelAndUnread=$both unreadOnly=$unread otherLabelAndUnread=$none saysNoneWhenEmpty=$saidEmpty afterTakenOff=${rows()}] pictures=$picture,dev-frame-p9c-filter-empty.png"
+    val off = rows(controller.filterUnread(false))
+    return "rows[all=$all label=$label labelAndUnread=$both unreadOnly=$unread otherLabelAndUnread=$none saysNoneWhenEmpty=$saidEmpty afterTakenOff=$off] pictures=$picture,dev-frame-p9c-filter-empty.png"
   }
 
   /** A picture of part 9d in the dev home: `p9d-<name>.png`. */

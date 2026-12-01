@@ -194,17 +194,17 @@ internal class ThreadsController(private val project: Project, private val scope
   /** The filter popup's choices of labels and of `Unread only` ([MarksFilter]; its projects are the chooser's). Not kept between starts. Declared before `_state`: reading the list uses it. */
   val marks = MutableStateFlow(MarksFilter())
 
-  /** Switches the label [label] of the filter on or off. */
-  fun filterLabel(label: String, on: Boolean) {
+  /** Switches the label [label] of the filter on or off. The list is read again by the job given back. */
+  fun filterLabel(label: String, on: Boolean): kotlinx.coroutines.Job {
     marks.update { it.withLabel(label, on) }
     // Reading the list asks the file system about the threads' folders: not in the click.
-    scope.launch(Dispatchers.IO) { refresh() }
+    return scope.launch(Dispatchers.IO) { refresh() }
   }
 
-  /** `Unread only` of the filter. */
-  fun filterUnread(on: Boolean) {
+  /** `Unread only` of the filter. The list is read again by the job given back. */
+  fun filterUnread(on: Boolean): kotlinx.coroutines.Job {
     marks.update { it.copy(unreadOnly = on) }
-    scope.launch(Dispatchers.IO) { refresh() }
+    return scope.launch(Dispatchers.IO) { refresh() }
   }
 
   /**
@@ -243,13 +243,13 @@ internal class ThreadsController(private val project: Project, private val scope
     rows += menuCaption("Label")
     lateinit var swatches: SwatchRow
     swatches = SwatchRow(marks.value.labels) { label ->
-      filterLabel(label, label !in marks.value.labels)
+      filterLabel(label, label !in marks.value.labels).let {}
       swatches.on = marks.value.labels
     }
     rows += swatches
     lateinit var unread: MenuRow
     unread = MenuRow("Unread only", if (marks.value.unreadOnly) TICK else "") {
-      filterUnread(!marks.value.unreadOnly)
+      filterUnread(!marks.value.unreadOnly).let {}
       unread.endText = if (marks.value.unreadOnly) TICK else ""
     }
     rows += unread
