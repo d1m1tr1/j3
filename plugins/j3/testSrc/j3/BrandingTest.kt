@@ -86,6 +86,8 @@ class BrandingTest {
     (text in setOf("IntelliJ", "JetBrains", "IDEA", "Rebased", "intellij", "jetbrains", "\\bIDEA\\b", "\\bRebased\\b|detachhead") && classFile == namesClass) ||
     // The ids the platform gave to a theme and to an action.
     text in setOf("JetBrainsHighContrastTheme", "Help.JetBrainsTV") ||
+    // The family of a font as the machine is asked for it, in the one class that asks: it is drawn with, and never written anywhere.
+    (text == "JetBrains Mono" && classFile == "j3/code/ui/NavLookKt.class") ||
     // What the compiler writes for a piece of code handed on: its name and the kinds of what it takes.
     (text.none { it.isWhitespace() } && "Lcom/intellij/" in text) ||
     Regex("(com\\.intellij|org\\.jetbrains)[.\\w$-]*|intellij\\.[.\\w$-]+").matches(text) ||
@@ -105,6 +107,10 @@ class BrandingTest {
     assertEquals(names, namedByClass("other/j3/BrandingKt.class", names))
     assertEquals(names, namedByClass("j3/ui/j3/BrandingKt.class", names))
     assertEquals(listOf("JetBrains"), namedByClass("j3/ui/chat/ComposerKt.class", listOf("JetBrains", "com.intellij.openapi.Project", "JetBrainsHighContrastTheme")))
+    // The family of a font is let through in the class that asks the machine for it, and nowhere else.
+    assertEquals(emptyList<String>(), namedByClass("j3/code/ui/NavLookKt.class", listOf("JetBrains Mono")))
+    assertEquals(listOf("JetBrains Mono"), namedByClass("j3/ui/chat/ComposerKt.class", listOf("JetBrains Mono")))
+    assertEquals(listOf("Set in JetBrains Mono"), namedByClass("j3/code/ui/NavLookKt.class", listOf("Set in JetBrains Mono")))
     // The line of the About page is let through where it is written, and nowhere else.
     assertEquals(emptyList<String>(), namedByClass("j3/settings/SettingsPagesKt.class", listOf(attribution)))
     assertEquals(listOf(attribution), namedByClass("j3/BrandingKt.class", listOf(attribution)))
