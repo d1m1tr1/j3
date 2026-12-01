@@ -94,9 +94,13 @@ private fun family(families: List<String>, fallback: String): String {
   return families.firstOrNull { it in have } ?: fallback
 }
 
-/** The look of the boards themselves, for pictures drawn off screen: the dark theme, Inter and JetBrains Mono where the machine has them. */
+/**
+ * The look of the boards themselves, for pictures drawn off screen: the dark theme, Inter where the machine has it,
+ * and the system's own fixed-width font. No font of a product is named here: the app hands its code font to
+ * [NavLook] itself.
+ */
 fun boardLook(dark: Boolean = true, scale: Float = 1f): NavLook =
-  NavLook(dark, Font(family(listOf("Inter", "Helvetica Neue", "Arial"), Font.SANS_SERIF), Font.PLAIN, 13), Font(family(listOf("JetBrains Mono", "Menlo"), Font.MONOSPACED), Font.PLAIN, 12), scale)
+  NavLook(dark, Font(family(listOf("Inter", "Helvetica Neue", "Arial"), Font.SANS_SERIF), Font.PLAIN, 13), Font(Font.MONOSPACED, Font.PLAIN, 12), scale)
 
 /** A part that draws itself, and has a name for a reader of the screen: a bare component has none. */
 open class NavPart : JComponent() {

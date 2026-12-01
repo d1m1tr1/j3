@@ -224,7 +224,7 @@ class CodeIndexServiceTest {
     assertEquals(Skip.LINK, service.skipOf(repo.toString(), "link.go"))
     assertEquals(Skip.GENERATED, service.skipOf(repo.toString(), "gen.go"))
     assertNull(service.skipOf(repo.toString(), "a.go"))
-    assertEquals("This file is over 1 MB and is not indexed: clicks on names here search by text.", fileNotIndexedLine(Skip.TOO_LARGE))
+    assertEquals("This file is over 1 MB and is not indexed: names here are not followed.", fileNotIndexedLine(Skip.TOO_LARGE))
     val status = service.status(repo.toString())
     assertTrue(status.skipped >= 3)
     assertEquals("${status.skipped} files skipped · kept in memory, rebuilt after a restart", indexFooter(status))

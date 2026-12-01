@@ -70,7 +70,7 @@ fun indexFooter(status: IndexStatus): String {
 /** The notice shown once per root when the cap was reached: `Only the first 50,000 files of monorepo are indexed for navigation`. */
 fun capNoticeTitle(status: IndexStatus): String = "Only the first ${grouped(status.maxFiles)} files of ${nameOf(status.root)} are indexed for navigation"
 
-const val CAP_NOTICE_BODY: String = "Names in the rest are found by text search, as a list."
+const val CAP_NOTICE_BODY: String = "Names in the rest are not followed."
 
 /** The quiet mark in the status bar after the notice: `Code index: first 50,000 files`; null when the root is not capped. */
 fun capMark(status: IndexStatus): String? = if (status.capped && status.phase == IndexPhase.READY) "Code index: first ${grouped(status.maxFiles)} files" else null
@@ -81,8 +81,8 @@ private fun megabytes(bytes: Long): String {
 }
 
 /**
- * What a file's own tab says when the file is not indexed: `This file is over 1 MB and is not indexed: clicks on
- * names here search by text.` Null for a file of a vendored folder (it is read when a click leads into it) and for
+ * What a file's own tab says when the file is not indexed: `This file is over 1 MB and is not indexed: names here
+ * are not followed.` It promises no search by text: there is none for such a file. Null for a file of a vendored folder (it is read when a click leads into it) and for
  * a file of no indexed language.
  */
 fun fileNotIndexedLine(skip: Skip, limits: IndexLimits = IndexLimits()): String? {
@@ -93,8 +93,8 @@ fun fileNotIndexedLine(skip: Skip, limits: IndexLimits = IndexLimits()): String?
     Skip.LINK -> "is a link"
     Skip.VENDORED, Skip.NOT_A_LANGUAGE -> return null
   }
-  return "This file $why and is not indexed: clicks on names here search by text."
+  return "This file $why and is not indexed: names here are not followed."
 }
 
 /** The same for a file that could not be read. */
-const val FILE_UNREADABLE_LINE: String = "This file cannot be read and is not indexed: clicks on names here search by text."
+const val FILE_UNREADABLE_LINE: String = "This file cannot be read and is not indexed: names here are not followed."

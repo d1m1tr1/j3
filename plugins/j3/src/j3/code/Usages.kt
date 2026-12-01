@@ -6,7 +6,8 @@ const val USAGES_SHOWN: Int = 500
 /** How many uses of the name are looked at in one search; beyond that the result says it is [UsageResult.partial]. */
 const val USAGES_EXAMINED: Int = 50_000
 
-private const val USAGE_TEXT_MAX = 200
+/** How many characters of a line a usage's row shows at most, around the name: what [usages] crops a row's text to. A caller that finds a row again crops the same way. */
+const val USAGE_TEXT_MAX: Int = 200
 private const val USAGE_TEXT_BEFORE = 80
 private const val LINE_SEARCH = 5_000
 private const val ALIAS_ROUNDS = 5

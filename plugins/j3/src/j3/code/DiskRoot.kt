@@ -2,8 +2,11 @@ package j3.code
 
 import j3.repos.skippedByName
 import java.io.IOException
+import java.net.URI
 import java.nio.channels.Channels
 import java.nio.file.DirectoryStream
+import java.nio.file.FileSystem
+import java.nio.file.FileSystems
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -33,7 +36,7 @@ class DiskListing(val files: List<Listed>, val complete: Boolean)
  */
 fun listDisk(given: Path, limit: Int = 200_000): DiskListing {
   // A link spelled `link/.` is the link all the same.
-  val root = given.toAbsolutePath().normalize()
+  val root = ownPath(given)
   val out = ArrayList<Listed>()
   if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return DiskListing(out, true)
   var complete = true
@@ -75,6 +78,60 @@ fun listDisk(given: Path, limit: Int = 200_000): DiskListing {
   return DiskListing(out, complete)
 }
 
+private fun isOwn(system: FileSystem): Boolean = system.provider().javaClass.name.startsWith("sun.nio.fs.")
+
+private const val WRAPPERS_MAX = 8
+
+/**
+ * The JDK's own file system behind [given], or [given] itself when it is that one; null when none is found. An
+ * app may install a file system of its own as the default, put around the JDK's: the folders that one opens are
+ * plain streams, which cannot open their children step by step, and its paths are not taken by a stream of the
+ * JDK's. Such a file system is asked for the one it stands around (`getDelegate()`, as the platform's do), one
+ * after the other; failing that the JDK's own provider is asked directly.
+ */
+internal fun ownFileSystem(given: FileSystem = FileSystems.getDefault()): FileSystem? {
+  var system = given
+  for (step in 0..WRAPPERS_MAX) {
+    if (isOwn(system)) return system
+    system = try {
+      system.javaClass.getMethod("getDelegate").invoke(system) as? FileSystem ?: break
+    }
+    catch (_: ReflectiveOperationException) {
+      break
+    }
+    catch (_: RuntimeException) {
+      break
+    }
+  }
+  return try {
+    val provider = Class.forName("sun.nio.fs.DefaultFileSystemProvider").getMethod("instance").invoke(null) as? java.nio.file.spi.FileSystemProvider
+    provider?.getFileSystem(URI.create("file:///"))?.takeIf { isOwn(it) }
+  }
+  catch (_: ReflectiveOperationException) {
+    null
+  }
+  catch (_: RuntimeException) {
+    null
+  }
+}
+
+/**
+ * [given], whole and without `.` and `..`, as a path of the JDK's own file system when [given] is of that one or of
+ * one put around it; as it is for any other file system (one in memory, an archive).
+ */
+internal fun ownPath(given: Path): Path {
+  val whole = given.toAbsolutePath().normalize()
+  val system = whole.fileSystem
+  if (isOwn(system)) return whole
+  val own = ownFileSystem(system) ?: return whole
+  return try {
+    own.getPath(whole.toString())
+  }
+  catch (_: java.nio.file.InvalidPathException) {
+    whole
+  }
+}
+
 private fun relativeOf(root: Path, file: Path): String = root.relativize(file).joinToString("/") { it.toString() }
 
 /**
@@ -100,8 +157,13 @@ private fun inside(root: Path, relative: String, file: Boolean): Path? {
  * [stepwise] false makes it behave as on a system that cannot open folders step by step: it reads nothing.
  */
 class DiskReader(given: Path, private val listed: List<String>, private val limits: IndexLimits = IndexLimits(), private val stepwise: Boolean = true) : RootReader {
-  /** However it was spelled (`link/.` is the link all the same). */
-  private val root: Path = given.toAbsolutePath().normalize()
+  /**
+   * However it was spelled (`link/.` is the link all the same), and of the JDK's own file system ([ownPath]): only
+   * its folders open their children step by step, and every name handed to one is made by that same file system.
+   */
+  private val root: Path = ownPath(given)
+
+  private fun name(part: String): Path = root.fileSystem.getPath(part)
 
   /** The root's real path as it was when this reader was made; null when the root is a link or is not there. */
   private val realRoot: Path? = try {
@@ -126,7 +188,7 @@ class DiskReader(given: Path, private val listed: List<String>, private val limi
       val cap = minOf(limits.maxFileBytes + 1, Int.MAX_VALUE - 16L).toInt()
       // Never more than the cap, however the file grows meanwhile; the last step is opened as itself, not as a link.
       val bytes = stepped(relative.substringBeforeLast('/', "")) { folder ->
-        val name = Path.of(relative.substringAfterLast('/'))
+        val name = name(relative.substringAfterLast('/'))
         // Without folders opened step by step a folder on the way could be swapped for a link between the check and the read: nothing is read then.
         if (folder == null) null
         else if (!folder.getFileAttributeView(name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes().isRegularFile) null
@@ -156,7 +218,7 @@ class DiskReader(given: Path, private val listed: List<String>, private val limi
       if (at != null && rootKey != null && at.getFileAttributeView(BasicFileAttributeView::class.java).readAttributes().fileKey() != rootKey) throw IOException("the root is no longer the folder it was")
       if (at != null && folder.isNotEmpty()) {
         for (part in folder.split('/')) {
-          val next = at!!.newDirectoryStream(Path.of(part), LinkOption.NOFOLLOW_LINKS)
+          val next = at!!.newDirectoryStream(name(part), LinkOption.NOFOLLOW_LINKS)
           val before = opened
           opened = next
           at = next
