@@ -141,8 +141,10 @@ internal fun searchTextIn(paths: List<String>, query: String, limits: TextLimits
     val text = read(path)
     // What was read counts, whether it is searched or not, and in bytes: a file can have grown since it was looked
     // at. Of a text, the bytes it is written in (never more than the reader reads of one file: a byte that was no
-    // text became a character of three). Of a file the reader gave up, what it is now, up to where the reader stops.
-    total += maxOf(size, if (text != null) minOf(utf8Bytes(text), fileMax) else minOf(sizeOf(path) ?: size, fileMax + 1))
+    // text became a character of three). Of a file the reader gave up: what was seen when it is still as it was
+    // (the reader passes through no link and read nothing of it, or no more than that); all the reader takes of one
+    // file when it changed or went meanwhile, since how much was taken is then not known.
+    total += maxOf(size, if (text != null) minOf(utf8Bytes(text), fileMax) else if (sizeOf(path) == size) size else fileMax + 1)
     if (!goOn()) return TextFound(hits, false)
     if (text == null) continue
     var zero = false

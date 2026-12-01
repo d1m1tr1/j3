@@ -184,10 +184,16 @@ class TextSearchTest {
     val over = run({ path, time -> if (path == "a.txt" && time > 1) 2_000_000 else 10 }, mapOf("a.txt" to null, "b.txt" to "needle b"), TextLimits(maxTotalBytes = 1_000_000))
     assertEquals(TextFound(emptyList(), true), over.first)
     assertEquals(listOf("a.txt"), over.second)
-    // A file that is gone at the read, and one that stayed as it was, count as they were seen.
-    val gone = run({ path, time -> if (path == "a.txt" && time > 1) null else 10 }, mapOf("a.txt" to null, "b.txt" to "needle b"), limits)
-    assertEquals(listOf("b.txt"), gone.first.hits.map { it.path })
-    assertFalse(gone.first.stoppedEarly)
+    // A file that changed or went between the look and the read: how much the reader took is not known, so it counts for all the reader takes of one file.
+    val gone = run({ path, time -> if (path == "a.txt" && time > 1) null else 1 }, mapOf("a.txt" to null, "b.txt" to "needle b"), TextLimits(maxFileBytes = 100, maxTotalBytes = 100))
+    assertEquals(TextFound(emptyList(), true), gone.first)
+    assertEquals(listOf("a.txt"), gone.second)
+    val shrunk = run({ path, time -> if (path == "a.txt" && time > 1) 0 else 1 }, mapOf("a.txt" to null, "b.txt" to "needle b"), TextLimits(maxFileBytes = 100, maxTotalBytes = 100))
+    assertEquals(listOf("a.txt"), shrunk.second)
+    // A file the reader does not read (behind a linked folder) and that is as it was counts as it was seen.
+    val passed = run({ _, _ -> 10 }, mapOf("a.txt" to null, "b.txt" to "needle b"), limits)
+    assertEquals(listOf("b.txt"), passed.first.hits.map { it.path })
+    assertFalse(passed.first.stoppedEarly)
     val same = run({ _, _ -> 4_000 }, mapOf("a.txt" to "x".repeat(3_990) + " needle a", "b.txt" to "needle b"), TextLimits(maxTotalBytes = 8_000))
     assertEquals(listOf("a.txt", "b.txt"), same.first.hits.map { it.path })
     assertFalse(same.first.stoppedEarly)

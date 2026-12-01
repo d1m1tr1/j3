@@ -71,7 +71,11 @@ private const val TITLE_SHOWN = 120
 private const val NAME_SHOWN = 60
 
 /** A title inside a sentence of j3's: one line, clipped, and no quote mark of its own to end the quotes it stands in. */
-private fun shown(title: String, max: Int = TITLE_SHOWN): String = lineOf(title.take(4 * max), max).replace('"', '\'')
+private fun shown(title: String, max: Int = TITLE_SHOWN): String {
+  val line = lineOf(title.take(4 * max), max).replace('"', '\'')
+  // Never half of a character that takes two places where the title was clipped.
+  return if (line.isNotEmpty() && line.last().isHighSurrogate()) line.dropLast(1) else line
+}
 
 /** As [shown], and no bracket: it stands inside a line of j3's that brackets open and close. */
 private fun inHead(text: String, max: Int = TITLE_SHOWN): String = shown(text, max).replace('[', '(').replace(']', ')')
@@ -146,8 +150,8 @@ fun countsOf(history: List<Hop>, sender: String, receiver: String, turnStart: Lo
   for (hop in history) {
     if (hop.byUser || hop.from != sender) continue
     if (hop.at >= turnStart) turn++
-    // In long numbers; a time ahead of the clock counts as now.
-    if (hop.at > now - HOUR_MS) hour++
+    // A time ahead of the clock counts; at the very start of time every time is within the hour.
+    if (now < Long.MIN_VALUE + HOUR_MS || hop.at > now - HOUR_MS) hour++
   }
   return Counts(turn, hour, chainBetween(history, sender, receiver))
 }
@@ -201,12 +205,22 @@ fun threadList(all: List<ThreadFacts>, self: ThreadFacts): List<ThreadFacts> =
 private const val READ_LAST_MAX = 20
 private const val READ_MIN = 400
 private const val BLOCK_MIN = 40
+private const val BLANKS_LOOKED = 2_000_000L
+private const val BLANK_LOOKED = 20_000
+
+/** Whether [text] is blank as far as it is looked at: a message that starts with 20,000 blanks says nothing here. */
+private fun blankAtStart(text: String): Boolean {
+  for (k in 0 until minOf(text.length, BLANK_LOOKED)) if (!text[k].isWhitespace()) return false
+  return true
+}
 
 /**
  * The last [last] messages of a thread (1 to 20) for another thread's agent, oldest first: what the user and the
  * agent said, each under `User:` or `Agent:` and quoted line by line; nothing a tool printed, no thought, no
  * approval. At most [maxChars] characters (never under 400): the newest are whole, the oldest that still has room
- * is cut with `[cut]`, older ones are left out. `(no messages)` for a thread without any.
+ * is cut with `[cut]`, older ones are left out. `(no messages)` for a thread without any. A thread that
+ * ends in blank messages is read only until 2,000,000 blanks were passed over, so the time is bounded whatever the
+ * thread holds.
  */
 fun readThread(given: List<TranscriptItem>, last: Int = 5, maxChars: Int = 8_000): String {
   // A list that is walked to reach an item is copied once.
@@ -214,8 +228,9 @@ fun readThread(given: List<TranscriptItem>, last: Int = 5, maxChars: Int = 8_000
   val count = last.coerceIn(1, READ_LAST_MAX)
   var room = maxOf(maxChars, READ_MIN)
   val blocks = ArrayList<String>()
+  var blanks = 0L
   for (k in items.indices.reversed()) {
-    if (blocks.size >= count) break
+    if (blocks.size >= count || blanks > BLANKS_LOOKED) break
     val item = items[k]
     val label = when (item) {
       is TranscriptItem.UserMessage -> "User:"
@@ -223,7 +238,10 @@ fun readThread(given: List<TranscriptItem>, last: Int = 5, maxChars: Int = 8_000
       else -> continue
     }
     val text = if (item is TranscriptItem.UserMessage) item.text else (item as TranscriptItem.AgentMessage).text
-    if (text.isBlank()) continue
+    if (blankAtStart(text)) {
+      blanks += minOf(text.length, BLANK_LOOKED) + 1
+      continue
+    }
     val gap = if (blocks.isEmpty()) 0 else 2
     val forText = room - gap - label.length - 1
     if (forText < BLOCK_MIN) break
@@ -267,8 +285,11 @@ private fun stateWord(state: ThreadState): String = when (state) {
   ThreadState.SETTLED -> "settled"
 }
 
+/** An id as j3 makes them: letters, digits and `-`, `_`, `.`, `:`. Any other could not be written in the list as it is and still name its thread. */
+private val LISTED_ID = Regex("[A-Za-z0-9_.:-]{1,100}")
+
 private fun listLine(thread: ThreadFacts): String =
-  listOfNotNull(lineOf(thread.id.take(400), 100), "\"" + inHead(thread.title) + "\"", inHead(thread.agent, NAME_SHOWN), stateWord(thread.state), thread.branch?.let { inHead(it) }?.ifEmpty { null }).joinToString(" · ")
+  listOfNotNull(thread.id, "\"" + inHead(thread.title) + "\"", inHead(thread.agent, NAME_SHOWN), stateWord(thread.state), thread.branch?.let { inHead(it) }?.ifEmpty { null }).joinToString(" · ")
 
 /** The thread [id] names for [self]: itself, or one of [all]; an error for none and for one of another project. */
 private fun named(id: String, self: ThreadFacts, all: List<ThreadFacts>): Any {
@@ -278,7 +299,8 @@ private fun named(id: String, self: ThreadFacts, all: List<ThreadFacts>): Any {
 
 /**
  * What the call [method] with [params] of the thread [self] comes to, among the threads [all]: `list_threads`
- * gives one line for each thread of [threadList] (id, title, agent, state, branch; at most 200);
+ * gives one line for each thread of [threadList] whose id is a plain word (id, title, agent, state, branch; at
+ * most 200);
  * `send_message(to, text)` a message for a thread of the same project, settled or not, since the sender is told
  * why nothing was delivered; `read_thread(id, last)` a thread of the same project to read, `last` within 1 to 20
  * and 5 when it is no number. Any other name, a missing or wrong parameter, an unknown thread, one of another
@@ -286,7 +308,7 @@ private fun named(id: String, self: ThreadFacts, all: List<ThreadFacts>): Any {
  */
 fun toolAnswer(method: String, params: JsonObject, self: ThreadFacts, all: List<ThreadFacts>): ToolReply = when (method) {
   TOOL_LIST -> {
-    val list = threadList(all, self).take(LISTED_MAX)
+    val list = threadList(all, self).filter { LISTED_ID.matches(it.id) }.take(LISTED_MAX)
     ToolReply.Text(if (list.isEmpty()) "No other thread of this project is open." else list.joinToString("\n") { listLine(it) })
   }
   TOOL_SEND -> {
