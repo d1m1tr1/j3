@@ -353,6 +353,8 @@ private class SwiftFile(private val text: String) {
     val j = typeStart(from)
     // An array of a named type, `[Note]`: what a `for … in` over it gives each name (a dictionary `[K: V]` is none).
     if (p(j, '[') && closed[j]) {
+      // One level only: an array of arrays is not followed, and brackets nested ever deeper are not walked.
+      if (p(typeStart(j + 1), '[')) return null
       val element = typeName(j + 1)
       if (element == null || typeNameEnd != end[j]) return null
       var k = end[j] + 1
@@ -735,7 +737,11 @@ private class SwiftFile(private val text: String) {
    * The bounds a `where` between [from] and [stop] puts on the type parameters declared over [scope]
    * (`where T: Store, U == V`): `T: Store` gives T the type Store where its own `<…>` gave it none.
    */
-  private fun whereBounds(from: Int, stop: Int, scope: IntRange) {
+  private fun whereBounds(from: Int, stop: Int, own: Int) {
+    if (own >= decls.size) return
+    // A parameter bound twice (`<T: A> where T: B`, `where T: A, T: B`) has no one bound that answers: none is kept.
+    val twice = HashSet<Int>()
+    val bound = HashSet<Int>()
     var m = from
     while (m < stop && !kw(m, "where")) m = if (opener(m)) after(m) else m + 1
     if (m >= stop) return
@@ -746,8 +752,19 @@ private class SwiftFile(private val text: String) {
       if (p(k, ',')) first = true
       else if (first && name(k) && p(k + 1, ':')) {
         val named = w(k)
-        val index = decls.indexOfLast { it.name == named && it.kind == SymbolKind.TYPE && it.scope == scope }
-        if (index >= 0 && decls[index].type == null) statedType(k + 2)?.let { decls[index] = decls[index].copy(type = it) }
+        var index = -1
+        for (d in own until decls.size) if (decls[d].name == named && decls[d].kind == SymbolKind.TYPE) index = d
+        if (index >= 0 && index !in twice) {
+          val stated = statedType(k + 2)
+          if (decls[index].type != null || index in bound || stated == null) {
+            twice += index
+            decls[index] = decls[index].copy(type = null)
+          }
+          else {
+            bound += index
+            decls[index] = decls[index].copy(type = stated)
+          }
+        }
         first = false
       }
       else first = false
@@ -924,8 +941,9 @@ private class SwiftFile(private val text: String) {
     val scopeEnd = if (body >= 0) endOffset(body) else if (m in 1..n) t[m - 1].end else text.length
     val scope = start..maxOf(start, scopeEnd)
     if (generics >= 0) {
+      val own = decls.size
       typeParameters(generics, scope)
-      whereBounds(k, if (body >= 0) body else m, scope)
+      whereBounds(k, if (body >= 0) body else m, own)
     }
     val labels = StringBuilder()
     parameters(params, scope, labels)

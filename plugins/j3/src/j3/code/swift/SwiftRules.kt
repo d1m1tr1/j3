@@ -735,6 +735,8 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
       }
     }
     if (found.isEmpty()) return unknown()
+    // A member of an extension under a condition, or one under `#if`, may not be the one: the constraint is not weighed here.
+    if (found.any { (decl, _) -> SWIFT_CONSTRAINED in marks(decl) || SWIFT_CONDITIONAL in marks(decl) }) return unknown()
     return found.flatMap { (decl, where) -> if (isType(decl.kind) || isFunction(decl)) unknown() else elementOf(decl.type, where, decl.start, 0) }
   }
 
@@ -745,7 +747,7 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     // A type alias of an array: `typealias Notes = [Note]`.
     val out = ArrayList<Ref>()
     for (ref in typeRefs(type, ctx, at)) {
-      val aliases = (ref as? TypeRef)?.decls?.filter { it.decl.kind == SymbolKind.TYPE && it.decl.type?.startsWith("[") == true }
+      val aliases = (ref as? TypeRef)?.decls?.filter { it.decl.kind == SymbolKind.TYPE && it.decl.type != null }
       if (aliases.isNullOrEmpty() || aliases.size != (ref as TypeRef).decls.size) return unknown()
       for (alias in aliases) out += elementOf(alias.decl.type, ctxOf(alias.file), alias.decl.start, depth + 1)
     }

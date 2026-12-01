@@ -20,6 +20,40 @@ class SwiftRulesTest {
   private fun place(found: Resolution): String? = (found as? Resolution.Exact)?.target?.let { "${it.relative}:${it.decl.line}" }
 
   @Test
+  fun `a loop's element is certain only where the array's declaration is`() {
+    val constrained = "struct A { var id: Int }\nstruct B { var id: Int }\nprotocol P {}\nprotocol Q {}\nextension P { var xs: [B] { [] } }\nstruct S<T>: P {}\n" +
+      "extension S where T: Q {\n    var xs: [A] { [] }\n}\nfunc run(_ s: S<Int>) {\n    for x in s.xs { _ = x.id }\n}\n"
+    assertTrue(click(mapOf("a.swift" to constrained), "a.swift", "_ = x.id", "id") !is Resolution.Exact, "an array of a constrained extension is not known to be the one")
+    val chained = "struct Note { var id: Int }\nstruct Other { var id: Int }\ntypealias Notes = [Note]\ntypealias MoreNotes = Notes\nfunc run(_ xs: MoreNotes) {\n    for x in xs { _ = x.id }\n}\n"
+    assertEquals("a.swift:1", place(click(mapOf("a.swift" to chained), "a.swift", "_ = x.id", "id")), "an alias of an alias of an array")
+  }
+
+  @Test
+  fun `two bounds of one parameter are not one`() {
+    val text = "protocol A { func hit(_ value: Int) }\nprotocol B { func hit(_ value: String) }\nfunc run<T>(_ value: T) where T: A, T: B {\n    value.hit(\"text\")\n}\n" +
+      "func walk<U: A>(_ value: U) where U: B {\n    value.hit(1)\n}\n"
+    assertTrue(click(mapOf("a.swift" to text), "a.swift", "value.hit(\"text\")", "hit") !is Resolution.Exact)
+    assertTrue(click(mapOf("a.swift" to text), "a.swift", "value.hit(1)", "hit") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `brackets deep in a type and where clauses of many methods take time in proportion`() {
+    val deep = "let xs: " + "[\n".repeat(100_000) + "Int" + "\n]".repeat(100_000) + "\n"
+    SwiftParser.parse(deep, "a.swift")
+    fun methods(count: Int) = "protocol P {}\nstruct Box<T> {\n" + (0 until count).joinToString("") { "    func f$it<U>(_ value: U) where T: P {}\n" } + "}\n"
+    fun measure(count: Int): Long {
+      val text = methods(count)
+      SwiftParser.parse(text, "a.swift")
+      val started = System.nanoTime()
+      SwiftParser.parse(text, "a.swift")
+      return (System.nanoTime() - started) / 1_000_000
+    }
+    val small = measure(2_500)
+    val large = measure(10_000)
+    assertTrue(large <= maxOf(500, small * 12), "four times the methods took $large ms against $small ms")
+  }
+
+  @Test
   fun `the targets of a manifest`() {
     val manifest = "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"P\", products: [.library(name: \"L\", targets: [\"Core\"])], targets: [\n" +
                    "  .target(name: \"Core\", dependencies: [.product(name: \"X\", package: \"x\")]),\n  .target(name: \"UI\", dependencies: [\"Core\"], path: \"App/UI/\"),\n" +
