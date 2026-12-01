@@ -458,7 +458,7 @@ class PaletteSearchTest {
   // --- Phase 9, A.7 --------------------------------------------------------------------------------------------------
 
   private fun symbol(name: String, relative: String = "store/store.go", line: Int = 41, root: String = "/x/postplan") =
-    PaletteItem.SymbolItem("func", name, "postplan", "$relative:$line", j3.code.Target(root, relative, j3.code.Decl(name.substringAfterLast('.'), j3.code.SymbolKind.FUNCTION, null, 0, line, null, true, "func")))
+    PaletteItem.SymbolItem("func", name, "postplan", "$relative:$line", j3.code.Target(root, relative, j3.code.Decl(name.substringAfterLast('.'), j3.code.SymbolKind.FUNCTION, null, line * 40, line, null, true, "func")))
 
   @Test
   fun `the names of the code are a section of All, after the threads and before the files`() {
@@ -478,6 +478,10 @@ class PaletteSearchTest {
     assertTrue(PaletteSection.SYMBOLS in searches(PaletteScope.ALL))
     // Two names of one kind in one file are two rows.
     assertEquals(2, setOf(symbol("Save", line = 5).key, symbol("Save", line = 9).key).size)
+    // Codex on A.7: two declarations of one name on one line (a type and a value) are two rows still.
+    val one = symbol("Foo", line = 1)
+    val other = one.copy(target = one.target.copy(decl = one.target.decl.copy(start = 19, kind = j3.code.SymbolKind.CONSTANT)))
+    assertEquals(2, setOf(one.key, other.key).size)
     val row = j3.code.SymbolRow("func", "Store.Save", "shop", "store/store.go:5", symbol("Store.Save", line = 5).target)
     assertEquals(PaletteItem.SymbolItem("func", "Store.Save", "shop", "store/store.go:5", row.target), symbolItem(row))
   }

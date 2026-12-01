@@ -64,7 +64,8 @@ sealed interface PaletteItem {
    * (`Store.Resolve`), the [repository] it is in and its [place] there (`store/store.go:41`). [target] is where it is declared.
    */
   data class SymbolItem(val kind: String, val name: String, val repository: String, val place: String, val target: j3.code.Target) : PaletteItem {
-    override val key: String get() = "symbol:${target.root}:$place:$name"
+    // By where it is declared and what it is: a type and a value of one name can stand on one line.
+    override val key: String get() = "symbol:${target.root}:${target.relative}:${target.decl.start}:${target.decl.kind}:$name"
   }
 
   /** A line of a file that holds the query: the [line] counted from 1, its [text] cut around the match, and where the match stands in it ([at]). */

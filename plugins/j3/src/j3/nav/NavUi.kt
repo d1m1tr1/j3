@@ -266,5 +266,7 @@ internal suspend fun openSymbol(project: Project, target: j3.code.Target, column
   val root = nav.roots().firstOrNull { it.root == found.root } ?: return noLongerIn(found.decl.name, found.relative)
   val owner = Owner(root.threadId, root.project, found.root)
   val said = openChecked(project, nav, found.root, found.relative, owner, noLongerIn(found.decl.name, found.relative), column) { text -> nav.engine.declLine(found, text) }
+  // A tab that opened at its top because its text no longer holds the name says so over itself, as after a click.
+  if (said != null && said.opened) FileEditorManagerHelper.front(project)?.let { sayAt(it, listOf(Part(said.line)), null) }
   return said?.takeIf { !it.opened }?.line
 }
