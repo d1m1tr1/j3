@@ -119,7 +119,8 @@ private fun textOf(decl: Decl, lang: Lang): String {
 /**
  * The file's structure: its types, functions, constants and variables in the order they stand in, each type followed
  * by its members (a method written elsewhere in the file too). A member whose type the file does not declare stands
- * at the file's level. No parameters, no locals, no imports, and nothing of an anonymous class or object.
+ * at the file's level. No parameters, no locals, no imports, and nothing of an anonymous class or object. The file's
+ * [FileSymbols.headings] (Go's package clause) stand at their place, at the file's level.
  */
 fun outline(symbols: FileSymbols): List<OutlineRow> {
   val tops = ArrayList<Decl>()
@@ -156,14 +157,30 @@ fun outline(symbols: FileSymbols): List<OutlineRow> {
     children.getOrPut(found) { ArrayList() } += member
   }
   fun row(decl: Decl, depth: Int) = OutlineRow(decl.name, decl.kind, depth, decl.line, kindWord(decl.kind), textOf(decl, symbols.lang), decl.start)
-  val out = ArrayList<OutlineRow>(tops.size + members.size)
+  val out = ArrayList<OutlineRow>(tops.size + members.size + symbols.headings.size)
+  val headings = symbols.headings.sortedBy { it.start }
+  var heading = 0
+  fun headingsBefore(start: Int) {
+    while (heading < headings.size && headings[heading].start < start) {
+      val decl = headings[heading++]
+      out += OutlineRow(decl.name, decl.kind, 0, decl.line, decl.type ?: kindWord(decl.kind), decl.name, decl.start)
+    }
+  }
   var next = 0
   for ((index, top) in tops.withIndex()) {
-    while (next < alone.size && alone[next].start < top.start) out += row(alone[next++], 0)
+    while (next < alone.size && alone[next].start < top.start) {
+      headingsBefore(alone[next].start)
+      out += row(alone[next++], 0)
+    }
+    headingsBefore(top.start)
     out += row(top, 0)
     children[index]?.forEach { out += row(it, 1) }
   }
-  while (next < alone.size) out += row(alone[next++], 0)
+  while (next < alone.size) {
+    headingsBefore(alone[next].start)
+    out += row(alone[next++], 0)
+  }
+  headingsBefore(Int.MAX_VALUE)
   return out
 }
 

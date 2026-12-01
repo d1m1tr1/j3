@@ -306,7 +306,8 @@ class DiskRootTest {
   @Test
   fun `speed of a refresh from the disk`(@TempDir dir: Path) {
     val root = Files.createDirectories(dir.resolve("repo"))
-    val samples = j3.code.go.GO_SHOP.filterKeys { it.endsWith(".go") }.values.map { it.replace("Save", "SaveNAME").replace("helper", "helperNAME") }
+    // A sample that is a generated file would make every file that starts with it be skipped.
+    val samples = j3.code.go.GO_SHOP.filterKeys { it.endsWith(".go") }.values.filter { !generatedByHead(it) }.map { it.replace("Save", "SaveNAME").replace("helper", "helperNAME") }
     val count = 1_500
     var bytes = 0L
     for (i in 0 until count) {

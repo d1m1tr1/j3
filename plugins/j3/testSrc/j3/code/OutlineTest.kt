@@ -16,13 +16,14 @@ class OutlineTest {
   fun `the outline of the Go file`() {
     val text = "package store\n\ntype Store struct{ db *DB }\n\nfunc (s *Store) Save(o Order) error { return nil }\n\nfunc New() *Store { return &Store{} }\n\nconst Max = 3\n"
     val rows = outline(GoParser.parse(text, "store.go"))
-    assertEquals(listOf("Store" to 0, "db" to 1, "Save" to 1, "New" to 0, "Max" to 0), rows.map { it.name to it.depth })
-    assertEquals(listOf(SymbolKind.TYPE, SymbolKind.FIELD, SymbolKind.METHOD, SymbolKind.FUNCTION, SymbolKind.CONSTANT), rows.map { it.kind })
+    assertEquals(listOf("store" to 0, "Store" to 0, "db" to 1, "Save" to 1, "New" to 0, "Max" to 0), rows.map { it.name to it.depth })
+    assertEquals(listOf(SymbolKind.IMPORT, SymbolKind.TYPE, SymbolKind.FIELD, SymbolKind.METHOD, SymbolKind.FUNCTION, SymbolKind.CONSTANT), rows.map { it.kind })
     assertEquals(
-      listOf("type Store 3", "  field db 3", "  func (s *Store) Save(o Order) error 5", "func New() *Store 7", "const Max 9"),
+      listOf("package store 1", "type Store 3", "  field db 3", "  func (s *Store) Save(o Order) error 5", "func New() *Store 7", "const Max 9"),
       shape(rows),
     )
-    assertEquals(text.indexOf("Save"), rows[2].start)
+    assertEquals(text.indexOf("Save"), rows[3].start)
+    assertEquals(text.indexOf("store"), rows[0].start)
     assertEquals("Structure · store.go", outlineTitle("store/store.go"))
   }
 
@@ -30,9 +31,19 @@ class OutlineTest {
   fun `no parameters, no locals, no imports, and a method of a type declared elsewhere stands alone`() {
     val text = "package store\n\nimport \"fmt\"\n\nvar ErrExpired = fmt.Errorf(\"expired\")\n\nfunc (c *Cache) expire(now int) bool {\n\tleft := now - 1\n\treturn left > 0\n}\n\ntype Saver interface {\n\tSave(o Order) error\n}\n"
     assertEquals(
-      listOf("var ErrExpired 5", "func (c *Cache) expire(now int) bool 7", "interface Saver 12", "  func Save(o Order) error 13"),
+      listOf("package store 1", "var ErrExpired 5", "func (c *Cache) expire(now int) bool 7", "interface Saver 12", "  func Save(o Order) error 13"),
       shape(outline(GoParser.parse(text, "cache.go"))),
     )
+  }
+
+  @Test
+  fun `the package clause heads a Go file's structure and is no name of the index`() {
+    val text = "// Package store keeps orders.\npackage store\n\ntype (\n\tID string\n)\n"
+    val symbols = GoParser.parse(text, "store.go")
+    assertEquals(listOf("package store 2", "type ID 5"), shape(outline(symbols)))
+    assertTrue(symbols.decls.none { it.name == "store" }, "the package's name is not declared for a lookup")
+    assertEquals(listOf("package store 1"), shape(outline(GoParser.parse("package store", "a.go"))))
+    assertEquals(emptyList<String>(), shape(outline(GoParser.parse("// no package yet\n", "a.go"))))
   }
 
   @Test
@@ -71,7 +82,7 @@ class OutlineTest {
     val text = "package store\n\ntype Store struct{ links int }\n\nfunc (s *Store) Resolve(id string) {}\n\nfunc (s *Store) expire() {}\n\nvar ErrExpired = 1\n\nfunc New(path string) *Store { return nil }\n"
     val rows = outline(GoParser.parse(text, "store.go"))
     assertEquals(listOf("Store", "expire", "ErrExpired"), outlineFilter(rows, "EXP").map { it.name })
-    assertEquals(listOf("Store", "links", "Resolve", "expire", "New"), outlineFilter(rows, "store").map { it.name })
+    assertEquals(listOf("store", "Store", "links", "Resolve", "expire", "New"), outlineFilter(rows, "store").map { it.name })
     assertEquals(rows, outlineFilter(rows, " "))
     assertEquals(emptyList<OutlineRow>(), outlineFilter(rows, "zzz"))
   }
@@ -100,7 +111,7 @@ class OutlineTest {
     }
     val (small, _) = measure(5_000)
     val (large, rows) = measure(20_000)
-    assertEquals(20_000 * 6, rows)
+    assertEquals(20_000 * 6 + 1, rows)
     println("j3 nav outline speed: $rows rows in $large ms (a quarter of them: $small ms)")
     assertTrue(large <= 5_000 && large <= maxOf(300, small * 12), "took $large ms against $small ms")
   }

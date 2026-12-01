@@ -155,8 +155,13 @@ fun goReceiverType(symbols: FileSymbols, use: Use): String? {
   val qualifier = use.qualifier ?: return null
   if ('.' in qualifier) return null
   val decl = resolveLocal(symbols, Use(qualifier, use.start, null, false)) ?: return null
-  return if (decl.kind == SymbolKind.IMPORT || decl.kind == SymbolKind.TYPE || decl.kind == SymbolKind.INTERFACE) null else decl.type
+  if (decl.kind == SymbolKind.IMPORT || decl.kind == SymbolKind.TYPE || decl.kind == SymbolKind.INTERFACE) return null
+  val type = decl.type ?: return null
+  // What a call, a range or a type switch gives is the rules' to work out; a slice or a map has no members.
+  return if (derivedMark(type) || type.startsWith("[]") || type.startsWith("map[")) null else type
 }
+
+private fun derivedMark(type: String): Boolean = type.startsWith(GO_CALL) || type.startsWith(GO_RANGE) || type.startsWith(GO_SWITCH)
 
 private val PREDECLARED = setOf(
   "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64", "int", "int8", "int16", "int32", "int64",
@@ -256,6 +261,15 @@ private class GoShared {
 /** One file of a package with where it is. */
 private class GoFileAt(val view: IndexView, val path: String, val symbols: FileSymbols)
 
+/** Where a type's name is written: the file, its folder and package clause, for its imports and its package's names. */
+private class Origin(val view: IndexView, val folder: String, val file: FileSymbols, val unit: String?)
+
+/** A type as it is written ([type]: `Store`, `pkg.Store`, `[]T`, `map[K]V`) and where. */
+private class Typed(val type: String, val origin: Origin)
+
+/** A declaration found and where it is written. */
+private class Found(val decl: Decl, val origin: Origin)
+
 private sealed interface Ref
 private class PackageRef(val view: IndexView, val dir: String) : Ref
 private class OutsideRef(val path: String) : Ref
@@ -351,7 +365,34 @@ private class GoContext(private val views: List<IndexView>, private val from: St
 
   /** The file's own imports come before the package's names of other files: Go's file scope lies inside the package's. */
   fun plain(use: Use): Resolution? =
-    qualifierImport(use.name) ?: answer(use.name, ownTop(use.name)) ?: if (use.name in PREDECLARED) Resolution.Outside(use.name) else null
+    qualifierImport(use.name) ?: answer(use.name, ownTop(use.name)) ?: dotImported(use.name)
+    ?: if (use.name in PREDECLARED) Resolution.Outside(use.name) else null
+
+  /**
+   * A name a dot import brings (`import . "pkg"`): the exported names of the package level of each such package. Of
+   * none found, a name that only a dot import from outside the roots can bring is outside; with two such, nothing is said.
+   */
+  private fun dotImported(name: String): Resolution? {
+    val (found, outside) = dotPackages(symbols, name)
+    if (found.isNotEmpty()) return answer(name, found)
+    return if (outside.size == 1 && name[0].isUpperCase()) Resolution.Outside(outside[0]) else null
+  }
+
+  /** The exported names called [name] that the dot imports of [file] bring, and the paths of its dot imports from outside the roots. */
+  private fun dotPackages(file: FileSymbols, name: String): Pair<List<Member>, List<String>> {
+    if (!name[0].isUpperCase()) return emptyList<Member>() to emptyList()
+    val found = ArrayList<Member>()
+    val outside = ArrayList<String>()
+    for (import in file.imports.take(IMPORTS_MAX)) {
+      if (import.alias != ".") continue
+      when (val ref = imported(import)) {
+        is PackageRef -> found += topLevel(files(ref.view, ref.dir, null), name)
+        is OutsideRef -> outside += ref.path
+        is TypeRef -> Unit
+      }
+    }
+    return found to outside
+  }
 
   /** The import a qualifier stands for when the package is named otherwise than the last element of its path: its line in this file. */
   private fun qualifierImport(name: String): Resolution? {
@@ -438,18 +479,147 @@ private class GoContext(private val views: List<IndexView>, private val from: St
         SymbolKind.IMPORT -> listOfNotNull(importNamed(symbols, name)?.let { imported(it) })
         // A type declared inside a function: its members are not indexed, and it is not the package's type of that name.
         SymbolKind.TYPE, SymbolKind.INTERFACE -> if (local.scope != null) emptyList() else listOf(TypeRef(home, dir, name, unit))
-        else -> {
-          val type = local.type
-          if (type != null && '.' !in type && resolveLocal(symbols, Use(type, at, null, false))?.scope != null) emptyList()
-          else typeRefs(type, home, dir, symbols, unit)
-        }
+        else -> valueRefs(local.type, homeOrigin, at)
       }
     }
     // A package whose name is not the last element of its path is known by the package clause of its files.
     namedByClause(name)?.let { return listOf(imported(it)) }
     return ownTop(name).flatMap {
-      if (it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE) listOf(TypeRef(home, dir, name, unit))
-      else typeRefs(it.decl.type, home, dir, it.file.symbols, unit)
+      when (it.decl.kind) {
+        SymbolKind.TYPE, SymbolKind.INTERFACE -> listOf(TypeRef(home, dir, name, unit))
+        SymbolKind.FUNCTION, SymbolKind.METHOD -> noMembers()
+        else -> valueRefs(it.decl.type, originOf(it.file, unit), -1)
+      }
+    }.let { followed(it) }
+  }
+
+  private val homeOrigin = Origin(home, dir, symbols, unit)
+
+  private fun originOf(file: GoFileAt, unit: String?) = Origin(file.view, file.path.substringBeforeLast('/', ""), file.symbols, unit)
+
+  /** A function, not called, has no members: nothing it leads to is known. */
+  private fun noMembers(): List<Ref> {
+    unsure = true
+    return emptyList()
+  }
+
+  /** The types a value's [type] as its declaration states it means, at [at] where it is the file's own (a type switch's guard). */
+  private fun valueRefs(type: String?, origin: Origin, at: Int): List<Ref> = typed(type, origin, at).flatMap { refsOf(it, at) }
+
+  private fun refsOf(typed: Typed, at: Int): List<Ref> {
+    val type = typed.type
+    if (type.startsWith("[]") || type.startsWith("map[")) return noMembers()
+    val origin = typed.origin
+    // A type declared inside a function: its members are not indexed, and it is not the package's type of that name.
+    if (origin.file === symbols && at >= 0 && '.' !in type && resolveLocal(symbols, Use(type, at, null, false))?.scope != null) return emptyList()
+    return typeRefs(type, origin.view, origin.folder, origin.file, origin.unit)
+  }
+
+  /** How deep a call's result or a range's element is being worked out: past [DERIVE_DEPTH] nothing more is followed. */
+  private var deriving = 0
+
+  /** The types written for a value: its own when it is a type's name, else what its call, range or type switch gives. */
+  private fun typed(type: String?, origin: Origin, at: Int): List<Typed> {
+    if (type.isNullOrEmpty()) {
+      unsure = true
+      return emptyList()
+    }
+    if (type.startsWith(GO_SWITCH)) {
+      // Only the file's own guard is read at a place; another file's has no place here.
+      val case = if (origin.file !== symbols) null else type.removePrefix(GO_SWITCH).split(';').firstNotNullOfOrNull { part ->
+        val from = part.substringBefore('-').toIntOrNull()
+        val to = part.substringAfter('-').substringBefore('=').toIntOrNull()
+        if (from != null && to != null && '=' in part && at in from..to) part.substringAfter('=') else null
+      }
+      if (case.isNullOrEmpty()) {
+        unsure = true
+        return emptyList()
+      }
+      return listOf(Typed(case, origin))
+    }
+    if (!type.startsWith(GO_CALL) && !type.startsWith(GO_RANGE)) return listOf(Typed(type, origin))
+    if (deriving >= DERIVE_DEPTH) {
+      unsure = true
+      return emptyList()
+    }
+    deriving++
+    try {
+      return derived(type, origin)
+    }
+    finally {
+      deriving--
+    }
+  }
+
+  /** What a call's result (or a conversion) or a range's key or element is, by [GO_CALL] or [GO_RANGE]. */
+  private fun derived(type: String, origin: Origin): List<Typed> {
+    val call = type.startsWith(GO_CALL)
+    val body = type.removePrefix(if (call) GO_CALL else GO_RANGE)
+    val at = body.substringBefore(':').toIntOrNull()
+    val chain = body.substringAfter(':').substringBeforeLast('#')
+    val position = body.substringAfterLast('#').toIntOrNull()
+    if (at == null || position == null || chain.isEmpty()) {
+      unsure = true
+      return emptyList()
+    }
+    val out = ArrayList<Typed>()
+    for (found in lastOf(chain, at, origin)) {
+      val decl = found.decl
+      when {
+        call && (decl.kind == SymbolKind.TYPE || decl.kind == SymbolKind.INTERFACE) && decl.scope == null && position == 0 -> out += Typed(decl.name, found.origin)
+        call && (decl.kind == SymbolKind.FUNCTION || decl.kind == SymbolKind.METHOD) ->
+          out += typed(decl.type?.split(',')?.getOrNull(position), found.origin, -1)
+        !call && decl.kind in VALUES -> for (value in typed(decl.type, found.origin, if (found.origin.file === symbols) at else -1)) {
+          val element = elementsOf(value.type).let { if (value.type.startsWith("[]")) listOf(null) + it else it }.getOrNull(position)
+          out += typed(element, value.origin, -1)
+        }
+        else -> unsure = true
+      }
+    }
+    return out
+  }
+
+  /** The declarations the last name of [chain], written at [at] in [origin], means. */
+  private fun lastOf(chain: String, at: Int, origin: Origin): List<Found> {
+    val parts = chain.split('.')
+    val clicked = origin.file === symbols
+    if (parts.size == 1) {
+      val name = parts[0]
+      if (clicked) {
+        val local = resolveLocal(symbols, Use(name, at, null, false))
+        if (local != null) {
+          if (local.kind == SymbolKind.IMPORT) unsure = true
+          return if (local.kind == SymbolKind.IMPORT) emptyList() else listOf(Found(local, homeOrigin))
+        }
+        val own = ownTop(name)
+        if (own.isNotEmpty()) return own.map { Found(it.decl, originOf(it.file, unit)) }
+        return dotPackages(symbols, name).first.map { Found(it.decl, originOf(it.file, null)) }
+      }
+      val top = topLevel(files(origin.view, origin.folder, origin.unit), name)
+      if (top.isNotEmpty()) return top.map { Found(it.decl, originOf(it.file, origin.unit)) }
+      return dotPackages(origin.file, name).first.map { Found(it.decl, originOf(it.file, null)) }
+    }
+    var refs = if (clicked) head(parts[0], at) else headElsewhere(parts[0], origin)
+    for (k in 1 until parts.size - 1) refs = followed(refs.flatMap { step(it, parts[k]) })
+    val last = parts.last()
+    val out = ArrayList<Found>()
+    for (ref in refs) when (ref) {
+      is PackageRef -> topLevel(files(ref.view, ref.dir, null), last).mapTo(out) { Found(it.decl, originOf(it.file, null)) }
+      is TypeRef -> members(ref, last, 0).mapTo(out) { Found(it.decl, originOf(it.file, unitOf(it.file, ref))) }
+      is OutsideRef -> unsure = true
+    }
+    return out
+  }
+
+  /** What the first name of a chain written in another file than the clicked one is: an import of that file, or a name of its package. */
+  private fun headElsewhere(name: String, origin: Origin): List<Ref> {
+    importNamed(origin.file, name)?.let { return listOf(imported(it)) }
+    return topLevel(files(origin.view, origin.folder, origin.unit), name).flatMap {
+      when (it.decl.kind) {
+        SymbolKind.TYPE, SymbolKind.INTERFACE -> listOf(TypeRef(origin.view, origin.folder, name, origin.unit))
+        SymbolKind.FUNCTION, SymbolKind.METHOD -> noMembers()
+        else -> valueRefs(it.decl.type, originOf(it.file, origin.unit), -1)
+      }
     }.let { followed(it) }
   }
 
@@ -460,7 +630,15 @@ private class GoContext(private val views: List<IndexView>, private val from: St
       return emptyList()
     }
     val dot = type.indexOf('.')
-    if (dot < 0) return listOf(TypeRef(view, folder, type, unit))
+    if (dot < 0) {
+      // A type the package does not declare may be one a dot import brings.
+      if (file.imports.any { it.alias == "." } && topLevel(files(view, folder, unit), type).none { it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE }) {
+        val (found, _) = dotPackages(file, type)
+        val types = found.filter { it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE }
+        if (types.isNotEmpty()) return types.map { TypeRef(it.file.view, it.file.path.substringBeforeLast('/', ""), type, null) }.distinctBy { it.view.root to it.dir }
+      }
+      return listOf(TypeRef(view, folder, type, unit))
+    }
     val import = importNamed(file, type.substring(0, dot))
     if (import == null) {
       unsure = true
@@ -475,10 +653,15 @@ private class GoContext(private val views: List<IndexView>, private val from: St
   private fun step(ref: Ref, name: String): List<Ref> = when (ref) {
     is OutsideRef -> listOf(ref)
     is PackageRef -> topLevel(files(ref.view, ref.dir, null), name).flatMap {
-      if (it.decl.kind == SymbolKind.TYPE || it.decl.kind == SymbolKind.INTERFACE) listOf(TypeRef(ref.view, ref.dir, name, null))
-      else typeRefs(it.decl.type, ref.view, ref.dir, it.file.symbols, null)
+      when (it.decl.kind) {
+        SymbolKind.TYPE, SymbolKind.INTERFACE -> listOf(TypeRef(ref.view, ref.dir, name, null))
+        SymbolKind.FUNCTION, SymbolKind.METHOD -> noMembers()
+        else -> valueRefs(it.decl.type, originOf(it.file, null), -1)
+      }
     }
-    is TypeRef -> members(ref, name, 0).flatMap { typeRefs(it.decl.type, it.file.view, it.file.path.substringBeforeLast('/', ""), it.file.symbols, unitOf(it.file, ref)) }
+    is TypeRef -> members(ref, name, 0).flatMap {
+      if (it.decl.kind == SymbolKind.METHOD) noMembers() else valueRefs(it.decl.type, originOf(it.file, unitOf(it.file, ref)), -1)
+    }
   }
 
   /** The package clause to go on with from a member's file: the type's own while it stays in the type's package. */
@@ -546,5 +729,7 @@ private class GoContext(private val views: List<IndexView>, private val from: St
     const val MODULES_MAX = 200
     const val IMPORTS_MAX = 100
     const val REFS_MAX = 8
+    const val DERIVE_DEPTH = 4
+    val VALUES = setOf(SymbolKind.VARIABLE, SymbolKind.CONSTANT, SymbolKind.FIELD, SymbolKind.PARAMETER)
   }
 }

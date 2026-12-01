@@ -51,7 +51,7 @@ class UsageSessionTest {
     files["lib/lib.go"] = "package lib\n\ntype T struct{}\n\nfunc (t *T) Get() int { return 1 }\n\nfunc Make() *T { return &T{} }\n"
     for (i in 0 until count) {
       files["app/f$i.go"] = "package app\n\nimport \"example.com/big/lib\"\n\ntype Own$i struct{}\n\nfunc (o *Own$i) Get() int { return 2 }\n\n" +
-        "func use$i() int {\n\tvar t lib.T\n\tx := lib.Make()\n\treturn t.Get() + x.Get() + t.Get() + helper${(i + 1) % count}() + common() + common()\n}\n\nfunc helper$i() int { return $i }\n"
+        "func use$i() int {\n\tvar t lib.T\n\tx := lib.Make().Self()\n\treturn t.Get() + x.Get() + t.Get() + helper${(i + 1) % count}() + common() + common()\n}\n\nfunc helper$i() int { return $i }\n"
     }
     files["app/common.go"] = "package app\n\nfunc common() int { return 0 }\n"
     return files

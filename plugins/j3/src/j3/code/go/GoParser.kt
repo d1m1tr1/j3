@@ -46,6 +46,24 @@ private const val FUNC_BODY = 4
 private const val TYPE_DONE = 5
 private const val CHAIN_MAX = 8
 private const val ELSE_SEARCH = 2_000
+private const val SWITCH_STEPS = 20_000
+
+/**
+ * The marks a value's [Decl.type] may carry instead of a type's name, for the rules to follow:
+ * `()<offset>:<chain>#<n>` is the n-th result of a call of the chain written at that offset (or a conversion to it),
+ * `range:<offset>:<chain>#<n>` the key (0) or the element (1) of a `range` over it, and `case:<from>-<to>=<T>;…` a type
+ * switch's guard, whose type is T between those offsets. A slice or array of T is `[]T`, a map `map[K]V`.
+ */
+internal const val GO_CALL = "()"
+internal const val GO_RANGE = "range:"
+internal const val GO_SWITCH = "case:"
+
+/** The named types a composite type string holds: `[]T` → T, `map[K]V` → K and V; a name alone holds nothing. */
+internal fun elementsOf(type: String): List<String> = when {
+  type.startsWith("[]") -> listOf(type.substring(2))
+  type.startsWith("map[") -> type.substring(4).let { listOf(it.substringBefore(']'), it.substringAfter(']')) }
+  else -> emptyList()
+}
 
 /** One open bracket while walking: where it ends, and for a block the end of its scope and the names declared in it. */
 private class Frame(val kind: Int, val close: Int, val scopeEnd: Int, val litType: String?, val elemType: String?, var names: HashSet<String>?) {
@@ -99,10 +117,16 @@ private class GoFile(private val text: String) {
     else -> text.length
   }
 
+  /** The package clause, which the structure shows and no lookup finds. */
+  private val headings = ArrayList<Decl>()
+
+  /** For a closing bracket that pairs: the index of its opener. */
+  private val openOf = IntArray(n) { -1 }
+
   fun parse(): FileSymbols {
     match()
     walk()
-    return FileSymbols(Lang.GO, unit, decls, uses(), imports, broken)
+    return FileSymbols(Lang.GO, unit, decls, uses(), imports, broken, headings)
   }
 
   /**
@@ -134,6 +158,7 @@ private class GoFile(private val text: String) {
             val o = stack[--top]
             end[o] = i
             closed[o] = true
+            openOf[i] = o
             counts[slot(c)]--
           }
           else {
@@ -171,14 +196,96 @@ private class GoFile(private val text: String) {
     decls += Decl(name, kind, owner, start, lines.lineOf(start), scope, scope == null && name[0].isUpperCase(), lines.head(start), type)
   }
 
-  /** The named type that starts at [i], without pointers and type arguments: `Store`, `store.Store`; null for any other type. */
-  private fun typeName(i: Int): String? {
+  /**
+   * The named type that starts at [i], without pointers and type arguments: `Store`, `store.Store`; null for any other
+   * type. With [composite], a slice, an array or a variadic parameter of a named type is `[]T` and a map `map[K]V`,
+   * a part that is no named type being empty (`map[]V`): what a `range` over the value gives.
+   */
+  private fun typeName(i: Int, composite: Boolean = false): String? {
     var j = i
-    if (ps(j, "...")) j++
+    if (ps(j, "...")) {
+      if (composite) return "[]" + (typeName(j + 1) ?: "")
+      j++
+    }
+    if (composite && p(j, '[') && closed[j]) return "[]" + (typeName(after(j)) ?: "")
+    if (composite && kw(j, "map") && p(j + 1, '[') && closed[j + 1]) return "map[" + (typeName(j + 2) ?: "") + "]" + (typeName(after(j + 1)) ?: "")
     var stars = 0
     while (p(j, '*') && stars++ < 4) j++
     if (!name(j)) return null
     return if (p(j + 1, '.') && name(j + 2)) w(j) + "." + w(j + 2) else w(j)
+  }
+
+  /** The names joined by dots from [i] on (`s`, `store.New`, `c.inner.Load`), and the index after them; null when no name stands at [i]. */
+  private fun chainFrom(i: Int): Pair<String, Int>? {
+    if (!name(i)) return null
+    val parts = ArrayList<String>(2)
+    var j = i
+    parts += w(j)
+    while (p(j + 1, '.') && name(j + 2) && parts.size < CHAIN_MAX) {
+      j += 2
+      parts += w(j)
+    }
+    return parts.joinToString(".") to j + 1
+  }
+
+  /**
+   * The types of [count] names given the value that starts at [k], where it is one the rules can follow: a call of a
+   * chain of names (`f()`, `store.Open(x)`, `s.Get()`: the result at each name's position, or a conversion), a
+   * `range` over a chain (the key and the element), a type switch's guard. The value must end the statement (or the
+   * header, before its body). Null for any other value. See [GO_CALL], [GO_RANGE], [GO_SWITCH].
+   */
+  private fun derivedTypes(k: Int, count: Int): List<String?>? {
+    if (count < 1 || count > 16) return null
+    if (kw(k, "range")) {
+      if (count > 2) return null
+      val (chain, next) = chainFrom(k + 1) ?: return null
+      if (!(p(next, '{') || semi(next))) return null
+      return List(count) { "$GO_RANGE${t[k + 1].start}:$chain#$it" }
+    }
+    val (chain, next) = chainFrom(k) ?: return null
+    if (p(next, '.') && p(next + 1, '(') && kw(next + 2, "type") && p(next + 3, ')') && count == 1) return listOf(switchCases(next + 4))
+    if (!p(next, '(') || !closed[next]) return null
+    val rest = after(next)
+    if (!(semi(rest) || p(rest, '{'))) return null
+    return List(count) { "$GO_CALL${t[k].start}:$chain#$it" }
+  }
+
+  /**
+   * The guard's type in each clause of the type switch whose body opens at [brace]: `case T:` and `case *pkg.T:` give
+   * their type from the clause's colon to its end; a clause of several types, `nil` or `default` gives none.
+   */
+  private fun switchCases(brace: Int): String? {
+    if (!p(brace, '{') || !closed[brace]) return null
+    val stop = end[brace]
+    val out = StringBuilder(GO_SWITCH)
+    var j = brace + 1
+    var clause: Int = -1
+    var type: String? = null
+    var steps = 0
+    fun close(at: Int) {
+      if (clause >= 0 && type != null) out.append(t[clause].end).append('-').append(t[at].start).append('=').append(type).append(';')
+      clause = -1
+      type = null
+    }
+    while (j < stop && steps++ < SWITCH_STEPS) {
+      if (kw(j, "case") || kw(j, "default")) {
+        close(j)
+        var k = j + 1
+        var guard = 0
+        while (k < stop && !p(k, ':') && guard++ < 64) k = if (opener(k)) after(k) else k + 1
+        if (k >= stop) break
+        val named = if (kw(j, "case")) typeName(j + 1) else null
+        var tail = j + 1
+        while (p(tail, '*')) tail++
+        tail = if (p(tail + 1, '.')) tail + 3 else tail + 1
+        type = if (named != null && named != "nil" && tail == k) named else null
+        clause = k
+        j = k + 1
+      }
+      else j = if (opener(j)) after(j) else j + 1
+    }
+    close(stop)
+    return out.toString()
   }
 
   /** The type a value gets from what stands right of `:=` or `=`, where that names it: `T{…}`, `&T{…}`, `new(T)`. */
@@ -188,7 +295,9 @@ private class GoFile(private val text: String) {
     if (!name(j)) return null
     if (w(j) == "new" && p(j + 1, '(')) return typeName(j + 2)
     val named = typeName(j) ?: return null
-    val brace = if ('.' in named) j + 3 else j + 1
+    var brace = if ('.' in named) j + 3 else j + 1
+    // A generic type's arguments: `Box[int]{…}`.
+    if (p(brace, '[') && closed[brace] && t[brace].start == t[brace - 1].end) brace = after(brace)
     return if (p(brace, '{') && t[brace].start == t[brace - 1].end) named else null
   }
 
@@ -229,7 +338,11 @@ private class GoFile(private val text: String) {
         val block = blocks.lastOrNull()
         when {
           kw(i, "package") -> if (name(i + 1)) {
-            if (unit == null) unit = w(i + 1)
+            if (unit == null) {
+              unit = w(i + 1)
+              val at = t[i + 1].start
+              headings += Decl(w(i + 1), SymbolKind.IMPORT, null, at, lines.lineOf(at), null, false, lines.head(at), "package")
+            }
             declared[i + 1] = true
           }
           kw(i, "import") -> if (stack.isEmpty()) importDecl(i + 1)
@@ -324,14 +437,16 @@ private class GoFile(private val text: String) {
   private fun literalFrame(i: Int): Frame {
     var type: String? = null
     var before = i - 1
-    if (name(i - 1)) {
-      if (p(i - 2, '.') && name(i - 3)) {
-        type = w(i - 3) + "." + w(i - 1)
-        before = i - 4
+    // A generic type's arguments stand between its name and the brace: `Box[int]{`, `pkg.Box[K, V]{`.
+    val last = if (p(i - 1, ']') && openOf[i - 1] > 0 && name(openOf[i - 1] - 1) && t[openOf[i - 1]].start == t[openOf[i - 1] - 1].end) openOf[i - 1] - 1 else i - 1
+    if (name(last)) {
+      if (p(last - 1, '.') && name(last - 2)) {
+        type = w(last - 2) + "." + w(last)
+        before = last - 3
       }
       else {
-        type = w(i - 1)
-        before = i - 2
+        type = w(last)
+        before = last - 1
       }
       if (p(before, '*')) before--
     }
@@ -385,7 +500,7 @@ private class GoFile(private val text: String) {
     if (found.isEmpty() || p(j, '.')) return
     val names = headerNames ?: block?.names ?: return
     val scopeEnd = block?.scopeEnd ?: text.length
-    val type = if (found.size == 1) valueType(at + 1) else null
+    val derived = derivedTypes(at + 1, found.size)
     // Seen from the end of its statement on, so the right side still means what the name meant before.
     val seenFrom = minOf(stmtOffset(at), maxOf(scopeEnd, t[at].end))
     for (index in found.asReversed()) {
@@ -395,6 +510,9 @@ private class GoFile(private val text: String) {
         continue
       }
       if (!names.add(name)) continue
+      // [found] is right to left: the name's position counts from the left.
+      val position = found.size - 1 - found.indexOf(index)
+      val type = (if (found.size == 1) valueType(at + 1) else null) ?: derived?.get(position)
       declare(index, SymbolKind.VARIABLE, null, seenFrom..maxOf(seenFrom, scopeEnd), type)
       headerDecls?.add(decls.size - 1)
     }
@@ -459,14 +577,15 @@ private class GoFile(private val text: String) {
       }
     }
     if (names.isEmpty()) return skipSpec(j, stop)
+    val derived = if (p(k, '=')) derivedTypes(k + 1, names.size) else null
     val type = when {
       k >= stop || semi(k) -> null
       p(k, '=') -> if (names.size == 1) valueType(k + 1) else null
-      else -> typeName(k)
+      else -> typeName(k, composite = true)
     }
     val seenFrom = stmtOffset(k)
-    for (index in names) {
-      declare(index, kind, null, if (block == null) null else minOf(seenFrom, block.scopeEnd).let { it..maxOf(it, block.scopeEnd) }, type)
+    for ((position, index) in names.withIndex()) {
+      declare(index, kind, null, if (block == null) null else minOf(seenFrom, block.scopeEnd).let { it..maxOf(it, block.scopeEnd) }, type ?: derived?.get(position))
       block?.names?.add(w(index))
     }
     return skipSpec(k, stop)
@@ -552,7 +671,7 @@ private class GoFile(private val text: String) {
           }
         }
         else {
-          val type = typeName(k)?.takeIf { it !in own }
+          val type = typeName(k, composite = true)?.takeIf { it !in own && elementsOf(it).none { part -> part in own } }
           for (index in names) if (owner != null) declare(index, SymbolKind.FIELD, owner, null, type) else declared[index] = true
         }
       }
@@ -570,7 +689,7 @@ private class GoFile(private val text: String) {
       }
       val next = skipSpec(j, stop)
       if (name(j) && p(j + 1, '(')) {
-        if (owner != null) declare(j, SymbolKind.METHOD, owner, null, null) else declared[j] = true
+        if (owner != null) declare(j, SymbolKind.METHOD, owner, null, resultTypes(after(j + 1))) else declared[j] = true
         val last = minOf(n, next) - 1
         val within = t[j].start..maxOf(t[j].start, t[maxOf(j, last)].end)
         for ((index, type) in parameterNames(j + 1)) declare(index, SymbolKind.PARAMETER, null, within, type)
@@ -612,13 +731,51 @@ private class GoFile(private val text: String) {
     var type: String? = null
     for (g in groups.asReversed()) {
       if (named(g)) {
-        type = typeName(g[0] + 1)
+        type = typeName(g[0] + 1, composite = true)
         out += g[0] to type
       }
       else if (name(g[0]) && (g[1] - g[0] == 1 || semi(g[0] + 1))) out += g[0] to type
     }
     out.reverse()
     return out
+  }
+
+  /**
+   * A function's results from [k], just after its parameters: the type of each, joined by commas, one that is no
+   * named type being empty (`Store,error`, `,error`); null when it has none or they cannot be read.
+   */
+  private fun resultTypes(k: Int): String? {
+    if (k >= n || semi(k) || p(k, '{')) return null
+    if (!p(k, '(')) return typeName(k, composite = true)
+    if (!closed[k]) return null
+    val stop = end[k]
+    val groups = ArrayList<IntArray>()
+    var a = k + 1
+    var j = a
+    while (j < stop) {
+      if (p(j, ',')) {
+        groups += intArrayOf(a, j)
+        a = j + 1
+        j++
+      }
+      else j = if (opener(j)) after(j) else j + 1
+    }
+    if (a < stop) groups += intArrayOf(a, stop)
+    if (groups.isEmpty() || groups.size > 16) return null
+    // Either every result has a name or none has; `a, b int` gives both the type of the last.
+    val named = groups.any { name(it[0]) && it[1] - it[0] >= 2 && !p(it[0] + 1, '.') && !p(it[0] + 1, '[') }
+    val out = arrayOfNulls<String>(groups.size)
+    var type: String? = null
+    for (g in groups.indices.reversed()) {
+      val at = groups[g][0]
+      if (!named) out[g] = typeName(at, composite = true)
+      else if (groups[g][1] - at >= 2) {
+        type = typeName(at + 1, composite = true)
+        out[g] = type
+      }
+      else out[g] = type
+    }
+    return out.joinToString(",") { it ?: "" }
   }
 
   private fun receiverType(open: Int): String? {
@@ -658,9 +815,10 @@ private class GoFile(private val text: String) {
     }
     val params = k
     k = after(k)
-    var results = -1
+    val results = resultTypes(k)
+    var resultGroup = -1
     if (p(k, '(')) {
-      results = k
+      resultGroup = k
       k = after(k)
     }
     else {
@@ -675,9 +833,9 @@ private class GoFile(private val text: String) {
     val body = if (p(k, '{')) k else -1
     val scopeEnd = if (body >= 0) endOffset(body) else if (k in 1..n) t[k - 1].end else text.length
     val scope = t[i].start..maxOf(t[i].start, scopeEnd)
-    if (nameAt >= 0) declare(nameAt, kind, owner, null, null)
+    if (nameAt >= 0) declare(nameAt, kind, owner, null, results)
     val names = HashSet<String>()
-    for (group in intArrayOf(receiver, typeParams, params, results)) {
+    for (group in intArrayOf(receiver, typeParams, params, resultGroup)) {
       if (group < 0) continue
       for ((index, type) in parameterNames(group)) {
         declare(index, if (group == typeParams) SymbolKind.TYPE else SymbolKind.PARAMETER, null, scope, type)

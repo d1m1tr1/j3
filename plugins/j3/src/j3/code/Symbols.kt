@@ -78,7 +78,8 @@ data class Import(val alias: String?, val target: String, val names: Map<String,
 /**
  * What a parser found in one file. [unit] is the language's unit of the file (the Go package, the PHP namespace).
  * [broken] says a brace, a string or a comment is left open, so the file is probably half-written.
- * [uses] are in the order of their offsets.
+ * [uses] are in the order of their offsets. [headings] are what the file's structure shows and no lookup ever finds
+ * (Go's package clause): each of kind IMPORT, its [Decl.type] the word the structure shows for it (`package`).
  */
 data class FileSymbols(
   val lang: Lang,
@@ -87,6 +88,7 @@ data class FileSymbols(
   val uses: List<Use>,
   val imports: List<Import>,
   val broken: Boolean,
+  val headings: List<Decl> = emptyList(),
 )
 
 /** Turns one file's text into its symbols. Never throws, whatever the text; takes time in proportion to its length. */

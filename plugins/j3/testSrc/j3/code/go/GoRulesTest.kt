@@ -1,8 +1,10 @@
 package j3.code.go
 
+import j3.code.IndexLimits
 import j3.code.Resolution
 import j3.code.Use
 import j3.code.indexOfTexts
+import j3.code.resolve
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -143,6 +145,38 @@ class GoRulesTest {
     )
     val found = click(files, "types.go", "current.Save()", "Save") as Resolution.Candidates
     assertEquals(2, found.total)
+  }
+
+  @Test
+  fun `a call's result is followed only as far as it is certain`() {
+    val files = mapOf(
+      "types.go" to "package p\n\ntype A struct{}\n\ntype B struct{}\n\nfunc (A) Save() {}\n\nfunc (B) Save() {}\n\nfunc New() *A { return nil }\n\n" +
+        "func f() {\n\tx := open()\n\tx.Save()\n\tNew := func() *B { return nil }\n\ty := New()\n\ty.Save()\n\tz, w := two()\n\tw.Save()\n\t_ = z\n}\n",
+      "open_linux.go" to "package p\n\nfunc open() *A { return nil }\n\nfunc two() (int, B) { return 0, B{} }\n",
+      "open_darwin.go" to "package p\n\nfunc open() *B { return nil }\n",
+    )
+    assertEquals(2, (click(files, "types.go", "x.Save()", "Save") as Resolution.Candidates).total, "a function declared twice gives both results")
+    assertTrue(click(files, "types.go", "y.Save()", "Save") !is Resolution.Exact, "a local function value hides the package's function")
+    assertEquals("func (B) Save() {}", exactHead(click(files, "types.go", "w.Save()", "Save")), "the second result by its position")
+  }
+
+  @Test
+  fun `values made of each other are not followed for ever`() {
+    val files = mapOf("a.go" to "package p\n\ntype T struct{}\n\nfunc (T) Get() T { return T{} }\n\nvar p = q.Get()\n\nvar q = p.Get()\n\nfunc f() { _ = p.Get() }\n")
+    val found = click(files, "a.go", "_ = p.Get()", "Get")
+    assertTrue(found !is Resolution.Exact, "found $found")
+  }
+
+  @Test
+  fun `a type switch's guard has a type only in a clause of one type`() {
+    val files = mapOf("a.go" to "package p\n\ntype A struct{}\n\ntype B struct{}\n\nfunc (A) Save() {}\n\nfunc (B) Save() {}\n\n" +
+      "func f(x any) {\n\tswitch v := x.(type) {\n\tcase A:\n\t\tv.Save()\n\tcase A, B:\n\t\tv.Save()\n\tcase nil:\n\t\tv.Save()\n\tdefault:\n\t\tv.Save()\n\t}\n}\n")
+    val text = files.getValue("a.go")
+    val saves = Regex("v\\.Save").findAll(text).map { it.range.first + 2 }.toList()
+    assertEquals(4, saves.size)
+    val found = saves.map { resolve(listOf(indexOfTexts("/p", files) { GoParser }), "a.go", GoParser.parse(text, "a.go"), it, GoRules, IndexLimits()) }
+    assertEquals("func (A) Save() {}", exactHead(found[0]))
+    assertTrue(found.drop(1).all { it is Resolution.Candidates }, "found $found")
   }
 
   @Test
