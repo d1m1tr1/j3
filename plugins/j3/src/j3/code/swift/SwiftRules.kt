@@ -374,16 +374,14 @@ private class SwiftContext(private val views: List<IndexView>, private val from:
     val shown = fitting.ifEmpty { rivals }.map { Target(home.root, from, it) }
     if (!conditional) return Resolution.Candidates(use.name, shown, shown.size, byName = false)
     // Without the condition the name is what it would be with no local one: a member of the type around it, a name of the modules.
-    val other = implicit(use)
-    val beyond = when (other) {
+    val beyond = when (val other = implicit(use)) {
       is Resolution.Exact -> listOf(other.target)
       is Resolution.Candidates -> other.targets
       else -> emptyList()
     }
     val all = (shown + beyond).distinctBy { Triple(it.root, it.relative, it.decl.start) }
-    // A name from outside the roots (Swift's own `print`) is what it is without the condition: the local one is offered, not opened.
-    // So is one in a file that imports a module from outside the roots, whose names are not seen.
-    return if (all.size == 1 && other !is Resolution.Outside && !hereCtx.outsideImports) Resolution.Exact(all[0]) else Resolution.Candidates(use.name, all, all.size, byName = false, variants = all.size > 1 && beyond.isEmpty() && rivals.all { SWIFT_CONDITIONAL in marks(it) })
+    // Even one alone is offered, not opened: without the condition the name may be Swift's own or an imported module's, which the roots do not show.
+    return Resolution.Candidates(use.name, all, all.size, byName = false, variants = all.size > 1 && beyond.isEmpty() && rivals.all { SWIFT_CONDITIONAL in marks(it) })
   }
 
   private fun unknown(): List<Ref> {

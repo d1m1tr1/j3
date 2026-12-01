@@ -335,7 +335,7 @@ class SwiftRulesTest {
                                       "    let flag = flag\n    print(flag)\n}\n#if FLAG\nfunc whole(p: Int) { let inside = p; print(inside) }\n#endif\n")
     val either = click(branches, "a.swift", "print(value, only)", "value") as Resolution.Candidates
     assertEquals(listOf(3, 6, 9), either.targets.map { it.decl.line }.sorted(), "which branch is built is not known, nor whether one of them always is: the file's own of that name is listed too")
-    assertEquals("a.swift:7", place(click(branches, "a.swift", "print(value, only)", "only")), "one branch alone declares it")
+    assertTrue(click(branches, "a.swift", "print(value, only)", "only").let { it is Resolution.Candidates && it.total == 1 && it.targets[0].decl.line == 7 }, "one branch alone declares it: offered, for without the condition the name is something else")
     assertTrue(click(branches, "a.swift", "value.run()", "run") !is Resolution.Exact, "of which type it is, is not known")
     assertEquals("a.swift:13", place(click(branches, "a.swift", "print(flag)", "flag")), "a local name over a parameter is the local one")
     assertEquals("a.swift:17", place(click(branches, "a.swift", "print(inside)", "inside")), "inside a function that stands under a condition whole, its names are its own")
@@ -362,7 +362,7 @@ class SwiftRulesTest {
     assertEquals(listOf(4, 6), (click(over, "a.swift", "print(value)", "value") as Resolution.Candidates).targets.map { it.decl.line }.sorted(), "without the flag it is the parameter")
     assertTrue(click(over, "a.swift", "value.run()", "run") !is Resolution.Exact)
     assertEquals(listOf(3, 7), (click(over, "a.swift", "print(top)", "top") as Resolution.Candidates).targets.map { it.decl.line }.sorted(), "without the flag it is the file's")
-    assertEquals("a.swift:8", place(click(over, "a.swift", "print(lone)", "lone")), "nothing else is called so")
+    assertTrue(click(over, "a.swift", "print(lone)", "lone").let { it is Resolution.Candidates && it.total == 1 }, "nothing else is called so in the roots: offered")
   }
 
   @Test
@@ -421,6 +421,7 @@ class SwiftRulesTest {
     val files = mapOf("a.swift" to "import External\n\nfunc demo() {\n#if LOCAL_PING\n    func ping() {}\n#endif\n    ping()\n}\n", "b.swift" to "func demo() {\n#if LOCAL_PING\n    func ping() {}\n#endif\n    ping()\n}\n")
     val found = click(files, "a.swift", "ping()\n}", "ping")
     assertTrue(found is Resolution.Candidates && found.total == 1, "without the condition it may be the imported module's: $found")
-    assertEquals("b.swift:3", place(click(files, "b.swift", "ping()\n}", "ping")), "with nothing imported from outside there is nothing else it could be")
+    val alone = click(files, "b.swift", "ping()\n}", "ping")
+    assertTrue(alone is Resolution.Candidates && alone.total == 1, "with nothing imported it may still be one of Swift's own (unsafeDowncast): $alone")
   }
 }
