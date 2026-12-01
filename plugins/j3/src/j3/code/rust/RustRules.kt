@@ -477,7 +477,7 @@ private class RustShared(val views: List<IndexView>) {
       val file = file(view, path) ?: continue
       for (decl in file.symbols.decls) {
         // An impl inside a function is for a type of that function, which no other place can name.
-        if (decl.kind == SymbolKind.IMPORT && decl.scope == null && decl.type?.startsWith(IMPL_OF) == true) out.getOrPut(decl.name) { ArrayList() } += file to decl
+        if (decl.kind == SymbolKind.IMPORT && decl.type?.startsWith(IMPL_OF) == true) out.getOrPut(decl.name) { ArrayList() } += file to decl
       }
     }
     out
@@ -510,7 +510,21 @@ private class RustContext(
   /** Names being looked up, so an import that leads back to itself ends. */
   private val visiting = HashSet<String>()
 
+  /** What a name in a module was found to be in this click: looked up once, not again through every glob that leads there. */
+  private val known = HashMap<String, Found>()
+
+  /** The lookups this click took; past [RUST_STEPS_MAX] nothing is said to be found. */
+  var steps = 0
+    private set
+
+  private val spent: Boolean get() = steps > RUST_STEPS_MAX
+
   fun ask(use: Use): Resolution? {
+    val found = askOnce(use)
+    return if (spent) Resolution.Nothing else found
+  }
+
+  private fun askOnce(use: Use): Resolution? {
     if (use.labels == MACRO_CALL) return macro(use)
     if (!use.member) return plain(use)
     val qualifier = use.qualifier ?: return if (use.role == SymbolKind.FIELD || use.role == SymbolKind.METHOD) everyMember(use.name, use.role) else null
@@ -770,15 +784,29 @@ private class RustContext(
   /** What [name] is in [mod]: its items, else its imports by name, else what its globs bring. */
   private fun lookup(mod: Mod, name: String, ns: Int, depth: Int): Found {
     if (depth > DEPTH_MAX) return Found.UNSURE
-    // Inside the one module past the limits several modules are one: nothing found there is certain.
-    if (mod.inline.lastOrNull() == DEEP) return lookupIn(mod, name, ns, depth).let { Found(it.refs, true, it.outside) }
+    // Inside the one module past the limits several modules are one: nothing found there or through it is certain.
+    if (DEEP in mod.inline) return lookupIn(mod, name, ns, depth).let { Found(it.refs, true, it.outside) }
     return lookupIn(mod, name, ns, depth)
   }
 
   private fun lookupIn(mod: Mod, name: String, ns: Int, depth: Int): Found {
     val key = "${shared.index(mod.file.view)}:${mod.file.path}:${mod.inlinePath}:$name:$ns"
+    known[key]?.let { return it }
+    if (++steps > RUST_STEPS_MAX) return Found.UNSURE
     if (!visiting.add(key)) return Found.UNSURE
     try {
+      val found = lookupNow(mod, name, ns, depth)
+      // A lookup cut short by a cycle or the depth is not kept: from elsewhere it may go further.
+      if (!found.unsure) known[key] = found
+      return found
+    }
+    finally {
+      visiting.remove(key)
+    }
+  }
+
+  private fun lookupNow(mod: Mod, name: String, ns: Int, depth: Int): Found {
+    run {
       val refs = ArrayList<Ref>()
       var unsure = false
       for (decl in itemsNamed(mod, name, ns)) {
@@ -792,7 +820,7 @@ private class RustContext(
         refs += found.refs
         unsure = unsure || found.unsure
       }
-      if (refs.isNotEmpty() || unsure) return Found(refs.take(REFS_MAX), unsure || refs.size > REFS_MAX)
+      if (refs.isNotEmpty() || unsure) return distinct(refs).let { Found(it.take(REFS_MAX), unsure || it.size > REFS_MAX) }
       var outside: String? = null
       for (import in imports) {
         if (import.alias != "*") continue
@@ -801,15 +829,22 @@ private class RustContext(
         unsure = unsure || found.unsure
         if (found.outside != null) outside = found.outside
       }
-      return Found(refs.take(REFS_MAX), unsure || refs.size > REFS_MAX, outside)
+      return distinct(refs).let { Found(it.take(REFS_MAX), unsure || it.size > REFS_MAX, outside) }
     }
-    finally {
-      visiting.remove(key)
+  }
+
+  /** [refs] with each declaration, module and outside name once: many globs may lead to one. */
+  private fun distinct(refs: List<Ref>): List<Ref> = refs.distinctBy {
+    when (it) {
+      is ItemRef -> "i:${it.target.root}:${it.target.relative}:${it.target.decl.start}"
+      is ModRef -> it.target?.let { t -> "m:${t.root}:${t.relative}:${t.decl.start}" } ?: it.mod?.let { m -> "r:${shared.index(m.file.view)}:${m.file.path}:${m.inlinePath}" } ?: "u:${System.identityHashCode(it)}"
+      is OutsideRef -> "o:${it.what}"
     }
   }
 
   /** What a glob `use path::*` written in [mod] brings under [name]. */
   private fun glob(path: List<String>, mod: Mod, name: String, ns: Int, depth: Int): Found {
+    if (++steps > RUST_STEPS_MAX) return Found.UNSURE
     val into = resolvePath(path, mod, -1, NS_ANY, depth)
     val refs = ArrayList<Ref>()
     var unsure = into.unsure
@@ -850,7 +885,7 @@ private class RustContext(
    */
   private fun resolvePath(path: List<String>, mod: Mod, at: Int, ns: Int, depth: Int): Found {
     if (path.isEmpty() || depth > DEPTH_MAX) return Found.UNSURE
-    var unsure = false
+    var unsure = DEEP in mod.inline
     var refs: List<Ref>
     var index = 1
     val first = path[0]
@@ -922,6 +957,10 @@ private class RustContext(
 
   /** A path's first name written in [mod]: a block's own names first (at [at] in this file), then the module's, a crate, the prelude. */
   private fun name(name: String, mod: Mod, at: Int, ns: Int, depth: Int): Found {
+    if (at >= 0 && mod.file === here && ns == NS_MACRO) {
+      // A macro's name is brought into a block only by a `use`.
+      blockImport(name, at)?.let { decl -> return resolvePath(segments(decl.type!!.removePrefix(USE_OF)), modAt(here, decl.start), -1, NS_MACRO, depth + 1) }
+    }
     if (at >= 0 && mod.file === here && ns != NS_MACRO) {
       local(name, at)?.let { return it }
       val globs = blockGlobs(name, at, ns, depth)
@@ -948,6 +987,11 @@ private class RustContext(
       else -> null
     }
   }
+
+  /** The innermost `use` of a block around [at] that brings [name]. */
+  private fun blockImport(name: String, at: Int): Decl? = symbols.decls
+    .filter { it.name == name && it.kind == SymbolKind.IMPORT && it.type?.startsWith(USE_OF) == true && it.scope?.contains(at) == true }
+    .minByOrNull { it.scope!!.last - it.scope!!.first }
 
   /** The items of the innermost block around [at] that declare [name], when it declares more than one (build variants). */
   private fun blockItems(name: String, at: Int): List<Decl> {
@@ -1008,7 +1052,8 @@ private class RustContext(
       (it.scope?.contains(use.start) ?: rustMeta(it).mod.let { mod -> mod.isEmpty() || inline == mod || inline.startsWith("$mod::") })
     }
     // A module with #[macro_use] declared after the definition and before the call may bring one that hides it.
-    val hidden = textual != null && symbols.decls.any { rustModuleDecl(it) && it.start > textual.start && it.start < use.start && rustMeta(it).macroUse }
+    val hidden = textual != null && (symbols.decls.any { rustModuleDecl(it) && it.start > textual.start && it.start < use.start && rustMeta(it).macroUse } ||
+                                     DEEP in inline.split("::") || DEEP in rustMeta(textual).mod.split("::") || blockImport(use.name, use.start) != null)
     if (textual != null && !hidden) return Resolution.Exact(target(here, textual))
     if (hidden) {
       val all = (views.flatMap { it.named(use.name) }.filter { it.decl.type == MACRO && langOf(it.relative) == Lang.RUST } + target(here, textual!!))
@@ -1138,10 +1183,9 @@ private class RustContext(
       }
     }
     val impl = best ?: return Found.UNSURE
-    // Its type is a function's own, named by its block: only a file read for this click knows that block's names.
-    if (impl.scope != null && file !== here) return Found.UNSURE
     val written = impl.type!!.removePrefix(IMPL_OF)
     if (written.isEmpty()) return Found.UNSURE
+    blockType(file, written, impl)?.let { return Found(listOf(ItemRef(target(file, it), file)), false) }
     return typeOf(file, written, impl.start)
   }
 
@@ -1153,6 +1197,14 @@ private class RustContext(
     return container.file.symbols.decls.filter {
       it.name == name && it.owner == decl.name && rustMeta(it).at == decl.start && fits(it, role)
     }.map { target(container.file, it) to container.file }
+  }
+
+  /** The type a block declares under the name an `impl` inside it is written for, when there is one around the impl. */
+  private fun blockType(file: RFile, written: String, impl: Decl): Decl? {
+    if (impl.scope == null || "::" in written) return null
+    return file.symbols.decls
+      .filter { it.name == written && it.owner == null && (it.kind == SymbolKind.TYPE || it.kind == SymbolKind.INTERFACE) && it.scope?.contains(impl.start) == true }
+      .minByOrNull { it.scope!!.last - it.scope!!.first }
   }
 
   /** Whether two references are one declaration. */
@@ -1168,6 +1220,12 @@ private class RustContext(
         break
       }
       val written = impl.type!!.removePrefix(IMPL_OF)
+      // An impl inside a function is for the type its block declares under that name, if it declares one; else for the module's.
+      val local = blockType(file, written, impl)
+      if (local != null) {
+        if (same(target(file, local), type.target)) out += file to impl
+        continue
+      }
       val found = typeOf(file, written, impl.start)
       if (found.refs.any { it is ItemRef && same(it.target, type.target) }) out += file to impl
       else if (found.unsure) unsure = true
@@ -1222,4 +1280,13 @@ private class RustContext(
     }
     return members(ref, name, null, depth)
   }
+}
+
+/** The most lookups one click may take; past it nothing is said to be found. */
+internal const val RUST_STEPS_MAX = 20_000
+
+/** For tests: the rules' answer for [use] and the lookups it took. */
+internal fun rustTargetsCounting(views: List<IndexView>, from: String, symbols: FileSymbols, use: Use): Pair<Resolution?, Int> {
+  val context = RustContext(views, from, symbols, RustShared(views))
+  return context.ask(use) to context.steps
 }

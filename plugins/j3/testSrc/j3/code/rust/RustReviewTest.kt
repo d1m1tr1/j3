@@ -182,4 +182,53 @@ class RustReviewTest {
     assertTrue(found is Resolution.Exact, "$found")
     assertTrue(took < 2_000, "$took ms")
   }
+
+  // ---- the third review (of 45f0cf198b)
+
+  @Test
+  fun `a block's use of a macro under another name hides the module's`() {
+    val text = "#[macro_export]\nmacro_rules! a { () => {} }\n#[macro_export]\nmacro_rules! b { () => {} }\nuse crate::a as ping;\nfn f() {\n    use crate::b as ping;\n    ping!();\n}\n"
+    val found = click(mapOf("src/lib.rs" to text), "src/lib.rs", "ping!();", "ping")
+    assertTrue(exactLine(found) != 2, "$found")
+  }
+
+  @Test
+  fun `an inherent impl inside a function is for the module's type`() {
+    val text = "struct B;\ntrait T { fn pick() {} }\nimpl T for B {}\nfn hidden() { impl B { fn pick() {} } }\nfn f() { B::pick(); }\n"
+    val found = click(mapOf("src/lib.rs" to text), "src/lib.rs", "B::pick(); }", "pick")
+    assertTrue(found is Resolution.Candidates || exactLine(found) == 4, "$found")
+  }
+
+  @Test
+  fun `super from a module past the name limit is not certain`() {
+    val long = "a".repeat(257)
+    val text = "fn pick() {}\nmod $long {\n    fn pick() {}\n    mod child {\n        fn run() { super::pick(); }\n    }\n}\n"
+    assertTrue(click(mapOf("src/lib.rs" to text), "src/lib.rs", "super::pick()", "pick") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `a macro of a sibling past the name limit is not certain`() {
+    val one = "a".repeat(257)
+    val two = "b".repeat(257)
+    val text = "mod $one {\n    macro_rules! m { () => {} }\n}\nmod $two {\n    fn run() { m!(); }\n}\n"
+    assertTrue(click(mapOf("src/lib.rs" to text), "src/lib.rs", "m!();", "m") !is Resolution.Exact)
+  }
+
+  @Test
+  fun `globs that forward through many modules cost a bounded number of steps`() {
+    val names = listOf("m1", "m2", "m3", "m4")
+    val modules = names.mapIndexed { index, name ->
+      val next = names.getOrNull(index + 1)
+      val body = if (next == null) "pub fn pick() {}" else "    pub use crate::$next::*;\n".repeat(100)
+      "mod $name {\n$body\n}\n"
+    }.joinToString("")
+    val text = modules + "use crate::m1::*;\nfn f() { pick(); }\n"
+    val index = indexOfTexts("/r", mapOf("Cargo.toml" to cargo, "src/lib.rs" to text)) { RustParser }
+    val symbols = RustParser.parse(text, "src/lib.rs")
+    val use = symbols.uses.last { it.name == "pick" }
+    val (found, steps) = rustTargetsCounting(listOf(index), "src/lib.rs", symbols, use)
+    assertTrue(steps <= RUST_STEPS_MAX, "$steps steps")
+    assertTrue(steps < 5_000, "$steps steps: what is looked up once is not looked up again")
+    assertTrue(found is Resolution.Exact && found.target.decl.name == "pick" && found.target.decl.line == text.lines().indexOfFirst { "pub fn pick" in it } + 1, "$found")
+  }
 }
