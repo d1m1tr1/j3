@@ -197,7 +197,11 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
       val seen = bytes?.let { j3.threads.notesSeenOf(it) }
       if (!j3.threads.writesYours(waiting = true, unsaved = documents.isDocumentUnsaved(document), text = seen, written = yours[path]) || bytes == null || seen == null) continue
       val folder = j3.checkpoints.jdkFileSystem().getPath(path).parent ?: continue
-      j3.threads.saveYours(folder, bytes) ?: continue
+      if (j3.threads.saveYours(folder, bytes) == null) {
+        // Nothing of the notes, their place or their text is said.
+        com.intellij.openapi.diagnostic.Logger.getInstance(NotesTabs::class.java).warn("j3 notes: what was typed could not be written beside the notes at the close")
+        continue
+      }
       yours[path] = seen
     }
   }
@@ -258,6 +262,8 @@ internal class NotesTabs(private val project: Project, private val scope: kotlin
 
   /** On the UI thread: the user is asked about [file], once, and while a tab of it is open the platform asks nothing of its own. */
   private fun ask(file: VirtualFile) {
+    // A save or a reading that was under way when the notes were renamed or moved ends here: the file it holds is no notes any more, and nothing is asked about it.
+    if (!file.isValid || !isNotes(file)) return
     asked += file.path
     if (project.isDisposed || !FileEditorManager.getInstance(project).isFileOpen(file)) return
     held.computeIfAbsent(file.path) {
