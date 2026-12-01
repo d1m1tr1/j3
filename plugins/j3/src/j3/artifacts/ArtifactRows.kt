@@ -19,8 +19,8 @@ data class NotesFacts(val decisions: Int, val open: Int, val turn: Int)
 /** A document or a saved plan: the file's [path] in the thread's folder, its [title], the [turn] that wrote it, for a plan whether it was [approved], and whether the file has since been [removed]. */
 data class FileFacts(val path: String, val title: String, val turn: Int, val approved: Boolean? = null, val removed: Boolean = false)
 
-/** The result of a test or build run: the counts, the [command], the turn, and how long it took in [seconds] (null: not known). */
-data class TestFacts(val passing: Int, val failing: Int, val command: String, val turn: Int, val seconds: Long?)
+/** The result of a test or build run: the counts, the [command], the turn, and how long it took in [seconds] (null: not known); for a result that was not counted its own [words] (`exit 0`); the [mark] of its kind (`Test`, `Build`, `Lint`). */
+data class TestFacts(val passing: Int, val failing: Int, val command: String, val turn: Int, val seconds: Long?, val words: String? = null, val mark: String = "Test")
 
 /** A check of the thread's work: who checked ([by], an agent's name) and how many findings it gave. */
 data class CheckFacts(val by: String, val findings: Int, val turn: Int)
@@ -95,7 +95,8 @@ fun artifactsOf(threads: List<ArtifactFacts>): List<ArtifactRow> {
     for (plan in once(thread.plans)) file(plan, ArtifactKind.PLAN, "plan", "Plan")
     for (document in once(thread.documents)) file(document, ArtifactKind.DOCUMENT, "doc", "Doc")
     for ((k, test) in thread.tests.take(PER_THREAD).withIndex()) {
-      add("test:${maxOf(test.turn, 0)}:$k", ArtifactKind.RESULT, "Test", "${grouped(test.passing)} passing · ${grouped(test.failing)} failing", line(test.command), turn(test.turn, took(test.seconds)), test.turn, null, false)
+      val words = test.words?.let { line(it, 120) }?.takeIf { it.isNotEmpty() } ?: "${grouped(test.passing)} passing · ${grouped(test.failing)} failing"
+      add("test:${maxOf(test.turn, 0)}:$k", ArtifactKind.RESULT, line(test.mark, 12).ifEmpty { "Test" }, words, line(test.command), turn(test.turn, took(test.seconds)), test.turn, null, false)
     }
     for ((k, check) in thread.checks.take(PER_THREAD).withIndex()) {
       val by = line(check.by, 60).let { if (it.isEmpty()) "Checked" else "Checked by $it" }

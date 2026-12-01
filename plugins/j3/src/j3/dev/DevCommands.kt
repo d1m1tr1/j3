@@ -6061,6 +6061,7 @@ internal class DevCommands : ProjectActivity {
         "labels" -> p9Labels(project)
         "filter" -> p9Filter(project)
         "window-keys" -> p9WindowKeys(project)
+        "artifacts" -> p9Artifacts(project)
         else -> "no such command"
       }
     }
@@ -6651,6 +6652,12 @@ internal class DevCommands : ProjectActivity {
     return "rows[all=$all label=$label labelAndUnread=$both unreadOnly=$unread otherLabelAndUnread=$none saysNoneWhenEmpty=$saidEmpty afterTakenOff=${rows()}] pictures=$picture,dev-frame-p9c-filter-empty.png"
   }
 
+  /** A picture of part 9d in the dev home: `p9d-<name>.png`. */
+  private suspend fun p9dPicture(name: String, image: BufferedImage): String {
+    withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("p9d-$name.png").toFile()) }
+    return "p9d-$name.png"
+  }
+
   /**
    * `p9 window-keys` (A.5): the number keys of the windows in the keymap in use. The line says which numbers the
    * keymap has for j3's windows, which of them something else had, that the notice was made, that `Revert` takes
@@ -6704,4 +6711,136 @@ internal class DevCommands : ProjectActivity {
   }
 
   private fun <T> withKeymap(read: (com.intellij.openapi.keymap.Keymap) -> T): T = read(com.intellij.openapi.keymap.KeymapManager.getInstance().activeKeymap)
+
+  /** The thread `p9 artifacts` made, once for a run of the app. */
+  private var p9dArtifactsThread: String? = null
+
+  /**
+   * `p9 artifacts` (A.6): the board `Artifacts` drawn off screen with its own words (`p9d-artifacts-board.png`,
+   * `p9d-artifacts-empty.png`); then the window itself on a Replay thread of the dev repository whose conversation
+   * holds a document, a saved plan, a test run, a build, a check and notes, all made up here
+   * (`dev-frame-p9d-artifacts.png`), and the menu of a row (`p9d-artifacts-menu.png`). The line says the marks of
+   * the rows and the chips with their counts, the entries of each kind of row, where the window looks with the
+   * thread in front, with the wider place picked and with no tab open, and what `Open`, `Show in Thread` and a
+   * chip do. Nothing of a file or a note is in it.
+   */
+  private suspend fun p9Artifacts(project: Project): String {
+    val boardFacts = j3.artifacts.ArtifactFacts(
+      "board", "Fix paste", notes = j3.artifacts.NotesFacts(4, 2, 6),
+      documents = listOf(j3.artifacts.FileFacts("docs/specs/2026-11-29-paste.md", "Paste images: design", 1)),
+      plans = listOf(j3.artifacts.FileFacts("docs/plans/2026-11-29-paste.md", "Paste images from the clipboard: plan", 2, approved = true)),
+      tests = listOf(j3.artifacts.TestFacts(2_639, 0, "./bazel.cmd test //plugins/j3:j3-tests_test", 4, 581)), checks = listOf(j3.artifacts.CheckFacts("Codex", 2, 5)),
+    )
+    val boardRows = j3.artifacts.artifactsOf(listOf(boardFacts))
+    val here = j3.artifacts.ArtifactPlace.Thread("board", null)
+    val board = withContext(Dispatchers.EDT) {
+      StatesSheet.compose(400, 330, whole = true) { j3.ui.windows.ArtifactsContent(here, boardRows, null, {}, {}, {}) }
+    }
+    val empty = withContext(Dispatchers.EDT) { StatesSheet.compose(400, 110, whole = true) { j3.ui.windows.ArtifactsContent(here, emptyList(), null, {}, {}, {}) } }
+    val pictures = arrayListOf(p9dPicture("artifacts-board", board), p9dPicture("artifacts-empty", empty))
+    val repository = devRepository()
+    if (!withContext(Dispatchers.IO) { devRepositoryIsOurs(repository) }) return "pictures=$pictures not the dev repository, no thread was made"
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val id = p9dArtifactsThread ?: run {
+      withContext(Dispatchers.IO) { p8dCommandsFile(repository) }
+      val thread = p7lThread(project, "Fix paste")
+      withContext(Dispatchers.IO) {
+        // A document that is there, and one that is not: the first Markdown file of the repository, when it has one.
+        val there = Files.list(java.nio.file.Path.of(repository)).use { files -> files.map { it.fileName.toString() }.filter { j3.threads.isMarkdownPath(it) }.sorted().findFirst().orElse(null) }
+        fun edit(key: String, path: String, text: String) =
+          TranscriptItem.ToolCall(key, "Write", "edit", j3.agents.ToolStatus.DONE, diff = j3.agents.FileDiff(path, null, text), paths = listOf(path))
+        fun run(key: String, command: String, output: String?) =
+          TranscriptItem.ToolCall(key, command, "execute", j3.agents.ToolStatus.DONE, output, startedAt = 1_000, endedAt = 582_000, exitCode = 0, command = command)
+        val choices = listOf(j3.agents.PermissionChoice("allow", "Approve", true), j3.agents.PermissionChoice("reject", "Keep planning", false))
+        val items = listOfNotNull(
+          TranscriptItem.UserMessage("p9d-u1", "fixture 1"),
+          there?.let { edit("p9d-doc", it, "# Paste images: design\n") },
+          edit("p9d-doc-gone", "docs/specs/p9d-removed.md", "# A design that was removed\n"),
+          TranscriptItem.UserMessage("p9d-u2", "fixture 2"),
+          TranscriptItem.ToolCall("p9d-plan", "Plan", "switch_mode", j3.agents.ToolStatus.DONE, "# Plan: Paste images from the clipboard\n\n1. one\n2. two\n"),
+          TranscriptItem.Permission("p9d-ask", "p9d-plan", "Plan", choices, chosenId = "allow", resolved = true, kind = "switch_mode", savedAs = "docs/plans/p9d-plan.md"),
+          TranscriptItem.UserMessage("p9d-u3", "fixture 3"),
+          run("p9d-build", "./build.cmd -Dtarget.os=current", null),
+          TranscriptItem.UserMessage("p9d-u4", "fixture 4"),
+          run("p9d-test", "./bazel.cmd test //plugins/j3:j3-tests_test", "Test cases: finished with 2639 passing, 0 skipped and 0 failing out of 2639 test cases\n"),
+          TranscriptItem.UserMessage("p9d-u5", "fixture 5"),
+          TranscriptItem.ToolCall("p9d-check", "Review", "think", j3.agents.ToolStatus.DONE, "## Findings\n\n1. one\n2. two\n", toolName = "Agent", subject = "codex:codex-rescue", answered = true),
+          TranscriptItem.AgentMessage("p9d-a5", "fixture answer"),
+        )
+        for (item in items) store.append(thread.id, item)
+        store.makeNotes(thread.id)
+        val notes = store.notesFile(thread.id)
+        if (Files.isRegularFile(notes, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.writeString(notes, "## Decisions\n- a\n- b\n- c\n- d\n\n## Open\n- e\n- f\n")
+        store.update(thread.id) { it.copy(finishedAt = System.currentTimeMillis(), outcome = j3.threads.TurnOutcome.DONE) }
+      }
+      thread.id.also { p9dArtifactsThread = it }
+    }
+    val shown = j3.ui.windows.ArtifactsShown
+    /** Waits until the window has made its rows anew and they are as [wanted]; the rows then. */
+    suspend fun rows(wanted: (j3.artifacts.ArtifactPlace, List<j3.artifacts.ArtifactRow>) -> Boolean): List<j3.artifacts.ArtifactRow>? =
+      withTimeoutOrNull(12_000) {
+        while (!wanted(shown.place.value, shown.rows.value)) delay(100)
+        shown.rows.value
+      }
+    val window = withContext(Dispatchers.EDT) {
+      FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(id), true)
+      ToolWindowManager.getInstance(project).getToolWindow("Artifacts")?.also { it.show() }
+    } ?: return "pictures=$pictures the window is not there"
+    val mine = rows { place, list -> place is j3.artifacts.ArtifactPlace.Thread && place.threadId == id && list.isNotEmpty() } ?: return "pictures=$pictures the rows of the thread did not come"
+    delay(600)
+    frame(project, "p9d-artifacts", quiet = true)
+    val marks = mine.joinToString(",") { it.mark + if (it.dim) "(removed)" else "" }
+    val chips = shown.chips.value.joinToString(",") { "${it.label} ${it.count}" }
+    val entries = mine.distinctBy { it.mark to it.dim }.joinToString(" ") { "${it.mark}${if (it.dim) "(removed)" else ""}=${j3.artifacts.artifactActions(it)}" }
+    val stripe = withContext(Dispatchers.EDT) { "anchor=${window.anchor} title=${window.stripeTitle}" }
+    // The menu of the plan's row, as it opens at the pointer.
+    val reader = j3.ui.windows.ArtifactsReader(store)
+    reader.rows(j3.artifacts.ArtifactPlace.Thread(id, repository))
+    val planRow = mine.first { it.mark == "Plan" }
+    val docRow = mine.firstOrNull { it.mark == "Doc" && !it.dim }
+    val popup = withContext(Dispatchers.EDT) { j3.ui.windows.rowMenuPopup(project, reader, docRow ?: planRow)?.also { it.showCenteredInCurrentWindow(project) } }
+    delay(900)
+    val menuRows = popup?.let { p -> withContext(Dispatchers.EDT) { j3.ui.popupRowsSaid(p) } }
+    val menuImage = popup?.let { p -> withContext(Dispatchers.EDT) {
+      val drawn = javax.swing.SwingUtilities.getWindowAncestor(p.content) ?: p.content
+      BufferedImage(drawn.width * 2, drawn.height * 2, BufferedImage.TYPE_INT_RGB).also { image ->
+        val graphics = image.createGraphics()
+        graphics.scale(2.0, 2.0)
+        drawn.paint(graphics)
+        graphics.dispose()
+      }
+    } }
+    menuImage?.let { pictures += p9dPicture("artifacts-menu", it) }
+    withContext(Dispatchers.EDT) { popup?.cancel() }
+    // Open on the notes: their tab. Show in Thread on the test's row: the thread's tab again.
+    val panel = project.service<j3.ui.panel.ThreadPanelController>()
+    withContext(Dispatchers.EDT) { j3.ui.windows.act(project, reader, mine.first { it.mark == "Notes" }, "Open") }
+    delay(1500)
+    val notesOpened = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.name == j3.threads.NOTES_FILE }
+    withContext(Dispatchers.EDT) { j3.ui.windows.act(project, reader, mine.first { it.mark == "Test" }, "Show in Thread") }
+    delay(1500)
+    val backInThread = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedFiles.firstOrNull() == project.service<ThreadFiles>().file(id) } && panel.visible.value == id
+    val docOpened = docRow?.let { row ->
+      withContext(Dispatchers.EDT) { j3.ui.windows.act(project, reader, row, "Open") }
+      delay(1500)
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedFiles.firstOrNull()?.name == row.path }
+    }
+    // What goes to another thread of a row says where a file is, and holds no line of it.
+    val piece = j3.artifacts.artifactPiece(planRow).let { "names the path=${planRow.path!! in it} lines=${it.lines().size}" }
+    // With every tab closed nothing is in front: the window follows to the project of the filter, or to all projects.
+    withContext(Dispatchers.EDT) {
+      val manager = FileEditorManager.getInstance(project)
+      for (file in manager.openFiles) manager.closeFile(file)
+    }
+    val wide = rows { place, _ -> place !is j3.artifacts.ArtifactPlace.Thread }
+    val widePlace = shown.place.value::class.simpleName
+    val named = wide?.count { it.threadTitle.isNotEmpty() }
+    delay(500)
+    frame(project, "p9d-artifacts-all", quiet = true)
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(id), true) }
+    val back = rows { place, _ -> place is j3.artifacts.ArtifactPlace.Thread && place.threadId == id } != null
+    return "marks=[$marks] chips=[$chips] entries[$entries] stripe[$stripe] menu=$menuRows notesOpened=$notesOpened showInThread=$backInThread docOpened=$docOpened piece[$piece] " +
+           "noTab[place=$widePlace rows=${wide?.size} namingThread=$named] followsBack=$back pictures=$pictures,dev-frame-p9d-artifacts.png,dev-frame-p9d-artifacts-all.png"
+  }
 }

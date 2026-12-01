@@ -24,6 +24,9 @@ private const val BOTTOM_WEIGHT = 0.33f
 enum class J3Window(val id: String, val title: String, val anchor: Anchor, val secondary: Boolean, val order: Int, val visible: Boolean = false) {
   THREADS("Threads", "Threads", Anchor.LEFT, false, 0, visible = true),
   FILES("Files", "Files", Anchor.LEFT, false, 1),
+
+  /** What the agents made, in one place (board `Artifacts`): after Files. */
+  ARTIFACTS("Artifacts", "Artifacts", Anchor.LEFT, false, 2),
   TERMINAL("j3.Terminal", "Terminal", Anchor.BOTTOM, false, 0),
 
   /** The platform's Version Control window. */

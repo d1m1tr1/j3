@@ -42,10 +42,22 @@ class WindowLayoutTest {
 
   @Test
   fun `the windows have the titles of the boards`() {
-    assertEquals(listOf("Threads", "Files", "Terminal", "Git log", "Usages", "Changes", "Plan", "Details", "Notifications"), J3Window.entries.map { it.title })
+    assertEquals(listOf("Threads", "Files", "Artifacts", "Terminal", "Git log", "Usages", "Changes", "Plan", "Details", "Notifications"), J3Window.entries.map { it.title })
     assertEquals("j3.Terminal", J3Window.TERMINAL.id)
     assertEquals(J3Window.GIT_LOG, J3Window.of("Version Control"))
     assertNull(J3Window.of("Project"))
+  }
+
+  @Test
+  fun `the Artifacts window stands on the left stripe after Files, hidden, and comes to a layout that was applied before it`() {
+    val artifacts = J3Window.of("Artifacts")!!
+    assertEquals(Placement(Anchor.LEFT, secondary = false, order = 2, visible = false, weight = 0.19f), artifacts.placement)
+    assertEquals(J3Window.FILES, artifacts.drawnAfter)
+    assertEquals(WindowRule.PLACED, windowRule("Artifacts"))
+    // A layout of this version that was applied without it: it alone is placed, right behind Files where the user has that one.
+    assertEquals(listOf("Artifacts"), toPlace(LAYOUT_VERSION, setOf("Threads", "Files", "Changes"), listOf("Threads", "Files", "Artifacts", "Changes")))
+    val standing = mapOf("Threads" to Standing(Anchor.LEFT, false, 0), "Files" to Standing(Anchor.RIGHT, false, 1), "Changes" to Standing(Anchor.RIGHT, false, 0), "Details" to Standing(Anchor.RIGHT, false, 2))
+    assertEquals(LaterPlace(Anchor.RIGHT, false, mapOf("Artifacts" to 2, "Details" to 3)), laterPlace(artifacts, standing))
   }
 
   @Test

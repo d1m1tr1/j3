@@ -9,6 +9,7 @@ internal object J3Icons {
 
   val Threads: Icon = icon("threads")
   val Files: Icon = icon("files")
+  val Artifacts: Icon = icon("artifacts")
   val Terminal: Icon = icon("terminal")
   val GitLog: Icon = icon("gitLog")
   val Changes: Icon = icon("changes")
@@ -59,6 +60,7 @@ internal object J3Icons {
   fun of(window: J3Window): Icon = when (window) {
     J3Window.THREADS -> Threads
     J3Window.FILES -> Files
+    J3Window.ARTIFACTS -> Artifacts
     J3Window.TERMINAL -> Terminal
     J3Window.GIT_LOG -> GitLog
     J3Window.USAGES -> Search

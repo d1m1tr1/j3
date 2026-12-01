@@ -93,6 +93,7 @@
     <!-- One tool window per panel, as on the boards. j3.ui.windows.J3WindowShell places them and names their stripe buttons. -->
     <toolWindow id="Threads" anchor="left" secondary="false" icon="/icons/j3/threads.svg" factoryClass="j3.ui.ThreadsToolWindowFactory"/>
     <toolWindow id="Files" anchor="left" secondary="false" icon="/icons/j3/files.svg" factoryClass="j3.ui.windows.FilesWindowFactory"/>
+    <toolWindow id="Artifacts" anchor="left" secondary="false" icon="/icons/j3/artifacts.svg" factoryClass="j3.ui.windows.ArtifactsWindowFactory"/>
     <toolWindow id="j3.Terminal" anchor="bottom" secondary="false" icon="/icons/j3/terminal.svg" canCloseContents="true"
                 factoryClass="j3.ui.windows.TerminalWindowFactory"/>
     <toolWindow id="j3.Usages" anchor="bottom" secondary="false" icon="/icons/j3/search.svg" canCloseContents="false" factoryClass="j3.nav.UsagesWindowFactory"/>
