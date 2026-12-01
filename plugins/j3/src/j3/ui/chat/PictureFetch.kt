@@ -42,6 +42,7 @@ class PictureFetch(
 
   private fun fetchNow(first: String): Fetched {
     var url = first
+    val host = runCatching { URI(first).host?.lowercase() }.getOrNull()
     repeat(MOVES_MAX + 1) {
       if (!fetchable(url, requireHttps)) return Fetched.Failed("only https pictures are fetched")
       val request = HttpRequest.newBuilder(URI(url)).timeout(Duration.ofMillis(timeoutMs)).GET()
@@ -62,21 +63,33 @@ class PictureFetch(
         if (code in 300..399) {
           val where = response.headers().firstValue("Location").orElse(null) ?: return Fetched.Failed("the server answered $code")
           url = runCatching { URI(url).resolve(where).toString() }.getOrNull() ?: return Fetched.Failed("the server sent an odd address")
+          // The user agreed to this host, not to wherever it points: a move to another host is not followed.
+          if (runCatching { URI(url).host?.lowercase() }.getOrNull() != host) return Fetched.Failed("the server moved it to another host")
           return@repeat
         }
         if (code != 200) return Fetched.Failed("the server answered $code")
         val type = response.headers().firstValue("Content-Type").orElse("").substringBefore(';').trim().lowercase()
         if (type !in PICTURE_TYPES) return Fetched.Failed("it is not a picture")
-        if (response.headers().firstValueAsLong("Content-Length").orElse(-1) > maxBytes) return Fetched.Failed("it is larger than ${maxBytes / 1024 / 1024} MB")
+        val said = response.headers().firstValueAsLong("Content-Length").orElse(-1)
+        if (said > maxBytes) return Fetched.Failed("it is larger than ${maxBytes / 1024 / 1024} MB")
         val bytes = ByteArrayOutputStream()
         val buffer = ByteArray(64 * 1024)
-        while (true) {
-          val read = body.read(buffer)
-          if (read < 0) break
-          bytes.write(buffer, 0, read)
-          if (bytes.size() > maxBytes) return Fetched.Failed("it is larger than ${maxBytes / 1024 / 1024} MB")
+        try {
+          while (true) {
+            val read = body.read(buffer)
+            if (read < 0) break
+            bytes.write(buffer, 0, read)
+            if (bytes.size() > maxBytes) return Fetched.Failed("it is larger than ${maxBytes / 1024 / 1024} MB")
+          }
+        }
+        catch (e: java.io.InterruptedIOException) {
+          throw e
+        }
+        catch (e: java.io.IOException) {
+          return Fetched.Failed("the answer broke off")
         }
         val all = bytes.toByteArray()
+        if (said >= 0 && all.size.toLong() != said) return Fetched.Failed("the answer broke off")
         val kind = pictureType(all) ?: return Fetched.Failed("it is not a picture")
         return Fetched.Picture(all, kind)
       }

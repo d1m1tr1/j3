@@ -51,28 +51,8 @@ internal val PICTURE_ICON = listOf("M3.5 3h9A1.5 1.5 0 0 1 14 4.5v7A1.5 1.5 0 0 
 /** The highest a picture is drawn in a message; it is never wider than the message. */
 const val PICTURE_MAX_HEIGHT = 480
 
-/** Pictures drawn this session, by where they came from, held to a total size: a long thread is scrolled up and down. */
-internal object PictureCache {
-  private const val MAX_BYTES = 64L * 1024 * 1024
-  private val entries = LinkedHashMap<String, Picture>(16, 0.75f, true)
-  private var held = 0L
-
-  @Synchronized
-  fun get(key: String): Picture? = entries[key]
-
-  @Synchronized
-  fun put(key: String, picture: Picture) {
-    entries.put(key, picture)?.let { held -= it.width.toLong() * it.height * 4 }
-    held += picture.width.toLong() * picture.height * 4
-    val eldest = entries.keys.iterator()
-    while (held > MAX_BYTES && eldest.hasNext()) {
-      val key2 = eldest.next()
-      if (key2 == key) continue
-      entries[key2]?.let { held -= it.width.toLong() * it.height * 4 }
-      eldest.remove()
-    }
-  }
-}
+/** Pictures drawn this session, by where they came from, held to 64 MB of pixels: a long thread is scrolled up and down. */
+internal val PictureCache: SizedCache<Picture> = SizedCache(64L * 1024 * 1024) { it.width.toLong() * it.height * 4 }
 
 /** The fetches of the app: one at a time per address is enough. */
 internal val SharedPictureFetch: PictureFetch by lazy { PictureFetch() }
@@ -119,14 +99,17 @@ private fun PictureWords(block: PictureBlock, modifier: Modifier) {
 @Composable
 private fun LocalPicture(block: PictureBlock, source: PictureSource.Local, place: MarkdownPlace, modifier: Modifier) {
   val key = "file:" + place.folder.resolve(source.target.path)
-  val picture by produceState(PictureCache.get(key), key) {
-    if (value == null) value = withContext(Dispatchers.IO) {
-      readLocalPicture(place.folder, source.target.path)?.let(::decodePicture)?.also { PictureCache.put(key, it) }
+  // Made again for another file: a picture read for the address before is never shown for this one.
+  androidx.compose.runtime.key(key) {
+    val picture by produceState(PictureCache.get(key)) {
+      if (value == null) value = withContext(Dispatchers.IO) {
+        readLocalPicture(place.folder, source.target.path)?.let(::decodePicture)?.also { PictureCache.put(key, it) }
+      }
     }
+    val shown = picture
+    if (shown == null) PictureWords(block, modifier)
+    else Drawn(shown, block.alt, modifier.clickable { place.open(source.target) })
   }
-  val shown = picture
-  if (shown == null) PictureWords(block, modifier)
-  else Drawn(shown, block.alt, modifier.clickable { place.open(source.target) })
 }
 
 /** A drawn picture: as wide as it is, never wider than its room or higher than [PICTURE_MAX_HEIGHT]; a frame 6 round. */
@@ -217,4 +200,32 @@ private fun WebCard(block: PictureBlock, source: PictureSource.Web, state: WebSt
 private fun CardButton(words: String, onClick: () -> Unit) {
   val shape = RoundedCornerShape(6.dp)
   Text(words, modifier = Modifier.clip(shape).border(1.dp, j3.ui.shadeColor(j3.ui.J3Palette.strongLine), shape).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 2.dp))
+}
+
+/** Values by key, most recently used last, held to [maxBytes] by [weight]. A value heavier than all of it is not kept. */
+class SizedCache<T>(private val maxBytes: Long, private val weight: (T) -> Long) {
+  private val entries = LinkedHashMap<String, T>(16, 0.75f, true)
+
+  /** What is held, by [weight]. */
+  var held = 0L
+    private set
+
+  @Synchronized
+  fun get(key: String): T? = entries[key]
+
+  @Synchronized
+  fun put(key: String, value: T) {
+    entries.remove(key)?.let { held -= weight(it) }
+    val heavy = weight(value)
+    if (heavy > maxBytes) return
+    entries[key] = value
+    held += heavy
+    val eldest = entries.entries.iterator()
+    while (held > maxBytes && eldest.hasNext()) {
+      val entry = eldest.next()
+      if (entry.key == key) continue
+      held -= weight(entry.value)
+      eldest.remove()
+    }
+  }
 }

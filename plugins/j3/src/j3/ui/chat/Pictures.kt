@@ -90,8 +90,16 @@ fun readLocalPicture(folder: Path, path: String, maxBytes: Int = PICTURE_MAX_BYT
   val top = folder.toRealPath()
   val file = top.resolve(path).normalize()
   val real = file.toRealPath()
-  if (!real.startsWith(top) || !Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS) || Files.size(real) > maxBytes) null
-  else Files.readAllBytes(real).takeIf { it.size <= maxBytes && pictureType(it) != null }
+  if (!real.startsWith(top) || !Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS)) null
+  else {
+    // Opened without following a link at its end, and read at most one byte past the limit: a file that grew is not read whole.
+    java.nio.channels.FileChannel.open(real, java.nio.file.StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
+      val buffer = java.nio.ByteBuffer.allocate(minOf(channel.size(), maxBytes.toLong() + 1).toInt().coerceAtLeast(0))
+      while (buffer.hasRemaining() && channel.read(buffer) >= 0) Unit
+      if (channel.size() > maxBytes || buffer.position() > maxBytes) null
+      else buffer.array().copyOf(buffer.position()).takeIf { pictureType(it) != null }
+    }
+  }
 }
 catch (e: Exception) {
   null

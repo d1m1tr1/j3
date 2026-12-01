@@ -189,4 +189,58 @@ class PicturesTest {
     Files.writeString(file, "{ not json")
     assertEquals(emptyMap<String, List<String>>(), PictureHosts(file).all())
   }
+
+  /** [png] with its header saying [width] × [height], its check sum made again. */
+  private fun pngSaying(width: Int, height: Int): ByteArray {
+    val bytes = png.copyOf()
+    java.nio.ByteBuffer.wrap(bytes, 16, 8).putInt(width).putInt(height)
+    val crc = java.util.zip.CRC32().apply { update(bytes, 12, 17) }.value.toInt()
+    java.nio.ByteBuffer.wrap(bytes, 29, 4).putInt(crc)
+    return bytes
+  }
+
+  @Test
+  fun `a picture whose pixels would not fit is not drawn (Codex on 78392a80ef)`() {
+    assertEquals(3 to 2, pictureSize(png))
+    assertEquals(100_000 to 100_000, pictureSize(pngSaying(100_000, 100_000)))
+    assertTrue(pixelsAllowed(4_000, 3_000))
+    assertFalse(pixelsAllowed(100_000, 100_000))
+    assertFalse(pixelsAllowed(70_000, 10))
+  }
+
+  @Test
+  fun `a fetch moves only on the same host, and a broken answer is a failure (Codex on 78392a80ef)`() = runBlocking {
+    lateinit var base: String
+    val made = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    made.createContext("/") { exchange ->
+      when (exchange.requestURI.path) {
+        "/elsewhere" -> { exchange.responseHeaders.add("Location", base.replace("127.0.0.1", "localhost") + "/a.png"); exchange.sendResponseHeaders(302, -1) }
+        "/cut" -> { exchange.responseHeaders.add("Content-Type", "image/png"); exchange.sendResponseHeaders(200, 10_000); exchange.responseBody.write(png); exchange.responseBody.flush() }
+        else -> { exchange.responseHeaders.add("Content-Type", "image/png"); exchange.sendResponseHeaders(200, png.size.toLong()); exchange.responseBody.write(png) }
+      }
+      exchange.close()
+    }
+    made.start()
+    server = made
+    base = "http://127.0.0.1:${made.address.port}"
+    val fetch = PictureFetch(requireHttps = false, timeoutMs = 3_000)
+    assertTrue(fetch.fetch("$base/a.png") is Fetched.Picture)
+    val moved = fetch.fetch("$base/elsewhere")
+    assertTrue(moved is Fetched.Failed && "another host" in moved.why, "$moved")
+    assertTrue(fetch.fetch("$base/cut") is Fetched.Failed)
+  }
+
+  @Test
+  fun `the cache of pictures holds its budget, also when it must drop the oldest (Codex on 78392a80ef)`() {
+    val cache = SizedCache<String>(maxBytes = 10) { it.length.toLong() }
+    cache.put("a", "1234")
+    cache.put("b", "1234")
+    cache.get("a")
+    cache.put("c", "1234")
+    assertEquals(null, cache.get("b"))
+    assertEquals("1234", cache.get("a"))
+    cache.put("huge", "x".repeat(11))
+    assertEquals(null, cache.get("huge"))
+    assertTrue(cache.held <= 10)
+  }
 }
