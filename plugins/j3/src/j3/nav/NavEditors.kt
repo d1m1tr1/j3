@@ -73,8 +73,7 @@ internal class NavEditor(private val project: Project, private val editor: Edito
   private var underline: RangeHighlighter? = null
   private var under: IntRange? = null
   private var hover: JBPopup? = null
-  private var asked = 0
-  private var pending = false
+  private val asks = HoverAsks()
   private var unsubscribe: (() -> Unit)? = null
 
   fun start() {
@@ -104,8 +103,13 @@ internal class NavEditor(private val project: Project, private val editor: Edito
     }
   }
 
+  /** Takes away what is shown under the pointer. What is being asked goes on, and its answer is not shown ([HoverAsks.cleared]). */
   private fun clear() {
-    asked++
+    asks.cleared()
+    hide()
+  }
+
+  private fun hide() {
     underline?.let { (editor as Editor).markupModel.removeHighlighter(it) }
     underline = null
     under = null
@@ -119,19 +123,19 @@ internal class NavEditor(private val project: Project, private val editor: Edito
   override fun mouseMoved(event: EditorMouseEvent) {
     if (!followKey(event.mouseEvent) || event.area != EditorMouseEventArea.EDITING_AREA || !event.isOverText) {
       // Also what was asked and has not answered yet: the key is no longer held, or the pointer is over no text.
-      if (under != null || pending) clear()
+      if (under != null || asks.pending) clear()
       return
     }
     val offset = event.offset
     if (under?.let { offset in it.first..it.last + 1 } == true) return
-    // One asking at a time. The pointer moved on while one runs: its answer is for a place the pointer has left, and is not shown.
-    if (pending) {
-      asked++
-      return
-    }
-    clear()
-    val mine = asked
-    pending = true
+    // One asking at a time. The pointer moved on while one runs: that place is asked about when the running one has answered.
+    val now = asks.moved(offset) ?: return
+    hide()
+    ask(now)
+  }
+
+  /** On the UI thread: asks about the name at [offset], off it, and shows the answer when the pointer is still there; then asks about the place the pointer went to meanwhile. */
+  private fun ask(offset: Int) {
     val snapshot = editor.document.immutableCharSequence
     val nav = CodeNav.of(project)
     nav.scope.launch(Dispatchers.Default) {
@@ -145,9 +149,15 @@ internal class NavEditor(private val project: Project, private val editor: Edito
       finally {
         // Whatever became of the asking, the next one may be made.
         withContext(kotlinx.coroutines.NonCancellable + ui) {
-          pending = false
+          val (show, next) = asks.answered(offset)
+          if (editor.isDisposed) return@withContext
+          // The place the pointer moved to while this was asked: asked about now, with the text as it is now.
+          if (next != null) {
+            if (next <= editor.document.textLength) ask(next) else asks.answered(next)
+            return@withContext
+          }
           val found = range
-          if (found == null || mine != asked || editor.isDisposed || found.last >= editor.document.textLength) return@withContext
+          if (!show || found == null || found.last >= editor.document.textLength) return@withContext
           under = found
           val look = appLook()
           val attributes = TextAttributes(look.color(NavShades.link), null, look.color(NavShades.link), EffectType.LINE_UNDERSCORE, java.awt.Font.PLAIN)
