@@ -237,4 +237,30 @@ class PermissionPolicyTest {
     assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo, listOf(notes)))
     assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(other.resolve("notes.md").toString()), repo, listOf(notes)))
   }
+
+  // --- Task Z.3 ----------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `notes that have a second name, or are no plain file, are not written without the user`(@org.junit.jupiter.api.io.TempDir tmp: java.nio.file.Path) {
+    val root = tmp.toRealPath()
+    val home = java.nio.file.Files.createDirectories(root.resolve("home/threads/a"))
+    val other = java.nio.file.Files.createDirectories(root.resolve("home/threads/b"))
+    val repo = java.nio.file.Files.createDirectories(root.resolve("repo")).toString()
+    val notes = home.resolve("notes.md").toString()
+    // The notes of this thread are a second name of another thread's notes: one file, two names.
+    java.nio.file.Files.writeString(other.resolve("notes.md"), "theirs")
+    java.nio.file.Files.createLink(home.resolve("notes.md"), other.resolve("notes.md"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo, listOf(notes)))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(other.resolve("notes.md").toString()), repo, listOf(notes)))
+    // The second name is gone: the file has one name, and is the thread's own again.
+    java.nio.file.Files.delete(other.resolve("notes.md"))
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo, listOf(notes)))
+    // A folder at the name of the notes is no notes.
+    java.nio.file.Files.delete(home.resolve("notes.md"))
+    java.nio.file.Files.createDirectory(home.resolve("notes.md"))
+    assertEquals(ask, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo, listOf(notes)))
+    // Notes that are not there yet are the thread's to make.
+    java.nio.file.Files.delete(home.resolve("notes.md"))
+    assertEquals(approve, decide(PermissionMode.AUTO_ACCEPT_EDITS, edit(notes), repo, listOf(notes)))
+  }
 }

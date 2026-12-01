@@ -109,7 +109,10 @@ private fun isOneOf(path: String, files: List<String>): Boolean {
       // file of the disk by now, and is not written without the user. Above that folder links are the user's own.
       val folder = named.parent
       named.isAbsolute && folder != null && !Files.isSymbolicLink(named) && !Files.isSymbolicLink(folder) &&
-      (!Files.exists(named, LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(named, LinkOption.NOFOLLOW_LINKS)) && real(named.normalize()) == real
+      (!Files.exists(named, LinkOption.NOFOLLOW_LINKS) || oneName(named)) && real(named.normalize()).let { own ->
+        // Exactly the thread's own file: under its own name, in the folder it is named in.
+        own == real && own.fileName == named.fileName && own.parent?.fileName == folder.fileName
+      }
     }
   }
   catch (_: InvalidPathException) {
@@ -119,6 +122,18 @@ private fun isOneOf(path: String, files: List<String>): Boolean {
     return false
   }
 }
+
+/**
+ * True when the file at [file] is a plain file with one name: a file that has a second name (a hard link) is also
+ * another file of the disk, which may be anybody's, and is not written without the user. Where the count of names
+ * cannot be read, the answer is no.
+ */
+private fun oneName(file: Path): Boolean = try {
+  Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && (Files.getAttribute(file, "unix:nlink", LinkOption.NOFOLLOW_LINKS) as? Number)?.toInt() == 1
+}
+catch (_: IOException) { false }
+catch (_: UnsupportedOperationException) { false }
+catch (_: IllegalArgumentException) { false }
 
 /** [path] with links resolved for as much of it as exists; the rest appended as written. */
 private fun real(path: Path): Path {
