@@ -132,3 +132,12 @@ fun isWorkspaceId(id: String): Boolean = ID.matches(id)
 
 /** A folder as written, without the slash at its end, so `/x/a/` and `/x/a` are one project. */
 internal fun samePlace(path: String): String = path.trimEnd('/').ifEmpty { "/" }
+
+/**
+ * The name of the workspace [id] for the title bar, from [all] as read last: shown with one workspace too. Before
+ * the workspaces are read, Default's window says [DEFAULT_NAME]. Null for a workspace that is not known.
+ */
+fun barWorkspaceName(all: List<Workspace>?, id: String): String? {
+  if (all == null) return if (id == DEFAULT_ID) DEFAULT_NAME else null
+  return all.firstOrNull { it.id == id }?.name
+}

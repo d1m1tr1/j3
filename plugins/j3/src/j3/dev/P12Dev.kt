@@ -368,16 +368,30 @@ internal suspend fun p12NewWorkspace(project: Project, pictures: Path): String =
 /**
  * `p12 project-menu` (board `ProjectMenuIcons`, 1 and 2): with `p12 Home` there too, the project menu and its
  * workspace submenu, drawn with the window to `p12-project-menu.png`. The line says the rows of both and whether
- * each row has an icon.
+ * each row has an icon. First, with `p12 Home` not made yet, the title bar is drawn to `p12-title-bar.png`, and the
+ * line says what its project button says then (W.1: the workspace's name with one workspace too).
  */
 internal suspend fun p12ProjectMenu(project: Project, pictures: Path): String {
   val workspaces = j3.workspaces.WorkspacesService.getInstance()
   val store = workspaces.store
-  val home = withContext(Dispatchers.IO) {
-    for (old in store.list().filter { it.name.startsWith("p12 ") }) store.delete(old.id)
-    store.create("p12 Home").also { workspaces.reload() }
-  }
   val frame = withContext(Dispatchers.EDT) { WindowManager.getInstance().getFrame(project) } ?: return "no window"
+  // W.1: the title bar names the workspace with one workspace too. Drawn before `p12 Home` is made.
+  val alone = withContext(Dispatchers.IO) {
+    for (old in store.list().filter { it.name.startsWith("p12 ") }) store.delete(old.id)
+    workspaces.reload()
+    store.list().size
+  }
+  delay(1200)
+  val bar = withContext(Dispatchers.EDT) {
+    val combo = com.intellij.util.ui.UIUtil.uiTraverser(frame).filter(com.intellij.openapi.wm.impl.ToolbarComboButton::class.java).firstOrNull()
+    val image = BufferedImage(frame.width.coerceAtLeast(1), 60, BufferedImage.TYPE_INT_RGB)
+    val graphics = image.createGraphics()
+    frame.paint(graphics)
+    graphics.dispose()
+    ImageIO.write(image, "png", pictures.resolve("p12-title-bar.png").toFile())
+    combo?.text
+  }
+  val home = withContext(Dispatchers.IO) { store.create("p12 Home").also { workspaces.reload() } }
   try {
     delay(500)
     val said = withContext(Dispatchers.EDT) {
@@ -401,7 +415,7 @@ internal suspend fun p12ProjectMenu(project: Project, pictures: Path): String {
       ImageIO.write(composite(frame), "png", pictures.resolve("p12-project-menu.png").toFile())
       said.cancel()
     }
-    return "rows=$main picture=p12-project-menu.png"
+    return "bar='$bar' workspaces=$alone rows=$main picture=p12-project-menu.png bar-picture=p12-title-bar.png"
   }
   finally {
     withContext(Dispatchers.IO) {

@@ -345,12 +345,8 @@ internal class ThreadsController(private val project: Project, private val scope
 
   private val workspaces get() = j3.workspaces.WorkspacesService.getInstance()
 
-  /** The name of this window's workspace, for the title bar; null while Default is the only workspace. */
-  fun workspaceName(): String? {
-    val all = workspaces.changes.value ?: return null
-    if (all.size < 2) return null
-    return all.firstOrNull { it.id == workspaceId }?.name
-  }
+  /** The name of this window's workspace, for the title bar, with one workspace too: see [j3.workspaces.barWorkspaceName]. */
+  fun workspaceName(): String? = j3.workspaces.barWorkspaceName(workspaces.changes.value, workspaceId)
 
   /** The projects of the other workspaces that this one has not, each with the name of a workspace that has it. As read last. */
   fun otherWorkspacesProjects(): List<Pair<String, String>> {

@@ -176,7 +176,7 @@ internal fun removePlatformToolbarEntries() {
   for (groupId in listOf("FileOpenGroup", "NewProjectOrModuleGroup")) (actions.getAction(groupId) as? DefaultActionGroup)?.removeAll()
 }
 
-/** What the project button of the title bar says: `Work · sintick-platform` once there is more than one workspace. */
+/** What the project button of the title bar says: `Default · All projects`, `Work · sintick-platform`. */
 internal fun barProjectText(workspace: String?, project: String): String = if (workspace == null) project else "$workspace · $project"
 
 /** A submenu of a menu with icons: its line icon, a note after its words, and bold words for the window's workspace. */

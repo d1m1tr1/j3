@@ -9,6 +9,17 @@ import java.nio.file.Path
 
 class WorkspacesTest {
   @Test
+  fun `the title bar names the window's workspace even when it is the only one`() {
+    val default = Workspace(DEFAULT_ID, DEFAULT_NAME, emptyList(), null)
+    assertEquals("Default", barWorkspaceName(listOf(default), DEFAULT_ID))
+    assertEquals("Work", barWorkspaceName(listOf(default, Workspace("work", "Work", emptyList(), null)), "work"))
+    // Before the workspaces are read, and for a workspace that is not known, Default's window says Default.
+    assertEquals("Default", barWorkspaceName(null, DEFAULT_ID))
+    assertNull(barWorkspaceName(listOf(default), "gone"))
+    assertEquals("Default · All projects", j3.ui.barProjectText(barWorkspaceName(listOf(default), DEFAULT_ID), "All projects"))
+  }
+
+  @Test
   fun `an id is the name in lower case with other characters as one dash`() {
     assertEquals("home", workspaceId("Home", emptySet()))
     assertEquals("my-work-2026", workspaceId("  My  Work, 2026! ", emptySet()))
