@@ -117,23 +117,28 @@ internal class UsagesShown(private val project: Project) : com.intellij.openapi.
     button()
   }
 
-  /** `Add to message`: the list as a quoted block into the box of the thread in front, when it is of the list's project; unsent. Else said why not. */
+  /**
+   * `Add to message`: the list as a quoted block into the box of the thread in front, when it is of the list's
+   * project; unsent. Else said why not. On the UI thread: which thread is in front, and of which project, is asked
+   * again in the step that puts the block into the box ([putUsages]).
+   */
   fun addToMessage(text: String) {
     val found = result ?: return
     val of = ofProject ?: return
-    val to = target()
-    if (to !is UsagesAdd.Into) {
-      button()
-      JBPopupFactory.getInstance().createMessage((to as UsagesAdd.Off).tip).showInFocusCenter()
-      return
+    val store = j3.sessions.ThreadSessions.getInstance().store
+    val front = { project.service<j3.ui.ThreadsController>().frontNow()?.threadId?.let { store.get(it) } }
+    when (val put = putUsages(j3.sessions.ThreadQuotes.shared, of, front, j3.code.usagesTitle(found), text, java.util.UUID.randomUUID().toString())) {
+      is UsagesPut.Off -> {
+        button()
+        off = put.tip
+        JBPopupFactory.getInstance().createMessage(put.tip).showInFocusCenter()
+      }
+      UsagesPut.Full -> JBPopupFactory.getInstance().createMessage(j3.ui.chat.QUOTE_NOT_TAKEN).showInFocusCenter()
+      is UsagesPut.Added -> {
+        project.service<j3.ui.ThreadsController>().actions.open(put.threadId)
+        added = put.threadId to text.length
+      }
     }
-    val block = usagesQuote(java.util.UUID.randomUUID().toString(), to.threadId, j3.code.usagesTitle(found), of, text)
-    if (!j3.sessions.ThreadQuotes.shared.add(to.threadId, block)) {
-      JBPopupFactory.getInstance().createMessage(j3.ui.chat.QUOTE_NOT_TAKEN).showInFocusCenter()
-      return
-    }
-    project.service<j3.ui.ThreadsController>().actions.open(to.threadId)
-    added = to.threadId to text.length
   }
 
   /** On the UI thread: shows [found], searched in the project [ofProject] from a file of [from], and brings the window up. */

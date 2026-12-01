@@ -31,3 +31,35 @@ fun usagesQuoteHead(title: String, project: String): String = j3.sessions.quoteH
  */
 fun usagesQuote(id: String, threadId: String, title: String, project: String, text: String): ThreadQuote =
   ThreadQuote(id, threadId, usagesQuoteHead(title, project), 0, text.take(j3.sessions.QUOTE_MAX_CHARS + 2), fromProject = project, plain = true)
+
+/** How a press of `Add to message` ended: the block is in the box of a thread, the button is off and says why, or that box is full. */
+sealed interface UsagesPut {
+  data class Added(val threadId: String) : UsagesPut
+  data class Off(val tip: String) : UsagesPut
+  data object Full : UsagesPut
+}
+
+/**
+ * `Add to message` of a list of usages ([text], headed [title]) found in the project [project]: the block [id] is
+ * put into the box of the thread in front ([front], asked on the UI thread; it reads what is kept in memory) when
+ * that thread is of the project ([usagesAdd]). The thread in front is asked again in the one step that puts the
+ * block in ([j3.sessions.ThreadQuotes.addWhen]): when by then another thread is in front, or that thread is of
+ * another project or settled, nothing is put in, and what the button says when it is off is given. Nothing is sent.
+ */
+fun putUsages(
+  quotes: j3.sessions.ThreadQuotes, project: String, front: () -> J3Thread?, title: String, text: String, id: String,
+  isScratch: (String) -> Boolean = { j3.threads.Scratch.isScratch(it) },
+): UsagesPut {
+  val to = usagesAdd(project, front(), isScratch)
+  if (to !is UsagesAdd.Into) return UsagesPut.Off((to as UsagesAdd.Off).tip)
+  var now: UsagesAdd = to
+  val put = quotes.addWhen(to.threadId, usagesQuote(id, to.threadId, title, project, text)) {
+    now = usagesAdd(project, front(), isScratch)
+    now == to
+  }
+  return when (put) {
+    true -> UsagesPut.Added(to.threadId)
+    false -> UsagesPut.Off((now as? UsagesAdd.Off)?.tip ?: (usagesAdd(project, null, isScratch) as UsagesAdd.Off).tip)
+    null -> UsagesPut.Full
+  }
+}
