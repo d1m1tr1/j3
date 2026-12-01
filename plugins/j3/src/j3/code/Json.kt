@@ -22,7 +22,19 @@ catch (_: NotJson) {
   null
 }
 
-private class JsonReader(private val text: String) {
+/** As [jsonObject], but a text in which an object names one key twice is no JSON here: of two values one would be lost without a word. */
+internal fun jsonObjectOnce(text: String): Map<String, Any?>? = try {
+  val reader = JsonReader(text, once = true)
+  val value = reader.value(0)
+  reader.blanks()
+  @Suppress("UNCHECKED_CAST")
+  if (reader.at == text.length) value as? Map<String, Any?> else null
+}
+catch (_: NotJson) {
+  null
+}
+
+private class JsonReader(private val text: String, private val once: Boolean = false) {
   var at = 0
 
   fun blanks() {
@@ -54,6 +66,7 @@ private class JsonReader(private val text: String) {
           val key = string()
           blanks()
           expect(':')
+          if (once && out.containsKey(key)) fail()
           out[key] = value(depth + 1)
           blanks()
           if (at < text.length && text[at] == ',') at++

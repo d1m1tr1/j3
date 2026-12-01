@@ -139,4 +139,16 @@ class AllowRulesTest {
     assertEquals(ALLOW_FILE_BROKEN, store.add("/p", "cat*"))
     assertEquals("{\"version\": 1, \"projects\": {\"/p\": [\"ls*\"]}}", Files.readString(secret), "what the link points to is as it was")
   }
+
+  @Test
+  fun `Codex on the rules - two stores of one file lose no change, and a key written twice is a broken file`(@TempDir dir: Path) {
+    val file = dir.resolve("allow-rules.json")
+    val threads = (1..8).map { t -> Thread { repeat(40) { i -> AllowRulesStore(file).add("/p$t", "tool$i*") } } }
+    threads.forEach { it.start() }
+    threads.forEach { it.join() }
+    for (t in 1..8) assertEquals(40, AllowRulesStore(file).read("/p$t").patterns.size, "/p$t")
+    val twice = "{\"version\": 1, \"projects\": {\"/p\": [\"ls*\"], \"/p\": []}}"
+    assertEquals(ALLOW_FILE_BROKEN, allowProblem(twice))
+    assertEquals(twice, withAllow(twice, "/q", "ls*"))
+  }
 }

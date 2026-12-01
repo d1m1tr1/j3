@@ -11,7 +11,6 @@ private val NO_RULE_PROGRAMS = SHELLS + setOf(
 
 /** The subcommands of `gh pr` that post or change a pull request. */
 private val GH_PR_ACTS = setOf("create", "merge", "comment", "review", "close")
-private val INLINE_FLAGS = listOf("-c", "-e", "-E", "-r", "-p", "--eval", "--print", "--execute")
 
 private fun programWord(word: String): Boolean = word.isNotEmpty() && word != "." && word != ".." && word.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '.' || it == '+' || it == '-' }
 
@@ -26,7 +25,10 @@ private fun bareWord(word: String): Boolean =
  * The program is told by its last name, whatever its case.
  */
 fun noAllowRule(command: String): Boolean {
-  val words = squeezed(command).split(' ')
+  // The words as the shell hands them on, without their quotes: `git 'push'` is `git push`.
+  val scan = scanShell(command)
+  if (!scan.followed || scan.segments.size != 1) return true
+  val words = scan.segments[0].words.map { it.text }
   var first = 0
   while (first < words.size && assignment(words[first])) first++
   if (first >= words.size) return true
@@ -43,7 +45,7 @@ fun noAllowRule(command: String): Boolean {
     val group = args.getOrNull(0)
     return group == "api" || group == "release" || (group == "pr" && args.getOrNull(1) in GH_PR_ACTS)
   }
-  if (program in INTERPRETERS) return args.any { arg -> arg == "-" || INLINE_FLAGS.any { arg.startsWith(it) } }
+  if (program in INTERPRETERS) return args.any { inlineFlag(it) }
   return false
 }
 

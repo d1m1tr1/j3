@@ -34,6 +34,10 @@ private class Level(val close: Char, val substitution: Boolean) {
   var skipNext = false
 }
 
+/** What ends the look ahead for the end of `[…]` or `{…}`: with a substitution, a quote or an escape inside, the list is not passed over but read character by character. */
+private fun notInList(q: Char): Boolean =
+  q == ' ' || q == '\t' || q == '\n' || q == '\r' || q == ';' || q == '&' || q == '|' || q == '$' || q == '`' || q == '\'' || q == '"' || q == '\\' || q == '(' || q == ')' || q == '<' || q == '>'
+
 /** Reads [command] once, in time in proportion to its length. Never throws. */
 internal fun scanShell(command: String): ShellScan {
   if (command.length > COMMAND_MAX) return ShellScan(emptyList(), false)
@@ -255,7 +259,7 @@ internal fun scanShell(command: String): ShellScan {
             end = k
             break
           }
-          if (q == ' ' || q == '\t' || q == '\n' || q == '\r' || q == ';' || q == '&' || q == '|') break
+          if (notInList(q)) break
           k++
         }
         if (end < 0) put('[')
@@ -272,7 +276,7 @@ internal fun scanShell(command: String): ShellScan {
         var depth = 1
         while (k < n && k - i < LOOK_AHEAD) {
           val q = command[k]
-          if (q == ' ' || q == '\t' || q == '\n' || q == '\r' || q == ';' || q == '&' || q == '|') break
+          if (notInList(q)) break
           if (q == ',' || (q == '.' && k + 1 < n && command[k + 1] == '.')) list = true
           if (q == '{') depth++
           if (q == '}' && --depth == 0) {
@@ -287,6 +291,10 @@ internal fun scanShell(command: String): ShellScan {
           level.wild = true
           i = end
         }
+      }
+      '#' -> {
+        // At the start of a word the rest of the line is a comment to most shells: the command ends here. What follows is still read, as a command of its own, for a shell that takes no comments.
+        if (level.started) put(c) else endSegment()
       }
       else -> put(c)
     }
@@ -330,14 +338,22 @@ internal fun starMatches(pattern: String, text: String): Boolean {
 internal fun mayMatch(pattern: String, text: String): Boolean {
   val n = pattern.length
   val m = text.length
+  // Most texts differ from a pattern in their first letters: said before anything is set up.
+  var k = 0
+  while (k < n && k < m && pattern[k] != '*' && text[k] != ANY_RUN) {
+    if (text[k] != ANY_ONE && text[k] != pattern[k]) return false
+    k++
+  }
   var now = BooleanArray(m + 1)
   var next = BooleanArray(m + 1)
   now[0] = true
   for (i in 0..n) {
     next.fill(false)
     val star = i < n && pattern[i] == '*'
+    var any = false
     for (j in 0..m) {
       if (!now[j]) continue
+      any = true
       if (i == n && j == m) return true
       val run = j < m && text[j] == ANY_RUN
       // The text's run takes nothing, or the pattern's next character.
@@ -352,6 +368,7 @@ internal fun mayMatch(pattern: String, text: String): Boolean {
       }
       else if (i < n && j < m && !run && (text[j] == ANY_ONE || text[j] == pattern[i])) next[j + 1] = true
     }
+    if (!any) return false
     val swap = now
     now = next
     next = swap

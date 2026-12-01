@@ -341,4 +341,84 @@ class CommandRulesTest {
     assertEquals(RuleDecision.Answer("allow"), decideWithRules(PermissionMode.AUTO_ACCEPT_EDITS, edit("/repo/j3.json.md"), "/repo"))
     assertEquals(RuleDecision.Answer("allow"), decideWithRules(PermissionMode.FULL_ACCESS, edit("/repo/my-j3.json"), "/repo"))
   }
+
+  @Test
+  fun `Codex on the rules - a substitution in a bracket or a brace list is seen`() {
+    for (command in listOf("echo [\$(git\${IFS}push)]", "echo {x,\$(git\${IFS}push)}", "echo [`git push`]", "echo {a,`git push`}", "echo [\$(git push)]", "echo {x,\$(git push)}")) {
+      assertTrue(verdict(command, never = push).let { it == RuleVerdict.Never("git push*") || it == RuleVerdict.Ask("") }, "<$command> ${verdict(command, never = push)}")
+    }
+    assertEquals(RuleVerdict.Never("git push*"), verdict("echo [\$(git push)]", never = push))
+    assertEquals(RuleVerdict.Never("git push*"), verdict("echo {x,`git push`}", never = push))
+  }
+
+  @Test
+  fun `Codex on the rules - a program written with a wildcard in its last name behind another`() {
+    for (command in listOf("exec /usr/bin/[g]it push", "sudo /usr/bin/?it push", "env [g]it push", "nice ?it push")) assertEquals(RuleVerdict.Never("git push*"), verdict(command, never = push), command)
+    for (command in listOf("ls src/?.kt", "ls ?.kt [ab].txt", "rm -rf /tmp/build/*", "cat a/*.txt")) assertEquals(RuleVerdict.None, verdict(command, never = push), command)
+  }
+
+  @Test
+  fun `Codex on the rules - quotes do not hide a command no rule is kept for`() {
+    for ((command, rule) in listOf("git 'push'" to "git*", "git \"push\" origin" to "git*", "gh pr 'create' --title x --body x" to "gh pr*", "gh 'api' user" to "gh*", "gh 'release' list" to "gh*", "gh \"pr\" merge 1" to "gh*",
+                                   "python3 '-c' pass" to "python3*", "node '-e' 0" to "node*", "python3 -c'pass' x" to "python3*", "perl -pe1 f" to "perl*", "git '-c' a=b status" to "git*")) {
+      assertEquals(RuleVerdict.None, verdict(command, allow = listOf(rule)), "$command under $rule")
+      assertTrue(noAllowRule(command), command)
+      assertNull(alwaysRule(command), command)
+    }
+    assertEquals(RuleVerdict.Allow("git*"), verdict("git 'status'", allow = listOf("git*")))
+    assertEquals(RuleVerdict.Allow("python3*"), verdict("python3 -m pytest --cov x", allow = listOf("python3*")))
+  }
+
+  @Test
+  fun `Codex on the rules - git told what to do by its environment, code attached to an interpreter's flag, a comment after an exact pattern`() {
+    assertEquals(RuleVerdict.Ask(""), verdict("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p", never = push))
+    assertEquals(RuleVerdict.Ask(""), verdict("env GIT_SSH_COMMAND=x git fetch", never = push))
+    assertEquals(RuleVerdict.Ask(""), verdict("python3 -c'import os; os.execvp(\"git\",[\"git\",\"push\"])' dummy", never = push))
+    assertEquals(RuleVerdict.Ask(""), verdict("perl -e'exec q(git), q(push)' x", never = push))
+    assertEquals(RuleVerdict.None, verdict("python3 -m pytest tests", never = push))
+    assertEquals(RuleVerdict.None, verdict("python3 script.py --count 3", never = push))
+    assertEquals(RuleVerdict.Never("git push"), verdict("git push # ignored", never = listOf("git push")))
+    assertEquals(RuleVerdict.Never("git push"), verdict("git push #", never = listOf("git push")))
+    assertEquals(RuleVerdict.Never("git push*"), verdict("echo x # ; git push", never = push), "what stands after the mark is still read: a shell that takes no comments would run it")
+    assertEquals(RuleVerdict.None, verdict("echo a#b", never = listOf("b*")), "inside a word it is no comment")
+  }
+
+  @Test
+  fun `Codex on the rules - a key written twice loses no rule`() {
+    for (text in listOf("{\"never\":[\"git push*\"],\"never\":[]}", "{\"ask\":[\"ls*\"],\"ask\":[]}", "{\"never\":[\"a*\"],\"scripts\":{\"x\":1,\"x\":2}}")) {
+      val read = projectRules(text)
+      assertEquals(listOf("*"), read.ask, text)
+      assertEquals(J3_JSON_UNREADABLE, read.problem)
+      assertEquals(RuleVerdict.Ask("*"), ruleVerdict("execute", "ls", read, listOf("ls*")))
+    }
+  }
+
+  @Test
+  fun `Codex on the rules - many words with a wildcard against many patterns are answered in time`() {
+    val command = ("a ".repeat(998) + "*;").repeat(100)
+    val never = (0..99).map { "z".repeat(197) + it.toString().padStart(3, '0') }
+    val began = System.nanoTime()
+    assertEquals(RuleVerdict.Ask(""), ruleVerdict("execute", command, ProjectRules(never, emptyList(), null), emptyList()))
+    val took = (System.nanoTime() - began) / 1_000_000
+    assertTrue(took < 5_000, "took $took ms")
+  }
+
+  @Test
+  fun `Codex on the rules - a link to the project's j3 json is the file`(@org.junit.jupiter.api.io.TempDir dir: java.nio.file.Path) {
+    val repo = java.nio.file.Files.createDirectories(dir.resolve("repo")).toRealPath()
+    java.nio.file.Files.writeString(repo.resolve("j3.json"), "{}")
+    java.nio.file.Files.writeString(repo.resolve("a.txt"), "a")
+    val linked = try {
+      java.nio.file.Files.createSymbolicLink(repo.resolve("config.json"), repo.resolve("j3.json"))
+      true
+    }
+    catch (_: Exception) {
+      false
+    }
+    org.junit.jupiter.api.Assumptions.assumeTrue(linked)
+    fun edit(path: String) = PermissionRequest("edit", listOf(path), listOf(allowOnce, reject))
+    assertEquals(RuleDecision.Ask, decideWithRules(PermissionMode.AUTO_ACCEPT_EDITS, edit(repo.resolve("config.json").toString()), repo.toString()))
+    assertEquals(RuleDecision.Ask, decideWithRules(PermissionMode.FULL_ACCESS, edit(repo.resolve("config.json").toString()), repo.toString()))
+    assertEquals(RuleDecision.Answer("allow"), decideWithRules(PermissionMode.AUTO_ACCEPT_EDITS, edit(repo.resolve("a.txt").toString()), repo.toString()))
+  }
 }

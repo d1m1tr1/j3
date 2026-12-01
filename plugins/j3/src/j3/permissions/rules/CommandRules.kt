@@ -1,6 +1,6 @@
 package j3.permissions.rules
 
-import j3.code.jsonObject
+import j3.code.jsonObjectOnce
 
 /**
  * A project's own rules for the commands an agent asks to run, from its `j3.json`: patterns that are never run
@@ -47,12 +47,12 @@ internal fun squeezed(text: String): String {
 /**
  * The `never` and `ask` rules of a `j3.json` given as text ([j3Json]; null when the project has no such file: no
  * rules). At most [RULES_MAX] patterns of [RULE_CHARS_MAX] characters each. A file that is no JSON object, is over
- * 1 MB, or states a rule in a way that is not read never loosens anything: every command is then asked. An `allow`
+ * 1 MB, names a key twice, or states a rule in a way that is not read never loosens anything: every command is then asked. An `allow`
  * key is ignored and reported: `j3.json` is checked in, and a cloned repository must not approve commands here.
  */
 fun projectRules(j3Json: String?): ProjectRules {
   if (j3Json == null) return ProjectRules(emptyList(), emptyList(), null)
-  val root = (if (j3Json.length > J3_JSON_CHARS_MAX) null else jsonObject(j3Json)) ?: return ProjectRules(emptyList(), listOf(EVERYTHING), J3_JSON_UNREADABLE)
+  val root = (if (j3Json.length > J3_JSON_CHARS_MAX) null else jsonObjectOnce(j3Json)) ?: return ProjectRules(emptyList(), listOf(EVERYTHING), J3_JSON_UNREADABLE)
   var odd = false
   fun patterns(key: String): List<String> {
     if (!root.containsKey(key)) return emptyList()
@@ -181,6 +181,13 @@ private val RUNS_TEXT = SHELLS + setOf("eval", "alias", "env", "su", "sudo", "do
 /** Programs that run text j3 does not read (another language's, or what comes on their input). */
 internal val INTERPRETERS: Set<String> = setOf("python", "python2", "python3", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "osascript", "awk", "gawk", "tclsh", "expect", "swift", "groovy", "jshell")
 private val INLINE_CODE = setOf("-c", "-e", "-E", "-r", "-p", "--eval", "--print", "--execute", "-")
+/** Whether an interpreter's argument may carry code to run: `-c`, `-e` and their like, alone, with other letters, or with the code attached (`-c'…'`, `-pe`). */
+internal fun inlineFlag(arg: String): Boolean {
+  if (arg == "-" || arg.startsWith("--eval") || arg.startsWith("--print") || arg.startsWith("--execute")) return true
+  if (arg.length < 2 || arg[0] != '-' || arg[1] == '-') return false
+  return arg.any { it == 'c' || it == 'e' || it == 'E' || it == 'r' || it == 'p' }
+}
+
 private val UNFOLLOWED = setOf("xargs", "parallel", "function")
 
 /** Git's own options that take the next word as their value. */
@@ -254,8 +261,10 @@ private fun read(command: String, depth: Int, into: Reading) {
     for (k in 0 until limit) {
       val word = words[k]
       val head = word.text
-      // A word with white space in it is no program's name, and one that starts with a wildcard after the first is a file's.
-      if (head.isEmpty() || word.spaced || (k > 0 && (head[0] == ANY_RUN || head[0] == ANY_ONE))) continue
+      // A word with white space in it is no program's name, and one that starts with `*` after the first is a file's (`ls *.kt`).
+      if (head.isEmpty() || word.spaced || (k > 0 && head[0] == ANY_RUN)) continue
+      // Git reads what to run from its environment too (`GIT_CONFIG_KEY_0=alias.p`).
+      if (head.startsWith("GIT_") && assignment(head)) into.followed = false
       if (into.tried.size > TRIED_MAX) {
         into.followed = false
         break
@@ -266,8 +275,8 @@ private fun read(command: String, depth: Int, into: Reading) {
       val lower = lowerAscii(name)
       val wild = wildFrom[k]
       into.tried += Tried(plain, joined, rest, wild)
-      // A later word whose last name starts with a wildcard (`build/*`) is a file's, as above.
-      val named = name.isNotEmpty() && (k == 0 || (name[0] != ANY_RUN && name[0] != ANY_ONE))
+      // A later word whose last name starts with `*` (`build/*`) is a file's, as above.
+      val named = name.isNotEmpty() && (k == 0 || name[0] != ANY_RUN)
       if (named && name != plain) into.tried += Tried(name, joined, rest, wild)
       if (named && lower != name) into.tried += Tried(lower, joined, rest, wild)
       if (lower == "git") {
@@ -284,7 +293,7 @@ private fun read(command: String, depth: Int, into: Reading) {
         var inline = false
         for (m in k + 1 until minOf(count, k + 1 + STARTS_MAX)) {
           val arg = texts[m]
-          if (arg in INLINE_CODE) inline = true
+          if (arg in INLINE_CODE || inlineFlag(arg)) inline = true
           if (arg.isNotEmpty() && !arg.startsWith("-")) named = true
         }
         // With no file and no text of its own it runs what comes on its input; another language's text is not read.

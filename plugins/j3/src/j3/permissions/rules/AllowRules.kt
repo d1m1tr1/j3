@@ -1,13 +1,15 @@
 package j3.permissions.rules
 
-import j3.code.jsonObject
+import j3.code.jsonObjectOnce
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
 
 /*
@@ -34,7 +36,7 @@ private fun projectsOf(json: String?): LinkedHashMap<String, List<String>>? {
   val out = LinkedHashMap<String, List<String>>()
   if (json == null || json.isBlank()) return out
   if (json.length > ALLOW_FILE_CHARS_MAX) return null
-  val root = jsonObject(json) ?: return null
+  val root = jsonObjectOnce(json) ?: return null
   if (!root.containsKey("projects")) return if (root.isEmpty() || root.keys == setOf("version")) out else null
   val projects = root["projects"] as? Map<*, *> ?: return null
   for ((key, value) in projects) {
@@ -115,16 +117,24 @@ data class AllowRead(val patterns: List<String>, val problem: String?)
  * old text or the new one. A file that cannot be read is never overwritten.
  */
 class AllowRulesStore(private val file: Path) {
-  private val lock = Any()
+  /** One lock for every store of the same file in this process: a change is read, made and written as one step. */
+  private val lock: Any = LOCKS.computeIfAbsent(file.toAbsolutePath().normalize()) { Any() }
 
   private class Text(val json: String?, val problem: String?)
 
   private fun text(): Text {
     try {
       if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return Text(null, null)
-      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > ALLOW_FILE_CHARS_MAX * 4L) return Text(null, ALLOW_FILE_BROKEN)
-      val json = String(Files.readAllBytes(file), StandardCharsets.UTF_8)
-      return Text(json, allowProblem(json))
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return Text(null, ALLOW_FILE_BROKEN)
+      // Opened without following a link, and read through that one opening: a link put there meanwhile is refused, not read.
+      Files.newByteChannel(file, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { channel ->
+        val size = channel.size()
+        if (size > ALLOW_FILE_CHARS_MAX * 4L) return Text(null, ALLOW_FILE_BROKEN)
+        val bytes = ByteBuffer.allocate(size.toInt())
+        while (bytes.hasRemaining() && channel.read(bytes) >= 0) Unit
+        val json = String(bytes.array(), 0, bytes.position(), StandardCharsets.UTF_8)
+        return Text(json, allowProblem(json))
+      }
     }
     catch (_: IOException) {
       return Text(null, ALLOW_FILE_BROKEN)
@@ -172,15 +182,22 @@ class AllowRulesStore(private val file: Path) {
       catch (_: AtomicMoveNotSupportedException) {
         Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
       }
+      temp = null
       return true
     }
     catch (_: IOException) {
-      temp?.let { runCatching { Files.deleteIfExists(it) } }
       return false
     }
     catch (_: SecurityException) {
       return false
     }
+    finally {
+      temp?.let { runCatching { Files.deleteIfExists(it) } }
+    }
+  }
+
+  private companion object {
+    val LOCKS = java.util.concurrent.ConcurrentHashMap<Path, Any>()
   }
 }
 
