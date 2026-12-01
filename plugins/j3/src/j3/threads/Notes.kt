@@ -42,6 +42,59 @@ catch (_: IOException) {
   false
 }
 
+/**
+ * Writes [text], what the user typed in the tab of the notes, as the notes of the thread whose own folder is
+ * [folder]: into a new file beside the notes, which then takes their name in one move, so that whoever reads the
+ * notes reads the old text or the new and never a part. Nothing is written when the folder is a link or no folder,
+ * when the notes are there and are no plain file, when the system cannot hold a folder open, or when the folder is
+ * another one by the time the text is ready: the folder that is held open is compared
+ * ([java.nio.file.attribute.BasicFileAttributes.fileKey]) with the one its name leads to, no link followed, before
+ * the move, and the move is made in the folder that is held. A folder that is moved in the moment after that look
+ * still gets the text, under its new place: whoever can do that in j3's own home can write there anyway. The new
+ * file is taken away when it did not become the notes. True when the notes hold [text] now. Writes files: not for the UI thread.
+ */
+fun saveNotes(folder: Path, text: String, beforeMove: (() -> Unit)? = null): Boolean {
+  try {
+    if (Files.isSymbolicLink(folder)) return false
+    Files.newDirectoryStream(folder).use { opened ->
+      // The folder is held open, and every name below is a name in that folder, whatever is put at its path meanwhile.
+      // Where the system cannot hold a folder so, nothing is written.
+      @Suppress("UNCHECKED_CAST") val held = opened as? java.nio.file.SecureDirectoryStream<Path> ?: return false
+      val key = held.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java).readAttributes().fileKey() ?: return false
+      fun stillThere(): Boolean {
+        val now = Files.readAttributes(folder, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        return now.isDirectory && now.fileKey() == key
+      }
+      val notes = Path.of(NOTES_FILE)
+      fun plainOrAbsent(): Boolean = try {
+        held.getFileAttributeView(notes, java.nio.file.attribute.BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS).readAttributes().isRegularFile
+      }
+      catch (_: java.nio.file.NoSuchFileException) { true }
+      if (!stillThere() || !plainOrAbsent()) return false
+      val temp = Path.of(".notes-${java.util.UUID.randomUUID()}.tmp")
+      var moved = false
+      try {
+        held.newByteChannel(temp, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)).use { channel ->
+          val bytes = java.nio.ByteBuffer.wrap(text.toByteArray())
+          while (bytes.hasRemaining()) channel.write(bytes)
+        }
+        beforeMove?.invoke()
+        if (!stillThere() || !plainOrAbsent()) return false
+        held.move(temp, held, notes)
+        moved = true
+        return true
+      }
+      finally {
+        // What did not become the notes is taken away again, from the folder it was made in.
+        if (!moved) try { held.deleteFile(temp) } catch (_: IOException) {}
+      }
+    }
+  }
+  catch (_: IOException) {
+    return false
+  }
+}
+
 /** The text of the notes file [file], bounded; null when it is not there, is a link or no plain file, is too large, or cannot be read. Not for the UI thread. */
 fun readNotes(file: Path): String? = try {
   if (file.parent?.let { Files.isSymbolicLink(it) } != false || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) null

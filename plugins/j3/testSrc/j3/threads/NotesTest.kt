@@ -140,4 +140,58 @@ class NotesTest {
     val kept = store.create("/tmp", "replay", null, "Kept").id
     assertTrue(store.makeNotes(kept))
   }
+
+  // --- Task Z.5 ----------------------------------------------------------------------------------------------------
+
+  @Test
+  fun `what the user typed becomes the notes in one move, and never through a link or into another folder`(@org.junit.jupiter.api.io.TempDir tmp: java.nio.file.Path) {
+    val root = tmp.toRealPath()
+    val folder = java.nio.file.Files.createDirectories(root.resolve("threads/a"))
+    val notes = folder.resolve(NOTES_FILE)
+    fun names(dir: java.nio.file.Path) = java.nio.file.Files.list(dir).use { all -> all.map { it.fileName.toString() }.sorted().toList() }
+    // Notes that are there are replaced, and nothing is left beside them.
+    java.nio.file.Files.writeString(notes, "old")
+    assertTrue(saveNotes(folder, "## Decisions\n- typed\n"))
+    assertEquals("## Decisions\n- typed\n", java.nio.file.Files.readString(notes))
+    assertEquals(listOf(NOTES_FILE), names(folder))
+    // Notes that are not there are made.
+    java.nio.file.Files.delete(notes)
+    assertTrue(saveNotes(folder, "new"))
+    assertEquals("new", java.nio.file.Files.readString(notes))
+    // A link at the name of the notes is not written through, and not replaced: what it leads to is as it was.
+    val elsewhere = java.nio.file.Files.writeString(root.resolve("settings.json"), "{}")
+    java.nio.file.Files.delete(notes)
+    java.nio.file.Files.createSymbolicLink(notes, elsewhere)
+    assertFalse(saveNotes(folder, "typed"))
+    assertEquals("{}", java.nio.file.Files.readString(elsewhere))
+    assertEquals(listOf(NOTES_FILE), names(folder))
+    java.nio.file.Files.delete(notes)
+    // A folder at the name of the notes: nothing is written.
+    java.nio.file.Files.createDirectory(notes)
+    assertFalse(saveNotes(folder, "typed"))
+    assertEquals(listOf(NOTES_FILE), names(folder))
+    java.nio.file.Files.delete(notes)
+    // The folder of the thread is a link to another thread's: nothing is written there.
+    val other = java.nio.file.Files.createDirectories(root.resolve("threads/b"))
+    java.nio.file.Files.writeString(other.resolve(NOTES_FILE), "theirs")
+    val linked = root.resolve("threads/c")
+    java.nio.file.Files.createSymbolicLink(linked, other)
+    assertFalse(saveNotes(linked, "typed"))
+    assertEquals("theirs", java.nio.file.Files.readString(other.resolve(NOTES_FILE)))
+    assertEquals(listOf(NOTES_FILE), names(other))
+    // The folder is replaced by such a link while the text is being written: the move does not happen, and the other thread's notes stand.
+    java.nio.file.Files.writeString(notes, "mine")
+    val moved = root.resolve("threads/a-moved")
+    assertFalse(saveNotes(folder, "typed") {
+      java.nio.file.Files.move(folder, moved)
+      java.nio.file.Files.createSymbolicLink(folder, other)
+    })
+    assertEquals("theirs", java.nio.file.Files.readString(other.resolve(NOTES_FILE)))
+    assertEquals("mine", java.nio.file.Files.readString(moved.resolve(NOTES_FILE)))
+    assertEquals(listOf(NOTES_FILE), names(other))
+    assertEquals(listOf(NOTES_FILE), names(moved))
+    // No folder: nothing is made.
+    assertFalse(saveNotes(root.resolve("threads/none"), "typed"))
+    assertFalse(java.nio.file.Files.exists(root.resolve("threads/none")))
+  }
 }
