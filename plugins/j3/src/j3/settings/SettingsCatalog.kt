@@ -18,6 +18,12 @@ data class SettingEntry(
 /** The label of the setting that picks the agent and the model of a new thread together. */
 const val AGENT_AND_MODEL = "Agent and model"
 
+/**
+ * The label of the setting that says where a new thread works: this checkout or a new worktree. Not "Workspace":
+ * that word names the sets of projects a window shows.
+ */
+const val WORKS_IN = "Works in"
+
 /** The head of the choice for a thread whose turn a usage limit ends. */
 const val LIMIT_SETTING = "When a limit is reached"
 
@@ -40,7 +46,7 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   },
   SettingEntry(SettingsPage.AGENTS, "agents.effort", "Effort") { it.defaults.effortId ?: AGENTS_OWN },
   SettingEntry(SettingsPage.AGENTS, "agents.mode", "Permissions", words = j3.permissions.PermissionMode.entries.filter { it != j3.permissions.PermissionMode.PLAN }.map { it.label }) { it.defaults.permissionMode.label },
-  SettingEntry(SettingsPage.AGENTS, "agents.worktree", "Workspace", words = WORKTREE_CHOICES.map { it.label }) { values -> WORKTREE_CHOICES.first { it.value == values.defaults.worktree }.label },
+  SettingEntry(SettingsPage.AGENTS, "agents.worktree", WORKS_IN, words = WORKTREE_CHOICES.map { it.label }) { values -> WORKTREE_CHOICES.first { it.value == values.defaults.worktree }.label },
   SettingEntry(SettingsPage.AGENTS, "agents.start", "Start in", words = START_CHOICES.map { it.label }) { values -> START_CHOICES.first { it.value == values.defaults.startInPlan }.label },
   SettingEntry(SettingsPage.AGENTS, "agents.limit", LIMIT_SETTING, words = OnLimit.entries.map { it.label }) { it.onLimit.label },
   SettingEntry(SettingsPage.AGENTS, "agents.selection", SELECTION_SETTING) { box(it.selectionWithMessage) },

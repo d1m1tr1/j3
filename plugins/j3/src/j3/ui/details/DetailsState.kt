@@ -31,9 +31,9 @@ import j3.ui.panel.shortPath
 import j3.ui.panel.startedText
 import j3.ui.shortElapsed
 
-/** The blocks of the Details window, in the order of the boards. */
+/** The blocks of the Details window, in the order of the boards. The boards call the second `Workspace`: that word now names the sets of projects. */
 enum class BlockId(val title: String) {
-  NEEDS_YOU("Needs you"), WORKSPACE("Workspace"), NOW("Now"), DOCUMENTS("Documents"), SETUP("Agent setup"), USAGE("Usage"),
+  NEEDS_YOU("Needs you"), WORKSPACE("Works in"), NOW("Now"), DOCUMENTS("Documents"), SETUP("Agent setup"), USAGE("Usage"),
   SNAPSHOTS("Snapshots"), THREAD("Thread"), PROJECT("Project"), COMMANDS("Project commands"), PROJECTS("Projects"),
 }
 

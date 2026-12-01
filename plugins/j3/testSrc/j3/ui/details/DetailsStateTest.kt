@@ -48,6 +48,12 @@ class DetailsStateTest {
   }
 
   @Test
+  fun `no block of the Details window is called a workspace, a word that names the sets of projects`() {
+    for (id in BlockId.entries) assertFalse(id.title.contains("workspace", ignoreCase = true), id.title)
+    assertEquals("Works in", BlockId.WORKSPACE.title)
+  }
+
+  @Test
   fun `a folded block says one line, and the card of a request never folds`() {
     val blocks = detailsBlocks(working, setOf("NEEDS_YOU", "WORKSPACE", "NOW", "USAGE", "SNAPSHOTS", "DOCUMENTS"))
     fun of(id: BlockId) = blocks.first { it.id == id }

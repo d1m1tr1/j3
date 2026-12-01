@@ -129,7 +129,7 @@ private fun settingCell(label: String, control: JComponent): JComponent = javax.
 
 /**
  * "Defaults for a new thread", the lower part of the section Agents ([J3AgentsSection]) as the board `Settings`
- * draws it: a grid of two columns, `Agent and model` | `Effort`, `Permissions` | `Workspace`, `Start in`; then "When a
+ * draws it: a grid of two columns, `Agent and model` | `Effort`, `Permissions` | `Works in`, `Start in`; then "When a
  * limit is reached" with its two choices. Under them the composer's own setting, which the board does not draw and
  * which stays reachable here.
  */
@@ -185,7 +185,7 @@ internal class J3GeneralConfigurable : J3Page<NewThreadDefaults>(
       add(settingCell(AGENT_AND_MODEL, agentModel))
       add(settingCell("Effort", effort))
       add(settingCell("Permissions", mode))
-      add(settingCell("Workspace", worktree))
+      add(settingCell(WORKS_IN, worktree))
       add(settingCell("Start in", start))
       add(javax.swing.JPanel().apply { isOpaque = false })
     }

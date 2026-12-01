@@ -14,7 +14,7 @@ class SettingsCatalogTest {
     assertEquals(
       listOf(
         "Settings › Agents",
-        "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Permissions", "Settings › Agents › Workspace", "Settings › Agents › Start in",
+        "Settings › Agents › Agent and model", "Settings › Agents › Effort", "Settings › Agents › Permissions", "Settings › Agents › Works in", "Settings › Agents › Start in",
         "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
         "Settings › Worktrees › Folder",
@@ -35,13 +35,22 @@ class SettingsCatalogTest {
   }
 
   @Test
+  fun `no setting is called a workspace, a word that names the sets of projects`() {
+    for (entry in SETTING_ENTRIES) {
+      assertTrue(!settingName(entry).contains("workspace", ignoreCase = true), settingName(entry))
+      for (word in entry.words) assertTrue(!word.contains("workspace", ignoreCase = true), word)
+    }
+    assertTrue(!WORKS_IN.contains("workspace", ignoreCase = true))
+  }
+
+  @Test
   fun `an entry says what it is set to, a box as on or off, a page nothing`() = j3.withTempHome { home ->
     fun value(label: String?, page: SettingsPage, values: SettingsValues = SettingsValues()) = SETTING_ENTRIES.single { it.page == page && it.label == label }.value(values)
     // As the pages show the defaults.
     assertEquals("As the last thread", value("Agent and model", SettingsPage.AGENTS))
     assertEquals("The agent's own", value("Effort", SettingsPage.AGENTS))
     assertEquals("Supervised", value("Permissions", SettingsPage.AGENTS))
-    assertEquals("As the last thread of the project", value("Workspace", SettingsPage.AGENTS))
+    assertEquals("As the last thread of the project", value("Works in", SettingsPage.AGENTS))
     assertEquals("Normal mode", value("Start in", SettingsPage.AGENTS))
     assertEquals("Pause and ask", value("When a limit is reached", SettingsPage.AGENTS))
     assertEquals("on", value(SELECTION_SETTING, SettingsPage.AGENTS))
@@ -60,7 +69,7 @@ class SettingsCatalogTest {
     assertEquals("Replay", value("Agent and model", SettingsPage.AGENTS, stored.copy(defaults = stored.defaults.copy(modelId = null))))
     assertEquals("high", value("Effort", SettingsPage.AGENTS, stored))
     assertEquals("Auto", value("Permissions", SettingsPage.AGENTS, stored))
-    assertEquals("New worktree", value("Workspace", SettingsPage.AGENTS, stored))
+    assertEquals("New worktree", value("Works in", SettingsPage.AGENTS, stored))
     assertEquals("Plan mode", value("Start in", SettingsPage.AGENTS, stored))
     assertEquals("Resume at reset", value("When a limit is reached", SettingsPage.AGENTS, stored.copy(onLimit = OnLimit.RESUME_AT_RESET)))
     assertEquals("off", value(SELECTION_SETTING, SettingsPage.AGENTS, stored))
