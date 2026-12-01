@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
@@ -177,9 +178,9 @@ internal class PaletteService(private val scope: CoroutineScope) {
   }
 }
 
-/** Search everywhere: a field, and under it threads with their messages, files and actions. Enter opens or runs the selected row. */
+/** Search everywhere (board `Palette`): the scope tabs, the field, and under it threads with their messages, files, text and actions. Enter opens or runs the selected row; ⌘Enter opens it beside; ⌥Enter adds it to the message. */
 internal object PalettePopup {
-  /** Opens the palette in the middle of the j3 window. Call on the UI thread. */
+  /** Opens the palette 90 px under the top of the j3 window, in its middle. Call on the UI thread. */
   fun show(project: Project, initialQuery: String = "", initialScope: PaletteScope = PaletteScope.ALL): PaletteModel {
     val frame = WindowManager.getInstance().getFrame(project)
     // What the commands act on is what had the focus before the palette took it.
@@ -192,50 +193,138 @@ internal object PalettePopup {
     val where = whereNow(project)
     val files = where.folder?.let { service.listing(it, scope) }
     val model = PaletteModel(scope, PaletteAsk(initialQuery, initialScope), service.revision) { service.search(it, where, commands, files) }
+    val ui = Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()
     var popup: JBPopup? = null
-    fun run(item: PaletteItem, asked: PaletteAsk) {
-      if (item is PaletteItem.FileItem || item is PaletteItem.TextItem) {
-        // Opened through the check of the Files window: a path that is gone, or that leads out of the thread's folder, opens nothing, and the palette stays and says so.
-        val folder = where.folder ?: return
-        val path = (item as? PaletteItem.FileItem)?.path ?: (item as PaletteItem.TextItem).path
-        scope.launch(Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()) {
-          val owner = where.projectPath?.let { j3.ui.files.Owner(where.threadId, it, folder) }
-          if (j3.ui.right.openInEditor(project, folder, path, owner = owner, line = (item as? PaletteItem.TextItem)?.line)) popup?.cancel() else model.say(cannotOpen(path))
-        }
-        return
+
+    /** On the UI thread, after the palette has closed and the focus is back where it was: what [act] says. */
+    fun perform(act: PaletteAct) {
+      if (project.isDisposed) return
+      val threads = project.service<ThreadsController>()
+      fun thread(id: String, beside: Boolean) {
+        if (!beside) return threads.actions.open(id)
+        val sessions = ThreadSessions.getInstance()
+        if (sessions.store.get(id) == null || sessions.isDeleting(id)) return
+        val file = project.service<j3.ui.chat.ThreadFiles>().file(id)
+        val manager = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project)
+        val options = com.intellij.openapi.fileEditor.impl.FileEditorOpenOptions(requestFocus = true)
+        val column = columnBeside(project)
+        if (column.window != null) manager.openFile(file, column.window, options)
+        else manager.openFile(file, null, options.copy(openMode = com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl.OpenMode.RIGHT_SPLIT))
       }
-      popup?.cancel()
-      // After the popup has closed and the focus is back where it was.
-      ApplicationManager.getApplication().invokeLater {
-        if (project.isDisposed) return@invokeLater
-        when (item) {
-          is PaletteItem.ThreadItem -> project.service<ThreadsController>().actions.open(item.threadId)
-          is PaletteItem.MessageItem -> {
-            project.service<ThreadsController>().actions.open(item.threadId)
-            FindRequests.open(item.threadId, asked.query.trim())
-          }
-          // The action itself is run, with its own checks and questions: the palette adds no way around them.
-          is PaletteItem.CommandItem -> ActionManager.getInstance().getAction(item.actionId)?.let {
-            ActionManager.getInstance().tryToExecute(it, null, context, PLACE, true)
-          }
-          // The page the setting is on: the settings window cannot be told which control.
-          is PaletteItem.SettingItem -> j3.settings.SettingsPage.entries.firstOrNull { it.id == item.pageId }?.let { j3.settings.showJ3Settings(project, it) }
-          is PaletteItem.FileItem, is PaletteItem.TextItem -> {}
+      when (act) {
+        is PaletteAct.OpenThread -> thread(act.threadId, act.beside)
+        is PaletteAct.OpenMessage -> {
+          thread(act.threadId, act.beside)
+          FindRequests.open(act.threadId, act.query)
         }
+        // The action itself is run, with its own checks and questions: the palette adds no way around them.
+        is PaletteAct.Run -> ActionManager.getInstance().getAction(act.actionId)?.let { ActionManager.getInstance().tryToExecute(it, null, context, PLACE, true) }
+        // The page the setting is on: the settings window cannot be told which control.
+        is PaletteAct.OpenSetting -> j3.settings.SettingsPage.entries.firstOrNull { it.id == act.pageId }?.let { j3.settings.showJ3Settings(project, it) }
+        // Into the message box of the thread that was in front, at its caret, with what is there kept; the box takes the caret. Nothing is sent.
+        is PaletteAct.Mention -> {
+          threads.actions.open(act.threadId)
+          j3.ui.chat.ComposerRequests.insertWhenShown(act.threadId, act.text + " ")
+        }
+        is PaletteAct.OpenFile -> {}
       }
     }
-    val panel = j3.ui.j3ComposePanel { Palette(model, where, ::run) { popup?.cancel() } }
-    panel.preferredSize = Dimension(JBUI.scale(620), JBUI.scale(440))
+
+    /** A key on the row [item], found for [asked]. False when the key does nothing on that row: the palette stays as it is. */
+    fun press(key: PaletteKey, item: PaletteItem, asked: PaletteAsk): Boolean {
+      val act = act(key, item, where, asked.query) ?: return false
+      if (act is PaletteAct.OpenFile) {
+        // Opened through the check of the Files window: a path that is gone, or that leads out of the thread's folder, opens nothing, and the palette stays and says so.
+        val folder = where.folder ?: return false
+        scope.launch(ui) {
+          val owner = where.projectPath?.let { j3.ui.files.Owner(where.threadId, it, folder) }
+          val opened = j3.ui.right.openInEditor(project, folder, act.path, owner = owner, line = act.line, column = if (act.beside) ({ columnBeside(project) }) else null)
+          lastOpened = opened
+          if (opened) popup?.cancel() else model.say(cannotOpen(act.path))
+        }
+        return true
+      }
+      popup?.cancel()
+      ApplicationManager.getApplication().invokeLater { perform(act) }
+      return true
+    }
+
+    val panel = j3.ui.j3ComposePanel { PalettePanel(model, where, ::rowIcon, { key, item, asked -> press(key, item, asked) }) { popup?.cancel() } }
+    val width = JBUI.scale(PALETTE_WIDTH)
+    fun height(shown: PaletteShown): Int {
+      val results = shown.results
+      val lines = (if (results.stoppedEarly) 1 else 0) + (if (shown.asked?.let { emptyLine(it, where, results) } != null) 1 else 0)
+      return JBUI.scale(paletteHeight(listOf(results.threads.size, results.files.size, results.text.size, results.actions.size).filter { it > 0 }, lines))
+    }
+    panel.preferredSize = Dimension(width, height(model.shown.value))
     popup = JBPopupFactory.getInstance().createComponentPopupBuilder(panel, panel)
       .setRequestFocus(true).setFocusable(true).setMovable(false).setResizable(false)
       .setCancelOnClickOutside(true).setCancelOnWindowDeactivation(true).setCancelKeyEnabled(true)
+      // The board's outline; the corners are the window's own, which the system rounds.
+      .setBorderColor(com.intellij.ui.JBColor(PALETTE_LINE.light, PALETTE_LINE.dark))
       .createPopup()
     Disposer.register(popup) { scope.cancel() }
-    popup.showCenteredInCurrentWindow(project)
+    val root = frame?.rootPane
+    if (root != null && root.isShowing) popup.show(com.intellij.ui.awt.RelativePoint(root, java.awt.Point((root.width - width) / 2, JBUI.scale(PALETTE_TOP))))
+    else popup.showCenteredInCurrentWindow(project)
+    // As high as its rows, up to the height where they scroll.
+    fun fit() {
+      val shownPopup = popup
+      if (shownPopup.isDisposed || !shownPopup.isVisible) return
+      val wanted = Dimension(width, height(model.shown.value))
+      if (shownPopup.size != wanted) shownPopup.size = wanted
+    }
+    scope.launch(ui) { model.shown.collect { fit() } }
+    // Rows that were there before the window was: it takes its first size as it comes up, and its right one after.
+    scope.launch(ui) { for (wait in listOf(60L, 200L, 600L)) { delay(wait); fit() } }
     lastPanel = panel
     lastPopup = popup
+    lastPress = { key -> model.ask.value.let { now -> model.toRun(now)?.let { press(key, it, now) } } }
     return model
   }
+
+  /** On the UI thread: the column a row opens in with ⌘Enter ([besideColumn]): the other column of the middle when it has two, else a new one to the right of the tab in front. */
+  private fun columnBeside(project: Project): j3.ui.right.TabColumn {
+    val manager = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project)
+    val columns = manager.splitters.getWindows().sortedBy { it.component.locationOnScreenOrNull()?.x ?: 0 }
+    val at = besideColumn(columns.size, columns.indexOf(manager.currentWindow))
+    return j3.ui.right.TabColumn(at?.let { columns[it] })
+  }
+
+  private fun java.awt.Component.locationOnScreenOrNull(): java.awt.Point? = if (isShowing) locationOnScreen else null
+
+  /** On the UI thread: the picture a row starts with that is the platform's or the Files window's: the type mark of a file (the one the Files window draws), the icon of an action. */
+  private fun rowIcon(item: PaletteItem): RowIcon? {
+    val icon: javax.swing.Icon = when (item) {
+      is PaletteItem.FileItem -> j3.ui.files.TypeMarkIcon(j3.ui.right.typeMark(item.path.substringAfterLast('/')))
+      is PaletteItem.CommandItem -> ActionManager.getInstance().getAction(item.actionId)?.templatePresentation?.icon ?: return null
+      else -> return null
+    }
+    val w = icon.iconWidth
+    val h = icon.iconHeight
+    if (w <= 0 || h <= 0) return null
+    val image = java.awt.image.BufferedImage(w * 2, h * 2, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+    val g = image.createGraphics()
+    try {
+      g.scale(2.0, 2.0)
+      icon.paintIcon(null, g, 0, 0)
+    }
+    finally {
+      g.dispose()
+    }
+    val unit = JBUI.scale(1f)
+    return RowIcon(image.toComposeImageBitmap(), w / unit, h / unit)
+  }
+
+  /** For a dev command: presses a key on the selected row of the palette opened last, as the field does. Null when the rows are not those of what the palette says; false when the key does nothing on the row. */
+  @Volatile
+  var lastPress: ((PaletteKey) -> Boolean?)? = null
+    private set
+
+  /** For a dev command: whether the last file row that was pressed opened. */
+  @Volatile
+  var lastOpened: Boolean? = null
+    private set
 
   /** On the UI thread: where the user is, from what is kept in memory: the thread in front, its project and the folder it works in. */
   internal fun whereNow(project: Project): PaletteWhere {
@@ -271,78 +360,6 @@ internal object PalettePopup {
   }
 
   const val PLACE = "j3.Palette"
-}
-
-@Composable
-private fun Palette(model: PaletteModel, where: PaletteWhere, run: (PaletteItem, PaletteAsk) -> Unit, close: () -> Unit) {
-  val shown by model.shown.collectAsState()
-  val results = shown.results
-  val field = rememberTextFieldState(model.ask.value.query)
-  val focus = remember { FocusRequester() }
-  LaunchedEffect(Unit) { focus.requestFocus() }
-  LaunchedEffect(Unit) { snapshotFlow { field.text.toString() }.collect { model.type(it) } }
-  val colors = JewelTheme.globalColors
-  val current = shown.current
-  // A row that is clicked is run for what it was found for.
-  val click: (PaletteItem) -> Unit = { item -> shown.asked?.let { run(item, it) } }
-  Column(Modifier.fillMaxSize().background(colors.panelBackground).padding(10.dp)) {
-    TextField(
-      state = field, placeholder = { Text("Search", color = colors.text.info) },
-      modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { event ->
-        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-        when (event.key) {
-          Key.DirectionDown -> { model.move(true); true }
-          Key.DirectionUp -> { model.move(false); true }
-          // Nothing while the rows belong to an older ask: the row under the selection is not what was asked for.
-          Key.Enter, Key.NumPadEnter -> { model.ask.value.copy(query = field.text.toString()).let { now -> model.toRun(now)?.let { run(it, now) } }; true }
-          Key.Escape -> { close(); true }
-          else -> false
-        }
-      },
-    )
-    Column(Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp).verticalScroll(rememberScrollState())) {
-      Section("Threads", results.threads, current, click) { row ->
-        when (row) {
-          is PaletteItem.ThreadItem -> row.title to row.detail
-          is PaletteItem.MessageItem -> "${row.threadTitle} · “${row.snippet}”" to row.detail
-          else -> "" to ""
-        }
-      }
-      Section("Files", results.files, current, click) { row -> row.path.substringAfterLast('/') to row.path.substringBeforeLast('/', "") }
-      Section("Text", results.text, current, click) { row -> row.text to "${row.path}:${row.line}" }
-      if (results.stoppedEarly) Text(STOPPED_EARLY, color = colors.text.info, modifier = Modifier.padding(8.dp))
-      Section("Actions", results.actions, current, click) { row ->
-        when (row) {
-          is PaletteItem.CommandItem -> row.name to row.shortcut
-          is PaletteItem.SettingItem -> row.name to row.value
-          else -> "" to ""
-        }
-      }
-      shown.asked?.let { asked -> emptyLine(asked, where, results)?.let { Text(it, color = colors.text.info, modifier = Modifier.padding(8.dp)) } }
-    }
-    val said by model.said.collectAsState()
-    said?.let { Text(it, color = colors.text.info, modifier = Modifier.padding(8.dp)) }
-  }
-}
-
-@Composable
-private fun <T : PaletteItem> Section(title: String, rows: List<T>, current: PaletteItem?, run: (PaletteItem) -> Unit, texts: (T) -> Pair<String, String>) {
-  if (rows.isEmpty()) return
-  val colors = JewelTheme.globalColors
-  Text(title.uppercase(), color = colors.text.info, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp))
-  for (row in rows) {
-    val (main, side) = texts(row)
-    val isCurrent = row.key == current?.key
-    Row(
-      Modifier.fillMaxWidth()
-        .background(if (isCurrent) colors.outlines.focused.copy(alpha = 0.25f) else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(4.dp))
-        .clickable { run(row) }.padding(horizontal = 8.dp, vertical = 5.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(main, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      if (side.isNotEmpty()) Text(side, color = colors.text.info, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
-    }
-  }
 }
 
 /** Opens the palette. Only in the j3 window. */

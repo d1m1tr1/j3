@@ -6057,6 +6057,8 @@ internal class DevCommands : ProjectActivity {
         "notes-close" -> p9NotesClose(project)
         "crumb" -> p9Crumb(project)
         "palette" -> p9Palette(project, command.removePrefix("palette").trim())
+        "palette-frame" -> p9PaletteFrame(project, command.removePrefix("palette-frame").trim())
+        "palette-keys" -> p9PaletteKeys(project)
         else -> "no such command"
       }
     }
@@ -6343,15 +6345,22 @@ internal class DevCommands : ProjectActivity {
    * rows of each section in counts, the same with `All projects` ticked, what its one line says, and its picture.
    */
   private suspend fun p9Palette(project: Project, args: String): String {
+    // `p9 palette nofront <scope> <query>`: with every tab closed, so that no thread is in front.
+    val noFront = args.startsWith("nofront ")
+    @Suppress("NAME_SHADOWING") val args = args.removePrefix("nofront ").trim()
     val scope = j3.palette.PaletteScope.entries.firstOrNull { it.name.equals(args.substringBefore(' '), ignoreCase = true) } ?: return "no such scope"
     val query = args.substringAfter(' ', "").trim()
     p9PaletteSetup(project) ?: return "not the dev repository, nothing was done"
+    if (noFront) {
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).let { manager -> manager.openFiles.forEach(manager::closeFile) } }
+      delay(1500)
+    }
     val ask = j3.palette.PaletteAsk(query, scope)
     val wantsMessages = scope == j3.palette.PaletteScope.ALL || scope == j3.palette.PaletteScope.THREADS
     val model = p9Open(project, ask, messages = wantsMessages && query == "paste")
     val shown = model.shown.value
     val where = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.whereNow(project) }
-    val picture = p9Draw(scope.name.lowercase() + if (query.isEmpty()) "" else "-" + query.filter { it.isLetterOrDigit() }.take(12))
+    val picture = p9Draw((if (noFront) "nofront-" else "") + scope.name.lowercase() + if (query.isEmpty()) "" else "-" + query.filter { it.isLetterOrDigit() }.take(12))
     val size = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPanel?.let { "${it.width}x${it.height}" } }
     // The box ticked: the thread of the other project too.
     model.allProjects(true)
@@ -6361,5 +6370,97 @@ internal class DevCommands : ProjectActivity {
                "selected=${shown.current?.key?.substringBefore(':')} allProjects[${p9Rows(boxed.results)}] size=$size picture=$picture"
     withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPopup?.cancel() }
     return line
+  }
+
+  /**
+   * `p9 palette-frame <query>`: the palette over the window, as the board `Palette` shows it, drawn to
+   * `p9b-palette-frame.png`: the window, and the palette where it stands. The line says where that is.
+   */
+  private suspend fun p9PaletteFrame(project: Project, query: String): String {
+    p9PaletteSetup(project) ?: return "not the dev repository, nothing was done"
+    val ask = j3.palette.PaletteAsk(query.ifEmpty { "paste" })
+    val model = p9Open(project, ask, messages = true)
+    val (image, placed) = withContext(Dispatchers.EDT) {
+      val frame = WindowManager.getInstance().getFrame(project) ?: return@withContext null to "no window"
+      val panel = j3.palette.PalettePopup.lastPanel?.takeIf { it.isShowing } ?: return@withContext null to "no palette"
+      val image = BufferedImage(frame.width.coerceAtLeast(1), frame.height.coerceAtLeast(1), BufferedImage.TYPE_INT_RGB)
+      val g = image.createGraphics()
+      frame.paint(g)
+      val window = javax.swing.SwingUtilities.getWindowAncestor(panel) ?: panel
+      val at = window.locationOnScreen
+      val origin = frame.rootPane.locationOnScreen
+      val whole = frame.locationOnScreen
+      g.translate(at.x - whole.x, at.y - whole.y)
+      window.paint(g)
+      g.dispose()
+      image to "top=${at.y - origin.y} left=${at.x - origin.x} right=${origin.x + frame.rootPane.width - at.x - window.width} size=${window.width}x${window.height} panel=${panel.width}x${panel.height}"
+    }
+    if (image != null) withContext(Dispatchers.IO) { ImageIO.write(image, "png", J3Paths.home().resolve("p9b-palette-frame.png").toFile()) }
+    val line = "$placed ${p9Rows(model.shown.value.results)} picture=${if (image != null) "p9b-palette-frame.png" else "none"}"
+    withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPopup?.cancel() }
+    return line
+  }
+
+  /**
+   * `p9 palette-keys`: the three keys, pressed on the selected row as the field presses them. ⌥Enter on a file puts
+   * its mention into the box of the thread in front and sends nothing; on a thread it does nothing and the palette
+   * stays. ⌘Enter on a file makes a second column of tabs, and on a thread uses that column again. Enter on a link
+   * that leads out of the folder opens nothing, and the palette stays and says so; on a line of text it opens the
+   * file at that line. The line says each as yes or no and a number.
+   */
+  private suspend fun p9PaletteKeys(project: Project): String {
+    val (front, _) = p9PaletteSetup(project) ?: return "not the dev repository, nothing was done"
+    val sessions = ThreadSessions.getInstance()
+    val manager = com.intellij.openapi.fileEditor.ex.FileEditorManagerEx.getInstanceEx(project)
+    suspend fun columns() = withContext(Dispatchers.EDT) { manager.splitters.getWindows().size }
+    suspend fun showing() = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPopup?.let { !it.isDisposed && it.isVisible } == true }
+    suspend fun press(key: j3.palette.PaletteKey) = withContext(Dispatchers.EDT) { j3.palette.PalettePopup.lastPress?.invoke(key) }
+    suspend fun frontAgain() {
+      withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(front), true) }
+      delay(900)
+    }
+    val said = sessions.store.transcript(front).size
+    // ⌥Enter on a thread: nothing, and the palette stays.
+    p9Open(project, j3.palette.PaletteAsk("paste", j3.palette.PaletteScope.THREADS))
+    val addOnThread = press(j3.palette.PaletteKey.ADD)
+    val stays = showing()
+    // ⌥Enter on a file: its mention in the box of the thread in front.
+    p9Open(project, j3.palette.PaletteAsk("ComposerPaste", j3.palette.PaletteScope.FILES))
+    val addOnFile = press(j3.palette.PaletteKey.ADD)
+    delay(2500)
+    val closed = !showing()
+    val box = withContext(Dispatchers.IO) { j3.ui.chat.Drafts().readChecked(front)?.text.orEmpty() }
+    val mentioned = box.trim() == j3.ui.chat.mention("testSrc/j3/ui/chat/ComposerPasteTest.kt")
+    val nothingSent = sessions.store.transcript(front).size == said
+    // ⌘Enter on a file: a second column; on a thread: that column again.
+    frontAgain()
+    val before = columns()
+    p9Open(project, j3.palette.PaletteAsk("ComposerPaste", j3.palette.PaletteScope.FILES))
+    press(j3.palette.PaletteKey.BESIDE)
+    delay(2500)
+    val afterFile = columns()
+    p9Open(project, j3.palette.PaletteAsk("Fix paste", j3.palette.PaletteScope.THREADS))
+    press(j3.palette.PaletteKey.BESIDE)
+    delay(2500)
+    val afterThread = columns()
+    // Enter on a link that leads out of the folder.
+    frontAgain()
+    val model = p9Open(project, j3.palette.PaletteAsk("paste-outside", j3.palette.PaletteScope.FILES))
+    val linkListed = model.shown.value.results.files.size
+    press(j3.palette.PaletteKey.OPEN)
+    delay(2000)
+    val refused = j3.palette.PalettePopup.lastOpened == false && showing() && model.said.value != null
+    val linkPicture = p9Draw("refused")
+    // Enter on a line of text: the file, at that line.
+    val text = p9Open(project, j3.palette.PaletteAsk("pasted as a file", j3.palette.PaletteScope.TEXT))
+    val row = text.shown.value.current as? j3.palette.PaletteItem.TextItem
+    press(j3.palette.PaletteKey.OPEN)
+    delay(2500)
+    val atLine = withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).selectedTextEditor?.caretModel?.logicalPosition?.line?.plus(1) }
+    // The columns are put together again for what comes next.
+    withContext(Dispatchers.EDT) { manager.unsplitAllWindow() }
+    return "addOnThread[did=$addOnThread paletteStays=$stays] addOnFile[did=$addOnFile closed=$closed mentionInBox=$mentioned nothingSent=$nothingSent] " +
+           "beside[columns=$before file=$afterFile thread=$afterThread] linkOut[listed=$linkListed refusedAndSaid=$refused picture=$linkPicture] " +
+           "textRow[found=${row != null} line=${row?.line} caretLine=$atLine]"
   }
 }

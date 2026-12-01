@@ -37,8 +37,8 @@ data class PaletteAsk(val query: String, val scope: PaletteScope = PaletteScope.
 sealed interface PaletteItem {
   val key: String
 
-  /** [detail] is `project · status`. */
-  data class ThreadItem(val threadId: String, val title: String, val detail: String) : PaletteItem {
+  /** [detail] is `project · status`; [status] gives the bubble of the row the colour the thread list gives it. */
+  data class ThreadItem(val threadId: String, val title: String, val detail: String, val status: j3.ui.ThreadStatus = j3.ui.ThreadStatus.IDLE) : PaletteItem {
     override val key: String get() = "thread:$threadId"
   }
 
@@ -276,7 +276,7 @@ fun searchThreads(
   return found.map { thread ->
     // In small letters, as the board writes it: `j3 · settled`.
     val status = threadStatus(thread, nowMs = nowMs).label.lowercase()
-    PaletteItem.ThreadItem(thread.id, thread.title, listOf(project(thread), status).filter { it.isNotEmpty() }.joinToString(" · "))
+    PaletteItem.ThreadItem(thread.id, thread.title, listOf(project(thread), status).filter { it.isNotEmpty() }.joinToString(" · "), threadStatus(thread, nowMs = nowMs))
   }
 }
 
@@ -305,3 +305,89 @@ fun moveSelection(count: Int, current: Int, forward: Boolean): Int {
   if (count <= 0 || current !in 0 until count) return 0
   return if (forward) (current + 1) % count else (current - 1 + count) % count
 }
+
+/** The three keys of a row: Enter, ⌘Enter and ⌥Enter. */
+enum class PaletteKey { OPEN, BESIDE, ADD }
+
+/** What a key does on a row. */
+sealed interface PaletteAct {
+  /** The tab of the thread; with [beside], in the column beside the tab in front. */
+  data class OpenThread(val threadId: String, val beside: Boolean) : PaletteAct
+
+  /** The thread, with Find in Thread on the words that found the message. */
+  data class OpenMessage(val threadId: String, val query: String, val beside: Boolean) : PaletteAct
+
+  /** The file of the folder of the thread in front, at its [line] when the row is a line of it. */
+  data class OpenFile(val path: String, val line: Int?, val beside: Boolean) : PaletteAct
+
+  data class Run(val actionId: String) : PaletteAct
+
+  /** The page of the settings the entry is on. */
+  data class OpenSetting(val pageId: String, val settingId: String) : PaletteAct
+
+  /** [text] goes into the message box of [threadId] at the caret. Nothing is sent. */
+  data class Mention(val threadId: String, val text: String) : PaletteAct
+}
+
+/**
+ * What [key] does on the row [item], for a user who was at [where] when the palette opened and typed [query]; null
+ * for a key that does not apply to the row: then nothing happens and the palette stays open.
+ *
+ * Enter opens a thread, a message's thread with Find in Thread on the query, a file, a file at the line of a text
+ * row, runs an action, and opens the page of a setting. ⌘Enter opens threads, messages and files beside the tab in
+ * front, and does nothing on an action or a setting. ⌥Enter puts the mention of a file (of a text row: of its file,
+ * without the line) into the message box of the thread in front, and does nothing else: not on a thread, and not
+ * with no thread in front.
+ */
+fun act(key: PaletteKey, item: PaletteItem, where: PaletteWhere, query: String): PaletteAct? {
+  val beside = key == PaletteKey.BESIDE
+  if (key == PaletteKey.ADD) {
+    // Only what the message box can name goes into it, and only into the box of a thread that is in front.
+    val path = when (item) {
+      is PaletteItem.FileItem -> item.path
+      is PaletteItem.TextItem -> item.path
+      else -> return null
+    }
+    return where.threadId?.let { PaletteAct.Mention(it, j3.ui.chat.mention(path)) }
+  }
+  return when (item) {
+    is PaletteItem.ThreadItem -> PaletteAct.OpenThread(item.threadId, beside)
+    is PaletteItem.MessageItem -> PaletteAct.OpenMessage(item.threadId, query.trim(), beside)
+    is PaletteItem.FileItem -> PaletteAct.OpenFile(item.path, null, beside)
+    is PaletteItem.TextItem -> PaletteAct.OpenFile(item.path, item.line, beside)
+    is PaletteItem.CommandItem -> if (beside) null else PaletteAct.Run(item.actionId)
+    is PaletteItem.SettingItem -> if (beside) null else PaletteAct.OpenSetting(item.pageId, item.settingId)
+  }
+}
+
+/**
+ * The column a row opens in with ⌘Enter, when the middle has [columns] columns of tabs and the tab in front is in
+ * the column [front], counted from 0: the one to its right, or for the last column the one to its left. A split
+ * that exists is used again; null when there is one column, and a split to the right is made then. Never a third.
+ */
+fun besideColumn(columns: Int, front: Int): Int? = when {
+  columns < 2 || front !in 0 until columns -> null
+  front < columns - 1 -> front + 1
+  else -> front - 1
+}
+
+/** The palette as the board draws it, in the board's own pixels. */
+const val PALETTE_WIDTH = 720
+const val PALETTE_MAX_HEIGHT = 560
+const val PALETTE_TOP = 90
+
+/**
+ * How high the palette is for [sections] (the number of rows of each section that has rows) and [lines] single
+ * lines under them (`No matches`, `Stopped early…`): its tab row, its field and its last line, and between them
+ * the heads and the rows; never more than [PALETTE_MAX_HEIGHT], where the rows scroll.
+ */
+fun paletteHeight(sections: List<Int>, lines: Int): Int {
+  // As the board measures them: the tab row, the field with its margins, the space under the rows, the last line with its rule.
+  val frame = 34 + 54 + 6 + 33
+  val heads = sections.indices.sumOf { if (it == 0) FIRST_HEAD else HEAD }
+  return (frame + heads + (sections.sum() + lines.coerceAtLeast(0)) * ROW).coerceAtMost(PALETTE_MAX_HEIGHT)
+}
+
+private const val ROW = 32
+private const val FIRST_HEAD = 25
+private const val HEAD = 27

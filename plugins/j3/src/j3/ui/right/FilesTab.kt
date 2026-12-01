@@ -78,8 +78,13 @@ internal suspend fun openInEditor(
   project: Project, folder: String, path: String, preview: Boolean = false, editable: Boolean = false, owner: j3.ui.files.Owner? = null,
   /** The line the tab is to show, counted from 1; null for wherever the tab is. */
   line: Int? = null,
+  /** Where the tab opens when not where the platform puts it: asked on the UI thread right before the opening. */
+  column: (() -> TabColumn)? = null,
   stillWanted: () -> Boolean = { true },
-): Boolean = openPlaced(project, folder, path, preview, editable, owner, line, stillWanted = stillWanted) != Placed.REFUSED
+): Boolean = openPlaced(project, folder, path, preview, editable, owner, line, stillWanted = stillWanted, column = column) != Placed.REFUSED
+
+/** The column of tabs a tab opens in: one that is there ([window]), or a new one split off to the right of the tab in front. */
+internal class TabColumn(val window: com.intellij.openapi.fileEditor.impl.EditorWindow?)
 
 /** How [openPlaced] ended: nothing opened because the file is not one of the folder ([REFUSED]) or is not wanted any more ([NOT_WANTED]); a tab opened, at the place asked for ([OPENED]) or, that place not being in its text, at its top ([AT_TOP]). */
 internal enum class Placed { REFUSED, NOT_WANTED, OPENED, AT_TOP }
@@ -97,6 +102,7 @@ internal suspend fun openPlaced(
   line: Int? = null,
   inside: () -> Boolean = { true },
   stillWanted: () -> Boolean = { true },
+  column: (() -> TabColumn)? = null,
   place: (suspend (String) -> Int?)? = null,
 ): Placed {
   val file = withContext(Dispatchers.IO) {
@@ -110,7 +116,13 @@ internal suspend fun openPlaced(
   if (owner != null) file.putUserData(j3.ui.files.OWNER, owner)
   if (editable) j3.ui.files.UnlockedFiles.of(project).unlock(file)
   val manager = FileEditorManagerEx.getInstanceEx(project)
-  val opened = manager.openFile(file, null, FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview))
+  val beside = column?.invoke()
+  val options = FileEditorOpenOptions(requestFocus = !preview, usePreviewTab = preview)
+  val opened = when {
+    beside == null -> manager.openFile(file, null, options)
+    beside.window != null -> manager.openFile(file, beside.window, options)
+    else -> manager.openFile(file, null, options.copy(openMode = com.intellij.openapi.fileEditor.impl.FileEditorManagerImpl.OpenMode.RIGHT_SPLIT))
+  }
   val editor = opened.allEditors.filterIsInstance<com.intellij.openapi.fileEditor.TextEditor>().firstOrNull()?.editor
   fun show(at: Int) {
     editor?.caretModel?.moveToLogicalPosition(com.intellij.openapi.editor.LogicalPosition(at, 0))

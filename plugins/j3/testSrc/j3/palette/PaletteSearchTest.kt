@@ -60,7 +60,7 @@ class PaletteSearchTest {
       listOf("postplan · working", "postplan · approval", "postplan", "postplan · failed", "Scratch · settled"),
       searchThreads(threads, "share", nowMs = now).map { it.detail },
     )
-    assertEquals(PaletteItem.ThreadItem("W", "Share one", "postplan · working"), searchThreads(threads, "share one", nowMs = now).single())
+    assertEquals(PaletteItem.ThreadItem("W", "Share one", "postplan · working", j3.ui.ThreadStatus.WORKING), searchThreads(threads, "share one", nowMs = now).single())
     // The project is searched by its name, not by the folders above it.
     assertEquals(emptyList<String>(), ids(threads, "/x"))
     assertEquals(listOf("S"), ids(threads, "scratch"))
@@ -356,5 +356,102 @@ class PaletteSearchTest {
     assertEquals(emptyList<PaletteItem.TextItem>(), searchPalette(PaletteAsk("paste", PaletteScope.TEXT, allProjects = true), PaletteWhere(null, null, null), from(), now).text)
     assertEquals(2, asked.size)
     assertEquals("Stopped early: showing the first matches.", STOPPED_EARLY)
+  }
+
+  // --- Phase 9, Task 4 -----------------------------------------------------------------------------------------------
+
+  private val front = PaletteWhere("T1", "/x/postplan", "/x/postplan")
+  private val nobody = PaletteWhere(null, null, null)
+  private val aThread = PaletteItem.ThreadItem("T2", "Fix paste", "postplan")
+  private val aMessage = PaletteItem.MessageItem("T3", "t1-a", "…paste…", "ACP notes", "postplan · just now")
+  private val aFile = PaletteItem.FileItem("src/a b/Composer.kt")
+  private val aLine = PaletteItem.TextItem("src/Composer.kt", 12, "fun paste() {", 4..8)
+  private val anAction = PaletteItem.CommandItem("j3.NewThread", "New Thread", "⌘N")
+  private val aSetting = PaletteItem.SettingItem("j3.settings.notifications", "notifications.sound", "Settings › Notifications › Play a sound", "off")
+
+  @Test
+  fun `Enter on a thread opens its tab, and on a message its thread with Find in Thread on the words`() {
+    assertEquals(PaletteAct.OpenThread("T2", beside = false), act(PaletteKey.OPEN, aThread, front, " paste "))
+    assertEquals(PaletteAct.OpenMessage("T3", "paste", beside = false), act(PaletteKey.OPEN, aMessage, front, " paste "))
+    // With nothing in front too.
+    assertEquals(PaletteAct.OpenThread("T2", beside = false), act(PaletteKey.OPEN, aThread, nobody, "paste"))
+  }
+
+  @Test
+  fun `Enter on a file opens it, and on a line of text the file at that line`() {
+    assertEquals(PaletteAct.OpenFile("src/a b/Composer.kt", null, beside = false), act(PaletteKey.OPEN, aFile, front, "comp"))
+    assertEquals(PaletteAct.OpenFile("src/Composer.kt", 12, beside = false), act(PaletteKey.OPEN, aLine, front, "paste"))
+  }
+
+  @Test
+  fun `Enter on an action runs it, and on a setting opens its page`() {
+    assertEquals(PaletteAct.Run("j3.NewThread"), act(PaletteKey.OPEN, anAction, front, "new"))
+    assertEquals(PaletteAct.OpenSetting("j3.settings.notifications", "notifications.sound"), act(PaletteKey.OPEN, aSetting, front, "sound"))
+  }
+
+  @Test
+  fun `Command-Enter opens a thread, a message and a file beside the tab in front`() {
+    assertEquals(PaletteAct.OpenThread("T2", beside = true), act(PaletteKey.BESIDE, aThread, front, "paste"))
+    assertEquals(PaletteAct.OpenMessage("T3", "paste", beside = true), act(PaletteKey.BESIDE, aMessage, front, "paste"))
+    assertEquals(PaletteAct.OpenFile("src/a b/Composer.kt", null, beside = true), act(PaletteKey.BESIDE, aFile, front, "comp"))
+    assertEquals(PaletteAct.OpenFile("src/Composer.kt", 12, beside = true), act(PaletteKey.BESIDE, aLine, front, "paste"))
+  }
+
+  @Test
+  fun `Command-Enter does nothing on an action or a setting`() {
+    assertEquals(null, act(PaletteKey.BESIDE, anAction, front, "new"))
+    assertEquals(null, act(PaletteKey.BESIDE, aSetting, front, "sound"))
+  }
+
+  @Test
+  fun `Option-Enter puts the mention of a file into the box of the thread in front, of a line of text its file without the line`() {
+    // A path with a space is written in backticks, as the message box writes it.
+    assertEquals(PaletteAct.Mention("T1", "@`src/a b/Composer.kt`"), act(PaletteKey.ADD, aFile, front, "comp"))
+    assertEquals(j3.ui.chat.mention("src/a b/Composer.kt"), (act(PaletteKey.ADD, aFile, front, "comp") as PaletteAct.Mention).text)
+    assertEquals(PaletteAct.Mention("T1", "@src/Composer.kt"), act(PaletteKey.ADD, aLine, front, "paste"))
+  }
+
+  @Test
+  fun `Option-Enter does nothing on a thread, a message, an action or a setting, and nothing with no thread in front`() {
+    for (row in listOf(aThread, aMessage, anAction, aSetting)) assertEquals(null, act(PaletteKey.ADD, row, front, "x"), row.key)
+    assertEquals(null, act(PaletteKey.ADD, aFile, nobody, "comp"))
+    assertEquals(null, act(PaletteKey.ADD, aLine, nobody, "paste"))
+  }
+
+  @Test
+  fun `beside is the other column, and a split that exists is used again`() {
+    // One column: a split to the right is made.
+    assertEquals(null, besideColumn(1, 0))
+    assertEquals(1, besideColumn(2, 0))
+    // The tab in front is in the right column: beside it is the left one, never a third.
+    assertEquals(0, besideColumn(2, 1))
+    assertEquals(2, besideColumn(3, 1))
+    assertEquals(1, besideColumn(3, 2))
+    // What cannot be: taken for one column.
+    assertEquals(null, besideColumn(0, 0))
+    assertEquals(null, besideColumn(2, 5))
+  }
+
+  @Test
+  fun `the palette is as high as its rows, up to the height where they scroll`() {
+    // The tab row, the field and the last line alone.
+    val bare = paletteHeight(emptyList(), 0)
+    assertEquals(34 + 54 + 6 + 33, bare)
+    // One section of two rows: its head and the rows. Every further section stands a little lower.
+    assertEquals(bare + 25 + 2 * 32, paletteHeight(listOf(2), 0))
+    assertEquals(bare + 25 + 2 * 32 + 27 + 32, paletteHeight(listOf(2, 1), 0))
+    // A line under the rows.
+    assertEquals(bare + 32, paletteHeight(emptyList(), 1))
+    // As the board: two threads, two files, two actions.
+    assertEquals(bare + 25 + 27 + 27 + 6 * 32, paletteHeight(listOf(2, 2, 2), 0))
+    assertEquals(560, paletteHeight(listOf(50), 0))
+    assertEquals(560, paletteHeight(listOf(5, 5, 5, 5), 1))
+    assertEquals(720 to 90, PALETTE_WIDTH to PALETTE_TOP)
+  }
+
+  @Test
+  fun `a thread row carries the status of its thread, for the colour of its bubble`() {
+    val threads = listOf(thread("W", "Share one", state = ThreadState.WORKING, updatedAt = 5), thread("S", "Share two", state = ThreadState.SETTLED, updatedAt = 4))
+    assertEquals(listOf(j3.ui.ThreadStatus.WORKING, j3.ui.ThreadStatus.SETTLED), searchThreads(threads, "share", nowMs = now).map { it.status })
   }
 }
