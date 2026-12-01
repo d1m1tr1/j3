@@ -105,6 +105,9 @@ internal class CodeNav(private val project: Project, internal val scope: Corouti
     if (roots.getAndSet(now) != now) index.prune()
   }
 
+  /** What the folder [folder] was when it was attached as a root; null for a folder that is no root. Reads what is kept in memory. */
+  fun identityOf(folder: String): j3.code.RootIdentity? = identities[folder] ?: identities[folder.trimEnd('/')]
+
   /** Whether [root] was found to be another folder than the one that was attached. Reads what is kept in memory. */
   fun moved(root: String): Boolean = root in movedRoots
 

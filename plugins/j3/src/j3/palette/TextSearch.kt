@@ -3,6 +3,7 @@ package j3.palette
 import j3.code.DiskReader
 import j3.code.IndexLimits
 import j3.code.safeRelative
+import j3.code.sameRoot
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
@@ -25,7 +26,11 @@ data class TextLimits(val maxFiles: Int = 5_000, val maxFileBytes: Long = 1_048_
 data class TextHit(val path: String, val line: Int, val text: String, val at: IntRange)
 
 /** What a search found, and whether it stopped at one of its limits before all was read ([stoppedEarly]). */
-data class TextFound(val hits: List<TextHit>, val stoppedEarly: Boolean)
+data class TextFound(
+  val hits: List<TextHit>, val stoppedEarly: Boolean,
+  /** The folder is no longer the one that was attached: nothing of it was read. */
+  val moved: Boolean = false,
+)
 
 private const val QUERY_MAX = 1_000
 private const val PATH_MAX = 4_096
@@ -51,14 +56,21 @@ private fun blank(c: Char): Boolean = c <= ' ' || c == '\u007f' || c.isWhitespac
  * at least one character.
  *
  * The search stops with `stoppedEarly` at [TextLimits.maxHits], [TextLimits.maxFiles], [TextLimits.maxTotalBytes]
- * or [TextLimits.maxMs] (by [nowMs]) when more was left to do. [goOn] is asked before each file and after each
+ * or [TextLimits.maxMs] (by [nowMs]) when more was left to do. With [expected], a folder that is no longer the one
+ * that was attached is not read, and the answer says it moved ([TextFound.moved]). [goOn] is asked before each file and after each
  * file read and each 64 KiB compared; false ends the search with what was found and no word of stopping early. Never throws
  * for what a path or a file holds.
  */
-fun searchText(folder: Path, paths: List<String>, query: String, limits: TextLimits = TextLimits(), nowMs: () -> Long, goOn: () -> Boolean): TextFound {
+fun searchText(
+  folder: Path, paths: List<String>, query: String, limits: TextLimits = TextLimits(), nowMs: () -> Long, goOn: () -> Boolean,
+  /** What the folder was when it was attached; null for the folder as it is now. */
+  expected: j3.code.RootIdentity? = null,
+): TextFound {
   if (askedOf(query) == null) return TextFound(emptyList(), false)
+  // A folder that is not the one that was attached is not read at all: another folder at its path, or a link to it.
+  if (expected != null && !sameRoot(folder, expected)) return TextFound(emptyList(), false, moved = true)
   val real = try {
-    folder.toRealPath()
+    if (expected != null) folder else folder.toRealPath()
   }
   catch (_: IOException) {
     return TextFound(emptyList(), false)
@@ -67,8 +79,9 @@ fun searchText(folder: Path, paths: List<String>, query: String, limits: TextLim
     return TextFound(emptyList(), false)
   }
   // The folder's own reader: it opens folder after folder from the root and passes through no link, so a folder
-  // swapped for a link between a look and the read leads nowhere. It reads nothing over the size it is given.
-  val reader = DiskReader(real, emptyList(), IndexLimits(maxFileBytes = maxOf(fileMaxOf(limits), 0)))
+  // swapped for a link between a look and the read leads nowhere. It reads nothing over the size it is given, and
+  // it holds the folder it opens to what was attached ([expected]).
+  val reader = DiskReader(real, emptyList(), IndexLimits(maxFileBytes = maxOf(fileMaxOf(limits), 0)), expected = expected)
   val sizeOf = { path: String ->
     try {
       val facts = Files.readAttributes(real.resolve(path), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
@@ -84,7 +97,9 @@ fun searchText(folder: Path, paths: List<String>, query: String, limits: TextLim
       null
     }
   }
-  return searchTextIn(paths, query, limits, nowMs, goOn, sizeOf) { reader.read(it) }
+  val found = searchTextIn(paths, query, limits, nowMs, goOn, sizeOf) { reader.read(it) }
+  // Replaced while it was searched: the reader gave up each file from then on, and the palette says why rows are missing.
+  return if (expected != null && !sameRoot(folder, expected)) found.copy(moved = true) else found
 }
 
 /** How many bytes [text] takes as UTF-8. */

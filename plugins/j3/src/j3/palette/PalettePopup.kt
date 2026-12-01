@@ -135,10 +135,20 @@ internal class PaletteService(private val scope: CoroutineScope) {
    */
   fun searchMessages(query: String, limit: Int, only: Set<String>, goOn: () -> Boolean): List<PaletteItem.MessageItem> = index.searchThreads(query, limit, only, goOn)
 
-  /** The names of the files of [folder], listed off the UI thread, once for an opening of the palette ([j3.ui.chat.listFiles]: git's list, which starts nothing a repository configures, or a walk that follows no link). */
-  fun listing(folder: String, scope: CoroutineScope): kotlinx.coroutines.Deferred<List<String>> =
+  /**
+   * The names of the files of [folder], listed off the UI thread, once for an opening of the palette
+   * ([j3.ui.chat.listFiles]: git's list, which starts nothing a repository configures, or a walk that follows no
+   * link), with what the folder was when it was attached ([attached]; for a folder nobody attached, what it is
+   * before it is listed). A folder that is not that one any more is not listed.
+   */
+  fun listing(folder: String, scope: CoroutineScope, attached: () -> j3.code.RootIdentity?): kotlinx.coroutines.Deferred<FolderListing> =
     scope.async(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
-      try { j3.ui.chat.listFiles(java.nio.file.Path.of(folder)) } catch (_: java.nio.file.InvalidPathException) { emptyList() }
+      try {
+        val path = j3.checkpoints.jdkFileSystem().getPath(folder)
+        val was = attached() ?: j3.code.rootIdentity(path)
+        FolderListing(was, if (was != null && j3.code.sameRoot(path, was)) j3.ui.chat.listFiles(java.nio.file.Path.of(folder)) else emptyList())
+      }
+      catch (_: java.nio.file.InvalidPathException) { FolderListing(null, emptyList()) }
     }
 
   /**
@@ -146,7 +156,7 @@ internal class PaletteService(private val scope: CoroutineScope) {
    * system about folders, and goes through the index. Given up as soon as the palette asks something else.
    */
   suspend fun search(
-    ask: PaletteAsk, where: PaletteWhere, commands: List<PaletteItem.CommandItem>, files: kotlinx.coroutines.Deferred<List<String>>? = null,
+    ask: PaletteAsk, where: PaletteWhere, commands: List<PaletteItem.CommandItem>, files: kotlinx.coroutines.Deferred<FolderListing>? = null,
     symbols: (folder: String, query: String, limit: Int) -> List<j3.code.SymbolRow> = { _, _, _ -> emptyList() },
   ): PaletteResults = withContext(Dispatchers.IO) {
     val job = currentCoroutineContext()[Job]
@@ -158,7 +168,7 @@ internal class PaletteService(private val scope: CoroutineScope) {
     val values = j3.settings.J3SettingsService.getInstance().values.value
     val sources = PaletteSources(
       sessions.store.list(), { query, limit, only -> index.searchThreads(query, limit, only) { job?.isActive != false } }, commands,
-      files = listed, settings = { query, limit -> j3.settings.settingItems(values, query, limit) },
+      files = listed?.paths, settings = { query, limit -> j3.settings.settingItems(values, query, limit) },
       // From the code index, which is in memory; a folder that was not read yet gives none, and is read for the next ask.
       symbols = { query, limit -> where.folder?.let { folder -> symbols(folder, query, limit).map(::symbolItem) }.orEmpty() },
       // j3's own reader over the names the listing gave, here off the UI thread: no program is started, a link is
@@ -167,7 +177,12 @@ internal class PaletteService(private val scope: CoroutineScope) {
         val folder = where.folder
         if (folder == null || listed == null) TextFound(emptyList(), false)
         else try {
-          searchText(java.nio.file.Path.of(folder), listed, query, TextLimits(maxHits = limitFor(PaletteScope.TEXT)), nowMs = System::currentTimeMillis, goOn = { job?.isActive != false })
+          // Under the folder that was attached and no other: one nobody could record is not read.
+          if (listed.identity == null) TextFound(emptyList(), false, moved = true)
+          else searchText(
+            j3.checkpoints.jdkFileSystem().getPath(folder), listed.paths, query, TextLimits(maxHits = limitFor(PaletteScope.TEXT)), nowMs = System::currentTimeMillis,
+            goOn = { job?.isActive != false }, expected = listed.identity,
+          )
         }
         catch (_: java.nio.file.InvalidPathException) { TextFound(emptyList(), false) }
       },
@@ -183,6 +198,9 @@ internal class PaletteService(private val scope: CoroutineScope) {
   }
 }
 
+/** The files of a folder as they were listed for an opening of the palette ([paths]), and what the folder was then ([identity]; null for one that could not be looked at). */
+internal class FolderListing(val identity: j3.code.RootIdentity?, val paths: List<String>)
+
 /** Search everywhere (board `Palette`): the scope tabs, the field, and under it threads with their messages, files, text and actions. Enter opens or runs the selected row; ⌘Enter opens it beside; ⌥Enter adds it to the message. */
 internal object PalettePopup {
   /** Opens the palette 90 px under the top of the j3 window, in its middle. Call on the UI thread. */
@@ -196,7 +214,8 @@ internal object PalettePopup {
     service.ensureIndex()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val where = whereNow(project)
-    val files = where.folder?.let { service.listing(it, scope) }
+    // What the folder was when the window attached it; a folder that is no root of the code is held to what it is now, at this opening.
+    val files = where.folder?.let { folder -> service.listing(folder, scope) { j3.nav.CodeNav.of(project).identityOf(folder) } }
     val model = PaletteModel(scope, PaletteAsk(initialQuery, initialScope), service.revision) { ask -> service.search(ask, where, commands, files) { folder, query, limit -> j3.nav.CodeNav.of(project).engine.symbols(folder, query, limit) } }
     val ui = Dispatchers.EDT + com.intellij.openapi.application.ModalityState.any().asContextElement()
     var popup: JBPopup? = null
@@ -243,9 +262,16 @@ internal object PalettePopup {
         val folder = where.folder ?: return false
         scope.launch(ui) {
           val owner = where.projectPath?.let { j3.ui.files.Owner(where.threadId, it, folder) }
-          val opened = j3.ui.right.openInEditor(project, folder, act.path, owner = owner, line = act.line, column = if (act.beside) ({ columnBeside(project) }) else null)
+          // Opened only under the folder that was attached: asked off the UI thread, as the last thing before the tab opens.
+          val was = files?.await()?.identity
+          var moved = was == null
+          val placed = if (was == null) j3.ui.right.Placed.REFUSED else j3.ui.right.openPlaced(
+            project, folder, act.path, owner = owner, line = act.line, column = if (act.beside) ({ columnBeside(project) }) else null,
+            inside = { j3.code.sameRoot(j3.checkpoints.jdkFileSystem().getPath(folder), was).also { moved = !it } },
+          )
+          val opened = placed != j3.ui.right.Placed.REFUSED
           lastOpened = opened
-          if (opened) popup?.cancel() else model.say(cannotOpen(act.path))
+          if (opened) popup?.cancel() else model.say(fileRefusal(act.path, folder, moved))
         }
         return true
       }

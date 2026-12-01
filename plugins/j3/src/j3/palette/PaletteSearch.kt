@@ -89,6 +89,8 @@ data class PaletteResults(
   val stoppedEarly: Boolean = false,
   /** The names of the code: shown after the threads and before the files. */
   val symbols: List<PaletteItem.SymbolItem> = emptyList(),
+  /** The folder of the thread in front is no longer the folder that was attached: nothing of it was read. */
+  val moved: Boolean = false,
 ) {
   /** The rows in the order they are shown. Up and Down go through this list. */
   val all: List<PaletteItem> get() = threads + symbols + files + text + actions
@@ -205,6 +207,7 @@ const val NO_MATCHES = "No matches"
 
 /**
  * The one line under the field when there are no rows: [OPEN_A_THREAD] in Files and Text with no thread in front;
+ * `<folder> moved; reattach the project` when the folder in front is no longer the one that was attached;
  * [NO_MATCHES] when [found], the rows for [ask], are none though something was asked that is searched; nothing while
  * nothing is typed in Files or Text, or fewer than three characters in Text, where nothing is searched.
  */
@@ -212,6 +215,8 @@ fun emptyLine(ask: PaletteAsk, where: PaletteWhere, found: PaletteResults): Stri
   val ofFolder = ask.scope == PaletteScope.FILES || ask.scope == PaletteScope.TEXT
   return when {
     ofFolder && where.folder == null -> OPEN_A_THREAD
+    // Rows are missing because the folder was not read: said whether or not some were found before it was replaced.
+    found.moved && where.folder != null -> j3.code.rootMovedLine(where.folder)
     found.all.isNotEmpty() -> null
     ofFolder && ask.query.isBlank() -> null
     ask.scope == PaletteScope.TEXT && ask.query.trim().length < TEXT_QUERY_MIN -> null
@@ -221,6 +226,9 @@ fun emptyLine(ask: PaletteAsk, where: PaletteWhere, found: PaletteResults): Stri
 
 /** The text inside files is searched for this many characters or more. */
 const val TEXT_QUERY_MIN = 3
+
+/** What the palette's last line says of a file row that did not open: the folder [moved] ([j3.code.rootMovedLine]), or the file cannot be opened ([cannotOpen]). */
+fun fileRefusal(path: String, folder: String, moved: Boolean): String = if (moved) j3.code.rootMovedLine(folder) else cannotOpen(path)
 
 /** What the palette's last line says when a file row could not be opened. */
 fun cannotOpen(path: String): String = "$path cannot be opened: it is gone, or it is not inside the thread's folder."
@@ -256,7 +264,7 @@ fun searchPalette(ask: PaletteAsk, where: PaletteWhere, from: PaletteSources, no
   val text = if (PaletteSection.TEXT !in sections || where.folder == null || ask.query.trim().length < TEXT_QUERY_MIN) null else from.text(ask.query)
   // The names of the code the folder in front holds: of All only, which has no tab of their own.
   val symbols = if (PaletteSection.SYMBOLS !in sections || where.folder == null || ask.query.isBlank()) emptyList() else from.symbols(ask.query, limit).take(limit)
-  return PaletteResults(threads = threads, files = files, text = text?.let(::textItems).orEmpty().take(limit), actions = actions, stoppedEarly = text?.stoppedEarly == true, symbols = symbols)
+  return PaletteResults(threads = threads, files = files, text = text?.let(::textItems).orEmpty().take(limit), actions = actions, stoppedEarly = text?.stoppedEarly == true, symbols = symbols, moved = text?.moved == true)
 }
 
 /** The name a thread's project is shown and searched by. It asks the file system. */

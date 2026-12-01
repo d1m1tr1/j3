@@ -205,4 +205,30 @@ class TextSearchTest {
     assertEquals(listOf("a.txt", "b.txt"), pair.second, "a character of two places is four bytes, half a one three")
     assertTrue(run({ _, _ -> 1 }, mapOf("a.txt" to "\ud83d\ude00".repeat(1_000) + "\ud83d", "b.txt" to "needle b"), TextLimits(maxTotalBytes = 4_003)).first.stoppedEarly)
   }
+
+  @Test
+  fun `a folder that was replaced since it was attached is not read, and the search says it moved`(@TempDir temp: Path) {
+    val root = Files.createDirectories(temp.resolve("shop"))
+    write(root, "a.txt", "needle of the folder that was attached\n")
+    val was = j3.code.rootIdentity(root)!!
+    val kept = searchText(root, listOf("a.txt"), "needle", TextLimits(), { 0 }, { true }, expected = was)
+    assertEquals(listOf("a.txt"), kept.hits.map { it.path })
+    assertFalse(kept.moved)
+    // Another folder stands at its path now, with a file of the same name.
+    Files.move(root, temp.resolve("shop-old"))
+    Files.createDirectories(root)
+    write(root, "a.txt", "needle of another folder\n")
+    val found = searchText(root, listOf("a.txt"), "needle", TextLimits(), { 0 }, { true }, expected = was)
+    assertEquals(emptyList<TextHit>(), found.hits)
+    assertTrue(found.moved)
+    // The same folder reached through a link that was put at its path is not the folder that was attached either.
+    Files.delete(root.resolve("a.txt"))
+    Files.delete(root)
+    Files.createSymbolicLink(root, temp.resolve("shop-old"))
+    val linked = searchText(root, listOf("a.txt"), "needle", TextLimits(), { 0 }, { true }, expected = was)
+    assertEquals(emptyList<TextHit>(), linked.hits)
+    assertTrue(linked.moved)
+    // Without a record of what was attached the folder is read as it is.
+    assertFalse(searchText(temp.resolve("shop-old"), listOf("a.txt"), "needle", TextLimits(), { 0 }, { true }).moved)
+  }
 }

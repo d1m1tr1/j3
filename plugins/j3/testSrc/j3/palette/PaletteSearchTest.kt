@@ -493,4 +493,15 @@ class PaletteSearchTest {
     assertEquals(PaletteAct.OpenSymbol(item.target, beside = true), act(PaletteKey.BESIDE, item, front, "paste"))
     assertEquals(null, act(PaletteKey.ADD, item, front, "paste"))
   }
+
+  @Test
+  fun `a folder that moved says so in place of its rows, and for a file row that did not open`() {
+    val here = PaletteWhere("A", "/x/shop", "/x/shop")
+    val moved = searchPalette(PaletteAsk("needle", PaletteScope.TEXT), here, PaletteSources(emptyList(), text = { TextFound(emptyList(), false, moved = true) }), 0)
+    assertTrue(moved.moved)
+    assertEquals("shop moved; reattach the project", emptyLine(PaletteAsk("needle", PaletteScope.TEXT), here, moved))
+    assertEquals(false, searchPalette(PaletteAsk("needle", PaletteScope.TEXT), here, PaletteSources(emptyList(), text = { TextFound(emptyList(), false) }), 0).moved)
+    assertEquals("shop moved; reattach the project", fileRefusal("a b.kt", "/x/shop", moved = true))
+    assertEquals(cannotOpen("a b.kt"), fileRefusal("a b.kt", "/x/shop", moved = false))
+  }
 }
